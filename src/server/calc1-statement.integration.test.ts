@@ -48,18 +48,20 @@ async function fixture(orgId = ORG_ID) {
   const unit=(await db.query<{id:string}>(`INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'101') RETURNING id`,[orgId,property])).rows[0].id;
   const lease=(await db.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor,due_day)
     VALUES($1,$2,$3,$3,'active','2094-01-01','USD',1000,1) RETURNING id`,[orgId,property,unit])).rows[0].id;
-  return {orgId,owner,property,lease,actor:orgId === ORG_ID ? USERS.admin : USERS.coastAdmin};
+  return {orgId,owner,property,unit,lease,actor:orgId === ORG_ID ? USERS.admin : USERS.coastAdmin};
 }
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 
-async function invoiceFor(f:Fixture,amount:string,electricity="0") {
+async function invoiceFor(f:Fixture,amount:string,electricity="0",addOn="0") {
   const {orgId,actor} = f;
   const invoice=(await db.query<{id:string}>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,issue_date,due_date,period_start,period_end,status,source,created_by)
     VALUES($1,$2,$3,$4,'USD','2095-01-01','2095-01-05','2095-01-01','2095-01-31','open','recurring',$5) RETURNING id`,[orgId,f.property,f.lease,randomUUID(),actor])).rows[0].id;
   await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
-    VALUES($1,$2,1,'rent','CALC-1 rent',1,LEAST($3::numeric,999999999999),$3::bigint)`,[orgId,invoice,(BigInt(amount)-BigInt(electricity)).toString()]);
+    VALUES($1,$2,1,'rent','CALC-1 rent',1,LEAST($3::numeric,999999999999),$3::bigint)`,[orgId,invoice,(BigInt(amount)-BigInt(electricity)-BigInt(addOn)).toString()]);
   if (BigInt(electricity)>BigInt(0)) await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
     VALUES($1,$2,2,'utility','CALC-1b electricity',1,$3::numeric,$3::bigint)`,[orgId,invoice,electricity]);
+  if (BigInt(addOn)>BigInt(0)) await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
+    VALUES($1,$2,3,'add_on','Other charge',1,$3::numeric,$3::bigint)`,[orgId,invoice,addOn]);
   return invoice;
 }
 async function allocate(f:Fixture,invoice:string,amount:string,paidOn:string,isDeposit=false,status="confirmed") {
@@ -324,7 +326,7 @@ for (const rent of ["1000", "0"]) {
     const id = await issue(f, month, false);
     const original = await stored(id);
     assert.deepEqual([original.rent, original.fee, original.expenses], [rent, "0", "0"]);
-    assert.equal((await statementPdfSource(staff, id))?.statement.calculationPolicy, "calc-s1-v1");
+    assert.equal((await statementPdfSource(staff, id))?.statement.calculationPolicy, "calc-s3-v1");
     const sources = async () => (await offsetHistory(id)).map(row =>
       [row.version_id, row.expense_id, row.assessed_minor, row.applied_minor, row.open_minor]);
     const feeRow = [null, null, "0", "0", "0"];
@@ -446,7 +448,7 @@ test("CALC-S1: removing the issue marker as admin preserves reads and the latest
 
   const update = await tx(staff.userId, client => client.query(`
     UPDATE public.owner_statements SET fee_rule_snapshot = fee_rule_snapshot - 'calculation_policy'
-     WHERE org_id = $1 AND id = $2 AND fee_rule_snapshot->>'calculation_policy' = 'calc-s1-v1'
+     WHERE org_id = $1 AND id = $2 AND fee_rule_snapshot->>'calculation_policy' = 'calc-s3-v1'
      RETURNING current_user AS db_role, fee_rule_snapshot ? 'calculation_policy' AS marked`,
     [ORG_ID, id]), { orgId: ORG_ID, environment: staff.environment });
   assert.deepEqual(update.rows, [{ db_role: "authenticated", marked: false }]);
@@ -506,7 +508,7 @@ test("CALC-S1: retain zero links, hide detail, reallocate once on correction and
   }
   const detail=await statementDetail(staff,id), pdf=await statementPdfSource(staff,id);
   assert.ok(detail && pdf);
-  assert.equal(pdf.statement.calculationPolicy,"calc-s1-v1");
+  assert.equal(pdf.statement.calculationPolicy,"calc-s3-v1");
   assert.deepEqual(detail.lines.filter(l=>l.line_type==="expense"),[{line_type:"expense",description:"First repair",amount:"900"}]);
   assert.deepEqual(pdf.lines.filter(l=>l.lineType==="expense"),[{lineType:"expense",description:"First repair",amount:"900"}]);
   assert.equal((await calculateStatement(db,ORG_ID,f.owner,nextMonth)).opening,"200");
@@ -615,4 +617,156 @@ test("CALC-S1: failed history insertion rolls back the entire original or correc
     assert.deepEqual(await offsetHistory(id),original);
   } finally { await db.query(restore); }
   assert.equal((await recordStatementVersion(staff,request)).state,"recorded");
+});
+
+// CALC-S3 / RD-02 (c): no receipt or payer test. Use the same owner-paid
+// fixtures as CALC-1 and vary category, date, eligibility and signed run.
+async function advance(f: Fixture, amount: string, category: string, day: string, options: {
+  status?: string; billTo?: string; run?: string; description?: string;
+} = {}) {
+  const result = await db.query<{id:string}>(`INSERT INTO expenses
+    (org_id,property_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status,utility_run_id,description)
+    VALUES ($1,$2,$3,'USD',$4,$5,'owner',$6,$7,$8,$9) RETURNING id`,
+    [f.orgId,f.property,category,amount,`${month}-${day}`,options.billTo ?? "owner",options.status ?? "approved",
+      options.run ?? null,options.description ?? category]);
+  return result.rows[0].id;
+}
+
+for (const previews of [true,false]) {
+  test(`MGT-60-AC2/AC3, MGT-62: pool U across properties, exclude O and direct, pay utility before older repair (preview ${previews})`, async () => {
+    await flag("billing_previews",previews);
+    await flag("owner_net_ledger",true);
+    const f = await fixture(), second = await fixture();
+    await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,is_primary)
+      VALUES($1,$2,$3,'2094-12-01',false),($1,$4,$3,'2094-12-01',false)`,[ORG_ID,f.property,f.owner,second.property]);
+    await fee(f);
+    await allocate(f,await invoiceFor(f,"470","100","70"),"470","2095-01-10");
+    const direct = await allocate(second,await invoiceFor(second,"370","50","20"),"370","2095-01-11");
+    await db.query(`INSERT INTO app.b010_payment_confirmations(org_id,payment_id,actor_user_id,confirmed_via,source,from_status,to_status)
+      VALUES($1,$2,$3,'owner_direct','fixture','submitted','confirmed')`,[ORG_ID,direct,USERS.admin]);
+    await payment(f,"900",true,"800");
+    const repair = await advance(f,"120","repair","01");
+    const utility = await advance(second,"250","utility","20",{status:"posted"});
+    await advance(f,"500","utility","02",{status:"draft"});
+    await advance(f,"500","utility","02",{status:"void"});
+    await advance(f,"500","utility","02",{billTo:"manager"});
+
+    const calc = await calculateStatement(db,ORG_ID,f.owner,month);
+    assert.equal(calc.propertyAmounts.length,2);
+    assert.deepEqual([calc.rent,calc.directRent,calc.companyUtility,calc.companyOther,calc.other].map(String),
+      ["300","300","100","70","170"]);
+    assert.deepEqual(calc.expenses.map(e=>[e.id,String(e.fromUtility),String(e.fromRent),String(e.open)]),
+      [[utility,"100","150","0"],[repair,"0","90","30"]]);
+    const preview = await statementPreview(manager,f.owner,month);
+    assert.equal(preview?.fingerprint,previews ? calc.fingerprint : undefined);
+    const id = await issue(f,month,previews);
+    const original = await stored(id);
+    assert.deepEqual(original,{opening:"0",rent:"300",other:"170",fee:"60",expenses:"340",payouts:"0",closing:"70"});
+    const detail = await statementDetail(staff,id), pdf = await statementPdfSource(staff,id);
+    assert.ok(detail && pdf);
+    for (const row of [detail.statement,pdf.statement]) {
+      assert.deepEqual([row.calculationPolicy,row.other,row.directRent,row.expenses,row.closing],["calc-s3-v1","170","300","340","70"]);
+    }
+    assert.deepEqual(detail.lines.filter(l=>l.line_type==="other_income").map(l=>l.amount).sort(),["100","70"]);
+    assert.deepEqual(pdf.lines.filter(l=>l.lineType==="expense").map(l=>l.amount).sort(),["250","90"]);
+    const request = {statementId:id,requestId:randomUUID(),reason:"Verify utility offsets"};
+    const v2 = await recordStatementVersion(staff,request);
+    assert.ok(v2.state==="recorded");
+    const snapshot = (await ownerNetLedgerView(staff,id))?.latest?.snapshot;
+    assert.ok(snapshot);
+    assert.deepEqual([snapshot.calculation_policy,snapshot.other_income_minor,snapshot.management_fee_minor,
+      snapshot.expenses_minor,snapshot.closing_minor],["calc-s3-v1","170","60","340","70"]);
+    assert.doesNotMatch(JSON.stringify(snapshot),/fromUtility|fromRent|open_minor|expense_id/);
+    const current = await readOffsets(id,staff.userId,ORG_ID);
+    assert.deepEqual(Object.fromEntries(current.map(r=>[r.expense_id ?? "fee",[r.applied_minor,r.open_minor]])),
+      {fee:["60","0"],[utility]:["250","0"],[repair]:["90","30"]});
+    assert.ok(current.every(r=>r.version_id===v2.versionId));
+    assert.deepEqual(await recordStatementVersion(staff,request),v2);
+    assert.equal((await offsetHistory(id)).length,6);
+    assert.deepEqual(await stored(id),original);
+    await flag("owner_net_ledger",false);
+    assert.equal((await calculateStatement(db,ORG_ID,f.owner,nextMonth)).opening,"70");
+  });
+}
+
+test("MGT-27 / RD-02: changing category invalidates pending issue and correction previews, never the frozen issue", async () => {
+  await flag("billing_previews",true);
+  await flag("owner_net_ledger",true);
+  const f = await fixture();
+  await payment(f,"500",false,"500");
+  const bill = await advance(f,"500","utility","10");
+  const first = await statementPreview(staff,f.owner,month);
+  assert.ok(first);
+  assert.deepEqual([first.closing,String(first.expenses[0].open)],["0","0"]);
+  const category = (value:string) => db.query("UPDATE expenses SET category=$3 WHERE org_id=$1 AND id=$2",[ORG_ID,bill,value]);
+  await category("repair");
+  await assert.rejects(generateStatement(staff,{ownerContactId:f.owner,month,previewFingerprint:first.fingerprint}),
+    (e:unknown)=>e instanceof FlowError && e.key==="errors.statementPreviewChanged");
+  assert.equal((await db.query("SELECT id FROM owner_statements WHERE org_id=$1 AND owner_contact_id=$2",[ORG_ID,f.owner])).rowCount,0);
+  const id = await issue(f,month,true);
+  const original = await stored(id), offsets = await offsetHistory(id);
+  assert.deepEqual([original.other,original.expenses,original.closing],["500","0","500"]);
+  const pending = await statementPreview(staff,f.owner,month);
+  assert.ok(pending);
+  await category("utility");
+  const fresh = await statementPreview(staff,f.owner,month);
+  assert.ok(fresh);
+  assert.notEqual(fresh.fingerprint,pending.fingerprint);
+  assert.deepEqual([fresh.closing,String(fresh.expenses[0].open)],["0","0"]);
+  const request = {statementId:id,requestId:randomUUID(),reason:"Recategorized utility"};
+  const stale = await recordStatementVersion(staff,{...request,previewFingerprint:pending.fingerprint});
+  assert.equal(stale.state,"preview_changed");
+  assert.equal((await ownerNetLedgerView(staff,id))?.versions.length,0);
+  assert.deepEqual(await offsetHistory(id),offsets);
+  const v2 = await recordStatementVersion(staff,{...request,previewFingerprint:fresh.fingerprint});
+  assert.ok(v2.state==="recorded");
+  assert.deepEqual(await stored(id),original);
+  assert.equal((await statementPdfSource(staff,id))?.statement.closing,"500");
+  assert.equal((await ownerNetLedgerView(staff,id))?.latest?.snapshot.closing_minor,"0");
+  assert.equal((await calculateStatement(db,ORG_ID,f.owner,nextMonth)).opening,"0");
+  assert.deepEqual((await readOffsets(id,staff.userId,ORG_ID)).map(r=>[r.expense_id,r.open_minor]),[[bill,"0"]]);
+});
+
+test("MGT-60-AC2: reclassifying an invoice utility to an add-on keeps gross but invalidates preview", async () => {
+  await flag("billing_previews",true);
+  const f = await fixture(), invoice = await invoiceFor(f,"500","500");
+  await allocate(f,invoice,"500","2095-01-11");
+  const before = await statementPreview(staff,f.owner,month);
+  assert.ok(before);
+  await db.query("UPDATE invoice_lines SET charge_type='add_on' WHERE org_id=$1 AND invoice_id=$2 AND line_no=2",[ORG_ID,invoice]);
+  const after = await statementPreview(staff,f.owner,month);
+  assert.ok(after);
+  assert.equal(before.closing,after.closing);
+  assert.equal(before.other,after.other);
+  assert.deepEqual([before.companyUtility,before.companyOther,after.companyUtility,after.companyOther].map(String),["500","0","0","500"]);
+  assert.notEqual(before.fingerprint,after.fingerprint);
+  await assert.rejects(generateStatement(staff,{ownerContactId:f.owner,month,previewFingerprint:before.fingerprint}),
+    (e:unknown)=>e instanceof FlowError && e.key==="errors.statementPreviewChanged");
+});
+
+test("MGT-62-AC3 / RD-02 (d): signed run credit is applied before U and never creates rent capacity", async () => {
+  await flag("billing_previews",true);
+  const f = await fixture();
+  await payment(f,"500",false,"500");
+  const meter = (await db.query(`INSERT INTO meters(org_id,property_id,unit_id,utility,rate_minor_per_unit)
+    VALUES($1,$2,$3,'electricity',100) RETURNING id`,[f.orgId,f.property,f.unit])).rows[0].id;
+  const run = (await db.query(`INSERT INTO utility_allocation_runs
+    (org_id,meter_id,unit_id,period_start,period_end,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor,status,approved_by)
+    VALUES($1,$2,$3,'2095-01-01','2095-01-31','none','fixed_rate','USD',5,100,500,'posted',$4) RETURNING id`,
+    [f.orgId,meter,f.unit,f.actor])).rows[0].id;
+  const bill = await advance(f,"650","utility","02",{run,status:"posted",description:"公共用電"});
+  const gap = await advance(f,"-200","utility","03",{run,status:"posted",description:"電費（帳單差額）"});
+  const otherBill = await advance(f,"70","utility","04");
+  const repair = await advance(f,"25","repair","01");
+  const preview = await statementPreview(staff,f.owner,month);
+  assert.ok(preview);
+  assert.deepEqual(preview.expenses.map(e=>[e.id,String(e.fromUtility),String(e.applied),String(e.open)]),[
+    [bill,"450","650","0"],[gap,"0","-200","0"],[otherBill,"50","50","20"],[repair,"0","0","25"],
+  ]);
+  const id = await issue(f,month,true);
+  const original = await stored(id);
+  assert.deepEqual([original.other,original.expenses,original.closing],["500","500","0"]);
+  const rows = await readOffsets(id,staff.userId,ORG_ID);
+  assert.deepEqual(Object.fromEntries(rows.map(r=>[r.expense_id,[r.assessed_minor,r.applied_minor,r.open_minor]])),
+    {[bill]:["650","650","0"],[gap]:["-200","-200","0"],[otherBill]:["70","50","20"],[repair]:["25","0","25"]});
 });

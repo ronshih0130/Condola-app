@@ -1,4 +1,5 @@
-import type { Locale } from "@/i18n";
+import { makeT, type Locale } from "@/i18n";
+import { CALC_S3_POLICY } from "./statement-offsets";
 
 // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
 // Statement-only exact minor-unit presentation. Shared format.ts is unchanged.
@@ -30,6 +31,34 @@ export function statementSignedMoney(minor: ExactMinor, currency: string, locale
   const value = exactMinor(minor);
   const label = moneyLabel(value, currency, locale);
   return value < 0 ? `\u2212${label}` : label;
+}
+
+export function isS3Statement(policy?: string | null) {
+  return policy === CALC_S3_POLICY;
+}
+
+/** MGT-60-AC1 / RD-03. Format the version's stored amounts in screen order.
+ * Test visibility in minor units before TWD display rounding. */
+export function s3StatementRows(row: StatementFigures<ExactMinor> & {
+  currency: string; directRent?: ExactMinor | null; prepayDraws?: ExactMinor;
+}, locale: Locale) {
+  const t = makeT(locale);
+  const rows = [
+    ["opening", "i_opening", row.opening],
+    ["company_rent", "i_charge_rent", row.rent],
+    ["other_income", "i_stmt_collected_charges", row.other],
+    ["direct_rent", "i_stmt_direct_rent", row.directRent ?? 0],
+    ["management_fee", "i_fee", row.fee],
+    ["expenses", "i_stmt_advances", row.expenses],
+    ["prepay_draws", "i_stmt_prepay_draws", row.prepayDraws ?? 0],
+    ["payouts", "i_payouts", row.payouts],
+    ["closing", "i_stmt_payable_closing", row.closing],
+  ] as const;
+  return rows.flatMap(([key, label, value]) => {
+    const affectsBalance = key !== "direct_rent" && key !== "prepay_draws";
+    if ((!affectsBalance || key === "other_income") && exactMinor(value) === BigInt(0)) return [];
+    return [{ key, label: t(label), amount: statementSignedMoney(value, row.currency, locale), affectsBalance }];
+  });
 }
 
 /** Select the signed amount typography for the active brand. */

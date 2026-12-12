@@ -243,3 +243,11 @@ test("copy audit G6: utility warning describes the owner credit", () => {
   assert.equal(catalog("app", "zh-TW").i_utility_public_warn,
     "分表加總超過台電總度數，請檢查度數。超出的度數會抵減屋主的公共用電。");
 });
+
+test("MGT-60-AC1 / RD-03 keeps both S3 labels distinct from legacy income", () => {
+  for (const locale of locales) {
+    const app = catalog("app", locale);
+    assert.equal(app.i_stmt_collected_charges, locale === "zh-TW" ? "代收水電及其他費用" : "Utilities and other charges");
+    assert.notEqual(app.i_stmt_collected_charges, app.i_other_income);
+  }
+});

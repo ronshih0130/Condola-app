@@ -85,22 +85,24 @@ test("MGT-62: exact assessed, applied and outstanding amounts beyond 2^53", asyn
   assert.deepEqual([calc.fee,calc.expenseTotal,calc.expenses[0].open,calc.closing],[big,big,big+n(1),"0"]);
 });
 
-// The plan's three examples at S1. U + O still enters closing, neither funds deductions.
+// Spec-Change: screens.md:217–226 / RD-02. Exercise S3 through the full S1 issue calculator.
 for (const [r,u,o,f,x,y,applied,closing,open] of [
-  ["0","500","0","0","500","0","0","500","500"],
-  ["0","500","80","20","650","90","0","580","760"],
-  ["300","100","70","60","250","120","240","170","130"],
+  ["0","500","0","0","500","0","500","0","0"],
+  ["0","500","80","20","650","90","500","80","260"],
+  ["300","100","70","60","250","120","340","70","30"],
 ]) {
   test(`MGT-60-AC2: R=${r}, U=${u}, O=${o} gives closing ${closing}, open ${open}`, async () => {
     const calc = await calculate({rent:r,utility:u,other:o,fee:f,expenses:[
       expense("x",x,"01","utility"),...(y === "0" ? [] : [expense("y",y,"02")]),
     ]});
+    assert.deepEqual([calc.companyUtility,calc.companyOther,calc.other],[n(u),n(o),n(u)+n(o)]);
     assert.equal(calc.expenseTotal,n(applied));
     assert.equal(calc.closing,closing);
     assert.equal(calc.expenses.reduce((sum,e)=>sum+e.open,calc.feeOffset.open),n(open));
     const snapshot = buildSnapshot(calc.netInput,{currency:"USD",statementId:"s",periodStart:calc.start,
-      periodEnd:calc.end,calculationFingerprint:calc.fingerprint});
+      periodEnd:calc.end,calculationFingerprint:calc.fingerprint,calculationPolicy:calc.calculationPolicy});
     assert.equal(reconcileSnapshot(snapshot),true);
+    assert.equal(snapshot.calculation_policy,"calc-s3-v1");
     assert.deepEqual([snapshot.management_fee_minor,snapshot.expenses_minor,snapshot.closing_minor],
       [r === "0" ? "0" : f,applied,closing]);
   });
@@ -148,14 +150,14 @@ test("CALC-S1 (d): excess cannot cross runs even when the other bill is older", 
   ]);
 });
 
-test("CALC-S1 (d) / MGT-62: credit spans dates, then rent pays the fee, repair and remaining bill in order", async () => {
+test("RD-02 / MGT-62: credit spans dates, then rent pays the fee and remaining utility before the repair", async () => {
   const calc = await calculate({rent:"35", fee:"10", expenses:[
     utilityLine("run","a","50","03"), expense("repair","20","02"),
     utilityLine("run","z","5"), utilityLine("run","gap","-15","04"),
   ]});
   assert.deepEqual([calc.fee, calc.expenseTotal, calc.closing], [n(10), n(25), "0"]);
   assert.deepEqual(calc.expenses.map(e => [e.id, e.applied, e.open]), [
-    ["z", n(5), zero], ["repair", n(20), zero], ["a", n(15), n(35)], ["gap", n(-15), zero],
+    ["z", n(5), zero], ["a", n(35), n(15)], ["gap", n(-15), zero], ["repair", zero, n(20)],
   ]);
 });
 
@@ -184,14 +186,40 @@ test("CALC-S1 (d): existing owner credit survives without rent and in excess of 
 test("MGT-60-AC1: PDF hides zero links, preserves legacy rendering and signs S1 credits", async () => {
   const t = makeT("en");
   const calc = await calculate({expenses:[expense("a","-90","01","utility")]});
-  assert.equal(calc.calculationPolicy,"calc-s1-v1");
+  assert.equal(calc.calculationPolicy,"calc-s3-v1");
   const render = (calculationPolicy:string|null) => buildStatementPdf({id:"s",orgId:"org",ownerName:"Owner",currency:"USD",periodStart:"2095-01-01",
     periodEnd:"2095-01-31",opening:0,rent:0,other:0,fee:0,expenses:-90,payouts:0,closing:90,
     lines:[{lineType:"expense",amount:0,description:"hidden"},{lineType:"expense",amount:-90,description:"credit"}],
     addresses:[],audience:"owner",calculationPolicy},"en","gregorian",t);
-  for (const [policy,amount] of [[null,"$0.90"],[calc.calculationPolicy,"−$0.90"]] as const) {
+  for (const [policy,amount] of [[null,"$0.90"],["calc-s1-v1","−$0.90"],[calc.calculationPolicy,"−$0.90"]] as const) {
     const rows = render(policy).blocks.flatMap(b => b.kind === "rows" ? b.rows : []);
     assert.equal(rows.some(r=>r.label === "hidden"),false);
-    for (const label of [t("i_expenses"),"credit"]) assert.ok(rows.some(r=>r.label === label && r.value === amount));
+    const expenseLabel = policy === "calc-s3-v1" ? t("i_stmt_advances") : t("i_expenses");
+    for (const label of [expenseLabel,"credit"]) assert.ok(rows.some(r=>r.label === label && r.value === amount));
   }
+});
+
+test("MGT-27 / RD-02: equal totals still bind category, date, ID and the U/O split", async () => {
+  const facts = { rent:"50", utility:"40", other:"10", expenses:[expense("a","10")] };
+  const first = await calculate(facts);
+  for (const change of [
+    { expenses:[expense("a","10","01","maintenance")] },
+    { expenses:[expense("a","10","02")] },
+    { expenses:[expense("b","10")] },
+    { utility:"39", other:"11" },
+  ]) {
+    const current = await calculate({ ...facts, ...change });
+    assert.equal(current.closing, first.closing);
+    assert.notEqual(current.fingerprint, first.fingerprint);
+  }
+});
+
+test("MGT-62-AC3: a correction with a recategorized expense can use U, without changing v1", async () => {
+  const facts = { rent:"20", utility:"50", other:"10", expenses:[expense("a","60")] };
+  const original = await calculate(facts);
+  const correction = await calculate({ ...facts, expenses:[expense("a","60","01","utility")] });
+  assert.notEqual(correction.fingerprint, original.fingerprint);
+  assert.deepEqual([original.closing,original.expenses[0].open], ["60",n(40)]);
+  assert.deepEqual([correction.closing,correction.expenses[0].open], ["20",zero]);
+  assert.deepEqual([correction.expenses[0].fromUtility,correction.expenses[0].fromRent], [n(50),n(10)]);
 });

@@ -13,6 +13,8 @@ import * as i18n from "../i18n";
 import * as billingPreview from "../i18n/billing-preview";
 import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { buildStatementPdf } from "./pdf-docs";
+import { buildSnapshot } from "./owner-net-ledger-rules";
+import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as format from "./format";
 import * as statementFormat from "./statement-format";
@@ -445,9 +447,26 @@ test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant 
   }
 });
 
+async function renderPreview(input: typeof row & { directRent: string }, locale: i18n.Locale, prepay = "0") {
+  const ownerId = "00000000-0000-4000-8000-000000000011";
+  const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(source("src/app/m/statements/preview/page.tsx"), {
+    "next/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
+    "@/i18n": i18n, "@/i18n/billing-preview": billingPreview,
+    "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/session": { getSession: async () => ({...actor, locale}) },
+    "@/server/perms": {can: () => false},
+    "@/components/ui": {PageHeader: () => null}, "@/components/dialogs": {PreviewGenerateForm: () => null},
+    "@/server/queries": {statementRoster: async () => [{owner_id:ownerId,period_start:"2026-10-01"}]},
+    "@/server/statement-preview": {statementPreview: async () => ({
+      ...input, start:input.period_start, end:input.period_end, directRent:BigInt(input.directRent), payouts:BigInt(input.payouts),
+      expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments:[],
+    })},
+  }).default;
+  return renderToStaticMarkup(await Preview({searchParams:Promise.resolve({owner:ownerId,month:"2026-10"})}));
+}
+
 // Spec-Change: Design 2026-12-10 R1-STMT :149/:150/:209
 test("CALC-1b / MGT-60-AC3: preview, issued document, owner report, B014 and PDF share the approved labels", async () => {
-  const ownerId = "00000000-0000-4000-8000-000000000011";
   const directRow = { ...row, opening: "0", rent: "20000", directRent: "10000", other: "0", fee: "0", expenses: "0", payouts: "5000", closing: "15000" };
   for (const locale of ["zh-TW", "en"] as const) {
     const t = i18n.makeT(locale);
@@ -469,20 +488,7 @@ test("CALC-1b / MGT-60-AC3: preview, issued document, owner report, B014 and PDF
     const ownerHtml = renderToStaticMarkup(<OwnerReportView data={report} locale={locale} />);
     assert.ok(ownerHtml.includes(directLabel));
     assert.ok(ownerHtml.includes(payoutLabel));
-    const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(source("src/app/m/statements/preview/page.tsx"), {
-      "next/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
-      "@/i18n": i18n, "@/i18n/billing-preview": billingPreview,
-      "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
-      "@/server/session": { getSession: async () => ({...actor, locale}) },
-      "@/server/perms": {can: () => false},
-      "@/components/ui": {PageHeader: () => null}, "@/components/dialogs": {PreviewGenerateForm: () => null},
-      "@/server/queries": {statementRoster: async () => [{owner_id:ownerId,period_start:"2026-10-01"}]},
-      "@/server/statement-preview": {statementPreview: async () => ({
-        ...directRow, start:"2026-10-01",end:"2026-10-31",directRent:BigInt(10000),payouts:BigInt(5000),
-        expenseTotal:BigInt(0), propertyAmounts:[],payments:[],
-      })},
-    }).default;
-    const preview = renderToStaticMarkup(await Preview({searchParams:Promise.resolve({owner:ownerId,month:"2026-10"})}));
+    const preview = await renderPreview(directRow, locale);
     assert.ok(preview.includes(`<dt>${directLabel}</dt><dd>${fmt("10000")}</dd>`));
     assert.ok(preview.includes(`<dt>${payoutLabel}</dt><dd>${fmt("5000")}</dd>`));
     const pdfDoc = buildStatementPdf({...directRow,orgId:"org",ownerName:"Owner",periodStart:"2026-10-01",
@@ -495,3 +501,84 @@ test("CALC-1b / MGT-60-AC3: preview, issued document, owner report, B014 and PDF
     assert.equal(ownerNetLedgerCopy(locale).lines.payouts,payoutLabel);
   }
 });
+
+function tableRows(html: string) {
+  const table = html.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1] ?? "";
+  return [...table.matchAll(/<tr[^>]*><td>(.*?)<\/td><td[^>]*>(.*?)<\/td><\/tr>/g)]
+    .map(([, label, value]) => [label, value.replace(/<[^>]+>/g, "")]);
+}
+
+for (const locale of ["zh-TW", "en"] as const) {
+  test(`CALC-S3 / MGT-60-AC1, MGT-27: preview, document, O-RPT, PDF and B014 latest/history in ${locale}`, async () => {
+    const t = i18n.makeT(locale), Document = document.StatementDocument;
+    const labels = locale === "zh-TW"
+      ? ["期初", "租金", "代收水電及其他費用", "屋主直收", "管理費", "代墊", "公司已匯給屋主", "應匯（期末）"]
+      : ["Opening", "Rent", "Utilities and other charges", "Rent paid directly to the owner (shown only)",
+        "Management fee", "Advances", "Recorded company-to-owner transfers", "Amount to transfer (closing balance)"];
+    const values = ["−NT$2", "NT$300", "NT$170", "NT$77", "NT$60", "NT$340", "−NT$3", "NT$71"];
+    const expected = labels.map((label,i) => [label,values[i]]);
+    const current = { ...row, opening:"-200", rent:"30000", other:"17000", directRent:"7700", fee:"6000",
+      expenses:"34000", payouts:"-300", closing:"7100", calculationPolicy:"calc-s3-v1" };
+    const preview = await renderPreview(current,locale);
+    assert.deepEqual([...preview.matchAll(/<dt>(.*?)<\/dt><dd>(.*?)<\/dd>/g)].map(m=>m.slice(1)), expected);
+    const html = renderToStaticMarkup(<Document v2 t={t} locale={locale} row={current} />);
+    assert.deepEqual(tableRows(html),expected);
+    assert.doesNotMatch(html,/statement-net|statement-formula|owner-owes/);
+    const data = await model({statementDetail: async () => ({statement:current,lines:[]}), ownerStatementRentSource: async () => null})
+      .loadOwnerReport({...actor,locale},undefined);
+    const { OwnerReportView } = ui();
+    assert.deepEqual(tableRows(renderToStaticMarkup(<OwnerReportView data={data} locale={locale} />)),expected);
+    const pdf = buildStatementPdf({...current,orgId:"org",ownerName:"Owner",periodStart:row.period_start,
+      periodEnd:row.period_end,lines:[],addresses:[],audience:"owner"},locale,"gregorian",t);
+    assert.deepEqual(pdf.blocks.flatMap(b=>b.kind==="rows" ? b.rows.map(r=>[r.label,r.value]) : []),expected);
+    assert.doesNotMatch(JSON.stringify(pdf),/period net|本期淨額/i);
+
+    const version = (version_no: number, calculationPolicy?: string, other = 17000) => ({
+      id:"v"+version_no, version_no, actor_user_id:"u", actor_name:null, created_at:"t", reason:"fix",
+      snapshot:buildSnapshot({
+        opening:BigInt(-200), companyRent:BigInt(30000), otherIncome:BigInt(other), directRent:BigInt(7700),
+        managementFee:BigInt(6000), expenses:BigInt(other ? 34000 : 24000), payouts:BigInt(-300), prepayDraws:BigInt(0),
+      }, {currency:"TWD", periodStart:row.period_start, periodEnd:row.period_end, statementId:row.id,
+        calculationFingerprint:"f", calculationPolicy}),
+    });
+    const latest = version(5,"calc-s3-v1");
+    const view = ledgerPanelView({latest,versions:[latest,version(4,"calc-s3-v1",0),version(3,"calc-s1-v1"),version(2)],
+      currency:"TWD",minorUnit:2,canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null}},
+    {statementId:row.id,locale});
+    const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
+      "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":{ownerNetLedgerCopy}, "@/server/owner-net-ledger-actions":{},
+    });
+    const panel = renderToStaticMarkup(<OwnerNetLedgerPanel view={view} locale={locale} negativeLabel={t("owner_owes")} />);
+    assert.deepEqual(tableRows(panel),expected);
+    const history = [...panel.matchAll(/<ul>(.*?)<\/ul>/g)].map(m=>[...m[1].matchAll(/<li>(.*?)<\/li>/g)].map(li=>li[1]));
+    const sep = locale === "zh-TW" ? "：" : ": ";
+    assert.deepEqual(history[3],expected.map(pair=>pair.join(sep)));
+    assert.deepEqual(history[2],expected.filter(([label])=>label!==labels[2])
+      .map(([label,value])=>label+sep+(label===labels[7] ? "NT$1" : label===labels[5] ? "NT$240" : value)));
+    const legacy = ownerNetLedgerCopy(locale);
+    for (const old of history.slice(0,2)) {
+      assert.ok(old[2].startsWith(legacy.lines.direct_rent+sep));
+      assert.equal(old[3],legacy.lines.other_income+sep+"NT$170");
+      assert.ok(old.at(-1)?.startsWith(legacy.net+sep));
+    }
+    for (const calculationPolicy of [undefined,"calc-s1-v1"]) {
+      const old = renderToStaticMarkup(<Document t={t} locale={locale} row={{...current,calculationPolicy}} />);
+      assert.ok(old.includes(t("i_other_income")));
+      assert.ok(!old.includes(labels[2]));
+      assert.ok(old.includes("statement-formula"));
+    }
+  });
+
+  test(`MGT-60-AC1: optional rows use exact minor units, transfers always appear in ${locale}`, async () => {
+    const input = {...row, directRent:"0", other:"0", payouts:"0", closing:"1390000", calculationPolicy:"calc-s3-v1"};
+    const preview = await renderPreview(input,locale);
+    const t = i18n.makeT(locale);
+    for (const key of ["i_stmt_direct_rent","i_stmt_collected_charges","i_stmt_prepay_draws"]) assert.ok(!preview.includes(t(key)));
+    assert.ok(preview.includes(`<dt>${t("i_payouts")}</dt><dd>NT$0</dd>`));
+    const tiny = await renderPreview({...input,other:"1",directRent:"1",closing:"1390001"},locale,"1");
+    const labels = [...tiny.matchAll(/<dt>(.*?)<\/dt>/g)].map(m=>m[1]);
+    assert.deepEqual(labels.slice(2,8),["i_stmt_collected_charges","i_stmt_direct_rent","i_fee","i_stmt_advances",
+      "i_stmt_prepay_draws","i_payouts"].map(k=>t(k)));
+    assert.match(labels[6], /非現金|non-cash/);
+  });
+}

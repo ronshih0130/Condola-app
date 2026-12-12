@@ -42,11 +42,11 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
             <tbody>
               {latest.lines.map((line) => (
                 <tr key={line.key} className={line.affectsBalance ? undefined : 'muted'}>
-                  <td>{t.lines[line.key] ?? line.key}</td>
+                  <td>{line.label ?? t.lines[line.key] ?? line.key}</td>
                   <td className="num">{line.amount}</td>
                 </tr>
               ))}
-              <tr><td>{latest.negative ? negativeLabel : t.net}</td><td className="num">{latest.net}</td></tr>
+              {latest.net !== null && <tr><td>{latest.negative ? negativeLabel : t.net}</td><td className="num">{latest.net}</td></tr>}
             </tbody>
           </table>
           {latest.negative && <p className="small" data-testid="owner-net-negative-note">{t.negativeNote}</p>}
@@ -64,8 +64,8 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
               <td>{v.versionNo === 1 ? t.original : t.version(v.versionNo)}</td><td>{v.createdAt}</td><td>{v.actor ?? t.staffActor}</td>
               <td>{v.reason ?? '—'}{v.breakdown && (
                 <details><summary>{t.breakdown}</summary>
-                  <ul>{v.breakdown.lines.map((line) => <li key={line.key}>{t.lines[line.key] ?? line.key}{locale === "zh-TW" ? "：" : ": "}{line.amount}</li>)}
-                    <li>{v.breakdown.negative ? negativeLabel : t.net}{locale === "zh-TW" ? "：" : ": "}{v.breakdown.net}</li></ul>
+                  <ul>{v.breakdown.lines.map((line) => <li key={line.key}>{line.label ?? t.lines[line.key] ?? line.key}{locale === "zh-TW" ? "：" : ": "}{line.amount}</li>)}
+                    {v.breakdown.net !== null && <li>{v.breakdown.negative ? negativeLabel : t.net}{locale === "zh-TW" ? "：" : ": "}{v.breakdown.net}</li>}</ul>
                 </details>)}</td>
             </tr>
           ))}

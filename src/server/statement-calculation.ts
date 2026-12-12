@@ -6,7 +6,7 @@ import { FlowError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { monthBounds } from "./money";
 import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
-import { allocateStatementOffsets, CALC_S1_POLICY, type Offset } from "./statement-offsets";
+import { allocateStatementOffsets, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
 import { selectStatementAccountingFacts, type PreviousStatementClosing } from "./statement-opening";
 
 type Property = { property_id: string; ownership_id: string; effective_from: string; effective_to: string | null; currency: string; name: string; owner_version: string; property_version: string };
@@ -22,10 +22,11 @@ type Rule = { id: string; agreement_id: string; agreement_version: string; versi
 export type StatementCalculation = {
   orgId: string; ownerContactId: string; start: string; end: string; currency: string;
   properties: Property[]; payments: Array<Payment & { collector: "company" | "owner_direct"; allocations: Array<Allocation & { attributed: { rent: bigint; utility: bigint; deposit: bigint; other: bigint }; residual: bigint }>; unallocated: bigint }>;
-  calculationPolicy: string; feeOffset: Offset; grossExpenses: bigint; netInput: OwnerNetInput;
-  expenses: Array<Expense & Offset>; rule: Rule | null; previous: PreviousStatementClosing | null;
+  calculationPolicy: typeof CALC_S3_POLICY; feeOffset: Offset; grossExpenses: bigint; netInput: OwnerNetInput;
+  expenses: Array<Expense & AdvanceOffset>; rule: Rule | null; previous: PreviousStatementClosing | null;
   propertyAmounts: Array<{ propertyId: string; name: string; rent: bigint; directRent: bigint; utility: bigint; other: bigint }>;
-  rent: bigint; directRent: bigint; other: bigint; fee: bigint; expenseTotal: bigint; payouts: bigint; opening: string; closing: string; fingerprint: string;
+  rent: bigint; directRent: bigint; companyUtility: bigint; companyOther: bigint; other: bigint;
+  fee: bigint; expenseTotal: bigint; payouts: bigint; opening: string; closing: string; fingerprint: string;
 };
 
 // B-014 / MGT-25. Restrict invoices first, then run the income report's
@@ -142,7 +143,11 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
     payments.push({ ...payment, collector:collectors[payment.id], allocations, unallocated: BigInt(payment.amount_minor) - allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount_minor), zero) });
   }
   const propertyAmounts = [...buckets.values()];
-  const rent = propertyAmounts.reduce((s,p) => s+p.rent,zero), directRent = propertyAmounts.reduce((s,p)=>s+p.directRent,zero), other = propertyAmounts.reduce((s,p) => s+p.utility+p.other,zero);
+  const rent = propertyAmounts.reduce((s,p) => s+p.rent,zero);
+  const directRent = propertyAmounts.reduce((s,p) => s+p.directRent,zero);
+  const companyUtility = propertyAmounts.reduce((s,p) => s+p.utility,zero);
+  const companyOther = propertyAmounts.reduce((s,p) => s+p.other,zero);
+  const other = companyUtility + companyOther;
   const sources = await many<Expense>(client, `
     SELECT id::text,xmin::text AS version,amount_minor::text,description,category,
            property_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
@@ -152,7 +157,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   // Preserve B014's existing registered-rent fee basis and minor-unit rounding.
   // CALC-S2 is separate; direct rent is not cash held by the management company.
   const assessedFee = rule ? managementFeeBig(rule, rent + directRent) : zero;
-  const offsets = allocateStatementOffsets(rent, assessedFee, sources);
+  const offsets = allocateStatementOffsets(rent, assessedFee, sources, companyUtility);
   const payoutTotal = await one<{ amount: string }>(
     client,
     `SELECT coalesce(sum(e.amount_minor),0)::text AS amount
@@ -171,8 +176,8 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
     managementFee: offsets.fee, expenses: offsets.expenseTotal, payouts, prepayDraws: zero,
   };
   const closing = computeOwnerNet(netInput).closing.toString();
-  const data = { orgId, ownerContactId, start:bounds.start, end:bounds.end, currency, properties, payments, rule, previous,
-    propertyAmounts, rent, directRent, other, calculationPolicy: CALC_S1_POLICY, ...offsets, payouts, opening, closing, netInput };
+  const data: Omit<StatementCalculation, "fingerprint"> = { orgId, ownerContactId, start:bounds.start, end:bounds.end, currency, properties, payments, rule, previous,
+    propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, payouts, opening, closing, netInput };
   // Canonical decimal strings for JSON/fingerprint only, never floating point.
   const serializable = JSON.parse(JSON.stringify(data,(_,v)=>typeof v==="bigint" ? v.toString() : v));
   return { ...data, fingerprint:createHash("sha256").update(stableStringify(serializable)).digest("hex") };

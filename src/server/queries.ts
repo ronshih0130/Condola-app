@@ -1090,6 +1090,7 @@ export async function statementDetail(session: Session, id: string) {
       opening: string;
       rent: string;
       directRent: string | null;
+      calculationPolicy: string | null;
       other: string;
       fee: string;
       expenses: string;
@@ -1101,6 +1102,7 @@ export async function statementDetail(session: Session, id: string) {
       `SELECT s.id::text, c.display_name AS owner_name, s.period_start::text, s.period_end::text, s.currency,
               s.opening_balance_minor::text AS opening, s.rent_received_minor::text AS rent,
               s.direct_rent_minor::text AS "directRent",
+              s.fee_rule_snapshot->>'calculation_policy' AS "calculationPolicy",
               s.other_income_minor::text AS other, s.management_fee_minor::text AS fee,
               s.expenses_minor::text AS expenses, s.payouts_minor::text AS payouts,
               s.closing_balance_minor::text AS closing, s.status::text

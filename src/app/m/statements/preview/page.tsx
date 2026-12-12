@@ -7,7 +7,7 @@ import { PreviewGenerateForm } from "@/components/dialogs";
 import { statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { can } from "@/server/perms";
-import { statementSignedMoney } from "@/server/statement-format";
+import { s3StatementRows, statementSignedMoney } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { statementPreview } from "@/server/statement-preview";
 
@@ -47,7 +47,13 @@ export default async function StatementPreviewPage({
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <div data-testid="statement-amount-preview">
             <p>{copy.period}{session.locale === "zh-TW" ? "：" : ": "}{preview.start} – {preview.end} · {preview.currency}</p>
-            <dl>{([[copy.opening,preview.opening],[copy.rent,preview.rent],...(preview.directRent !== BigInt(0) ? [[t("i_stmt_direct_rent"),preview.directRent] as const] : []),[copy.other,preview.other],[copy.fee,preview.fee],[copy.expenses,preview.expenseTotal],...(preview.payouts !== BigInt(0) ? [[t("i_payouts"),preview.payouts] as const] : []),[copy.closing,preview.closing]] as const).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{statementSignedMoney(value,preview.currency,session.locale)}</dd></div>)}</dl>
+            <dl>{s3StatementRows({
+              ...preview, expenses: preview.expenseTotal, prepayDraws: preview.netInput.prepayDraws,
+            }, session.locale).map(line => (
+              <div key={line.key} className={line.affectsBalance ? undefined : "muted"}>
+                <dt>{line.label}</dt><dd>{line.amount}</dd>
+              </div>
+            ))}</dl>
             <h3>{copy.property}</h3><ul>{preview.propertyAmounts.map((p) => <li key={p.propertyId}>{p.name}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(p.rent+p.utility+p.other,preview.currency,session.locale)}</li>)}</ul>
             <p>{exceptions.deposit}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.allocations.reduce((subtotal,a) => subtotal+a.attributed.deposit,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>
             <p>{exceptions.residual}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.unallocated+p.allocations.reduce((subtotal,a) => subtotal+a.residual,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>

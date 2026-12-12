@@ -37,8 +37,7 @@ function withCalc1bStatementQueriesEdits(text: string): string {
     // CALC-S1: retain property/lock links, suppress zero-applied expense detail only.
     ["WHERE statement_id = $1", "WHERE statement_id = $1 AND org_id = $2 AND (line_type <> 'expense' OR amount_minor <> 0)"],
     ["      [id],", "      [id, session.orgId],"],
-  ] as const;
-  const pdfEdits = [
+    // CALC-S3: both readers project only the policy, never the full fee rule.
     ["      directRent: string | null;", "      directRent: string | null;\n      calculationPolicy: string | null;"],
     ['s.direct_rent_minor::text AS "directRent",', 's.direct_rent_minor::text AS "directRent",\n              s.fee_rule_snapshot->>\'calculation_policy\' AS "calculationPolicy",'],
   ] as const;
@@ -49,8 +48,7 @@ function withCalc1bStatementQueriesEdits(text: string): string {
     const end = text.indexOf("\n}", start);
     if (end < 0) throw new Error(`CALC-1b missing end of ${name}`);
     const before = text.slice(start, end);
-    const expected = name === "statementPdfSource" ? [...edits, ...pdfEdits] : edits;
-    const after = expected.reduce<string>((out, [from, to]) => {
+    const after = edits.reduce<string>((out, [from, to]) => {
       if (out.split(from).length !== 2) throw new Error(`CALC-1b ${name} edit must apply exactly once`);
       return out.replace(from, to);
     }, before);

@@ -178,6 +178,19 @@ const C2_RENT_RECEIVED: Record<string, string> = {
   i_fee_hybrid: "實收租金 {pct}%，最低 {amount}",
   i_w20: "屋主月結報表：實收租金、管理費、代墊支出、應付屋主。",
 };
+// RD-03 / MGT-60-AC1 authorizes this one complete statement label.
+function approvedCollectedCharges(file: string, key: string, value: string) {
+  return file === "src/i18n/zh-TW.json" && key === "i_stmt_collected_charges" && value === "代收水電及其他費用";
+}
+
+test("RD-03 limits the 代收 exception to one exact Traditional Chinese statement label", () => {
+  const file = "src/i18n/zh-TW.json", key = "i_stmt_collected_charges", label = "代收水電及其他費用";
+  assert.ok(approvedCollectedCharges(file, key, label));
+  assert.equal(approvedCollectedCharges("src/i18n/en.json", key, label), false);
+  assert.equal(approvedCollectedCharges(file, "i_other_income", label), false);
+  assert.equal(approvedCollectedCharges(file, key, label + "代收"), false);
+});
+
 function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
@@ -188,6 +201,7 @@ function hitsFor(words: string[]) {
       for (const [key, value] of Object.entries(data)) {
         const rendered = String(value);
         for (const word of words) {
+          if (word === "代收" && approvedCollectedCharges(rel, key, rendered)) continue;
           if (word === "收租" && rel === "src/i18n/zh-TW.json" && C2_RENT_RECEIVED[key] === rendered) continue;
           if (rendered.includes(word)) hits.push(`${rel} ${key}: ${word}`);
         }

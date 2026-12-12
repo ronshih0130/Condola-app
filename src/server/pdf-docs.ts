@@ -1,7 +1,7 @@
 import { dictionary, type Locale, type T } from "@/i18n";
 import type { PdfBlock, PdfDocument, PdfRow } from "@/lib/pdf-document";
 import { formatDate } from "@/server/format";
-import { moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
+import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import { CALC_S1_POLICY } from "./statement-offsets";
 import { renderOfficialLease } from "@/server/official-lease";
 import { can } from "@/server/perms";
@@ -57,6 +57,7 @@ export type StatementPdfSource<T = number> = {
   opening: T;
   rent: T;
   directRent?: T | null;
+  prepayDraws?: T;
   calculationPolicy?: string | null;
   other: T;
   fee: T;
@@ -108,61 +109,58 @@ export function buildLeasePdf(source: LeasePdfSource, t: T): PdfDocument {
 
 export function buildStatementPdf(source: StatementPdfSource<number | string | bigint>, locale: Locale, calendar: CalendarMode, t: T): PdfDocument {
   const dict = dictionary(locale);
-  const figures = ownerSettlementBig({
-    opening: source.opening,
-    rent: source.rent,
-    other: source.other,
-    fee: source.fee,
-    expenses: source.expenses,
-    payouts: source.payouts,
-    closing: source.closing,
-  });
   const money = (minor: bigint) => moneyLabel(minor, source.currency, locale);
   const signed = (minor: bigint) => statementSignedMoney(minor, source.currency, locale);
-  // Preserve untagged PDFs. The S1 cap can leave just a credit visible.
-  const expenseMoney = source.calculationPolicy === CALC_S1_POLICY ? signed : money;
-  const periodNet = statementPeriodNetBig(figures);
-  const directRent = BigInt(source.directRent ?? 0);
-  const rows: PdfRow[] = [
-    { label: t("i_stmt_opening"), value: signed(figures.opening) },
-    { label: t("i_rent_received"), value: money(figures.rent) },
-    ...(directRent !== BigInt(0) ? [{ label: t("i_stmt_direct_rent"), value: signed(directRent) }] : []),
-    { label: t("i_other_income"), value: money(figures.other) },
-    { label: t("i_fee"), value: money(figures.fee) },
-    { label: t("i_expenses"), value: expenseMoney(figures.expenses) },
-  ];
-  if (figures.payouts !== BigInt(0)) {
-    rows.push({ label: t("i_payouts"), value: signed(figures.payouts) });
-  }
-  if (periodNet < 0) {
-    rows.push({ label: t("owner_owes"), value: signed(periodNet) });
-  } else {
-    rows.push({ label: t("i_net_owner"), value: money(periodNet) });
-  }
-  rows.push({ label: t("i_stmt_closing"), value: signed(figures.closing) });
+  const s3 = isS3Statement(source.calculationPolicy);
+  const expenseMoney = s3 || source.calculationPolicy === CALC_S1_POLICY ? signed : money;
   const blocks: PdfBlock[] = [];
   const addresses = source.addresses.map((address) => address.trim()).filter(Boolean);
   if (addresses.length) {
     blocks.push({ kind: "text", heading: "", lines: addresses.map((address) => `${t("i_address")}：${address}`) });
   }
-  blocks.push({ kind: "rows", heading: "", rows });
-  blocks.push({
-    kind: "text",
-    heading: "",
-    lines: [
-      t("i_stmt_formula", {
-        opening: signed(figures.opening),
-        net: signed(periodNet),
-        closing: signed(figures.closing),
-      }),
-    ],
-  });
-  if (periodNet < 0) {
+  if (s3) {
+    const rows = s3StatementRows(source, locale).map(line => ({ label: line.label, value: line.amount }));
+    blocks.push({ kind: "rows", heading: "", rows });
+  } else {
+    const figures = ownerSettlementBig(source);
+    const periodNet = statementPeriodNetBig(figures);
+    const directRent = BigInt(source.directRent ?? 0);
+    const rows: PdfRow[] = [
+      { label: t("i_stmt_opening"), value: signed(figures.opening) },
+      { label: t("i_rent_received"), value: money(figures.rent) },
+      ...(directRent !== BigInt(0) ? [{ label: t("i_stmt_direct_rent"), value: signed(directRent) }] : []),
+      { label: t("i_other_income"), value: money(figures.other) },
+      { label: t("i_fee"), value: money(figures.fee) },
+      { label: t("i_expenses"), value: expenseMoney(figures.expenses) },
+    ];
+    if (figures.payouts !== BigInt(0)) {
+      rows.push({ label: t("i_payouts"), value: signed(figures.payouts) });
+    }
+    if (periodNet < 0) {
+      rows.push({ label: t("owner_owes"), value: signed(periodNet) });
+    } else {
+      rows.push({ label: t("i_net_owner"), value: money(periodNet) });
+    }
+    rows.push({ label: t("i_stmt_closing"), value: signed(figures.closing) });
+    blocks.push({ kind: "rows", heading: "", rows });
     blocks.push({
       kind: "text",
       heading: "",
-      lines: [t("i_stmt_negative", { amount: signed(periodNet) })],
+      lines: [
+        t("i_stmt_formula", {
+          opening: signed(figures.opening),
+          net: signed(periodNet),
+          closing: signed(figures.closing),
+        }),
+      ],
     });
+    if (periodNet < 0) {
+      blocks.push({
+        kind: "text",
+        heading: "",
+        lines: [t("i_stmt_negative", { amount: signed(periodNet) })],
+      });
+    }
   }
   const visibleLines = source.lines.filter(line => line.lineType !== "expense" || BigInt(line.amount) !== BigInt(0));
   if (visibleLines.length) {

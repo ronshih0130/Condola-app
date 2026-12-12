@@ -1,9 +1,10 @@
+import { isS3Statement, s3StatementRows } from "./statement-format";
 import { computeOwnerNet, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { ownerNetLedgerView } from "./owner-net-ledger";
 
 type Ledger = NonNullable<Awaited<ReturnType<typeof ownerNetLedgerView>>>;
-export type LedgerPanelLine = { key: string; amount: string; affectsBalance: boolean };
-export type LedgerBreakdown = { lines: LedgerPanelLine[]; net: string; negative: boolean; reconciles: boolean; hasDirectRent: boolean };
+export type LedgerPanelLine = { key: string; label?: string; amount: string; affectsBalance: boolean };
+export type LedgerBreakdown = { lines: LedgerPanelLine[]; net: string | null; negative: boolean; reconciles: boolean; hasDirectRent: boolean };
 export type LedgerPanelView = {
   statementId: string;
   latest: (LedgerBreakdown & { versionNo: number }) | null;
@@ -32,6 +33,15 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
   const breakdown = (snapshot: unknown): LedgerBreakdown | null => {
     if (!reconcileSnapshot(snapshot)) return null;
     const s = snapshot as Record<string, string>, n = (k: string) => BigInt(s[k]);
+    // Each correction selects its own layout, independently of the base issue.
+    if (isS3Statement(s.calculation_policy)) {
+      const lines = s3StatementRows({
+        currency: ledger.currency, opening: s.opening_minor, rent: s.company_rent_minor, other: s.other_income_minor,
+        directRent: s.direct_rent_minor, fee: s.management_fee_minor, expenses: s.expenses_minor,
+        prepayDraws: s.prepay_draws_minor, payouts: s.payouts_minor, closing: s.closing_minor,
+      }, input.locale === "zh-TW" ? "zh-TW" : "en");
+      return { lines, net: null, negative: false, reconciles: true, hasDirectRent: n("direct_rent_minor") !== BigInt(0) };
+    }
     const result = computeOwnerNet({
       opening: n("opening_minor"), companyRent: n("company_rent_minor"), directRent: n("direct_rent_minor"),
       otherIncome: n("other_income_minor"), managementFee: n("management_fee_minor"), expenses: n("expenses_minor"),

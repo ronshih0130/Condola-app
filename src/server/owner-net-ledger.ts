@@ -25,7 +25,7 @@ export async function ownerNetLedgerEnabled(client: Client, orgId: string, key: 
 type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; issued_at: string | null; issued_by: string | null; issued_by_name: string | null };
 export type VersionView = { id: string; version_no: number; reason: string; actor_user_id: string; actor_name: string | null; created_at: string; snapshot: OwnerNetSnapshot };
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
-export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string };
+export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string };
 const unavailable = { state: "unavailable" as const };
 function validSession(s: Session) { return !s.needsSandbox && [s.userId,s.orgId].every(isUuid) && ["live","sandbox"].includes(s.environment); }
 function writer(s: Session) { return validSession(s) && s.kind === "staff" && can(s,"stmt.generate"); }
@@ -65,7 +65,7 @@ async function calculateSnapshot(client: Client, session: Session, statement: St
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
   const snapshot = buildSnapshot(calc.netInput, {
     currency:statement.currency, periodStart:statement.period_start, periodEnd:statement.period_end,
-    statementId:statement.id, calculationFingerprint:calc.fingerprint,
+    statementId:statement.id, calculationFingerprint:calc.fingerprint, calculationPolicy:calc.calculationPolicy,
   });
   return { snapshot, calc };
 }
@@ -90,6 +90,11 @@ export async function recordStatementVersion(session: Session, input: RecordStat
         if (prior) return prior.statement_id === statement.id && prior.reason === input.reason && prior.actor_user_id === session.userId
           ? {state:"recorded" as const,versionId:prior.id} : unavailable;
         const { snapshot, calc } = await calculateSnapshot(client,session,statement);
+        // MGT-27 / RD-02: a recategorized expense can change the offset base
+        // after issue. Check any pending preview before admitting a new version.
+        if (input.previewFingerprint !== undefined && input.previewFingerprint !== calc.fingerprint) {
+          return {state:"preview_changed" as const};
+        }
         if (!reconcileSnapshot(snapshot)) return {state:"unchanged_identity_error" as const};
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
           [statement.id,input.requestId,input.reason,JSON.stringify(snapshot)]);
