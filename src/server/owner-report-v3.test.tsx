@@ -391,6 +391,8 @@ test("MGT-156-AC5: the list reader's attribution and completeness are byte-ident
   const cte = (text: string) => text.slice(text.indexOf("WITH attributed_lines AS ("), text.indexOf("\n       )", text.indexOf("WITH attributed_lines AS (")) + 9);
   // The list adds exactly three read-only columns; everything else in the CTE is the reviewed source reader's.
   assert.equal(cte(mine).replace("                p.paid_on, p.currency, p.source,\n", ""), cte(rent));
+  // CALC-S1: neither applied deductions nor retained zero expense links are rent.
+  assert.match(cte(mine), /JOIN owner_statement_lines sl ON sl\.statement_id=s\.id AND sl\.org_id=s\.org_id AND sl\.line_type='rent'/);
   const complete = (text: string) => text.slice(text.indexOf("(count(line_id)>0"), text.indexOf("AS complete") + "AS complete".length);
   assert.equal(complete(mine), complete(rent));
 });

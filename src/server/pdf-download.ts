@@ -125,6 +125,7 @@ export async function statementPdfForSession(session: Session, id: string) {
       opening: statement.opening,
       rent: statement.rent,
       directRent: statement.directRent,
+      calculationPolicy: statement.calculationPolicy,
       other: statement.other,
       fee: statement.fee,
       expenses: statement.expenses,

@@ -7,6 +7,7 @@ import { confirmPayment, generateStatement, reversePayment } from "./domain";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
+import { recordOwnerTransfer } from "./owner-transfers";
 import { selectStatementOpening } from "./statement-opening";
 import { statementPreview } from "./statement-preview";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -71,6 +72,16 @@ async function expense(f: Fixture, month: string, amount: string) {
   await db.query(`INSERT INTO expenses(org_id,property_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status)
     VALUES($1,$2,'other','USD',$3::bigint,($4||'-12')::date,'owner','owner','approved')`,[ORG_ID,f.property,amount,month]);
 }
+// Spec-Change: CALC-S1. Keep the negative and exact-balance fixtures via
+// real payouts. An unfunded expense alone can no longer reduce opening.
+async function payout(f: Fixture, month: string, amount: string) {
+  await flag("owner_transfers",true);
+  const result = await recordOwnerTransfer(admin, {
+    requestId:randomUUID(), propertyId:f.property, ownerId:f.owner, amount,
+    effectiveDate:month+"-15", reference:"Opening fixture", expectedCurrency:"USD", expectedMinorUnit:2,
+  }, {userId:admin.userId,orgId:admin.orgId,liveOrgId:admin.liveOrgId,environment:admin.environment});
+  assert.equal(result.state,"recorded");
+}
 async function preview(f: Fixture, month: string, staff=admin) {
   const result = await statementPreview(staff,f.owner,month);
   assert.ok(result);
@@ -106,7 +117,9 @@ test("J7.7: real reversal and B014 correction carry into new preview, issue and 
   assert.equal(v2.version_no,2);
   assert.equal(v2.snapshot.closing_minor,"0");
   await expense(f,dec,"150");
+  await payout(f,dec,"1.50");
   const p=await preview(f,dec);
+  assert.deepEqual([p.expenses[0].open,p.expenseTotal,p.payouts],[BigInt(150),BigInt(0),BigInt(150)]);
   assert.equal(p.opening,"0"); assert.equal(p.closing,"-150");
   assert.equal(p.previous?.id,november); assert.equal(p.previous?.version_id,v2.id);
   const december=await issue(f,dec);
@@ -116,18 +129,18 @@ test("J7.7: real reversal and B014 correction carry into new preview, issue and 
   assert.equal(decemberVersion.snapshot.closing_minor,p.closing);
   assert.deepEqual(await stored(november),{opening:"0",closing:"16000"});
   // D9: a later correction must not cascade into already issued December.
-  await expense(f,nov,"50");
+  await payout(f,nov,"0.50");
   await correction(november);
   assert.deepEqual(await stored(december),{opening:"0",closing:"-150"});
 });
 
 test("latest version v3 wins, including with owner_net_ledger OFF (D8), and manager preview works",async()=>{
   const f=await fixture(), november=await seedStatement(f,nov,"10");
-  await expense(f,nov,"100");
+  await payout(f,nov,"1");
   const v2=await correction(november);
   assert.equal(v2.version_no,2);
   assert.equal((await preview(f,dec)).opening,"-100");
-  await expense(f,nov,"20");
+  await payout(f,nov,"0.20");
   const v3=await correction(november);
   assert.equal(v3.version_no,3);
   assert.equal(v3.snapshot.closing_minor,"-120");
@@ -144,7 +157,7 @@ test("latest version v3 wins, including with owner_net_ledger OFF (D8), and mana
   // Legacy issue with both flags OFF also reads corrected history directly.
   const legacy=await fixture(), prior=await seedStatement(legacy,nov,"20");
   await flag("owner_net_ledger",true);
-  await expense(legacy,nov,"50");
+  await payout(legacy,nov,"0.50");
   assert.equal((await correction(prior)).snapshot.closing_minor,"-50");
   await flag("owner_net_ledger",false);
   await flag("billing_previews",false);
@@ -163,6 +176,7 @@ test("D10 correction after preview refuses issue, writes nothing, fresh preview 
     (SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM owner_statement_lines l WHERE org_id=$1) AS lines,
     (SELECT jsonb_agg(to_jsonb(i) ORDER BY id) FROM invoices i WHERE org_id=$1) AS invoices,
     (SELECT count(*) FROM app.b014_statement_versions WHERE org_id=$1) AS versions,
+    (SELECT count(*) FROM app.owner_statement_offsets WHERE org_id=$1) AS offsets,
     (SELECT count(*) FROM audit_log WHERE org_id=$1) AS audit,
     (SELECT count(*) FROM ledger_transactions WHERE org_id=$1) AS ledger,
     (SELECT count(*) FROM notifications WHERE org_id=$1) AS notices`,[ORG_ID])).rows[0];
@@ -228,10 +242,10 @@ test("opening and closing above 2^53 round-trip through preview, issue and B014"
   await seedStatement(f,"2095-10",big);
   const november=await issue(f,nov);
   assert.deepEqual(await stored(november),{opening:big,closing:big});
-  await expense(f,nov,"2");
+  await payout(f,nov,"0.02");
   const v2=await correction(november);
   assert.equal(v2.snapshot.closing_minor,"9007199254740997");
-  await expense(f,dec,"3");
+  await payout(f,dec,"0.03");
   const p=await preview(f,dec);
   assert.equal(p.opening,"9007199254740997");assert.equal(p.closing,"9007199254740994");
   const december=await issue(f,dec);

@@ -1114,8 +1114,8 @@ export async function statementDetail(session: Session, id: string) {
     const lines = await many<{ line_type: string; description: string | null; amount: string }>(
       client,
       `SELECT line_type::text, description, amount_minor::text AS amount
-         FROM owner_statement_lines WHERE statement_id = $1 ORDER BY line_type, description`,
-      [id],
+         FROM owner_statement_lines WHERE statement_id = $1 AND org_id = $2 AND (line_type <> 'expense' OR amount_minor <> 0) ORDER BY line_type, description`,
+      [id, session.orgId],
     );
     return { statement, lines };
   }), requireOrgScope(session), effectiveReadOptions(session));
@@ -1980,6 +1980,7 @@ export async function statementPdfSource(session: Session, id: string) {
       opening: string;
       rent: string;
       directRent: string | null;
+      calculationPolicy: string | null;
       other: string;
       fee: string;
       expenses: string;
@@ -1991,6 +1992,7 @@ export async function statementPdfSource(session: Session, id: string) {
               s.period_start::text AS "periodStart", s.period_end::text AS "periodEnd", s.currency,
               s.opening_balance_minor::text AS opening, s.rent_received_minor::text AS rent,
               s.direct_rent_minor::text AS "directRent",
+              s.fee_rule_snapshot->>'calculation_policy' AS "calculationPolicy",
               s.other_income_minor::text AS other, s.management_fee_minor::text AS fee,
               s.expenses_minor::text AS expenses, s.payouts_minor::text AS payouts,
               s.closing_balance_minor::text AS closing
@@ -2005,9 +2007,9 @@ export async function statementPdfSource(session: Session, id: string) {
       client,
       `SELECT line_type AS "lineType", description, amount_minor::text AS amount
          FROM owner_statement_lines
-        WHERE statement_id = $1
+        WHERE statement_id = $1 AND org_id = $2 AND (line_type <> 'expense' OR amount_minor <> 0)
         ORDER BY line_type, description`,
-      [id],
+      [id, session.orgId],
     );
     return { statement, lines };
   }), requireOrgScope(session), effectiveReadOptions(session));

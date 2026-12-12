@@ -4,6 +4,7 @@ import { tx } from "./db";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import { calculateStatement } from "./statement-calculation";
+import { appendStatementOffsets } from "./statement-offset-history";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { buildSnapshot, reconcileSnapshot, type OwnerNetSnapshot } from "./owner-net-ledger-rules";
@@ -62,9 +63,11 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
 async function calculateSnapshot(client: Client, session: Session, statement: Statement) {
   const calc = await calculateStatement(client,session.orgId,statement.owner_contact_id,statement.period_start.slice(0,7));
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
-  return buildSnapshot({opening:BigInt(calc.opening),companyRent:calc.rent,directRent:calc.directRent,
-    otherIncome:calc.other,managementFee:calc.fee,expenses:calc.expenseTotal,payouts:calc.payouts,prepayDraws:BigInt(0)},
-  {currency:statement.currency,periodStart:statement.period_start,periodEnd:statement.period_end,statementId:statement.id,calculationFingerprint:calc.fingerprint});
+  const snapshot = buildSnapshot(calc.netInput, {
+    currency:statement.currency, periodStart:statement.period_start, periodEnd:statement.period_end,
+    statementId:statement.id, calculationFingerprint:calc.fingerprint,
+  });
+  return { snapshot, calc };
 }
 
 export async function recordStatementVersion(session: Session, input: RecordStatementVersionInput) {
@@ -86,10 +89,11 @@ export async function recordStatementVersion(session: Session, input: RecordStat
           [statement.id,input.requestId])).rows[0];
         if (prior) return prior.statement_id === statement.id && prior.reason === input.reason && prior.actor_user_id === session.userId
           ? {state:"recorded" as const,versionId:prior.id} : unavailable;
-        const snapshot = await calculateSnapshot(client,session,statement);
+        const { snapshot, calc } = await calculateSnapshot(client,session,statement);
         if (!reconcileSnapshot(snapshot)) return {state:"unchanged_identity_error" as const};
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
           [statement.id,input.requestId,input.reason,JSON.stringify(snapshot)]);
+        await appendStatementOffsets(client, statement.id, result.rows[0].id, calc);
         await produceNotificationEvent(client,session.orgId,"statement_version",result.rows[0].id);
         return {state:"recorded" as const,versionId:result.rows[0].id};
       }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read"});

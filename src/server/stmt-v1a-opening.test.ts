@@ -20,7 +20,8 @@ function fixture(prior: typeof previous | null, { admitted = true, stillAdmitted
       assert.match(sql,/rolbypassrls/);
       return {rows:[{admitted:stillAdmitted,bypass,previous:stillAdmitted && bypass ? prior : null,collectors:{}}]};
     }
-    if (sql.includes("FROM public.ledger_transactions")) return {rows:[{amount:"0"}]};
+    // Spec-Change: CALC-S1. Preserve signed subtraction with a payout. No rent funds the expense.
+    if (sql.includes("FROM public.ledger_transactions")) return {rows:[{amount:"2"}]};
     if (/^(SAVEPOINT |RELEASE SAVEPOINT |SET LOCAL ROLE )/.test(sql)) return {rows:[]};
     throw new Error("Unexpected statement query: "+sql);
   }} as unknown as Client;
@@ -31,6 +32,7 @@ test("STMT-V1a: exact opening and closing, including prior version identity in f
   const first = fixture(previous);
   const calc = await calculateStatement(first.client,"org","owner","2095-12");
   assert.equal(calc.opening,"9007199254740993");
+  assert.deepEqual([calc.grossExpenses, calc.expenseTotal, calc.payouts], [BigInt(2),BigInt(0),BigInt(2)]);
   assert.equal(calc.closing,"9007199254740991");
   const changed = await calculateStatement(fixture({...previous,version_id:"v3"}).client,"org","owner","2095-12");
   assert.equal(changed.opening,calc.opening);

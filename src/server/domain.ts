@@ -43,6 +43,7 @@ import { depositAmountMinor, depositMonthsOnHalfStep, twdRentIsWhole } from "@/l
 import { claimIdempotentSubmit, idempotencyLockKey, stableStringify } from "@/idempotency";
 import { typedAddressDisplay } from "@/property-address";
 import { calculateStatement } from "./statement-calculation";
+import { appendStatementOffsets } from "./statement-offset-history";
 import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "./move-in-invoice";
 import { billingPreviewsEnabled } from "./billing-preview-rules";
 import { authorizeOwnerPaymentConfirm, emitPaymentResult, emitQuietPaymentRejection, lockOwnerPaymentResultContext, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
@@ -2731,7 +2732,7 @@ export async function generateStatement(session: Session, input: { ownerContactI
         expenseTotal.toString(),
         calculation.payouts.toString(),
         closing,
-        JSON.stringify(rule ?? { name: null }),
+        JSON.stringify({ ...(rule ?? { name: null }), calculation_policy: calculation.calculationPolicy }),
         session.locale,
         session.userId,
         calculation.directRent.toString(),
@@ -2772,9 +2773,10 @@ export async function generateStatement(session: Session, input: { ownerContactI
       await client.query(
         `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor, expense_id)
          VALUES ($1,$2,$3,'expense',$4,$5,$6)`,
-        [session.orgId, statement.id, expense.property_id, expense.description?.trim() || expense.category, expense.amount_minor, expense.id],
+        [session.orgId, statement.id, expense.property_id, expense.description?.trim() || expense.category, expense.applied.toString(), expense.id],
       );
     }
+    await appendStatementOffsets(client, statement.id, null, calculation);
     await linkStatementInvoices(client, session.orgId, propertyIds);
     return { id: statement.id, earned: rent + other > BigInt(0) };
   }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined).catch((error: unknown) => {

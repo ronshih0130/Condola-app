@@ -34,6 +34,13 @@ function withCalc1bStatementQueriesEdits(text: string): string {
   const edits = [
     ['      rent: string;\n      other: string;', '      rent: string;\n      directRent: string | null;\n      other: string;'],
     ['s.rent_received_minor::text AS rent,\n              s.other_income_minor', 's.rent_received_minor::text AS rent,\n              s.direct_rent_minor::text AS "directRent",\n              s.other_income_minor'],
+    // CALC-S1: retain property/lock links, suppress zero-applied expense detail only.
+    ["WHERE statement_id = $1", "WHERE statement_id = $1 AND org_id = $2 AND (line_type <> 'expense' OR amount_minor <> 0)"],
+    ["      [id],", "      [id, session.orgId],"],
+  ] as const;
+  const pdfEdits = [
+    ["      directRent: string | null;", "      directRent: string | null;\n      calculationPolicy: string | null;"],
+    ['s.direct_rent_minor::text AS "directRent",', 's.direct_rent_minor::text AS "directRent",\n              s.fee_rule_snapshot->>\'calculation_policy\' AS "calculationPolicy",'],
   ] as const;
   for (const name of ["statementDetail", "statementPdfSource"]) {
     const marker = `export async function ${name}(`;
@@ -42,7 +49,8 @@ function withCalc1bStatementQueriesEdits(text: string): string {
     const end = text.indexOf("\n}", start);
     if (end < 0) throw new Error(`CALC-1b missing end of ${name}`);
     const before = text.slice(start, end);
-    const after = edits.reduce<string>((out, [from, to]) => {
+    const expected = name === "statementPdfSource" ? [...edits, ...pdfEdits] : edits;
+    const after = expected.reduce<string>((out, [from, to]) => {
       if (out.split(from).length !== 2) throw new Error(`CALC-1b ${name} edit must apply exactly once`);
       return out.replace(from, to);
     }, before);

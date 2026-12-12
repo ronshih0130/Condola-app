@@ -106,11 +106,22 @@ test("OFF and malformed flags: null view, unavailable actions, no write RPCs or 
 });
 
 test("positive/zero/negative, utilities and deposit exclusion; original financial facts unchanged",async()=>{
-  for (const [cost,closing] of [["0","1050"],["1050","0"],["1051","-1"]]){
+  // Spec-Change: CALC-S1. The 50 in utilities stays in closing. Only a payout can spend it here.
+  for (const [cost,payout,closing] of [["0","0","1050"],["1050","0","50"],["1051","0","50"],["1050","0.50","0"],["1051","0.51","-1"]]){
     const f=await fixture();await payment(f);await payment(f,"0","0","800",true);await payment(f,"2000","200","0",true);if(cost!=="0")await expense(f,cost);
+    if (payout !== "0") {
+      await flag("owner_transfers",true);
+      const transfer = await recordOwnerTransfer(staff,{requestId:randomUUID(),propertyId:f.property,ownerId:f.contact,
+        effectiveDate:"2095-01-15",amount:payout,reference:"B014 cap",expectedCurrency:"USD",expectedMinorUnit:2},
+        {userId:staff.userId,orgId:staff.orgId,liveOrgId:staff.liveOrgId,environment:staff.environment});
+      assert.equal(transfer.state,"recorded");
+    }
     const id=await statement(f),before=await financialFacts();assert.equal((await record(id)).state,"recorded");
     const v=await latest(id);assert.equal(v.snapshot.closing_minor,closing);assert.equal(v.snapshot.company_rent_minor,"1000");
     assert.equal(v.snapshot.other_income_minor,"50");assert.equal(v.snapshot.prepay_draws_minor,"0");
+    assert.equal(v.snapshot.expenses_minor,cost==="0"?"0":"1000");
+    const [advance]=(await raw(staff,"SELECT * FROM app.current_owner_statement_offsets($1) WHERE expense_id IS NOT NULL",[id])).rows;
+    if (cost !== "0") assert.deepEqual([advance.assessed_minor,advance.applied_minor,advance.open_minor],[cost,"1000",String(BigInt(cost)-BigInt(1000))]);
     const after=await financialFacts();assert.deepEqual({...after,versions:before.versions},before);
   }
 });

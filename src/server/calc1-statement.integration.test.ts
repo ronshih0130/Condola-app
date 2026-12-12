@@ -152,7 +152,9 @@ test("B-014 / MGT-25: prior-month owner receipt limits this month's company rent
     VALUES($1,$2,$3,'owner_direct','fixture','submitted','confirmed')`,[ORG_ID,earlier,USERS.admin]);
   const current=await allocate(f,invoice,"250","2095-02-01");
   const jan=await calculateStatement(db,ORG_ID,f.owner,month);
-  assert.deepEqual([jan.rent,jan.directRent,jan.fee],[BigInt(0),BigInt(800),BigInt(80)]);
+  // Spec-Change: CALC-S1. Direct rent still assesses 80, all outstanding.
+  assert.deepEqual([jan.rent,jan.directRent,jan.feeOffset.assessed],[BigInt(0),BigInt(800),BigInt(80)]);
+  assert.deepEqual([jan.fee,jan.feeOffset.open,jan.closing],[BigInt(0),BigInt(80),"0"]);
   const preview=await statementPreview(manager,f.owner,nextMonth);
   assert.ok(preview);
   assert.deepEqual(preview.payments.map(p=>p.id),[current]);
@@ -290,3 +292,179 @@ for (const previewEnabled of [false,true]) {
     await verifyUnchangedVersion(f,previewEnabled,{rent,direct:"0",fee:"2702159776422298",expenses:cost,payouts:"0",closing:"15312238733059690"});
   });
 }
+
+// CALC-S1 / MGT-60-AC2, MGT-62-AC1…5 and MGT-27. Exercise the same
+// disposable, authenticated issuance and correction paths as CALC-1.
+async function readOffsets(id: string, userId: string, activeOrg: string) {
+  await db.query("BEGIN READ ONLY");
+  try {
+    await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),
+      set_config('app.env','live',true)`,[userId,activeOrg]);
+    await db.query("SET LOCAL ROLE authenticated");
+    return (await db.query(`SELECT * FROM app.current_owner_statement_offsets($1) ORDER BY expense_id NULLS FIRST`,[id])).rows;
+  } finally { await db.query("ROLLBACK"); }
+}
+
+async function offsetHistory(id: string) {
+  return (await db.query(`SELECT * FROM app.owner_statement_offsets WHERE org_id=$1 AND statement_id=$2
+    ORDER BY version_id NULLS FIRST,expense_id NULLS FIRST`,[ORG_ID,id])).rows;
+}
+
+test("CALC-S1: retain zero links, hide detail, reallocate once on correction and carry only current closing",async()=>{
+  await flag("billing_previews",true);
+  await flag("owner_net_ledger",true);
+  const f=await fixture();
+  await fee(f);
+  await payment(f,"1200",false,"200"); // 1000 rent, 200 other, 100 fee.
+  const add = async (day:string, amount:string, label:string) => (await db.query(`
+    INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status)
+    VALUES($1,$2,'repair',$3,'USD',$4,$5,'manager_firm','owner','approved') RETURNING id`,
+    [ORG_ID,f.property,label,amount,"2095-01-"+day])).rows[0].id;
+  const late=await add("20","300","Later repair");
+  const early=await add("01","950","First repair");
+  const stale=await statementPreview(staff,f.owner,month);
+  assert.ok(stale);
+  // Only the outstanding portion changes. No statement or offset may survive.
+  await db.query("UPDATE expenses SET amount_minor=350 WHERE org_id=$1 AND id=$2",[ORG_ID,late]);
+  const counts=async()=>(await db.query(`SELECT
+    (SELECT count(*) FROM public.owner_statements WHERE org_id=$1) AS issues,
+    (SELECT count(*) FROM public.owner_statement_lines WHERE org_id=$1) AS lines,
+    (SELECT count(*) FROM app.owner_statement_offsets WHERE org_id=$1) AS offsets`,[ORG_ID])).rows[0];
+  const before=await counts();
+  await assert.rejects(generateStatement(staff,{month,ownerContactId:f.owner,previewFingerprint:stale.fingerprint}),
+    (e:unknown)=>e instanceof FlowError && e.key==="errors.statementPreviewChanged");
+  assert.deepEqual(await counts(),before);
+  const preview=await statementPreview(staff,f.owner,month);
+  assert.ok(preview);
+  assert.equal(preview.closing,stale.closing);
+  assert.notEqual(preview.fingerprint,stale.fingerprint);
+  const input={month,ownerContactId:f.owner,previewFingerprint:preview.fingerprint};
+  const {statementId:id}=await generateStatement(staff,input);
+  const original=await offsetHistory(id);
+  assert.equal(original.length,3);
+  assert.ok(original.every(row=>row.version_id===null && row.currency==="USD" && row.minor_unit===2));
+  assert.deepEqual(await stored(id),{opening:"0",rent:"1000",other:"200",fee:"100",expenses:"900",payouts:"0",closing:"200"});
+  assert.deepEqual(await generateStatement(staff,input),{statementId:id});
+  assert.deepEqual(await offsetHistory(id),original);
+  const current=async()=>Object.fromEntries((await readOffsets(id,staff.userId,ORG_ID)).map(row=>[
+    row.expense_id ?? "fee",[row.assessed_minor,row.applied_minor,row.open_minor],
+  ]));
+  assert.deepEqual(await current(),{fee:["100","100","0"],[early]:["950","900","50"],[late]:["350","0","350"]});
+  const links=(await db.query(`SELECT expense_id,amount_minor,property_id FROM owner_statement_lines
+    WHERE org_id=$1 AND statement_id=$2 AND line_type='expense' ORDER BY description`,[ORG_ID,id])).rows;
+  assert.deepEqual(links,[{expense_id:early,amount_minor:"900",property_id:f.property},{expense_id:late,amount_minor:"0",property_id:f.property}]);
+  for (const change of ["amount_minor=351","status='void'"]) {
+    await assert.rejects(db.query(`UPDATE expenses SET ${change} WHERE org_id=$1 AND id=$2`,[ORG_ID,late]),{code:"23514"});
+  }
+  const detail=await statementDetail(staff,id), pdf=await statementPdfSource(staff,id);
+  assert.ok(detail && pdf);
+  assert.equal(pdf.statement.calculationPolicy,"calc-s1-v1");
+  assert.deepEqual(detail.lines.filter(l=>l.line_type==="expense"),[{line_type:"expense",description:"First repair",amount:"900"}]);
+  assert.deepEqual(pdf.lines.filter(l=>l.lineType==="expense"),[{lineType:"expense",description:"First repair",amount:"900"}]);
+  assert.equal((await calculateStatement(db,ORG_ID,f.owner,nextMonth)).opening,"200");
+
+  await payment(f,"200",false,"100"); // R=1100, other=300, fee=110. Remaining rent 990.
+  const request={statementId:id,requestId:randomUUID(),reason:"New January receipt"};
+  const result=await recordStatementVersion(staff,request);
+  assert.ok(result.state==="recorded");
+  const snapshot=(await ownerNetLedgerView(staff,id))?.latest?.snapshot;
+  assert.ok(snapshot);
+  assert.deepEqual([snapshot.management_fee_minor,snapshot.expenses_minor,snapshot.closing_minor],["110","990","300"]);
+  assert.doesNotMatch(JSON.stringify(snapshot),/assessed|open_minor|expense_id|grossExpenses/);
+  const history=await offsetHistory(id);
+  assert.equal(history.length,6);
+  assert.deepEqual(history.filter(a=>!a.version_id),original);
+  // NULL for fee and/or original version must not bypass source uniqueness.
+  for (const row of history) {
+    await assert.rejects(db.query(`INSERT INTO app.owner_statement_offsets
+      (org_id,statement_id,version_id,expense_id,currency,minor_unit,assessed_minor,applied_minor)
+      SELECT org_id,statement_id,version_id,expense_id,currency,minor_unit,assessed_minor,applied_minor
+        FROM app.owner_statement_offsets WHERE org_id=$1 AND id=$2`,[ORG_ID,row.id]),{code:"23505"});
+  }
+  assert.deepEqual(await current(),{fee:["110","110","0"],[early]:["950","950","0"],[late]:["350","40","310"]});
+  assert.ok((await readOffsets(id,staff.userId,ORG_ID)).every(row=>row.version_id===result.versionId));
+  await expense(f,"5"); // Replaying after a change must not recalculate.
+  assert.deepEqual(await recordStatementVersion(staff,request),result);
+  assert.deepEqual(await offsetHistory(id),history);
+  assert.equal((await stored(id)).closing,"200");
+  await flag("owner_net_ledger",false);
+  assert.equal((await readOffsets(id,staff.userId,ORG_ID)).length,3);
+  const next=await issue(f,nextMonth,true);
+  assert.deepEqual(await stored(next),{opening:"300",rent:"0",other:"0",fee:"0",expenses:"0",payouts:"0",closing:"300"});
+  assert.equal((await offsetHistory(next)).length,1); // No old expense carried or settled again.
+  await db.query("UPDATE owner_statements SET status='void' WHERE org_id=$1 AND id=$2",[ORG_ID,id]);
+  assert.deepEqual(await readOffsets(id,staff.userId,ORG_ID),[]);
+  assert.deepEqual(await offsetHistory(id),history);
+});
+
+test("CALC-S1: staff can read the current assessment, never an owner, anonymous or foreign session",async()=>{
+  await flag("billing_previews",false);
+  const f=await fixture();
+  const principal=randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')",
+    [principal,principal+"@example.invalid"]);
+  await db.query("UPDATE contacts SET user_id=$1 WHERE id=$2 AND org_id=$3",[principal,f.owner,ORG_ID]);
+  await db.query("UPDATE property_owners SET effective_from='2020-01-01' WHERE property_id=$1 AND org_id=$2",[f.property,ORG_ID]);
+  await fee(f);
+  const direct=await payment(f,"800");
+  await db.query(`INSERT INTO app.b010_payment_confirmations(org_id,payment_id,actor_user_id,confirmed_via,source,from_status,to_status)
+    VALUES($1,$2,$3,'owner_direct','fixture','submitted','confirmed')`,[ORG_ID,direct,USERS.admin]);
+  await expense(f,"75");
+  const id=await issue(f,month,false);
+  for (const user of [USERS.admin,USERS.accountant,USERS.manager]) {
+    const rows=await readOffsets(id,user,ORG_ID);
+    assert.deepEqual(rows.map(r=>[r.assessed_minor,r.applied_minor,r.open_minor]),[["80","0","80"],["75","0","75"]]);
+  }
+  for (const [user,org] of [[principal,ORG_ID],[USERS.maintenance,ORG_ID],[USERS.coastAdmin,ORG2_ID],
+    [USERS.coastAdmin,ORG_ID],[USERS.admin,ORG2_ID]]) assert.deepEqual(await readOffsets(id,user,org),[]);
+  const owner:Session={...staff,userId:principal,kind:"owner",role:null,sessionId:randomUUID()};
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')",
+    [owner.sessionId,principal,randomUUID()]);
+  const detail=await statementDetail(owner,id), pdf=await statementPdfSource(owner,id);
+  assert.ok(detail && pdf);
+  assert.deepEqual([detail.statement.fee,detail.statement.expenses,detail.statement.closing],["0","0","0"]);
+  assert.deepEqual(detail.lines,[]);
+  assert.deepEqual(pdf.lines,[]);
+  await db.query("BEGIN READ ONLY");
+  try {
+    await db.query("SET LOCAL ROLE anon");
+    await assert.rejects(db.query("SELECT * FROM app.current_owner_statement_offsets($1)",[id]),{code:"42501"});
+  } finally { await db.query("ROLLBACK"); }
+
+  const table="app.owner_statement_offsets";
+  assert.equal((await db.query("SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass",[table])).rows[0].relrowsecurity,true);
+  for (const role of ["anon","authenticated","service_role"]) {
+    const acl=(await db.query(`SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS direct,
+      has_any_column_privilege($1,$2,'SELECT,INSERT,UPDATE,REFERENCES') AS columns,
+      has_function_privilege($1,'app.current_owner_statement_offsets(uuid)','EXECUTE') AS reader`,[role,table])).rows[0];
+    assert.deepEqual(acl,{direct:false,columns:false,reader:role==="authenticated"});
+  }
+  for (const action of ["UPDATE app.owner_statement_offsets SET applied_minor=applied_minor",
+    "DELETE FROM app.owner_statement_offsets"]) {
+    await assert.rejects(db.query(action+" WHERE org_id=$1 AND statement_id=$2",[ORG_ID,id]),{code:"55000"});
+  }
+  await assert.rejects(db.query("TRUNCATE app.owner_statement_offsets"),{code:"55000"});
+});
+
+test("CALC-S1: failed history insertion rolls back the entire original or correction",async()=>{
+  await flag("billing_previews",false);
+  await flag("owner_net_ledger",true);
+  const f=await fixture();
+  await expense(f,"75");
+  const rejectWrites="ALTER TABLE app.owner_statement_offsets ADD CONSTRAINT fixture_reject CHECK (false) NOT VALID";
+  const restore="ALTER TABLE app.owner_statement_offsets DROP CONSTRAINT fixture_reject";
+  await db.query(rejectWrites);
+  try {
+    await assert.rejects(issue(f,month,false));
+    assert.equal((await db.query("SELECT id FROM owner_statements WHERE org_id=$1 AND owner_contact_id=$2",[ORG_ID,f.owner])).rowCount,0);
+  } finally { await db.query(restore); }
+  const id=await issue(f,month,false), original=await offsetHistory(id);
+  const request={statementId:id,requestId:randomUUID(),reason:"Rollback fixture"};
+  await db.query(rejectWrites);
+  try {
+    assert.equal((await recordStatementVersion(staff,request)).state,"unavailable");
+    assert.equal((await db.query("SELECT id FROM app.b014_statement_versions WHERE org_id=$1 AND statement_id=$2",[ORG_ID,id])).rowCount,0);
+    assert.deepEqual(await offsetHistory(id),original);
+  } finally { await db.query(restore); }
+  assert.equal((await recordStatementVersion(staff,request)).state,"recorded");
+});
