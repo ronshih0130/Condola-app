@@ -293,7 +293,9 @@ test("the server action applies consent first and delegates to the flag-first ga
 const REVIEWED: Record<string, [number, string]> = {
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
-  "src/server/queries.ts": [6, "dashboard 'billed' keeps written_off (it was billed; OQ-9); utility runs and owner_statements status"],
+  "src/server/queries.ts": [4, "dashboard 'billed' keeps written_off (it was billed, OQ-9), two utility runs and one owner_statements roster check"],
+  "src/server/statement-current.ts": [1, "MGT-27: current projection filters owner_statements.status only, no invoice balance"],
+  "supabase/migrations/20261229150000_stmt_v1b_version_details.sql": [1, "MGT-27: app.statement_document filters owner_statements.status only, no invoice balance"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
   "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
   "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],

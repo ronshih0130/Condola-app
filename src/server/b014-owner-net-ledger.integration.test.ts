@@ -60,11 +60,15 @@ async function payment(f:Fixture,rent="1000",other="50",deposit="500",isDeposit=
   return id;
 }
 async function expense(f:Fixture,amount:string){await db.query(`INSERT INTO expenses(org_id,property_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status) VALUES($1,$2,'other','USD',$3::bigint,'2095-01-12','owner','owner','approved')`,[ORG_ID,f.property,amount]);}
+async function authenticateFixture(s: Session) {
+  await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[s.userId,s.orgId,s.environment]);
+  await db.query("SET LOCAL ROLE authenticated");
+}
 async function raw(s:Session,sql:string,params:unknown[]=[],emptyDetail=false){
   await db.query("BEGIN");
   try {
-    await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[s.userId,s.orgId,s.environment]);
-    await db.query("SET LOCAL ROLE authenticated");const result=await db.query(sql,params);
+    await authenticateFixture(s);
+    const result=await db.query(sql,params);
     if (emptyDetail) {
       await db.query("RESET ROLE");
       await insertTestEmptyDetail(db,result.rows[0].id);
@@ -346,8 +350,7 @@ test("MGT-27: private version rows are immutable and never enter the B014 totals
   }
   await db.query("BEGIN");
   try {
-    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [staff.userId,ORG_ID]);
-    await db.query("SET LOCAL ROLE authenticated");
+    await authenticateFixture(staff);
     const history = (await db.query("SELECT snapshot FROM app.b014_statement_versions_for($1)", [id])).rows;
     assert.equal(history.length,1);
     assert.doesNotMatch(JSON.stringify(history), /payment_id|allocation_id|property_id|receipts|transfers|lines/);

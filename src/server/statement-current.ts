@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { makeT } from "@/i18n";
+import { withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { reconcileSnapshot } from "./owner-net-ledger-rules";
@@ -67,15 +68,16 @@ export function checkStatement<T extends Figures>(row: T, withLines: boolean, se
 export async function resolveStatements<M extends Mode>(client: Client, session: Session, mode: M,
   ids: readonly string[] | null = null, month?: string) {
   if (session.needsSandbox || !["staff", "owner"].includes(session.kind)) return [];
-  const { rows } = await client.query<Header & { doc: Projection[M] | null }>(
-    `SELECT s.id::text, s.owner_contact_id::text AS owner_id, c.display_name AS owner_name,
-            s.period_start::text, s.period_end::text, s.currency, s.status::text,
-            app.statement_document(s.id,$2,$3,$4) AS doc
-       FROM public.owner_statements s JOIN public.contacts c ON c.org_id=s.org_id AND c.id=s.owner_contact_id
-      WHERE s.org_id=$1 AND s.status<>'void' AND ($5::uuid[] IS NULL OR s.id=ANY($5::uuid[]))
-        AND ($6::date IS NULL OR s.period_start=$6::date)
-      ORDER BY s.period_start DESC,c.display_name,s.currency,s.id`,
-    [session.orgId, session.kind, session.sessionId, mode, ids, month ? month+"-01" : null]);
+  const { rows } = await withEffectiveReadAuthority(client, session, "stmt.view", () =>
+    client.query<Header & { doc: Projection[M] | null }>(
+      `SELECT s.id::text, s.owner_contact_id::text AS owner_id, c.display_name AS owner_name,
+              s.period_start::text, s.period_end::text, s.currency, s.status::text,
+              app.statement_document(s.id,$2,$3,$4) AS doc
+         FROM public.owner_statements s JOIN public.contacts c ON c.org_id=s.org_id AND c.id=s.owner_contact_id
+        WHERE s.org_id=$1 AND s.status<>'void' AND ($5::uuid[] IS NULL OR s.id=ANY($5::uuid[]))
+          AND ($6::date IS NULL OR s.period_start=$6::date)
+        ORDER BY s.period_start DESC,c.display_name,s.currency,s.id`,
+      [session.orgId, session.kind, session.sessionId, mode, ids, month ? month+"-01" : null]));
   return rows.flatMap(({ doc, ...header }) => {
     if (doc === null) return [];
     const checked = checkStatement(doc, mode === "detail", session);
@@ -89,10 +91,12 @@ export async function resolveStatements<M extends Mode>(client: Client, session:
 /** MGT-27: history is separately scoped per version. Older totals-only
  * corrections have no readable detail. They are never a current document. */
 export async function statementHistory(client: Client, session: Session, id: string, versions: string[]) {
-  const { rows } = await client.query<{ version: string | null; doc: History | null }>(
-    `SELECT version, app.statement_document($1,$2,$3,'history',version) AS doc
-       FROM unnest($4::uuid[]) AS ids(version)`, [id, session.kind, session.sessionId, [null, ...versions]]);
   const history = new Map<string | null, History>();
+  if (session.needsSandbox || !["staff", "owner"].includes(session.kind)) return history;
+  const { rows } = await withEffectiveReadAuthority(client, session, "stmt.view", () =>
+    client.query<{ version: string | null; doc: History | null }>(
+      `SELECT version, app.statement_document($1,$2,$3,'history',version) AS doc
+         FROM unnest($4::uuid[]) AS ids(version)`, [id, session.kind, session.sessionId, [null, ...versions]]));
   for (const { version, doc } of rows) {
     if (!doc || "unavailable" in doc) continue;
     if (doc.versionId !== version) throw unavailable();

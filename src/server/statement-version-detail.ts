@@ -71,18 +71,5 @@ export async function appendStatementDetail(client: Client, id: string, version:
       FROM jsonb_to_recordset($3::jsonb) AS l(property_id uuid,line_type text,description text,amount bigint,expense_id uuid)`,
     [calc.orgId, id, JSON.stringify(detail.lines)]);
   }
-  // S1 admits the parent, actor, role and transaction, including the zero fee row.
-  // Recheck that exact private receipt on the connection-owner insert. No write RPC.
-  await appendStatementOffsets(client, id, version, calc);
-  await client.query("SET LOCAL ROLE NONE");
-  const inserted = await client.query(`INSERT INTO app.owner_statement_details(org_id,statement_id,version_id,detail)
-    SELECT a.org_id,a.statement_id,a.version_id,$4::jsonb
-      FROM app.owner_statement_offsets a
-     WHERE a.org_id=$1 AND a.statement_id=$2 AND a.version_id IS NOT DISTINCT FROM $3::uuid AND a.expense_id IS NULL
-       AND a.org_id::text=current_setting('app.active_org_id',true)
-       AND app.has_role(a.org_id,'{admin,accountant}'::public.org_role[])
-       AND a.xmin::text::bigint=(pg_current_xact_id()::text::numeric % 4294967296)::bigint`,
-  [calc.orgId, id, version, JSON.stringify(detail)]);
-  await client.query("SET LOCAL ROLE authenticated");
-  if (inserted.rowCount !== 1) throw new FlowError("errors.statementPreviewChanged");
+  await appendStatementOffsets(client, id, version, calc, JSON.stringify(detail));
 }

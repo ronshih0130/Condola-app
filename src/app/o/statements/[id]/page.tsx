@@ -7,6 +7,7 @@ import { makeT } from "@/i18n";
 import { PdfDownloadButton } from "@/components/pdf-download-button";
 import { StatementDocument } from "@/components/statement-document";
 import { ownerPrivacy, tenantDisplayNames } from "@/server/auth";
+import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { maskTenantNames } from "@/server/privacy";
 import { statementDetail } from "@/server/queries";
@@ -23,7 +24,8 @@ export const dynamic = "force-dynamic";
 export default async function OwnerStatementPage({ params }: { params: Promise<{ id: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const { id } = await params;
-  const session = await getSession();
+  const session = await guardEffectiveSession(await getSession(), "stmt.view");
+  if (session.kind !== "owner") notFound();
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;

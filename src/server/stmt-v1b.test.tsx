@@ -8,9 +8,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { makeT } from "@/i18n";
 import { StatementDocument } from "@/components/statement-document";
 import { buildStatementPdf } from "./pdf-docs";
-import { checkStatement, resolveStatements, type Figures } from "./statement-current";
+import { checkStatement, resolveStatements, statementHistory, type Figures } from "./statement-current";
 import type { StatementCalculation } from "./statement-calculation";
-import { buildStatementDetail } from "./statement-version-detail";
+import { appendStatementOffsets } from "./statement-offset-history";
+import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import type { Session } from "./types";
 
 const session = { orgId: "org", kind: "owner", sessionId: "session", locale: "en" } as Session;
@@ -19,6 +20,56 @@ const figures: Figures = {
   versionId, versionNo: 2, opening: "0", rent: "0", directRent: "0", other: "0", fee: "0",
   expenses: "0", prepayDraws: "0", payouts: "0", closing: "0", deposit: "0", calculationPolicy: "calc-s3-v1",
 };
+
+test("MGT-27 / B017: revoked stmt.view stops both current and history reads in their snapshot", async () => {
+  const staff: Session = { ...session, kind: "staff", role: "manager", liveOrgId: "org", userId: "staff",
+    customRole: { orgId: "org", userId: "staff", sessionId: "session", nativeRole: "manager",
+      keys: ["stmt.view"], photos: false, audit: false } };
+  const client = { query: async (sql: string) => {
+    if (sql.includes("current_user")) return { rows: [{ role: "authenticated" }] };
+    if (sql.includes("b017_resolve")) return { rows: [{ authority: { enabled: true, nativeRole: "manager", keys: ["dash.view"] } }] };
+    assert.doesNotMatch(sql, /statement_document/);
+    return { rows: [] };
+  } } as unknown as Client;
+  await assert.rejects(resolveStatements(client, staff, "list"), { key: "errors.forbidden" });
+  await assert.rejects(statementHistory(client, staff, "s", [versionId]), { key: "errors.forbidden" });
+});
+
+test("MGT-27: issue and correction write detail inside the admitted offset operation and restore on short writes", async () => {
+  const zero = BigInt(0);
+  const calc = { orgId: "org", ownerContactId: "o", currency: "USD", start: "2095-11-01", end: "2095-11-30",
+    fingerprint: "f", calculationPolicy: "calc-s3-v1", closing: "0", fee: zero, feeOffset: { assessed: zero, applied: zero },
+    propertyAmounts: [], expenses: [], payments: [], transfers: [], netInput: { opening: zero, companyRent: zero,
+      directRent: zero, otherIncome: zero, managementFee: zero, expenses: zero, payouts: zero, prepayDraws: zero },
+  } as unknown as StatementCalculation;
+  const detail = buildStatementDetail("s", calc);
+  for (const version of [null, versionId]) {
+    const trace: string[] = [];
+    let offsets = 1, details = 1;
+    const client = { query: async (sql: string, args: unknown[]) => {
+      if (sql.includes("INSERT INTO app.owner_statement_details")) {
+        assert.deepEqual(args, ["org", "s", version, JSON.stringify(detail)]);
+        trace.push("detail");
+        return { rowCount: details };
+      }
+      if (sql.includes("INSERT INTO public.owner_statement_lines")) return { rowCount: 0 };
+      trace.push(sql);
+      return { rowCount: sql.includes("INSERT INTO app.owner_statement_offsets") ? offsets : 1 };
+    } } as unknown as Client;
+    await appendStatementOffsets(client, "s", version, calc);
+    const baseline = trace.splice(0);
+    const write = () => appendStatementDetail(client, "s", version, calc, detail);
+    await write();
+    const paired = [...baseline.slice(0, -1), "detail", baseline.at(-1)];
+    assert.deepEqual(trace.splice(0), paired);
+    details = 0;
+    await assert.rejects(write(), { key: "errors.statementPreviewChanged" });
+    assert.deepEqual(trace.splice(0), paired);
+    offsets = 0;
+    await assert.rejects(write(), { key: "errors.statementPreviewChanged" });
+    assert.deepEqual(trace, baseline);
+  }
+});
 
 test("MGT-27 / D8: empty corrected lines are authoritative, incomplete or failed reads refuse", async () => {
   const read = (doc: unknown) => resolveStatements({ query: async () => ({ rows: [{ id: "s", doc }] }) } as unknown as Client,

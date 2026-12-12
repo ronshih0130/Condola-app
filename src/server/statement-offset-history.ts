@@ -10,10 +10,11 @@ function source(expenseId: string | null, offset: Offset) {
 /**
  * CALC-S1 / MGT-27. Only called inside the existing stmt.generate transaction,
  * after a fresh issue or B014 append. No client table grants or write RPC.
- * As in j32-c-deposit, restore the connection owner for one fixed operation.
+ * One fixed operation for offsets and their V1b detail, with no caller-supplied SQL.
  * Derive currency, scale and statement identity from the admitted parent.
  */
-export async function appendStatementOffsets(client: Client, statementId: string, versionId: string | null, calc: StatementCalculation) {
+export async function appendStatementOffsets(client: Client, statementId: string, versionId: string | null,
+  calc: StatementCalculation, detailJson?: string) {
   const rows = [source(null, calc.feeOffset), ...calc.expenses.map(e => source(e.id, e))];
   const admitted = await client.query(`SELECT 1 WHERE current_user = 'authenticated'
     AND current_setting('app.active_org_id', true) = $1::uuid::text
@@ -42,6 +43,20 @@ export async function appendStatementOffsets(client: Client, statementId: string
        AND (CASE WHEN $3::uuid IS NULL THEN s.xmin ELSE v.xmin END)::text::bigint =
            (pg_current_xact_id()::text::numeric % 4294967296)::bigint`,
     [calc.orgId, statementId, versionId, JSON.stringify(rows), calc.ownerContactId, calc.currency, calc.start, calc.end]);
+  let complete = inserted.rowCount === rows.length;
+  if (complete && detailJson !== undefined) {
+    // The fee row exists even at zero. Bind detail to this transaction's
+    // admitted parent and actor before leaving the private write scope.
+    const detail = await client.query(`INSERT INTO app.owner_statement_details(org_id,statement_id,version_id,detail)
+      SELECT a.org_id,a.statement_id,a.version_id,$4::jsonb
+        FROM app.owner_statement_offsets a
+       WHERE a.org_id=$1 AND a.statement_id=$2 AND a.version_id IS NOT DISTINCT FROM $3::uuid AND a.expense_id IS NULL
+         AND a.org_id::text=current_setting('app.active_org_id',true)
+         AND app.has_role(a.org_id,'{admin,accountant}'::public.org_role[])
+         AND a.xmin::text::bigint=(pg_current_xact_id()::text::numeric % 4294967296)::bigint`,
+    [calc.orgId, statementId, versionId, detailJson]);
+    complete = detail.rowCount === 1;
+  }
   await client.query("SET LOCAL ROLE authenticated");
-  if (inserted.rowCount !== rows.length) throw new FlowError("errors.statementPreviewChanged");
+  if (!complete) throw new FlowError("errors.statementPreviewChanged");
 }

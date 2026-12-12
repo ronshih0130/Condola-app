@@ -304,12 +304,16 @@ for (const previewEnabled of [false,true]) {
 
 // CALC-S1 / MGT-60-AC2, MGT-62-AC1…5 and MGT-27. Exercise the same
 // disposable, authenticated issuance and correction paths as CALC-1.
+async function authenticateFixture(userId: string, activeOrg: string) {
+  await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),
+    set_config('app.env','live',true)`,[userId,activeOrg]);
+  await db.query("SET LOCAL ROLE authenticated");
+}
+
 async function readOffsets(id: string, userId: string, activeOrg: string) {
   await db.query("BEGIN READ ONLY");
   try {
-    await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),
-      set_config('app.env','live',true)`,[userId,activeOrg]);
-    await db.query("SET LOCAL ROLE authenticated");
+    await authenticateFixture(userId, activeOrg);
     return (await db.query(`SELECT * FROM app.current_owner_statement_offsets($1) ORDER BY expense_id NULLS FIRST`,[id])).rows;
   } finally { await db.query("ROLLBACK"); }
 }
@@ -351,9 +355,7 @@ async function legacyCorrection(id: string, snapshot: OwnerNetSnapshot) {
   await db.query("BEGIN");
   try {
     await db.query("ALTER TABLE app.b014_statement_versions DISABLE TRIGGER statement_version_requires_detail");
-    await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),
-      set_config('app.env','live',true)`,[staff.userId,ORG_ID]);
-    await db.query("SET LOCAL ROLE authenticated");
+    await authenticateFixture(staff.userId, ORG_ID);
     const { rows } = await db.query<{ id: string }>(
       `SELECT app.b014_record_statement_version($1,$2,'Legacy correction',$3::jsonb) AS id`,
       [id,randomUUID(),JSON.stringify(snapshot)]);

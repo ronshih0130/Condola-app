@@ -41,6 +41,12 @@ function compile<T = Record<string, React.ComponentType<Record<string, unknown>>
   return exports as T;
 }
 const actor: Session = { kind: "owner", role: null, orgId: "org", liveOrgId: "org", userId: "owner", sessionId: "session", name: "Owner", email: "", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null };
+const statementGuard = {
+  guardEffectiveSession: async (session: Session, key: string) => {
+    assert.equal(key, "stmt.view");
+    return session;
+  },
+};
 const row = { versionId: null, versionNo: 1, id: "s1", owner_id: "o", owner_name: "Owner", properties: "A", period_start: "2026-10-01", period_end: "2026-10-31", currency: "TWD", opening: "70000", rent: "1500000", other: "5000", fee: "150000", expenses: "30000", payouts: "20000", closing: "1375000", status: "issued" };
 const lines = [{ line_type: "rent", description: "A", amount: "1500000" }, { line_type: "expense", description: "Private Tenant repair", amount: "-30000" }];
 const link = { __esModule: true, default: "a" };
@@ -95,6 +101,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner
       "react": React, "next/link": link, "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: () => assert.fail("OFF redirect") },
       "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/format": format, "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...actor, locale }) },
+      "@/server/b017-custom-role-governance": statementGuard,
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => v2 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/components/v3/o/report/page": { OwnerReportPage: () => assert.fail("OFF v3"), OwnerReportLoading: () => assert.fail("OFF loading") },
       "@/server/queries": { listStatements: async () => empty ? [] : [{ ...row, rent }], statementDetail: async () => detail },
@@ -223,6 +230,7 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
     "react": React, "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/format": format, "@/server/statement-format": statementFormat,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/server/b017-custom-role-governance": statementGuard,
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
     "@/components/v3/o/report/page": { OwnerReportPage: (p: { month: string }) => <div data-month={p.month} />, OwnerReportLoading: () => <div aria-busy="true" /> },
     "@/server/queries": { listStatements: async () => assert.fail("ON legacy list"), statementDetail: async (_s: Session, id: string) => id === "allowed" ? { statement: row, lines } : null },
@@ -240,6 +248,13 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
   await assert.rejects(detail({ params: Promise.resolve({ id: "allowed" }) }), /REDIRECT \/o\/statements\?month=2026-10/);
   await assert.rejects(detail({ params: Promise.resolve({ id: "foreign" }) }), /^Error: 404$/);
   assert.equal(calls.length, 3);
+  // Layout and page can run concurrently. Even a staff member with stmt.view
+  // must not enter the owner page's statement or tenant-privacy readers.
+  const staffDetail = compile<Page>(source("src/app/o/statements/[id]/page.tsx"), {
+    ...mocks, "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager" }) },
+    "@/server/queries": { statementDetail: async () => assert.fail("non-owner statement read") },
+  }).default;
+  await assert.rejects(staffDetail({ params: Promise.resolve({ id: "allowed" }) }), /^Error: 404$/);
 });
 
 // Spec-Change: screens.md R1-STMT-ONE. Monetary and provenance SQL moved
