@@ -44,7 +44,6 @@ import {
 import { depositAmountMinor, depositMonthsOnHalfStep, twdRentIsWhole } from "@/lease-confirm";
 import { claimIdempotentSubmit, idempotencyLockKey, stableStringify } from "@/idempotency";
 import { typedAddressDisplay } from "@/property-address";
-import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { calculateStatement } from "./statement-calculation";
 import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "./move-in-invoice";
 import { billingPreviewsEnabled } from "./billing-preview-rules";
@@ -2765,10 +2764,10 @@ export async function generateStatement(session: Session, input: { ownerContactI
         `SELECT rent_received_minor::text AS rent, other_income_minor::text AS other FROM owner_statements WHERE id = $1`,
         [existing.id],
       );
-      return { id: existing.id, earned: Number(row.rent) + Number(row.other) > 0 };
+      return { id: existing.id, earned: BigInt(row.rent) + BigInt(row.other) > BigInt(0) };
     }
 
-    const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month, `${STATEMENT_EXPENSE_SQL}`, { repairCostFilter: previewEnabled });
+    const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month);
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
     }
@@ -2784,9 +2783,9 @@ export async function generateStatement(session: Session, input: { ownerContactI
          org_id, owner_contact_id, currency, period_start, period_end, status,
          opening_balance_minor, rent_received_minor, other_income_minor, management_fee_minor,
          expenses_minor, payouts_minor, closing_balance_minor, fee_rule_snapshot, locale,
-         einvoice_status, issued_at, issued_by
+         einvoice_status, issued_at, issued_by, direct_rent_minor
        ) VALUES (
-         $1,$2,$3,$4,$5,'issued',$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,'not_applicable',now(),$15
+         $1,$2,$3,$4,$5,'issued',$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,'not_applicable',now(),$15,$16
        ) RETURNING id`,
       [
         session.orgId,
@@ -2795,15 +2794,16 @@ export async function generateStatement(session: Session, input: { ownerContactI
         bounds.start,
         bounds.end,
         opening,
-        rent,
-        other,
-        fee,
-        expenseTotal,
-        calculation.payouts,
+        rent.toString(),
+        other.toString(),
+        fee.toString(),
+        expenseTotal.toString(),
+        calculation.payouts.toString(),
         closing,
         JSON.stringify(rule ?? { name: null }),
         session.locale,
         session.userId,
+        calculation.directRent.toString(),
       ],
     );
     for (const bucket of calculation.propertyAmounts) {
@@ -2812,21 +2812,21 @@ export async function generateStatement(session: Session, input: { ownerContactI
         await client.query(
           `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
            VALUES ($1,$2,$3,'rent',$4,$5)`,
-          [session.orgId, statement.id, propertyId, bucket.name, bucket.rent],
+          [session.orgId, statement.id, propertyId, bucket.name, bucket.rent.toString()],
         );
       }
       if (bucket.utility) {
         await client.query(
           `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
            VALUES ($1,$2,$3,'other_income',$4,$5)`,
-          [session.orgId, statement.id, propertyId, "電費", bucket.utility],
+          [session.orgId, statement.id, propertyId, "電費", bucket.utility.toString()],
         );
       }
       if (bucket.other) {
         await client.query(
           `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
            VALUES ($1,$2,$3,'other_income',$4,$5)`,
-          [session.orgId, statement.id, propertyId, bucket.name, bucket.other],
+          [session.orgId, statement.id, propertyId, bucket.name, bucket.other.toString()],
         );
       }
     }
@@ -2834,18 +2834,18 @@ export async function generateStatement(session: Session, input: { ownerContactI
       await client.query(
         `INSERT INTO owner_statement_lines (org_id, statement_id, line_type, description, amount_minor)
          VALUES ($1,$2,'management_fee',$3,$4)`,
-        [session.orgId, statement.id, rule?.name ?? "fee", fee],
+        [session.orgId, statement.id, rule?.name ?? "fee", fee.toString()],
       );
     }
     for (const expense of expenses) {
       await client.query(
         `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor, expense_id)
          VALUES ($1,$2,$3,'expense',$4,$5,$6)`,
-        [session.orgId, statement.id, expense.property_id, expense.description?.trim() || expense.category, Number(expense.amount_minor), expense.id],
+        [session.orgId, statement.id, expense.property_id, expense.description?.trim() || expense.category, expense.amount_minor, expense.id],
       );
     }
     await linkStatementInvoices(client, session.orgId, propertyIds);
-    return { id: statement.id, earned: rent + other > 0 };
+    return { id: statement.id, earned: rent + other > BigInt(0) };
   }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined).catch((error: unknown) => {
     if (input.previewFingerprint && error instanceof Error && (error.cause as { code?: string } | undefined)?.code === "40001") {
       throw new FlowError("errors.statementPreviewChanged");

@@ -1,3 +1,5 @@
+import { logStampFailure } from "./b065-stamp-errors";
+import { FALLBACK_BYTES, FALLBACK_FONT_PATH, FALLBACK_SHA, readStaticFontBytes } from "./static-font-assets";
 import * as fontkitModule from "@pdf-lib/fontkit";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import type { PdfBlock, PdfDocument } from "../lib/pdf-document";
@@ -34,11 +36,18 @@ export async function sha256(bytes: Uint8Array): Promise<string> {
   ).join("");
 }
 
-export async function loadVendorPdfFont(origin: string): Promise<Uint8Array> {
-  const url = new URL("/fonts/DroidSansFallback-subset.ttf", origin);
-  const response = await fetch(url, { redirect: "error" });
-  if (!response.ok) throw new Error("vendor_pdf_font_unavailable");
-  return new Uint8Array(await response.arrayBuffer());
+export async function loadVendorPdfFont(origin?: string): Promise<Uint8Array> {
+  try {
+    return await readStaticFontBytes({
+      path: FALLBACK_FONT_PATH, length: FALLBACK_BYTES, sha256: FALLBACK_SHA,
+      nodeOrigin: () => origin ?? process.env.APP_URL,
+      onFailure: (stage, error, status) => logStampFailure("b065_vendor_pdf_font", stage, error, status),
+    });
+  } catch {
+    // The original class is logged above, before svc maps this to a generic
+    // FlowError / HTTP 400. Never propagate raw binding or fetch error text.
+    throw new Error("vendor_pdf_font_unavailable");
+  }
 }
 
 export function buildVendorReceiptPdf(input: VendorReceiptPdfInput): PdfDocument {
