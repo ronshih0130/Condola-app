@@ -3,7 +3,6 @@ import { makeT } from "@/i18n";
 import { withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
-import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { Session } from "./types";
 
@@ -99,10 +98,6 @@ export async function resolveStatements<M extends Mode>(client: Client, session:
       result.push({ ...header, unavailable: true });
     }
   }
-  // The gateway also uses the refusal marker for a disabled ledger. Preserve
-  // that page-wide failure without mistaking an all-legacy list for flag OFF.
-  if (ids === null && result.length && result.every(row => row.unavailable) &&
-      !await ownerNetLedgerEnabled(client, session.orgId)) throw unavailable();
   return result;
 }
 

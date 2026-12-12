@@ -338,6 +338,19 @@ test("D8: a real reader privilege failure cannot return base figures", async () 
   }
 });
 
+test("V1B-R4 / MGT-27: ledger OFF denies direct history reads while preserving the current correction", async () => {
+  const id = await issueWithDetail();
+  const version = await record(id);
+  assert.equal(version.state, "recorded");
+  const history = async (versionId: string | null) => (await raw(staff,
+    "SELECT app.statement_document($1,'staff',$2,'history',$3) AS doc", [id, staff.sessionId, versionId])).rows[0].doc;
+  assert.equal((await history(null)).versionNo, 1);
+  assert.equal((await history(version.versionId)).versionNo, 2);
+  await flag("owner_net_ledger", false);
+  for (const key of [null, version.versionId]) assert.deepEqual(await history(key), { unavailable: true });
+  assert.equal((await statementDetail(staff, id))?.statement.versionId, version.versionId);
+});
+
 test("MGT-27: private version rows are immutable and never enter the B014 totals RPC", async () => {
   const id = await issueWithDetail();
   const version = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Same money" });

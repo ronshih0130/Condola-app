@@ -45,8 +45,8 @@ export default async function OwnerStatementPage({ params }: { params: Promise<{
   const row = detail.statement;
   const ledger = await ownerNetLedgerView(session, id);
   const [transfers, replies] = await Promise.all([ownerTransferHistory(session, id), reportRepliesView(session, id)]);
-  if (!ledger || (ledger.latest?.id ?? null) !== row.versionId || (ledger.latest?.version_no ?? 1) !== row.versionNo ||
-      (replies && replies.latestVersionId !== row.versionId)) return failure;
+  if (ledger && ((ledger.latest?.id ?? null) !== row.versionId || (ledger.latest?.version_no ?? 1) !== row.versionNo)) return failure;
+  if (replies && replies.latestVersionId !== row.versionId) return failure;
   const versionNumbers = new Map((ledger?.versions ?? []).map((v) => [v.id, v.version_no]));
   return (
     <div>

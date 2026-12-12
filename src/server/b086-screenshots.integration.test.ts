@@ -31,8 +31,8 @@ async function gw(name:string,args:unknown[],who:Who='tenant',org=ORG_ID) {
  const c=await begin(who,org);try{const r=await call(c,name,args,who,org);await c.query('COMMIT');return r;}finally{await close(c);}
 }
 async function flags(on=true,org=ORG_ID) {
- await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v2',true,'brand_v3',true,'tenant_payment_screenshots',$2::boolean,'tenant_report_edit',true,'owner_net_ledger',true) WHERE id=$1",[org,on]);
- for(const k of ['tenant_payment_screenshots','tenant_report_edit','owner_net_ledger']) await db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[k,ORG_ID,ORG2_ID]);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v2',true,'brand_v3',true,'tenant_payment_screenshots',$2::boolean,'tenant_report_edit',true) WHERE id=$1",[org,on]);
+ for(const k of ['tenant_payment_screenshots','tenant_report_edit']) await db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[k,ORG_ID,ORG2_ID]);
 }
 async function fixture() {
  const p=(await db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic B086','TW','TWD','Asia/Taipei') RETURNING id",[ORG_ID])).rows[0].id as string;
@@ -259,7 +259,19 @@ test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot
  await db.query("UPDATE property_owners SET effective_to='2089-12-31' WHERE property_id=$1",[first.property]);
  assert.equal(await visible(first.p),true);
  assert.equal(await visible(next.p),false);
- const correction=await recordStatementVersion(staff,{statementId:id,requestId:randomUUID(),reason:'Correct mandate dates'});
+ // Only the write requires B014. Both screenshot checks exercise ledger OFF.
+ const prior=(await db.query("SELECT value::text FROM platform_settings WHERE key='owner_net_ledger'")).rows[0];
+ let correction;
+ try {
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('owner_net_ledger',jsonb_build_object('enabled',true,
+    'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,[ORG_ID]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"owner_net_ledger":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+  correction=await recordStatementVersion(staff,{statementId:id,requestId:randomUUID(),reason:'Correct mandate dates'});
+ } finally {
+  await db.query("UPDATE organizations SET feature_flags=feature_flags-'owner_net_ledger' WHERE id=$1",[ORG_ID]);
+  if(prior) await db.query("UPDATE platform_settings SET value=$1::jsonb WHERE key='owner_net_ledger'",[prior.value]);
+  else await db.query("DELETE FROM platform_settings WHERE key='owner_net_ledger'");
+ }
  assert.equal(correction.state,'recorded');
  assert.equal((await db.query("SELECT id FROM payments WHERE status='confirmed' AND id=ANY($1::uuid[])",[[first.p,next.p]])).rowCount,2);
  assert.equal(await visible(first.p),false);

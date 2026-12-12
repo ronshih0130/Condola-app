@@ -86,8 +86,8 @@ function model(overrides: Record<string, unknown> = {}) {
     "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments }, "@/i18n": i18n, "./privacy": privacy,
     "./b086-screenshots": { screenshotsEnabledForOrg: async () => false, screenshotListed: async () => false, ...overrides },
     "./auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
-    "./owner-net-ledger": { ownerNetLedgerView: async () => ({ latest: null, versions: [] }) },
-    "./owner-net-ledger-presentation": { ledgerPanelView: () => null },
+    "./owner-net-ledger": { ownerNetLedgerView: async () => null },
+    "./owner-net-ledger-presentation": { ledgerPanelView: () => assert.fail("no ledger") },
     "./owner-finance-replies": { ownerTransferHistory: async () => null, reportRepliesView: async () => null },
     "./owner-finance-replies-presentation": { repliesPanelView: () => assert.fail("no replies") },
   });
@@ -595,6 +595,65 @@ for (const locale of ["zh-TW", "en"] as const) {
     assert.match(labels[6], /非現金|non-cash/);
   });
 }
+
+test("V1B-R4 / MGT-25 / OWN-02: ledger OFF keeps v1 and corrected documents visible without the panel", async () => {
+  const version = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  for (const versionId of [null, version]) {
+    const rent = versionId ? "1200" : "16000";
+    const statement = { ...row, versionId, versionNo: versionId ? 2 : 1, rent, closing: rent, calculationPolicy: "calc-s3-v1",
+      opening: "0", other: "0", fee: "0", payouts: "0", expenses: "0" };
+    const items = [{ line_type: "rent", amount: rent, description: versionId ? "Corrected rent" : "Original rent" }];
+    const queries = {
+      listStatements: async () => [statement],
+      ownerStatementPropertyNames: async () => [{ id: row.id, properties: "A", versionId }],
+      statementDetail: async () => ({ statement, lines: items }),
+      ownerStatementRentSource: async () => null,
+    };
+    const data = await model(queries).loadOwnerReport(actor, "2026-10");
+    const [report] = data.reports;
+    assert.ok(report && !("unavailable" in report));
+    assert.equal(report.ledger, null);
+    assert.deepEqual(report.lines, items);
+    const { OwnerReportView } = ui();
+    const outputs = [renderToStaticMarkup(<OwnerReportView data={data} locale={actor.locale} />)];
+    for (const side of ["m", "o"]) {
+      const Page = compile<StatementPage>(source(`src/app/${side}/statements/[id]/page.tsx`), {
+        ...listMocks, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
+        "@/components/ui": { PageHeader: ({ actions }: { actions: React.ReactNode }) => actions },
+        "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
+        "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
+        "@/server/session": { getSession: async () => side === "o" ? actor : { ...actor, kind: "staff", role: "manager" } },
+        "@/server/b017-custom-role-governance": statementGuard, "@/server/queries": queries,
+        "@/server/auth": { ownerPrivacy: async () => ({ showName: true }) }, "@/server/privacy": privacy,
+        "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
+        "@/server/owner-net-ledger": { ownerNetLedgerView: async () => null },
+        "@/server/owner-net-ledger-presentation": { ledgerPanelView: () => assert.fail("ledger OFF") },
+        "@/server/owner-finance-replies": { ownerTransferHistory: async () => null, reportRepliesView: async () => null },
+        "@/server/owner-finance-replies-presentation": {},
+      }).default;
+      outputs.push(renderToStaticMarkup(await Page({ params: Promise.resolve({ id: row.id }) })));
+    }
+    // Pin the pre-V1b (1931c28b) S3 amounts and item without requiring that branch in CI.
+    const value = versionId ? "NT$12" : "NT$160";
+    const expected = [["期初", "NT$0"], ["租金", value], ["管理費", "NT$0"], ["代墊", "NT$0"],
+      ["公司已匯給屋主", "NT$0"], ["應匯（期末）", value]];
+    for (const html of outputs) {
+      assert.ok(html.includes("/api/pdf/statements/s1?version=" + (versionId ?? "base")));
+      assert.ok(html.includes(`data-version-no="${statement.versionNo}"`));
+      assert.doesNotMatch(html, /data-testid="ledger"|role="alert"/);
+      if (versionId) assert.doesNotMatch(html, /Original rent|NT\$160/);
+      assert.deepEqual(tableRows(html), expected);
+      assert.deepEqual([...html.matchAll(/data-testid="statement-line(?:-amount)?">(.*?)<\/td>/g)].map(m => m[1]),
+        [items[0].description, value]);
+    }
+    const doc = buildStatementPdf({ ...report.row, orgId: actor.orgId, ownerName: row.owner_name, audience: "owner",
+      periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+      lines: report.lines.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })),
+    }, actor.locale, actor.calendar, i18n.makeT(actor.locale));
+    assert.deepEqual(doc.blocks.flatMap(b => b.kind === "rows" ? b.rows.map(r => [r.label, r.value]) : []),
+      [...expected, [items[0].description, value]]);
+  }
+});
 
 test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger or reply versions", async () => {
   const versionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

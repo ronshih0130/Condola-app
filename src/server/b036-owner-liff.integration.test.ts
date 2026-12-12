@@ -137,7 +137,6 @@ test.beforeEach(async () => {
  process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
  await resetAndSeed(); process.env.DEMO_MODE = "false"; process.env.LINE_PLATFORM_ENABLED = "true";
  ownerSessionId = await insertTestAuthSession(db, USERS.owner);
- await gate("owner_net_ledger");
  browser = randomProof(); csrf = randomProof(); jar.clear();
  for (const key of ["line_platform", "line_owner_portal", "line_tenant_portal", "line_vendor_portal"]) await gate(key);
  channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;

@@ -149,14 +149,75 @@ test("MGT-25: uncorrected v1 is stable and scoped to this org and owner", async 
   }
 });
 
-test("D8: unavailable current-version authority refuses every document surface", async () => {
-  const { reader, statementId: id } = await issue();
+// Spec-Change: screens.md R1-STMT-ONE D8, option A. The statement is an
+// accounting read even when B014 history, delivery and recording are OFF.
+async function checkLedgerOff(reader: Session, id: string, versionId: string | null) {
+  const staff = await session(USERS.manager, "manager");
+  const manager = await statementDetail(staff, id);
+  const pdf = await statementPdfSource(staff, id);
+  const report = (await loadOwnerReport(reader, nov)).reports.find(r => r.id === id);
+  assert.ok(manager && pdf && report && !("unavailable" in report));
+  assert.equal(report.ledger, null);
+  const versionNo = versionId ? 2 : 1;
+  const rent = versionId ? "0" : "16000";
+  for (const row of [manager.statement, pdf.statement, report.row, (await statementDetail(reader, id))?.statement,
+    (await listStatements(staff)).find(r => r.id === id), (await listStatements(reader)).find(r => r.id === id),
+    (await statementRoster(staff, nov)).find(r => r.id === id)]) {
+    assert.deepEqual([row?.versionId, row?.versionNo, row?.opening, row?.rent, row?.other, row?.fee,
+      row?.expenses, row?.payouts, row?.closing], [versionId, versionNo, "0", rent, "0", "0", "0", "0", rent]);
+  }
+  const lines = versionId ? [] : [{ line_type: "rent", description: "Original rent", amount: rent }];
+  assert.deepEqual(manager.lines, lines);
+  assert.deepEqual(report.lines, lines);
+  assert.deepEqual(pdf.lines, lines.map(({ line_type, ...line }) => ({ lineType: line_type, ...line })));
+  for (const who of [staff, reader]) {
+    const doc = await statementPdfForSession(who, id, versionId ?? "base");
+    assert.ok(doc);
+    assert.deepEqual([doc.versionId, doc.versionNo], [versionId, versionNo]);
+    const rows = doc.blocks.flatMap(b => b.kind === "rows" ? b.rows : []);
+    if (versionId) {
+      assert.doesNotMatch(JSON.stringify(rows), /160\.00/);
+      assert.equal(await statementPdfForSession(who, id, "base"), null);
+    } else {
+      assert.deepEqual(rows.find(r => r.label === "Original rent"), { label: "Original rent", value: "$160.00" });
+    }
+    assert.equal(await ownerNetLedgerView(who, id), null);
+  }
+  assert.equal(await ownerNetLedgerView(admin, id), null);
+  assert.equal((await recordStatementVersion(admin, { statementId: id, requestId: randomUUID(), reason: "Ledger off" })).state, "unavailable");
+  assert.equal((await recordReportDelivery(admin, { statementId: id, versionId, requestId: randomUUID() })).state, "unavailable");
+}
+
+test("V1B-R4 / MGT-25 / OWN-02: ledger OFF preserves pre-V1b figures and lines without stored detail", async () => {
   await flag("owner_net_ledger", false);
   try {
-    await assert.rejects(statementDetail(admin, id), /Statement unavailable/);
-    await assert.rejects(statementPdfSource(reader, id), /Statement unavailable/);
-    await assert.rejects(loadOwnerReport(reader, nov), /Statement unavailable/);
-    await assert.rejects(statementRoster(admin, nov), /Statement unavailable/);
-    assert.equal(await ownerNetLedgerView(admin, id), null);
+    const f = await fixture();
+    // A real legacy v1 has only the two public rows the pre-V1b readers used.
+    const { id } = (await db.query<{ id: string }>(`INSERT INTO owner_statements
+      (org_id,owner_contact_id,currency,period_start,period_end,status,rent_received_minor,closing_balance_minor,issued_at,issued_by)
+      VALUES($1,$2,'USD','2095-11-01','2095-11-30','issued',16000,16000,now(),$3) RETURNING id`,
+      [ORG_ID, f.owner, admin.userId])).rows[0];
+    await db.query(`INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor)
+      VALUES($1,$2,$3,'rent','Original rent',16000)`, [ORG_ID, id, f.property]);
+    await checkLedgerOff(f.reader, id, null);
+    assert.equal((await statementPreview(admin, f.owner, "2095-12"))?.opening, "16000");
+  } finally { await flag("owner_net_ledger", true); }
+});
+
+test("V1B-R4 / MGT-27 / OWN-02: ledger OFF retains corrected lines and opening with no base fallback", async () => {
+  const { reader, owner, payment, statementId: id } = await issue();
+  await reversePayment(admin, payment, "Reversed before closing");
+  const correction = await recordStatementVersion(admin, { statementId: id, requestId: randomUUID(), reason: "Remove rent" });
+  assert.equal(correction.state, "recorded");
+  await flag("owner_net_ledger", false);
+  try {
+    await checkLedgerOff(reader, id, correction.versionId);
+    const month = "2095-12";
+    const preview = await statementPreview(admin, owner, month);
+    assert.ok(preview);
+    assert.equal(preview.previous?.version_id, correction.versionId);
+    assert.equal(preview.opening, "0");
+    const next = await generateStatement(admin, { ownerContactId: owner, month, previewFingerprint: preview.fingerprint });
+    assert.equal((await statementDetail(admin, next.statementId))?.statement.opening, "0");
   } finally { await flag("owner_net_ledger", true); }
 });

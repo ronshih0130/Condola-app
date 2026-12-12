@@ -148,11 +148,13 @@ BEGIN
   ELSE RETURN NULL;
   END IF;
 
-  IF app.b014_flag_on(s.org_id,'owner_net_ledger') IS NOT TRUE
-     OR row_security_active('app.b014_statement_versions'::regclass)
+  IF row_security_active('app.b014_statement_versions'::regclass)
      OR row_security_active('app.owner_statement_details'::regclass)
      OR row_security_active('public.owner_statement_lines'::regclass) THEN RETURN unavailable; END IF;
+  -- Like the V1a opening, the current version is an accounting fact.
+  -- Only the optional ledger may select an earlier version.
   IF p_mode='history' THEN
+    IF app.b014_flag_on(s.org_id,'owner_net_ledger') IS NOT TRUE THEN RETURN unavailable; END IF;
     IF p_version IS NOT NULL THEN
       SELECT * INTO v FROM app.b014_statement_versions
        WHERE org_id=s.org_id AND statement_id=s.id AND id=p_version;

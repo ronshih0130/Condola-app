@@ -51,8 +51,8 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
     }));
     const ledger = await ownerNetLedgerView(session, listed.id);
     const [transfers, replies] = await Promise.all([ownerTransferHistory(session, listed.id), reportRepliesView(session, listed.id)]);
-    if (!ledger || (ledger.latest?.id ?? null) !== versionId || (ledger.latest?.version_no ?? 1) !== versionNo ||
-        (replies && replies.latestVersionId !== versionId)) throw new Error("Report unavailable");
+    if (ledger && ((ledger.latest?.id ?? null) !== versionId || (ledger.latest?.version_no ?? 1) !== versionNo)) throw new Error("Report unavailable");
+    if (replies && replies.latestVersionId !== versionId) throw new Error("Report unavailable");
     const versionNumbers = new Map((ledger?.versions ?? []).map(v => [v.id, v.version_no]));
     // Optional provenance must never make an otherwise readable report unavailable.
     const source = await ownerStatementRentSource(session, listed.id, versionId).catch(() => null);

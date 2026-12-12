@@ -114,10 +114,8 @@ async function verifyUnchangedVersion(f:Fixture,previewEnabled:boolean,expected:
   }
   const id=await issue(f,month,previewEnabled);
   const original=await stored(id);
-  // Spec-Change: R1-STMT-ONE D8 gates the document, never preview or issue.
-  await assert.rejects(statementDetail(staff,id), /Statement unavailable/);
-  await assert.rejects(statementPdfSource(staff,id), /Statement unavailable/);
-  await flag("owner_net_ledger",true);
+  // Spec-Change: screens.md R1-STMT-ONE D8 option A. Accounting reads also work with B014 OFF.
+  assert.equal(await ownerNetLedgerView(staff,id),null);
   assert.equal((await statementDetail(staff,id))?.statement.directRent,expected.direct);
   assert.equal((await statementPdfSource(staff,id))?.statement.directRent,expected.direct);
   assert.deepEqual(original,{opening:"0",rent:expected.rent,other:"0",fee:expected.fee,expenses:expected.expenses,payouts:expected.payouts,closing:expected.closing});
@@ -423,12 +421,15 @@ test("V1B-R3 one unavailable statement does not hide the list", async () => {
   assert.equal(await canRecoverStatement(staff, goodId), false);
   await flag("owner_net_ledger", false);
   assert.equal(await canRecoverStatement(staff, badId), false);
+  await assert.rejects(statementDetail(staff, badId), /Statement unavailable/);
+  await assert.rejects(statementPdfSource(staff, badId), /Statement unavailable/);
+  await flag("billing_previews", true);
+  await assert.rejects(statementPreview(manager, bad.owner, nextMonth), { key: "errors.statementPreviewChanged" });
   await flag("owner_net_ledger", true);
   const fixed = await recordStatementVersion(accountant, { statementId: badId, requestId: randomUUID(), reason: "Recover" });
   assert.equal(fixed.state, "recorded");
   assert.equal((await statementDetail(manager, badId))?.statement.versionId, fixed.versionId);
   assert.equal(await canRecoverStatement(accountant, badId), false);
-  await flag("billing_previews", true);
   assert.equal((await statementPreview(manager, bad.owner, nextMonth))?.previous?.version_id, fixed.versionId);
 });
 
@@ -641,7 +642,7 @@ test("CALC-S1: retain zero links, hide detail, reallocate once on correction and
 
 test("CALC-S1: staff can read the current assessment, never an owner, anonymous or foreign session",async()=>{
   await flag("billing_previews",false);
-  await flag("owner_net_ledger",true);
+  await flag("owner_net_ledger",false);
   const f=await fixture();
   const principal=randomUUID();
   await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')",
