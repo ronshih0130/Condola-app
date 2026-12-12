@@ -20,6 +20,7 @@ const STAFF_SCOPE = `coalesce(
 const RLS_BYPASS = `(SELECT bool_and(r.rolname=current_user OR me.rolsuper OR me.rolbypassrls)
     FROM pg_class c JOIN pg_roles r ON r.oid=c.relowner JOIN pg_roles me ON me.rolname=current_user
    WHERE c.oid IN ('public.owner_statements'::regclass,'app.b014_statement_versions'::regclass,
+     'app.owner_statement_details'::regclass,
      'public.payments'::regclass,'public.leases'::regclass,'public.property_owners'::regclass,
      'app.m176_payment_attributions'::regclass,'app.b010_payment_confirmations'::regclass,
      'app.b010_lease_collectors'::regclass))`;
@@ -67,10 +68,18 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
                       ${RLS_BYPASS} AS bypass) guard
          LEFT JOIN LATERAL (
            SELECT st.id::text,st.xmin::text AS version,coalesce(v.id::text,'base') AS version_id,
-                  coalesce(v.closing_minor,st.closing_balance_minor)::text AS closing_balance_minor
+                  CASE WHEN v.id IS NULL THEN st.closing_balance_minor::text
+                       WHEN EXISTS (
+                         SELECT 1 FROM app.owner_statement_details d
+                          WHERE d.org_id=st.org_id AND d.statement_id=st.id AND d.version_id=v.id
+                            AND d.detail->'snapshot'=v.snapshot AND d.detail->>'owner_contact_id'=st.owner_contact_id::text
+                            AND v.snapshot->>'statement_id'=st.id::text AND v.snapshot->>'currency'=st.currency::text
+                            AND v.snapshot->>'period_start'=st.period_start::text AND v.snapshot->>'period_end'=st.period_end::text
+                            AND v.snapshot->>'closing_minor'=v.closing_minor::text
+                       ) THEN v.closing_minor::text END AS closing_balance_minor
              FROM public.owner_statements st
              LEFT JOIN LATERAL (
-               SELECT bv.id,bv.closing_minor FROM app.b014_statement_versions bv
+               SELECT bv.id,bv.closing_minor,bv.snapshot FROM app.b014_statement_versions bv
                 WHERE bv.org_id=st.org_id AND bv.statement_id=st.id
                 ORDER BY bv.version_no DESC LIMIT 1
              ) v ON true
@@ -104,6 +113,9 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
     // A login that RLS still filters would read no prior statement (a false
     // zero) or no correction (a false base fallback, D8). Refuse instead.
     if (!row.bypass) throw new FlowError("errors.generic");
+    // D8: keep the chosen predecessor even if its correction lacks detail.
+    // Filtering it out in SQL would silently select an older month or zero.
+    if (row.previous && row.previous.closing_balance_minor == null) throw new FlowError("errors.statementPreviewChanged");
     // No silent company default if a previously selected receipt is no longer
     // visible in this snapshot (legacy READ COMMITTED or an unexpected read).
     if (paymentIds.some(id => row.collectors[id] !== "company" && row.collectors[id] !== "owner_direct")) {

@@ -5,7 +5,8 @@ import { calculateStatement } from "./statement-calculation";
 import { FlowError } from "./errors";
 
 const previous = { id: "prior", version: "42", version_id: "v2", closing_balance_minor: "9007199254740993" };
-function fixture(prior: typeof previous | null, { admitted = true, stillAdmitted = true, bypass = true } = {}) {
+type Prior = Omit<typeof previous, "closing_balance_minor"> & { closing_balance_minor: string | null };
+function fixture(prior: Prior | null, { admitted = true, stillAdmitted = true, bypass = true } = {}) {
   const sqls: string[] = [];
   const client = { query: async (sql: string, args: unknown[] = []) => {
     sqls.push(sql);
@@ -65,4 +66,16 @@ test("STMT-V1a: a login that RLS still filters refuses instead of a false zero o
   const filtered = fixture(previous,{bypass:false});
   await assert.rejects(()=>calculateStatement(filtered.client,"org","owner","2095-12"),(e: unknown) => e instanceof FlowError && e.key === "errors.generic");
   assert.equal(filtered.sqls.at(-1),"SET LOCAL ROLE authenticated");
+});
+
+test("V1B-R3 / MGT-25 D8: a selected correction without matching detail cannot supply an opening", async () => {
+  // The accounting query retains the selected identity even on refusal.
+  const missing = fixture({ ...previous, closing_balance_minor: null });
+  await assert.rejects(calculateStatement(missing.client, "org", "owner", "2095-12"),
+    { key: "errors.statementPreviewChanged" });
+  const complete = fixture(previous);
+  await calculateStatement(complete.client, "org", "owner", "2095-12");
+  const read = complete.sqls.findIndex(sql => sql.includes("FROM public.owner_statements"));
+  assert.deepEqual(missing.sqls, complete.sqls.slice(0, read + 2), "restore the role exactly as on success, then stop");
+  assert.match(missing.sqls[read], /FROM app\.owner_statement_details d[\s\S]*d\.version_id=v\.id/);
 });

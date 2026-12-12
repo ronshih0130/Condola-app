@@ -1,4 +1,4 @@
-import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
+import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import type { Client } from "pg";
 import { tx } from "./db";
 import { can } from "./perms";
@@ -11,17 +11,9 @@ import { produceNotificationEvent } from "./notification-event-producers";
 import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
 import { MockReportDeliveryAdapter, type ReportDeliveryInput, type ReportDeliveryResult } from "./report-delivery-adapter";
 import type { Session } from "./types";
+import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 
-export type OwnerNetFlag = "owner_net_ledger" | "monthly_report_delivery";
-export async function ownerNetLedgerEnabled(client: Client, orgId: string, key: OwnerNetFlag = "owner_net_ledger") {
-  const row = (await client.query<{ value: unknown; feature_flags: unknown }>(
-    `SELECT (SELECT value FROM public.platform_settings WHERE key=$2) AS value,feature_flags FROM public.organizations WHERE id=$1`, [orgId,key],
-  )).rows[0];
-  if (!row?.value || typeof row.value !== "object" || Array.isArray(row.value) ||
-      !row.feature_flags || typeof row.feature_flags !== "object" || Array.isArray(row.feature_flags)) return false;
-  const global = row.value as Record<string,unknown>, flags = row.feature_flags as Record<string,unknown>;
-  return global.enabled === true && Array.isArray(global.allowed_org_ids) && global.allowed_org_ids.includes(orgId.toLowerCase()) && flags[key] === true;
-}
+export { ownerNetLedgerEnabled, type OwnerNetFlag } from "./owner-net-ledger-flags";
 
 type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; issued_at: string | null; issued_by: string | null; issued_by_name: string | null };
 export type VersionView = { id: string; version_no: number; reason: string; actor_user_id: string; actor_name: string | null; created_at: string; snapshot: OwnerNetSnapshot; lines?: StatementLine[]; deposit?: string | null };
@@ -51,7 +43,7 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
       const statement = await statementFor(client,session,statementId);
       if (!statement) return null;
       const [current] = await resolveStatements(client, session, "list", [statement.id]);
-      if (!current) return null;
+      if (!current || current.unavailable) return null;
       const summaries = await versionsFor(client,statement.id);
       if ((summaries[0]?.id ?? null) !== current.versionId || (summaries[0]?.version_no ?? 1) !== current.versionNo) return null;
       const history = await statementHistory(client, session, statement.id, summaries.map(v => v.id));
@@ -74,6 +66,23 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
         original, staff };
     }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read",readOnly:true});
   } catch { return null; }
+}
+
+/** MGT-27: the only capability exposed on an incomplete correction is
+ * append. Recheck the document refusal and the writer in one snapshot. */
+export async function canRecoverStatement(session: Session, statementId: string): Promise<boolean> {
+  session = await guardEffectiveSession(session, "stmt.generate");
+  if (!writer(session) || !can(session, "stmt.view") || !isUuid(statementId)) return false;
+  return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+    if (!await ownerNetLedgerEnabled(client, session.orgId) || !await currentOwnerTransferStaff(client, session)) return false;
+    const [current] = await resolveStatements(client, session, "list", [statementId]);
+    if (!current?.unavailable || current.status !== "issued") return false;
+    // An unavailable base or a missing/denied version history is not recoverable.
+    const { rows } = await client.query<{ corrected: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM app.b014_statement_versions_for($1) WHERE version_no >= 2) AS corrected`,
+      [statementId]);
+    return rows[0]?.corrected === true;
+  }), { orgId: session.orgId, environment: session.environment }, { isolation: "repeatable read", readOnly: true });
 }
 
 async function calculateSnapshot(client: Client, session: Session, statement: Statement) {

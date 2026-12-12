@@ -10,7 +10,7 @@ import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { statementDetail } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { OwnerNetLedgerPanel } from "@/components/owner-net-ledger-panel";
-import { ownerNetLedgerView } from "@/server/owner-net-ledger";
+import { canRecoverStatement, ownerNetLedgerView } from "@/server/owner-net-ledger";
 import { ledgerPanelView } from "@/server/owner-net-ledger-presentation";
 import { OwnerReportReplies } from "@/components/owner-report-replies";
 import { ownerTransferHistory, reportRepliesView } from "@/server/owner-finance-replies";
@@ -26,7 +26,15 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
   const t = makeT(session.locale);
   const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const detail = await statementDetail(session, id).catch(() => undefined);
-  if (detail === undefined) return failure;
+  if (detail === undefined) {
+    const canRecord = session.kind === "staff" && await canRecoverStatement(session, id).catch(() => false);
+    if (!canRecord) return failure;
+    return <>
+      {failure}
+      <OwnerNetLedgerPanel view={{ statementId: id, canRecord, recoveryOnly: true }}
+        locale={session.locale} negativeLabel={t("owner_owes")} />
+    </>;
+  }
   if (!detail) notFound();
   const row = detail.statement;
   const ledger = await ownerNetLedgerView(session, id);

@@ -29,9 +29,13 @@ export default async function StatementPreviewPage({
   const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const roster = await statementRoster(session, month).catch(() => null);
   if (!roster) return failure;
-  const row = roster.find((item) => item.owner_id === owner && item.period_start.slice(0, 7) === month);
+  const matches = roster.filter(item => item.owner_id === owner && item.period_start.slice(0, 7) === month);
+  // An issued row for a different currency must not steal the pending preview.
+  // The calculator still enforces a single eligible property currency.
+  const row = matches.find(item => !item.id) ?? matches[0];
   if (!row) redirect("/m/statements");
   if (row.id) redirect(`/m/statements/${row.id}`);
+  if (row.unavailable) return failure;
   const preview = await statementPreview(session, owner, month).catch(() => undefined);
   if (preview === undefined) return failure;
   const copy = billingPreviewCopy(session.locale);

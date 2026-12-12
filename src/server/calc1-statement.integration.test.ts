@@ -10,8 +10,8 @@ import { FlowError } from "./errors";
 import { generateStatement } from "./domain";
 import { statementPreview } from "./statement-preview";
 import { calculateStatement } from "./statement-calculation";
-import { statementDetail, statementPdfSource } from "./queries";
-import { ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
+import { listStatements, statementDetail, statementPdfSource, statementRoster } from "./queries";
+import { canRecoverStatement, ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
 import type { OwnerNetSnapshot } from "./owner-net-ledger-rules";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
 import type { Session } from "./types";
@@ -365,6 +365,72 @@ async function legacyCorrection(id: string, snapshot: OwnerNetSnapshot) {
     return rows[0];
   } catch (error) { await db.query("ROLLBACK"); throw error; }
 }
+
+test("V1B-R3 one unavailable statement does not hide the list", async () => {
+  await flag("billing_previews", true);
+  await flag("owner_net_ledger", true);
+  const bad = await fixture(), good = await fixture(), pending = await fixture();
+  await payment(bad, "16000");
+  await payment(good, "700");
+  const badId = await issue(bad, month, true);
+  const goodId = await issue(good, month, true);
+  const correction = await recordStatementVersion(staff, { statementId: badId, requestId: randomUUID(), reason: "Complete" });
+  assert.equal(correction.state, "recorded");
+  const latest = (await ownerNetLedgerView(staff, badId))?.latest;
+  assert.ok(latest);
+  const stale = await statementPreview(staff, bad.owner, nextMonth);
+  assert.ok(stale);
+  await legacyCorrection(badId, latest.snapshot);
+
+  await assert.doesNotReject(async () => {
+    for (const rows of [await listStatements(manager), await statementRoster(manager, month)]) {
+      const refused = rows.find(r => r.id === badId);
+      assert.ok(refused?.unavailable);
+      for (const key of ["rent", "closing", "versionId", "versionNo", "generated"]) assert.ok(!(key in refused));
+      assert.equal(rows.find(r => r.id === goodId)?.closing, "700");
+    }
+  }, "V1B-R3 one unavailable statement does not hide the list");
+
+  // MGT-25 / D8 / D10. A legacy TWD correction for the same owner
+  // must not block that owner's pending USD issue or the next USD opening.
+  const foreign = (await db.query<{ id: string }>(`INSERT INTO owner_statements
+    (org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at)
+    VALUES($1,$2,'TWD','2095-01-01','2095-01-31','issued',$3,now()) RETURNING id`,
+    [ORG_ID, pending.owner, staff.userId])).rows[0].id;
+  await legacyCorrection(foreign, { ...latest.snapshot, statement_id: foreign, currency: "TWD" });
+  const usd = await issue(pending, month, true);
+  assert.equal((await stored(usd)).opening, "0");
+  assert.equal((await statementPreview(manager, pending.owner, nextMonth))?.previous?.id, usd);
+  assert.equal((await stored(await issue(good, nextMonth, true))).opening, "700");
+  await assert.rejects(statementPreview(manager, bad.owner, nextMonth), { key: "errors.statementPreviewChanged" });
+  await assert.rejects(generateStatement(staff, { ownerContactId: bad.owner, month: nextMonth,
+    previewFingerprint: stale.fingerprint }), { key: "errors.statementPreviewChanged" });
+  await flag("billing_previews", false);
+  await assert.rejects(generateStatement(staff, { ownerContactId: bad.owner, month: nextMonth }),
+    { key: "errors.statementPreviewChanged" });
+  assert.equal((await db.query(`SELECT id FROM owner_statements WHERE org_id=$1 AND owner_contact_id=$2
+    AND period_start=$3`, [ORG_ID, bad.owner, nextMonth + "-01"])).rowCount, 0);
+
+  // MGT-27. No regular ledger, document or PDF until an admitted append.
+  const accountant = { ...staff, userId: USERS.accountant, role: "accountant" as const, sessionId: randomUUID() };
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')",
+    [accountant.sessionId, accountant.userId, randomUUID()]);
+  await assert.rejects(statementDetail(staff, badId), /Statement unavailable/);
+  await assert.rejects(statementPdfSource(staff, badId), /Statement unavailable/);
+  assert.equal(await ownerNetLedgerView(staff, badId), null);
+  for (const writer of [staff, accountant]) assert.equal(await canRecoverStatement(writer, badId), true);
+  assert.equal(await canRecoverStatement(manager, badId), false);
+  assert.equal(await canRecoverStatement(staff, goodId), false);
+  await flag("owner_net_ledger", false);
+  assert.equal(await canRecoverStatement(staff, badId), false);
+  await flag("owner_net_ledger", true);
+  const fixed = await recordStatementVersion(accountant, { statementId: badId, requestId: randomUUID(), reason: "Recover" });
+  assert.equal(fixed.state, "recorded");
+  assert.equal((await statementDetail(manager, badId))?.statement.versionId, fixed.versionId);
+  assert.equal(await canRecoverStatement(accountant, badId), false);
+  await flag("billing_previews", true);
+  assert.equal((await statementPreview(manager, bad.owner, nextMonth))?.previous?.version_id, fixed.versionId);
+});
 
 test("CALC-S1: a legacy correction on an S1 statement fails closed only for admitted staff", async () => {
   await flag("billing_previews", false);

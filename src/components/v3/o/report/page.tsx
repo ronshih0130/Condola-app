@@ -48,18 +48,23 @@ export function OwnerReportView({ data, locale }: { data: OwnerReportData; local
       </nav>
     </header>
     {data.reports.map(report => <article key={report.id} data-testid="owner-report-item" data-statement-id={report.id}>
-      <h3>{[report.properties, report.row.currency].filter(Boolean).join("・")}</h3>
-      <p><PdfDownloadButton href={`/api/pdf/statements/${report.id}?version=${report.row.versionId ?? "base"}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-statement-pdf" /></p>
-      <StatementDocument v2 rentLabel={copy.rent} t={t} locale={locale} row={report.row} lines={report.lines} note={<p className="small">{t("i_actor")}</p>}
-        rentSource={report.source ? <details className="report-source" data-testid="report-rent-source">
-          <summary>{copy.source}</summary><p>{copy.sourceLine.replace("{n}", String(report.source.count)).replace("{date}", report.source.date)}</p>
-          {report.rentPayments.map(payment => <div key={payment.paymentId} className="small" data-testid="report-rent-payment">
-            {listDate(payment.date, report.row.period_start)}・<span className="num">{moneyLabel(payment.amountMinor, payment.currency, locale)}</span>{payment.fromTenantReport && <>・{moneyPageCopy(locale).tenantReport}</>}
-            {payment.hasScreenshot && <ConfirmScreenshot paymentId={payment.paymentId} view="owner" statementId={report.id} />}
-          </div>)}
-        </details> : undefined} />
-      {report.ledger && <OwnerNetLedgerPanel view={report.ledger} locale={locale} negativeLabel={t("owner_owes")} />}
-      {report.replies && <OwnerReportReplies view={report.replies} locale={locale} />}
+      {"unavailable" in report ? <>
+        <h3>{report.currency}</h3>
+        <p role="alert">{brandV3OwnerStateCopy(locale).error}</p>
+      </> : <>
+        <h3>{[report.properties, report.row.currency].filter(Boolean).join("・")}</h3>
+        <p><PdfDownloadButton href={`/api/pdf/statements/${report.id}?version=${report.row.versionId ?? "base"}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-statement-pdf" /></p>
+        <StatementDocument v2 rentLabel={copy.rent} t={t} locale={locale} row={report.row} lines={report.lines} note={<p className="small">{t("i_actor")}</p>}
+          rentSource={report.source ? <details className="report-source" data-testid="report-rent-source">
+            <summary>{copy.source}</summary><p>{copy.sourceLine.replace("{n}", String(report.source.count)).replace("{date}", report.source.date)}</p>
+            {report.rentPayments.map(payment => <div key={payment.paymentId} className="small" data-testid="report-rent-payment">
+              {listDate(payment.date, report.row.period_start)}・<span className="num">{moneyLabel(payment.amountMinor, payment.currency, locale)}</span>{payment.fromTenantReport && <>・{moneyPageCopy(locale).tenantReport}</>}
+              {payment.hasScreenshot && <ConfirmScreenshot paymentId={payment.paymentId} view="owner" statementId={report.id} />}
+            </div>)}
+          </details> : undefined} />
+        {report.ledger && <OwnerNetLedgerPanel view={report.ledger} locale={locale} negativeLabel={t("owner_owes")} />}
+        {report.replies && <OwnerReportReplies view={report.replies} locale={locale} />}
+      </>}
     </article>)}
     <p className="small">{copy.note}</p>
   </section>;

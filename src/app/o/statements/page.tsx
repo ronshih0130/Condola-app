@@ -32,6 +32,11 @@ export default async function OwnerStatementsPage({ searchParams }: { searchPara
         <p>{t("i_statement_empty")}</p>
       ) : (
         rows.map((row) => {
+          if (row.unavailable) return (
+            <p key={row.id}>
+              {row.period_start.slice(0, 7)} · {row.currency} · <span role="alert">{brandV3OwnerStateCopy(session.locale).error}</span>
+            </p>
+          );
           const figures = ownerSettlementBig({
             opening: row.opening,
             rent: row.rent,

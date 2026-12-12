@@ -155,3 +155,40 @@ test("MGT-156-AC5: B086 changes only the owner predicate and retains service-onl
   assert.match(migration, /DEFERRABLE INITIALLY DEFERRED/);
   assert.match(migration, /UNIQUE NULLS NOT DISTINCT \(org_id, statement_id, version_id\)/);
 });
+
+test("V1B-R3 / MGT-27: batch reads isolate denied, incomplete and malformed documents", async () => {
+  const complete = { ...figures, rent: "700", closing: "700", properties: "Good", feeRule: null, addresses: [],
+    lines: [{ line_type: "rent", description: "Good", amount: "700" }] };
+  const rows = [
+    { id: "denied", doc: null },
+    { id: "legacy", doc: { unavailable: true } },
+    { id: "good", doc: complete },
+    { id: "invalid", doc: { ...complete, closing: "16000" } },
+  ];
+  const client = { query: async () => ({ rows }) } as unknown as Client;
+  for (const mode of ["list", "roster", "detail"] as const) {
+    const found = await resolveStatements(client, session, mode, rows.map(r => r.id));
+    assert.deepEqual(found, [
+      { id: "legacy", unavailable: true },
+      { id: "good", ...complete },
+      { id: "invalid", unavailable: true },
+    ]);
+  }
+});
+
+test("V1B-R3 / D8: an all-legacy month stays navigable while a disabled ledger still refuses", async () => {
+  let enabled = true;
+  const client = { query: async (sql: string) => {
+    if (sql.includes("app.statement_document")) return { rows: [{ id: "legacy", doc: { unavailable: true } }] };
+    assert.match(sql, /platform_settings/);
+    return { rows: [{ value: { enabled, allowed_org_ids: [session.orgId] }, feature_flags: { owner_net_ledger: true } }] };
+  } } as unknown as Client;
+  for (const mode of ["list", "roster"] as const) {
+    enabled = true;
+    assert.deepEqual(await resolveStatements(client, session, mode), [{ id: "legacy", unavailable: true }]);
+    enabled = false;
+    await assert.rejects(resolveStatements(client, session, mode), /Statement unavailable/);
+  }
+  enabled = true;
+  assert.deepEqual(await resolveStatements(client, session, "properties", ["legacy"]), [{ id: "legacy", unavailable: true }]);
+});

@@ -900,7 +900,8 @@ export async function listStatements(session: Session) {
     () => resolveStatements(client, session, "list")), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-export type RosterRow = {
+export type RosterRow = import("./statement-current").UnavailableStatement | {
+  unavailable?: false;
   versionId?: string | null;
   versionNo?: number;
   id: string | null;
@@ -926,7 +927,7 @@ export async function statementRoster(session: Session, month: string): Promise<
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     if (session.kind !== "staff" || !can(session, "stmt.view")) throw new FlowError("errors.forbidden");
     const issued = (await resolveStatements(client, session, "roster", null, month))
-      .map(row => ({ ...row, fee_rule: row.feeRule, generated: true }));
+      .map(row => row.unavailable ? row : { ...row, fee_rule: row.feeRule, generated: true });
     const pending = await many<RosterRow>(
       client,
       `SELECT NULL::text AS id, c.id::text AS owner_id, c.display_name AS owner_name,
@@ -1036,6 +1037,7 @@ export async function statementDetail(session: Session, id: string) {
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     const doc = (await resolveStatements(client, session, "detail", [id]))[0];
     if (!doc) return null;
+    if (doc.unavailable) throw new FlowError("Statement unavailable");
     const { lines, addresses, properties, ...statement } = doc;
     return { statement, lines, addresses, properties };
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
@@ -1050,8 +1052,10 @@ export async function ownerStatementPropertyNames(session: Session, ids: readonl
   return tx(session.userId, async client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     const rows: { id: string; properties: string; versionId: string | null }[] = [];
     for (let offset = 0; offset < selected.length; offset += 100) {
-      const docs = await resolveStatements(client, session, "detail", selected.slice(offset, offset + 100));
-      rows.push(...docs.map(({ id, properties, versionId }) => ({ id, properties, versionId })));
+      const docs = await resolveStatements(client, session, "properties", selected.slice(offset, offset + 100));
+      for (const doc of docs) {
+        if (!doc.unavailable) rows.push({ id: doc.id, properties: doc.properties, versionId: doc.versionId });
+      }
     }
     return rows;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });

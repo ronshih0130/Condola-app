@@ -615,7 +615,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
         if (mismatch === "read") throw new Error("unavailable");
         return { statement: current, lines: [{ line_type: "rent", amount: current.rent, description: "Corrected rent" }] };
       } },
-      "@/server/owner-net-ledger": { ownerNetLedgerView: async () => ({
+      "@/server/owner-net-ledger": { canRecoverStatement: async () => false, ownerNetLedgerView: async () => ({
         latest: mismatch === "ledger" ? null : { id: versionId, version_no: 2 }, versions: [],
       }) },
       "@/server/owner-net-ledger-presentation": { ledgerPanelView: () => null },
@@ -669,4 +669,114 @@ test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale an
   assert.deepEqual(seen, [undefined, version, "base", id]);
   failed = true;
   await get("", 503);
+});
+
+const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", period_start: row.period_start,
+  period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
+const listMocks = {
+  "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
+  "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+  "@/server/session": { getSession: async () => actor },
+  "@/server/brand-v2": { brandV2EnabledForOrg: async () => false },
+  "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
+  "@/components/ui": { PageHeader: () => null, ErrorBanner: () => null },
+  "@/server/queries": { listStatements: async () => [unavailableRow, row] },
+};
+type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
+
+test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row to recovery", async () => {
+  const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
+    ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
+    "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
+    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager" }) },
+    "@/server/perms": { can: () => false, rolesFor: () => [] },
+    "@/server/queries": { ...listMocks["@/server/queries"], listOwners: async () => [], listProperties: async () => [],
+      statementRoster: async () => [unavailableRow, { ...row, generated: true }] },
+  }).default;
+  const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ month: "2026-10" }) }));
+  const [bad, good] = html.split("<tbody>")[1].split("</tr>");
+  assert.ok(bad.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
+  assert.match(bad, /href="\/m\/statements\/legacy"/);
+  assert.doesNotMatch(bad, /\$|data-version|chip|<form|已交付/);
+  assert.match(good, /NT\$15,000/);
+});
+
+test("V1B-R3 / OWN-02: both owner lists keep the readable currency and refuse the incomplete one", async () => {
+  const Page = compile<StatementPage>(source("src/app/o/statements/page.tsx"), {
+    ...listMocks, "@/components/v3/o/report/page": {},
+  }).default;
+  const legacy = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
+  assert.ok(legacy.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
+  assert.match(legacy, /href="\/o\/statements\/s1"/);
+  assert.doesNotMatch(legacy, /legacy|US\$|NT\$0/);
+  const m = model({ ...listMocks["@/server/queries"] });
+  const { OwnerReportPage } = ui(m.loadOwnerReport);
+  const html = renderToStaticMarkup(await OwnerReportPage({ session: actor, month: "2026-10" }));
+  assert.deepEqual(m.reads, [row.id]);
+  assert.match(html, /statement-rent/);
+  const bad = html.split('data-statement-id="legacy"')[1].split("</article>")[0];
+  assert.ok(bad.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
+  assert.doesNotMatch(bad, /\$|statement-document|api\/pdf|ledger|replies|report-rent-source/);
+});
+
+test("V1B-R3 / OWN-02: a late document failure stays in its own report", async () => {
+  const m = model({ listStatements: async () => [row, { ...row, id: "changed", currency: "USD" }],
+    statementDetail: async (_s: Session, id: string) => {
+      if (id === "changed") throw new Error("Statement unavailable");
+      return { statement: row, lines };
+    } });
+  const { OwnerReportPage } = ui(m.loadOwnerReport);
+  const html = renderToStaticMarkup(await OwnerReportPage({ session: actor, month: undefined }));
+  assert.match(html, /statement-rent/);
+  assert.ok(html.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
+  assert.doesNotMatch(html, /api\/pdf\/statements\/changed/);
+});
+
+test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot redirect a pending preview", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011";
+  const Page = compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+    ...listMocks, "next/navigation": { redirect: () => assert.fail("unrelated redirect") },
+    "@/i18n/billing-preview": billingPreview, "@/server/perms": { can: () => true },
+    "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
+    "@/server/queries": { statementRoster: async () => [unavailableRow, { ...unavailableRow, owner_id: owner },
+      { ...row, id: null, owner_id: owner, generated: false }] },
+    "@/server/statement-preview": { statementPreview: async (_s: Session, id: string) => {
+      assert.equal(id, owner);
+      return { ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+        netInput: { prepayDraws: "0" }, propertyAmounts: [], payments: [] };
+    } },
+  }).default;
+  const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+  assert.match(html, /statement-amount-preview/);
+  assert.match(html, /data-testid="issue"/);
+});
+
+test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correction form", async () => {
+  const panel = compile(source("src/components/owner-net-ledger-panel.tsx"), {
+    "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
+    "@/server/owner-net-ledger-actions": {},
+  });
+  for (const role of ["admin", "accountant", "manager", "maintenance", null] as const) {
+    const session = { ...actor, role, kind: role ? "staff" : "owner" };
+    const canRecord = role === "admin" || role === "accountant";
+    const Page = compile<StatementPage>(source("src/app/m/statements/[id]/page.tsx"), {
+      ...listMocks, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
+      "@/server/session": { getSession: async () => session },
+      "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
+      "@/components/owner-net-ledger-panel": panel, "@/components/owner-report-replies": repliesPanel,
+      "@/server/queries": { statementDetail: async () => { throw new Error("Statement unavailable"); } },
+      "@/server/owner-net-ledger": { canRecoverStatement: async (s: Session, id: string) =>
+        s === session && id === unavailableRow.id && canRecord },
+      "@/server/owner-net-ledger-presentation": { ledgerPanelView }, "@/server/owner-finance-replies": {},
+      "@/server/owner-finance-replies-presentation": {},
+    }).default;
+    const html = renderToStaticMarkup(await Page({ params: Promise.resolve({ id: unavailableRow.id }) }));
+    const t = ownerNetLedgerCopy(actor.locale);
+    assert.ok(html.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
+    assert.equal(html.includes('data-testid="owner-net-ledger"'), canRecord, String(role));
+    assert.equal(html.includes(t.record), canRecord);
+    assert.ok(!html.includes(t.none) && !html.includes(t.deliver));
+    assert.doesNotMatch(html, /statement-document|api\/pdf|replies|\$|<table/);
+  }
 });

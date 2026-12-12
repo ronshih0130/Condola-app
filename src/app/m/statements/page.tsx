@@ -121,6 +121,19 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             </thead>
             <tbody>
               {roster.map((row) => {
+                const period = row.period_start.slice(0, 7);
+                if (row.unavailable) return (
+                  <tr key={row.id}>
+                    <Cell>
+                      <b>{row.owner_name}</b>
+                      <div className="small muted">{period} · {row.currency}</div>
+                    </Cell>
+                    <td colSpan={5}><span role="alert">{brandV3OwnerStateCopy(session.locale).error}</span></td>
+                    <Cell action>
+                      <Link className="btn" href={`/m/statements/${row.id}`}>{t("i_preview")}</Link>
+                    </Cell>
+                  </tr>
+                );
                 const figures = row.generated
                   ? ownerSettlementBig({
                       opening: row.opening ?? "0",
@@ -135,7 +148,6 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                 const label = (minor: bigint) => moneyLabel(minor, row.currency, session.locale);
                 const signed = (minor: bigint) => signedMoney(minor, row.currency, session.locale, v2);
                 const closing = figures?.closing ?? BigInt(0);
-                const period = row.period_start.slice(0, 7);
                 return (
                   <tr key={`${row.owner_id}-${row.currency}-${period}`} data-version-no={row.versionNo} data-version-id={row.id ? row.versionId ?? "base" : undefined}>
                     <Cell>
