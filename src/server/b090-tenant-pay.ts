@@ -33,6 +33,7 @@ export type TenantPayView =
     ownPending?: OwnPendingReport[];
     /** B-117 gate (brand_v3 + tenant_report_edit, fail closed): OFF shows no 修改／撤回 and no edit or withdraw screen. */
     editEnabled?: boolean;
+    noticeMonth?: number;
   };
 
 type Deps = { read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
@@ -61,9 +62,12 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.
     let account: TenantPayAccount | null = null;
+    let noticeMonth: number | undefined;
     if (history.lease.legacyPayeeVisible) {
       try {
-        const display = tenantPayeeDisplay(await readPayee(session, leaseId, true));
+        const details = await readPayee(session, leaseId, true);
+        const display = tenantPayeeDisplay(details);
+        if (display.kind === "account") noticeMonth=details.noticeMonth;
         account = display.kind === "account" ? accountOf(display.account, display.number) : display;
       } catch (error) {
         logServerError("b090_tenant_pay_payee", error);
@@ -80,7 +84,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
       state: "ready", currency: facts.bill.currency, pay, today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
       history: payHistoryLines(facts.pay.months, facts.pay.billMonths), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
-      editEnabled,
+      editEnabled, ...(noticeMonth ? {noticeMonth}:{}),
     };
   } catch (error) {
     logServerError("b090_tenant_pay", error);

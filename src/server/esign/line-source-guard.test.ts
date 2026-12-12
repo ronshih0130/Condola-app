@@ -82,6 +82,9 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // MGT-176: disposable DB access and denial fixtures only. Spec-Change (CoS 12/09): adds one SET LOCAL ROLE
+  // authenticated before the SECURITY DEFINER attribution probe, which must still fail to change the permanent log.
+  "src/server/mgt176-payee.integration.test.ts": "3e4d46af1086f82c5b76a1669f482b888ca33a7642176c87ce62e61846d79a4a",
   // Spec-Change: MGT-172 — exact anon admission and existing round 7 disposable elapsed-deadline fixture.
   "src/server/mgt172-room-invite.integration.test.ts": "d7bd8bbe27be7e83001c5e4c54637337a2b0482208ac8538bedcd8915f933fc0",
   // J3.2 C (MGT-169-AC6 amended, Gemini r1A A3): exact transaction-local role statements around the private decision hook.
@@ -198,6 +201,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b3-tenant-one.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   "src/server/b3-tenants.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   "src/server/bank-matching.integration.test.ts": "7736c01c35fcb3a6c786aee97158da6e803df640503552cdf8b35b9e2a3fa2e0",
+  // Spec-Change: center owner-direct round 3; test-only role projection and restoration checks.
+  "src/server/center-owner-direct.integration.test.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   "src/server/consents.integration.test.ts": "00c6e721c64b4f85ead653faad9c893db0f6ca974de8d39d9c8a2416686f099f",
   "src/server/db.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   "src/server/deposit-settlement-red.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
@@ -252,7 +257,12 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/payee-gateway.integration.test.ts": "7d6d1aa4891ec01cc58ca82b251d11d6e969980b1371ca951877f2652d0cbaa2",
   "src/server/payee.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/payment-center-events.integration.test.ts": "437a68e32e1e07830e60a9a4d189aeee2e69a66b34e0ee4e14d70d833cd6c30c",
-  "src/server/payment-center-events.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
+  // Spec-Change: center owner-direct fix (CoS 12/09), round 3: leave() restores only the captured entry role
+  // in finally (including on denials). Against main this adds only the captured-role restore
+  // `SET LOCAL ROLE service_role` (owner-confirm path); no product code enters a role the caller did not have.
+  "src/server/payment-center-events.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
+  // Test-only: asserts (as strings) that the center gate restores the captured authenticated role.
+  "src/server/payment-center-roles.test.ts": "de86117af62788415ef663a1f44255bc1d0f78d7155a46e77348f8a790f2d6b5",
   "src/server/payment-result-events.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/payment-result-flow.integration.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/payment-result-guard.integration.test.ts": "5fba438a35787c61ca8dc05582feff77ad03d8a74ab2077548187317642bfc7c",

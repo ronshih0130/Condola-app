@@ -364,8 +364,8 @@
     "sha256": "48db42f97bc07efaa169b860c502fccfd20f8165850e5c764179ca6c3c9f3a8b"
   },
   "src/server/payment-center-events.ts#beginPaymentCenter": {
-    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body",
-    "sha256": "cc697db00e5a279cfc11edf233ea2456a208ce8b43dea60342e223116acf7eda"
+    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body. Re-reviewed 2026-12-09 (center owner-direct fix): the owner branch admits only an owner-persona confirm that passes app.b010_authorize_owner_payment_confirm for the exact lease (collecting owner contact); staff branch unchanged",
+    "sha256": "9df850a9a0e9fea0b852b94eefbc323d0cc5e9c5e5b36032303d99aeb661daa2"
   },
   "src/server/payment-result-events.ts#lockPaymentResultContext": {
     "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body",
@@ -856,5 +856,9 @@
   "src/server/esign/create-signing.ts#settleCreateSigning": {
     "reason": "Spec-Change: MGT-172. Internal system completion only after the original authorized lease create commits its start receipt; exact org/lease/request/digest and unsettled started row. Records one existing result enum even after permission/flag denial. No business reads, no invitation or version writes, no provider call, no request entry.",
     "sha256": "812c47e34a131dfa8c786c74bc75e2049b38f1eea8872ac54abf12bc5b9d4ff1"
+  },
+  "src/server/mgt176-payee.ts#m176Enabled": {
+    "reason": "Feature-flag admission metadata only (strict mgt176_payee_s1 org and global expiry checks); no business data, each caller then invokes the guarded MGT-176 gateway which rechecks session, org/environment, role and scope.",
+    "sha256": "4c21a3667e5d353972ac04e98d6f87655b7b76ae3008ddb72a4e02ad234af30a"
   }
 }

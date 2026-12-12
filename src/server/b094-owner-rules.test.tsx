@@ -121,7 +121,8 @@ test("wiring: the route 404s only when off; the layout passes the live flag; the
   const layout = read("src/app/o/layout.tsx");
   assert.match(layout, /const rules = await ownerRulesAvailable\(session\);/);
   // Spec-Change: B-062 (PENDING-RON PR-008 a) appends the owner_home_v1 tab flag after rules; rules keeps its position.
-  assert.match(layout, /Boolean\(receiptTitle\), decided, rules, overview\)/);
+  // Spec-Change: MGT-176 — appends the payee flag after overview; rules and overview keep their positions.
+  assert.match(layout, /Boolean\(receiptTitle\), decided, rules, overview, await m176Enabled\(session\)\)/);
   const action = read("src/server/b094-owner-rules-actions.ts");
   assert.match(action, /^"use server";/);
   assert.match(action, /await requireCurrentConsent\(\);\n  return setOwnerRule\(await guardEffectiveSession\(await getSession\(\), null\), input\);/);

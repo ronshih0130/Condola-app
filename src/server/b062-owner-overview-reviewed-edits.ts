@@ -1,5 +1,27 @@
 /** B-062 (owner_home_v1, OWN-27 / OWN-33 / OWN-29-AC6): reverse only the exact gated host edits, once each, to restore
- * origin/main 135bb2ea. Also reverse the approved B-094 RO-RENEW R1 edits (OWN-36-AC1…AC3); everything else must be byte-identical to the base. */
+ * origin/main 135bb2ea. Also reverse the approved B-094 RO-RENEW R1 and MGT-176 host edits; everything else must be byte-identical to the base. */
+// Spec-Change: MGT-176 — reverse the exact payee host edits before the unchanged B-062 proof.
+export const M176_OWNER_LAYOUT_EDITS = [
+    [
+      "",
+      "import { m176Enabled } from \"@/server/mgt176-payee\";\n"
+    ],
+    [
+      "",
+      "  if ((path === \"/o/payee\" || path === \"/o/payee/\") && (!(await brandV3EnabledForOrg(session.orgId)) || !(await m176Enabled(session)))) return children;\n"
+    ],
+    [
+      "Boolean(receiptTitle), decided, rules, overview)}",
+      "Boolean(receiptTitle), decided, rules, overview, await m176Enabled(session))}"
+    ],
+] as const;
+export function withoutM176OwnerLayoutEdits(text: string): string {
+  return M176_OWNER_LAYOUT_EDITS.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("MGT-176 host edit must apply exactly once");
+    return out.replace(after, before);
+  }, text);
+}
+
 export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
 export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
   "src/app/o/layout.tsx": [

@@ -125,6 +125,8 @@ function compileRoute(state: { flag: boolean; calls: string[] }) {
   return load("src/app/api/custodian-settings/route.ts", {
     "@/server/flag-gate": load("src/server/flag-gate.ts", gateMocks),
     "@/server/read-capped-json": { readCappedJson: async () => { state.calls.push("body"); return { ok: true, value: command() }; } },
+    "@/server/mgt176-payee": { m176Enabled: async () => false, m176Call: () => assert.fail("MGT-176 OFF") },
+    "@/components/v3/payee/settings": {},
     "@/server/b135b-custodian": {
       custodianSettingsEnabled: async () => { state.calls.push("flag"); return state.flag; },
       readCustodian: async (_s: unknown, kind: string, target: string) => { state.calls.push(`read:${kind}:${target}`); return { status: "ok" }; },
@@ -163,6 +165,8 @@ function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: 
     "next/navigation": { notFound: () => { state.calls.push("notFound"); throw new NotFound(); }, redirect: (to: string) => { state.calls.push(`redirect:${to}`); throw new Redirect(); } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { state.calls.push("consent"); } },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => { state.calls.push("brand_v3"); return state.v3; } },
+    "@/server/mgt176-payee": { m176Enabled: async () => false, m176Call: () => assert.fail("MGT-176 OFF") },
+    "@/components/v3/payee/settings": {},
     "@/server/b135b-custodian": {
       custodianSettingsEnabled: async () => { state.calls.push("custodian_flag"); return state.flag; },
       readCustodian: async (_s: unknown, kind: string) => { state.calls.push(`read:${kind}`); return state.answer; },
@@ -225,8 +229,10 @@ test("B-135(b) entry rows: 物件設定 › 金流設定 only when given; proper
   assert.doesNotMatch(without, /property-settings|金流設定/);
   const page = readFileSync("src/components/v3/m/properties/page.tsx", "utf8");
   assert.match(page, /\["admin","manager","accountant"\]\.includes\(session\.role \?\? ""\) && await custodianSettingsEnabled\(session\)/);
+  // Spec-Change: MGT-176-AC2/AC3: this page is available when either approved lane is live.
+  assert.match(page, /const settingsLinks=\(custodyOn \|\| payeeOn\)/);
   const owner = readFileSync("src/app/m/owners/[id]/page.tsx", "utf8");
-  assert.match(owner, /await brandV3EnabledForOrg\(session\.orgId\)\.catch\(\(\) => false\) && await custodianSettingsEnabled\(session\)/);
+  assert.match(owner, /await brandV3EnabledForOrg\(session\.orgId\)\.catch\(\(\) => false\) && \(await custodianSettingsEnabled\(session\) \|\| (?:payeeOn|await m176Enabled\(session\))\)/);
   assert.equal(owner.match(/\{billing\}/g)?.length, 2);
 });
 
