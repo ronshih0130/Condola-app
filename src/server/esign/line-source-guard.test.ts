@@ -87,7 +87,7 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/statement-offset-history.ts": "9492786ff92dcb275485b728f5437e3790a400899e2966dcf21de06220da0ec2",
   "src/server/calc1-statement.integration.test.ts": "504ef7d4e80b63cd6b6a4e88f1daba489e43c8cb904853be953e338b3705a234",
   // CALC-S1 mocked client checks only, including restoration after an incomplete insert.
-  "src/server/calc-s1.test.ts": "5e933332001bb337ba1ba762838f4d12aa477d8d49edfac0147b4448fde16da3",
+  "src/server/calc-s1-writer.test.ts": "5e933332001bb337ba1ba762838f4d12aa477d8d49edfac0147b4448fde16da3",
   // Spec-Change: CoS ruling C / STMT-V1a — fixed local role pair for the admitted, private
   // opening SELECT and its mocked role-restoration assertions only; no LINE capability.
   "src/server/statement-opening.ts": "6b349e2e0d79d23e298efb6942a63dd9c56d36fc954a6f720c764c8bb1609242",
