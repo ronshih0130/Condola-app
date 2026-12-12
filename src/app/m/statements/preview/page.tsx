@@ -2,6 +2,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { makeT } from "@/i18n";
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { PageHeader } from "@/components/ui";
 import { PreviewGenerateForm } from "@/components/dialogs";
 import { statementRoster } from "@/server/queries";
@@ -25,11 +26,14 @@ export default async function StatementPreviewPage({
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : "";
   const owner = params.owner ?? "";
   if (!month || !/^[0-9a-f-]{36}$/i.test(owner)) redirect("/m/statements");
-  const roster = await statementRoster(session, month);
+  const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
+  const roster = await statementRoster(session, month).catch(() => null);
+  if (!roster) return failure;
   const row = roster.find((item) => item.owner_id === owner && item.period_start.slice(0, 7) === month);
   if (!row) redirect("/m/statements");
   if (row.id) redirect(`/m/statements/${row.id}`);
-  const preview = await statementPreview(session, owner, month);
+  const preview = await statementPreview(session, owner, month).catch(() => undefined);
+  if (preview === undefined) return failure;
   const copy = billingPreviewCopy(session.locale);
   const exceptions = billingPreviewExceptions(session.locale);
   return (

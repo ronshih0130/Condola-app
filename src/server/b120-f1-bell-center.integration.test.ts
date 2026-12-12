@@ -1,3 +1,4 @@
+import { insertTestStatementVersion } from "./test-statement-version";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -111,8 +112,7 @@ async function report() {
     VALUES($1,$2,'TWD','2090-10-01','2090-10-31','issued',0,0,now(),$3) RETURNING id`, [ORG_ID, owner.contact, USERS.admin])).rows[0].id as string;
   await db.query(`INSERT INTO public.owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor)
     VALUES($1,$2,$3,'rent','Synthetic',1000)`, [ORG_ID, statement, property]);
-  const revision = (await db.query(`INSERT INTO app.b014_statement_versions(org_id,statement_id,version_no,request_id,reason,actor_user_id,snapshot,closing_minor,fingerprint)
-    VALUES($1,$2,2,gen_random_uuid(),'Synthetic correction',$3,'{}'::jsonb,0,'fp') RETURNING id`, [ORG_ID, statement, USERS.admin])).rows[0].id as string;
+  const revision = await insertTestStatementVersion(db, ORG_ID, statement, USERS.admin);
   return { statement, revision };
 }
 async function approval() {

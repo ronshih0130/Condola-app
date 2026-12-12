@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261229150000_stmt_v1b_version_details.sql": {
+    addOnly: false,
+    reason: "STMT-V1b-1 / MGT-27, OWN-02: immutable private RLS detail, scoped reader and B086 owner source binding. New corrections require matching detail at commit. Deploy with the new writer. No historical backfill, flag or delivery change.",
+  },
   "supabase/migrations/20261229130000_calc_s1_statement_offsets.sql": {
     addOnly: false,
     reason: "CALC-S1 / MGT-62-AC1…5: private append-only RLS history with new constraints and an authenticated staff-only current-version reader. No existing grants, closing checks, flags or historical amounts changed.",

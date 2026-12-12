@@ -1,3 +1,4 @@
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
@@ -25,7 +26,9 @@ export default async function OwnerStatementPage({ params }: { params: Promise<{
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
-  const detail = await statementDetail(session, id);
+  const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
+  const detail = await statementDetail(session, id).catch(() => undefined);
+  if (detail === undefined) return failure;
   if (!detail) notFound();
   if (detail.statement.status === "issued" && await brandV3EnabledForOrg(session.orgId)) {
     redirect(`/o/statements?month=${detail.statement.period_start.slice(0, 7)}`);
@@ -40,6 +43,8 @@ export default async function OwnerStatementPage({ params }: { params: Promise<{
   const row = detail.statement;
   const ledger = await ownerNetLedgerView(session, id);
   const [transfers, replies] = await Promise.all([ownerTransferHistory(session, id), reportRepliesView(session, id)]);
+  if (!ledger || (ledger.latest?.id ?? null) !== row.versionId || (ledger.latest?.version_no ?? 1) !== row.versionNo ||
+      (replies && replies.latestVersionId !== row.versionId)) return failure;
   const versionNumbers = new Map((ledger?.versions ?? []).map((v) => [v.id, v.version_no]));
   return (
     <div>
@@ -49,7 +54,7 @@ export default async function OwnerStatementPage({ params }: { params: Promise<{
       <h2>{row.period_start.slice(0, 7)}</h2>
       <p>
         <PdfDownloadButton
-          href={`/api/pdf/statements/${id}`}
+          href={`/api/pdf/statements/${id}?version=${row.versionId ?? "base"}`}
           label={t("s_874a842")}
           failed={t("pdf_failed")}
           fontFailed={t("pdf_font_missing")}
@@ -65,7 +70,7 @@ export default async function OwnerStatementPage({ params }: { params: Promise<{
         note={<p className="small">{t("i_actor")}</p>}
       />
       {ledger && <OwnerNetLedgerPanel view={ledgerPanelView(ledger, { statementId: id, locale: session.locale })} locale={session.locale} negativeLabel={t("owner_owes")} />}
-      {(transfers || replies) && <OwnerReportReplies view={repliesPanelView({ statementId: id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: ledger ? ledger.latest?.id ?? null : undefined })} locale={session.locale} />}
+      {(transfers || replies) && <OwnerReportReplies view={repliesPanelView({ statementId: id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: row.versionId })} locale={session.locale} />}
     </div>
   );
 }

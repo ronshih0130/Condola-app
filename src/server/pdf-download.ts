@@ -14,22 +14,6 @@ import {
 import { leasePdfSource, statementPdfSource } from "@/server/queries";
 import type { Session } from "@/server/types";
 
-/** Addresses of the properties already on a statement the caller is allowed to read. */
-async function statementAddresses(statementId: string) {
-  const rows = await svc(null, (client) =>
-    client.query<{ address: string }>(
-      `SELECT DISTINCT btrim(p.address_display) AS address
-         FROM owner_statement_lines l
-         JOIN properties p ON p.id = l.property_id
-        WHERE l.statement_id = $1
-          AND btrim(coalesce(p.address_display, '')) <> ''
-        ORDER BY 1`,
-      [statementId],
-    ),
-  );
-  return rows.rows.map((row) => row.address);
-}
-
 function actorRole(session: Session) {
   return session.role ?? session.kind;
 }
@@ -94,12 +78,13 @@ export async function leasePdfForSession(session: Session, id: string) {
   return doc;
 }
 
-export async function statementPdfForSession(session: Session, id: string) {
+export async function statementPdfForSession(session: Session, id: string, expectedVersion?: string) {
   session = await guardEffectiveSession(session, "stmt.view");
   if (!canDownloadStatementPdf(session)) return null;
   const found = await statementPdfSource(session, id);
   if (!found) return null;
   const { statement } = found;
+  if (expectedVersion !== undefined && expectedVersion !== (statement.versionId ?? "base")) return null;
   if (session.kind === "staff" && statement.orgId !== session.orgId) return null;
   const t = makeT(session.locale);
   let lines = found.lines;
@@ -125,6 +110,8 @@ export async function statementPdfForSession(session: Session, id: string) {
       opening: statement.opening,
       rent: statement.rent,
       directRent: statement.directRent,
+      prepayDraws: statement.prepayDraws,
+      deposit: statement.deposit,
       calculationPolicy: statement.calculationPolicy,
       other: statement.other,
       fee: statement.fee,
@@ -136,7 +123,7 @@ export async function statementPdfForSession(session: Session, id: string) {
         description: line.description,
         amount: line.amount,
       })),
-      addresses: await statementAddresses(statement.id),
+      addresses: found.addresses,
       audience: session.kind === "owner" ? "owner" : "staff",
     },
     session.locale,
@@ -145,7 +132,7 @@ export async function statementPdfForSession(session: Session, id: string) {
   );
   await writePdfDownload(session.orgId, session.userId, actorRole(session), "owner_statements", statement.id, {
     document: "statement",
-    period: doc.footerHash,
+    period: doc.footerHash, version_id: statement.versionId, version_no: statement.versionNo,
   });
-  return doc;
+  return { ...doc, versionId: statement.versionId, versionNo: statement.versionNo };
 }

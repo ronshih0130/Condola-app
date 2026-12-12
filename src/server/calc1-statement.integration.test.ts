@@ -114,6 +114,10 @@ async function verifyUnchangedVersion(f:Fixture,previewEnabled:boolean,expected:
   }
   const id=await issue(f,month,previewEnabled);
   const original=await stored(id);
+  // Spec-Change: R1-STMT-ONE D8 gates the document, never preview or issue.
+  await assert.rejects(statementDetail(staff,id), /Statement unavailable/);
+  await assert.rejects(statementPdfSource(staff,id), /Statement unavailable/);
+  await flag("owner_net_ledger",true);
   assert.equal((await statementDetail(staff,id))?.statement.directRent,expected.direct);
   assert.equal((await statementPdfSource(staff,id))?.statement.directRent,expected.direct);
   assert.deepEqual(original,{opening:"0",rent:expected.rent,other:"0",fee:expected.fee,expenses:expected.expenses,payouts:expected.payouts,closing:expected.closing});
@@ -340,12 +344,24 @@ for (const rent of ["1000", "0"]) {
   });
 }
 
-// A pre-S1 worker calls B014 directly and commits without appending offsets.
+// Simulate rows predating V1b in the disposable clone. Suspend only the
+// new constraint for this insert, under a transaction-local exclusive lock.
+// B014's SQL test separately proves this writer now fails at commit.
 async function legacyCorrection(id: string, snapshot: OwnerNetSnapshot) {
-  const { rows } = await tx(staff.userId, client => client.query<{ id: string }>(
-    `SELECT app.b014_record_statement_version($1,$2,'Legacy correction',$3::jsonb) AS id`,
-    [id, randomUUID(), JSON.stringify(snapshot)]), { orgId: ORG_ID, environment: staff.environment });
-  return rows[0];
+  await db.query("BEGIN");
+  try {
+    await db.query("ALTER TABLE app.b014_statement_versions DISABLE TRIGGER statement_version_requires_detail");
+    await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),
+      set_config('app.env','live',true)`,[staff.userId,ORG_ID]);
+    await db.query("SET LOCAL ROLE authenticated");
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT app.b014_record_statement_version($1,$2,'Legacy correction',$3::jsonb) AS id`,
+      [id,randomUUID(),JSON.stringify(snapshot)]);
+    await db.query("RESET ROLE");
+    await db.query("ALTER TABLE app.b014_statement_versions ENABLE TRIGGER statement_version_requires_detail");
+    await db.query("COMMIT");
+    return rows[0];
+  } catch (error) { await db.query("ROLLBACK"); throw error; }
 }
 
 test("CALC-S1: a legacy correction on an S1 statement fails closed only for admitted staff", async () => {
@@ -363,7 +379,11 @@ test("CALC-S1: a legacy correction on an S1 statement fails closed only for admi
   assert.ok(previous && previous.id === v2.versionId);
 
   const v3 = await legacyCorrection(id, previous.snapshot);
-  assert.equal((await ownerNetLedgerView(staff, id))?.latest?.id, v3.id);
+  // Spec-Change: R1-STMT-ONE D8. Keep the totals history, refuse the incomplete document.
+  assert.equal((await db.query("SELECT id FROM app.b014_statement_versions WHERE statement_id=$1 ORDER BY version_no DESC LIMIT 1",[id])).rows[0].id, v3.id);
+  assert.equal(await ownerNetLedgerView(staff, id), null);
+  await assert.rejects(statementDetail(staff,id), /Statement unavailable/);
+  await assert.rejects(statementPdfSource(staff,id), /Statement unavailable/);
   assert.equal((await offsetHistory(id)).filter(row => row.version_id === v3.id).length, 0);
   const incomplete = { code: "P0S01", message: "Statement offsets incomplete" };
   await assert.rejects(readOffsets(id, staff.userId, ORG_ID), incomplete);
@@ -456,7 +476,11 @@ test("CALC-S1: removing the issue marker as admin preserves reads and the latest
   assert.deepEqual(rows.map(row => [row.version_id, row.expense_id, row.open_minor]), [[v2.versionId, expenseId, "75"]]);
 
   const v3 = await legacyCorrection(id, previous.snapshot);
-  assert.equal((await ownerNetLedgerView(staff, id))?.latest?.id, v3.id);
+  // Spec-Change: R1-STMT-ONE D8. Keep the totals history, refuse the incomplete document.
+  assert.equal((await db.query("SELECT id FROM app.b014_statement_versions WHERE statement_id=$1 ORDER BY version_no DESC LIMIT 1",[id])).rows[0].id, v3.id);
+  assert.equal(await ownerNetLedgerView(staff, id), null);
+  await assert.rejects(statementDetail(staff,id), /Statement unavailable/);
+  await assert.rejects(statementPdfSource(staff,id), /Statement unavailable/);
   await assert.rejects(readOffsets(id, staff.userId, ORG_ID), { code: "P0S01", message: "Statement offsets incomplete" });
 });
 
@@ -549,6 +573,7 @@ test("CALC-S1: retain zero links, hide detail, reallocate once on correction and
 
 test("CALC-S1: staff can read the current assessment, never an owner, anonymous or foreign session",async()=>{
   await flag("billing_previews",false);
+  await flag("owner_net_ledger",true);
   const f=await fixture();
   const principal=randomUUID();
   await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')",
@@ -721,7 +746,9 @@ test("MGT-27 / RD-02: changing category invalidates pending issue and correction
   const v2 = await recordStatementVersion(staff,{...request,previewFingerprint:fresh.fingerprint});
   assert.ok(v2.state==="recorded");
   assert.deepEqual(await stored(id),original);
-  assert.equal((await statementPdfSource(staff,id))?.statement.closing,"500");
+  // Spec-Change: screens.md R1-STMT-ONE, current version totals AND detail.
+  assert.equal(original.closing,"500");
+  assert.equal((await statementPdfSource(staff,id))?.statement.closing,"0");
   assert.equal((await ownerNetLedgerView(staff,id))?.latest?.snapshot.closing_minor,"0");
   assert.equal((await calculateStatement(db,ORG_ID,f.owner,nextMonth)).opening,"0");
   assert.deepEqual((await readOffsets(id,staff.userId,ORG_ID)).map(r=>[r.expense_id,r.open_minor]),[[bill,"0"]]);

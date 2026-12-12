@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import type { Client } from "pg";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { makeT } from "@/i18n";
+import { StatementDocument } from "@/components/statement-document";
+import { buildStatementPdf } from "./pdf-docs";
+import { checkStatement, resolveStatements, type Figures } from "./statement-current";
+import type { StatementCalculation } from "./statement-calculation";
+import { buildStatementDetail } from "./statement-version-detail";
+import type { Session } from "./types";
+
+const session = { orgId: "org", kind: "owner", sessionId: "session", locale: "en" } as Session;
+const versionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const figures: Figures = {
+  versionId, versionNo: 2, opening: "0", rent: "0", directRent: "0", other: "0", fee: "0",
+  expenses: "0", prepayDraws: "0", payouts: "0", closing: "0", deposit: "0", calculationPolicy: "calc-s3-v1",
+};
+
+test("MGT-27 / D8: empty corrected lines are authoritative, incomplete or failed reads refuse", async () => {
+  const read = (doc: unknown) => resolveStatements({ query: async () => ({ rows: [{ id: "s", doc }] }) } as unknown as Client,
+    session, "detail", ["s"]);
+  assert.deepEqual(await read(null), []);
+  const complete = { ...figures, lines: [], properties: "", addresses: [] };
+  assert.deepEqual(await read(complete), [{ id: "s", ...complete }]);
+  for (const bad of [{ unavailable: true }, figures, { ...complete, closing: "16000" },
+    { ...complete, lines: null }, { ...complete, versionId: "bad" }, { ...complete, addresses: null },
+    { ...complete, lines: [{ line_type: "rent", amount: "16000", description: "Original" }] },
+    { ...complete, rent: "16000", closing: "16000" }, { ...complete, versionId: null }, { ...complete, versionNo: 1 }]) {
+    await assert.rejects(read(bad), /Statement unavailable/);
+  }
+  await assert.rejects(resolveStatements({ query: async () => { throw new Error("read failed"); } } as unknown as Client,
+    session, "list"), /read failed/);
+  const legacy = { ...complete, versionNo: 1, versionId: null, directRent: null, calculationPolicy: null };
+  assert.deepEqual(checkStatement(legacy, true, session), legacy);
+});
+
+test("MGT-25 / MGT-60: exact allocation, direct, deposit, payout and receipt evidence reconciles once", () => {
+  const n = BigInt, rent = n("9007199254740993"), zero = n(0);
+  const payment = (collector: string, amount: bigint) => ({
+    id: collector, property_id: "p", collector, is_deposit: false, allocations: [{
+      id: "a", invoice_id: "i", attributed: { rent: amount, utility: n(10), other: n(2), deposit: n(5) },
+    }],
+  });
+  const calc = {
+    ownerContactId: "o", currency: "USD", start: "2095-11-01", end: "2095-11-30", fingerprint: "f",
+    calculationPolicy: "calc-s3-v1", previous: { version_id: versionId, closing_balance_minor: "2" },
+    netInput: { opening: n(2), companyRent: rent, directRent: n(50), otherIncome: n(12),
+      managementFee: n(5), expenses: n(3), payouts: n(-10), prepayDraws: zero },
+    closing: String(rent + n(16)), fee: n(5), rule: { name: "Fee" },
+    propertyAmounts: [{ name: "P", propertyId: "p", rent, utility: n(10), other: n(2) }],
+    payments: [payment("company", rent), payment("owner_direct", n(50)),
+      { id: "deposit", property_id: "p", is_deposit: true, amount_minor: "120", allocations: [
+        { id: "d", invoice_id: "i", attributed: { rent: zero, utility: zero, other: zero, deposit: n(100) } },
+      ] }],
+    expenses: [{ id: "e", property_id: "p", category: "repair", receipt_file_id: "file", applied: n(3) }],
+    transfers: [{ transaction_id: "tx", amount: "-10", property_id: "p" }],
+  } as unknown as StatementCalculation;
+  const detail = buildStatementDetail("s", calc);
+  assert.equal(detail.snapshot.company_rent_minor, String(rent));
+  assert.equal(detail.deposit, "110");
+  assert.equal(detail.deposits[0].amount, "120");
+  assert.equal(detail.lines.at(-1)?.receipt_file_id, "file");
+  assert.equal(detail.previous?.version_id, versionId);
+  assert.doesNotMatch(JSON.stringify(detail.snapshot), /payment_id|receipt_file|property_id|open_minor|transfers|receipts/);
+  for (const patch of [{ transfers: [] }, { fee: zero }, { expenses: [] }, { previous: null }, { payments: [] }, { propertyAmounts: [] }]) {
+    assert.throws(() => buildStatementDetail("s", { ...calc, ...patch }), /statementPreviewChanged/);
+  }
+});
+
+test("OWN-02 / MGT-27: document and PDF render corrected items and a separate deposit in both locales", () => {
+  for (const locale of ["zh-TW", "en"] as const) {
+    const t = makeT(locale);
+    const row = { ...figures, currency: "USD", rent: "700", closing: "700", deposit: "200" };
+    const html = renderToStaticMarkup(<StatementDocument row={row} locale={locale} t={t}
+      lines={[{ line_type: "rent", amount: "700", description: "Current property" }]} />);
+    assert.match(html, /data-version-no="2"/);
+    assert.ok(html.includes(versionId));
+    const pdf = buildStatementPdf({ ...row, id: "s", orgId: "org", ownerName: "Owner", audience: "owner",
+      periodStart: "2095-11-01", periodEnd: "2095-11-30", addresses: [],
+      lines: [{ lineType: "rent", amount: "700", description: "Current property" }] }, locale, "gregorian", t);
+    for (const output of [html, JSON.stringify(pdf)]) {
+      assert.match(output, /Current property/);
+      assert.match(output, /7\.00/);
+      assert.match(output, /2\.00/);
+      assert.doesNotMatch(output, /9\.00|160\.00/);
+    }
+  }
+});
+
+test("MGT-156-AC5: B086 changes only the owner predicate and retains service-only admission", () => {
+  const migration = readFileSync("supabase/migrations/20261229150000_stmt_v1b_version_details.sql", "utf8");
+  const old = readFileSync("supabase/migrations/20261126130000_b086_payment_report_screenshots.sql", "utf8");
+  const fn = (sql: string) => sql.slice(sql.indexOf("FUNCTION app.b086_read(")).split("END $$;")[0];
+  const parts = (s: string) => [s.split(" AND p_statement IS NOT NULL THEN")[0], s.split(" END IF;\n IF allowed IS NOT TRUE")[1]];
+  assert.deepEqual(parts(fn(migration)), parts(fn(old)));
+  assert.ok(migration.includes(createHash("md5").update(fn(old).split("$$")[1]+"END ").digest("hex")));
+  assert.match(fn(migration), /app\.statement_document\(p_statement,'owner',p_session,'rent'\)/);
+  assert.deepEqual(migration.match(/GRANT EXECUTE[^;]+/g),
+    ["GRANT EXECUTE ON FUNCTION app.statement_document(uuid,text,uuid,text,uuid) TO authenticated"]);
+  assert.match(migration, /DEFERRABLE INITIALLY DEFERRED/);
+  assert.match(migration, /UNIQUE NULLS NOT DISTINCT \(org_id, statement_id, version_id\)/);
+});

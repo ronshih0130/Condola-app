@@ -3,11 +3,12 @@ import type { Client } from "pg";
 import { tx } from "./db";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
+import { monetarySnapshot, resolveStatements, statementHistory, type StatementLine } from "./statement-current";
 import { calculateStatement } from "./statement-calculation";
-import { appendStatementOffsets } from "./statement-offset-history";
+import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
-import { buildSnapshot, reconcileSnapshot, type OwnerNetSnapshot } from "./owner-net-ledger-rules";
+import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
 import { MockReportDeliveryAdapter, type ReportDeliveryInput, type ReportDeliveryResult } from "./report-delivery-adapter";
 import type { Session } from "./types";
 
@@ -23,7 +24,7 @@ export async function ownerNetLedgerEnabled(client: Client, orgId: string, key: 
 }
 
 type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; issued_at: string | null; issued_by: string | null; issued_by_name: string | null };
-export type VersionView = { id: string; version_no: number; reason: string; actor_user_id: string; actor_name: string | null; created_at: string; snapshot: OwnerNetSnapshot };
+export type VersionView = { id: string; version_no: number; reason: string; actor_user_id: string; actor_name: string | null; created_at: string; snapshot: OwnerNetSnapshot; lines?: StatementLine[]; deposit?: string | null };
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
 export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string };
 const unavailable = { state: "unavailable" as const };
@@ -49,13 +50,28 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
       if (!await ownerNetLedgerEnabled(client,session.orgId)) return null;
       const statement = await statementFor(client,session,statementId);
       if (!statement) return null;
-      const versions = await versionsFor(client,statement.id);
+      const [current] = await resolveStatements(client, session, "list", [statement.id]);
+      if (!current) return null;
+      const summaries = await versionsFor(client,statement.id);
+      if ((summaries[0]?.id ?? null) !== current.versionId || (summaries[0]?.version_no ?? 1) !== current.versionNo) return null;
+      const history = await statementHistory(client, session, statement.id, summaries.map(v => v.id));
+      if (!history.has(current.versionId)) return null;
+      const base = history.get(null);
+      const original: { issuedAt: string | null; issuedBy: string | null; snapshot?: ReturnType<typeof monetarySnapshot>; lines?: StatementLine[]; deposit?: string | null } = {
+        issuedAt: statement.issued_at, issuedBy: statement.issued_by_name,
+        ...(base ? { snapshot: monetarySnapshot(base), lines: base.lines, deposit: base.deposit } : {}),
+      };
+      const versions: VersionView[] = summaries.flatMap(v => {
+        const document = history.get(v.id);
+        if (!document) return session.kind === "staff" ? [v] : [];
+        return [{ ...v, lines: document.lines, deposit: document.deposit }];
+      });
       const canRecord = statement.status === "issued" && writer(session) && await currentOwnerTransferStaff(client,session);
       const staff = session.kind === "staff" && (await client.query<{ member: boolean }>(`SELECT app.is_member($1) AS member`,[session.orgId])).rows[0].member;
       const deliveries = staff && await ownerNetLedgerEnabled(client,session.orgId,"monthly_report_delivery")
         ? (await client.query<DeliveryView>(`SELECT id::text,version_id::text,channel,result,adapter,actor_user_id::text,created_at::text FROM app.b014_delivery_events_for($1)`,[statement.id])).rows : null;
       return { latest: versions[0] ?? null, versions, canRecord, deliveries, currency: statement.currency, minorUnit: statement.minor_unit,
-        original: { issuedAt: statement.issued_at, issuedBy: statement.issued_by_name }, staff };
+        original, staff };
     }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read",readOnly:true});
   } catch { return null; }
 }
@@ -63,11 +79,7 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
 async function calculateSnapshot(client: Client, session: Session, statement: Statement) {
   const calc = await calculateStatement(client,session.orgId,statement.owner_contact_id,statement.period_start.slice(0,7));
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
-  const snapshot = buildSnapshot(calc.netInput, {
-    currency:statement.currency, periodStart:statement.period_start, periodEnd:statement.period_end,
-    statementId:statement.id, calculationFingerprint:calc.fingerprint, calculationPolicy:calc.calculationPolicy,
-  });
-  return { snapshot, calc };
+  return { detail: buildStatementDetail(statement.id, calc), calc };
 }
 
 export async function recordStatementVersion(session: Session, input: RecordStatementVersionInput) {
@@ -89,16 +101,15 @@ export async function recordStatementVersion(session: Session, input: RecordStat
           [statement.id,input.requestId])).rows[0];
         if (prior) return prior.statement_id === statement.id && prior.reason === input.reason && prior.actor_user_id === session.userId
           ? {state:"recorded" as const,versionId:prior.id} : unavailable;
-        const { snapshot, calc } = await calculateSnapshot(client,session,statement);
+        const { detail, calc } = await calculateSnapshot(client,session,statement);
         // MGT-27 / RD-02: a recategorized expense can change the offset base
         // after issue. Check any pending preview before admitting a new version.
         if (input.previewFingerprint !== undefined && input.previewFingerprint !== calc.fingerprint) {
           return {state:"preview_changed" as const};
         }
-        if (!reconcileSnapshot(snapshot)) return {state:"unchanged_identity_error" as const};
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
-          [statement.id,input.requestId,input.reason,JSON.stringify(snapshot)]);
-        await appendStatementOffsets(client, statement.id, result.rows[0].id, calc);
+          [statement.id,input.requestId,input.reason,JSON.stringify(detail.snapshot)]);
+        await appendStatementDetail(client, statement.id, result.rows[0].id, calc, detail);
         await produceNotificationEvent(client,session.orgId,"statement_version",result.rows[0].id);
         return {state:"recorded" as const,versionId:result.rows[0].id};
       }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read"});

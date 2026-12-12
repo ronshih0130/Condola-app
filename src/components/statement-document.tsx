@@ -18,6 +18,9 @@ export function StatementDocument({
   lines?: { line_type: string; description: string | null; amount: string }[];
   row: {
     currency: string;
+    versionId?: string | null;
+    versionNo?: number;
+    deposit?: string | null;
     opening: string;
     rent: string;
     directRent?: string | null;
@@ -108,7 +111,8 @@ export function StatementDocument({
     prepay_draws: "statement-prepay-draws", payouts: "statement-payouts", closing: "statement-closing",
   };
   return (
-    <div className="card" style={{ maxWidth: 640 }} data-testid="statement-document">
+    <div className="card" style={{ maxWidth: 640 }} data-testid="statement-document"
+      data-version-id={row.versionId ?? (row.versionNo === 1 ? "base" : undefined)} data-version-no={row.versionNo}>
       <BrandImage variant="horizontal" alt={t("i_brand")} className="statement-logo" {...(v2 ? { v2: true, locale } : {})} />
       {isS3Statement(row.calculationPolicy) ? (
         <table className="t">
@@ -122,6 +126,9 @@ export function StatementDocument({
           </tbody>
         </table>
       ) : legacySummary()}
+      {row.deposit && BigInt(row.deposit) !== BigInt(0) ? <p className="small">
+        {t("i_deposit_separate", { amount: signed(BigInt(row.deposit)) })}
+      </p> : null}
       {lines && lines.length > 0 ? (
         <table className="t">
           <tbody>

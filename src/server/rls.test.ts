@@ -711,18 +711,32 @@ test("PDF download follows RLS, records an audit row, and stays inside the firm"
   assert.equal(await leasePdfForSession(otherTenant, leaseId), null);
   assert.equal(await pdfAuditCount("leases", leaseId), before + 2);
 
+  // D8: the disposable statement PDF positive controls need a live fixture
+  // session and the ledger gate. Restore the shared baseline even on failure.
+  const beforeGate = (await query(`SELECT f.value, o.feature_flags FROM platform_settings f
+    JOIN organizations o ON o.id=$1 WHERE f.key='owner_net_ledger'`, [ORG_ID])).rows[0];
+  const sessionIds: string[] = [];
+  try {
+  await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))
+    WHERE key='owner_net_ledger'`, [ORG_ID]);
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"owner_net_ledger":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   const statement = await tx(USERS.owner, (client) =>
     client.query<{ id: string }>(`SELECT id::text FROM owner_statements LIMIT 1`),
   );
   const statementId = statement.rows[0]?.id;
   assert.ok(statementId);
+  const owner = pdfSession(USERS.owner, "owner", null, ORG_ID);
+  const otherOwner = pdfSession(USERS.owner2, "owner", null, ORG_ID);
+  for (const who of [owner,otherOwner,manager,coast,maintenance]) {
+    who.sessionId = await withClient(client => insertTestAuthSession(client,who.userId));
+    sessionIds.push(who.sessionId);
+  }
   const statementBefore = await pdfAuditCount("owner_statements", statementId);
   assert.equal(await statementPdfForSession(tenant, statementId), null);
   assert.equal(await statementPdfForSession(coast, statementId), null);
   assert.equal(await statementPdfForSession(maintenance, statementId), null);
   assert.equal(await pdfAuditCount("owner_statements", statementId), statementBefore);
 
-  const owner = pdfSession(USERS.owner, "owner", null, ORG_ID);
   const ownerDoc = await statementPdfForSession(owner, statementId);
   const ownerText = JSON.stringify(ownerDoc);
   assert.match(ownerText, /本期淨額為負/);
@@ -732,13 +746,17 @@ test("PDF download follows RLS, records an audit row, and stays inside the firm"
   const managerStatement = await statementPdfForSession(manager, statementId);
   assert.ok(managerStatement);
   assert.equal(await pdfAuditCount("owner_statements", statementId), statementBefore + 2);
-  const otherOwner = pdfSession(USERS.owner2, "owner", null, ORG_ID);
   assert.equal(await statementPdfForSession(otherOwner, statementId), null);
   assert.equal(await pdfAuditCount("owner_statements", statementId), statementBefore + 2);
   const coastRead = await tx(USERS.coastAdmin, (client) =>
     client.query(`SELECT id FROM owner_statements WHERE id = $1`, [statementId]),
   );
   assert.equal(coastRead.rows.length, 0);
+  } finally {
+    await query("UPDATE platform_settings SET value=$1 WHERE key='owner_net_ledger'",[beforeGate.value]);
+    await query("UPDATE organizations SET feature_flags=$1 WHERE id=$2",[beforeGate.feature_flags,ORG_ID]);
+    await query("DELETE FROM auth_sessions WHERE id=ANY($1::uuid[])",[sessionIds]);
+  }
   } finally {
     await svc(USERS.admin, async (client) => {
       await client.query(`UPDATE properties SET address = $2::jsonb, address_display = $3 WHERE id = $1`, [

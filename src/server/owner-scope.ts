@@ -10,9 +10,3 @@ export function ownerPropertyScope(property: string) {
    AND b036_po.effective_from<=current_date
    AND (b036_po.effective_to IS NULL OR b036_po.effective_to>current_date))`;
 }
-/** Do not disclose aggregate totals when any property line is no longer authorized. */
-export const ownerStatementScope = `s.status='issued' AND c.user_id=auth.uid() AND c.is_owner AND c.archived_at IS NULL
- AND EXISTS (SELECT 1 FROM property_owners po WHERE po.org_id=s.org_id AND po.owner_contact_id=c.id
-  AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>current_date))
- AND NOT EXISTS (SELECT 1 FROM owner_statement_lines sl WHERE sl.statement_id=s.id
-  AND sl.property_id IS NOT NULL AND NOT ${ownerPropertyScope("sl.property_id")})`;

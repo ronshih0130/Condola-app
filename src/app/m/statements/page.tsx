@@ -1,3 +1,4 @@
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { ownerTransferView } from "@/server/owner-transfers";
 import { ownerTransferCopy } from "@/i18n/owner-transfer";
@@ -10,7 +11,7 @@ import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionAddExpense } from "@/server/auth-actions";
 import { actionStatement } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
-import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/statement-format";
+import { moneyLabel, ownerSettlementBig, signedMoney } from "@/server/statement-format";
 import { taipeiToday } from "@/server/money";
 import { can, rolesFor } from "@/server/perms";
 import { listOwners, listProperties, listStatements, statementRoster } from "@/server/queries";
@@ -25,12 +26,14 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
   const t = makeT(session.locale);
   const params = await searchParams;
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
-  const [owners, statements, roster, properties] = await Promise.all([
+  const data = await Promise.all([
     !session.customRole || can(session, "props.view") ? listOwners(session) : Promise.resolve([]),
     listStatements(session),
     statementRoster(session, month),
     !session.customRole || can(session, "props.view") ? listProperties(session) : Promise.resolve([]),
-  ]);
+  ]).catch(() => null);
+  if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
+  const [owners, statements, roster, properties] = data;
   const transferView = can(session, "month.close") ? await ownerTransferView(session) : null;
   const canGenerate = can(session, "stmt.generate");
   const canExpense = can(session, "exp.add");
@@ -111,7 +114,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                 <th>{t("i_col_property")}</th>
                 <th>{t("i_fee_rule")}</th>
                 <th>{t("i_rent_this_month")}</th>
-                <th>{t("i_net_owner")}</th>
+                <th>{t("i_stmt_payable_closing")}</th>
                 <th>{t("i_status")}</th>
                 <th />
               </tr>
@@ -131,10 +134,10 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                   : null;
                 const label = (minor: bigint) => moneyLabel(minor, row.currency, session.locale);
                 const signed = (minor: bigint) => signedMoney(minor, row.currency, session.locale, v2);
-                const periodNet = figures ? statementPeriodNetBig(figures) : BigInt(0);
+                const closing = figures?.closing ?? BigInt(0);
                 const period = row.period_start.slice(0, 7);
                 return (
-                  <tr key={`${row.owner_id}-${period}`}>
+                  <tr key={`${row.owner_id}-${row.currency}-${period}`} data-version-no={row.versionNo} data-version-id={row.id ? row.versionId ?? "base" : undefined}>
                     <Cell>
                       <b>{row.owner_name}</b>
                       <div className="small muted">{period}</div>
@@ -142,13 +145,13 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                     <Cell label={t("i_col_property")}>{row.properties || dash}</Cell>
                     <Cell label={t("i_fee_rule")}>{row.fee_rule || dash}</Cell>
                     <Cell label={t("i_rent_this_month")}>{figures ? label(figures.rent) : dash}</Cell>
-                    <Cell label={t("i_net_owner")}>
-                      {figures && periodNet < 0 ? (
+                    <Cell label={t("i_stmt_payable_closing")}>
+                      {figures && closing < 0 ? (
                         <span className="chip warn" data-testid="owner-owes">
-                          {t("owner_owes")} {v2 ? <span className="amount-neg">{signed(periodNet)}</span> : signed(periodNet)}
+                          {t("owner_owes")} {v2 ? <span className="amount-neg">{signed(closing)}</span> : signed(closing)}
                         </span>
                       ) : figures ? (
-                        label(periodNet)
+                        label(closing)
                       ) : (
                         dash
                       )}

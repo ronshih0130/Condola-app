@@ -22,7 +22,7 @@ import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
 import * as privacy from "./privacy";
-import * as scope from "./owner-scope";
+import { resolveStatements } from "./statement-current";
 import type { Session } from "./types";
 import type { OwnerReportData } from "./owner-report-v3";
 
@@ -41,7 +41,7 @@ function compile<T = Record<string, React.ComponentType<Record<string, unknown>>
   return exports as T;
 }
 const actor: Session = { kind: "owner", role: null, orgId: "org", liveOrgId: "org", userId: "owner", sessionId: "session", name: "Owner", email: "", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null };
-const row = { id: "s1", owner_id: "o", owner_name: "Owner", properties: "A", period_start: "2026-10-01", period_end: "2026-10-31", currency: "TWD", opening: "70000", rent: "1500000", other: "5000", fee: "150000", expenses: "30000", payouts: "20000", closing: "1375000", status: "issued" };
+const row = { versionId: null, versionNo: 1, id: "s1", owner_id: "o", owner_name: "Owner", properties: "A", period_start: "2026-10-01", period_end: "2026-10-31", currency: "TWD", opening: "70000", rent: "1500000", other: "5000", fee: "150000", expenses: "30000", payouts: "20000", closing: "1375000", status: "issued" };
 const lines = [{ line_type: "rent", description: "A", amount: "1500000" }, { line_type: "expense", description: "Private Tenant repair", amount: "-30000" }];
 const link = { __esModule: true, default: "a" };
 // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
@@ -69,7 +69,7 @@ function model(overrides: Record<string, unknown> = {}) {
   const reads: string[] = [];
   const queryMocks = {
     listStatements: async (...args: unknown[]) => { assert.equal(args.length, 1); return [row]; },
-    ownerStatementPropertyNames: async (_s: Session, ids: string[]) => ids.map(id => ({ id, properties: "A" })),
+    ownerStatementPropertyNames: async (_s: Session, ids: string[]) => ids.map(id => ({ id, properties: "A", versionId: null })),
     statementDetail: async (_s: Session, id: string) => { reads.push(id); return { statement: row, lines }; },
     ownerStatementRentSource: async () => ({ count: 1, date: "2026-10-05" }), ownerStatementRentPayments: async () => null, ...overrides,
   };
@@ -80,20 +80,20 @@ function model(overrides: Record<string, unknown> = {}) {
     "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments }, "@/i18n": i18n, "./privacy": privacy,
     "./b086-screenshots": { screenshotsEnabledForOrg: async () => false, screenshotListed: async () => false, ...overrides },
     "./auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
-    "./owner-net-ledger": { ownerNetLedgerView: async () => null },
-    "./owner-net-ledger-presentation": { ledgerPanelView: () => assert.fail("no ledger") },
+    "./owner-net-ledger": { ownerNetLedgerView: async () => ({ latest: null, versions: [] }) },
+    "./owner-net-ledger-presentation": { ledgerPanelView: () => null },
     "./owner-finance-replies": { ownerTransferHistory: async () => null, reportRepliesView: async () => null },
     "./owner-finance-replies-presentation": { repliesPanelView: () => assert.fail("no replies") },
   });
   return { ...loaded, reads };
 }
 
-test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail are byte-identical to the pinned owner-shell baseline", async () => {
+test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner shell with the v1 PDF pin and identity", async () => {
   for (const locale of ["zh-TW", "en"] as const) for (const v2 of [false, true]) for (const rent of ["0", "1500000", "-100000"]) for (const empty of [false, true]) {
     const detail = empty ? null : { statement: { ...row, rent }, lines };
     const mocks = {
       "react": React, "next/link": link, "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: () => assert.fail("OFF redirect") },
-      "@/i18n": i18n, "@/server/format": format, "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+      "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/format": format, "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...actor, locale }) },
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => v2 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/components/v3/o/report/page": { OwnerReportPage: () => assert.fail("OFF v3"), OwnerReportLoading: () => assert.fail("OFF loading") },
@@ -103,7 +103,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail are byte-identical to the
       "@/server/owner-net-ledger": { ownerNetLedgerView: async () => ({ versions: [] }) },
       "@/server/owner-net-ledger-presentation": { ledgerPanelView: () => ({ original: true }) },
       "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
-      "@/server/owner-finance-replies": { ownerTransferHistory: async () => [], reportRepliesView: async () => ({}) },
+      "@/server/owner-finance-replies": { ownerTransferHistory: async () => [], reportRepliesView: async () => ({ latestVersionId: null }) },
       "@/server/owner-finance-replies-presentation": { repliesPanelView: () => ({ original: true }) },
     };
     for (const path of ["src/app/o/statements/page.tsx", "src/app/o/statements/[id]/page.tsx"]) {
@@ -112,7 +112,9 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail are byte-identical to the
       const after = compile<Page>(source(path), mocks).default;
       const props = { params: Promise.resolve({ id: row.id }), searchParams: Promise.resolve({ month: "invalid" }) };
       if (empty && path.includes("[id]")) { await assert.rejects(before(props), /404/); await assert.rejects(after(props), /404/); }
-      else assert.equal(renderToStaticMarkup(await after(props)), renderToStaticMarkup(await before(props)), `${path}/${locale}/${v2}/${rent}/${empty}`);
+      else assert.equal(renderToStaticMarkup(await after(props)), renderToStaticMarkup(await before(props))
+        .replace('data-testid="statement-document"', 'data-testid="statement-document" data-version-id="base" data-version-no="1"')
+        .replace('/api/pdf/statements/s1"', '/api/pdf/statements/s1?version=base"'), `${path}/${locale}/${v2}/${rent}/${empty}`);
     }
   }
 });
@@ -135,7 +137,7 @@ test("O-RPT / OWN-02: every issued statement in the month, ordered property then
     listStatements: async () => [...rows, { ...row, id: "historical", period_start: "2025-12-01" }],
     ownerStatementPropertyNames: async (_s: Session, ids: string[]) => {
       assert.deepEqual([...ids].sort(), ["b", "s1", "usd"]);
-      return rows.filter(r => ids.includes(r.id)).map(r => ({ id: r.id, properties: r.properties }));
+      return rows.filter(r => ids.includes(r.id)).map(r => ({ id: r.id, properties: r.properties, versionId: null }));
     },
   });
   const data = await m.loadOwnerReport(actor, "2026-10");
@@ -157,7 +159,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02 / OWN-21: original document figures and lines,
     }
     assert.doesNotMatch(html, /Private Tenant|一次性費用|data-v3-illustration|owner-report-empty/);
     assert.match(html, new RegExp(copy.brandV3OwnerReportCopy(locale).note.replaceAll(".", "\\.")));
-    assert.match(html, /data-href="\/api\/pdf\/statements\/s1"/);
+    assert.match(html, /data-href="\/api\/pdf\/statements\/s1\?version=base"/);
   }
 });
 
@@ -218,7 +220,7 @@ test("O-RPT / OWN-02: removed authority after listing produces error without par
 test("O-RPT: ON list resolves required searchParams and streams blank loading; detail redirects only authorized issued ids", async () => {
   const calls: string[] = [];
   const mocks = {
-    "react": React, "next/link": link, "@/i18n": i18n, "@/server/format": format, "@/server/statement-format": statementFormat,
+    "react": React, "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/format": format, "@/server/statement-format": statementFormat,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
@@ -240,69 +242,65 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
   assert.equal(calls.length, 3);
 });
 
-// Execute the actual reader functions with a transaction spy; no privileged or live DB.
+// Spec-Change: screens.md R1-STMT-ONE. Monetary and provenance SQL moved
+// into one scoped projection. Exercise the TS bindings and pin the SQL below.
 function queryReaders(result: unknown) {
   const text = source("src/server/queries.ts");
   const list = text.slice(text.indexOf("export async function listStatements"), text.indexOf("export type RosterRow"));
-  const properties = text.slice(text.indexOf("export async function ownerStatementPropertyNames"), text.indexOf("/** O-RPT-SRC:"));
-  const rent = text.slice(text.indexOf("/** O-RPT-SRC:"), text.indexOf("export async function listTicketProperties"));
-  const calls: Array<{ sql: string; params: unknown }> = []; const events: unknown[] = [];
+  const properties = text.slice(text.indexOf("export async function ownerStatementPropertyNames"), text.indexOf("export async function listTicketProperties"));
+  const reader = paymentReader(result);
+  const calls: unknown[][] = [];
   const deps = {
-    guardEffectiveSession: async (s: Session, key: string) => { events.push(["guard", s, key]); return s; },
-    admitCustomRead: async () => {}, ownerStatementScope: scope.ownerStatementScope, ownerPropertyScope: scope.ownerPropertyScope,
-    requireOrgScope: (s: Session) => ({ orgId: s.orgId, environment: s.environment }), effectiveReadOptions: () => undefined,
-    tx: async (user: string, fn: (client: object) => unknown, org: unknown, options: unknown) => { events.push(["tx", user, org, options]); return fn({}); },
-    withEffectiveReadAuthority: async (_client: unknown, _session: Session, key: string, fn: () => unknown) => { events.push(["authority", key]); return fn(); },
-    maybe: async (_client: unknown, sql: string, params: unknown) => { calls.push({ sql, params }); return result; },
-    many: async (_client: unknown, sql: string, params: unknown) => { calls.push({ sql, params }); return []; },
+    guardEffectiveSession: async (s: Session) => s, admitCustomRead: async () => {}, resolveStatements,
+    ownerRentAttribution: reader.ownerRentAttribution,
+    requireOrgScope: (s: Session) => ({ orgId: s.orgId, environment: s.environment }),
+    tx: async (user: string, fn: (client: object) => unknown, org: unknown, options: unknown) => {
+      assert.equal(user, actor.userId);
+      assert.deepEqual(org, { orgId: actor.orgId, environment: actor.environment });
+      assert.deepEqual(options, { isolation: "repeatable read", readOnly: true });
+      return fn({ query: (sql: string, params: unknown[]) => {
+        assert.match(sql, /app.statement_document/);
+        assert.match(sql, /WHERE s.org_id=\$1/);
+        assert.doesNotMatch(sql, /rent_received_minor|closing_balance_minor|owner_statement_lines/);
+        calls.push(params); return { rows: [] };
+      } });
+    },
+    withEffectiveReadAuthority: async (_client: unknown, _session: Session, key: string, fn: () => unknown) => {
+      assert.equal(key, "stmt.view"); return fn();
+    },
   };
   const imports = `import { ${Object.keys(deps).join(",")} } from "test-deps";\n`;
-  return { calls, events, ...compile<{ listStatements: (s: Session) => Promise<unknown>; ownerStatementPropertyNames: (s: Session, ids: string[]) => Promise<unknown>; ownerStatementRentSource: (s: Session, id: string) => Promise<unknown> }>(imports + list + properties + rent, { "test-deps": deps }) };
+  return { reader, calls, ...compile<{ listStatements: (s: Session) => Promise<unknown>; ownerStatementPropertyNames: (s: Session, ids: string[]) => Promise<unknown>; ownerStatementRentSource: (s: Session, id: string) => Promise<unknown> }>(imports + list + properties, { "test-deps": deps }) };
 }
 
 test("O-RPT-SRC / OWN-02: bound owner SQL, B-017 guard, same scope, read-only snapshot; incomplete sources hidden", async () => {
-  for (const result of [null, { complete: false, count: "2", date: "2026-10-05" }, { complete: true, count: "0", date: null }, { complete: true, count: "9007199254740993", date: "2026-10-05" }, { complete: true, count: "2", date: "2026-10-05" }]) {
-    const reader = queryReaders(result);
-    const value = await reader.ownerStatementRentSource(actor, "statement-id");
-    assert.deepEqual(value, result?.complete && result.count === "2" ? { count: 2, date: "2026-10-05" } : null);
-    assert.deepEqual(reader.calls[0].params, ["statement-id", actor.orgId]);
-    const sql = reader.calls[0].sql;
-    assert.ok(sql.includes(scope.ownerStatementScope)); assert.ok(sql.includes(scope.ownerPropertyScope("p.property_id")));
-    for (const fragment of ["p.ledger_transaction_id=sl.ledger_transaction_id", "p.status='confirmed'", "NOT p.is_deposit", "sum(amount_minor)=rent_received_minor", "count(DISTINCT payment_id)", "max(confirmed_at)", "p.updated_at<=s.issued_at",
-      "sum(sl.amount_minor) OVER (PARTITION BY p.id)", "attributed_minor>0 AND attributed_minor<=payment_amount", "count(line_id)=count(DISTINCT line_id)",
-      "p.confirmed_at<=s.issued_at", "p.paid_on BETWEEN s.period_start AND s.period_end", "p.currency=s.currency", "p.property_id=sl.property_id"]) assert.ok(sql.includes(fragment), fragment);
-    assert.deepEqual(reader.events[0], ["guard", actor, "stmt.view"]);
-    assert.deepEqual(reader.events[1], ["tx", actor.userId, { orgId: actor.orgId, environment: actor.environment }, { isolation: "repeatable read", readOnly: true }]);
-    assert.deepEqual(reader.events[2], ["authority", "stmt.view"]);
+  const valid = { count: 2, date: "2026-10-05", payments: [{},{}] };
+  for (const result of [null, { unavailable: true }, { ...valid, count: 0 }, { ...valid, count: 9007199254740992 }, valid]) {
+    const r = queryReaders(result);
+    assert.deepEqual(await r.ownerStatementRentSource(actor, "statement-id"), result === valid ? { count: 2, date: valid.date } : null);
+    assert.deepEqual(r.reader.calls[0].params, ["statement-id", actor.orgId, actor.sessionId]);
+    assert.deepEqual(r.reader.events, [["guard", actor, "stmt.view"], ["tx", actor.userId,
+      { orgId: actor.orgId, environment: actor.environment }, { isolation: "repeatable read", readOnly: true }], ["authority", "stmt.view"]]);
   }
   const denied = queryReaders(null);
-  assert.equal(await denied.ownerStatementRentSource({ ...actor, kind: "staff" }, "id"), null); assert.equal(denied.calls.length, 0);
+  assert.equal(await denied.ownerStatementRentSource({ ...actor, kind: "staff" }, "id"), null);
+  assert.equal(denied.reader.calls.length, 0);
 });
 
-test("O-RPT / OWN-02: month property lookup is bounded, owner-scoped and read-only; legacy SQL bytes unchanged", async () => {
+test("O-RPT / OWN-02: month property lookup stays bounded, owner-scoped and read-only", async () => {
   const reader = queryReaders(null);
   await reader.listStatements(actor);
   const ids = Array.from({ length: 205 }, (_, i) => `statement-${i}`);
   await reader.ownerStatementPropertyNames(actor, [...ids, ids[0]]);
   assert.equal(reader.calls.length, 4);
+  assert.deepEqual(reader.calls[0], [actor.orgId, "owner", actor.sessionId, "list", null, null]);
   for (let i = 1; i <= 3; i++) {
-    assert.deepEqual(reader.calls[i].params, [ids.slice((i - 1) * 100, i * 100), actor.orgId]);
-    assert.match(reader.calls[i].sql, /s.id=ANY\(\$1::uuid\[\]\) AND s.org_id=\$2/);
-    assert.ok(reader.calls[i].sql.includes(scope.ownerStatementScope));
+    assert.deepEqual(reader.calls[i], [actor.orgId, "owner", actor.sessionId, "detail", ids.slice((i - 1) * 100, i * 100), null]);
   }
-  assert.ok(reader.events.some(e => JSON.stringify(e) === JSON.stringify(["tx", actor.userId,
-    { orgId: actor.orgId, environment: actor.environment }, { isolation: "repeatable read", readOnly: true }])));
   const noQuery = queryReaders(null);
   assert.deepEqual(await noQuery.ownerStatementPropertyNames(actor, []), []);
   assert.deepEqual(await noQuery.ownerStatementPropertyNames({ ...actor, kind: "staff" }, ids), []);
   assert.equal(noQuery.calls.length, 0);
-  assert.ok(reader.calls[1].sql.includes(scope.ownerStatementScope)); assert.match(reader.calls[1].sql, /string_agg\(p.name/);
-  assert.doesNotMatch(reader.calls[0].sql, /string_agg/);
-  // Pin the legacy SELECT literally; property names are a separate month-only query.
-  const original = old("src/server/queries.ts");
-  const snippet = original.slice(original.indexOf("export async function listStatements"), original.indexOf("export type RosterRow"));
-  const template = snippet.slice(snippet.indexOf("`SELECT") + 1, snippet.indexOf("`,\n      [session.orgId]"));
-  assert.equal(reader.calls[0].sql, template.replace('${session.kind === "owner" ? `AND ${ownerStatementScope}` : ""}', `AND ${scope.ownerStatementScope}`));
 });
 
 test("O-RPT / O-STATES: CSS stays v3-scoped, token colors, 44px targets, no filled primary", () => {
@@ -372,46 +370,46 @@ test("MGT-156-AC5: screenshot presence capped at 50 per statement, one warning; 
 // MGT-156-AC5: the list reader lives in owner-rent-payments.ts so queries.ts stays pinned to its reviewed edits.
 function paymentReader(result: unknown) {
   const calls: Array<{ sql: string; params: unknown }> = []; const events: unknown[] = [];
-  const mod = compile<{ ownerStatementRentPayments: (s: Session, id: string) => Promise<unknown> }>(source("src/server/owner-rent-payments.ts"), {
-    "./owner-scope": scope,
+  const mod = compile<{ ownerRentAttribution: (s: Session, id: string) => Promise<unknown>; ownerStatementRentPayments: (s: Session, id: string) => Promise<unknown> }>(source("src/server/owner-rent-payments.ts"), {
     "@/server/b017-custom-role-governance": {
       guardEffectiveSession: async (s: Session, key: string) => { events.push(["guard", s, key]); return s; },
       withEffectiveReadAuthority: async (_c: unknown, _s: Session, key: string, fn: () => unknown) => { events.push(["authority", key]); return fn(); },
     },
     "./db": {
       tx: async (user: string, fn: (client: object) => unknown, org: unknown, options: unknown) => { events.push(["tx", user, org, options]); return fn({}); },
-      maybe: async (_client: unknown, sql: string, params: unknown) => { calls.push({ sql, params }); return result; },
+      maybe: async (_client: unknown, sql: string, params: unknown) => { calls.push({ sql, params }); return { doc: result }; },
     },
     "./org-guard": { requireOrgScope: (s: Session) => ({ orgId: s.orgId, environment: s.environment }) },
   });
   return { calls, events, ...mod };
 }
 
-test("MGT-156-AC5: the list reader's attribution and completeness are byte-identical to ownerStatementRentSource's", () => {
-  const queries = source("src/server/queries.ts"), mine = source("src/server/owner-rent-payments.ts");
-  const rent = queries.slice(queries.indexOf("export async function ownerStatementRentSource"), queries.indexOf("export async function listTicketProperties"));
-  const cte = (text: string) => text.slice(text.indexOf("WITH attributed_lines AS ("), text.indexOf("\n       )", text.indexOf("WITH attributed_lines AS (")) + 9);
-  // The list adds exactly three read-only columns; everything else in the CTE is the reviewed source reader's.
-  assert.equal(cte(mine).replace("                p.paid_on, p.currency, p.source,\n", ""), cte(rent));
-  // CALC-S1: neither applied deductions nor retained zero expense links are rent.
-  assert.match(cte(mine), /JOIN owner_statement_lines sl ON sl\.statement_id=s\.id AND sl\.org_id=s\.org_id AND sl\.line_type='rent'/);
-  const complete = (text: string) => text.slice(text.indexOf("(count(line_id)>0"), text.indexOf("AS complete") + "AS complete".length);
-  assert.equal(complete(mine), complete(rent));
+test("MGT-156-AC5: summary, payment list and B086 share the same scoped attribution and completeness check", () => {
+  const sql = source("supabase/migrations/20261229150000_stmt_v1b_version_details.sql");
+  assert.match(source("src/server/queries.ts"), /await ownerRentAttribution\(session, id, versionId\)/);
+  assert.match(source("src/server/owner-rent-payments.ts"), /await ownerRentAttribution\(session, id, versionId\)/);
+  assert.ok(sql.includes("app.statement_document(p_statement,'owner',p_session,'rent')"));
+  for (const fragment of ["p.ledger_transaction_id=sl.ledger_transaction_id", "p.status='confirmed'", "NOT p.is_deposit",
+    "p.id=sl.payment_id", "sum(amount_minor)=(m->>'company_rent_minor')", "count(DISTINCT payment_id)", "max(confirmed_at)",
+    "p.updated_at<=cutoff", "s.issued_at ELSE v.created_at", "sum(sl.amount_minor) OVER (PARTITION BY p.id)",
+    "attributed_minor>0 AND attributed_minor<=payment_amount", "count(*)=count(DISTINCT line_id)", "p.confirmed_at<=cutoff",
+    "p.paid_on BETWEEN s.period_start AND s.period_end", "p.currency=s.currency", "p.property_id=sl.property_id",
+    "c.user_id=actor AND c.is_owner AND c.archived_at IS NULL", "po.property_id=prop.id", "po.effective_from<=scope_day",
+    "l.line_type='rent'", "r.collector='company' AND r.rent<>0", "'date',q.paid_on", "'fromTenantReport',q.source='tenant_portal'"]) {
+    assert.ok(sql.includes(fragment), fragment);
+  }
 });
 
 test("MGT-156-AC5: list reader returns raw paid date and precise minor amount, only with complete provenance", async () => {
   const payments = [{ paymentId: "p", date: "2026-11-12", amountMinor: "1200000", currency: "TWD", fromTenantReport: true }];
-  const value = { count: "1", date: "2026-11-13", complete: true, payments };
+  const value = { count: 1, date: "2026-11-13", payments };
   const reader = paymentReader(value);
   assert.deepEqual(await reader.ownerStatementRentPayments(actor, "statement-id"), payments);
-  assert.deepEqual(reader.calls[0].params, ["statement-id", actor.orgId]);
-  const sql = reader.calls[0].sql;
-  assert.ok(sql.includes(scope.ownerStatementScope)); assert.ok(sql.includes(scope.ownerPropertyScope("p.property_id")));
-  assert.match(sql, /'date', d\.paid_on::text/);
-  assert.match(sql, /'fromTenantReport', d\.source='tenant_portal'/);
+  assert.deepEqual(reader.calls[0].params, ["statement-id", actor.orgId, actor.sessionId]);
+  assert.ok(reader.calls[0].sql.includes("app.statement_document(s.id,'owner',$3,'rent')"));
   assert.deepEqual(reader.events[0], ["guard", actor, "stmt.view"]);
   assert.deepEqual(reader.events[1], ["tx", actor.userId, { orgId: actor.orgId, environment: actor.environment }, { isolation: "repeatable read", readOnly: true }]);
-  for (const result of [null, { ...value, complete: false }, { ...value, date: null }, { ...value, count: "2" }, { ...value, payments: null }]) {
+  for (const result of [null, { unavailable: true }, { ...value, date: null }, { ...value, count: 2 }, { ...value, payments: null }]) {
     assert.equal(await paymentReader(result).ownerStatementRentPayments(actor, "statement-id"), null);
   }
   const denied = paymentReader(value);
@@ -451,7 +449,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
   const ownerId = "00000000-0000-4000-8000-000000000011";
   const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(source("src/app/m/statements/preview/page.tsx"), {
     "next/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
-    "@/i18n": i18n, "@/i18n/billing-preview": billingPreview,
+    "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview,
     "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/session": { getSession: async () => ({...actor, locale}) },
     "@/server/perms": {can: () => false},
@@ -582,3 +580,78 @@ for (const locale of ["zh-TW", "en"] as const) {
     assert.match(labels[6], /非現金|non-cash/);
   });
 }
+
+test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger or reply versions", async () => {
+  const versionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const current = { ...row, versionId, versionNo: 2, calculationPolicy: "calc-s3-v1", rent: "1200", closing: "1200",
+    opening: "0", other: "0", fee: "0", payouts: "0", expenses: "0" };
+  let mismatch = "";
+  const { default: Page } = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(
+    source("src/app/m/statements/[id]/page.tsx"), {
+      "next/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
+      "@/components/ui": { PageHeader: ({ actions }: { actions: React.ReactNode }) => actions },
+      "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
+      "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
+      "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy,
+      "@/server/session": { getSession: async () => ({ ...actor, role: "manager", kind: "staff" }) },
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+      "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
+      "@/server/queries": { statementDetail: async () => {
+        if (mismatch === "read") throw new Error("unavailable");
+        return { statement: current, lines: [{ line_type: "rent", amount: current.rent, description: "Corrected rent" }] };
+      } },
+      "@/server/owner-net-ledger": { ownerNetLedgerView: async () => ({
+        latest: mismatch === "ledger" ? null : { id: versionId, version_no: 2 }, versions: [],
+      }) },
+      "@/server/owner-net-ledger-presentation": { ledgerPanelView: () => null },
+      "@/server/owner-finance-replies": { ownerTransferHistory: async () => null,
+        reportRepliesView: async () => ({ latestVersionId: mismatch === "replies" ? null : versionId }) },
+      "@/server/owner-finance-replies-presentation": { repliesPanelView: (input: { displayedVersionId: string }) => {
+        assert.equal(input.displayedVersionId, versionId);
+        return null;
+      } },
+    });
+  const render = async () => renderToStaticMarkup(await Page({ params: Promise.resolve({ id: row.id }) }));
+  const html = await render();
+  assert.ok(html.includes("/api/pdf/statements/s1?version=" + versionId));
+  assert.match(html, /Corrected rent/);
+  assert.match(html, /data-version-no="2"/);
+  for (mismatch of ["ledger", "replies", "read"]) {
+    const failed = await render();
+    assert.ok(failed.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
+    assert.doesNotMatch(failed, /Corrected rent|statement-document|api\/pdf/);
+  }
+});
+
+test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale and ambiguous pins, refuses on D8", async () => {
+  const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", version = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const seen: (string | undefined)[] = [];
+  let failed = false;
+  const { GET } = compile<{ GET: (request: Request, context: unknown) => Promise<Response> }>(
+    source("src/app/api/pdf/statements/[id]/route.ts"), {
+      "next/server": { NextResponse: Response }, "@/server/session": { getSession: async () => actor },
+      "@/server/consent-gate": { requireCurrentConsent: async () => null },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
+      "@/server/pdf-download": { statementPdfForSession: async (s: Session, key: string, pin?: string) => {
+        seen.push(pin);
+        if (failed) throw new Error("unavailable");
+        return s === actor && key === id && (!pin || pin === version) ? { versionId: version } : null;
+      } },
+    });
+  const get = async (query: string, status: number) => {
+    const response = await GET(new Request("https://example.invalid/statements/" + id + query), { params: Promise.resolve({ id }) });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    if (status === 200) assert.deepEqual(await response.json(), { versionId: version });
+    else assert.ok(!(await response.text()).includes(version));
+  };
+  await get("", 200);
+  await get("?version=" + version, 200);
+  await get("?version=base", 404);
+  await get("?version=" + id, 404);
+  await get("?version=invalid", 404);
+  await get("?version=base&version=" + version, 404);
+  assert.deepEqual(seen, [undefined, version, "base", id]);
+  failed = true;
+  await get("", 503);
+});

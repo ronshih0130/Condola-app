@@ -395,6 +395,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261229120000_calc1_owner_direct_rent.sql", // Spec-Change: CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2)
     "20261229130000_calc_s1_statement_offsets.sql", // Spec-Change: CALC-S1 / MGT-60-AC2, MGT-62
     "20261229140000_calc_s1_payment_allocations_invoice_idx.sql", // CALC-S1 / #523 prior consumption
+    "20261229150000_stmt_v1b_version_details.sql", // MGT-27 / OWN-02
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

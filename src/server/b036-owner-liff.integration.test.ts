@@ -1,3 +1,4 @@
+import { insertTestAuthSession } from "./test-auth-session";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
@@ -64,8 +65,9 @@ async function parsed(response: Response, status = 200) {
  return response.json();
 }
 function tokenOf(response: Response) { const value = /condola_session=([^;,]+)/.exec(response.headers.get("set-cookie") ?? "")?.[1]; assert.ok(value); return value; }
+let ownerSessionId: string;
 function ownerSession(userId = USERS.owner, orgId = ORG_ID): Session {
- return { userId, orgId, liveOrgId: orgId, environment: "live", role: null, kind: "owner", sessionId: "test",
+ return { userId, orgId, liveOrgId: orgId, environment: "live", role: null, kind: "owner", sessionId: ownerSessionId,
   email: "owner@local.test", name: "Owner", locale: "en", calendar: "gregorian", leaseId: null };
 }
 async function gate(key: string, value: unknown = true, org = ORG_ID) {
@@ -134,6 +136,8 @@ test.before(async () => {
 test.beforeEach(async () => {
  process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
  await resetAndSeed(); process.env.DEMO_MODE = "false"; process.env.LINE_PLATFORM_ENABLED = "true";
+ ownerSessionId = await insertTestAuthSession(db, USERS.owner);
+ await gate("owner_net_ledger");
  browser = randomProof(); csrf = randomProof(); jar.clear();
  for (const key of ["line_platform", "line_owner_portal", "line_tenant_portal", "line_vendor_portal"]) await gate(key);
  channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;

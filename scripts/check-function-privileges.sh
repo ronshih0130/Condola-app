@@ -130,6 +130,31 @@ BEGIN
     RAISE EXCEPTION 'CALC-S1 reader configuration';
   END IF;
 END $calc_s1$;
+
+DO $stmt_v1b$
+DECLARE
+  t regclass := 'app.owner_statement_details'::regclass;
+  reader regprocedure := 'app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure;
+  f regprocedure;
+  r text;
+BEGIN
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t) THEN RAISE EXCEPTION 'STMT-V1b RLS off'; END IF;
+  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_table_privilege(r,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(r,t,'SELECT,INSERT,UPDATE,REFERENCES') THEN
+      RAISE EXCEPTION 'STMT-V1b table grant for %',r;
+    END IF;
+    FOREACH f IN ARRAY ARRAY[reader,'app.check_statement_detail()'::regprocedure,'app.require_statement_detail()'::regprocedure] LOOP
+      IF has_function_privilege(r,f,'EXECUTE') IS DISTINCT FROM (r='authenticated' AND f=reader)
+         OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid=f AND prosecdef
+           AND proconfig @> ARRAY['search_path=pg_catalog, pg_temp'] AND (f<>reader OR provolatile='s'))
+         OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+           WHERE p.oid=f AND a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+        RAISE EXCEPTION 'STMT-V1b function ACL/config: % %',r,f;
+      END IF;
+    END LOOP;
+  END LOOP;
+END $stmt_v1b$;
 SQL
 
 # MGT-172: only scoped, service-only join projections; no public or portal execution.

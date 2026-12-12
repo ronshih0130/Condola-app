@@ -31,8 +31,8 @@ async function gw(name:string,args:unknown[],who:Who='tenant',org=ORG_ID) {
  const c=await begin(who,org);try{const r=await call(c,name,args,who,org);await c.query('COMMIT');return r;}finally{await close(c);}
 }
 async function flags(on=true,org=ORG_ID) {
- await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v2',true,'brand_v3',true,'tenant_payment_screenshots',$2::boolean,'tenant_report_edit',true) WHERE id=$1",[org,on]);
- for(const k of ['tenant_payment_screenshots','tenant_report_edit']) await db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[k,ORG_ID,ORG2_ID]);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v2',true,'brand_v3',true,'tenant_payment_screenshots',$2::boolean,'tenant_report_edit',true,'owner_net_ledger',true) WHERE id=$1",[org,on]);
+ for(const k of ['tenant_payment_screenshots','tenant_report_edit','owner_net_ledger']) await db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[k,ORG_ID,ORG2_ID]);
 }
 async function fixture() {
  const p=(await db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic B086','TW','TWD','Asia/Taipei') RETURNING id",[ORG_ID])).rows[0].id as string;
@@ -230,6 +230,45 @@ test('MGT-156-AC5 owner only through complete confirmed issued-statement provena
  await db.query('UPDATE owner_statement_lines SET ledger_transaction_id=$2 WHERE statement_id=$1',[statement,transaction]);
  await db.query("UPDATE property_owners SET effective_to=current_date WHERE property_id=$1",[f.property]);
  assert.equal(await read(f.p,'owner','owner',statement),null);
+});
+
+test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot sources',async()=>{
+ const {confirmPayment,generateStatement}=await import('./domain');
+ const {statementPreview}=await import('./statement-preview');
+ const {recordStatementVersion}=await import('./owner-net-ledger');
+ const {ownerStatementRentPayments}=await import('./owner-rent-payments');
+ const {screenshotListed}=await import('./b086-screenshots');
+ const staff={userId:USERS.admin,sessionId:sid.admin,email:'',name:'Synthetic',kind:'staff',role:'admin',orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'en',calendar:'gregorian',leaseId:null} as const;
+ const reader={...staff,kind:'owner',role:null,userId:randomUUID(),sessionId:randomUUID()} as const;
+ await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')",[reader.userId,reader.userId+'@example.invalid']);
+ await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')",[reader.sessionId,reader.userId,randomUUID()]);
+ const owner=(await db.query("INSERT INTO contacts(org_id,user_id,is_owner,display_name) VALUES($1,$2,true,'Synthetic owner') RETURNING id",[ORG_ID,reader.userId])).rows[0].id;
+ const mandate=(property:string)=>db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')",[ORG_ID,property,owner]);
+ const first=await attached();
+ await mandate(first.property);
+ await confirmPayment(staff,first.p);
+ const month='2090-04';
+ const preview=await statementPreview(staff,owner,month);
+ const {statementId:id}=await generateStatement(staff,{ownerContactId:owner,month,previewFingerprint:preview?.fingerprint});
+ const visible=(p:string)=>screenshotListed(reader,p,{},id);
+ assert.equal(await visible(first.p),true);
+ const next=await attached();
+ await mandate(next.property);
+ await confirmPayment(staff,next.p);
+ // Still authorized today for BOTH properties. Only the second is in the corrected period.
+ await db.query("UPDATE property_owners SET effective_to='2089-12-31' WHERE property_id=$1",[first.property]);
+ assert.equal(await visible(first.p),true);
+ assert.equal(await visible(next.p),false);
+ const correction=await recordStatementVersion(staff,{statementId:id,requestId:randomUUID(),reason:'Correct mandate dates'});
+ assert.equal(correction.state,'recorded');
+ assert.equal((await db.query("SELECT id FROM payments WHERE status='confirmed' AND id=ANY($1::uuid[])",[[first.p,next.p]])).rowCount,2);
+ assert.equal(await visible(first.p),false);
+ assert.equal(await visible(next.p),true);
+ assert.deepEqual((await ownerStatementRentPayments(reader,id,correction.versionId))?.map(p=>p.paymentId),[next.p]);
+ assert.equal(await ownerStatementRentPayments(reader,id,null),null);
+ await db.query("UPDATE property_owners SET effective_to=current_date-1 WHERE property_id=$1",[next.property]);
+ assert.equal(await visible(next.p),false);
+ assert.equal(await ownerStatementRentPayments(reader,id),null);
 });
 
 test('expiry enrolls only unbound objects; discarded keys cannot resurrect',async()=>{

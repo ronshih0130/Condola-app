@@ -1,3 +1,4 @@
+import { insertTestEmptyDetail } from "./test-statement-version";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
@@ -6,6 +7,8 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { generateStatement } from "./domain";
+import { statementDetail, statementPdfSource } from "./queries";
+import { loadOwnerReport } from "./owner-report-v3";
 import { ownerNetLedgerEnabled, ownerNetLedgerView, recordReportDelivery, recordStatementVersion } from "./owner-net-ledger";
 import { buildSnapshot, reconcileSnapshot } from "./owner-net-ledger-rules";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
@@ -34,7 +37,7 @@ async function fixture(){
   owner=await session(ownerUser,"owner",null);
   const contact=(await db.query<{id:string}>(`INSERT INTO contacts(org_id,is_owner,user_id,display_name) VALUES($1,true,$2,'B014 owner') RETURNING id`,[ORG_ID,ownerUser])).rows[0].id;
   const property=(await db.query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'US','USD','America/Los_Angeles') RETURNING id`,[ORG_ID,randomUUID()])).rows[0].id;
-  await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2094-01-01')`,[ORG_ID,property,contact]);
+  await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')`,[ORG_ID,property,contact]);
   const unit=(await db.query<{id:string}>(`INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'101') RETURNING id`,[ORG_ID,property])).rows[0].id;
   const lease=(await db.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor,due_day) VALUES($1,$2,$3,$3,'active','2094-01-01','USD',1000,1) RETURNING id`,[ORG_ID,property,unit])).rows[0].id;
   return {contact,property,lease};
@@ -57,11 +60,16 @@ async function payment(f:Fixture,rent="1000",other="50",deposit="500",isDeposit=
   return id;
 }
 async function expense(f:Fixture,amount:string){await db.query(`INSERT INTO expenses(org_id,property_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status) VALUES($1,$2,'other','USD',$3::bigint,'2095-01-12','owner','owner','approved')`,[ORG_ID,f.property,amount]);}
-async function raw(s:Session,sql:string,params:unknown[]=[]){
+async function raw(s:Session,sql:string,params:unknown[]=[],emptyDetail=false){
   await db.query("BEGIN");
   try {
     await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[s.userId,s.orgId,s.environment]);
-    await db.query("SET LOCAL ROLE authenticated");const result=await db.query(sql,params);await db.query("COMMIT");return result;
+    await db.query("SET LOCAL ROLE authenticated");const result=await db.query(sql,params);
+    if (emptyDetail) {
+      await db.query("RESET ROLE");
+      await insertTestEmptyDetail(db,result.rows[0].id);
+    }
+    await db.query("COMMIT");return result;
   } catch(error){await db.query("ROLLBACK");throw error;}
 }
 async function record(id:string,reason="Updated facts",requestId=randomUUID(),s=staff){return recordStatementVersion(s,{statementId:id,reason,requestId});}
@@ -239,7 +247,11 @@ test("SQL validates snapshot types, identity, currency, fingerprint, reason and 
   }
   for(const reason of [""," Reason","Reason ","\t","Reason\n","\tReason","x".repeat(501)]) await assert.rejects(()=>raw(staff,`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)`,[id,randomUUID(),reason,JSON.stringify(snapshot)]));
   const request=randomUUID(),args=[id,request,"Reason",JSON.stringify(snapshot)];
-  const first=await raw(staff,`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb) AS id`,args);
+  // MGT-27: an old writer cannot commit even a valid totals-only correction.
+  await assert.rejects(raw(staff,`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb) AS id`,args),
+    {code:"23514", message:"Correction requires detail"});
+  assert.equal((await db.query("SELECT id FROM app.b014_statement_versions WHERE request_id=$1",[request])).rowCount,0);
+  const first=await raw(staff,`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb) AS id`,args,true);
   assert.deepEqual((await raw(staff,`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb) AS id`,args)).rows,first.rows);
   await assert.rejects(()=>raw(staff,`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)`,[id,request,"Reason",JSON.stringify({...snapshot,fingerprint:"changed"})]),denied);
   assert.equal((await latest(id)).snapshot.closing_minor,"9007199254740993");
@@ -298,4 +310,47 @@ test("QA r1: BigInt beyond 2^53, deposit excluded from fee basis, late reversal 
   const first=await record(id,"Retry reason",requestId);assert.equal(first.state,"recorded");
   await expense(g,"10");
   assert.deepEqual(await record(id,"Retry reason",requestId),first);
+});
+
+// V1b-only schema probes stay out of the cross-revision J7.7 test.
+async function issueWithDetail() {
+  await flag("billing_previews", false);
+  const f = await fixture();
+  await payment(f);
+  return (await generateStatement(staff, { ownerContactId: f.contact, month: "2095-01" })).statementId;
+}
+
+test("D8: a real reader privilege failure cannot return base figures", async () => {
+  const id = await issueWithDetail();
+  await db.query("REVOKE EXECUTE ON FUNCTION app.statement_document(uuid,text,uuid,text,uuid) FROM authenticated");
+  try {
+    const denied = (e: unknown) => e instanceof Error && (e.cause as { code?: string })?.code === "42501";
+    await assert.rejects(statementDetail(staff, id), denied);
+    await assert.rejects(statementPdfSource(owner, id), denied);
+    await assert.rejects(loadOwnerReport(owner, "2095-01"), denied);
+    assert.equal(await ownerNetLedgerView(staff, id), null);
+  } finally {
+    await db.query("GRANT EXECUTE ON FUNCTION app.statement_document(uuid,text,uuid,text,uuid) TO authenticated");
+  }
+});
+
+test("MGT-27: private version rows are immutable and never enter the B014 totals RPC", async () => {
+  const id = await issueWithDetail();
+  const version = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Same money" });
+  assert.equal(version.state, "recorded");
+  const rows = (await db.query("SELECT version_id FROM app.owner_statement_details WHERE statement_id=$1 ORDER BY version_id NULLS FIRST", [id])).rows;
+  assert.deepEqual(rows, [{version_id:null},{version_id:version.versionId}]);
+  for (const sql of ["UPDATE app.owner_statement_details SET detail=detail WHERE statement_id=$1",
+    "DELETE FROM app.owner_statement_details WHERE statement_id=$1","TRUNCATE app.owner_statement_details"]) {
+    await assert.rejects(db.query(sql,sql.includes("$1") ? [id] : []), { code: "55000" });
+  }
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [staff.userId,ORG_ID]);
+    await db.query("SET LOCAL ROLE authenticated");
+    const history = (await db.query("SELECT snapshot FROM app.b014_statement_versions_for($1)", [id])).rows;
+    assert.equal(history.length,1);
+    assert.doesNotMatch(JSON.stringify(history), /payment_id|allocation_id|property_id|receipts|transfers|lines/);
+    await assert.rejects(db.query("SELECT detail FROM app.owner_statement_details"), { code: "42501" });
+  } finally { await db.query("ROLLBACK"); }
 });

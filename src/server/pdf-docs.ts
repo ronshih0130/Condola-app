@@ -58,6 +58,7 @@ export type StatementPdfSource<T = number> = {
   rent: T;
   directRent?: T | null;
   prepayDraws?: T;
+  deposit?: T | null;
   calculationPolicy?: string | null;
   other: T;
   fee: T;
@@ -161,6 +162,9 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
         lines: [t("i_stmt_negative", { amount: signed(periodNet) })],
       });
     }
+  }
+  if (source.deposit && BigInt(source.deposit) !== BigInt(0)) {
+    blocks.push({ kind: "text", heading: "", lines: [t("i_deposit_separate", { amount: signed(BigInt(source.deposit)) })] });
   }
   const visibleLines = source.lines.filter(line => line.lineType !== "expense" || BigInt(line.amount) !== BigInt(0));
   if (visibleLines.length) {

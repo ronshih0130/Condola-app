@@ -1,5 +1,7 @@
 import { propertyOccupancySql } from "./property-occupancy";
-import { ownerPropertyScope, ownerStatementScope } from "./owner-scope";
+import { ownerPropertyScope } from "./owner-scope";
+import { resolveStatements } from "./statement-current";
+import { ownerRentAttribution } from "./owner-rent-payments";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import { customRolesAdmitted, customRolesEnabledOn, customAuthorityAllowsOn, requireEffectivePerm, maskContactFields, resolveCustomRoleSession } from "./b017-custom-role-governance";
 import { assertPerm, can, canTicketPhotos, type PermKey } from "./perms";
@@ -894,39 +896,13 @@ export async function latestUnmatchedPayment(session: Session) {
 export async function listStatements(session: Session) {
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
-  return tx(session.userId, async (client) =>
-    withEffectiveReadAuthority(client, session, "stmt.view", async () => many<{
-      id: string;
-      owner_id: string;
-      owner_name: string;
-      period_start: string;
-      currency: string;
-      rent: string;
-      other: string;
-      fee: string;
-      expenses: string;
-      opening: string;
-      payouts: string;
-      closing: string;
-      status: string;
-    }>(
-      client,
-      `SELECT s.id::text, s.owner_contact_id::text AS owner_id, c.display_name AS owner_name,
-              s.period_start::text, s.currency, s.rent_received_minor::text AS rent,
-              s.other_income_minor::text AS other, s.management_fee_minor::text AS fee,
-              s.expenses_minor::text AS expenses, s.opening_balance_minor::text AS opening,
-              s.payouts_minor::text AS payouts, s.closing_balance_minor::text AS closing, s.status::text
-         FROM owner_statements s
-         JOIN contacts c ON c.id = s.owner_contact_id
-        WHERE s.org_id = $1 AND s.status <> 'void'
-          ${session.kind === "owner" ? `AND ${ownerStatementScope}` : ""}
-        ORDER BY s.period_start DESC, c.display_name`,
-      [session.orgId],
-    )), requireOrgScope(session), effectiveReadOptions(session),
-  );
+  return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view",
+    () => resolveStatements(client, session, "list")), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
 export type RosterRow = {
+  versionId?: string | null;
+  versionNo?: number;
   id: string | null;
   owner_id: string;
   owner_name: string;
@@ -948,45 +924,14 @@ export async function statementRoster(session: Session, month: string): Promise<
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
-    const issued = await many<RosterRow>(
-      client,
-      `SELECT s.id::text, s.owner_contact_id::text AS owner_id, c.display_name AS owner_name,
-              s.period_start::text, s.currency,
-              coalesce((
-                SELECT string_agg(DISTINCT p.name, '、' ORDER BY p.name)
-                  FROM property_owners po JOIN properties p ON p.id = po.property_id
-                 WHERE po.owner_contact_id = s.owner_contact_id
-              ), '') AS properties,
-              (
-                SELECT fr.name FROM management_agreements ma
-                  JOIN fee_rules fr ON fr.id = ma.fee_rule_id
-                 WHERE ma.owner_contact_id = s.owner_contact_id
-                 ORDER BY ma.property_id NULLS LAST
-                 LIMIT 1
-              ) AS fee_rule,
-              s.rent_received_minor::text AS rent, s.other_income_minor::text AS other,
-              s.management_fee_minor::text AS fee, s.expenses_minor::text AS expenses,
-              s.opening_balance_minor::text AS opening, s.payouts_minor::text AS payouts,
-              s.closing_balance_minor::text AS closing, true AS generated
-         FROM owner_statements s
-         JOIN contacts c ON c.id = s.owner_contact_id
-        WHERE s.org_id = $1 AND s.status <> 'void'
-        ORDER BY s.period_start DESC, c.display_name`,
-      [session.orgId],
-    );
+    if (session.kind !== "staff" || !can(session, "stmt.view")) throw new FlowError("errors.forbidden");
+    const issued = (await resolveStatements(client, session, "roster", null, month))
+      .map(row => ({ ...row, fee_rule: row.feeRule, generated: true }));
     const pending = await many<RosterRow>(
       client,
       `SELECT NULL::text AS id, c.id::text AS owner_id, c.display_name AS owner_name,
               ($2::date)::text AS period_start,
-              coalesce((
-                SELECT p.currency FROM property_owners po JOIN properties p ON p.id = po.property_id
-                 WHERE po.owner_contact_id = c.id LIMIT 1
-              ), 'TWD') AS currency,
-              coalesce((
-                SELECT string_agg(DISTINCT p.name, '、' ORDER BY p.name)
-                  FROM property_owners po JOIN properties p ON p.id = po.property_id
-                 WHERE po.owner_contact_id = c.id
-              ), '') AS properties,
+              scope.currency, scope.properties,
               (
                 SELECT fr.name FROM management_agreements ma
                   JOIN fee_rules fr ON fr.id = ma.fee_rule_id
@@ -997,17 +942,25 @@ export async function statementRoster(session: Session, month: string): Promise<
               NULL::text AS rent, NULL::text AS other, NULL::text AS fee, NULL::text AS expenses,
               NULL::text AS opening, NULL::text AS payouts, NULL::text AS closing, false AS generated
          FROM contacts c
+         JOIN LATERAL (
+           SELECT p.currency, string_agg(DISTINCT p.name, '、' ORDER BY p.name) AS properties
+             FROM property_owners po JOIN properties p ON p.org_id=po.org_id AND p.id=po.property_id
+            WHERE po.org_id=c.org_id AND po.owner_contact_id=c.id
+              AND po.effective_from < $2::date + interval '1 month'
+              AND (po.effective_to IS NULL OR po.effective_to > $2::date)
+            GROUP BY p.currency
+         ) scope ON true
         WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
-          AND EXISTS (SELECT 1 FROM property_owners po WHERE po.owner_contact_id = c.id)
           AND NOT EXISTS (
             SELECT 1 FROM owner_statements s
-             WHERE s.owner_contact_id = c.id AND s.period_start = $2::date AND s.status <> 'void'
+             WHERE s.org_id=c.org_id AND s.owner_contact_id=c.id AND s.currency=scope.currency
+               AND s.period_start=$2::date AND s.status<>'void'
           )
-        ORDER BY c.display_name`,
+        ORDER BY c.display_name, scope.currency`,
       [session.orgId, `${month}-01`],
     );
     return [...issued, ...pending];
-  }), requireOrgScope(session), effectiveReadOptions(session));
+  }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
 export async function rentRoll(session: Session) {
@@ -1081,107 +1034,33 @@ export async function statementDetail(session: Session, id: string) {
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
-    const statement = await maybe<{
-      id: string;
-      owner_name: string;
-      period_start: string;
-      period_end: string;
-      currency: string;
-      opening: string;
-      rent: string;
-      directRent: string | null;
-      calculationPolicy: string | null;
-      other: string;
-      fee: string;
-      expenses: string;
-      payouts: string;
-      closing: string;
-      status: string;
-    }>(
-      client,
-      `SELECT s.id::text, c.display_name AS owner_name, s.period_start::text, s.period_end::text, s.currency,
-              s.opening_balance_minor::text AS opening, s.rent_received_minor::text AS rent,
-              s.direct_rent_minor::text AS "directRent",
-              s.fee_rule_snapshot->>'calculation_policy' AS "calculationPolicy",
-              s.other_income_minor::text AS other, s.management_fee_minor::text AS fee,
-              s.expenses_minor::text AS expenses, s.payouts_minor::text AS payouts,
-              s.closing_balance_minor::text AS closing, s.status::text
-         FROM owner_statements s
-         JOIN contacts c ON c.id = s.owner_contact_id
-        WHERE s.id = $1 AND s.org_id = $2
-          ${session.kind === "owner" ? `AND ${ownerStatementScope}` : ""}`,
-      [id, session.orgId],
-    );
-    if (!statement) return null;
-    const lines = await many<{ line_type: string; description: string | null; amount: string }>(
-      client,
-      `SELECT line_type::text, description, amount_minor::text AS amount
-         FROM owner_statement_lines WHERE statement_id = $1 AND org_id = $2 AND (line_type <> 'expense' OR amount_minor <> 0) ORDER BY line_type, description`,
-      [id, session.orgId],
-    );
-    return { statement, lines };
-  }), requireOrgScope(session), effectiveReadOptions(session));
+    const doc = (await resolveStatements(client, session, "detail", [id]))[0];
+    if (!doc) return null;
+    const { lines, addresses, properties, ...statement } = doc;
+    return { statement, lines, addresses, properties };
+  }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-/** Fetch names only after month selection, in bounded owner-scoped batches. */
+/** Month-selected, authorized version properties only. */
 export async function ownerStatementPropertyNames(session: Session, ids: readonly string[]) {
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
   if (session.kind !== "owner" || ids.length === 0) return [];
-  const selectedIds = [...new Set(ids)];
+  const selected = [...new Set(ids)];
   return tx(session.userId, async client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
-    const rows: { id: string; properties: string | null }[] = [];
-    for (let offset = 0; offset < selectedIds.length; offset += 100) {
-      rows.push(...await many<{ id: string; properties: string | null }>(client,
-        `SELECT s.id::text,
-                (SELECT string_agg(p.name, '・' ORDER BY p.name, p.id) FROM properties p
-                  WHERE p.org_id=s.org_id AND p.id IN
-                    (SELECT sl.property_id FROM owner_statement_lines sl
-                      WHERE sl.statement_id=s.id AND sl.org_id=s.org_id)) AS properties
-           FROM owner_statements s JOIN contacts c ON c.id=s.owner_contact_id
-          WHERE s.id=ANY($1::uuid[]) AND s.org_id=$2 AND ${ownerStatementScope}`,
-        [selectedIds.slice(offset, offset + 100), session.orgId]));
+    const rows: { id: string; properties: string; versionId: string | null }[] = [];
+    for (let offset = 0; offset < selected.length; offset += 100) {
+      const docs = await resolveStatements(client, session, "detail", selected.slice(offset, offset + 100));
+      rows.push(...docs.map(({ id, properties, versionId }) => ({ id, properties, versionId })));
     }
     return rows;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-/** O-RPT-SRC: new narrow SQL; Tier 2 review required. Never reconstruct provenance
- * from current month totals. Legacy generated rent lines have no ledger link and
- * therefore intentionally return null. No new SQL objects or RLS bypass. */
-export async function ownerStatementRentSource(session: Session, id: string) {
-  session = await guardEffectiveSession(session, "stmt.view");
-  await admitCustomRead(session, "stmt.view");
-  if (session.kind !== "owner") return null;
-  return tx(session.userId, async client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
-    const row = await maybe<{ count: string; date: string | null; complete: boolean }>(client,
-      `WITH attributed_lines AS (
-         SELECT sl.id AS line_id, sl.amount_minor, s.rent_received_minor, o.timezone,
-                p.id AS payment_id, p.amount_minor AS payment_amount, p.confirmed_at,
-                sum(sl.amount_minor) OVER (PARTITION BY p.id) AS attributed_minor
-           FROM owner_statements s JOIN contacts c ON c.id=s.owner_contact_id
-           JOIN organizations o ON o.id=s.org_id
-           JOIN owner_statement_lines sl ON sl.statement_id=s.id AND sl.org_id=s.org_id AND sl.line_type='rent'
-           LEFT JOIN payments p ON p.ledger_transaction_id=sl.ledger_transaction_id
-            AND p.org_id=s.org_id AND p.property_id=sl.property_id AND p.currency=s.currency
-            AND p.status='confirmed' AND NOT p.is_deposit
-            AND p.paid_on BETWEEN s.period_start AND s.period_end
-            AND p.confirmed_at<=s.issued_at AND p.updated_at<=s.issued_at
-            AND ${ownerPropertyScope("p.property_id")}
-          WHERE s.id=$1 AND s.org_id=$2 AND ${ownerStatementScope}
-       )
-       SELECT count(DISTINCT payment_id)::text AS count,
-              (max(confirmed_at) AT TIME ZONE timezone)::date::text AS date,
-              (count(line_id)>0 AND count(line_id)=count(DISTINCT line_id)
-               AND bool_and(payment_id IS NOT NULL AND amount_minor>0
-                            AND attributed_minor>0 AND attributed_minor<=payment_amount)
-               AND sum(amount_minor)=rent_received_minor) AS complete
-         FROM attributed_lines
-        GROUP BY rent_received_minor, timezone`, [id, session.orgId]);
-    const count = Number(row?.count);
-    return row?.complete === true && row.date && Number.isSafeInteger(count) && count > 0
-      ? { count, date: row.date } : null;
-  }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+/** O-RPT-SRC: optional disclosure is bound to the selected document. */
+export async function ownerStatementRentSource(session: Session, id: string, versionId?: string | null) {
+  const doc = await ownerRentAttribution(session, id, versionId);
+  return doc ? { count: doc.count, date: doc.date } : null;
 }
 
 export async function listTicketProperties(session: Session) {
@@ -1969,52 +1848,14 @@ export async function leasePdfSource(session: Session, id: string) {
 }
 
 export async function statementPdfSource(session: Session, id: string) {
-  session = await guardEffectiveSession(session, "stmt.view");
-  await admitCustomRead(session, "stmt.view");
-  return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
-    const statement = await maybe<{
-      id: string;
-      orgId: string;
-      ownerName: string;
-      periodStart: string;
-      periodEnd: string;
-      currency: string;
-      opening: string;
-      rent: string;
-      directRent: string | null;
-      calculationPolicy: string | null;
-      other: string;
-      fee: string;
-      expenses: string;
-      payouts: string;
-      closing: string;
-    }>(
-      client,
-      `SELECT s.id::text AS id, s.org_id::text AS "orgId", c.display_name AS "ownerName",
-              s.period_start::text AS "periodStart", s.period_end::text AS "periodEnd", s.currency,
-              s.opening_balance_minor::text AS opening, s.rent_received_minor::text AS rent,
-              s.direct_rent_minor::text AS "directRent",
-              s.fee_rule_snapshot->>'calculation_policy' AS "calculationPolicy",
-              s.other_income_minor::text AS other, s.management_fee_minor::text AS fee,
-              s.expenses_minor::text AS expenses, s.payouts_minor::text AS payouts,
-              s.closing_balance_minor::text AS closing
-         FROM owner_statements s
-         JOIN contacts c ON c.id = s.owner_contact_id
-        WHERE s.id = $1 AND s.org_id = $2
-          ${session.kind === "owner" ? `AND ${ownerStatementScope}` : ""}`,
-      [id, session.orgId],
-    );
-    if (!statement) return null;
-    const lines = await many<{ lineType: string; description: string | null; amount: string }>(
-      client,
-      `SELECT line_type AS "lineType", description, amount_minor::text AS amount
-         FROM owner_statement_lines
-        WHERE statement_id = $1 AND org_id = $2 AND (line_type <> 'expense' OR amount_minor <> 0)
-        ORDER BY line_type, description`,
-      [id, session.orgId],
-    );
-    return { statement, lines };
-  }), requireOrgScope(session), effectiveReadOptions(session));
+  const doc = await statementDetail(session, id);
+  if (!doc) return null;
+  const { owner_name, period_start, period_end, ...row } = doc.statement;
+  return {
+    statement: { ...row, orgId: session.orgId, ownerName: owner_name, periodStart: period_start, periodEnd: period_end },
+    lines: doc.lines.map(({ line_type, description, amount }) => ({ lineType: line_type, description, amount })),
+    addresses: doc.addresses,
+  };
 }
 
 export async function counts(session: Session) {

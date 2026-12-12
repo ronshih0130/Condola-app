@@ -17,7 +17,7 @@ type Allocation = {
   prior_minor: string; history_hash: string | null; lines: Charge[];
 };
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
-type Expense = { id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null };
+type Expense = { receipt_file_id: string | null; id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null };
 type Rule = { id: string; agreement_id: string; agreement_version: string; version: string; kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null; name: string };
 export type StatementCalculation = {
   orgId: string; ownerContactId: string; start: string; end: string; currency: string;
@@ -25,6 +25,7 @@ export type StatementCalculation = {
   calculationPolicy: typeof CALC_S3_POLICY; feeOffset: Offset; grossExpenses: bigint; netInput: OwnerNetInput;
   expenses: Array<Expense & AdvanceOffset>; rule: Rule | null; previous: PreviousStatementClosing | null;
   propertyAmounts: Array<{ propertyId: string; name: string; rent: bigint; directRent: bigint; utility: bigint; other: bigint }>;
+  transfers: Array<{ transaction_id: string; source_id: string | null; reverses_transaction_id: string | null; kind: string; property_id: string | null; amount: string }>;
   rent: bigint; directRent: bigint; companyUtility: bigint; companyOther: bigint; other: bigint;
   fee: bigint; expenseTotal: bigint; payouts: bigint; opening: string; closing: string; fingerprint: string;
 };
@@ -150,7 +151,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   const other = companyUtility + companyOther;
   const sources = await many<Expense>(client, `
     SELECT id::text,xmin::text AS version,amount_minor::text,description,category,
-           property_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
+           property_id::text,receipt_file_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
       FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND ${STATEMENT_EXPENSE_SQL}
        AND incurred_on BETWEEN $3 AND $4 AND currency=$5`, [orgId,propertyIds,bounds.start,bounds.end,currency]);
   const rule = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name FROM management_agreements ma JOIN fee_rules fr ON fr.org_id=$1 AND fr.id=ma.fee_rule_id WHERE ma.org_id=$1 AND ma.owner_contact_id=$2 AND (ma.property_id IS NULL OR ma.property_id=ANY($3::uuid[])) AND ma.effective_from <= $4 AND (ma.effective_to IS NULL OR ma.effective_to > $4) ORDER BY ma.property_id NULLS LAST LIMIT 1`, [orgId,ownerContactId,propertyIds,bounds.end]);
@@ -158,9 +159,12 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   // CALC-S2 is separate; direct rent is not cash held by the management company.
   const assessedFee = rule ? managementFeeBig(rule, rent + directRent) : zero;
   const offsets = allocateStatementOffsets(rent, assessedFee, sources, companyUtility);
-  const payoutTotal = await one<{ amount: string }>(
+  const payoutTotal = await one<{ amount: string; transfers: StatementCalculation["transfers"] }>(
     client,
-    `SELECT coalesce(sum(e.amount_minor),0)::text AS amount
+    `SELECT coalesce(sum(e.amount_minor),0)::text AS amount,
+            coalesce(jsonb_agg(jsonb_build_object('transaction_id', t.id, 'kind', t.kind,
+              'source_id', t.source_id, 'reverses_transaction_id', t.reverses_transaction_id,
+              'property_id', e.property_id, 'amount', e.amount_minor::text) ORDER BY t.id,e.id),'[]'::jsonb) AS transfers
        FROM public.ledger_transactions t
        JOIN public.ledger_entries e ON e.org_id=t.org_id AND e.transaction_id=t.id
       WHERE t.org_id=$1 AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')
@@ -177,7 +181,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   };
   const closing = computeOwnerNet(netInput).closing.toString();
   const data: Omit<StatementCalculation, "fingerprint"> = { orgId, ownerContactId, start:bounds.start, end:bounds.end, currency, properties, payments, rule, previous,
-    propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, payouts, opening, closing, netInput };
+    propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, transfers:payoutTotal.transfers, payouts, opening, closing, netInput };
   // Canonical decimal strings for JSON/fingerprint only, never floating point.
   const serializable = JSON.parse(JSON.stringify(data,(_,v)=>typeof v==="bigint" ? v.toString() : v));
   return { ...data, fingerprint:createHash("sha256").update(stableStringify(serializable)).digest("hex") };

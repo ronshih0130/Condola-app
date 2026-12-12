@@ -65,6 +65,8 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
               <td>{v.reason ?? '—'}{v.breakdown && (
                 <details><summary>{t.breakdown}</summary>
                   <ul>{v.breakdown.lines.map((line) => <li key={line.key}>{line.label ?? t.lines[line.key] ?? line.key}{locale === "zh-TW" ? "：" : ": "}{line.amount}</li>)}
+                    {v.deposit && <li>{v.deposit}</li>}
+                    {v.items?.map((item, index) => <li key={index}>{item.label}{locale === "zh-TW" ? "：" : ": "}{item.amount}</li>)}
                     {v.breakdown.net !== null && <li>{v.breakdown.negative ? negativeLabel : t.net}{locale === "zh-TW" ? "：" : ": "}{v.breakdown.net}</li>}</ul>
                 </details>)}</td>
             </tr>
