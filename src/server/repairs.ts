@@ -3,6 +3,7 @@ import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-cus
 import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
 import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
+import { brandV3ReadForOrg } from "./brand-v3";
 import { maybe, one, svc, tx } from "./db";
 import { FlowError } from "./errors";
 import { taipeiToday } from "./money";
@@ -186,17 +187,26 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       canPost: can(session, "exp.add"),
     });
 
-    const matchedVendor = vendorName
-      ? await maybe<{ id: string }>(
-          client,
-          `SELECT id::text FROM contacts
-            WHERE org_id = $1 AND is_vendor AND archived_at IS NULL AND display_name = $2
-            ORDER BY created_at
-            LIMIT 1`,
-          [session.orgId, vendorName],
-        )
-      : null;
-    const vendorId = vendorName ? matchedVendor?.id ?? ticket.assigned_vendor_contact_id : null;
+    // MGT-116 / MGT-150: v3 assignment belongs to dispatch. Only v2 assigns by display name.
+    const brandV3 = await brandV3ReadForOrg(ticket.org_id, undefined, orgId =>
+      one<{ v2: unknown; v3: unknown }>(client,
+        `SELECT feature_flags -> 'brand_v2' AS v2, feature_flags -> 'brand_v3' AS v3
+           FROM organizations WHERE id = $1`, [orgId]),
+    );
+    let vendorId = ticket.assigned_vendor_contact_id;
+    if (!brandV3) {
+      const matchedVendor = vendorName
+        ? await maybe<{ id: string }>(
+            client,
+            `SELECT id::text FROM contacts
+              WHERE org_id = $1 AND is_vendor AND archived_at IS NULL AND display_name = $2
+              ORDER BY created_at
+              LIMIT 1`,
+            [session.orgId, vendorName],
+          )
+        : null;
+      vendorId = vendorName ? matchedVendor?.id ?? ticket.assigned_vendor_contact_id : null;
+    }
     const currency = estimated !== null || finalCost !== null ? ticket.property_currency : ticket.currency;
 
     if (vendorId !== ticket.assigned_vendor_contact_id) {
