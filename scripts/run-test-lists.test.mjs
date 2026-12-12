@@ -203,6 +203,15 @@ test('keeps the existing omissions by exact path', t => {
   })), { message: `Test file listed in CI and notInCi: ${excludedTest}` });
 });
 
+test('skips a listed test helper module by exact path; any other .test.fixture. file still fails closed', t => {
+  const helper = 'src/server/b062-owner-payments.test.fixture.ts';
+  const lists = loadTestLists(fixture(t, { [helper]: '' }));
+  assert.ok(![...lists.unit, ...lists.rls].flatMap(batch => batch.files).includes(helper));
+  const other = 'src/server/other.test.fixture.ts';
+  assert.throws(() => loadTestLists(fixture(t, { [helper]: '', [other]: '' })),
+    { message: `${other} matches no test collector` });
+});
+
 test('requires test:worker to run exactly its dedicated test file', t => {
   const other = 'src/server/other.integration.test.ts';
   const invalidCommands = [

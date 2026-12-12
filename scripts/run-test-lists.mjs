@@ -28,6 +28,9 @@ const exclusionsName = 'not-in-ci.txt';
 const workerCiFile = 'src/server/id-worker.integration.test.ts';
 // The .test. suffix here identifies a Wrangler configuration.
 const wranglerTestConfig = 'src/server/esign/wrangler.test.jsonc';
+// Helper modules imported by tests; they contain no tests of their own.
+// Listed by exact path so any other unclassified .test. file still fails closed.
+const testHelperModules = new Set(['src/server/b062-owner-payments.test.fixture.ts']);
 
 /** @typedef {{prefix: string[], files: string[], dependencyKey?: string}} Batch */
 
@@ -118,7 +121,7 @@ export function loadTestLists(root = repo) {
   // Keep unclassified RLS tests together with other shared-state tests.
   const autoRls = { prefix: rlsPrefixes[1].split(' '), files: [], dependencyKey: SHARED_CONDOLA_DEPENDENCY_KEY };
   for (const file of discovered) {
-    if (notInCi.has(file) || file === workerCiFile || file === wranglerTestConfig) continue;
+    if (notInCi.has(file) || file === workerCiFile || file === wranglerTestConfig || testHelperModules.has(file)) continue;
     if (!testPattern.test(file)) throw new Error(`${file} matches no test collector`);
     if (explicit.has(file)) continue;
     if (rlsTestPattern.test(file)) autoRls.files.push(file);
