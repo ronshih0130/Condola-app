@@ -17,6 +17,7 @@ import frozen from './b129-legacy-email.json';
 const now = new Date('2026-11-26T12:00:00Z');
 const url = 'https://example.invalid/accept/synthetic';
 const base = { company: '測試公司', property: '測試物件', inviter: '邀請人', role: '經理', expires_at: '2026-11-29T12:00:00Z' };
+// Spec-Change: r16 tone (Ron 11/23; CoS 12/09): the frozen v2 fixture now carries 你 instead of 您.
 test('PLT-57-AC6 v2 signup and reset are byte-identical to origin/main frozen output', () => {
  for (const kind of ['signup','reset'] as const) assert.deepEqual(accountMail(kind, frozen.url, false), frozen[kind]);
 });

@@ -13,12 +13,14 @@ const staffEnd = "此信依你的通知設定寄出，可在「設定 › 通知
 const tenantEnd = "此信由租多啦代安居物業寄出。租多啦是安居物業使用的管理軟體，不經手租金與押金；如有疑問，請聯絡安居物業。\n\n通知可在租多啦的「通知」頁調整。";
 const footer = "租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜403 台中市西區府後街38號｜service@condola.app｜0975-317-990";
 
-test("PLT-57-AC3 v2 with-contact subject, text and HTML are byte-identical to pre-change outputs", () => {
+// Spec-Change: r16 tone (Ron 11/23; CoS 12/09)
+// SHA-256 of the original rendered objects with only the pronoun replaced.
+test("PLT-57-AC3 v2 with-contact subject, text and HTML match pre-change outputs except r16 tone", () => {
   const frozen = {
-    leaseAdminMail: "da4bb7433957b2b68b4d93460520d510dc60db1bffac42a0fcc19e6d266a268e",
-    leaseTenantMail: "e9559afa81465068de73a0dfeb3603ebd027121c6f1413e0d471dd1127dfffd9",
-    overdueAdminMail: "5292e7a2595e0767d7803b76750cbaead8d7694d04d355ed60b8f02ccd420d4d",
-    overdueTenantMail: "d9eac26c6f5588774a20602be9a46c826aeeb8232fb1a4b7f98dc408afab7b22",
+    leaseAdminMail: "fbca82ef672add4213e24ad01e3b792f4aca09b3c86cb1db59b9c8c48a151c56",
+    leaseTenantMail: "656e18ba30ca38ac38521fe92af434b89128ca2870888a62d3b456d85ba045ba",
+    overdueAdminMail: "6d3d401fb570b6d59260c764418f20da4029edf62dc8504292ab0ccb45b49c61",
+    overdueTenantMail: "476408f1c2cdfa53759f4c56c7c811c25950c1ccdfc4771b8b2362aa3730dd5f",
   };
   for (const kind of Object.keys(frozen) as (keyof typeof frozen)[]) {
     const bytes = JSON.stringify(legacy[kind]({ ...vars, month: "2026年12月" }));
