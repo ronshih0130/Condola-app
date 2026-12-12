@@ -86,7 +86,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       <div className="v-token-lead" role="status"><h1>{copy.declined.replace("{company}", props.company)}</h1></div>
     </>;
   }
-  const reopened = props.stage === "open" ? props.reopened : undefined;
+  const reopened = props.stage === "open" || props.stage === "accept" ? props.reopened : undefined;
   // GS-62 / GS-63: only an open case with one of the drawn projections gets a relay (RV-RELAY, RV-RELAY-WAIT).
   const relay = !reopened && props.stage === "open" && vendorRelayDrawn(props.relay ?? null) ? props.relay! : null;
   // No 回報完工 primary while the company holds the case, nor on R7a (completion already reported; its own
@@ -106,10 +106,11 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     : visit?.state === "agreed" && when ? visitCopy.agreed.replace("{when}",when) : null;
   const visitPick = visit?.state === "none" || visit?.state === "waiting";
   const visitBefore = visit?.state === "agreed" && !props.report;
-  const lead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company)
-    : props.stage === "owner_wait" ? copy.leadWait
-    : reopened ? copy.leadReopened.replace(/\{(company|date|原因)\}/g, (_, key: string) =>
+  const acceptLead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company) : null;
+  const lead = reopened ? copy.leadReopened.replace(/\{(company|date|原因)\}/g, (_, key: string) =>
       key === "company" ? props.company : key === "date" ? reopened.date : reopened.reason)
+    : acceptLead ? acceptLead
+    : props.stage === "owner_wait" ? copy.leadWait
     : relay === "confirm_cost" ? partyRelayCopy(props.locale).costSent.replace("{company}", firm)
     : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm)
     : visitLead ?? (estimate?.kind === "approved" ? copy.leadApproved : null);
@@ -136,7 +137,8 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   if (revision === "other") others.push({ href: estPath, label: est.sendAgain });
   return <>
     <CaseStyles />
-    {lead || proxyLead ? <div className="v-token-lead">{lead ? <h1>{lead}</h1> : null}{proxyLead ? <p role="status">{proxyLead}</p> : null}</div> : null}
+    {lead || proxyLead ? <div className="v-token-lead">{lead ? <h1>{lead}</h1> : null}
+      {reopened && acceptLead ? <p>{acceptLead}</p> : null}{proxyLead ? <p role="status">{proxyLead}</p> : null}</div> : null}
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
@@ -161,7 +163,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         {visit.proposalReason?<div><dt>{visitCopy.reason}</dt><dd>{visit.proposalReason}</dd></div>:null}</dl>:null}
       {visit?.state==="waiting"&&visit.priorStart?<dl><div><dt>{visitCopy.sentTime}</dt><dd><s>{visitDisplay(visit.priorStart,visit.timezone)}</s></dd></div></dl>:null}
       {visit?.state === "agreed" && when ? <dl><div><dt>{visitCopy.arrival}</dt><dd>{when}</dd></div></dl> : null}
-      {(reopened && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
+      {(reopened && props.stage === "open" && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
       {!reopened && props.stage === "open" && props.report && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}

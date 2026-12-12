@@ -123,9 +123,9 @@ export async function staffReopenRepair(session: Session, input: ReopenInput): P
   }
 }
 
-export type StaffReopenOffer = { kind: "open"; days: number } | { kind: "expired" };
-export type StaffCloseWindow = { closedAt: string; reopenable: boolean; daysLeft: number };
-export type VendorReopenFacts = { date: string; reason: string };
+export type StaffReopenOffer = { kind: "open"; days: number; canVendorSeeReason: boolean } | { kind: "expired" };
+export type StaffCloseWindow = { closedAt: string; reopenable: boolean; daysLeft: number; canVendorSeeReason: boolean };
+export type VendorReopenFacts = { date: string; reason: string; timezone: string };
 
 export async function loadStaffCloseWindow(session: Session, ticketId: string): Promise<StaffCloseWindow | null> {
   if (session.kind !== "staff" || (session.role !== "admin" && session.role !== "manager")) return null;
@@ -152,7 +152,7 @@ export async function loadStaffReopenOffer(input: {
     const raw = await read(session, input.ticketId);
     if (!raw || typeof raw.closedAt !== "string" || !STAMP.test(raw.closedAt) || !Number.isFinite(Date.parse(raw.closedAt))) return null;
     if (raw.reopenable === true && Number.isInteger(raw.daysLeft) && raw.daysLeft >= 1 && raw.daysLeft <= 7)
-      return { kind: "open", days: raw.daysLeft };
+      return { kind: "open", days: raw.daysLeft, canVendorSeeReason: raw.canVendorSeeReason === true };
     if (raw.reopenable === false && raw.daysLeft === 0) return { kind: "expired" };
     return null;
   } catch {
@@ -169,24 +169,25 @@ export async function loadVendorReopenFacts(token: string): Promise<VendorReopen
   { readOnly: true });
   if (!raw) return null;
   if (typeof raw.date !== "string" || !STAMP.test(raw.date) || !Number.isFinite(Date.parse(raw.date)) ||
-    typeof raw.reason !== "string" || !raw.reason.trim() || raw.reason.length > 500)
+    typeof raw.reason !== "string" || !raw.reason.trim() || raw.reason.length > 500 ||
+    typeof raw.timezone !== "string" || !raw.timezone)
     throw new Error("Malformed vendor reopen facts");
-  return { date: raw.date, reason: raw.reason };
+  return { date: raw.date, reason: raw.reason, timezone: raw.timezone };
 }
 
-/** VEN-29-AC5: this reader returns a boolean, not a completion object. */
-export async function loadTenantReopenPending(session: Session, leaseId: string, ticketId: string): Promise<boolean> {
+/** VEN-29-AC2/AC5: null outside a reopened turn, otherwise whether an agreed time is pending. */
+export async function loadTenantReopenPending(session: Session, leaseId: string, ticketId: string): Promise<boolean | null> {
   if (session.kind !== "tenant" || ![session.orgId, session.liveOrgId, session.sessionId, leaseId, ticketId].every(id => UUID.test(id)))
-    return false;
+    return null;
   requireOrgScope(session);
   try {
     return await svc(session.userId, async client => {
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
-      return (await client.query<{ r: boolean }>("SELECT app.rm_reopen_tenant_pending($1,$2,$3,$4,$5,$6,$7) AS r",
-        [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled(), leaseId, ticketId])).rows[0]?.r === true;
+      return (await client.query<{ r: boolean | null }>("SELECT app.rm_reopen_tenant_pending($1,$2,$3,$4,$5,$6,$7) AS r",
+        [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled(), leaseId, ticketId])).rows[0]?.r ?? null;
     }, { readOnly: true });
   } catch (error) {
-    if (sqlState(error) === "42501") return false;
+    if (sqlState(error) === "42501") return null;
     throw error;
   }
 }

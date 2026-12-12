@@ -17,7 +17,7 @@ import type { Session } from "./types";
  * tenantSignedLeasePdfs, identityRequiredForSigningFor) under the tenant's own RLS, unchanged and with the same
  * arguments. B-088 (only with its tenant_visit item flag ON as well, PR-008) adds one read: the visit choice and the time
  * state (app.b088_tenant_visits, service-only gateway that repeats the admission and both flags). With tenant_visit OFF
- * the visit view is exactly the B-090 read part. RM-REOPEN adds only the scoped boolean for an own working ticket.
+ * the visit view is exactly the B-090 read part. RM-REOPEN reads a scoped pending signal for an own working ticket.
  * The renewal question (B-089) has no data yet and is not modelled here.
  */
 
@@ -119,8 +119,14 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       const t = own.ticket;
       const stage = repairStage(t.status);
       if (!stage) return { state: "error" };
-      const reopened = stage === "working" && await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id);
-      const visit = visitsOn ? repairVisit((await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id), t.status, session.locale, reopened) : undefined;
+      const reopenPending = stage === "working" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
+      const currentVisit = visitsOn ? (await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id) : undefined;
+      const reopenedTurn = reopenPending !== null;
+      const visit = visitsOn ? repairVisit(currentVisit, t.status, session.locale, reopenedTurn) : undefined;
+      // If the time changed between reads, use the same filtered visit for both the lead and the time.
+      const reopened = reopenedTurn && (currentVisit
+        ? currentVisit.state !== "agreed" && currentVisit.state !== "informed"
+        : reopenPending === true);
       return {
         state: "progress",
         repair: { id: t.id, number: t.number, title: t.title, description: t.description, category: t.category, status: t.status, stage,

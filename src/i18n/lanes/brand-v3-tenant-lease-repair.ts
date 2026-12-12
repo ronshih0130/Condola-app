@@ -25,7 +25,7 @@ const copy = {
         done: "這件報修已經完成。",
         cancelled: "這件報修已取消。",
       },
-      reopenedLead: "{company}重開了這一案，會再安排處理。", // RM-REOPEN, row 989
+      reopenedLead: "{company}已重開本案，將再安排處理。", // RM-REOPEN, row 989
       viewProgress: "看進度",
       sent: "你送出的內容",
       message: "有問題傳訊息",

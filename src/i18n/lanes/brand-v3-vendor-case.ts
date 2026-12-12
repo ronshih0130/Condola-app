@@ -5,7 +5,7 @@ import type { Locale } from "../index";
 const copy = {
   "zh-TW": {
     // RV-REOPENED, screens row 990 (VEN-29-AC5).
-    leadReopened: "{company} {date} 重開了這一案：{原因}",
+    leadReopened: "{company}已於 {date} 重開本案：{原因}",
     badgeReopened: "待約時間",
     leadAccept: "{company}已將此案派給你，下一步：決定是否接單。",
     badgeAccept: "待接單",

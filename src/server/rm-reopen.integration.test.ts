@@ -4,6 +4,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TenantRepairProgressV3 } from "../components/v3/tenant/repair";
 import { buildStoredConsent } from "./consent";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
 import { loadStaffCloseWindow, loadVendorReopenFacts, loadTenantReopenPending } from "./b097-vendor-close";
@@ -17,7 +20,8 @@ import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 import { centerSessionPage, centerVendorAccountOpen, centerVendorAccountPage } from "./notification-center";
-import { claimVendorAccount, inviteVendorAccount } from "./vendor-accounts";
+import { claimVendorAccount, inviteVendorAccount, syncVendorAccount } from "./vendor-accounts";
+import { approveVendorSharing, dispatchVendor } from "./vendor-repair";
 import { handoffContent } from "./line/handoff-pushes";
 import { eventMail } from "./b129-email-copy";
 import { FlowError } from "./errors";
@@ -223,10 +227,12 @@ test("MGT-146-AC3/4/5: staff close projection is scoped, independent of the vend
     await assert.rejects(staffRead(f.ticket,user,await session(user)),denied);
   await assert.rejects(staffRead(f.ticket,USERS.admin,admin.sessionId,ORG_ID,ORG2_ID),denied);
   await assert.rejects(staffRead(f.ticket,USERS.coastAdmin,await session(USERS.coastAdmin),ORG2_ID),denied);
+  assert.equal(read.canVendorSeeReason,true);
+  // The close window ignores the vendor link; only the promise flag follows it (CoS 2026-12-11 ruling (b)).
   await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1",[f.job]);
-  assert.deepEqual(await staffRead(f.ticket),read);
-  await db.query("UPDATE public.repair_vendor_jobs SET revoked_at=clock_timestamp() WHERE id=$1",[f.job]);
-  assert.deepEqual(await staffRead(f.ticket),read);
+  assert.deepEqual(await staffRead(f.ticket),{...read,canVendorSeeReason:false});
+  await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()+interval '1 day',revoked_at=clock_timestamp() WHERE id=$1",[f.job]);
+  assert.deepEqual(await staffRead(f.ticket),{...read,canVendorSeeReason:false});
   await shiftClose(f,"7 days 1 minute");
   const expired = await staffRead(f.ticket);
   assert.equal(expired.reopenable,false); assert.equal(expired.daysLeft,0);
@@ -276,15 +282,19 @@ test("MGT-146-AC5 / VEN-29-AC5: two repeat cycles preserve visits, reopen facts 
   assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1})).status,"recorded");
   const old = await timeState(f), oldAgreements = await agreements(f), oldProposals = await proposals(f);
   assert.equal(old.state,"agreed");
-  assert.equal(await tenantRead(f),false);
+  // Spec-Change: CoS 2026-12-11 VEN-29-AC2/AC5
+  assert.equal(await tenantRead(f),null);
   await close(f); assert.equal((await reopen(f)).status,"reopened");
   assert.equal((await timeState(f)).state,"none");
   assert.equal((await loadVendorVisit(f.token))?.state,"none");
   assert.deepEqual(await agreements(f),oldAgreements); assert.deepEqual(await proposals(f),oldProposals);
   const facts = await vendorRead(f);
-  assert.deepEqual(Object.keys(facts).sort(),["date","reason"]);
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN vendor date uses the property timezone.
+  assert.deepEqual(Object.keys(facts).sort(),["date","reason","timezone"]);
   assert.equal(facts.reason,reason); assert.ok(Number.isFinite(Date.parse(facts.date)));
-  assert.deepEqual(facts,(await db.query("SELECT jsonb_build_object('date',reopened_at,'reason',reopen_reason) facts FROM app.b097_completions WHERE ticket_id=$1 AND reopened_at IS NOT NULL",[f.ticket])).rows[0].facts);
+  assert.deepEqual(facts,(await db.query(`SELECT jsonb_build_object('date',c.reopened_at,'reason',c.reopen_reason,'timezone',p.timezone) facts
+    FROM app.b097_completions c JOIN public.properties p ON p.org_id=c.org_id AND p.id=$2
+    WHERE c.org_id=$3 AND c.ticket_id=$1 AND c.reopened_at IS NOT NULL`,[f.ticket,lease.property,ORG_ID])).rows[0].facts);
   assert.deepEqual(await loadVendorReopenFacts(f.token),facts);
   const tenant: Session = {...admin, kind:"tenant", role:null, userId:lease.user, sessionId:tenantSession, leaseId:lease.id};
   assert.equal(await loadTenantReopenPending(tenant,lease.id,f.ticket),true);
@@ -323,6 +333,32 @@ test("MGT-146-AC5 / VEN-29-AC5: two repeat cycles preserve visits, reopen facts 
   assert.equal((await db.query("SELECT count(*)::int n FROM public.audit_log WHERE row_id=$1 AND event_type='repair_reopened'",[f.ticket])).rows[0].n,2);
 });
 
+test("VEN-29-AC2/AC5: the tenant sees only the current turn's agreed visit time", async () => {
+  const f = await fixture();
+  const tenant: Session = {...admin, kind:"tenant", role:null, userId:lease.user, sessionId:tenantSession, leaseId:lease.id};
+  const renderProgress = async () => {
+    const view = await tenantRepairView(tenant, lease.id, f.ticket);
+    assert.ok(view.state === "progress");
+    return renderToStaticMarkup(createElement(TenantRepairProgressV3, {
+      repair: view.repair, locale: "zh-TW", calendar: "gregorian", company: "安居物業",
+      notices: null, category: {label: "", value: ""}, cancel: null, thread: null,
+    }));
+  };
+
+  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1})).status,"recorded");
+  assert.match(await renderProgress(), /師傅將於 12\/5（六） 22:00 到場。/);
+  await close(f);
+  assert.equal((await reopen(f)).status,"reopened");
+  const pending = await renderProgress();
+  assert.match(pending, /data-stage="working".*安居物業已重開本案，將再安排處理。/);
+  assert.doesNotMatch(pending, /師傅將於|22:00|23:00|RM-REOPEN private vendor instruction|RM-REOPEN vendor/);
+
+  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T2})).status,"recorded");
+  const rescheduled = await renderProgress();
+  assert.match(rescheduled, /data-stage="working".*師傅將於 12\/6（日） 23:00 到場。/);
+  assert.doesNotMatch(rescheduled, /已重開本案|22:00|RM-REOPEN private vendor instruction|RM-REOPEN vendor/);
+});
+
 test("VEN-29-AC5: reason is only for the current admitted job, boolean only for own tenant", async () => {
   const f = await fixture(); await close(f); await reopen(f);
   const other = await fixture(), across = await fixture({org:ORG2_ID});
@@ -336,24 +372,22 @@ test("VEN-29-AC5: reason is only for the current admitted job, boolean only for 
   await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()+interval '1 day',revoked_at=clock_timestamp() WHERE id=$1",[f.job]);
   assert.equal(await vendorRead(f),null);
   await db.query("UPDATE public.repair_vendor_jobs SET revoked_at=NULL WHERE id=$1",[f.job]);
-  const next = await replaceAssignedVendor(f);
+  const next = await redispatch(f, await vendorContact());
+  await shareJob(next);
   assert.equal(await vendorRead(next),null,"current replacement never inherits previous assignment's reason");
   assert.equal(await vendorRead(f),null,"previous link stays revoked");
 });
 
-async function replaceAssignedVendor(f: Fixture): Promise<Fixture> {
-  const replacement = await vendorContact();
-  await db.query("UPDATE public.maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1",[f.ticket,replacement]);
-  assert.equal(await vendorRead(f),null);
-  // Reassignment revokes the previous link (repair_vendor_jobs_one_active), as the staff reassign path does.
-  await db.query("UPDATE public.repair_vendor_jobs SET revoked_at=clock_timestamp(),active=false WHERE id=$1",[f.job]);
-  const newJob = randomUUID(), newToken = newVendorToken();
-  await db.query(`INSERT INTO public.repair_vendor_jobs
-    (id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by,
-      scope,sharing_approved_at,shared_description,vendor_contact_id)
-    VALUES($1,$2,$3,'replacement','+886900000095','平日白天',$4,clock_timestamp()+interval '1 day',$5,
-      'case_collaboration',clock_timestamp(),'維修',$6)`,[newJob,ORG_ID,f.ticket,hashVendorToken(newToken),USERS.admin,replacement]);
-  return {...f, job:newJob, token:newToken, contact:replacement};
+async function redispatch(f: Fixture, contact = f.contact): Promise<Fixture> {
+  const issued = await dispatchVendor(admin, f.ticket, {
+    vendorId: contact, vendorName: "", vendorPhone: "", contactWindow: "平日白天",
+  }, "http://127.0.0.1:43123");
+  const token = new URL(issued.url).pathname.split("/").pop()!;
+  return { ...f, job: issued.jobId, token, contact };
+}
+
+async function shareJob(f: Fixture) {
+  await approveVendorSharing(admin, f.ticket, f.job, { description: "廚房水龍頭漏水", attachmentIds: [] });
 }
 
 test("B118: automatic slot agreement after reopen is current, old automatic agreement stays immutable", async () => {
@@ -385,11 +419,15 @@ test("RM-REOPEN gateways: service_role only, no direct anon/authenticated access
     const cfg=await db.query("SELECT prosecdef,proconfig FROM pg_proc WHERE oid=$1::regprocedure",[fn]);
     assert.equal(cfg.rows[0].prosecdef,true); assert.deepEqual(cfg.rows[0].proconfig,["search_path=pg_catalog, pg_temp"]);
   }
-  const helper = "app.rm_reopen_bell_vars(uuid,uuid)";
-  for (const role of ["anon", "authenticated", "service_role"]) {
-    assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, helper])).rows[0].ok, false, helper);
+  for (const helper of ["app.rm_reopen_bell_vars(uuid,uuid)", "app.rm_reopen_for_job(public.repair_vendor_jobs)", "app.rm_reopen_dispatch_bell()"]) {
+    for (const role of ["anon", "authenticated", "service_role"]) {
+      assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, helper])).rows[0].ok, false, helper);
+    }
   }
 });
+
+const sendEnv = {LINE_PLATFORM_ENABLED:"true",LINE_PUSH_QUOTA_GUARD:"true",LINE_LOGIN_ENABLED:"true",ESIGN_ENABLED:"true",
+  ESIGN_LINE_ENABLED:"true",ESIGN_V3_MAIL_ENABLED:"true",MOVE_OUT_NOTICE_ENABLED:"true",BRAND_V2:"true",SMS_TRANSPORT_MODE:"live"};
 
 function sendFlags() {
   const blocks = readFileSync("ops/flags.yaml","utf8").split(/\n(?=  [a-z0-9_]+:\n)/).slice(1);
@@ -482,11 +520,9 @@ test("PLT-55-AC5: center ON, handoff OFF, all other send flags ON gives just one
     await orgFlags(ORG_ID,{[key]:true});
   }
   await bellFlags(true);
-  const env = {LINE_PLATFORM_ENABLED:"true",LINE_PUSH_QUOTA_GUARD:"true",LINE_LOGIN_ENABLED:"true",ESIGN_ENABLED:"true",
-    ESIGN_LINE_ENABLED:"true",ESIGN_V3_MAIL_ENABLED:"true",MOVE_OUT_NOTICE_ENABLED:"true",BRAND_V2:"true",SMS_TRANSPORT_MODE:"live"};
-  const saved = Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+  const saved = Object.fromEntries(Object.keys(sendEnv).map(k=>[k,process.env[k]]));
   const network = mock.method(globalThis,"fetch",async()=>{assert.fail("no network in a reopen write");});
-  Object.assign(process.env,env);
+  Object.assign(process.env,sendEnv);
   const before = await fingerprint();
   try { assert.equal((await reopen(f)).status,"reopened"); assert.equal(network.mock.callCount(),0); }
   finally {
@@ -572,28 +608,134 @@ test("PLT-55-AC5: rollback and replay add nothing, two committed cycles give two
   assert.deepEqual(items.map(i => i.recipient_id).sort(), bells.map(r => r.bell).sort());
 });
 
-test("PLT-55-AC5: a reassignment before the second reopen sends that bell only to the replacement", async () => {
+// Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a), reachable reassignment after reopen.
+test("PLT-55-AC5: reassignment after reopening invalidates the earlier bell and gives the replacement only a new-job bell", async () => {
   await bellFlags(false);
   const f = await fixture(), prior = await vendorAccount(), replacement = await vendorAccount();
   await claimJob(f, prior); await close(f);
   await bellFlags(true);
-  await reopen(f);
-  assert.ok((await centerVendorAccountPage(prior.credential, ORG_ID)).items.some(i => i.kind === "vendor_case_reopened"));
-  await close(f);
-  const next = await replaceAssignedVendor(f);
-  // The ticket is closed here, and a claim never links jobs on closed tickets, so the replacement
-  // account is claimed and its job linked directly (as in the B120-F1 fixture).
-  const invite = await inviteVendorAccount(admin, next.contact, replacement.user);
-  assert.ok(invite.status === "invited" && invite.invitation);
-  assert.equal((await claimVendorAccount(replacement.credential, invite.invitation)).status, "claimed");
-  await db.query("INSERT INTO app.b026_vendor_job_accounts(job_id,org_id,contact_id,user_id) VALUES($1,$2,$3,$4)", [next.job, ORG_ID, next.contact, replacement.user]);
-  assert.equal((await reopen(next)).status, "reopened");
-  const bells = await reopenBells(f);
-  assert.deepEqual(bells.map(r => [r.job, r.contact, r.principal]), [[f.job, f.contact, prior.user], [next.job, next.contact, replacement.user]]);
-  assert.ok(bells[1].bell);
-  assert.ok(!(await centerVendorAccountPage(prior.credential, ORG_ID)).items.some(i => i.recipient_id === bells[1].bell));
-  assert.equal(await centerVendorAccountOpen(prior.credential, ORG_ID, bells[1].bell), null);
-  assert.equal((await centerVendorAccountOpen(replacement.credential, ORG_ID, bells[1].bell))?.destination?.ref, next.job);
+  assert.equal((await reopen(f)).status, "reopened");
+  const [original, duplicate] = await reopenBells(f);
+  assert.ok(!duplicate && original.bell);
+  assert.equal(original.principal, prior.user);
+  assert.equal((await centerVendorAccountOpen(prior.credential, ORG_ID, original.bell))?.destination?.ref, f.job);
+  const next = await redispatch(f, await vendorContact());
+  await shareJob(next);
+  await claimJob(next, replacement);
+  assert.equal(await vendorRead(next), null);
+  assert.equal(await centerVendorAccountOpen(prior.credential, ORG_ID, original.bell), null);
+  assert.ok(!(await centerVendorAccountPage(prior.credential, ORG_ID)).items.some(i => i.recipient_id === original.bell));
+  assert.deepEqual(await reopenBells(f), [original]);
+  const { items } = await centerVendorAccountPage(replacement.credential, ORG_ID);
+  assert.deepEqual(items.map(i => i.kind), ["vendor_job_assigned"]);
+  assert.equal((await centerVendorAccountOpen(replacement.credential, ORG_ID, items[0].recipient_id))?.destination?.ref, next.job);
+});
+
+async function expireVendorLink(f: Fixture) {
+  await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 minute' WHERE org_id=$1 AND id=$2",
+    [ORG_ID, f.job]);
+}
+
+test("CoS (a): an expired link defers exactly one reopen bell to the same contact's next job, with facts after sharing", async () => {
+  await bellFlags(false);
+  const f = await fixture(), vendor = await vendorAccount();
+  await claimJob(f, vendor); await close(f); await expireVendorLink(f);
+  await bellFlags(true);
+  assert.equal((await reopen(f)).status, "reopened");
+  assert.deepEqual(await reopenBells(f), []);
+  assert.equal(await vendorRead(f), null);
+  const next = await redispatch(f);
+  const [row, duplicate] = await reopenBells(f);
+  assert.ok(!duplicate && row.bell);
+  assert.deepEqual([row.job, row.contact, row.principal], [next.job, f.contact, vendor.user]);
+  assert.equal(await vendorRead(next), null);
+  assert.equal(await centerVendorAccountOpen(vendor.credential, ORG_ID, row.bell), null);
+  await shareJob(next);
+  const stored = (await db.query(`SELECT c.reopened_at, p.timezone FROM app.b097_completions c
+    JOIN public.maintenance_tickets t ON t.org_id=c.org_id AND t.id=c.ticket_id
+    JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id WHERE c.org_id=$1 AND c.ticket_id=$2`,
+  [ORG_ID, f.ticket])).rows[0];
+  const facts = await loadVendorReopenFacts(next.token);
+  assert.ok(facts);
+  assert.equal(facts.reason, reason);
+  assert.equal(Date.parse(facts.date), stored.reopened_at.getTime());
+  assert.equal(facts.timezone, stored.timezone);
+  await syncVendorAccount(vendor.credential);
+  assert.equal((await centerVendorAccountOpen(vendor.credential, ORG_ID, row.bell))?.destination?.ref, next.job);
+  const again = await redispatch(next);
+  await shareJob(again);
+  assert.deepEqual(await loadVendorReopenFacts(again.token), facts);
+  assert.deepEqual(await reopenBells(f), [row]);
+});
+
+test("CoS (a): same-contact re-dispatch keeps an already emitted live-link reopen bell on the original job", async () => {
+  await bellFlags(false);
+  const f = await fixture(); await close(f);
+  await bellFlags(true);
+  assert.equal((await reopen(f)).status, "reopened");
+  const [row, duplicate] = await reopenBells(f);
+  assert.ok(!duplicate && row.bell);
+  assert.equal(row.job, f.job);
+  const next = await redispatch(f);
+  await shareJob(next);
+  assert.equal((await vendorRead(next)).reason, reason);
+  assert.deepEqual(await reopenBells(f), [row]);
+});
+
+test("CoS (a): a different contact gets no reopen facts or bell even when the original link expired before reopen", async () => {
+  await bellFlags(false);
+  const f = await fixture(); await close(f); await expireVendorLink(f);
+  await bellFlags(true);
+  assert.equal((await reopen(f)).status, "reopened");
+  const next = await redispatch(f, await vendorContact());
+  await shareJob(next);
+  assert.equal(await vendorRead(next), null);
+  assert.deepEqual(await reopenBells(f), []);
+});
+
+test("CoS (b): the staff close-window read promises reason visibility only for a live current link", async () => {
+  const live = await fixture(); await close(live);
+  assert.equal((await loadStaffCloseWindow(admin, live.ticket))?.canVendorSeeReason, true);
+  await expireVendorLink(live);
+  assert.equal((await loadStaffCloseWindow(admin, live.ticket))?.canVendorSeeReason, false);
+  const revoked = await fixture(); await close(revoked);
+  await db.query("UPDATE public.repair_vendor_jobs SET revoked_at=clock_timestamp() WHERE org_id=$1 AND id=$2", [ORG_ID, revoked.job]);
+  assert.equal((await loadStaffCloseWindow(admin, revoked.ticket))?.canVendorSeeReason, false);
+  const missing = await fixture(); await close(missing);
+  await db.query("UPDATE public.repair_vendor_jobs SET active=false WHERE org_id=$1 AND id=$2", [ORG_ID, missing.job]);
+  assert.equal((await loadStaffCloseWindow(admin, missing.ticket))?.canVendorSeeReason, false);
+});
+
+test("PLT-55-AC5: deferred reopen bell has zero deliveries and pending with handoff OFF and all other send flags ON", async () => {
+  await bellFlags(false);
+  const f = await fixture(); await close(f); await expireVendorLink(f);
+  const keys = sendFlags();
+  assert.ok(keys.includes("handoff_notifications_v3"));
+  for (const key of keys.filter(key => key !== "handoff_notifications_v3")) {
+    await setPlatform(key, { ...ON, expires_at: "2099-01-01T00:00:00Z" });
+    await orgFlags(ORG_ID, { [key]: true });
+  }
+  await bellFlags(true);
+  const saved = Object.fromEntries(Object.keys(sendEnv).map(key => [key, process.env[key]]));
+  const network = mock.method(globalThis, "fetch", async () => { assert.fail("no network during re-dispatch"); });
+  Object.assign(process.env, sendEnv);
+  try {
+    assert.equal((await reopen(f)).status, "reopened");
+    assert.deepEqual(await reopenBells(f), []);
+    const next = await redispatch(f);
+    const [row, duplicate] = await reopenBells(f);
+    assert.ok(!duplicate && row.bell);
+    assert.equal(row.job, next.job);
+    const outbound = (await db.query(`SELECT
+      (SELECT count(*)::int FROM app.b120_handoff_deliveries WHERE org_id=$1) AS deliveries,
+      (SELECT count(*)::int FROM app.b120_pending($1,false,100)) AS pending`, [ORG_ID])).rows[0];
+    assert.deepEqual(outbound, { deliveries: 0, pending: 0 });
+    assert.equal(network.mock.callCount(), 0);
+  } finally {
+    network.mock.restore();
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    await bellFlags(false);
+  }
 });
 
 test("PLT-55-AC5: the existing B120 delivery admits a reopen with handoff ON and center OFF", async () => {

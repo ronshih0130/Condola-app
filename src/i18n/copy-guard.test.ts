@@ -556,7 +556,7 @@ const R16_REPLACED = [
   "金額超過還沒回報的部分", "這筆已經確認過了，不能再按。", "這筆已經記錄過了，剛剛的修改沒有存。", "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "還沒繳清的帳單", "還沒有確認的繳款",
   "租客應補的錢由你在系統外收；收到後記一筆。", "管理方還沒提供匯款帳戶，請直接問他們。", "筆還沒確認", "筆還沒確認。", "筆銀行明細還沒對上", "月的銀行明細有", "月帳單還沒產生：", "位屋主在等報表", "份還沒做",
   "去收款看這一筆", "這不是帳單，點一下看總覽", "這是已記錄的實收，不是稅務證明，也不會幫你算稅。", "還沒有一次性費用", "還沒有待收款紀錄", "還沒有月報", "這筆還沒有改過。",
-  "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。", "重開了這一案：", "重開了這一案，會再安排處理。", "記下你已接這一件。", "派了這一件給你，下一步：決定要不要接。", "不接這一件？", "你沒有接這一件，",
+  "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。", "記下你已接這一件。", "派了這一件給你，下一步：決定要不要接。", "不接這一件？", "你沒有接這一件，",
   "廠商沒有接這一件。", "要求補充資料，輪到你重新估價。", "退回了估價，輪到你重新估價。", "沒有接，輪到你重新派工。", "件報修沒結案，停用前先交給別人。", "件報修還沒結案。", "先處理這一案，想看全部可以登入。",
   "這一案等安居物業派工。", "這一案已結案，照片不能再改。要補照片，請", "工作台還沒開放。請先處理這一案，或等管理方通知你。", "單案連結只能處理這一張工單，不會因此看到歷史清單。", "我們把還開著的工單歸到你的帳號，確認一下。",
   "確認要歸到你帳號的工單", "每一筆都會先問你", "超過你設的 NT", "超過預設的 NT", "尚未設定金額上限，任何維修都會先問你", "你還沒設定，目前用預設：NT", "還沒設定上限，請先設定，廠商才能送估價",
@@ -576,29 +576,8 @@ const R16_REPLACED = [
   "這個加入連結已經失效。請", "之後可以在「登入方式」加上其他方式，都是同一個帳號。", "已經有帳號？登入後加入", "每一件工單都有自己的連結，在 LINE 收到的派工訊息裡，點那則訊息就會打開。",
 ];
 const R16_REPLACED_PENDING: readonly string[] = r16ReplacedPending;
-// CoS 2026-12-10, approved screens.md rows 989–990: these three exact
-// strings keep the approved wording even where r16 would say 本案.
-// Do not exempt substrings, duplicates or any other lane.
-const R16_REOPEN_APPROVED: Readonly<Record<string, string>> = {
-  "src/i18n/lanes/brand-v3-vendor-close.ts": "重開這一案",
-  "src/i18n/lanes/brand-v3-vendor-case.ts": "{company} {date} 重開了這一案：{原因}",
-  "src/i18n/lanes/brand-v3-tenant-lease-repair.ts": "{company}重開了這一案，會再安排處理。",
-};
-function withoutApprovedReopenCopy(values: string[], file: string): string[] {
-  const approved = R16_REOPEN_APPROVED[file];
-  return approved && values.filter(value => value === approved).length === 1
-    ? values.filter(value => value !== approved) : values;
-}
-const r16Values = (file: string) => withoutApprovedReopenCopy(copyValues(decode(read(file)), file), relative(root, file));
-
-test("RM-REOPEN / RV-REOPENED r16 exception is exact, single occurrence and lane-local (screens rows 989–990)", () => {
-  for (const [file, approved] of Object.entries(R16_REOPEN_APPROVED)) {
-    assert.equal(copyValues(read(join(root, file)), file).filter(value => value === approved).length, 1);
-    assert.deepEqual(withoutApprovedReopenCopy([approved, approved + "。"], file), [approved + "。"]);
-    assert.deepEqual(withoutApprovedReopenCopy([approved, approved], file), [approved, approved]);
-    assert.deepEqual(withoutApprovedReopenCopy([approved], "src/i18n/lanes/elsewhere.ts"), [approved]);
-  }
-});
+// Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
+const r16Values = (file: string) => copyValues(decode(read(file)), file);
 
 test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; every remaining hit is a listed copy-sweep item", () => {
   assert.equal(R16_REPLACED.length, new Set(R16_REPLACED).size);

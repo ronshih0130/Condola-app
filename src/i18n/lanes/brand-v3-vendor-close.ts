@@ -40,7 +40,7 @@ const reopenCopy = {
     // RM-REOPEN, screens row 989 (MGT-146-AC5).
     reopen: "重開",
     reopenDays: "還有 {n} 天可以重開",
-    reopenTitle: "重開這一案",
+    reopenTitle: "重開本案",
     reopenReason: "原因",
     reopenPrivacy: "師傅看得到原因，租客看不到。",
     reopenConfirm: "確定重開",

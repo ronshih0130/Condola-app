@@ -10,20 +10,28 @@ import type { OrgRole, Session } from "./types";
 const ticketId = "11111111-1111-4111-8111-111111111111";
 const token = "a".repeat(43); // synthetic fixture only
 const staff = { kind: "staff", role: "admin" } as Session;
-const done: StaffCloseWindow = { closedAt: "2026-12-01T00:00:00Z", reopenable: true, daysLeft: 1 };
+const done: StaffCloseWindow = { closedAt: "2026-12-01T00:00:00Z", reopenable: true, daysLeft: 1, canVendorSeeReason: true };
 const base = { brandV3: true, canWrite: true, session: staff, status: "closed", ticketId };
 const show = (offer: Awaited<ReturnType<typeof loadStaffReopenOffer>>) => renderToStaticMarkup(<TicketReopenV3 ticketId={ticketId} locale="zh-TW" offer={offer} />);
 
+// Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
 test("RM-REOPEN: render server close window and exclusive expiry (SQL owns clock and days)", async () => {
   const at = (iso: string) => loadStaffReopenOffer(base, async () => iso < "2026-12-08T00:00:00Z" ? done : { ...done, reopenable: false, daysLeft: 0 });
   const before = show(await at("2026-12-07T23:59:00Z"));
-  for (const text of ["重開", "還有 1 天可以重開", "重開這一案", "原因", "師傅看得到原因，租客看不到。", "確定重開"]) assert.ok(before.includes(text), text);
+  for (const text of ["重開", "還有 1 天可以重開", "重開本案", "原因", "師傅看得到原因，租客看不到。", "確定重開"]) assert.ok(before.includes(text), text);
   assert.match(before, /<textarea[^>]*required=""[^>]*maxLength="500"/);
   assert.match(show(await at("2026-12-08T00:00:00Z")), /結案超過 7 天，要再修請新增報修。/);
   const expired = show(await at("2026-12-08T00:01:00Z"));
   assert.match(expired, /結案超過 7 天，要再修請新增報修。/);
-  assert.match(expired, /href="\/m\/tickets\?new=1#new-ticket">新增報修/);
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN review fix, MGT-146-AC5 text button.
+  assert.match(expired, /class="btn txt" href="\/m\/tickets\?new=1#new-ticket">新增報修/);
   assert.doesNotMatch(expired, /<button|<dialog|還有 /);
+});
+
+test("RM-REOPEN: unavailable vendor link hides the staff dialog promise and its description reference", async () => {
+  const html = show(await loadStaffReopenOffer(base, async () => ({ ...done, canVendorSeeReason: false })));
+  assert.match(html, /<textarea/);
+  assert.doesNotMatch(html, /師傅看得到原因|aria-describedby/);
 });
 
 test("RM-REOPEN: ADM/MGR only with effective tickets.update; flag off, no current vendor close or failed read draws nothing", async () => {
@@ -58,12 +66,13 @@ test("RM-REOPEN: refuse empty, whitespace-only and >500 before route; route succ
 });
 
 // Presentational contracts for the two audiences; the scoped SQL projections are exercised in rm-reopen.integration.test.ts.
+// Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
 test("RV-REOPENED (VEN-29-AC5, row 990): reason, 待約時間 and one scheduling primary; photos remain", async () => {
   const { VendorCaseView } = await import("../components/v3/vendor/vendor-case");
   const html = renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token} heading="漏水" company="安居物業"
     stage="open" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} report
     reopened={{ date: "12/2", reason: "仍漏水" }} />);
-  assert.match(html, /安居物業 12\/2 重開了這一案：仍漏水/);
+  assert.match(html, /安居物業已於 12\/2 重開本案：仍漏水/);
   assert.match(html, />待約時間</);
   assert.match(html, /class="v-token-primary[^"]*" href="\/v\/[^/]+\/time"[^>]*>約時間<\/a>/);
   assert.equal((html.match(/class="v-token-primary/g) ?? []).length, 1);
@@ -71,6 +80,18 @@ test("RV-REOPENED (VEN-29-AC5, row 990): reason, 待約時間 and one scheduling
   assert.doesNotMatch(html, /data-testid="vendor-case-report"/);
 });
 
+test("VEN-29-AC5: the re-dispatched case shows its reopen lead and still requires acceptance", async () => {
+  const { VendorCaseView } = await import("../components/v3/vendor/vendor-case");
+  const html = renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token} heading="漏水" company="安居物業"
+    stage="accept" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false}
+    reopened={{ date: "12/2", reason: "仍漏水" }} />);
+  assert.match(html, /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
+  assert.match(html, /下一步：決定是否接單。/);
+  assert.match(html, /待接單/);
+  assert.doesNotMatch(html, /data-testid="b095-case-visit"/);
+});
+
+// Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
 test("RM-REOPEN tenant projection (VEN-29-AC5): working lead, no reason or completion mark", async () => {
   const { TenantRepairProgressV3 } = await import("../components/v3/tenant/repair");
   const { repairSteps } = await import("./b090-tenant-lease-repair");
@@ -78,7 +99,7 @@ test("RM-REOPEN tenant projection (VEN-29-AC5): working lead, no reason or compl
     repair={{ id: ticketId, number: "1", title: "漏水", description: null, category: "plumbing", status: "in_progress",
       stage: "working", steps: repairSteps("working", null), reopened: true }}
     notices={null} category={{ label: "", value: "" }} cancel={null} thread={null} />);
-  assert.match(html, /安居物業重開了這一案，會再安排處理。/);
+  assert.match(html, /安居物業已重開本案，將再安排處理。/);
   assert.match(html, /class="now" aria-current="step"><i aria-hidden="true"><\/i>處理中/);
   assert.match(html, /class="todo"><i aria-hidden="true"><\/i>已完成/);
   assert.doesNotMatch(html, /仍漏水|✓|v-case-tick/);
@@ -115,7 +136,7 @@ test("RM-REOPEN maps the existing route outcomes and blocks a concurrent submit"
   assert.equal(writes, 1);
 });
 
-// Spec-Change: CoS 2026-12-11 RM-REOPEN bell
+// Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link rulings (a) and (b)
 test("RM-REOPEN migration: exact latest B118 body preflight, private time state, three narrow readers and no history writes", async () => {
   const { readFileSync } = await import("node:fs");
   const { createHash } = await import("node:crypto");
@@ -131,10 +152,10 @@ test("RM-REOPEN migration: exact latest B118 body preflight, private time state,
   assert.match(sql, new RegExp(hash(prior) + " -> " + hash(sql)));
   assert.deepEqual([...sql.matchAll(/CREATE OR REPLACE FUNCTION app\.(\w+)/g)].map(m => m[1]), ["b088_time_state"]);
   assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(m => m[1]), [
-    "rm_reopen_staff_close", "rm_reopen_vendor_facts", "rm_reopen_tenant_pending",
+    "rm_reopen_staff_close", "rm_reopen_for_job", "rm_reopen_vendor_facts", "rm_reopen_tenant_pending",
   ]);
   assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g) ?? []).length, 4);
-  assert.equal((sql.match(/FROM PUBLIC,anon,authenticated,service_role;/g) ?? []).length, 4);
+  assert.equal((sql.match(/FROM PUBLIC,anon,authenticated,service_role;/g) ?? []).length, 5);
   assert.equal((sql.match(/GRANT EXECUTE ON FUNCTION app\.rm_reopen_\w+\(.*\) TO service_role;/g) ?? []).length, 3);
   assert.doesNotMatch(sql, /\b(?:INSERT INTO|UPDATE app\.|DELETE FROM|TRUNCATE TABLE)\b/i);
   assert.match(sql, /app\.has_role\(p_org,ARRAY\['admin','manager'\]/);
@@ -148,6 +169,7 @@ test("RM-REOPEN migration: exact latest B118 body preflight, private time state,
   assert.doesNotMatch(tenant, /reopen_reason|jsonb_build_object/);
 });
 
+// Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a)
 test("RM-REOPEN bell migration pins each source body and leaves the shared source hook to B-062", async () => {
   const { readFileSync } = await import("node:fs");
   const { createHash } = await import("node:crypto");
@@ -167,15 +189,18 @@ test("RM-REOPEN bell migration pins each source body and leaves the shared sourc
     assert.ok(sql.includes(`${md5(source[1])} -> ${md5(body)}.`), name);
   }
   assert.doesNotMatch(sql, /(?:CREATE|ALTER|DROP)[^;\n]*app\.b120_source_hook\(/);
-  assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g) ?? []).length, 12);
-  assert.doesNotMatch(sql, /GRANT EXECUTE ON FUNCTION app\.rm_reopen_bell_vars/);
+  assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g) ?? []).length, 13);
+  assert.doesNotMatch(sql, /GRANT EXECUTE ON FUNCTION app\.rm_reopen_(bell_vars|for_job|dispatch_bell)/);
+  assert.match(sql, /AFTER INSERT ON public\.repair_vendor_jobs DEFERRABLE INITIALLY DEFERRED/);
+  assert.match(sql, /AND NOT deferred_reopen/);
 });
 
+// Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
 test("VEN-29-AC5: a reopened vendor with no admitted scheduling destination sees the facts, not a dead primary", async () => {
   const { VendorCaseView } = await import("../components/v3/vendor/vendor-case");
   const html = renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token} heading="漏水" company="安居物業"
     stage="open" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} report
     reopened={{ date: "12/2", reason: "仍漏水" }} reopenCanSchedule={false} />);
-  assert.match(html, /安居物業 12\/2 重開了這一案：仍漏水/);
+  assert.match(html, /安居物業已於 12\/2 重開本案：仍漏水/);
   assert.doesNotMatch(html, /data-testid="b095-case-visit"|data-testid="vendor-case-report"/);
 });

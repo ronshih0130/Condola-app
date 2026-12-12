@@ -11,7 +11,10 @@ import * as i18n from "../i18n";
 import * as notificationCopy from "../i18n/lanes/notification-center";
 import * as linkCopy from "../i18n/lanes/vendor-link";
 import * as rules from "./vendor-repair-rules";
+import { estimateDay } from "../lib/b066-estimate";
+import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { VendorTokenShell } from "../components/v3/vendor/token-shell";
+import type { VendorReopenFacts } from "./b097-vendor-close";
 import type { VendorJobPage } from "./vendor-repair";
 import type { VendorTokenBrand } from "./vendor-token-brand";
 
@@ -35,7 +38,7 @@ const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
 
-type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown };
+type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; reopenFacts?: VendorReopenFacts };
 function page(text: string, scenario: Scenario) {
   const locale = scenario.locale ?? "zh-TW";
   const v2 = scenario.v2 ?? false;
@@ -95,9 +98,8 @@ function page(text: string, scenario: Scenario) {
     "@/server/b095-vendor-visit": { loadVendorVisit: async (value:string) => {
       assert.equal(value,token); return null;
     } },
-    // These parity fixtures have no reopened case. An unexpected phone read still fails its call assertions.
     "@/server/b097-vendor-close": { loadVendorReopenFacts: async (value: string) => {
-      assert.equal(value, token); calls.push("reopen-facts"); return null;
+      assert.equal(value, token); calls.push("reopen-facts"); return scenario.reopenFacts ?? null;
     } },
     "@/server/b098-vendor-phone": { vendorTenantPhone: async (value: string) => {
       assert.equal(value, token); calls.push("reopen-phone"); return null;
@@ -106,13 +108,24 @@ function page(text: string, scenario: Scenario) {
     "@/server/b066-estimate-versions": { b066CaseProps: () => ({}) },
     // PLT-52-AC9: the relay read; these scenarios draw none.
     "@/server/b3-vendor-case-relay": { loadVendorCaseRelay: async () => null, relayForPage: () => null },
-    "@/components/v3/vendor/vendor-case": { VendorCaseView: (props: { stage: string; heading: string; company: string }) => <section data-testid="vendor-case" data-stage={props.stage}>{props.heading}|{props.company}</section> },
+    "@/lib/b066-estimate": { estimateDay },
+    "@/components/v3/vendor/vendor-case": { VendorCaseView: scenario.reopenFacts ? VendorCaseView
+      : (props: { stage: string; heading: string; company: string }) => <section data-testid="vendor-case" data-stage={props.stage}>{props.heading}|{props.company}</section> },
     "./vendor-job-controls": { VendorJobControls: ({ children }: { children: React.ReactNode }) => <section data-testid="appointment-controls">{children}</section> },
     "./vendor-line-entry": { VendorLineEntry: () => <aside data-testid="line-entry" /> },
   };
   const render = compile(text, mocks).default as (props: { params: Promise<{token: string}>; searchParams: Promise<{error?: string}> }) => Promise<React.ReactNode>;
   return { calls, async html() { return renderToStaticMarkup(await resolveEntries(await render({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ error: "existing-error" }) }))); } };
 }
+
+test("RM-REOPEN: 07:30 Asia/Taipei renders the property-local M/D when the visit read is null", async () => {
+  const fixture: VendorJobPage = { ...job, vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
+  const current = page(pageSource, { enabled: true, job: fixture, vendorCase: { state: "ready",
+    value: { decision: "accepted", company: "安居物業", scheduledOn: null, ownerWaitVersion: null, estimates: false } },
+  reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" } });
+  assert.match(await current.html(), /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
+  assert.ok(current.calls.includes("reopen-facts"));
+});
 
 test("OFF parity: actual page serialization is byte-identical to 3e87c93, including photo useId and all existing states", async () => {
   const states = [null, { locked: true }, { locked: false, requestId: "request", versionId: "version", currentEvent: "vendor_completion_submitted" }];
@@ -217,16 +230,30 @@ test("server brand reader failure falls back to legacy without a new error or fa
   assert.equal(await reader(token, true), null);
 });
 
-test("estimate and document routes retain baseline bytes; this slice creates no new write path", () => {
+// Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a), dispatch insertion time.
+test("estimate and document routes retain baseline bytes; dispatch stamps the post-lock insertion time", () => {
   for (const file of ["src/app/v/[token]/notifications/page.tsx", "src/app/v/[token]/estimate/page.tsx", "src/app/v/[token]/estimate/estimate-form.tsx", "src/app/v/documents/[token]/page.tsx", "src/components/vendor-documents-panel.tsx", "src/server/vendor-repair.ts", "src/app/v/[token]/vendor-job-controls.tsx"]) {
     // B-104 (app #182, PR-024 a) replaced vendor-repair.ts's direct B-013 read with a service-only helper, and
     // Batch 3b part (a) (d6d738a) extracted loadVendorJobOn for its single-snapshot vendor read (no new write);
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, source(file)))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
+    const actual = file === "src/server/vendor-repair.ts" ? withoutReopenDispatchClock(source(file)) : source(file);
+    assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
   }
 });
+
+function withoutReopenDispatchClock(text: string) {
+  for (const [from, to] of [
+    ["    // Use the insertion clock for reopen ordering after waiting on the ticket lock.\n", ""],
+    ["         vendor_contact_id, created_at\n       ) VALUES (", "         vendor_contact_id\n       ) VALUES ("],
+    ["now() + make_interval(days => $7), $8,$9, clock_timestamp()", "now() + make_interval(days => $7), $8,$9"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, to);
+  }
+  return text;
+}
 
 /** GS-32 (vendor_docs_v3, Round 7 batch 4) adds three imports, an optional searchParams and one gated early return
  * to the document page; strip exactly those (each must match once). No write path is added: the 3.0 views post to
@@ -286,7 +313,8 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
   const shared = { ...job, title: "", vendorLink: { capability: "write" as const, sharingApproved: true, typeFields: [] } };
   const current = page(pageSource, { enabled: true, job: shared, state: { locked: false, requestId: "request", versionId: "version" }, vendorCase: { state: "ready", value } });
   const html = await current.html();
-  assert.deepEqual(current.calls, ["job", "brand:true", "case", "line-match"], "no B-024 state read under the case view");
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a), facts before acceptance.
+  assert.deepEqual(current.calls, ["job", "brand:true", "case", "reopen-facts", "line-match"], "no B-024 state read under the case view");
   assert.match(html, /data-testid="v-token-v3"/);
   assert.match(html, /data-testid="vendor-case" data-stage="accept">Property A\|Company A</);
   for (const marker of ["vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete", "vendor-photo", "existing-error"]) assert.ok(!html.includes(marker), marker);

@@ -1,6 +1,7 @@
 -- RM-REOPEN: MGT-146-AC3/4/5, VEN-29-AC2/5, screens rows 989–990; PLT-55-AC5 for the reopen bell.
 -- Spec-Change: CoS 2026-12-11 RM-REOPEN bell
--- One immutable B120 source per reopened B097 completion, bound to the job current at reopen.
+-- Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link rulings (a) and (b).
+-- One immutable B120 source per reopened B097 completion, bound to its first admitted job.
 -- Replaced functions and origin (prosrc MD5s below):
 --   app.b088_time_state: 20261203130000_b118_auto_slot_agreement.sql:101
 --   app.b097_staff_reopen: 20261116250000_b097_vendor_close.sql:206
@@ -134,32 +135,56 @@ BEGIN
  at_now:=clock_timestamp();
  can_reopen:=app.b097_reopen_open(c,at_now);
  RETURN jsonb_build_object('closedAt',c.closed_at,'reopenable',can_reopen,
-  'daysLeft',CASE WHEN can_reopen THEN ceil(extract(epoch FROM (c.reopen_until-at_now))/86400)::int ELSE 0 END);
+  'daysLeft',CASE WHEN can_reopen THEN ceil(extract(epoch FROM (c.reopen_until-at_now))/86400)::int ELSE 0 END,
+  'canVendorSeeReason',EXISTS(
+   SELECT 1 FROM public.repair_vendor_jobs j
+   JOIN public.contacts v ON v.org_id=j.org_id AND v.id=j.vendor_contact_id
+   WHERE j.org_id=p_org AND j.ticket_id=p_ticket AND j.id=c.vendor_job_id
+    AND j.vendor_contact_id=t.assigned_vendor_contact_id AND j.active AND j.revoked_at IS NULL
+    AND j.expires_at>at_now AND j.scope='case_collaboration' AND j.sharing_approved_at IS NOT NULL
+    AND v.is_vendor AND v.archived_at IS NULL));
 END $$;
 REVOKE ALL ON FUNCTION app.rm_reopen_staff_close(uuid,uuid,text,uuid,boolean,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.rm_reopen_staff_close(uuid,uuid,text,uuid,boolean,uuid) TO service_role;
 
--- The vendor has no arbitrary org/ticket selector. The existing B105 access
--- predicate identifies the current live job; only that exact job's reopen
--- reason/date is projected, never another assignment's history.
+-- Select the latest reopen before comparing the vendor. An earlier matching
+-- completion cannot appear after a newer reopen for a different contact.
+-- Callers supply a job they already admitted.
+CREATE FUNCTION app.rm_reopen_for_job(p_job public.repair_vendor_jobs) RETURNS app.b097_completions
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT c.*
+ FROM (
+  SELECT x.* FROM app.b097_completions x
+  WHERE x.org_id=(p_job).org_id AND x.ticket_id=(p_job).ticket_id AND x.reopened_at IS NOT NULL
+  ORDER BY x.reopened_at DESC,x.id DESC LIMIT 1
+ ) c
+ JOIN public.repair_vendor_jobs original ON original.org_id=c.org_id AND original.ticket_id=c.ticket_id
+  AND original.id=c.vendor_job_id AND original.vendor_contact_id=(p_job).vendor_contact_id
+ WHERE c.vendor_job_id=(p_job).id OR (p_job).created_at>c.reopened_at
+$$;
+REVOKE ALL ON FUNCTION app.rm_reopen_for_job(public.repair_vendor_jobs) FROM PUBLIC,anon,authenticated,service_role;
+
+-- B105 admits the current live, shared job. Only its own latest reopen
+-- reason/date and the property's timezone cross this bearer gateway.
 CREATE FUNCTION app.rm_reopen_vendor_facts(p_token_hash text,p_env_v2 boolean) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE j public.repair_vendor_jobs; result jsonb;
+DECLARE j public.repair_vendor_jobs; c app.b097_completions; result jsonb;
 BEGIN
  j:=app.b105_read_job(p_token_hash,p_env_v2);
  IF j.id IS NULL THEN RETURN NULL; END IF;
- SELECT jsonb_build_object('date',c.reopened_at,'reason',c.reopen_reason) INTO result
- FROM app.b097_completions c
- JOIN public.maintenance_tickets t ON t.org_id=c.org_id AND t.id=c.ticket_id
- WHERE c.org_id=j.org_id AND c.ticket_id=j.ticket_id AND c.vendor_job_id=j.id
-  AND c.reopened_at IS NOT NULL
- ORDER BY c.reopened_at DESC,c.id DESC LIMIT 1;
+ c:=app.rm_reopen_for_job(j);
+ IF c.id IS NULL THEN RETURN NULL; END IF;
+ SELECT jsonb_build_object('date',c.reopened_at,'reason',c.reopen_reason,'timezone',p.timezone) INTO result
+ FROM public.maintenance_tickets t
+ JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id
+ WHERE t.org_id=j.org_id AND t.id=j.ticket_id;
  RETURN result;
 END $$;
 REVOKE ALL ON FUNCTION app.rm_reopen_vendor_facts(text,boolean) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.rm_reopen_vendor_facts(text,boolean) TO service_role;
 
--- Tenant-only scalar. Existing tenant lease admission (session, live/sandbox,
+-- Tenant-only scalar: NULL outside a reopened turn; otherwise whether a new time is pending.
+-- Existing tenant lease admission (session, live/sandbox,
 -- primary/co-tenant) AND the ticket's lease must match. Neither the reason nor
 -- the reopen timestamp ever crosses this gateway.
 CREATE FUNCTION app.rm_reopen_tenant_pending(p_org uuid,p_live uuid,p_env text,p_session uuid,p_env_v2 boolean,p_lease uuid,p_ticket uuid)
@@ -177,7 +202,7 @@ BEGIN
  IF NOT app.b105_enabled(p_org,p_env_v2) OR t.status::text NOT IN ('in_progress','on_hold','assigned','open','triaged')
   OR NOT coalesce((SELECT c.reopened_at IS NOT NULL FROM app.b097_completions c
     WHERE c.org_id=p_org AND c.ticket_id=p_ticket ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),false)
- THEN RETURN false; END IF;
+ THEN RETURN NULL; END IF;
  SELECT * INTO s FROM app.b088_time_state(p_org,p_ticket);
  RETURN s.state NOT IN ('agreed','informed');
 END $$;
@@ -341,10 +366,11 @@ END $$;
 REVOKE ALL ON FUNCTION app.b097_staff_reopen(uuid,uuid,text,uuid,boolean,uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b097_staff_reopen(uuid,uuid,text,uuid,boolean,uuid,uuid,text) TO service_role;
 
--- Before/after prosrc MD5: 19a5201a3b410d4fb033dd02da785511 -> 9cf814f0eb12af2bdafa476ebc745493.
+-- Before/after prosrc MD5: 19a5201a3b410d4fb033dd02da785511 -> 8b096ddd13f0d970a7405e2027879001.
 CREATE OR REPLACE FUNCTION app.b120_emit(p_org uuid,p_source text,p_id uuid,p_env_v2 boolean) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE s record;k text;e uuid;l uuid;t uuid;u uuid;actor uuid;contact uuid;persona text;permission text;reopen_job uuid;
+ dispatched public.repair_vendor_jobs; completion app.b097_completions; deferred_reopen boolean:=false;
 BEGIN
  IF app.b120_brand(p_org,p_env_v2) IS NOT TRUE OR NOT
   (app.b120_enabled(p_org,p_env_v2) OR app.b120_flag(p_org,'notification_center_v2')) THEN RETURN NULL; END IF;
@@ -376,13 +402,33 @@ BEGIN
   SELECT c.ticket_id,c.reopened_by,j.id AS job_id,j.vendor_contact_id INTO s
   FROM app.b097_completions c
   JOIN public.maintenance_tickets mt ON mt.org_id=c.org_id AND mt.id=c.ticket_id
-  JOIN public.repair_vendor_jobs j ON j.org_id=mt.org_id AND j.ticket_id=mt.id AND j.vendor_contact_id=mt.assigned_vendor_contact_id
+  JOIN public.repair_vendor_jobs j ON j.org_id=mt.org_id AND j.ticket_id=mt.id AND j.id=c.vendor_job_id
+   AND j.vendor_contact_id=mt.assigned_vendor_contact_id
   JOIN public.contacts vc ON vc.org_id=j.org_id AND vc.id=j.vendor_contact_id
   WHERE c.org_id=p_org AND c.id=p_id AND c.reopened_at IS NOT NULL AND c.reopened_by=auth.uid()
    AND mt.status='in_progress' AND j.active AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp()
    AND j.scope='case_collaboration' AND j.sharing_approved_at IS NOT NULL AND vc.is_vendor AND vc.archived_at IS NULL;
   IF NOT FOUND THEN RETURN NULL; END IF;
   k:='vendor_case_reopened';t:=s.ticket_id;contact:=s.vendor_contact_id;persona:='vendor';actor:=s.reopened_by;reopen_job:=s.job_id;
+ ELSIF p_source='rm_reopen_dispatch' THEN
+  IF NOT app.b120_flag(p_org,'notification_center_v2') OR NOT app.b105_enabled(p_org,p_env_v2)
+   OR auth.uid() IS NULL THEN RETURN NULL; END IF;
+  SELECT j.* INTO dispatched
+  FROM public.repair_vendor_jobs j
+  JOIN public.maintenance_tickets mt ON mt.org_id=j.org_id AND mt.id=j.ticket_id
+  JOIN public.contacts vc ON vc.org_id=j.org_id AND vc.id=j.vendor_contact_id
+  WHERE j.org_id=p_org AND j.id=p_id AND j.created_by=auth.uid()
+   AND j.vendor_contact_id=mt.assigned_vendor_contact_id AND mt.status NOT IN ('closed','cancelled')
+   AND j.active AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp() AND j.scope='case_collaboration'
+   AND vc.is_vendor AND vc.archived_at IS NULL;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  completion:=app.rm_reopen_for_job(dispatched);
+  IF completion.id IS NULL OR completion.vendor_job_id=dispatched.id THEN RETURN NULL; END IF;
+  -- Share approval still gates the current recipient read. The event identity
+  -- is the original completion, so a later dispatch cannot add another bell.
+  p_source:='b097_completions';p_id:=completion.id;deferred_reopen:=true;
+  k:='vendor_case_reopened';t:=dispatched.ticket_id;contact:=dispatched.vendor_contact_id;
+  persona:='vendor';actor:=completion.reopened_by;reopen_job:=dispatched.id;
  ELSIF p_source='b088_time_responses' THEN
   SELECT r.*,j.vendor_contact_id INTO s FROM app.b088_time_responses r
   JOIN app.b013_repair_appointments a ON a.org_id=r.org_id AND a.id=r.appointment_id
@@ -435,11 +481,25 @@ BEGIN
  END IF;
  INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id)
  SELECT p_org,r.id FROM app.b120_handoff_recipients r WHERE r.event_id=e AND app.b120_enabled(p_org,p_env_v2)
+  AND NOT deferred_reopen
   AND k<>'report_version_recorded'; -- J7 step 5: bell-only, never LINE or Email (not a PLT-55-AC1 row)
  PERFORM app.b120_bell_emit(p_org,e,p_env_v2);
  RETURN e;
 END $$;
 REVOKE ALL ON FUNCTION app.b120_emit(uuid,text,uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Dispatch inserts the job before updating the ticket assignment. Check the
+-- final assignment at commit in the same transaction.
+CREATE FUNCTION app.rm_reopen_dispatch_bell() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ PERFORM app.b120_emit(NEW.org_id,'rm_reopen_dispatch',NEW.id,current_setting('app.b120_env_v2',true)='true');
+ RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION app.rm_reopen_dispatch_bell() FROM PUBLIC,anon,authenticated,service_role;
+CREATE CONSTRAINT TRIGGER rm_reopen_dispatch_bell
+ AFTER INSERT ON public.repair_vendor_jobs DEFERRABLE INITIALLY DEFERRED
+ FOR EACH ROW WHEN (NEW.scope='case_collaboration') EXECUTE FUNCTION app.rm_reopen_dispatch_bell();
 
 -- Before/after prosrc MD5: f52e077e01e91485e5a021515944caa7 -> 32bd1aa1647041536502a22cd2e3469b.
 CREATE OR REPLACE FUNCTION app.b120_bell_emit(p_org uuid,p_event uuid,p_env_v2 boolean) RETURNS void

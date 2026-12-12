@@ -60,7 +60,7 @@ export function TicketReopenV3({ ticketId, locale, offer }: { ticketId: string; 
   if (!offer || outcome === "reopened") return null;
   if (offer.kind === "expired" || outcome === "expired") return <section className="card pad" data-testid="repair-reopen-expired">
     <p>{copy.reopenExpired}</p>
-    <Link className="btn" href="/m/tickets?new=1#new-ticket">{t("i_repair_new")}</Link>
+    <Link className="btn txt" href="/m/tickets?new=1#new-ticket">{t("i_repair_new")}</Link>
   </section>;
   const blocked = outcome === "forbidden" || outcome === "consent" || outcome === "changed";
   const error = outcome === "forbidden" ? errorText(t, "errors.forbidden")
@@ -88,9 +88,9 @@ export function TicketReopenV3({ ticketId, locale, offer }: { ticketId: string; 
         <h2 id={`${id}-title`}>{copy.reopenTitle}</h2>
         <label className="f" htmlFor={`${id}-reason`}>{copy.reopenReason}</label>
         <textarea className="inp" id={`${id}-reason`} name="reason" required maxLength={500}
-          aria-describedby={`${id}-privacy`} value={reason} disabled={pending || blocked}
+          aria-describedby={offer.canVendorSeeReason ? `${id}-privacy` : undefined} value={reason} disabled={pending || blocked}
           onChange={event => { setReason(event.target.value); setOutcome(null); }} />
-        <p id={`${id}-privacy`} className="muted">{copy.reopenPrivacy}</p>
+        {offer.canVendorSeeReason ? <p id={`${id}-privacy`} className="muted">{copy.reopenPrivacy}</p> : null}
         {error ? <p role="alert">{error}</p> : null}
         <div className="v3-reopen-actions">
           <button type="submit" className="btn pri" disabled={pending || blocked || !validReason(reason)}

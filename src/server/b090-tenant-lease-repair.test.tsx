@@ -130,7 +130,7 @@ test("G-ERR: a failing reader or an unknown status gives the error state, never 
   });
 });
 
-test("VEN-29-AC5: own reopened working ticket reads boolean and allows answering a new proposal without exposing the reason", async () => {
+test("VEN-29-AC2/AC5: the reopen line gives way to the new agreed time without exposing the reason", async () => {
   const pending = { ...deps({ detail: detail(ID.open, "in_progress") }),
     reopenPending: async (_s: Session, leaseId: string, id: string) => {
       assert.equal(leaseId, "lease"); assert.equal(id, ID.open); return true;
@@ -150,14 +150,26 @@ test("VEN-29-AC5: own reopened working ticket reads boolean and allows answering
   const rendered = renderToStaticMarkup(<TenantRepairProgressV3 repair={result.repair} locale="zh-TW" calendar="gregorian"
     company="安居物業" notices={null} category={{label:"",value:""}} cancel={null} thread={null}
     controls={{sheet:null,requestId:ID.open,respond:async()=>{},withdraw:async()=>{}}} />);
-  assert.match(rendered,/安居物業重開了這一案，會再安排處理。/);
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
+  assert.match(rendered,/安居物業已重開本案，將再安排處理。/);
   assert.match(rendered,/師傅想 .* 到，可以嗎？/);
   assert.match(rendered,/data-testid="tenant-visit-yes"/);
-  const rescheduled = await tenantRepairView(session, "lease", ID.open, { ...pending, reopenPending: async () => false,
-    visits: async () => (await pending.visits()).map(v => ({ ...v, state: "agreed" as const })) });
+  const agreed = { ...pending, reopenPending: async () => false,
+    visits: async () => (await pending.visits()).map(v => ({ ...v, state: "agreed" as const })) };
+  const rescheduled = await tenantRepairView(session, "lease", ID.open, agreed);
   assert.ok(rescheduled.state === "progress");
   assert.equal(rescheduled.repair.reopened, undefined);
-  assert.equal(rescheduled.repair.visit?.state, "none");
+  // Spec-Change: CoS 2026-12-11 VEN-29-AC2/AC5
+  assert.equal(rescheduled.repair.visit?.state, "agreed");
+  const rescheduledHtml = progressHtml(rescheduled.repair);
+  assert.match(rescheduledHtml, /師傅將於 12\/12（六） 08:00 到場。/);
+  assert.doesNotMatch(rescheduledHtml, /已重開本案/);
+  const justAgreed = await tenantRepairView(session, "lease", ID.open, { ...agreed, reopenPending: pending.reopenPending });
+  assert.deepEqual(justAgreed, rescheduled, "an agreement between reads also clears the reopen line");
+
+  const firstCycle = await tenantRepairView(session, "lease", ID.open, { ...agreed, reopenPending: async () => null });
+  assert.ok(firstCycle.state === "progress");
+  assert.equal(firstCycle.repair.visit?.state, "none");
 });
 
 test("TEN-56-AC4 (PR-042): the progress lead says whose turn / what is next, per stage (verbatim zh-TW)", () => {
