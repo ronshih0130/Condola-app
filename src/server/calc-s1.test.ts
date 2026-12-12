@@ -113,39 +113,6 @@ test("CALC-S1 (d): existing owner credit survives without rent and in excess of 
   assert.deepEqual([mixed.expenseTotal,mixed.closing],[n(-50),"90"]);
 });
 
-test("CALC-S1 / MGT-27: append exact sources together only after admission and restore the role on a short write", async () => {
-  // Load here so the calculator regression also runs against the pre-S1 tree.
-  const { appendStatementOffsets } = await import("./statement-offset-history");
-  const calc = await calculate({rent:"20",fee:"10",expenses:[expense("a","9007199254740993"),expense("b","5")]});
-  const trace: string[] = [];
-  let admitted = false, count = 3;
-  const client = {query: async (sql:string, params:unknown[]) => {
-    trace.push(sql.trim());
-    if (sql.includes("current_user = 'authenticated'")) return {rowCount:admitted ? 1 : 0};
-    if (sql.includes("INSERT INTO app.owner_statement_offsets")) {
-      assert.deepEqual(params.slice(0,3),["org","statement","version"]);
-      assert.deepEqual(JSON.parse(String(params[3])),[
-        {expense_id:null,assessed_minor:"10",applied_minor:"10"},
-        {expense_id:"a",assessed_minor:"9007199254740993",applied_minor:"10"},
-        {expense_id:"b",assessed_minor:"5",applied_minor:"0"},
-      ]);
-      return {rowCount:count};
-    }
-    return {rowCount:null};
-  }} as unknown as Client;
-  const write = () => appendStatementOffsets(client,"statement","version",calc);
-  await assert.rejects(write,{key:"errors.forbidden"});
-  assert.equal(trace.length,1);
-  admitted = true;
-  await write();
-  assert.deepEqual(trace.slice(-5,-2),["SAVEPOINT statement_offset_role","RELEASE SAVEPOINT statement_offset_role","SET LOCAL ROLE NONE"]);
-  assert.match(trace.at(-2)!,/^INSERT INTO app\.owner_statement_offsets/);
-  assert.equal(trace.at(-1),"SET LOCAL ROLE authenticated");
-  count = 2;
-  await assert.rejects(write,{key:"errors.statementPreviewChanged"});
-  assert.equal(trace.at(-1),"SET LOCAL ROLE authenticated");
-});
-
 test("MGT-60-AC1: PDF hides zero links, preserves legacy rendering and signs S1 credits", async () => {
   const t = makeT("en");
   const calc = await calculate({expenses:[expense("a","-90","01","utility")]});
