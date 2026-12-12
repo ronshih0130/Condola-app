@@ -187,7 +187,40 @@ test("B-026 vendor estimate submission and manager comparison", async t => {
         assert.equal(source.split(before).length, 2, "exact reviewed B119 addition occurs once");
         return source.replace(before, "      scheduledOn={vendorCase.value.scheduledOn}");
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(source)))
+      // RM-REOPEN adds the reopened-case lead, reason and property-local date, plus the schedule fallback.
+      // Restore the original stage checks and visit props before stripping the B-095 and relay additions.
+      // Spec-Change: CoS 2026-12-10/11 RM-REOPEN (VEN-29 reopen lead on the vendor page)
+      const withoutRmReopen = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, `exact reviewed RM-REOPEN edit occurs once: ${before}`);
+          return text.replace(before, after);
+        };
+        source = exact(source, `import { vendorTenantPhone } from "@/server/b098-vendor-phone";
+import { loadVendorReopenFacts } from "@/server/b097-vendor-close";
+import { estimateDay } from "@/lib/b066-estimate";
+`, "");
+        source = exact(source, '    const stage = vendorCase.state === "ready" ? vendorCaseStage(vendorCase.value) : "unavailable";\n', "");
+        source = exact(source, '    const relay = vendorCase.state === "ready" && stage === "open"\n',
+          '    const relay = vendorCase.state === "ready" && vendorCaseStage(vendorCase.value) === "open"\n');
+        source = exact(source, '    const visitRead = stage === "open"\n',
+          '    const visitRead = vendorCase.state === "ready" && vendorCaseStage(vendorCase.value) === "open"\n');
+        source = exact(source, `    const reopenRead = (stage === "open" || stage === "accept") && !visitRead.failed
+      && (!visit || visit.state === "none")
+      ? await loadVendorReopenFacts(token).then(facts => ({
+        value: facts ? { date: estimateDay(facts.date, facts.timezone), reason: facts.reason } : null, failed: false,
+      })).catch(() => ({ value: null, failed: true }))
+      : { value: null, failed: false };
+    const reopened = reopenRead.value ?? undefined;
+    // The existing time page also supports a phone-only turn when B095 is unavailable.
+    const reopenCanSchedule = stage === "open" && !!reopened && (visit?.choice === "home" && visit.blocker === null ||
+      !!await vendorTenantPhone(token).catch(() => null));
+`, "");
+        source = exact(source, '      company={vendorCase.value.company} stage={stage} presetDate={null}\n',
+          '      company={vendorCase.value.company} stage={vendorCaseStage(vendorCase.value)} presetDate={null}\n');
+        return exact(source, ' visitUnavailable={visitRead.failed || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} ',
+          ' visitUnavailable={visitRead.failed} ');
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(source))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')
