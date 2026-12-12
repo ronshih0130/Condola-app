@@ -12,6 +12,7 @@ import { statementPreview } from "./statement-preview";
 import { calculateStatement } from "./statement-calculation";
 import { statementDetail, statementPdfSource } from "./queries";
 import { ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
+import type { OwnerNetSnapshot } from "./owner-net-ledger-rules";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
 import type { Session } from "./types";
 
@@ -78,8 +79,9 @@ async function fee(f:Fixture) {
   await db.query(`INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,'2094-01-01')`,[ORG_ID,f.owner,id]);
 }
 async function expense(f:Fixture,amount:string,ticket:string|null=null,status="approved",billTo="owner") {
-  await db.query(`INSERT INTO expenses(org_id,property_id,ticket_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status)
-    VALUES($1,$2,$3,'fixture','USD',$4::bigint,'2095-01-12','owner',$5,$6)`,[ORG_ID,f.property,ticket,amount,billTo,status]);
+  const { rows } = await db.query<{id:string}>(`INSERT INTO expenses(org_id,property_id,ticket_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status)
+    VALUES($1,$2,$3,'fixture','USD',$4::bigint,'2095-01-12','owner',$5,$6) RETURNING id`,[ORG_ID,f.property,ticket,amount,billTo,status]);
+  return rows[0].id;
 }
 async function issue(f:Fixture,period:string,previewEnabled:boolean) {
   const p=await statementPreview(staff,f.owner,period);
@@ -336,6 +338,14 @@ for (const rent of ["1000", "0"]) {
   });
 }
 
+// A pre-S1 worker calls B014 directly and commits without appending offsets.
+async function legacyCorrection(id: string, snapshot: OwnerNetSnapshot) {
+  const { rows } = await tx(staff.userId, client => client.query<{ id: string }>(
+    `SELECT app.b014_record_statement_version($1,$2,'Legacy correction',$3::jsonb) AS id`,
+    [id, randomUUID(), JSON.stringify(snapshot)]), { orgId: ORG_ID, environment: staff.environment });
+  return rows[0];
+}
+
 test("CALC-S1: a legacy correction on an S1 statement fails closed only for admitted staff", async () => {
   await flag("billing_previews", false);
   await flag("owner_net_ledger", true);
@@ -350,10 +360,7 @@ test("CALC-S1: a legacy correction on an S1 statement fails closed only for admi
   const previous = (await ownerNetLedgerView(staff, id))?.latest;
   assert.ok(previous && previous.id === v2.versionId);
 
-  // A pre-S1 worker calls B014 directly and commits without appending offsets.
-  const { rows: [v3] } = await tx(staff.userId, client => client.query<{ id: string }>(
-    `SELECT app.b014_record_statement_version($1,$2,'Legacy correction',$3::jsonb) AS id`,
-    [id, randomUUID(), JSON.stringify(previous.snapshot)]), { orgId: ORG_ID, environment: staff.environment });
+  const v3 = await legacyCorrection(id, previous.snapshot);
   assert.equal((await ownerNetLedgerView(staff, id))?.latest?.id, v3.id);
   assert.equal((await offsetHistory(id)).filter(row => row.version_id === v3.id).length, 0);
   const incomplete = { code: "P0S01", message: "Statement offsets incomplete" };
@@ -376,19 +383,79 @@ test("CALC-S1: a legacy correction on an S1 statement fails closed only for admi
   assert.deepEqual((await readOffsets(id, staff.userId, ORG_ID)).map(row => row.version_id), [v4.versionId, v4.versionId]);
 });
 
-test("CALC-S1: an unmarked pre-S1 statement reads empty, including after an S1 correction", async () => {
-  await flag("owner_net_ledger", true);
+// Spec-Change: CALC-S1 / MGT-27, MGT-62 (CoS Option 1, 12/12).
+// A correction can be the first S1 version of an unmarked issue.
+async function preS1Statement() {
+  const f = await fixture();
+  const expenseId = await expense(f, "75");
+  const { rows: [{ id }] } = await db.query<{ id: string }>(`INSERT INTO public.owner_statements
+    (org_id,owner_contact_id,currency,period_start,period_end,status,fee_rule_snapshot,issued_by,issued_at,
+     expenses_minor,closing_balance_minor)
+    VALUES ($1,$2,'USD','2095-01-01','2095-01-31','issued','{"name":null}',$3,now(),75,-75) RETURNING id`,
+    [ORG_ID, f.owner, staff.userId]);
+  return { id, expenseId };
+}
+
+test("CALC-S1: a never-corrected pre-S1 statement reads empty", async () => {
+  const { id } = await preS1Statement();
+  assert.deepEqual(await offsetHistory(id), []);
+  assert.deepEqual(await readOffsets(id, staff.userId, ORG_ID), []);
+});
+
+test("CALC-S1: the issue marker alone requires a fee row even with no offset history", async () => {
   const f = await fixture();
   const { rows: [{ id }] } = await db.query<{ id: string }>(`INSERT INTO public.owner_statements
     (org_id,owner_contact_id,currency,period_start,period_end,status,fee_rule_snapshot,issued_by,issued_at)
-    VALUES ($1,$2,'USD','2095-01-01','2095-01-31','issued','{"name":null}',$3,now()) RETURNING id`,
+    VALUES ($1,$2,'USD','2095-01-01','2095-01-31','issued','{"calculation_policy":"calc-s1-v1"}',$3,now()) RETURNING id`,
     [ORG_ID, f.owner, staff.userId]);
-  assert.deepEqual(await readOffsets(id, staff.userId, ORG_ID), []);
-  await expense(f, "75");
-  const v2 = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Late expense" });
+  assert.deepEqual(await offsetHistory(id), []);
+  await assert.rejects(readOffsets(id, staff.userId, ORG_ID), { code: "P0S01", message: "Statement offsets incomplete" });
+});
+
+test("CALC-S1: rechecking a pre-S1 statement exposes the correction's open expense", async () => {
+  await flag("owner_net_ledger", true);
+  const { id, expenseId } = await preS1Statement();
+  const original = await stored(id);
+  assert.deepEqual([original.rent, original.fee, original.expenses, original.closing], ["0", "0", "75", "-75"]);
+  const v2 = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Recheck" });
   assert.ok(v2.state === "recorded");
+  const latest = (await ownerNetLedgerView(staff, id))?.latest;
+  assert.ok(latest && latest.id === v2.versionId);
+  assert.deepEqual([latest.version_no, latest.snapshot.closing_minor], [2, "0"]);
+  assert.deepEqual(await stored(id), original);
   assert.equal((await offsetHistory(id)).length, 2);
-  assert.deepEqual(await readOffsets(id, staff.userId, ORG_ID), []);
+  const rows = await readOffsets(id, staff.userId, ORG_ID);
+  assert.deepEqual(rows.map(row => [row.version_id, row.expense_id, row.assessed_minor, row.applied_minor, row.open_minor]),
+    [[v2.versionId, expenseId, "75", "0", "75"]]);
+
+  // Only the middle version has offsets. Its fee cannot satisfy v3.
+  await legacyCorrection(id, latest.snapshot);
+  await assert.rejects(readOffsets(id, staff.userId, ORG_ID), { code: "P0S01", message: "Statement offsets incomplete" });
+});
+
+test("CALC-S1: removing the issue marker as admin preserves reads and the latest fee requirement", async () => {
+  await flag("billing_previews", false);
+  await flag("owner_net_ledger", true);
+  const f = await fixture();
+  const expenseId = await expense(f, "75");
+  const id = await issue(f, month, false);
+  const v2 = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Recheck" });
+  assert.ok(v2.state === "recorded");
+  const previous = (await ownerNetLedgerView(staff, id))?.latest;
+  assert.ok(previous && previous.id === v2.versionId);
+
+  const update = await tx(staff.userId, client => client.query(`
+    UPDATE public.owner_statements SET fee_rule_snapshot = fee_rule_snapshot - 'calculation_policy'
+     WHERE org_id = $1 AND id = $2 AND fee_rule_snapshot->>'calculation_policy' = 'calc-s1-v1'
+     RETURNING current_user AS db_role, fee_rule_snapshot ? 'calculation_policy' AS marked`,
+    [ORG_ID, id]), { orgId: ORG_ID, environment: staff.environment });
+  assert.deepEqual(update.rows, [{ db_role: "authenticated", marked: false }]);
+  const rows = await readOffsets(id, staff.userId, ORG_ID);
+  assert.deepEqual(rows.map(row => [row.version_id, row.expense_id, row.open_minor]), [[v2.versionId, expenseId, "75"]]);
+
+  const v3 = await legacyCorrection(id, previous.snapshot);
+  assert.equal((await ownerNetLedgerView(staff, id))?.latest?.id, v3.id);
+  await assert.rejects(readOffsets(id, staff.userId, ORG_ID), { code: "P0S01", message: "Statement offsets incomplete" });
 });
 
 test("CALC-S1: retain zero links, hide detail, reallocate once on correction and carry only current closing",async()=>{

@@ -48,7 +48,8 @@ DECLARE
   v_org_id uuid;
   v_version_id uuid;
 BEGIN
-  -- The issue carries the policy even when an older worker wrote the correction.
+  -- A correction can introduce S1, and staff can edit the issue snapshot.
+  -- Any offset in this statement's history establishes S1 for the checks below.
   SELECT s.org_id, latest.id INTO v_org_id, v_version_id
     FROM public.owner_statements s
     LEFT JOIN LATERAL (
@@ -57,9 +58,13 @@ BEGIN
        ORDER BY v.version_no DESC LIMIT 1
     ) latest ON true
    WHERE s.id = p_statement AND s.status = 'issued'
-     AND s.fee_rule_snapshot->>'calculation_policy' = 'calc-s1-v1'
      AND s.org_id::text = current_setting('app.active_org_id', true)
-     AND app.has_role(s.org_id, '{admin,manager,accountant}'::public.org_role[]);
+     AND app.has_role(s.org_id, '{admin,manager,accountant}'::public.org_role[])
+     AND (s.fee_rule_snapshot->>'calculation_policy' = 'calc-s1-v1'
+          OR EXISTS (
+            SELECT 1 FROM app.owner_statement_offsets h
+             WHERE h.org_id = s.org_id AND h.statement_id = s.id
+          ));
   IF NOT FOUND THEN RETURN; END IF;
 
   -- The writer atomically includes exactly one fee row, even in a vacant month.
