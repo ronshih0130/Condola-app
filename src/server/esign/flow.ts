@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
+import { FALLBACK_BYTES, FALLBACK_FONT_PATH, FALLBACK_SHA, readStaticFontBytes } from "../static-font-assets";
 import { sendMail, type MailMessage, type MailResult } from "../mail";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
@@ -60,14 +61,19 @@ function uuid(value: string) {
 }
 
 export async function defaultFont() {
-  const origin = new URL(process.env.ESIGN_ASSET_ORIGIN ?? "");
-  ensure(origin.protocol === "https:" ||
-    (process.env.NODE_ENV !== "production" && origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname)));
-  const response = await fetch(new URL("/fonts/DroidSansFallback-subset.ttf", origin), { redirect: "error" });
-  ensure(response.ok, "Font unavailable");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  ensure(bytes.length <= 4 * 1024 * 1024, "Font too large");
-  return bytes;
+  return readStaticFontBytes({
+    path: FALLBACK_FONT_PATH, length: FALLBACK_BYTES, sha256: FALLBACK_SHA,
+    // Keep the e-sign-specific origin validation for plain Node only.
+    nodeOrigin: () => {
+      const origin = new URL(process.env.ESIGN_ASSET_ORIGIN ?? "");
+      ensure(origin.protocol === "https:" ||
+        (process.env.NODE_ENV !== "production" && origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname)));
+      return origin;
+    },
+    onFailure: (stage, _error, status) => {
+      if (stage !== "fetch" || (status !== undefined && status !== 200)) throw new EsignDenied("Font unavailable");
+    },
+  });
 }
 
 /** Only session evidence enters this boundary. No actor, org, role, clock or

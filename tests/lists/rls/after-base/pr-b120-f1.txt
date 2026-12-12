@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b120-f1-bell-center.integration.test.ts
