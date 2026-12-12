@@ -36,25 +36,51 @@ CREATE TRIGGER owner_statement_offsets_no_truncate
 -- ADR-112 denies direct table/column grants. Like B014, expose only a scoped
 -- reader. Resolve the version BEFORE selecting sources: an omitted expense
 -- must never reappear from an older version, even with the ledger UI off.
+-- CALC-S1 / MGT-62: P0S01 means the current S1 set is incomplete. Callers
+-- must fail closed. Only an admitted read may disclose missing history.
 CREATE FUNCTION app.current_owner_statement_offsets(p_statement uuid)
 RETURNS TABLE(version_id uuid, expense_id uuid, currency char(3), minor_unit smallint,
               assessed_minor bigint, applied_minor bigint, open_minor bigint)
-LANGUAGE sql STABLE SECURITY DEFINER
+LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT a.version_id, a.expense_id, a.currency, a.minor_unit,
-         a.assessed_minor, a.applied_minor, a.open_minor
+DECLARE
+  v_org_id uuid;
+  v_version_id uuid;
+BEGIN
+  -- The issue carries the policy even when an older worker wrote the correction.
+  SELECT s.org_id, latest.id INTO v_org_id, v_version_id
     FROM public.owner_statements s
     LEFT JOIN LATERAL (
       SELECT v.id FROM app.b014_statement_versions v
        WHERE v.org_id = s.org_id AND v.statement_id = s.id
        ORDER BY v.version_no DESC LIMIT 1
     ) latest ON true
-    JOIN app.owner_statement_offsets a ON a.org_id = s.org_id AND a.statement_id = s.id
-      AND a.version_id IS NOT DISTINCT FROM latest.id
    WHERE s.id = p_statement AND s.status = 'issued'
+     AND s.fee_rule_snapshot->>'calculation_policy' = 'calc-s1-v1'
      AND s.org_id::text = current_setting('app.active_org_id', true)
      AND app.has_role(s.org_id, '{admin,manager,accountant}'::public.org_role[]);
+  IF NOT FOUND THEN RETURN; END IF;
+
+  -- The writer atomically includes exactly one fee row, even in a vacant month.
+  -- NULL version_id denotes the original, never a fallback for a correction.
+  IF NOT EXISTS (
+    SELECT 1 FROM app.owner_statement_offsets a
+     WHERE a.org_id = v_org_id AND a.statement_id = p_statement
+       AND a.version_id IS NOT DISTINCT FROM v_version_id
+       AND a.expense_id IS NULL
+  ) THEN
+    RAISE EXCEPTION 'Statement offsets incomplete' USING ERRCODE = 'P0S01';
+  END IF;
+
+  RETURN QUERY
+    SELECT a.version_id, a.expense_id, a.currency, a.minor_unit,
+           a.assessed_minor, a.applied_minor, a.open_minor
+      FROM app.owner_statement_offsets a
+     WHERE a.org_id = v_org_id AND a.statement_id = p_statement
+       AND a.version_id IS NOT DISTINCT FROM v_version_id
+       AND (a.expense_id IS NOT NULL OR a.assessed_minor <> 0);
+END;
 $$;
 REVOKE ALL ON FUNCTION app.current_owner_statement_offsets(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.current_owner_statement_offsets(uuid) TO authenticated;

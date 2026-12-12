@@ -125,6 +125,7 @@ BEGIN
     END IF;
   END LOOP;
   IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid=f AND prosecdef AND provolatile='s'
+                   AND prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
                    AND proconfig @> ARRAY['search_path=pg_catalog, pg_temp']) THEN
     RAISE EXCEPTION 'CALC-S1 reader configuration';
   END IF;

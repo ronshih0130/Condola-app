@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { generateStatement } from "./domain";
 import { ownerNetLedgerEnabled, ownerNetLedgerView, recordReportDelivery, recordStatementVersion } from "./owner-net-ledger";
 import { buildSnapshot, reconcileSnapshot } from "./owner-net-ledger-rules";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
@@ -106,6 +107,7 @@ test("OFF and malformed flags: null view, unavailable actions, no write RPCs or 
 });
 
 test("positive/zero/negative, utilities and deposit exclusion; original financial facts unchanged",async()=>{
+  await flag("billing_previews",false);
   // Spec-Change: CALC-S1. The 50 in utilities stays in closing. Only a payout can spend it here.
   for (const [cost,payout,closing] of [["0","0","1050"],["1050","0","50"],["1051","0","50"],["1050","0.50","0"],["1051","0.51","-1"]]){
     const f=await fixture();await payment(f);await payment(f,"0","0","800",true);await payment(f,"2000","200","0",true);if(cost!=="0")await expense(f,cost);
@@ -116,7 +118,9 @@ test("positive/zero/negative, utilities and deposit exclusion; original financia
         {userId:staff.userId,orgId:staff.orgId,liveOrgId:staff.liveOrgId,environment:staff.environment});
       assert.equal(transfer.state,"recorded");
     }
-    const id=await statement(f),before=await financialFacts();assert.equal((await record(id)).state,"recorded");
+    // CoS decision A: only an S1-issued parent exposes the correction's offsets.
+    const {statementId:id}=await generateStatement(staff,{ownerContactId:f.contact,month:"2095-01"});
+    const before=await financialFacts();assert.equal((await record(id)).state,"recorded");
     const v=await latest(id);assert.equal(v.snapshot.closing_minor,closing);assert.equal(v.snapshot.company_rent_minor,"1000");
     assert.equal(v.snapshot.other_income_minor,"50");assert.equal(v.snapshot.prepay_draws_minor,"0");
     assert.equal(v.snapshot.expenses_minor,cost==="0"?"0":"1000");

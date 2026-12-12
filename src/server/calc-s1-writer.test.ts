@@ -38,6 +38,23 @@ async function calculate({ rent = "0", direct = "0", utility = "0", other = "0",
   return calculateStatement(client,"org","owner","2095-01");
 }
 
+test("CALC-S1 / MGT-27: a zero fee is still written on issue and correction, even in a vacant month", async () => {
+  const feeOnly = [{expense_id: null, assessed_minor: "0", applied_minor: "0"}];
+  for (const rent of ["1000", "0"]) {
+    const writes: unknown[] = [];
+    const client = {query: async (sql: string, params: unknown[]) => {
+      if (sql.includes("INSERT INTO app.owner_statement_offsets")) {
+        writes.push([params[2], JSON.parse(String(params[3]))]);
+      }
+      return {rowCount: 1};
+    }} as unknown as Client;
+    const calc = await calculate({rent});
+    await appendStatementOffsets(client, "statement", null, calc);
+    await appendStatementOffsets(client, "statement", "v2", calc);
+    assert.deepEqual(writes, [[null, feeOnly], ["v2", feeOnly]]);
+  }
+});
+
 test("CALC-S1 / MGT-27: append exact sources together only after admission and restore the role on a short write", async () => {
   const calc = await calculate({rent:"20",fee:"10",expenses:[expense("a","9007199254740993"),expense("b","5")]});
   const trace: string[] = [];

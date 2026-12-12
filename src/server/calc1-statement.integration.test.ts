@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { tx } from "./db";
 import { FlowError } from "./errors";
 import { generateStatement } from "./domain";
 import { statementPreview } from "./statement-preview";
@@ -309,6 +310,86 @@ async function offsetHistory(id: string) {
   return (await db.query(`SELECT * FROM app.owner_statement_offsets WHERE org_id=$1 AND statement_id=$2
     ORDER BY version_id NULLS FIRST,expense_id NULLS FIRST`,[ORG_ID,id])).rows;
 }
+
+// CALC-S1 / MGT-62, MGT-27 (CoS decision A, 12/12). Exercise both writers.
+for (const rent of ["1000", "0"]) {
+  test(`CALC-S1: zero fee with rent ${rent} and no expenses marks each version complete but reads empty`, async () => {
+    await flag("billing_previews", false);
+    await flag("owner_net_ledger", true);
+    const f = await fixture();
+    if (rent === "0") await fee(f); // Vacant month, 10% of zero.
+    else await payment(f, rent); // Rent collected, no fee rule.
+    const id = await issue(f, month, false);
+    const original = await stored(id);
+    assert.deepEqual([original.rent, original.fee, original.expenses], [rent, "0", "0"]);
+    assert.equal((await statementPdfSource(staff, id))?.statement.calculationPolicy, "calc-s1-v1");
+    const sources = async () => (await offsetHistory(id)).map(row =>
+      [row.version_id, row.expense_id, row.assessed_minor, row.applied_minor, row.open_minor]);
+    const feeRow = [null, null, "0", "0", "0"];
+    assert.deepEqual(await sources(), [feeRow]);
+    assert.deepEqual(await readOffsets(id, staff.userId, ORG_ID), []);
+
+    const v2 = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Confirm zero fee" });
+    assert.ok(v2.state === "recorded");
+    assert.deepEqual(await sources(), [feeRow, [v2.versionId, null, "0", "0", "0"]]);
+    assert.deepEqual(await readOffsets(id, staff.userId, ORG_ID), []);
+  });
+}
+
+test("CALC-S1: a legacy correction on an S1 statement fails closed only for admitted staff", async () => {
+  await flag("billing_previews", false);
+  await flag("owner_net_ledger", true);
+  const f = await fixture();
+  await fee(f);
+  await payment(f, "1000");
+  await expense(f, "75");
+  const id = await issue(f, month, false);
+  const v2 = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Complete correction" });
+  assert.ok(v2.state === "recorded");
+  assert.deepEqual((await readOffsets(id, staff.userId, ORG_ID)).map(row => row.version_id), [v2.versionId, v2.versionId]);
+  const previous = (await ownerNetLedgerView(staff, id))?.latest;
+  assert.ok(previous && previous.id === v2.versionId);
+
+  // A pre-S1 worker calls B014 directly and commits without appending offsets.
+  const { rows: [v3] } = await tx(staff.userId, client => client.query<{ id: string }>(
+    `SELECT app.b014_record_statement_version($1,$2,'Legacy correction',$3::jsonb) AS id`,
+    [id, randomUUID(), JSON.stringify(previous.snapshot)]), { orgId: ORG_ID, environment: staff.environment });
+  assert.equal((await ownerNetLedgerView(staff, id))?.latest?.id, v3.id);
+  assert.equal((await offsetHistory(id)).filter(row => row.version_id === v3.id).length, 0);
+  const incomplete = { code: "P0S01", message: "Statement offsets incomplete" };
+  await assert.rejects(readOffsets(id, staff.userId, ORG_ID), incomplete);
+  assert.deepEqual(await readOffsets(id, USERS.maintenance, ORG_ID), []);
+  assert.deepEqual(await readOffsets(id, USERS.coastAdmin, ORG2_ID), []);
+
+  // An expense alone must not count as completion either.
+  const partial = await db.query(`INSERT INTO app.owner_statement_offsets
+    (org_id,statement_id,version_id,expense_id,currency,minor_unit,assessed_minor,applied_minor)
+    SELECT org_id,statement_id,$4,expense_id,currency,minor_unit,assessed_minor,applied_minor
+    FROM app.owner_statement_offsets WHERE org_id=$1 AND statement_id=$2 AND version_id=$3 AND expense_id IS NOT NULL`,
+    [ORG_ID, id, v2.versionId, v3.id]);
+  assert.equal(partial.rowCount, 1);
+  await assert.rejects(readOffsets(id, staff.userId, ORG_ID), incomplete);
+
+  // A later complete version is readable without repairing immutable history.
+  const v4 = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "New S1 correction" });
+  assert.ok(v4.state === "recorded");
+  assert.deepEqual((await readOffsets(id, staff.userId, ORG_ID)).map(row => row.version_id), [v4.versionId, v4.versionId]);
+});
+
+test("CALC-S1: an unmarked pre-S1 statement reads empty, including after an S1 correction", async () => {
+  await flag("owner_net_ledger", true);
+  const f = await fixture();
+  const { rows: [{ id }] } = await db.query<{ id: string }>(`INSERT INTO public.owner_statements
+    (org_id,owner_contact_id,currency,period_start,period_end,status,fee_rule_snapshot,issued_by,issued_at)
+    VALUES ($1,$2,'USD','2095-01-01','2095-01-31','issued','{"name":null}',$3,now()) RETURNING id`,
+    [ORG_ID, f.owner, staff.userId]);
+  assert.deepEqual(await readOffsets(id, staff.userId, ORG_ID), []);
+  await expense(f, "75");
+  const v2 = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Late expense" });
+  assert.ok(v2.state === "recorded");
+  assert.equal((await offsetHistory(id)).length, 2);
+  assert.deepEqual(await readOffsets(id, staff.userId, ORG_ID), []);
+});
 
 test("CALC-S1: retain zero links, hide detail, reallocate once on correction and carry only current closing",async()=>{
   await flag("billing_previews",true);
