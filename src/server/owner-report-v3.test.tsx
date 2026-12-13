@@ -402,7 +402,7 @@ function paymentReader(result: unknown) {
 }
 
 test("MGT-156-AC5: summary, payment list and B086 share the same scoped attribution and completeness check", () => {
-  const sql = source("supabase/migrations/20261229150000_stmt_v1b_version_details.sql");
+  const sql = source("supabase/migrations/20261231130000_stmt_v1b_version_details.sql");
   assert.match(source("src/server/queries.ts"), /await ownerRentAttribution\(session, id, versionId\)/);
   assert.match(source("src/server/owner-rent-payments.ts"), /await ownerRentAttribution\(session, id, versionId\)/);
   assert.ok(sql.includes("app.statement_document(p_statement,'owner',p_session,'rent')"));

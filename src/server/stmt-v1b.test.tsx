@@ -143,7 +143,7 @@ test("OWN-02 / MGT-27: document and PDF render corrected items and a separate de
 });
 
 test("MGT-156-AC5: B086 changes only the owner predicate and retains service-only admission", () => {
-  const migration = readFileSync("supabase/migrations/20261229150000_stmt_v1b_version_details.sql", "utf8");
+  const migration = readFileSync("supabase/migrations/20261231130000_stmt_v1b_version_details.sql", "utf8");
   const old = readFileSync("supabase/migrations/20261126130000_b086_payment_report_screenshots.sql", "utf8");
   const fn = (sql: string) => sql.slice(sql.indexOf("FUNCTION app.b086_read(")).split("END $$;")[0];
   const parts = (s: string) => [s.split(" AND p_statement IS NOT NULL THEN")[0], s.split(" END IF;\n IF allowed IS NOT TRUE")[1]];
@@ -177,7 +177,7 @@ test("V1B-R3 / MGT-27: batch reads isolate denied, incomplete and malformed docu
 });
 
 test("V1B-R4 / MGT-27: only the history projection consults the ledger flag", () => {
-  const sql = readFileSync("supabase/migrations/20261229150000_stmt_v1b_version_details.sql", "utf8");
+  const sql = readFileSync("supabase/migrations/20261231130000_stmt_v1b_version_details.sql", "utf8");
   const reader = sql.split("CREATE FUNCTION app.statement_document(")[1].split("END $$;")[0];
   const [before, history] = reader.split("IF p_mode='history' THEN");
   assert.equal(before.includes("app.b014_flag_on"), false, "current documents must not consult the ledger flag");
