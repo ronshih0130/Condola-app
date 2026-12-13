@@ -153,10 +153,10 @@ export function isDbTimeout(error: unknown) {
   );
 }
 
-export function mapDbError(error: unknown): Error {
+export function mapDbError(error: unknown, logAt: "database" | "caller" = "database"): Error {
   if (error instanceof FlowError) return error;
   const key = dbErrorKey(error);
-  logDatabaseError("database", error, key);
+  if (logAt !== "caller") logDatabaseError("database", error, key);
   const wrapped = new FlowError(key);
   const metadata = error as { code?: unknown; constraint?: unknown } | null;
   const code = safeDbCode(metadata?.code);

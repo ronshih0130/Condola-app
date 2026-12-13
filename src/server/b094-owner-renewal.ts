@@ -3,6 +3,7 @@ import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { readOwnerSnapshot } from "./read-retry";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 
@@ -76,7 +77,7 @@ export function parseOwnerRenewalHome(value: unknown): Omit<Extract<OwnerRenewal
 
 /** OWN-36-AC1…AC3: the owner's own renewal questions and notices for 首頁. */
 export async function ownerRenewalHome(input: Session, deps: Deps = {}): Promise<OwnerRenewalHome> {
-  try {
+  return readOwnerSnapshot<OwnerRenewalHome>("b094_owner_renewal_home", async options => {
     const session = await admitOwner(input, deps);
     if ("state" in session) return session;
     const home = await (deps.transaction ?? svc)(session.userId, async client => {
@@ -87,13 +88,9 @@ export async function ownerRenewalHome(input: Session, deps: Deps = {}): Promise
         [session.orgId, session.liveOrgId, session.environment, session.sessionId])).rows[0];
       if (!row) throw new Error("Missing owner renewal snapshot");
       return parseOwnerRenewalHome(row.result);
-    }, { isolation: "repeatable read" });
+    }, options);
     return home ? { state: "ready", ...home } : { state: "off" };
-  } catch (error) {
-    if (denied(error)) return { state: "forbidden" };
-    logServerError("b094_owner_renewal_home", error);
-    return { state: "unavailable" };
-  }
+  });
 }
 
 /** OWN-36-AC1/AC4: 要續租 / 不續租 / 尚未決定. A failure records nothing; the same request id replays its result. */
