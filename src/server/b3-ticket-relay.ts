@@ -33,9 +33,10 @@ async function readPublicFacts(input: Session, ticketId: string): Promise<Public
   const session = await guardEffectiveSession(input, "tickets.update");
   assertPerm(session, "tickets.update");
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", () =>
-    maybe<PublicFacts>(client, `SELECT rc.display_name AS tenant, t.vendor_name AS vendor
+    maybe<PublicFacts>(client, `SELECT rc.display_name AS tenant, vc.display_name AS vendor
        FROM maintenance_tickets t
        LEFT JOIN contacts rc ON rc.org_id = t.org_id AND rc.id = t.reported_by_contact_id
+       LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id
       WHERE t.org_id = $1 AND t.id = $2`, [session.orgId, ticketId])),
   requireOrgScope(session), effectiveReadOptions(session));
 }
@@ -54,7 +55,7 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
   const native = session.customRole?.nativeRole ?? session.role;
   if (session.kind !== "staff" || !native || !["admin", "manager"].includes(native)) throw new FlowError("errors.forbidden");
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", () =>
-    maybe<EstimateRead>(client, `SELECT t.status::text AS status, coalesce(j.vendor_name, lj.vendor_name, t.vendor_name) AS vendor,
+    maybe<EstimateRead>(client, `SELECT t.status::text AS status, vc.display_name AS vendor,
          rc.display_name AS tenant,
          to_jsonb(j.created_at) #>> '{}' AS "currentJobCreatedAt",
          lj.id IS NOT NULL AS "anyJob",
@@ -78,8 +79,9 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
          END AS owner
        FROM maintenance_tickets t
        LEFT JOIN contacts rc ON rc.org_id = t.org_id AND rc.id = t.reported_by_contact_id
+       LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id
        LEFT JOIN repair_vendor_jobs j ON j.org_id = t.org_id AND j.ticket_id = t.id AND j.active AND j.revoked_at IS NULL
-       LEFT JOIN LATERAL (SELECT h.id, h.active, h.revoked_at, h.reported_at, h.confirmed_at, h.vendor_name
+       LEFT JOIN LATERAL (SELECT h.id, h.active, h.revoked_at, h.reported_at, h.confirmed_at
            FROM repair_vendor_jobs h WHERE h.org_id = t.org_id AND h.ticket_id = t.id
           ORDER BY h.created_at DESC, h.id DESC LIMIT 1) lj ON true
       WHERE t.org_id = $1 AND t.id = $2`, [session.orgId, ticketId, decidedBy])),

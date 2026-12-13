@@ -131,7 +131,7 @@ test("bundled fallback remains pinned and a read/conversion failure logs no inpu
   assert.deepEqual(log.mock.calls.map(call => call.arguments), [[{ event: "b065_stamp_font", stage: "fallback", cls: "TypeError" }]]);
 });
 
-test("route outcome mapping logs only class/stage/status, keeps 503 busy, and never saves on generation failure", async t => {
+test("route outcome mapping logs null SQLSTATE, keeps 503 busy, and never saves on generation failure", async t => {
   const log = t.mock.method(console, "error", () => {});
   const generate = async () => { throw new StampGenerationError("stamp_font_unavailable"); };
   const save = t.mock.fn(async () => { throw new Error("must not save"); });
@@ -140,7 +140,7 @@ test("route outcome mapping logs only class/stage/status, keeps 503 busy, and ne
   });
   assert.deepEqual(result, { http: 503, status: "busy" });
   assert.equal(save.mock.callCount(), 0);
-  assert.deepEqual(log.mock.calls.map(call => call.arguments), [[{ event: "b065_stamp_route", stage: "generate", cls: "StampGenerationError", status: 503 }]]);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [[{ event: "b065_stamp_route", stage: "generate", cls: "StampGenerationError", status: 503, sqlstate: null, errClass: "StampGenerationError" }]]);
 });
 
 test("route write failure is distinguished from generation and arbitrary error names are not logged", async t => {
@@ -153,5 +153,5 @@ test("route write failure is distinguished from generation and arbitrary error n
     save: async () => { throw error; }, denied: () => false, invalidGeneration: () => false,
   });
   assert.deepEqual(result, { http: 503, status: "busy" });
-  assert.deepEqual(log.mock.calls.map(call => call.arguments), [[{ event: "b065_stamp_route", stage: "save", cls: "UnknownError", status: 503 }]]);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [[{ event: "b065_stamp_route", stage: "save", cls: "UnknownError", status: 503, sqlstate: null, errClass: "Error" }]]);
 });

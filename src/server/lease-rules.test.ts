@@ -393,6 +393,8 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261227090000_mgt176_payee_s1.sql", // Spec-Change: approved MGT-176 AC1–AC10 / Round 46
     "20261229090000_b120_f1_bell_center.sql", // Spec-Change: PLT-55-AC5 / Design ruling 2026-12-09 (hub 10-product/workbench-four-party-1112/stories.md OWN-29; PLT-55-AC5)
     "20261229120000_calc1_owner_direct_rent.sql", // Spec-Change: CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2)
+    "20261230090000_b062_owner_payments.sql", // Spec-Change: hub c6e07c92 OWN-38 AC1–AC9
+    "20261231090000_rm_reopen.sql", // Spec-Change: CoS 2026-12-11 RM-REOPEN bell and expired-link rulings (a) and (b)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

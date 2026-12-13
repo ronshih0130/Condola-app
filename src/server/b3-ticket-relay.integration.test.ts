@@ -4,6 +4,9 @@ import test from "node:test";
 import { Client } from "pg";
 import { svc } from "./db";
 import { loadTicketRelay, type TicketRelay } from "./b3-ticket-relay";
+import { ownerHomeEstimates } from "./owner-home-v3";
+import { ticketDetail } from "./queries";
+import { ownerPending } from "./repair-approval";
 import type { Session } from "./types";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -27,6 +30,7 @@ const admin: Session = { ...base, userId: USERS.admin, sessionId: adminSid, role
 const maintenance: Session = { ...base, userId: USERS.maintenance, sessionId: maintenanceSid, role: "maintenance" };
 const accountant: Session = { ...base, userId: USERS.accountant, sessionId: accountantSid, role: "accountant" };
 const owner: Session = { ...base, userId: USERS.owner, sessionId: ownerSid, kind: "owner", role: null };
+const vendorContact = randomUUID();
 
 async function flag(key: string, value: boolean) {
   await db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, value]);
@@ -66,6 +70,7 @@ test.before(async () => {
     effective_from=CURRENT_DATE-1,effective_to=NULL WHERE id=$1`, [row.id]);
   const tenant = (await db.query("SELECT id,display_name FROM public.contacts WHERE org_id=$1 AND is_tenant AND archived_at IS NULL ORDER BY id LIMIT 1", [ORG_ID])).rows[0];
   assert.ok(tenant); tenantContact = tenant.id; tenantName = tenant.display_name;
+  await db.query("INSERT INTO public.contacts(id,org_id,is_vendor,display_name) VALUES($1,$2,true,'陳師傅')", [vendorContact, ORG_ID]);
   for (const [sid, user] of [[adminSid, USERS.admin], [ownerSid, USERS.owner], [maintenanceSid, USERS.maintenance], [accountantSid, USERS.accountant]])
     await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sid, user, randomUUID()]);
 });
@@ -74,13 +79,13 @@ test.after(async () => {
   try { if (db) await db.end(); } finally { await clone?.cleanup(); }
 });
 
-async function fixture(amount: number) {
+async function fixture(amount: number, assignedVendor: string | null = vendorContact) {
   const ticket = randomUUID(), job = randomUUID(), token = randomBytes(32).toString("base64url");
   assert.equal((await db.query(`INSERT INTO public.maintenance_tickets
-    (id,org_id,ticket_number,property_id,category,priority,status,title,cost_bearer,owner_approval,reported_by_contact_id)
+    (id,org_id,ticket_number,property_id,category,priority,status,title,cost_bearer,owner_approval,reported_by_contact_id,assigned_vendor_contact_id)
     SELECT $1,$2,(SELECT coalesce(max(ticket_number),0)+1 FROM public.maintenance_tickets WHERE org_id=$2),
-      $3,category,priority,'in_progress','Relay fixture',cost_bearer,owner_approval,$4
-    FROM public.maintenance_tickets WHERE org_id=$2 ORDER BY id LIMIT 1`, [ticket, ORG_ID, property, tenantContact])).rowCount, 1);
+      $3,category,priority,'in_progress','Relay fixture',cost_bearer,owner_approval,$4,$5
+    FROM public.maintenance_tickets WHERE org_id=$2 ORDER BY id LIMIT 1`, [ticket, ORG_ID, property, tenantContact, assignedVendor])).rowCount, 1);
   const estimate = await svc(USERS.admin, async client => (await client.query(`SELECT app.b013_submit_estimate(
       $1::uuid,$1::uuid,'live',$2::uuid,$3::uuid,$4::uuid,NULL,$8::bigint,$5::text,$6::smallint,
       'Repair pipe','[]'::jsonb,$7::bytea) r`,
@@ -118,6 +123,43 @@ const estimate = (r: TicketRelay) => { assert.ok(r.state === "ready" && r.view =
 
 test.beforeEach(async () => {
   await flag("repair_approvals", true); await flag("vendor_dispatch", true); await flag("brand_v3", true);
+});
+
+test("MGT-150 / OWN-31: v3 readers agree on the assigned contact even when ticket and job text disagree", async () => {
+  const assigned = randomUUID();
+  const name = "Assigned Vendor";
+  const stale = "Stale Vendor Text";
+  await db.query("INSERT INTO public.contacts(id,org_id,is_vendor,display_name) VALUES($1,$2,true,$3)", [assigned, ORG_ID, name]);
+  const cases = [
+    { fixture: await fixture(600000, assigned), expected: name },
+    { fixture: await fixture(600000, null), expected: null },
+  ];
+  for (const { fixture: { ticket } } of cases) {
+    await db.query("UPDATE public.maintenance_tickets SET vendor_name=$3 WHERE org_id=$1 AND id=$2", [ORG_ID, ticket, stale]);
+  }
+  const ownerView = await ownerHomeEstimates(owner);
+  assert.equal(ownerView.status, "ready");
+  for (const { fixture: { ticket }, expected } of cases) {
+    for (const viewer of [admin, maintenance]) {
+      const relay = await loadTicketRelay(viewer, ticket);
+      assert.equal(relay.state, "ready");
+      assert.deepEqual(relay.relay.nodes?.find(node => node.party === "v")?.subs,
+        [{ kind: "name", text: expected ?? "—" }]);
+      assert.doesNotMatch(JSON.stringify(relay), /Stale Vendor Text|陳師傅/);
+    }
+    assert.equal(ownerView.rows.find(row => row.ticketId === ticket)?.vendor, expected);
+    assert.equal((await ticketDetail(admin, ticket, true))?.ticket.assigned_vendor_name, expected);
+  }
+  const legacyPending = await ownerPending(owner);
+  await flag("brand_v3", false);
+  for (const { fixture: { ticket } } of cases) {
+    assert.deepEqual(await loadTicketRelay(admin, ticket), { state: "off" });
+    assert.equal((await ticketDetail(admin, ticket))?.ticket.vendor_name, stale);
+    const legacyRow = legacyPending.find(row => row.ticket_id === ticket);
+    assert.ok(legacyRow);
+    assert.equal("vendor_name" in legacyRow, false);
+    assert.deepEqual((await ownerPending(owner)).find(row => row.ticket_id === ticket), legacyRow);
+  }
 });
 
 test("MGT-150-AC4 real R5: owner sent the estimate back → 管 重新估價 pill and the lead with the deciding owner's name", async () => {

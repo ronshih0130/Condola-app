@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
 export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "esign_document_checked"] as const;
 export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
-export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded"] as const;
+export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded", "vendor_case_reopened"] as const;
 export type B120CenterKind = (typeof B120_CENTER_KINDS)[number];
 export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | "m176_payee_changed" | EsignCenterKind | B120CenterKind;
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };

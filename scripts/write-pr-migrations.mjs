@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231090000_rm_reopen.sql": {
+    addOnly: false,
+    reason: "Spec-Change: CoS 2026-12-11 RM-REOPEN bell and expired-link rulings (a) and (b). MGT-146-AC3/4/5, VEN-29-AC2/5 and PLT-55-AC5. MD5-pinned B097, B120/F1 and B064 changes use the existing center and delivery paths for the initial reopen. A private deferred dispatch trigger admits a bell-only event for a same-contact post-reopen job and preserves one immutable event per completion. The staff reader reports link availability and the vendor reader returns the latest eligible reopen with the property timezone. Keeps the shared B-062 source hook, the tenant visit logic and existing function ACLs. No backfill, flag activation or new outbound sender.",
+  },
   "supabase/migrations/20261229090000_b120_f1_bell_center.sql": {
     addOnly: false,
     reason: "B120-F1 / PLT-55-AC5, OWN-29 and J7.5 (Design 2026-12-09): replace hash-pinned private b120_bell_emit to remove outbound flag from center admission; VEN-16 late B026 claim: hash-pinned b120_recipient_current allows an originally NULL-principal dispatch bell only through the current B064-authorized same job/account, never for outbound; after B026 rebind the replacement must claim and receive explicit job-link correction. Preserve brand, source, actor and job checks, private ACL, payment bell ownership, delivery-row/epoch gates and immutable snapshots. No backfill, flag activation or outbound admission/eligibility change.",
@@ -21,6 +25,10 @@ const added = {
   "supabase/migrations/20261229120000_calc1_owner_direct_rent.sql": {
     addOnly: false,
     reason: "CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2): one nullable bigint column owner_statements.direct_rent_minor with a new CHECK (>= 0), so not add-only by the header rule; every existing row is NULL and passes it holding a newly issued original's informational 屋主直收 rent; NULL for historical rows (unknown, never backfilled); not part of the closing CHECK; no grants, functions or data changes.",
+  },
+  "supabase/migrations/20261230090000_b062_owner_payments.sql": {
+    addOnly: false,
+    reason: "B-062 O-PAY S1 / OWN-38-AC1…AC9 (MGT-176-AC3, MGT-169-AC1…AC4): replaces app.b010_emit_quiet_rejection(uuid,uuid) for the selected collecting owner and immutable rejection actor capture, and app.b120_source_hook() to skip handoff for the admitted quiet owner confirmation (AC6); ALTER TABLE app.b010_payment_contexts adds the payment-specific quiet marker. New scoped gateways, private RLS actor table and owner_proxy_confirm flag seeded OFF. No backfill, flag activation or outbound.",
   },
   "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
     addOnly: false,
