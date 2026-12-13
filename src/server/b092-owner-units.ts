@@ -1,9 +1,10 @@
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
-import { FlowError, logServerError } from "./errors";
+import { readOwnerSnapshot } from "./read-retry";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
+export { sqlDenied } from "./read-retry";
 
 /**
  * B-092 OWN-UNITS (OWN-33-AC1/AC4, RO-UNITS; OQ-095). One admitted SQL snapshot per read: the gateway repeats
@@ -23,10 +24,6 @@ export type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc };
 const str = (v: unknown): v is string => typeof v === "string";
 const uuid = (v: unknown): v is string => str(v) && isUuid(v);
 const minor = (v: unknown) => v === null || (str(v) && /^(0|[1-9][0-9]{0,18})$/.test(v));
-export function sqlDenied(error: unknown): boolean {
-  const e = error as { code?: unknown; cause?: { code?: unknown } } | null;
-  return e?.code === "42501" || e?.cause?.code === "42501";
-}
 
 /** Strict parse: any unexpected shape is a read failure, never a guessed row. */
 export function parseOwnerUnits(value: unknown): OwnerUnitRow[] {
@@ -58,10 +55,10 @@ export async function admit(input: Session, deps: Deps): Promise<Session | { sta
 
 /** OWN-33-AC1/AC4: one line per authorised unit or room; unauthorised spaces are absent. */
 export async function ownerUnits(input: Session, deps: Deps = {}): Promise<OwnerUnits> {
-  try {
+  return readOwnerSnapshot<OwnerUnits>("b092_owner_units", async options => {
     const session = await admit(input, deps);
     if ("state" in session) return session;
-    return await (deps.transaction ?? svc)(session.userId, async client => {
+    return (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       await client.query("SET LOCAL lock_timeout = '1s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
@@ -69,10 +66,6 @@ export async function ownerUnits(input: Session, deps: Deps = {}): Promise<Owner
         "SELECT app.b092_owner_units($1::uuid,$2::uuid,$3::text,$4::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId])).rows[0];
       return { state: "ready" as const, rows: parseOwnerUnits(row?.result) };
-    }, { isolation: "repeatable read" });
-  } catch (error) {
-    if (sqlDenied(error) || (error instanceof FlowError && error.key === "errors.forbidden")) return { state: "forbidden" };
-    logServerError("b092_owner_units", error);
-    return { state: "unavailable" };
-  }
+    }, options);
+  });
 }

@@ -273,13 +273,13 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
   });
 }
 
-async function rollBack(client: Client, error: unknown): Promise<never> {
+async function rollBack(client: Client, error: unknown, errorLog?: SvcOptions["errorLog"]): Promise<never> {
   try {
     await client.query("ROLLBACK");
   } catch (rollbackError) {
     logServerError("rollback", rollbackError);
   }
-  throw mapDbError(error);
+  throw mapDbError(error, errorLog);
 }
 
 /**
@@ -288,7 +288,11 @@ async function rollBack(client: Client, error: unknown): Promise<never> {
  * that those flows are server-side. Callers must authorize first.
  */
 /** service_role transaction on a connection the caller already holds. */
-export type SvcOptions = { isolation?: "read committed" | "repeatable read"; readOnly?: boolean };
+export type SvcOptions = {
+  isolation?: "read committed" | "repeatable read"; readOnly?: boolean;
+  /** The caller logs the final mapped error once across read retries. */
+  errorLog?: "caller";
+};
 
 /**
  * BEGIN statement for svcOn. Read-only defaults to REPEATABLE READ (one snapshot); an explicit
@@ -320,7 +324,7 @@ export async function svcOn<T>(client: Client, userId: string | null, fn: (clien
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    return rollBack(client, error);
+    return rollBack(client, error, options?.errorLog);
   }
 }
 
