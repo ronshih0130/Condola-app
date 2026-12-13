@@ -1,3 +1,4 @@
+import { checkedVendorBytes, readVendorAttachment, vendorJsonRows } from "./vendor-document-bytes";
 import type { Client } from "pg";
 import { recordAudit, svcAuditScope } from "./audit-write";
 import { many, one } from "./db";
@@ -68,9 +69,13 @@ export async function updateVendorFixedDataOn(client: Client, access: Access, in
     if (access.profile.kind !== "business" || !input.seal || !["image/png", "image/jpeg"].includes(input.seal.mimeType)) throw new FlowError("errors.required");
     seal = { bytes: decodeDocumentAttachment(input.seal.base64, input.seal.mimeType), mimeType: input.seal.mimeType };
   } else seal = await vendorProfileSealOn(client, access);
-  const sealReference = seal ? await one<{ id: string; sha256: string }>(client,
-    "SELECT * FROM app.b025_store_profile_seal($1,$2,$3,$4,$5)",
-    [access.orgId, access.grantId, next.id, seal.mimeType, Buffer.from(seal.bytes)]) : undefined;
+  type SealReference = { id: string; sha256: string };
+  let sealReference: SealReference | undefined;
+  if (seal) {
+    const staged = await checkedVendorBytes(client, seal.bytes);
+    sealReference = await one<SealReference>(client, `SELECT * FROM app.b025_store_profile_seal($1,$2,$3,$4,(${staged}))`,
+      [access.orgId, access.grantId, next.id, seal.mimeType]);
+  }
   const snapshot = { confirmation_method: "document_token", seal: sealReference };
   const updated = await client.query(`UPDATE vendor_profiles SET display_name=$3,business_name=$4,representative_name=$5,
     phone_e164=$6,address=$7,current_version=current_version+1,updated_at=clock_timestamp()
@@ -92,22 +97,22 @@ export async function attachVendorPaperScanOn(client: Client, access: Access, in
   await pinScope(client, access);
   if (!uuid(input.documentId) || !uuid(input.requestId)) throw new FlowError("errors.required");
   const bytes = decodeDocumentAttachment(input.base64, input.mimeType);
-  const result = await one<{ id: string }>(client, "SELECT app.b025_attach_paper_scan($1,$2,$3,$4,$5,$6)::text AS id",
-    [access.orgId, access.grantId, input.documentId, input.requestId, input.mimeType, Buffer.from(bytes)]);
+  const staged = await checkedVendorBytes(client, bytes);
+  const result = await one<{ id: string }>(client, `SELECT app.b025_attach_paper_scan($1,$2,$3,$4,$5,(${staged}))::text AS id`,
+    [access.orgId, access.grantId, input.documentId, input.requestId, input.mimeType]);
   await audit(client, access, "vendor_paper_scan_attach", result.id, { documentId: input.documentId });
   return result;
 }
 
 export async function readVendorPaperScanOn(client: Client, access: Access, id: string) {
   if (!uuid(id)) throw new FlowError("errors.notFound");
-  const row = await one<{ bytes: Buffer; mime_type: string; sha256: string }>(client,
-    "SELECT * FROM app.b025_read_paper_scan($1,$2,$3)", [access.orgId, access.grantId, id]);
+  const row = await readVendorAttachment(client, access.orgId, access.grantId, { scanId: id });
   if (await sha256(row.bytes) !== row.sha256) throw new Error("vendor_document_integrity_failure");
   return row;
 }
 
 export async function vendorDocumentHistoryOn(client: Client, access: Access) {
-  const rows = await many<{
+  const rows = await vendorJsonRows<{
     id: string; status: "issued" | "voided"; snapshot: {
       document: VendorDocument; profileVersionId: string | null;
       issuer: { display_name: string; business_name: string | null; representative_name: string | null; phone_e164: string; address: string | null };
