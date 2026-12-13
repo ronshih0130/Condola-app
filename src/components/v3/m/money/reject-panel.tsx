@@ -19,10 +19,12 @@ import type { RejectReportResult } from "../../../../server/b169-reject";
  * report the tenant just changed shows the approved Q39 line. Success leaves for the month page with the toast flag.
  */
 export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, closeHref, doneHref, raceLine, confirmLabel, cancelLabel,
-  confirmAction, submit = rejectReportAction }: {
+  confirmAction, proxy = false, proxyOwnerContactId, submit = rejectReportAction }: {
   locale: Locale; title: string; details: React.ReactNode; paymentId: string; returnTo: string; closeHref: string; doneHref: string;
   /** 「租客已修改此筆回報，請重新整理後查看。」 (i_pay_changed_by_tenant), passed in so the dictionary stays on the server. */
   raceLine: string; confirmLabel: string; cancelLabel: string;
+  proxy?: boolean;
+  proxyOwnerContactId?: string;
   confirmAction: (formData: FormData) => void | Promise<void>;
   submit?: (input: unknown) => Promise<RejectReportResult>;
 }) {
@@ -63,7 +65,10 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
     {details}
     <form action={confirmAction} className="v3-ops-drawer-foot v3-r169-foot">
       <input type="hidden" name="paymentId" value={paymentId} />
+      <input type="hidden" name="confirmPanel" value="1" />
       <input type="hidden" name="returnTo" value={returnTo} />
+      {proxy && <><input type="hidden" name="proxyOwnerConfirmed" value="true" />
+        <input type="hidden" name="proxyOwnerContactId" value={proxyOwnerContactId} /></>}
       <button ref={opener} type="button" className="btn txt v3-r169-reject" data-testid="reject-report" onClick={toReject}>{c.reject}</button>
       <span className="v3-r169-end">
         <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{cancelLabel}</Link>

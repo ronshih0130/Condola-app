@@ -9,6 +9,7 @@ const copy = {
     doneTitle: "回報完工",
     afterPhotos: "處理後照片",
     atLeastOne: "至少一張",
+    beforeOptional: "處理前照片（選填）",
     note: "說明（選填）",
     closeLine: "送出就結案，租客會看到「已完成」。{company} 7 天內可以重開。",
     submit: "送出完工",
@@ -21,8 +22,9 @@ const copy = {
     doneTitle: "Report completion",
     afterPhotos: "After photos",
     atLeastOne: "At least one",
+    beforeOptional: "Before photos (optional)",
     note: "Notes (optional)",
-    closeLine: "Sending closes the job and the tenant sees \"Completed\". {company} can reopen it within 7 days.",
+    closeLine: "Sending closes the work order and the tenant sees \"Completed\". {company} can reopen it within 7 days.",
     submit: "Send completion",
     cancel: "Cancel",
     timeTitle: "Set a time",
@@ -31,3 +33,27 @@ const copy = {
 } as const;
 export type VendorCloseCopy = (typeof copy)["zh-TW"] | (typeof copy)["en"];
 export function vendorCloseCopy(locale: Locale): VendorCloseCopy { return copy[locale]; }
+
+// RM-REOPEN (screens row 989); separate from the existing RV-DONE/RV-TIME keys.
+const reopenCopy = {
+  "zh-TW": {
+    // RM-REOPEN, screens row 989 (MGT-146-AC5).
+    reopen: "重開",
+    reopenDays: "還有 {n} 天可以重開",
+    reopenTitle: "重開本案",
+    reopenReason: "原因",
+    reopenPrivacy: "師傅看得到原因，租客看不到。",
+    reopenConfirm: "確定重開",
+    reopenExpired: "結案超過 7 天，要再修請新增報修。",
+  },
+  en: {
+    reopen: "Reopen",
+    reopenDays: "{n} days left to reopen",
+    reopenTitle: "Reopen this work order",
+    reopenReason: "Reason",
+    reopenPrivacy: "The technician can see the reason; the tenant cannot.",
+    reopenConfirm: "Confirm reopening",
+    reopenExpired: "This work order closed more than 7 days ago. Create a new maintenance request if more work is needed.",
+  },
+} as const;
+export function staffReopenCopy(locale: Locale) { return reopenCopy[locale]; }

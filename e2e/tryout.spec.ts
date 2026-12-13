@@ -42,12 +42,15 @@ for (const locale of locales) {
     await expect(page.getByTestId("env-banner")).toBeVisible();
     await page.goto(`/api/demo/locale?set=${locale.code}&next=/m/properties/new`);
     await expect(page.getByTestId("property-name")).toHaveValue("");
-    await expect(page.getByTestId("owner-name")).toHaveValue("");
+    // #477 (f200e2ce): owner fields appear only after an owner choice.
+    await expect(page.getByTestId("owner-name")).toHaveCount(0);
     await expect(page.getByTestId("room-0-label")).toHaveValue("");
     await expect(page.getByTestId("room-0-type")).toHaveValue("");
     await expect(page.getByTestId("room-0-rent")).toHaveValue("");
-    await expect(page.getByTestId("property-name")).toHaveAttribute("placeholder", /.+/);
-    await expect(page.getByTestId("room-0-rent")).toHaveAttribute("placeholder", /.+/);
+    // Spec-Change: UX 12/07 follow-up — Design removes value-like placeholders (#485 follow-up)
+    await expect(page.getByTestId("property-name")).not.toHaveAttribute("placeholder");
+    // Spec-Change: UX 12/07 follow-up — Design removes value-like placeholders (#485 follow-up)
+    await expect(page.getByTestId("room-0-rent")).not.toHaveAttribute("placeholder");
     if (locale.code === "zh-TW") {
       await page.screenshot({ path: "../e2e-artifacts/property-wizard-empty.png", fullPage: true });
     }
@@ -58,6 +61,7 @@ for (const locale of locales) {
     await page.getByTestId("property-street").fill(locale.code === "en" ? "Songde Rd" : "松德路");
     await page.locator("input[name=number]").fill("100");
     await page.getByText(locale.newOwner, { exact: true }).click();
+    await expect(page.getByTestId("owner-name")).toHaveValue("");
     await page.getByTestId("owner-name").fill("試用屋主");
     await page.getByTestId("owner-phone").fill("+886912300001");
     await page.getByTestId("wizard-next").click();
@@ -79,6 +83,8 @@ for (const locale of locales) {
     for (const index of [0, 1, 2]) await expect(page.getByTestId(`room-${index}-type`)).toHaveValue("suite");
     await expect(page.locator(".steps")).not.toContainText("✓.");
     await page.getByTestId("wizard-next").click();
+    // Spec-Change: UX review 12/07 item (d) — 分攤方式 must be chosen; owner pays keeps the tryout free of electricity charges.
+    await page.getByTestId("property-split").selectOption("owner");
     await page.getByTestId("submit-property").click();
     await expect(page.getByRole("heading", { name: "松德試用" })).toBeVisible();
     await expect(page.getByTestId("meter-number-prompt")).toBeVisible();

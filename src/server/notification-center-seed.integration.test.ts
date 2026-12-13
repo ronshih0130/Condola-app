@@ -177,6 +177,9 @@ test("synthetic absence of 100214, 100215 and optional 100217 tables remains res
   await db.query(`DROP TABLE IF EXISTS app.b011_evidence_assets`);
   await db.query(`DROP TABLE IF EXISTS app.b011_settlement_upload_intents`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_lines`);
+  // Spec-Change: J3.2 C (MGT-169-AC6 Deposit Q6, hub 106545cd): app.j32_receipt_write_core takes the settlement
+  // record row type, so it depends on the table; remove it with the table in this synthetic-absence probe.
+  await db.query(`DROP FUNCTION IF EXISTS app.j32_receipt_write_core(uuid,public.leases,app.deposit_receipts,app.deposit_settlement_records,uuid,uuid,int,date,bigint,text,uuid,uuid,text,bigint,numeric,text,uuid,uuid)`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_records`);
   await db.query(`DROP TABLE app.handover_gc_attempts,app.handover_gc_tombstones,app.handover_version_attachments,app.handover_replies,app.handover_attachments,app.handover_upload_intents,app.handover_versions,app.handover_records`);
   assert.equal((await db.query(`SELECT to_regclass('app.handover_records') IS NULL AND to_regclass('app.b028_center_events') IS NULL AS ok`)).rows[0].ok,true);

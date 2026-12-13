@@ -25,7 +25,7 @@ const copy = {
     vendorTab: "Payments",
     vendorStatus: "Awaiting payment",
     vendorListTitle: "Awaiting payment",
-    vendorEmpty: "No open jobs and nothing awaiting payment. No app to download: this web page is all you need.",
+    vendorEmpty: "No open work orders and nothing awaiting payment. No app to download: this web page is all you need.",
     vendorListEmpty: "No payments awaited yet",
   },
 } as const;

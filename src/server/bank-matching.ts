@@ -1,3 +1,4 @@
+import { mapDbError } from "./errors";
 import { recordStoredFileUsage, withUsageTransaction } from './usage-events';
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { assertCustomAuthorityOn, customAuthorityAllowsOn } from "./b017-custom-role-governance";
@@ -14,6 +15,13 @@ import { bankMatchBasis } from "../lib/bank-match-basis";
 import type { Session } from "./types";
 
 const fail = () => new Error("Bank matching unavailable");
+export function mapBankMatchingError(error: unknown): Error {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "J3201" || code === "J3203") return mapDbError(error);
+  const failure = fail();
+  if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });
+  return failure;
+}
 async function authorize(client: Client, session: Session, write: boolean): Promise<boolean> {
   if (session.kind !== "staff" || !can(session,"bank.reconcile") || session.needsSandbox) return false;
   if (!await customAuthorityAllowsOn(client,session,"bank.reconcile")) return false;
@@ -39,10 +47,7 @@ async function operation<T>(session: Session, write: boolean, fn: (client: Clien
       await client.query("ROLLBACK");
       // B-117 (design note r3 §3.4): the public failure stays fail(); the SQLSTATE rides along, non-enumerable and never
       // serialized, so retryPaymentRowBusy can tell a held payment row (55P03) from any other failure after the rollback.
-      const failure = fail();
-      const code = (error as { code?: unknown } | null)?.code;
-      if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });
-      throw failure;
+      throw mapBankMatchingError(error);
     }
   });
 }
@@ -120,6 +125,7 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
   }
   if (isUuid(input.bankId)) input = {...input,bankId:input.bankId.toLowerCase()};
   if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};
+  if (isUuid(input.suggestionId)) input = {...input,suggestionId:input.suggestionId.toLowerCase()};
   const digest = bankDecisionDigest({...input,reason});
   return retryPaymentRowBusy(() => operation(session,true,async (client) => {
     if (requestId) {
@@ -174,7 +180,7 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
       if (Number(payment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor),0)) throw fail();
       if (resultEnabled && !await lockPaymentResultContext(client,session,payment.lease_id)) throw fail();
       await client.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now(),bank_transaction_id=$3 WHERE org_id=$4 AND id=$1`,[payment.id,session.userId,input.bankId,session.orgId]);
-      await allocateAndLedger(client,payment,session.userId,invoices);
+      await allocateAndLedger(client,payment,session.userId,invoices,session.role ?? session.kind);
       if (resultEnabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'bank_match')`,[payment.id]);
       const source=resultEnabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
       await finalizePaymentCenter(client,center,source);

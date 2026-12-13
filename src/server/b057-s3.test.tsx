@@ -11,6 +11,8 @@ import { LeasePanelDrawer } from "../components/v3/m/leases/lease-panel";
 import { nextLeaseGapRequestId } from "../components/v3/m/leases/lease-gap-request";
 import type { LeasesResult } from "./b3-leases";
 import type { Session } from "./types";
+import { emptyActionAllowed, emptyPageAction } from "../lib/empty-cta";
+import type { PermKey } from "./perms";
 
 // B-057 S3 (MGT-113-AC1…AC7, MGT-112-AC1/AC3/AC4; Round 10 Q15/Q17/Q61; design note §5). Synthetic data only.
 const requireHere = createRequire(import.meta.url);
@@ -34,15 +36,19 @@ const list: Extract<LeasesResult, { state: "ready" }> = { state: "ready", q: "a"
   { id: id(1), tenant: "Synthetic A", place: "Unit 1", status: "active", endDate: "2027-01-01", endingSoon: false },
   { id: id(2), tenant: "Synthetic B", place: "Unit 2", status: "active", endDate: "2026-12-01", endingSoon: true },
 ] };
-test("S3 R3-LIST: lead 「有 {n} 份租約，{k} 份還要補資料。」, 待補資料 + 補資料 on gap rows, rows open the drawer keeping search and page", () => {
-  const html = renderToStaticMarkup(<LeasesView data={list} locale="zh-TW" params={{ q: "a", page: "2" }} ops gaps={{ k: 2, ids: [id(1)] }} />);
-  assert.ok(html.includes("有 12 份租約，2 份還要補資料。"));
-  assert.ok(anchors(html).some(([href, label]) => href === `/m/leases?q=a&page=2&lease=${id(1)}` && label === "補資料"));
-  assert.ok(anchors(html).some(([href, label]) => href === `/m/leases?q=a&page=2&lease=${id(2)}` && label === "查看"));
-  assert.ok(html.includes("待補資料")); assert.equal(solid(html), 0);
-  // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5: shared tag marker.
-  const badges = [...html.matchAll(/<span class="v3-leases-badges">(.*?)<\/span><\/td>/g)].map(m => (m[1].match(/v3-leases-badge"|data-manager-status=/g) ?? []).length);
-  assert.ok(badges.every(n => n >= 1 && n <= 2), "1–2 statuses");
+test("MGT-175 R3-LIST: summary, one status, no 查看 or 補資料 row buttons, drawer keeps tab and search; OFF unchanged", () => {
+  const html = renderToStaticMarkup(<LeasesView data={{state:"mgt175",list:{state:"ready",accountant:false,phone:false,money:true,manage:true,clickable:true,canConfirm:false,month:"2026-12",rows:[
+    {id:id(1),name:"Synthetic A",place:"Unit 1",turn:"mine",status:"gap",endDate:"2027-01-01"},
+    {id:id(2),name:"Synthetic B",place:"Unit 2",turn:"rest",status:"active",endDate:"2027-12-01"},
+  ]}}} locale="zh-TW" params={{q:"a",tab:"mine"}} ops />);
+  // Spec-Change: MGT-175-AC3 replaces the gap lead.
+  assert.ok(html.includes("有 2 份租約，1 份待你處理。"));
+  // Spec-Change: MGT-175-AC1/AC3 — row link opens R3-PANEL, no old buttons.
+  assert.ok(html.includes(`href="/m/leases?q=a&amp;tab=mine&amp;lease=${id(1)}"`));
+  assert.doesNotMatch(html,/>查看<|>補資料</);
+  // Spec-Change: MGT-175-AC1 one pill per projection.
+  assert.equal((html.match(/data-testid="mgt175-status"/g)??[]).length,2);
+  assert.ok(html.includes("待補資料")); assert.equal(solid(html),0);
   const off = renderToStaticMarkup(<LeasesView data={list} locale="zh-TW" params={{}} />);
   assert.ok(!off.includes("待補資料") && !off.includes("份還要補資料")); assert.ok(anchors(off).some(([href]) => href === `/m/leases/${id(1)}`));
 });
@@ -114,9 +120,11 @@ test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), kee
   for (const flag of [false, true]) {
     const seen: unknown[] = [];
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+      "../../../../server/mgt175-lists": {readMgt175List:async()=>{seen.push(["mgt175"]);return {state:"ready",rows:[]};}},
+      "../lists/list": {mgt175Href:(kind:string,p:unknown)=>`list:${JSON.stringify(p)}`},
       "../../../../server/b3-leases": { brandLeases: async () => ({ state: "ready", q: "a", page: 2, total: 3, filteredCount: 3, lastPage: 2, hasNext: false, rows: [{ id: id(1) }] }), brandLeasesReadOnly: async () => assert.fail(), nativeStaffRole: (s: Session) => s.role },
       "../../../../server/errors": { FlowError, logServerError: () => {} },
-      "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
+      "../../../../server/onboarding-progress": { readSetupStep: async () => ({ permissions: [], unmappedEntryOk: true, customAuthority: false }) },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
       "./leases": { LeasesView: ({ panel, gaps }: { panel: React.ReactNode; gaps: unknown }) => { seen.push(["view", gaps]); return <div>{panel}</div>; },
         leasesHref: (i: unknown) => `list:${JSON.stringify(i)}`, leasePanelHref: (i: unknown, l: string) => `panel:${JSON.stringify(i)}:${l}` },
@@ -128,11 +136,43 @@ test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), kee
     });
     const html = renderToStaticMarkup(await (mod.LeasesV3Page as (p: unknown) => Promise<React.ReactElement>)({ session, params: { q: "a", page: "2", lease: id(1) } }));
     if (!flag) { assert.deepEqual(seen, [["view", null]]); assert.ok(!html.includes("data-close")); continue; }
-    assert.deepEqual(seen, [["gaps", [id(1)]], ["panel", id(1)], ["view", { k: 1, ids: [id(1)] }]]);
-    assert.ok(html.includes(`data-close="list:{&quot;q&quot;:&quot;a&quot;,&quot;page&quot;:&quot;2&quot;}"`), "closing keeps search and page");
+    // Spec-Change: MGT-175-AC3 — list facts replace the separate gap read.
+    assert.deepEqual(seen, [["mgt175"], ["panel", id(1)], ["view", undefined]]);
+    // Spec-Change: MGT-175-AC1/AC3 — closing retains selected tab.
+    assert.ok(html.includes(`data-close="list:{&quot;q&quot;:&quot;a&quot;,&quot;tab&quot;:&quot;all&quot;,&quot;page&quot;:&quot;2&quot;}"`), "closing keeps search and page");
   }
 });
 
+// Spec-Change: hub f02548fa (R3-LIST amended).
+test("R3-LIST page applies the same destination admission to populated and empty lists", async () => {
+  for (const flag of [false, true]) for (const populated of [true, false]) {
+    for (const [permissions, unmappedEntryOk] of [
+      [["leases.edit", "props.view"], true], [["props.view"], true], [["leases.edit"], true], [["leases.edit", "props.view"], false],
+    ] as [PermKey[], boolean][]) {
+      const data = populated ? list : { ...list, rows: [], q: "", page: 1, total: 0, filteredCount: 0, lastPage: 1 };
+      const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+        "../../../../server/mgt175-lists": { readMgt175List:async()=>({state:"ready",accountant:false,phone:false,money:false,manage:true,clickable:true,canConfirm:false,month:"2026-12",rows:data.rows.map(r=>({id:r.id,name:r.tenant,place:r.place,status:r.status,turn:"rest"}))}) },
+        "../lists/list": {mgt175Href:()=>"/m/leases"},
+        "../../../../server/b3-leases": { brandLeases: async () => data, brandLeasesReadOnly: async () => data, nativeStaffRole: (s: Session) => s.role },
+        "../../../../server/errors": { logServerError: () => {}, FlowError: class extends Error {} },
+        "../../../../server/onboarding-progress": { readSetupStep: async () => ({ permissions, unmappedEntryOk, customAuthority: !unmappedEntryOk }) },
+        "../../../../lib/empty-cta": { emptyActionAllowed, emptyPageAction },
+        "./leases": { LeasesView },
+        "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => flag },
+        "./lease-panel": { LeasePanelDrawer: () => null },
+        "../../../../server/b3-lease-panel": { brandLeaseGaps: async () => null },
+        "../../../../server/repair-rules": { isUuid: () => false },
+      });
+      const html = renderToStaticMarkup(await (mod.LeasesV3Page as (p: unknown) => Promise<React.ReactElement>)({ session, params: {} }));
+      const allowed = permissions.length === 2 && unmappedEntryOk;
+      // Spec-Change: MGT-175-AC3 — populated v3 create button is outline.
+      const cta = new RegExp(`<a class="btn${populated ? (flag?" o":"") : " pri"}" href="/m/leases/new">建立租約</a>`);
+      if (allowed) assert.match(html, cta, "Lease list create admission not applied");
+      else assert.doesNotMatch(html, /href="\/m\/leases\/new"/);
+      assert.ok(html.includes(populated ? "Synthetic A" : "尚無租約"));
+    }
+  }
+});
 test("Codex S3 r1: gap detection and the editable list are tenant parties only (primary / co_tenant), never occupant or guarantor", () => {
   for (const sql of [LEASE_GAP_COUNT_SQL, LEASE_GAP_IDS_SQL]) assert.match(sql, /gp\.role IN \('primary','co_tenant'\)/);
   assert.match(LEASE_PARTIES_SQL, /lp\.role IN \('primary','co_tenant'\)/);

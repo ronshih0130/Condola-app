@@ -1,13 +1,15 @@
 // MGT-160 / PLT-56 S2B-G6; PR-090 a. Raw seeds bypass issuance eligibility.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import { describeInvite, provisionAcceptedLogin } from "./auth";
 import { query, withClient } from "./db";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { brand, facts, fixture, setup, v3, web, type Fixture } from "./b005-s2b-test-fixture";
-let cleanup: () => void;
+// Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
+let cleanup: () => Promise<void>;
 test.before(async()=>{ cleanup=await setup(); });
-test.after(()=>cleanup?.());
+test.after(async()=>{ await cleanup?.(); });
 
 const mutations: Record<string,(f:Fixture)=>Promise<unknown>> = {
   archive:f=>query("UPDATE contacts SET archived_at=now() WHERE id=$1",[f.contact]),
@@ -15,10 +17,46 @@ const mutations: Record<string,(f:Fixture)=>Promise<unknown>> = {
   occupant:f=>query("UPDATE lease_parties SET role='occupant' WHERE contact_id=$1",[f.contact]),
   guarantor:f=>query("UPDATE lease_parties SET role='guarantor' WHERE contact_id=$1",[f.contact]),
   deleted:f=>query("DELETE FROM lease_parties WHERE contact_id=$1",[f.contact]),
-  nullLease:f=>query("UPDATE invitations SET lease_id=NULL WHERE id=$1",[f.id]),
   wrongLease:async f=>{ const id=(await query("SELECT id FROM leases WHERE org_id=$1 AND id<>$2 LIMIT 1",[ORG_ID,f.lease])).rows[0].id; await query("UPDATE invitations SET lease_id=$2 WHERE id=$1",[f.id,id]); },
 };
+// Spec-Change: MGT-172 (tenant invitations always carry exactly one target)
+async function preLeaseTarget(f: Fixture) {
+  const property = randomUUID(), unit = randomUUID(), room = randomUUID();
+  await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'S2B synthetic','TW','TWD','Asia/Taipei')",[property,ORG_ID]);
+  await query("INSERT INTO units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'U','by_room')",[unit,ORG_ID,property]);
+  await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')",[room,ORG_ID,unit]);
+  await query("DELETE FROM lease_parties WHERE contact_id=$1",[f.contact]);
+  await query("UPDATE invitations SET lease_id=NULL,target_room_id=$2 WHERE id=$1",[f.id,room]);
+}
+async function roomFlag(on: boolean) {
+  await query("UPDATE platform_settings SET value=$1 WHERE key='room_invite_v1'",[{enabled:on,allowed_org_ids:on?[ORG_ID]:[]}]);
+  await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('room_invite_v1',$2::boolean) WHERE id=$1",[ORG_ID,on]);
+}
 for(const version of [false,true]) {
+  test(`MGT-160 PLT-56 S2B-G6 ${version?"v3":"v2"} tenant nullLease: MGT-172 AC2 OFF denies, ON joins`,async()=>{
+    await brand(version);
+    await roomFlag(false);
+    const f=await fixture(); await preLeaseTarget(f);
+    const before=await facts(f);
+    assert.equal((await describeInvite(f.token)).state,"ready","P3 keeps ready presentation");
+    assert.deepEqual(await web(f),{ok:false,error:"invalid",kind:"tenant"});
+    assert.deepEqual(await facts(f),before,"OFF refusal is write-free");
+    if(version) {
+      assert.deepEqual(await v3(f),{kind:"redirect",to:`/accept/${f.token}?mode=create`});
+      assert.deepEqual(await facts(f),before,"v3 OFF refusal is write-free");
+    }
+    try {
+      await roomFlag(true);
+      if(version) assert.equal((await v3(f)).kind,"session");
+      else assert.equal((await web(f)).ok,true);
+      const joined=await facts(f);
+      assert.equal(joined.invitation.status,"accepted");
+      assert.ok(joined.contact.user_id);
+      assert.equal(joined.invitation.lease_id,null);
+      assert.equal(joined.secrets,0);
+      assert.equal((await query("SELECT count(*)::int AS n FROM lease_parties WHERE contact_id=$1",[f.contact])).rows[0].n,0);
+    } finally { await roomFlag(false); }
+  });
   for(const [name,mutate] of Object.entries(mutations)) test(`MGT-160 PLT-56 S2B-G6 ${version?"v3":"v2"} tenant ${name}`,async()=>{
     await brand(version);
     const f=await fixture(); await mutate(f);
@@ -106,4 +144,17 @@ test("MGT-160 PLT-56 S2B-G6 ineligible login precedes actual wrong password",asy
   const before=await facts(f);
   assert.deepEqual(await web(f,"WrongLocalPass903"),{ok:false,error:"invalid",kind:"tenant"});
   assert.deepEqual(await facts(f),before);
+});
+
+test("#324 co-tenant opt-in OFF: web accept leaves the synthetic invite and contact unchanged", async () => {
+  await brand(true);
+  const f = await fixture();
+  await query(`UPDATE organizations SET feature_flags=feature_flags-'cotenant_portal_invite' WHERE id=$1`, [ORG_ID]);
+  try {
+    const before = await facts(f);
+    assert.deepEqual(await web(f), { ok:false,error:"invalid",kind:"tenant" });
+    assert.deepEqual(await facts(f), before);
+  } finally {
+    await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  }
 });

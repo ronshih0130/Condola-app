@@ -12,6 +12,7 @@ export type ReceiptRow = {
   voidReason: string | null; amountMinor: string; receivedOn: string;
   method: ReceiptForm["method"]; proofId: string | null; createdBy: string; createdAt: string;
   actorName?: string | null;
+  sourceInvoiceId?: string | null;
 };
 export type ReceiptView = {
   status: "ready"; amountMinor: string; agreedMinor: string; currency: string;
@@ -25,9 +26,21 @@ const day = (date: string) => topupDay(date.slice(0, 10));
 const actor = (row: ReceiptRow) => row.actorName ?? "";
 const canRecord = (state: string) => ["pending_signature", "active", "ended", "terminated"].includes(state);
 
+export function receiptSourceLabel(row: Pick<ReceiptRow, "sourceInvoiceId">) {
+  return row.sourceInvoiceId ? "來自第一期帳單" : null;
+}
+
 export function receiptConflictMessage(rows: ReceiptRow[]) {
   const name = rows.at(-1)?.actorName?.trim();
   return name ? `${name}剛才修改了押金紀錄。請先查看最新內容，你尚未儲存的修改會保留。` : "狀態已變更，請重新整理。";
+}
+
+/** B-135(b) PR 3 (CoS 2026-12-05): no custodian resolves for a new deposit. An admin can set it (link to 金流設定);
+ * a manager or accountant is told to ask an admin, with no link to a page they cannot change. */
+export function CustodianMissing({ propertyId, canSet }: { propertyId: string | null; canSet: boolean }) {
+  // CoS 12/05: the page's blocking-alert banner (as the conflict refusal), not body text; the link never splits.
+  return <div className="v3-topup-warn" role="alert" data-testid="deposit-custodian-missing">{canSet ? copy.custodianMissingAdmin : copy.custodianMissingStaff}
+    {canSet && propertyId && <> <Link className="deposit-custodian-link" href={`/m/properties/${propertyId}/financial`}>{copy.custodianSettings}</Link></>}</div>;
 }
 
 export function receiptHeads(rows: ReceiptRow[]) {
@@ -66,6 +79,7 @@ export function DepositView({ initial, leaseId }: Props) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState(false);
+  const [custodian, setCustodian] = useState<{ propertyId: string | null; canSet: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
   const sheetRef = useRef<HTMLElement>(null);
@@ -97,11 +111,11 @@ export function DepositView({ initial, leaseId }: Props) {
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const amount = row ? money(row.amountMinor).replace(/^[^\d]+/, "").replace(/,/g, "") : "";
     setDraft({ mode, row, requestId: freshId(), date: row?.receivedOn ?? "", amount, method: row?.method ?? null, reason: "", proofId: null });
-    setFile(null); proofRequest.current = null; setErrors({}); setFailure(false); setWarning(null); setToast(""); setMenu(null);
+    setFile(null); proofRequest.current = null; setErrors({}); setFailure(false); setCustodian(null); setWarning(null); setToast(""); setMenu(null);
   }
   function change(patch: Partial<Draft>) {
     setDraft(current => current && ({ ...current, ...patch, requestId: freshId() }));
-    setWarning(null); setFailure(false); setErrors({});
+    setWarning(null); setFailure(false); setCustodian(null); setErrors({});
   }
   function close() { if (!locked.current) { setDraft(null); setWarning(null); setFile(null); } }
   async function save(ack = false) {
@@ -117,7 +131,7 @@ export function DepositView({ initial, leaseId }: Props) {
     }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) return;
-    locked.current = true; setBusy(true); setFailure(false);
+    locked.current = true; setBusy(true); setFailure(false); setCustodian(null);
     try {
       // Avoid silently overwriting a newer receipt; the gateway also checks the selected receipt revision.
       // A retry after an ambiguous network failure must retain its original idempotency key.
@@ -158,6 +172,10 @@ export function DepositView({ initial, leaseId }: Props) {
         if (latest) { setConflict(latest); setWarning(null); } else setFailure(true);
         return;
       }
+      // B-135(b) PR 3: no custodian resolves for this property. Keep the draft; admins get the 金流設定 link.
+      if (result.status === "custodian_missing") {
+        setCustodian({ propertyId: typeof result.propertyId === "string" ? result.propertyId : null, canSet: result.canSet === true }); setWarning(null); return;
+      }
       if (result.status !== "saved") { setFailure(true); return; }
       setToast(draft.mode === "void" ? "已作廢此筆紀錄" : draft.mode === "correct" ? "已更正" : "已記錄收到押金");
       setDraft(null); setWarning(null); setFile(null); await refresh();
@@ -193,6 +211,7 @@ export function DepositView({ initial, leaseId }: Props) {
           return <div className="deposit-row" key={head.receiptId}>
             <div><b>{voided ? <s>{label}</s> : label} {voided ? <span className="deposit-mute">已作廢</span> : head.revision > 1 ? <span className="deposit-mute">已更正</span> : null}</b>
               <p>{current.method ? methods[current.method] + "・" : ""}{actor(original)} 記錄</p>
+              {receiptSourceLabel(head) && <p>{receiptSourceLabel(head)}</p>}
               {voided ? <p>原因：{head.voidReason}・{actor(head)} {day(head.createdAt)} 作廢</p> : head.revision > 1 && <p>原本 {money(original.amountMinor)}，{actor(head)} {day(head.createdAt)} 更正</p>}
               {group.length > 1 && <details><summary>紀錄</summary>{group.map(row => <p key={row.revision}>{day(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>)}</details>}
               {current.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(current.proofId)}>收款證明</a>}
@@ -232,6 +251,7 @@ export function DepositView({ initial, leaseId }: Props) {
           </>}
           {Object.keys(errors).length > 0 && <p role="alert">{copy.invalidFields}</p>}
           {failure && <p role="alert">{copy.saveFailed}</p>}
+          {custodian && <CustodianMissing {...custodian} />}
           {warning && <div className="v3-topup-warn" role="alert">比約定多收 {money(warning.excessMinor)}，確定嗎？</div>}
           <button type="button" className="btn pri block" disabled={!!conflict} onClick={() => void save(!!warning)}>{busy ? "儲存中…" : warning ? "仍要儲存" : failure ? "再試一次" : draft.mode === "void" ? "作廢" : "儲存"}</button>
           <button type="button" className="btn txt block" onClick={warning ? () => setWarning(null) : close}>{warning ? "改金額" : "取消"}</button>

@@ -1,3 +1,4 @@
+import { FlowError } from "@/server/errors";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { decideBankMatch, importBankFile } from "@/server/bank-matching";
@@ -21,5 +22,5 @@ export async function POST(request: Request) {
     if (!body || (body.decision !== "match" && body.decision !== "reject") || typeof body.bankId !== "string" || typeof body.reason !== "string") return Response.json({ok:false},{status:400});
     const result = await decideBankMatch(session,{bankId:body.bankId,decision:body.decision,reason:body.reason,paymentId:typeof body.paymentId === "string" ? body.paymentId : undefined,suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined,...(typeof body.requestId === "string" ? {requestId:body.requestId} : {})});
     return Response.json({ok:result === true},{status:result ? 200 : 403,headers:{"Cache-Control":"private, no-store"}});
-  } catch { return Response.json({ok:false},{status:400,headers:{"Cache-Control":"private, no-store"}}); }
+  } catch (error) { return Response.json({ok:false,...(error instanceof FlowError && ["errors.firstBillCustodianMissing", "errors.firstBillDepositReversalRefused"].includes(error.key) ? {error:error.key} : {})},{status:400,headers:{"Cache-Control":"private, no-store"}}); }
 }

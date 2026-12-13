@@ -16,16 +16,20 @@ import { staffInviteMutationAllowed } from "./b040-staff-ui-http";
 import { FlowError } from "./errors";
 import { makeT } from "../i18n";
 import { staffInviteCopy } from "../i18n/staff-invite";
+import { unitInviteGuidance } from "../i18n/lanes/unit-invite-guidance";
 import { inviteQrMatrix } from "../lib/staff-invite-qr";
 import type { Session } from "./types";
+import { Mgt175List, Mgt175ListLoading } from "../components/v3/m/lists/list";
+import type { ListData, ListKind } from "./mgt175-lists";
 
 const unitId = "10000000-1111-4000-8000-000000000001";
+const roomId = "10000000-1111-4000-8000-000000000002";
 const bindingId = "20000000-1111-4000-8000-000000000001";
 const leaseId = "30000000-1111-4000-8000-000000000001";
 const token = "A".repeat(43);
 const fixture: StaffInviteData = {
   unitId, firm: "Example Firm", place: "Example property 3F", locale: "zh-TW",
-  invite: { path: `/join/${token}`, expiresAt: "2030-11-23T10:00:00.000Z", fingerprint: "fixture" },
+  invite: null, currentLeaseId: leaseId,
   bindings: [{ id: bindingId, name: "Test Tenant", displayName: "Test LINE", method: "line", joinedAt: "2030-11-10T09:12:00.000Z", pending: true }],
   leases: [{ id: leaseId, label: "Example lease" }],
 };
@@ -51,11 +55,14 @@ test("MGT-51 / R-X-perm / FLAG-OFF: actual U0 rendering follows role × flag and
       "./perms": { can },
     });
     const page = compiled("src/app/m/units/page.tsx", {
-      "@/server/b040-staff-ui": { ...service, staffInviteEntries: async () => [{ rowId: unitId, unitId, bound: 1, expiresAt: fixture.invite!.expiresAt }] },
+      "@/server/brand-v3": { brandV3EnabledForOrg:async()=>false },
+      "@/server/mgt175-lists": { readMgt175List:async()=>assert.fail("legacy route read") },
+      "@/components/v3/m/lists/list": {Mgt175List:()=>assert.fail("legacy route render")},
+      "@/server/b040-staff-ui": { ...service, staffInviteEntries: async () => [{ rowId: unitId, unitId, bound: 1, expiresAt: null }, { rowId: roomId, unitId, bound: 1, expiresAt: null }], staffRoomInviteEntries: async () => [{ rowId: roomId, roomId, unitId, bound: 1, expiresAt: null }] },
       "@/i18n/staff-invite": { staffInviteCopy }, "@/i18n": { makeT },
       "@/server/consent-gate": { requireCurrentConsent: async () => null },
       "@/server/session": { getSession: async () => session },
-      "@/server/queries": { searchSpaces: async () => ({ rows: [{ id: unitId, kind: "whole_unit", property_id: unitId, property_name: "Example", floor: "3F" }], page: 1, total: 1, from: 1, to: 1 }) },
+      "@/server/queries": { searchSpaces: async () => ({ rows: [{ id: unitId, kind: "whole_unit", property_id: unitId, property_name: "Example", floor: "3F" }, { id: roomId, kind: "room", property_id: unitId, property_name: "Example", floor: "3F", room_label: "A" }], page: 1, total: 2, from: 1, to: 2 }) },
       "@/server/sandbox-data": { displaySampleName: (s: string) => s },
       "@/server/perms": { can }, "@/server/format": { moneyLabel: () => "" },
       "@/i18n/record-archive": { archiveCopy: () => ({ entry: "Archive" }) },
@@ -68,8 +75,59 @@ test("MGT-51 / R-X-perm / FLAG-OFF: actual U0 rendering follows role × flag and
     const allowed = flag && (role === "admin" || role === "manager");
     assert.equal(rendered.includes('data-testid="staff-invite-entry"'), allowed, `${role}/${flag}`);
     assert.equal(rendered.includes(staffInvitePath(unitId)), allowed);
+    assert.equal(rendered.includes(`/m/rooms/${roomId}/invite`), allowed);
+    assert.doesNotMatch(rendered, /Joined \d+\/4|已加入 \d+／4/);
     assert.ok(!rendered.includes(token));
+    assert.doesNotMatch(rendered, /\/join\/|data-qr|複製連結|列印邀請卡/);
   }
+});
+
+test("MGT-175 AC6: /m/units brand_v3 ON reads and renders the units list only", async () => {
+  const session = { kind: "staff", role: "manager", locale: "zh-TW", orgId: "fixture" } as Session;
+  const seen: string[] = [];
+  const data: ListData = {
+    state: "ready", accountant: false, phone: false, money: false, manage: false,
+    clickable: true, month: "2026-12", canConfirm: false,
+    rows: [{ id: roomId, name: "Synthetic MGT175 room", turn: "mine", status: "room", roomKind: "room",
+      room: { id: roomId, label: "Synthetic MGT175 room", place: "Synthetic property", leaseId: null, leaseStatus: null } }],
+  };
+  const page = compiled("src/app/m/units/page.tsx", {
+    "@/server/brand-v3": { brandV3EnabledForOrg: async (org: string) => { assert.equal(org, session.orgId); seen.push("flag"); return true; } },
+    "@/server/mgt175-lists": { readMgt175List: async (s: Session, kind: ListKind) => {
+      assert.equal(s, session); seen.push(kind); return data;
+    } },
+    "@/components/v3/m/lists/list": { Mgt175List, Mgt175ListLoading },
+    "@/components/management-empty-state": { ManagementEmptyState: () => null },
+    "@/server/consent-gate": { requireCurrentConsent: async () => { seen.push("consent"); } },
+    "@/server/session": { getSession: async () => session },
+    "@/server/queries": { searchSpaces: async () => assert.fail("flag ON legacy read") },
+    "@/server/b040-staff-ui": { staffInviteVisible: async () => assert.fail("flag ON legacy invite read") },
+    "@/server/perms": { can },
+  });
+  const render = page.default as (props: { searchParams: Promise<object> }) => Promise<React.ReactElement>;
+  const element = await render({ searchParams: Promise.resolve({ q: "Synthetic", tab: "mine" }) });
+  const children = (element.props as { children: React.ReactElement[] }).children;
+  assert.ok(children.some(c => c.type === "link" && (c.props as { href?: string }).href === "/brand/v3/mgt175.css"));
+  const suspense = children.find(c => c.type === React.Suspense);
+  assert.ok(suspense);
+  // Like B057 S4, resolve the async Server Component within Suspense before static render.
+  const inner = (suspense.props as { children: React.ReactElement }).children;
+  const body = await (inner.type as (p: unknown) => Promise<React.ReactElement>)(inner.props);
+  const globals = globalThis as typeof globalThis & { React?: typeof React };
+  const previousReact = globals.React;
+  let html: string;
+  try {
+    globals.React = React;
+    html = renderToStaticMarkup(body);
+  } finally {
+    if (previousReact === undefined) Reflect.deleteProperty(globals, "React"); else globals.React = previousReact;
+  }
+  assert.deepEqual(seen, ["consent", "flag", "units"]);
+  assert.match(html, /data-testid="v3-unit-list"/);
+  assert.match(html, /Synthetic MGT175 room/);
+  assert.ok(html.includes(`/m/units/room/${roomId}`));
+  assert.match(html, /name="tab" value="mine"/);
+  assert.doesNotMatch(html, /data-testid="space-list"/);
 });
 
 test("MGT-51 / B-017: denied custom invite permission hides U0 instead of breaking the units page", async () => {
@@ -81,34 +139,24 @@ test("MGT-51 / B-017: denied custom invite permission hides U0 instead of breaki
   assert.equal(await visible({ kind: "staff", role: "manager" } as Session), false);
 });
 
-test("MGT-39 / MGT-51: M4 status shows n/4, validity and the approved non-sending rules", () => {
+test("MGT-39 / MGT-51: M4 lease guidance without unit-link count replace unavailable cards", () => {
   const panel = html("panel");
-  assert.match(panel, /data-status[^>]*>已加入 1／4<\/span>/);
-  assert.match(panel, /si-validity[^>]*>有效到 11\/23<\/span>/);
-  assert.match(panel, /系統不會代你發送/);
-  assert.match(panel, /租客就在旁邊/);
-  assert.match(panel, /line:\/\/msg\/text\//);
-  assert.match(panel, /\/join\/••••/);
-  assert.match(html("panel", { ...fixture, invite: null }), /role="alert"/);
-  assert.doesNotMatch(html("panel", { ...fixture, invite: null }), /產生邀請|還沒邀請|這個單位還沒有邀請/);
-  assert.doesNotMatch(html("panel", { ...fixture, invite: null }), /<svg/);
+  assert.doesNotMatch(panel, /data-status|已加入 \d+／4/);
+  assert.ok(panel.includes(unitInviteGuidance["zh-TW"].pointer));
+  assert.match(panel, new RegExp(`href="/m/leases/${leaseId}"`));
+  assert.doesNotMatch(panel, /有效到|line:\/\/msg|\/join\/|<svg|複製連結|列印邀請卡/);
+  const empty = html("panel", { ...fixture, currentLeaseId: null });
+  assert.ok(empty.includes(unitInviteGuidance["zh-TW"].noLease));
+  assert.match(empty, /href="\/m\/leases\/new"[^>]*>建立租約/);
+  assert.doesNotMatch(empty, /<svg|產生邀請/);
 });
 
-test("MGT-52 / mockup unified-invite M4-Q: 完成 goes to M6 (joined tenants), and only the 已加入 chip shows", () => {
-  const out = html("qr");
-  const done = out.match(/<a[^>]*href="([^"]+)"[^>]*>完成<\/a>/);
-  assert.ok(done, "完成 link present");
-  assert.match(done[1], /\/invite\/tenants$/);
-  assert.doesNotMatch(out, /有效到/);
-  assert.doesNotMatch(out, /返回邀請面板/);
-});
-
-test("MGT-52-AC2: M4-Q at 4/4 has a grey placeholder and no scannable QR", () => {
+test("MGT-52: old QR view shows pointer without count, even at 4/4, without a scannable QR", () => {
   const full = { ...fixture, bindings: Array.from({ length: 4 }, (_, i) => ({ ...fixture.bindings[0], id: String(i) })) };
-  assert.match(html("qr", full), /aria-disabled="true"/);
-  assert.match(html("qr", full), /這個邀請已經滿了（4／4）/);
-  assert.doesNotMatch(html("qr", full), /<svg/);
-  assert.match(html("qr"), /<svg/);
+  assert.doesNotMatch(html("qr", full), /已加入 \d+／4|data-status/);
+  assert.ok(html("qr", full).includes(makeT("zh-TW")("es_DASH_C_leases")));
+  assert.doesNotMatch(html("qr", full), /<svg|data-qr|有效到/);
+  assert.doesNotMatch(html("qr"), /<svg|data-qr|返回邀請面板/);
 });
 
 test("MGT-39 / R-a4 / R-a6: all token surfaces have no-referrer, self-only scripts, and no href query contains the token", () => {
@@ -138,9 +186,9 @@ test("MGT-42 / R-b1 / R-b6: M7 never pre-ticks even matching names or previously
 
 test("MGT-39 / MGT-41: print steps, escaping of names, and joined times use approved bilingual copy", () => {
   const unsafe = { ...fixture, firm: '<script>alert("x")</script>', bindings: [{ ...fixture.bindings[0], name: '<img src=x onerror="x">' }] };
-  assert.match(html("print", unsafe), /&lt;script&gt;/);
+  assert.match(html("print", { ...unsafe, place: unsafe.firm }), /&lt;script&gt;/);
   assert.doesNotMatch(html("tenants", unsafe), /<img/);
-  assert.equal(html("print").match(/<li>/g)?.length, 3);
+  assert.doesNotMatch(html("print"), /<li>|<svg|列印邀請卡/);
   assert.match(html("tenants"), /LINE 名稱：Test LINE/);
   assert.match(html("tenants", { ...fixture, bindings: [] }), /還沒有租客加入/);
   for (const screen of ["panel", "qr", "print", "rotate", "tenants", "remove", "lease"] as const) {
@@ -169,33 +217,9 @@ test("MGT-39 / R-a4: no-referrer native forms need same-origin document Fetch Me
   assert.equal(staffInviteMutationAllowed(request({ host: base.host })), false);
 });
 
-test("M4 opening issues once, reuses the live secret, handles concurrent issuance, and never rotates", async () => {
-  for (const mode of ["missing", "existing", "concurrent", "failure"] as const) {
-    let live = mode === "existing", issued = 0;
-    const session = { kind: "staff", role: "admin", userId: "fixture", orgId: "fixture", locale: "zh-TW" } as Session;
-    const invite = { token, path: `/join/${token}`, expires_at: new Date(fixture.invite!.expiresAt) };
-    const service = compiled("src/server/b040-staff-ui.ts", {
-      "./b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s, withEffectiveAuthority: async (_c: unknown, _s: unknown, _p: unknown, fn: () => unknown) => fn() },
-      "./db": { tx: async (_user: string, fn: (c: object) => unknown) => fn({}) },
-      "./record-archive-admission": { archiveAncestry: async () => ({ propertyId: "property", unitId }) },
-      "./queries": { propertyDetail: async () => ({ property: { name: "Example" }, wholes: [{ id: unitId, label: "3F" }] }) },
-      "./id-docs": { loadFirmNoticeContact: async () => ({ name: "Example" }) },
-      "./unit-line-invite": {
-        staffCanManage, unitLineInviteOn: async () => true,
-        currentInvite: async () => live ? invite : null, listBindings: async () => [], hashInviteToken: () => "fingerprint",
-        issueInvite: async () => { issued++; if (mode !== "failure") live = true; if (["failure", "concurrent"].includes(mode)) throw new Error("synthetic issuer failure"); },
-        rotateInvite: async () => { assert.fail("opening must never rotate"); },
-      },
-    });
-    const load = service.staffInvitePage as (s: Session, id: string, view: string[]) => Promise<{ data: StaffInviteData }>;
-    if (mode === "failure") { await assert.rejects(() => load(session, unitId, [])); continue; }
-    assert.equal((await load(session, unitId, [])).data.invite?.path, `/join/${token}`);
-    assert.equal((await load(session, unitId, [])).data.invite?.path, `/join/${token}`);
-    assert.equal(issued, mode === "existing" ? 0 : 1);
-  }
-});
+// Opening/issuance regression coverage now lives in bug1-dead-join.test.tsx.
 
-test("React page uses the guarded loader and generic issuance error inside the manager layout", async () => {
+test("React page uses the guarded loader and generic loader error inside the manager layout", async () => {
   const session = { kind: "staff", role: "admin", locale: "zh-TW" } as Session;
   let consent = false;
   const deps = {

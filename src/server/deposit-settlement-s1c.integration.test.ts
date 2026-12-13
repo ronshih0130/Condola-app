@@ -170,8 +170,13 @@ test("E07 OWN-22/TEN-48: sent membership only; guarantor and occupant refuse pho
     }
   } finally { await db.query("UPDATE public.lease_parties SET role=$1 WHERE lease_id=$2 AND contact_id=$3", [lp.role, lease, lp.contact_id]); }
 });
-test("E08 MGT-107-AC7: accountant uploads/reads; maintenance and wrong org refused", async () => {
-  const f = await fixture(), i = await prepare(f, "accountant"); await verify(f, i, "accountant"); const a = await attach(f, i, "accountant");
+// Spec-Change: 1124b #320 「Split by duty」: MGT-107-AC7 as amended — a manager uploads and attaches; the accountant is refused both and still reads.
+test("E08 MGT-107-AC7: manager uploads, accountant reads (upload and attach refused); maintenance and wrong org refused", async () => {
+  const f = await fixture();
+  await assert.rejects(prepare(f, "accountant"), denied);
+  const i = await prepare(f, "manager"); await verify(f, i, "manager");
+  await assert.rejects(attach(f, i, "accountant"), denied);
+  const a = await attach(f, i, "manager");
   assert.equal(a.status, "saved");
   assert.ok(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, a.evidenceId], "accountant"));
   await assert.rejects(gw("b011_attach_evidence", attachArgs(f, i), "maintenance"), denied);
@@ -316,10 +321,11 @@ test("E08: bad pins, revoked session and suspended membership refuse evidence", 
     await db.query("UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", [sid.admin]);
     await assert.rejects(attach(f, i), denied);
   } finally { await db.query("UPDATE public.auth_sessions SET revoked_at=NULL WHERE id=$1", [sid.admin]); }
+  // Spec-Change: 1124b #320 「Split by duty」: suspend a manager (an accountant is refused prepare anyway, which would make this vacuous).
   try {
-    await db.query("UPDATE public.org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.accountant]);
-    await assert.rejects(prepare(f, "accountant"), denied);
-  } finally { await db.query("UPDATE public.org_members SET status='active' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.accountant]); }
+    await db.query("UPDATE public.org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager]);
+    await assert.rejects(prepare(f, "manager"), denied);
+  } finally { await db.query("UPDATE public.org_members SET status='active' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager]); }
 });
 test("E08: valid sandbox evidence uses sandbox rows and live membership", async () => {
   const org = randomUUID(), property = randomUUID(), unit = randomUUID(), sandboxLease = randomUUID();
@@ -359,6 +365,13 @@ test("E08/R03: custom-role OFF/ON, denied grant and NOWAIT assignment lock", asy
     await db.query("INSERT INTO app.b017_role_revisions(org_id,role_id,revision,grants,created_by) VALUES($1,$2,2,ARRAY['pay.record'],$3)", [ORG_ID, role, USERS.admin]);
     await db.query("UPDATE app.b017_roles SET current_revision=2 WHERE org_id=$1 AND id=$2", [ORG_ID, role]);
     await db.query("UPDATE app.b017_assignments SET revision=2 WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager]);
+    await db.query("COMMIT");
+    // Spec-Change: 1124b #320 「Split by duty」: a custom role with pay.record alone is refused evidence prepare; it needs leases.edit too.
+    await assert.rejects(prepare(f, "manager"), denied);
+    await db.query("BEGIN");
+    await db.query("INSERT INTO app.b017_role_revisions(org_id,role_id,revision,grants,created_by) VALUES($1,$2,3,ARRAY['pay.record','leases.edit'],$3)", [ORG_ID, role, USERS.admin]);
+    await db.query("UPDATE app.b017_roles SET current_revision=3 WHERE org_id=$1 AND id=$2", [ORG_ID, role]);
+    await db.query("UPDATE app.b017_assignments SET revision=3 WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager]);
     await db.query("COMMIT");
     await prepare(f, "manager");
     blocker = await connection();
@@ -747,7 +760,9 @@ test('MGT-168-AC3 sent version and sent link never change; correction detaches o
 test('MGT-168-AC3 role matrix, handover authority, cross-scope and OFF',async()=>{
  const {f,a}=await attachedFixture();
  for(const who of ['maintenance','tenant','owner'] as const)await assert.rejects(changeLink(f,a.evidenceId,'detach_evidence',who),denied);
- for(const who of ['admin','manager','accountant'] as const){for(const op of ['detach_evidence','restore_evidence']){const r=await changeLink(f,a.evidenceId,op,who);assert.equal(r.status,'saved');f.rev=Number(r.revision);}}
+ // Spec-Change: 1124b #320 「Split by duty」: admin and manager detach/restore; the accountant is refused both.
+ for(const op of ['detach_evidence','restore_evidence'])await assert.rejects(changeLink(f,a.evidenceId,op,'accountant'),denied);
+ for(const who of ['admin','manager'] as const){for(const op of ['detach_evidence','restore_evidence']){const r=await changeLink(f,a.evidenceId,op,who);assert.equal(r.status,'saved');f.rev=Number(r.revision);}}
  const bound=await handover(f,await source());assert.equal(bound.status,'saved');f.rev=Number(bound.revision);
  await assert.rejects(changeLink(f,bound.evidenceId,'detach_evidence','accountant'),denied);
  const d=await changeLink(f,bound.evidenceId,'detach_evidence','manager');assert.equal(d.status,'saved');f.rev=Number(d.revision);
@@ -766,4 +781,35 @@ test('MGT-168-AC3 restoring excludes stale drafts and respects pending upload re
  const correction=await gw('b011_edit_draft',[randomUUID(),lease,f.id,f.rev,'begin_correction',null,null,null,null,null,null]);assert.equal(correction.status,'saved');f.rev=Number(correction.revision);
  assert.equal((await changeLink(f,a.evidenceId,'restore_evidence')).status,'state');
  assert.equal((await db.query('SELECT count(*)::int n FROM app.deposit_settlement_evidence WHERE copied_from_evidence_id=$1',[a.evidenceId])).rows[0].n,0);
+});
+
+// Spec-Change: 1124b #320 「Split by duty」 (Ron 2026-12-02): evidence prepare/attach/detach/restore are settlement-terms edits and need leases.edit
+// at the gateways too, not only in TS. Readers, the picker and refund proofs are unchanged; the byte-upload verifier (b011_evidence_bytes) also needs leases.edit (review r2) and is bound to the preparing actor and session.
+test("1124b #320: an accountant calling app.b011_prepare_evidence_upload, b011_attach_evidence and b011_change_evidence directly is refused (42501) and writes nothing", async () => {
+  const authority = (e: unknown) => (e as { code?: string }).code === "42501" && /B017 native authority denied/.test(String((e as Error).message));
+  const f = await fixture();
+  let before = await evidenceWriteCounts();
+  await assert.rejects(gw("b011_prepare_evidence_upload", [randomUUID(), lease, f.id, f.rev, f.line, "proof.pdf", "application/pdf", 9], "accountant"), authority,
+    "split by duty: accountant evidence prepare was not refused");
+  assert.deepEqual(await evidenceWriteCounts(), before, "a refused prepare writes nothing");
+  const i = await prepare(f, "manager"); await verify(f, i, "manager");
+  before = await evidenceWriteCounts();
+  await assert.rejects(attach(f, i, "accountant"), authority, "split by duty: accountant evidence attach was not refused");
+  assert.deepEqual(await evidenceWriteCounts(), before, "a refused attach writes nothing");
+  const a = await attach(f, i, "manager");
+  assert.equal(a.status, "saved"); f.rev = Number(a.revision);
+  before = await evidenceWriteCounts();
+  await assert.rejects(changeLink(f, a.evidenceId, "detach_evidence", "accountant"), authority, "split by duty: accountant evidence detach was not refused");
+  assert.deepEqual(await evidenceWriteCounts(), before, "a refused detach writes nothing");
+  assert.equal((await db.query("SELECT detached_at FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0].detached_at, null);
+  const detached = await changeLink(f, a.evidenceId, "detach_evidence", "manager");
+  assert.equal(detached.status, "saved"); f.rev = Number(detached.revision);
+  before = await evidenceWriteCounts();
+  await assert.rejects(changeLink(f, a.evidenceId, "restore_evidence", "accountant"), authority, "split by duty: accountant evidence restore was not refused");
+  assert.deepEqual(await evidenceWriteCounts(), before, "a refused restore writes nothing");
+  assert.ok((await db.query("SELECT detached_at FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0].detached_at);
+  const restored = await changeLink(f, a.evidenceId, "restore_evidence", "manager");
+  assert.equal(restored.status, "saved");
+  // Reading stays pay.record: the accountant still opens the manager's evidence.
+  assert.ok(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, a.evidenceId], "accountant"));
 });

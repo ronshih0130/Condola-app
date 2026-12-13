@@ -4,54 +4,149 @@ import { stableStringify } from "@/idempotency";
 import { many, maybe, one } from "./db";
 import { FlowError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
-import { attributePayment, managementFeeMinor, monthBounds } from "./money";
+import { monthBounds } from "./money";
+import { attributePaymentBig, managementFeeBig, computeOwnerNet } from "./owner-net-ledger-rules";
+import { selectStatementAccountingFacts, type PreviousStatementClosing } from "./statement-opening";
 
 type Property = { property_id: string; ownership_id: string; effective_from: string; effective_to: string | null; currency: string; name: string; owner_version: string; property_version: string };
-type Payment = { id: string; property_id: string; property_name: string; version: string; status: string; paid_on: string; amount_minor: string };
-type Allocation = { id: string; version: string; amount_minor: string; invoice_id: string; invoice_version: string; invoice_status: string };
+type Payment = { id: string; property_id: string; property_name: string; version: string; status: string; paid_on: string; amount_minor: string; is_deposit: boolean };
+type Allocation = {
+  id: string; version: string; payment_id: string; paid_on: string; confirmed_at: string | null;
+  amount_minor: string; invoice_id: string; invoice_version: string; invoice_status: string;
+  prior_minor: string; history_hash: string | null; lines: Charge[];
+};
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
 type Expense = { id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null };
 type Rule = { id: string; agreement_id: string; agreement_version: string; version: string; kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null; name: string };
 export type StatementCalculation = {
   orgId: string; ownerContactId: string; start: string; end: string; currency: string;
-  properties: Property[]; payments: Array<Payment & { allocations: Array<Allocation & { lines: Charge[]; attributed: { rent: number; utility: number; deposit: number; other: number }; residual: number }>; unallocated: number }>;
-  expenses: Expense[]; rule: Rule | null; previous: { id: string; version: string; closing_balance_minor: string } | null;
-  propertyAmounts: Array<{ propertyId: string; name: string; rent: number; utility: number; other: number }>;
-  rent: number; other: number; fee: number; expenseTotal: number; payouts: number; opening: number; closing: number; fingerprint: string;
+  properties: Property[]; payments: Array<Payment & { collector: "company" | "owner_direct"; allocations: Array<Allocation & { attributed: { rent: bigint; utility: bigint; deposit: bigint; other: bigint }; residual: bigint }>; unallocated: bigint }>;
+  expenses: Expense[]; rule: Rule | null; previous: PreviousStatementClosing | null;
+  propertyAmounts: Array<{ propertyId: string; name: string; rent: bigint; directRent: bigint; utility: bigint; other: bigint }>;
+  rent: bigint; directRent: bigint; other: bigint; fee: bigint; expenseTotal: bigint; payouts: bigint; opening: string; closing: string; fingerprint: string;
 };
 
+// B-014 / MGT-25. Restrict invoices first, then run the income report's
+// chronology across all confirmed collectors. Joining lines before the
+// window would count each allocation once per line. Current-month inputs
+// enter the fingerprint as selected rows. Hash older inputs once per invoice
+// so even an equal-total change of order invalidates a preview.
+async function statementAllocations(client: Client, orgId: string, paymentIds: string[], currency: string, start: string) {
+  const byPayment = new Map<string, Allocation[]>();
+  if (!paymentIds.length) return byPayment;
+  const rows = await many<Allocation>(client, `
+    WITH selected_allocations AS (
+      SELECT a.id, a.invoice_id FROM payment_allocations a
+      WHERE a.org_id = $1 AND a.payment_id = ANY($2::uuid[])
+    ), inputs AS (
+      SELECT a.org_id, a.id AS allocation_id, a.xmin::text AS version, a.amount_minor,
+             a.invoice_id, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
+             a.payment_id, p.paid_on, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
+      FROM payment_allocations a
+      JOIN invoices i ON i.org_id = $1 AND i.id = a.invoice_id
+      JOIN payments p ON p.org_id = $1 AND p.id = a.payment_id AND p.status = 'confirmed'
+                     AND p.lease_id = i.lease_id AND p.currency = i.currency
+      WHERE a.org_id = $1 AND p.currency = $3
+        AND a.invoice_id IN (SELECT invoice_id FROM selected_allocations)
+    ), ranges AS (
+      SELECT inputs.*, coalesce(sum(amount_minor) FILTER (WHERE NOT is_deposit) OVER (
+        PARTITION BY invoice_id
+        ORDER BY paid_on, confirmed_at ASC NULLS LAST, payment_id, allocation_id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+      ), 0)::text AS prior_minor
+      FROM inputs
+    ), selected_ranges AS (
+      SELECT * FROM ranges WHERE allocation_id IN (SELECT id FROM selected_allocations)
+    ), history AS (
+      SELECT org_id, invoice_id, encode(sha256(convert_to(jsonb_agg(jsonb_build_array(
+        paid_on, extract(epoch FROM confirmed_at), payment_id, allocation_id,
+        amount_minor, is_deposit, payment_version, version
+      ) ORDER BY allocation_id)::text, 'UTF8')), 'hex') AS history_hash
+      FROM inputs WHERE paid_on < $4::date GROUP BY org_id, invoice_id
+    )
+    SELECT r.allocation_id AS id, r.version, r.payment_id, r.paid_on::text,
+           (r.confirmed_at AT TIME ZONE 'UTC')::text AS confirmed_at,
+           r.amount_minor::text, r.invoice_id, r.invoice_version, r.invoice_status,
+           r.prior_minor, h.history_hash,
+           (SELECT coalesce(json_agg(line), '[]'::json) FROM (
+              SELECT id, xmin::text AS version, charge_type::text, amount_minor::text,
+                     description, service_period::text, quantity::text, unit_amount_minor::text
+              FROM invoice_lines WHERE org_id = $1 AND invoice_id = r.invoice_id
+              ORDER BY line_no, id
+           ) line) AS lines
+    FROM selected_ranges r
+    LEFT JOIN history h ON h.org_id = $1 AND h.invoice_id = r.invoice_id
+    ORDER BY r.payment_id, r.allocation_id`, [orgId, paymentIds, currency, start]);
+  for (const row of rows) {
+    const group = byPayment.get(row.payment_id) ?? [];
+    group.push(row);
+    byPayment.set(row.payment_id, group);
+  }
+  return byPayment;
+}
+
+function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposit: boolean) {
+  const lines = allocation.lines.map(line => ({
+    charge_type: line.charge_type, amount_minor: BigInt(line.amount_minor), description: line.description,
+  }));
+  if (lines.some(line => line.charge_type === "deposit_refund" && line.amount_minor > BigInt(0))) {
+    throw new Error("Unsupported positive deposit_refund in statement attribution");
+  }
+  if (isDeposit) return { rent: BigInt(0), utility: BigInt(0), deposit: allocated, other: BigInt(0) };
+  // Use the same credit netting and charge priority at both ends of [P, P+A).
+  const prior = BigInt(allocation.prior_minor);
+  const before = attributePaymentBig(lines, prior);
+  const after = attributePaymentBig(lines, prior + allocated);
+  return {
+    rent: after.rent - before.rent, utility: after.utility - before.utility,
+    deposit: after.deposit - before.deposit, other: after.other - before.other,
+  };
+}
+
 /** Read source rows and calculate exactly the amounts used to issue a statement. */
-export async function calculateStatement(client: Client, orgId: string, ownerContactId: string, month: string, expensePredicate = STATEMENT_EXPENSE_SQL, { repairCostFilter = false }: { repairCostFilter?: boolean } = {}): Promise<StatementCalculation> {
+export async function calculateStatement(client: Client, orgId: string, ownerContactId: string, month: string): Promise<StatementCalculation> {
   if (!/^\d{4}-\d{2}$/.test(month)) throw new FlowError("errors.required");
   const bounds = monthBounds(month);
-  const properties = await many<Property>(client, `SELECT po.property_id::text,po.id::text AS ownership_id,po.effective_from::text,po.effective_to::text,p.currency,p.name,po.xmin::text AS owner_version,p.xmin::text AS property_version FROM property_owners po JOIN properties p ON p.id=po.property_id WHERE po.org_id=$1 AND po.owner_contact_id=$2 AND (po.effective_to IS NULL OR po.effective_to >= $3::date) ORDER BY po.property_id,po.effective_from,po.id`, [orgId,ownerContactId,bounds.start]);
+  const properties = await many<Property>(client, `SELECT po.property_id::text,po.id::text AS ownership_id,po.effective_from::text,po.effective_to::text,p.currency,p.name,po.xmin::text AS owner_version,p.xmin::text AS property_version FROM property_owners po JOIN properties p ON p.org_id=$1 AND p.id=po.property_id WHERE po.org_id=$1 AND po.owner_contact_id=$2 AND (po.effective_to IS NULL OR po.effective_to >= $3::date) ORDER BY po.property_id,po.effective_from,po.id`, [orgId,ownerContactId,bounds.start]);
   if (!properties.length) throw new FlowError("errors.notFound");
   const currencies = [...new Set(properties.map((p) => p.currency))];
   if (currencies.length !== 1) throw new FlowError("errors.currency");
   const currency = currencies[0], propertyIds = properties.map((p) => p.property_id);
-  const selected = await many<Payment>(client, `SELECT p.id::text,l.property_id::text,pr.name AS property_name,p.xmin::text AS version,p.status::text,p.paid_on::text,p.amount_minor::text FROM payments p JOIN leases l ON l.id=p.lease_id JOIN properties pr ON pr.id=l.property_id WHERE p.org_id=$1 AND p.status='confirmed' AND p.currency=$2 AND p.paid_on BETWEEN $3 AND $4 AND l.property_id=ANY($5::uuid[]) ORDER BY p.id`, [orgId,currency,bounds.start,bounds.end,propertyIds]);
-  const buckets = new Map(properties.map((p) => [p.property_id,{ propertyId:p.property_id,name:p.name,rent:0,utility:0,other:0 }]));
+  const selected = await many<Payment>(client, `SELECT p.id::text,l.property_id::text,pr.name AS property_name,p.xmin::text AS version,p.status::text,p.paid_on::text,p.amount_minor::text,p.is_deposit FROM payments p JOIN leases l ON l.org_id=$1 AND l.id=p.lease_id JOIN properties pr ON pr.org_id=$1 AND pr.id=l.property_id WHERE p.org_id=$1 AND p.status='confirmed' AND p.currency=$2 AND p.paid_on BETWEEN $3 AND $4 AND l.property_id=ANY($5::uuid[]) ORDER BY p.id`, [orgId,currency,bounds.start,bounds.end,propertyIds]);
+  const paymentIds = selected.map(p => p.id);
+  const { previous, collectors } = await selectStatementAccountingFacts(client,orgId,ownerContactId,currency,bounds.start,paymentIds);
+  const byPayment = await statementAllocations(client,orgId,paymentIds,currency,bounds.start);
+  const zero = BigInt(0);
+  const buckets = new Map(properties.map((p) => [p.property_id,{ propertyId:p.property_id,name:p.name,rent:zero,directRent:zero,utility:zero,other:zero }]));
   const payments: StatementCalculation["payments"] = [];
   for (const payment of selected) {
-    const selectedAllocations = await many<Allocation>(client, `SELECT a.id::text,a.xmin::text AS version,a.amount_minor::text,a.invoice_id::text,i.xmin::text AS invoice_version,i.status::text AS invoice_status FROM payment_allocations a JOIN invoices i ON i.id=a.invoice_id WHERE a.payment_id=$1 ORDER BY a.id`, [payment.id]);
     const allocations: StatementCalculation["payments"][number]["allocations"] = [];
-    for (const allocation of selectedAllocations) {
-      const lines = await many<Charge>(client, `SELECT id::text,xmin::text AS version,charge_type::text,amount_minor::text,description,service_period::text,quantity::text,unit_amount_minor::text FROM invoice_lines WHERE invoice_id=$1 ORDER BY line_no,id`, [allocation.invoice_id]);
-      const attributed = attributePayment(lines.map((l) => ({ charge_type:l.charge_type,amount_minor:Number(l.amount_minor),description:l.description })), Number(allocation.amount_minor));
+    for (const allocation of byPayment.get(payment.id) ?? []) {
+      const allocated = BigInt(allocation.amount_minor);
+      const attributed = attributeAllocation(allocation, allocated, payment.is_deposit);
       const bucket = buckets.get(payment.property_id)!;
-      bucket.rent += attributed.rent; bucket.utility += attributed.utility; bucket.other += attributed.other;
-      const residual = Number(allocation.amount_minor) - attributed.rent - attributed.utility - attributed.deposit - attributed.other;
-      allocations.push({ ...allocation, lines, attributed, residual });
+      // CALC-1b / MGT-60-AC2/AC3: the owner already holds the whole receipt.
+      // Keep attributed rent for information only; no owner-direct allocation is company income.
+      if (collectors[payment.id] === "owner_direct") {
+        bucket.directRent += attributed.rent;
+      } else {
+        bucket.rent += attributed.rent;
+        bucket.utility += attributed.utility;
+        bucket.other += attributed.other;
+      }
+      const residual = allocated - attributed.rent - attributed.utility - attributed.deposit - attributed.other;
+      allocations.push({ ...allocation, attributed, residual });
     }
-    payments.push({ ...payment, allocations, unallocated: Number(payment.amount_minor) - allocations.reduce((sum, allocation) => sum + Number(allocation.amount_minor), 0) });
+    payments.push({ ...payment, collector:collectors[payment.id], allocations, unallocated: BigInt(payment.amount_minor) - allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount_minor), zero) });
   }
   const propertyAmounts = [...buckets.values()];
-  const rent = propertyAmounts.reduce((s,p) => s+p.rent,0), other = propertyAmounts.reduce((s,p) => s+p.utility+p.other,0);
-  const expenses = await many<Expense>(client, `SELECT id::text,xmin::text AS version,amount_minor::text,description,category,property_id::text,status::text,incurred_on::text,ticket_id::text FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND ${expensePredicate}${repairCostFilter ? " AND app.repair_cost_on_statement(ticket_id,org_id)" : ""} AND incurred_on BETWEEN $3 AND $4 AND currency=$5 ORDER BY id`, [orgId,propertyIds,bounds.start,bounds.end,currency]);
-  const expenseTotal = expenses.reduce((s,e) => s+Number(e.amount_minor),0);
-  const rule = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name FROM management_agreements ma JOIN fee_rules fr ON fr.id=ma.fee_rule_id WHERE ma.org_id=$1 AND ma.owner_contact_id=$2 AND (ma.property_id IS NULL OR ma.property_id=ANY($3::uuid[])) AND ma.effective_from <= $4 AND (ma.effective_to IS NULL OR ma.effective_to > $4) ORDER BY ma.property_id NULLS LAST LIMIT 1`, [orgId,ownerContactId,propertyIds,bounds.end]);
-  const fee = rule ? managementFeeMinor(rule,rent) : 0;
-  const previous = await maybe<StatementCalculation["previous"] & object>(client, `SELECT id::text,xmin::text AS version,closing_balance_minor::text FROM owner_statements WHERE owner_contact_id=$1 AND currency=$2 AND status='issued' AND period_end < $3::date ORDER BY period_end DESC LIMIT 1`, [ownerContactId,currency,bounds.start]);
+  const rent = propertyAmounts.reduce((s,p) => s+p.rent,zero), directRent = propertyAmounts.reduce((s,p)=>s+p.directRent,zero), other = propertyAmounts.reduce((s,p) => s+p.utility+p.other,zero);
+  const expenses = await many<Expense>(client, `SELECT id::text,xmin::text AS version,amount_minor::text,description,category,property_id::text,status::text,incurred_on::text,ticket_id::text FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND ${STATEMENT_EXPENSE_SQL} AND incurred_on BETWEEN $3 AND $4 AND currency=$5 ORDER BY id`, [orgId,propertyIds,bounds.start,bounds.end,currency]);
+  const expenseTotal = expenses.reduce((s,e) => s+BigInt(e.amount_minor),zero);
+  const rule = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name FROM management_agreements ma JOIN fee_rules fr ON fr.org_id=$1 AND fr.id=ma.fee_rule_id WHERE ma.org_id=$1 AND ma.owner_contact_id=$2 AND (ma.property_id IS NULL OR ma.property_id=ANY($3::uuid[])) AND ma.effective_from <= $4 AND (ma.effective_to IS NULL OR ma.effective_to > $4) ORDER BY ma.property_id NULLS LAST LIMIT 1`, [orgId,ownerContactId,propertyIds,bounds.end]);
+  // Preserve B014's existing registered-rent fee basis and minor-unit rounding.
+  // CALC-S2 is separate; direct rent is not cash held by the management company.
+  const fee = rule ? managementFeeBig(rule,rent+directRent) : zero;
   const payoutTotal = await one<{ amount: string }>(
     client,
     `SELECT coalesce(sum(e.amount_minor),0)::text AS amount
@@ -62,8 +157,12 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
         AND t.effective_date BETWEEN $4::date AND $5::date`,
     [orgId,ownerContactId,currency,bounds.start,bounds.end],
   );
-  const payouts = Number(payoutTotal.amount);
-  const opening = Number(previous?.closing_balance_minor ?? 0), closing = opening+rent+other-fee-expenseTotal-payouts;
-  const data = { orgId, ownerContactId, start:bounds.start,end:bounds.end,currency,properties,payments,expenses,rule,previous,propertyAmounts,rent,other,fee,expenseTotal,payouts,opening,closing };
-  return { ...data, fingerprint:createHash("sha256").update(stableStringify(data)).digest("hex") };
+  const payouts = BigInt(payoutTotal.amount);
+  // Keep the carried balance and resulting closing exact and JSON-serializable.
+  const opening = previous?.closing_balance_minor ?? "0";
+  const closing = computeOwnerNet({opening:BigInt(opening),companyRent:rent,directRent,otherIncome:other,managementFee:fee,expenses:expenseTotal,payouts,prepayDraws:zero}).closing.toString();
+  const data = { orgId, ownerContactId, start:bounds.start,end:bounds.end,currency,properties,payments,expenses,rule,previous,propertyAmounts,rent,directRent,other,fee,expenseTotal,payouts,opening,closing };
+  // Canonical decimal strings for JSON/fingerprint only, never floating point.
+  const serializable = JSON.parse(JSON.stringify(data,(_,v)=>typeof v==="bigint" ? v.toString() : v));
+  return { ...data, fingerprint:createHash("sha256").update(stableStringify(serializable)).digest("hex") };
 }

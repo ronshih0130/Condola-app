@@ -31,7 +31,7 @@ const copy = {
     trendEmpty: "Not enough records yet to show a trend.",
     overdue: "Overdue details",
     overdueLead: "{count} overdue right now",
-    report: "View monthly report",
+    report: "View owner statement",
   },
 };
 export type OwnerOverviewCopy = typeof copy["zh-TW"];

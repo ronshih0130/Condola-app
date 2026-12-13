@@ -24,19 +24,19 @@ const copy = {
   },
   en: {
     // MGT-167 English, approved by Ron 2026-11-25 (hub #150).
-    filteredEmptyTitle: "No matching repairs", filteredEmptyReason: 'Select “All” to see all repairs.',
-    lead: "{n} repairs are not closed yet.",
-    dispatch: "To dispatch", progress: "In progress", done: "Done", cancelled: "Cancelled", assigned: "Dispatched",
+    filteredEmptyTitle: "No matching maintenance requests", filteredEmptyReason: 'Select “All” to see all maintenance requests.',
+    lead: "{n} maintenance requests are not closed yet.",
+    dispatch: "To dispatch", progress: "In progress", done: "Done", cancelled: "Canceled", assigned: "Dispatched",
     actDispatch: "Dispatch", actProgress: "Update progress", view: "View",
-    notice: "Maintenance staff only see tickets for the units assigned to them.",
-    dispatchTitle: "Dispatch", progressTitle: "Repair progress", ticket: "Repair", assign: "Assign to", internal: "In-house", vendor: "Vendor",
+    notice: "Maintenance staff only see maintenance requests for the units assigned to them.",
+    dispatchTitle: "Dispatch", progressTitle: "Maintenance request progress", ticket: "Maintenance request", assign: "Assign to", internal: "In-house", vendor: "Vendor",
     window: "Contact hours", note: "Note", optional: "Optional", confirmDispatch: "Confirm dispatch", close: "Close",
-    current: "Current handler", reassignHint: "A single ticket can still be reassigned", progressLabel: "Progress", saveProgress: "Save progress",
+    current: "Current handler", reassignHint: "A single maintenance request can still be reassigned", progressLabel: "Progress", saveProgress: "Save progress",
     dispatchedTitle: "Sent to {廠商}", linkHint: "The system does not send the link for you. Copy it and send it to the vendor yourself.", copyLink: "Copy link", copied: "Link copied",
     failed: "Could not load data", retry: "Try again", loading: "Loading", saveFailed: "That didn't save. Please try again.",
     // No new English translation approved; retain the existing English empty-state copy.
     maintenanceEmptyTitle: en.es_TIX_title, maintenanceEmptyReason: en.es_TIX_reason,
-    noPerm: "You don't have permission to view this page", noPermHint: "Only admins, managers and maintenance staff can see this page.", noPermDispatch: "Only admins and managers can see this page.",
+    noPerm: "You don't have permission to view this page", noPermHint: "Only admins, property managers and maintenance staff can see this page.", noPermDispatch: "Only admins and property managers can see this page.",
   },
 };
 export const repairsOpsCopy = (locale: Locale) => copy[locale];

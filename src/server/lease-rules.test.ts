@@ -78,7 +78,8 @@ test("create and edit lease screens ask for a reason with lease_deposit_over", (
   assert.match(wizard, /setTimeout\(\(\) => setSlowSubmit\(true\), 8000\)/);
   assert.match(wizard, /href="\/m\/leases"/);
   assert.match(wizard, /confirmSpaceFromSnapshot/);
-  assert.match(wizard, /disabled=\{blocked \|\| creating \|\| !submitReady\}/);
+  // Spec-Change: hub 07-brand/brand-3.0-1113/stories.md:1940 — retain all guards, add signing-pair gate.
+  assert.match(wizard, /disabled=\{blocked \|\| creating \|\| !submitReady \|\| signingBlocked\}/);
   assert.match(wizard, /key="wizard-next"/);
   assert.match(wizard, /key="submit-lease"/);
   assert.match(wizard, /type="button"/);
@@ -359,6 +360,41 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261130130000_mgt169_rejection_row.sql", // Spec-Change: MGT-169-AC3 (hub 2e495c11; Codex r3 / Ron PR-103): the stored row of a 3.0 rejection
     "20261130140000_b041_sa2_4_session_context.sql", // Spec-Change: B-041 S-a2.4 / PLT-34, DESIGN-r3 §5 (read-only context accessors, shadow mode)
     "20261201090000_b041_sa2_5_lineage.sql", // Spec-Change: B-041 S-a2.5 / PLT-34, DESIGN-r3 §3/§4/§10 (method, MFA, flow and session lineage)
+    "20261202090000_b135_deposit_custodian.sql", // Spec-Change: hub #293 DECISIONS/BUILD-ORDER B-135 option (c)
+    "20261203090000_1124b_320_settlement_dual_authorize.sql", // Spec-Change: 1124b #320, Ron 2026-12-02 「Split by duty」 (terms writers need leases.edit)
+    "20261203100000_1124b_326_esign_read_scope.sql", // Spec-Change: approved 1124b #326, narrow existing e-sign metadata privileges
+    "20261203110000_1124b_324_cotenant_invite_gate.sql", // Spec-Change: approved 1124b #324 default-OFF co-tenant invite admission
+    "20261203120000_b136_independent_rent_channels.sql", // Spec-Change: hub #290 G4 / BUILD-ORDER B-136 independent channel admission
+    "20261203130000_b118_auto_slot_agreement.sql", // Spec-Change: approved Round 8 TEN-56-AC8 / VEN-27-AC5 (B118)
+    "20261205120000_b135b_custodian_settings.sql", // Spec-Change: approved B-135(b) data layer
+    "20261205130000_b135b_receipt_stamp.sql", // Spec-Change: B-135(b) PR 3, MGT-83-AC6 receipt stamp from the setting
+    "20261206090000_b119_proxy_acceptance.sql", // Spec-Change: B-119 B1 / MGT-152-AC4-AC6, CoS 12/05 (proxy acceptance, Q-M2)
+    "20261207090000_b119_proxy_evidence.sql", // Spec-Change: B-119 B2 / MGT-152-AC4-AC5, CoS 12/05 (optional private screenshot, 操作紀錄)
+    "20261208090000_b119_vendor_notice.sql", // Spec-Change: B-119 B4 / MGT-152-AC4, PLT-55-AC1 (vendor notice)
+    "20261208100000_b119_vendor_read.sql", // Spec-Change: B-119 B4 / MGT-152-AC4 (vendor page proxy date)
+    "20261209090000_j7_report_notice.sql", // Spec-Change: J7 step 5 (OWN-29, MGT-26): owner bell row for a new report version
+    "20261210090000_b074_photo_repair.sql", // Spec-Change: B-074 A3, MGT-143-AC3 photo-repair request receipts and flag photo_repair_v1
+    "20261211090000_b094_owner_renewal.sql", // Spec-Change: B-094 RO-RENEW R1, OWN-36-AC1…AC3 owner renewal gateways and flag owner_renewal_v1
+    "20261212090000_j32_full_bill_plan.sql", // Spec-Change: J3 step 2 S1 / MGT-169-AC6 amended complete bill planner
+    "20261212100000_j32_full_bill_issue.sql", // Spec-Change: J3 step 2 S2a / MGT-169-AC6 amended, AC7 complete bill writer
+    "20261212110000_j32_electricity_registration.sql", // Spec-Change: J3 step 2 S2b / MGT-169-AC6 amended, Q7 electricity registration
+    "20261213090000_plt59_line_join.sql", // Spec-Change: docs/plt59/PR1-design.md, approved PLT-59 AC0/AC7 flag
+    "20261214090000_plt59_email_code.sql", // Spec-Change: docs/plt59/PR2-design.md, AC1-AC6 private challenges
+    "20261215090000_j32_c_deposit.sql", // Spec-Change: J3.2 C / MGT-169-AC6 and MGT-170-AC6 (renamed from 20261212120000 to sort after main, CoS 12/06)
+    "20261215100000_j32_bill_history.sql", // Spec-Change: MGT-136-AC1 bill 看紀錄 (hub #336)
+    "20261216090000_mgt170_postlease_electricity.sql", // Spec-Change: MGT-170 / Round 37 (Ron 2026-12-06)
+    "20261217090000_mgt172_room_invite.sql", // MGT-172 AC2/AC5 (approved 12/07)
+    "20261218090000_plt59_liff_handoff.sql", // Spec-Change: docs/plt59/fix2-handoff.md (renamed from 20261216100000 to sort after main, CoS 12/07)
+    "20261219090000_b094_owner_renewal_r2.sql", // Spec-Change: B-094 RO-RENEW R2 / OWN-36-AC1 (Design hub #350); renamed from 20261217090000 to sort after main (12/08)
+    "20261220090000_mgt172_room_resend.sql", // MGT-174-AC2 (pre-lease resend)
+    "20261221090000_oq116_b009_integrity.sql", // OQ-116 authority before transition; B-009 request-pair CHECK (CoS 12/08 tier 2)
+    "20261223090000_b010_f1_panel.sql", // Spec-Change: MGT-120-AC9…AC11 / Round 45 (hub 70bb7a3f); B-010-F1
+    "20261226090000_mgt169_reject_v2.sql", // Spec-Change: DECISIONS 2026-12-09 (#507), MGT-169 AC1–AC4 / TEN-53-AC7
+    "20261227090000_mgt176_payee_s1.sql", // Spec-Change: approved MGT-176 AC1–AC10 / Round 46
+    "20261229090000_b120_f1_bell_center.sql", // Spec-Change: PLT-55-AC5 / Design ruling 2026-12-09 (hub 10-product/workbench-four-party-1112/stories.md OWN-29; PLT-55-AC5)
+    "20261229120000_calc1_owner_direct_rent.sql", // Spec-Change: CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2)
+    "20261230090000_b062_owner_payments.sql", // Spec-Change: hub c6e07c92 OWN-38 AC1–AC9
+    "20261231090000_rm_reopen.sql", // Spec-Change: CoS 2026-12-11 RM-REOPEN bell and expired-link rulings (a) and (b)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

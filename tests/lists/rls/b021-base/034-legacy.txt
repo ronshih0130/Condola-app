@@ -1,0 +1,2 @@
+tsx --test
+src/server/gotrue-confirm.integration.test.ts

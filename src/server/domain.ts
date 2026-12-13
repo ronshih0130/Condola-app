@@ -1,3 +1,6 @@
+import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPreview, ownerPaymentsEnabled } from "./b062-owner-payment-context";
+import { planPaymentAllocation, type AllocationInvoice, type PaymentAllocation } from "./payment-allocation";
+import { lockRepairAssignment } from "./b073-offboarding";
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
 import { reportRowSql } from "./b3-money-month";
 import { leaseEndEnabledForOrg } from "./b124-lease-end";
@@ -15,10 +18,16 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { maybe, many, one, svc, tx } from "./db";
+import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
+import { validateWizardSigning, WIZARD_TENANT } from "./esign/send-preflight";
+import { runLeaseCreateSigning, validateLeaseCreateSigning, leaseCreateSigningDigest, type LeaseCreateSigningInput } from "./esign/create-signing";
+import { createSigningReceiptOn, type CreateSigningResult } from "./esign/create-signing-state";
+import { handOverRoomInviteOn, roomInviteEnabledForOrg } from "./room-invite";
+import { lockRoomInviteFlagOn, lockPortalCotenantFlagOn } from "./portal-tenant-gate";
 import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveAncestry, admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
-import { FlowError, isDbTimeout } from "./errors";
+import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
 import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
@@ -35,11 +44,10 @@ import {
 import { depositAmountMinor, depositMonthsOnHalfStep, twdRentIsWhole } from "@/lease-confirm";
 import { claimIdempotentSubmit, idempotencyLockKey, stableStringify } from "@/idempotency";
 import { typedAddressDisplay } from "@/property-address";
-import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { calculateStatement } from "./statement-calculation";
 import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "./move-in-invoice";
 import { billingPreviewsEnabled } from "./billing-preview-rules";
-import { authorizeOwnerPaymentConfirm, emitPaymentResult, lockOwnerPaymentResultContext, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
+import { authorizeOwnerPaymentConfirm, emitPaymentResult, emitQuietPaymentRejection, lockOwnerPaymentResultContext, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
 import { decideConfirmation } from "./b010-proxy-confirm-rules";
 import { beginPaymentCenter, finalizePaymentCenter, producePaymentResultEvent } from "./payment-center-events";
 import { syncVacantOwnerExpense } from "./utility-expense";
@@ -636,6 +644,8 @@ export type LeaseInput = {
   idempotencyKey?: string | null;
   /** Absent for legacy clients; an explicit choice opts into the captured basis. */
   firstPeriodProrate?: boolean;
+  /** MGT-172 UI round: the reviewed B001-S3a document and signer choices. */
+  signing?: LeaseCreateSigningInput;
 };
 
 async function captureFirstPeriod(client: Client, leaseId: string, choice: boolean) {
@@ -886,7 +896,7 @@ async function insertPortalUserUnlessEmailTaken(
   }
 }
 
-export async function createLease(session: Session, input: LeaseInput, handoffId?: string) {
+export async function createLease(session: Session, input: LeaseInput, handoffId?: string, wizardCreate = false) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
   const renewal = handoffId === undefined ? undefined : await readRenewalPrefill(session,()=>({handoffId:renewalHandoffId(handoffId)}));
@@ -925,6 +935,9 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   if (exceeds && !input.overrideReason.trim()) throw new FlowError("errors.capReason");
   const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
   if (!idempotencyKey.ok) throw new FlowError("errors.leaseFailed");
+  const roomInvite = !renewal && await roomInviteEnabledForOrg(session.orgId);
+  const signing = roomInvite ? input.signing : undefined;
+  let mappedSigningForeign: readonly string[] | undefined;
   let result;
   try {
     result = await leaseWrite(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -952,6 +965,13 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
         reused: true,
       };
     }
+    // Spec-Change: MGT-172 — a keyed replay returns before signing validation.
+    // No signing input is a legacy create, even when room invitations are enabled.
+    if (signing !== undefined) {
+      await validateLeaseCreateSigning(signing, wizardCreate && !tenantContactId);
+      if (!idempotencyKey.value) throw new FlowError("errors.required");
+    }
+    const coTenants = signing ? [...new Set((signing.coTenantContactIds ?? []).map(id=>id.toLowerCase()))].sort() : [];
     const already = idempotencyKey.value
       ? null
       : await maybe<{ id: string; tenantUserId: string }>(
@@ -1006,6 +1026,27 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       [session.orgId, input.startDate, input.endDate, space.kind, space.id, space.unit_id, Boolean(renewal)],
     );
     if (clash) throw new FlowError("errors.roomLease", { start: clash.start_date, end: clash.end_date });
+    let carryRoomInvite = false;
+    if (roomInvite) {
+      await client.query("SET LOCAL ROLE service_role");
+      carryRoomInvite = await lockRoomInviteFlagOn(client,session.orgId);
+      if (carryRoomInvite && signing && !coTenants.length) await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants, targetId: space.id, targetKind: space.kind === "room" ? "room" : "whole_unit"});
+      await client.query("SET LOCAL ROLE authenticated");
+      if (!carryRoomInvite && signing) throw new FlowError("errors.required");
+    }
+    if (carryRoomInvite) {
+      // Do not admit a co-tenant through MGT-172 while the existing #324 gate is OFF.
+      if (coTenants.length) {
+        await client.query("SET LOCAL ROLE service_role");
+        const coTenantAllowed = await lockPortalCotenantFlagOn(client, session.orgId);
+        if (coTenantAllowed && signing && !(tenantContactId && coTenants.includes(tenantContactId.toLowerCase())))
+          await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants, targetId: space.id, targetKind: space.kind === "room" ? "room" : "whole_unit"});
+        await client.query("SET LOCAL ROLE authenticated");
+        if (!coTenantAllowed || (tenantContactId && coTenants.includes(tenantContactId.toLowerCase()))) throw new FlowError("errors.portalMismatch");
+      }
+      for (const id of [...new Set([...(tenantContactId ? [tenantContactId.toLowerCase()] : []),...coTenants])].sort())
+        await lockPortalContact(client,id);
+    }
     const linked = renewal ? await one<{tenantUserId:string;contactId:string}>(client,
       `SELECT ct.user_id::text AS "tenantUserId",ct.id::text AS "contactId" FROM public.contacts ct
        JOIN public.lease_parties lp ON lp.org_id=ct.org_id AND lp.contact_id=ct.id
@@ -1020,6 +1061,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     });
     const tenantUserId = linked.tenantUserId;
     const contact = { id: linked.contactId };
+    mappedSigningForeign = signing?.foreign.map(id => id === WIZARD_TENANT ? contact.id : id.toLowerCase());
     const rentMinor = toMinor(rentMajor);
     const depositMinor = depositAmountMinor(space.currency, rentMajor, depositMonths);
     const documentHash = sha256(
@@ -1088,6 +1130,23 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       `INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1,$2,$3,'primary')`,
       [session.orgId, lease.id, contact.id],
     );
+    if (carryRoomInvite) {
+      if (coTenants.length) {
+        const added = await client.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role)
+          SELECT org_id,$2,id,'co_tenant' FROM contacts
+          WHERE org_id=$1 AND id=ANY($3::uuid[]) AND is_tenant AND archived_at IS NULL AND id<>$4`,
+          [session.orgId,lease.id,coTenants,contact.id]);
+        if (added.rowCount !== coTenants.length) throw new FlowError("errors.portalMismatch");
+      }
+      for (const id of [contact.id,...coTenants])
+        await handOverRoomInviteOn(client, session.orgId, lease.id, id);
+    }
+    if (carryRoomInvite && signing && idempotencyKey.value) {
+      await client.query("SET LOCAL ROLE service_role");
+      // Spec-Change: MGT-172 — reserve the sole attempt in the same lease-key transaction.
+      await createSigningReceiptOn(client,session.orgId,lease.id,idempotencyKey.value,leaseCreateSigningDigest(signing));
+      await client.query("SET LOCAL ROLE authenticated");
+    }
     const member = await one<{ id: string }>(
       client,
       `SELECT id FROM org_members WHERE org_id = $1 AND user_id = $2 AND status = 'active'`,
@@ -1371,8 +1430,22 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     throw error;
   }
 
+  // AC7/AC10: the lease is durable before invitation/version work starts.
+  // A provider failure never changes the lease create result; no duplicate
+  // signing version or delivery is created by a request-id replay.
+  if (signing && idempotencyKey.value) {
+    let signingResult: CreateSigningResult;
+    try {
+      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,signing,result.reused,{}, mappedSigningForeign);
+    } catch {
+      // No provider details, recipient addresses or bearer links in logs.
+      signingResult = { state: "unavailable" };
+    }
+    return { ...result, signing: signingResult };
+  }
   if (!renewal && !result.reused) {
-    await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign"));
+    // The lease transaction has committed; a demo notice failure cannot undo it.
+    await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign")).catch(error => logServerError("lease_to_sign_notice", error));
   }
   return result;
 }
@@ -1916,11 +1989,20 @@ export async function openBalance(client: Client, leaseId: string) {
   return Number(row.balance);
 }
 
-type LockedInvoice = { id: string; balance_minor: string };
-export async function lockAllocationInvoices(client: Client, orgId: string, leaseId: string): Promise<LockedInvoice[]> {
+type LockedInvoice = AllocationInvoice;
+// Keep safe integer query parameters identical to the pre-OWN-38 writer;
+// pg accepts exact decimal strings when the integer exceeds JS safe range.
+function pgMinor(amount: string | bigint): number | string {
+  const integer=BigInt(amount);
+  const n=Number(integer);
+  return Number.isSafeInteger(n) ? n : integer.toString();
+}
+export async function lockAllocationInvoices(client: Client, orgId: string, leaseId: string, includePeriodStart = false): Promise<LockedInvoice[]> {
   const locked = await many<{id:string}>(client, `SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE`, [orgId,leaseId]);
   if (!locked.length) return [];
-  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id`, [orgId,leaseId,locked.map((row) => row.id)]);
+  // MGT-143-AC4: legacy writers keep the exact two-column query; only the
+  // OWN-38 preview witness also needs the locked invoice's billing period.
+  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text${includePeriodStart ? ",period_start::text" : ""} FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id`, [orgId,leaseId,locked.map((row) => row.id)]);
 }
 
 export async function allocateAndLedger(
@@ -1928,22 +2010,19 @@ export async function allocateAndLedger(
   payment: { id: string; org_id: string; property_id: string; lease_id: string; currency: string; amount_minor: string; payer_contact_id: string | null },
   userId: string,
   invoices: LockedInvoice[],
+  actorRole: string,
+  plan = planPaymentAllocation(payment.amount_minor, invoices),
 ) {
-  let left = Number(payment.amount_minor);
-  if (invoices.length === 0) throw new FlowError("errors.noInvoice");
-  for (const invoice of invoices) {
-    if (left <= 0) break;
-    const take = Math.min(left, Number(invoice.balance_minor));
+  const paidInvoiceIds: string[] = [];
+  for (const allocation of plan) {
     await client.query(
       `INSERT INTO payment_allocations (org_id, payment_id, invoice_id, amount_minor, created_by)
        VALUES ($1,$2,$3,$4,$5)`,
-      [payment.org_id, payment.id, invoice.id, take, userId],
+      [payment.org_id, payment.id, allocation.invoiceId, pgMinor(allocation.amountMinor), userId],
     );
-    left -= take;
+    if (allocation.status === "paid") paidInvoiceIds.push(allocation.invoiceId);
   }
-  const applied = Number(payment.amount_minor) - left;
-  if (applied <= 0) throw new FlowError("errors.noInvoice");
-  if (left !== 0) throw new FlowError("errors.amountTooHigh");
+  const applied = BigInt(payment.amount_minor);
   const txn = await one<{ id: string }>(
     client,
     `INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)
@@ -1957,15 +2036,16 @@ export async function allocateAndLedger(
     [
       payment.org_id,
       txn.id,
-      applied,
+      pgMinor(applied),
       payment.currency,
       payment.payer_contact_id,
       payment.property_id,
       payment.lease_id,
-      -applied,
+      pgMinor(-applied),
     ],
   );
   await client.query(`UPDATE payments SET ledger_transaction_id = $2 WHERE id = $1`, [payment.id, txn.id]);
+  await decidePaidFirstBillDeposits(client, payment.org_id, payment.id, paidInvoiceIds, userId, actorRole);
 }
 
 export async function recordPayment(
@@ -2104,7 +2184,7 @@ export async function recordPayment(
       const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id]);
       if (!collector || collector.collector !== "management") throw new FlowError("errors.proxyOwnerConfirmRequired");
     }
-    await allocateAndLedger(client, payment, session.userId, invoices);
+    await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
     const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
     await finalizePaymentCenter(client,center,source);
     await producePaymentResultEvent(client,session,payment.id);
@@ -2145,11 +2225,16 @@ export async function retryPaymentRowBusy<T>(fn: () => Promise<T>, waits: readon
   }
 }
 
-export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string} = {}) {
+export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean; proxyOwnerContactId?: string; ownerPreviewVersion?: string} = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   if (session.kind === "staff") {
     assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   } else if (session.kind !== "owner") {
+    throw new FlowError("errors.forbidden");
+  }
+
+  const ownerPreview = options.ownerPreviewVersion;
+  if (ownerPreview !== undefined && (!isOwnerPaymentPersona(session) || !(await ownerPaymentsEnabled(session)))) {
     throw new FlowError("errors.forbidden");
   }
 
@@ -2164,14 +2249,25 @@ export async function confirmPayment(session: Session, paymentId: string, option
     if (enabled === undefined) enabled=contextEnabled;
     if (session.kind === "owner" && !contextEnabled) throw new FlowError("errors.forbidden");
     const center=await beginPaymentCenter(c,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"confirm"});
-    const payment = await maybe<{id:string;org_id:string;property_id:string;lease_id:string;currency:string;amount_minor:string;payer_contact_id:string|null;status:string}>(c,
-      `SELECT id,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
+    const payment = await maybe<{id:string;org_id:string;property_id:string;lease_id:string;currency:string;amount_minor:string;payer_contact_id:string|null;status:string;confirmed_by?:string|null}>(c,
+      `SELECT id,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text${ownerPreview !== undefined ? ",confirmed_by::text" : ""} FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
     if (!payment || payment.lease_id !== initial.lease_id) throw new FlowError("errors.notFound");
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
-    if (payment.status === "confirmed") return {leaseId:payment.lease_id,enabled};
+    if (payment.status === "confirmed") {
+      if (ownerPreview !== undefined) throw new FlowError(payment.confirmed_by === session.userId
+        ? "errors.paymentState" : "errors.paymentChangedByTenant");
+      if (options.confirmPanel && options.proxyOwnerConfirmed) throw new FlowError("errors.proxyAlreadyConfirmed");
+      if (options.confirmPanel && enabled) {
+        const collector = await maybe<{collector:string}>(c, "SELECT collector FROM app.b010_payment_collector($1)", [payment.id]);
+        if (collector?.collector === "owner") throw new FlowError("errors.proxyAlreadyConfirmed");
+      }
+      return {leaseId:payment.lease_id,enabled,proxied:false};
+    }
+    if (options.confirmPanel && options.proxyOwnerConfirmed && !enabled) throw new FlowError("errors.proxyCollectorChanged");
     if (tenantChanged(payment.status)) throw new FlowError("errors.paymentChangedByTenant");
-    if (payment.status !== "submitted") throw new FlowError("errors.paymentState");
-    const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id);
+    if (payment.status !== "submitted") throw new FlowError(ownerPreview !== undefined ? "errors.paymentChangedByTenant" : "errors.paymentState");
+    if (ownerPreview !== undefined && !center) throw new FlowError("errors.paymentChangedByTenant");
+    const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id,ownerPreview !== undefined);
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
     let decision: ReturnType<typeof decideConfirmation> | null = null;
     if (enabled) {
@@ -2181,6 +2277,11 @@ export async function confirmPayment(session: Session, paymentId: string, option
         [payment.id],
       );
       if (!collector) throw new FlowError("errors.forbidden");
+      // AC11: the displayed owner is only a stale-panel guard; attribution always comes from the current SQL collector.
+      if (options.confirmPanel && options.proxyOwnerConfirmed && (collector.collector !== "owner"
+        || !collector.owner_contact_id || options.proxyOwnerContactId !== collector.owner_contact_id)) {
+        throw new FlowError("errors.proxyCollectorChanged");
+      }
       decision = decideConfirmation({
         collector: collector.collector,
         ownerContactId: collector.owner_contact_id,
@@ -2194,27 +2295,57 @@ export async function confirmPayment(session: Session, paymentId: string, option
         throw new FlowError(decision.code === "proxy_confirmation_required" ? "errors.proxyOwnerConfirmRequired" : "errors.forbidden");
       }
     }
-    const balance=invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0);
-    if (Number(payment.amount_minor)>balance) throw new FlowError("errors.amountTooHigh");
+    let ownerPlan: PaymentAllocation[] | undefined;
+    if (ownerPreview !== undefined) {
+      const snapshot = (await pendingReportsOn(c,session,payment.id))[0];
+      if (!snapshot) throw new FlowError("errors.paymentChangedByTenant");
+      try {
+        // Use the locked invoice inputs, and ensure the reader did not find an
+        // invoice that was not part of the lock set.
+        if (JSON.stringify(snapshot.invoices.map(i => [i.id,i.balance_minor,i.period_start]))
+          !== JSON.stringify(invoices.map(i => [i.id,i.balance_minor,i.period_start]))) throw new Error("changed");
+        const preview = reportPreview(snapshot);
+        if (preview.version !== ownerPreview) throw new Error("changed");
+        ownerPlan = preview.plan;
+      } catch {
+        throw new FlowError("errors.paymentChangedByTenant");
+      }
+      await c.query("SELECT app.b062_prepare_confirm($1,$2,$3,$4,$5)",[session.orgId,session.liveOrgId,session.environment,session.sessionId,payment.id]);
+    } else {
+      const balance=invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0);
+      if (Number(payment.amount_minor)>balance) throw new FlowError("errors.amountTooHigh");
+    }
     await c.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1`,[payment.id,session.userId]);
-    await allocateAndLedger(c,payment,session.userId,invoices);
+    await allocateAndLedger(c,payment,session.userId,invoices, session.role ?? session.kind, ownerPlan);
     if (decision?.ok) {
       await c.query(
         `SELECT app.b010_record_confirmation($1,$2,$3)`,
         [payment.id,options.proxyOwnerConfirmed === true,options.source ?? (session.kind === "owner" ? "owner_portal" : "staff_ui")],
       );
+      if (options.confirmPanel) {
+        const audit = await maybe<{confirmed_via:string;on_behalf_of_owner_contact_id:string|null}>(c,
+          "SELECT confirmed_via,on_behalf_of_owner_contact_id::text FROM app.b010_confirmation_audit($1,$2,$3)",
+          [payment.id,session.orgId,session.environment]);
+        if (audit?.confirmed_via !== decision.confirmedVia || audit.on_behalf_of_owner_contact_id !== decision.onBehalfOfOwnerContactId) {
+          throw new FlowError("errors.proxyCollectorChanged");
+        }
+      }
     }
-    const source=enabled ? await emitPaymentResult(c,payment.id,"payment_confirmed") : null;
+    const source=ownerPreview !== undefined
+      ? (await one<{id:string}>(c,"SELECT app.b062_emit_quiet_confirmation($1,$2)::text AS id",[session.orgId,payment.id])).id
+      : enabled ? await emitPaymentResult(c,payment.id,"payment_confirmed") : null;
     await finalizePaymentCenter(c,center,source);
-    await producePaymentResultEvent(c,session,payment.id);
-    return {leaseId:payment.lease_id,enabled};
+    if (ownerPreview === undefined) await producePaymentResultEvent(c,session,payment.id);
+    return {leaseId:payment.lease_id,enabled,proxied:decision?.ok === true && decision.confirmedVia === "staff_proxy"};
   }
 
   const result = await retryPaymentRowBusy(() => tx(session.userId, async (client) => {
     if (session.kind === "owner") {
+      const ownerDecisionLease = ownerPreview !== undefined ? await lockOwnerDecision(client,session,paymentId) : undefined;
       const auth=await authorizeOwnerPaymentConfirm(client,session,paymentId);
       if (auth.state === "off" || auth.state === "forbidden") throw new FlowError("errors.forbidden");
       if (auth.state === "notFound") throw new FlowError("errors.notFound");
+      if (ownerDecisionLease !== undefined && auth.leaseId !== ownerDecisionLease) throw new FlowError("errors.paymentChangedByTenant");
       return ownerElevated(client,session,async c => {
         return body(c,true,lockOwnerPaymentResultContext);
       });
@@ -2225,22 +2356,29 @@ export async function confirmPayment(session: Session, paymentId: string, option
     });
   }, requireOrgScope(session)));
   if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client,result.leaseId,"payment_confirmed")));
-  return {paymentId,status:"confirmed" as const};
+  return {paymentId,status:"confirmed" as const,...(options.confirmPanel && result.proxied ? {proxied:true as const} : {})};
+}
+
+/** OWN-38-AC9 and MGT-169-AC3: identical submitted-only mutation and fixed history row. */
+async function mutateQuietPaymentRejection(client: Client, session: Session, paymentId: string, reason: string, leaseEnd: boolean) {
+  const now = new Date().toISOString();
+  const row=await maybe<{invoice_id:string}>(client,reportRowSql(leaseEnd),[session.orgId,`${now.slice(0,7)}-01`,now,paymentId]);
+  // OWN-38 AC9: like staff, reject a submitted report even if no eligible
+  // management row remains (e.g. bills already paid). Keep the pin null.
+  return client.query(`UPDATE payments SET status='rejected',rejected_reason=$2,rejected_row_invoice_id=$4 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId,row?.invoice_id ?? null]);
 }
 
 /**
  * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment and queues nothing to send. It
- * never calls the B-028 notification-event producer (this writer's only path to an outbound queue), whatever
+ * never calls the B-028 notification-event producer, whatever
  * notification_center_v2 or notification_events_v2 say, and it caps the reason at 500 characters. Without options.bell
  * it also never opens the B-028 center ticket. options.bell (MGT-169 J3 bell, TEN-53-AC7; Ron 2026-11-30 「B」) opens
  * that ticket as well, so a notification_center_v2 organization also gets the payer's in-app bell row
  * (app.b017_occurrences → app.b028_center_events → app.b028_center_recipients, read only by the bell readers); no
  * delivery, push or email table is written (mgt169-bell.integration.test.ts). Under payment_results_v2 the database
- * requires a B-010 result source event for every rejection, so a quiet rejection is refused there
- * (errors.paymentResultsActive). The caller (rejectReport) checks that flag before this writer runs; this check is the
- * backstop for a flag turned on in between, and it runs after lockPaymentResultContext has inserted its
- * app.b010_payment_contexts row, which the transaction's rollback removes. Every other caller omits the option and
- * keeps today's behaviour.
+ * requires a B-010 result source event for every rejection. The quiet emitter marks that source in-app-only
+ * in the same transaction; B-037 ignores it in both discovery and claim. Every other caller omits the option
+ * and keeps today's behaviour.
  */
 export async function rejectPayment(session: Session, paymentId: string, reason: string, options: { quiet?: boolean; bell?: boolean } = {}) {
   session = await guardEffectiveSession(session, "pay.record");
@@ -2255,7 +2393,6 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     const initial=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
     if (!initial) throw new FlowError("errors.paymentState");
     const enabled=await lockPaymentResultContext(client,session,initial.lease_id);
-    if (options.quiet && enabled) throw new FlowError("errors.paymentResultsActive");
     // Quiet: hold the payment row before reading its month row, so the row read and the rejection see the same state.
     if (options.quiet) await client.query(`SELECT 1 FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
     const center=options.quiet && !options.bell ? null : await beginPaymentCenter(client,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"reject"});
@@ -2263,21 +2400,47 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
       const locked=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
       if (!locked || locked.lease_id !== initial.lease_id || !await lockPaymentResultContext(client,session,initial.lease_id)) throw new FlowError("errors.paymentState");
     }
-    // MGT-169-AC3 (quiet only): the bill whose month row this report is on right now, read with the month page's own
-    // SQL (reportRowSql, with the page's own lease_end_invoices decision) under the payment's row lock, and stored with the rejection so the row's 看紀錄 never moves.
-    const row=options.quiet ? await maybe<{invoice_id:string}>(client,reportRowSql(leaseEnd),[session.orgId,`${new Date().toISOString().slice(0,7)}-01`,new Date().toISOString(),paymentId]) : null;
     const updated=options.quiet
-      ? await client.query(`UPDATE payments SET status='rejected',rejected_reason=$2,rejected_row_invoice_id=$4 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId,row?.invoice_id ?? null])
+      ? await mutateQuietPaymentRejection(client,session,paymentId,reason,leaseEnd)
       : await client.query(`UPDATE payments SET status='rejected',rejected_reason=$2 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId]);
     if (updated.rowCount !== 1) {
       // B-117: the row lock was waited on above; a tenant change that committed first leaves a terminal status.
       const now=await maybe<{status:string}>(client,`SELECT status::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
       throw new FlowError(tenantChanged(now?.status) ? "errors.paymentChangedByTenant" : "errors.paymentState");
     }
-    const source=enabled ? await emitPaymentResult(client,paymentId,"payment_rejected") : null;
+    const source=enabled ? (options.quiet ? await emitQuietPaymentRejection(client,session.orgId,paymentId) : await emitPaymentResult(client,paymentId,"payment_rejected")) : null;
     await finalizePaymentCenter(client,center,source);
     if (!options.quiet) await producePaymentResultEvent(client,session,paymentId);
   }), requireOrgScope(session)));
+}
+
+/** OWN-38-AC9: a separate owner-persona entry. Always quiet, always bell.
+ * No client-controlled delivery policy; only the existing submitted mutation. */
+export async function rejectOwnerPayment(session: Session, paymentId: string, reason: string) {
+  session = await guardEffectiveSession(session, null);
+  if (!isOwnerPaymentPersona(session) || !(await ownerPaymentsEnabled(session))) throw new FlowError("errors.forbidden");
+  const trimmed = reason.trim();
+  if (!trimmed) throw new FlowError("errors.required");
+  if (Array.from(trimmed).length > 500) throw new FlowError("errors.reasonTooLong");
+  const leaseEnd = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
+  return retryPaymentRowBusy(() => tx(session.userId, async client => {
+    const leaseId = await lockOwnerDecision(client,session,paymentId);
+    const center = await beginPaymentCenter(client,session,{leaseId,paymentId,action:"reject"});
+    if (!center) throw new FlowError("errors.paymentChangedByTenant");
+    await ownerElevated(client,session,async c => {
+      const payment = await maybe<{status:string;lease_id:string}>(c,
+        `SELECT status::text,lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
+      if (!payment || payment.lease_id !== leaseId || payment.status !== "submitted"
+        || !await lockOwnerPaymentResultContext(c,session,leaseId)
+        || !(await pendingReportsOn(c,session,paymentId)).length) throw new FlowError("errors.paymentChangedByTenant");
+      const updated = await mutateQuietPaymentRejection(c,session,paymentId,trimmed,leaseEnd);
+      if (updated.rowCount !== 1) throw new FlowError("errors.paymentChangedByTenant");
+    });
+    // Q508 gateway is authenticated-only. The elevation is over but the
+    // transaction, actor claim, source requirement and ticket are the same.
+    const source = await emitQuietPaymentRejection(client,session.orgId,paymentId);
+    await finalizePaymentCenter(client,center,source);
+  }, requireOrgScope(session)));
 }
 
 // Property and owner spreadsheets are parsed in the browser and committed by
@@ -2523,7 +2686,7 @@ export async function approveMatch(session: Session, suggestionId: string) {
         `UPDATE payments SET status = 'confirmed', confirmed_by = $2, confirmed_at = now(), bank_transaction_id = $3 WHERE id = $1`,
         [payment.id, session.userId, suggestion.bank_transaction_id],
       );
-      await allocateAndLedger(client, payment, session.userId, invoices);
+      await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
       if (enabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'legacy_match')`,[payment.id]);
       const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
       await finalizePaymentCenter(client,center,source);
@@ -2601,10 +2764,10 @@ export async function generateStatement(session: Session, input: { ownerContactI
         `SELECT rent_received_minor::text AS rent, other_income_minor::text AS other FROM owner_statements WHERE id = $1`,
         [existing.id],
       );
-      return { id: existing.id, earned: Number(row.rent) + Number(row.other) > 0 };
+      return { id: existing.id, earned: BigInt(row.rent) + BigInt(row.other) > BigInt(0) };
     }
 
-    const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month, `${STATEMENT_EXPENSE_SQL}`, { repairCostFilter: previewEnabled });
+    const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month);
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
     }
@@ -2620,9 +2783,9 @@ export async function generateStatement(session: Session, input: { ownerContactI
          org_id, owner_contact_id, currency, period_start, period_end, status,
          opening_balance_minor, rent_received_minor, other_income_minor, management_fee_minor,
          expenses_minor, payouts_minor, closing_balance_minor, fee_rule_snapshot, locale,
-         einvoice_status, issued_at, issued_by
+         einvoice_status, issued_at, issued_by, direct_rent_minor
        ) VALUES (
-         $1,$2,$3,$4,$5,'issued',$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,'not_applicable',now(),$15
+         $1,$2,$3,$4,$5,'issued',$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,'not_applicable',now(),$15,$16
        ) RETURNING id`,
       [
         session.orgId,
@@ -2631,15 +2794,16 @@ export async function generateStatement(session: Session, input: { ownerContactI
         bounds.start,
         bounds.end,
         opening,
-        rent,
-        other,
-        fee,
-        expenseTotal,
-        calculation.payouts,
+        rent.toString(),
+        other.toString(),
+        fee.toString(),
+        expenseTotal.toString(),
+        calculation.payouts.toString(),
         closing,
         JSON.stringify(rule ?? { name: null }),
         session.locale,
         session.userId,
+        calculation.directRent.toString(),
       ],
     );
     for (const bucket of calculation.propertyAmounts) {
@@ -2648,21 +2812,21 @@ export async function generateStatement(session: Session, input: { ownerContactI
         await client.query(
           `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
            VALUES ($1,$2,$3,'rent',$4,$5)`,
-          [session.orgId, statement.id, propertyId, bucket.name, bucket.rent],
+          [session.orgId, statement.id, propertyId, bucket.name, bucket.rent.toString()],
         );
       }
       if (bucket.utility) {
         await client.query(
           `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
            VALUES ($1,$2,$3,'other_income',$4,$5)`,
-          [session.orgId, statement.id, propertyId, "電費", bucket.utility],
+          [session.orgId, statement.id, propertyId, "電費", bucket.utility.toString()],
         );
       }
       if (bucket.other) {
         await client.query(
           `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
            VALUES ($1,$2,$3,'other_income',$4,$5)`,
-          [session.orgId, statement.id, propertyId, bucket.name, bucket.other],
+          [session.orgId, statement.id, propertyId, bucket.name, bucket.other.toString()],
         );
       }
     }
@@ -2670,18 +2834,18 @@ export async function generateStatement(session: Session, input: { ownerContactI
       await client.query(
         `INSERT INTO owner_statement_lines (org_id, statement_id, line_type, description, amount_minor)
          VALUES ($1,$2,'management_fee',$3,$4)`,
-        [session.orgId, statement.id, rule?.name ?? "fee", fee],
+        [session.orgId, statement.id, rule?.name ?? "fee", fee.toString()],
       );
     }
     for (const expense of expenses) {
       await client.query(
         `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor, expense_id)
          VALUES ($1,$2,$3,'expense',$4,$5,$6)`,
-        [session.orgId, statement.id, expense.property_id, expense.description?.trim() || expense.category, Number(expense.amount_minor), expense.id],
+        [session.orgId, statement.id, expense.property_id, expense.description?.trim() || expense.category, expense.amount_minor, expense.id],
       );
     }
     await linkStatementInvoices(client, session.orgId, propertyIds);
-    return { id: statement.id, earned: rent + other > 0 };
+    return { id: statement.id, earned: rent + other > BigInt(0) };
   }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined).catch((error: unknown) => {
     if (input.previewFingerprint && error instanceof Error && (error.cause as { code?: string } | undefined)?.code === "40001") {
       throw new FlowError("errors.statementPreviewChanged");
@@ -2707,9 +2871,12 @@ export async function createTicket(
   session: Session,
   input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown },
   visit?: VisitInput & { requestId: string },
+  receipt?: { requestId: string; digest: string },
 ) {
   // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.
   if (visit && session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  // B-074 A3 (MGT-143-AC3): only the staff photo-first repair passes a request receipt; without one, nothing changes.
+  if (receipt && session.kind !== "staff") throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "tickets.update");
   const repairCategory = parseRepairCategory(input.repairCategory);
   if (repairCategory !== undefined && (session.kind !== "tenant" || !(await brandV3EnabledForOrg(session.orgId)))) throw new FlowError("errors.notFound");
@@ -2775,6 +2942,11 @@ export async function createTicket(
     const target = await admitLeaseArchiveAncestry(client, lease.org_id, input.leaseId);
     await assertCurrentArchiveCaller(client, session);
     if (target.property_id !== lease.property_id || target.unit_id !== lease.unit_id || target.target_room_id !== lease.target_room_id) throw new FlowError("errors.notFound");
+    if (receipt) {
+      // One request key per attempt: a retry after a lost answer returns the repair the first attempt created.
+      const prior = await one<{ id: string | null }>(client, `SELECT app.b074_photo_repair_lookup($1,$2,$3)::text AS id`, [session.orgId, receipt.requestId, receipt.digest]);
+      if (prior.id) return { ticketId: prior.id, tryoutOrgId: null };
+    }
     const number = await one<{ n: string }>(
       client,
       `SELECT (coalesce(max(ticket_number), 1000) + 1)::text AS n FROM maintenance_tickets WHERE org_id = $1`,
@@ -2800,6 +2972,7 @@ export async function createTicket(
       ],
     );
     await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
+    if (receipt) await client.query(`SELECT app.b074_photo_repair_store($1,$2,$3,$4)`, [session.orgId, receipt.requestId, receipt.digest, ticket.id]);
     await assertCurrentArchiveCaller(client,session);
     return { ticketId: ticket.id, tryoutOrgId: null };
   }), requireOrgScope(session));
@@ -2817,6 +2990,11 @@ export async function updateTicket(
   if (patch.status) assertTicketStatus(patch.status);
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
     await assertCustomAuthorityOn(client, session, "tickets.update");
+    if (patch.assigneeMemberId) {
+      await lockRepairAssignment(client, session.orgId, patch.assigneeMemberId);
+      const member = await maybe<{ id: string }>(client, "SELECT id::text FROM org_members WHERE org_id=$1 AND id=$2 AND status='active'", [session.orgId, patch.assigneeMemberId]);
+      if (!member) throw new FlowError("errors.notFound");
+    }
     const initial = await maybe<{status:string;assigned_member_id:string|null}>(client,`SELECT status::text,assigned_member_id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!initial) throw new FlowError("errors.notFound");
     const requiresAdmission = (row:{status:string;assigned_member_id:string|null}) => Boolean((patch.status && patch.status!==row.status && !["resolved","closed","cancelled"].includes(patch.status)) || (patch.assigneeMemberId && patch.assigneeMemberId!==row.assigned_member_id));

@@ -14,7 +14,7 @@ const copy = {
   en: {
     yourDecision: "Your decision",
     costSent: "Cost sent. Waiting for {company} to check it.",
-    awaitDispatch: "Waiting for {company} to dispatch this job.",
+    awaitDispatch: "Waiting for {company} to dispatch this work order.",
   },
 } satisfies Record<Locale, unknown>;
 

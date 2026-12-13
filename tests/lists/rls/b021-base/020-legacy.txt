@@ -1,0 +1,2 @@
+tsx --test
+src/server/vendor-link-flag.integration.test.ts

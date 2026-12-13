@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b010-lock-order.integration.test.ts

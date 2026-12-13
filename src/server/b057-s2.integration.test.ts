@@ -43,9 +43,14 @@ async function fixture(name: string) {
   let n = 0;
   const ticket = async (status: string, assignee: string | null = null) => (await db.query(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,unit_id,title,status,assigned_member_id)
     VALUES($1,$2,$3,$4,$5,$6::ticket_status,$7) RETURNING id::text`, [org, ++n, property, unit, `Synthetic ${n}`, status, assignee])).rows[0].id as string;
-  const vendorJob = async (ticketId: string, expired = false) => db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_at)
-    VALUES($1,$2,'Synthetic vendor','+886912000111','Mon',$3,CASE WHEN $4 THEN now()-interval '1 day' ELSE now()+interval '7 days' END,
-      CASE WHEN $4 THEN now()-interval '30 days' ELSE now() END)`, [org, ticketId, randomBytes(32).toString("hex"), expired]);
+  const vendorJob = async (ticketId: string, expired = false) => {
+    const contactId = randomUUID();
+    await db.query("INSERT INTO contacts(id,org_id,is_vendor,display_name) VALUES($1,$2,true,'Synthetic vendor')", [contactId, org]);
+    await db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$3 WHERE org_id=$1 AND id=$2", [org, ticketId, contactId]);
+    await db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_at,vendor_contact_id)
+      VALUES($1,$2,'Stale job name','+886912000111','Mon',$3,CASE WHEN $4 THEN now()-interval '1 day' ELSE now()+interval '7 days' END,
+        CASE WHEN $4 THEN now()-interval '30 days' ELSE now() END,$5)`, [org, ticketId, randomBytes(32).toString("hex"), expired, contactId]);
+  };
   /** A current B-013 estimate version above its threshold with no decision: owner approval pending. */
   const pendingEstimate = async (ticketId: string) => {
     const version = randomUUID();
@@ -100,6 +105,25 @@ test("S2 dispatch (internal): assignee + assigned + status comment + internal �
     const n = (await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE org_id=$1`, [f.org])).rows[0].n;
     assert.equal(n, 0, table);
   }
+});
+
+test("1124b #305: opsInternalNote refuses a ticket whose unit or property is archived and writes no comment; a live ticket still takes the note", async () => {
+  const f = await fixture("B057 S2 note archive");
+  const notFound = (e: unknown) => e instanceof FlowError && e.key === "errors.notFound";
+  const live = await f.ticket("open");
+  await opsInternalNote(f.staff.manager, live, "Synthetic live note");
+  assert.deepEqual((await comments(live)).map(c => [c.body, c.is_internal]), [["Synthetic live note", true]]);
+  const underUnit = await f.ticket("open");
+  const unit = (await db.query(`SELECT unit_id::text AS id FROM maintenance_tickets WHERE id=$1`, [underUnit])).rows[0].id as string;
+  await db.query("UPDATE units SET archived_at=now() WHERE id=$1", [unit]);
+  await assert.rejects(opsInternalNote(f.staff.manager, underUnit, "Synthetic note on archived unit"), notFound);
+  assert.deepEqual(await comments(underUnit), [], "archived unit: no comment row");
+  await db.query("UPDATE units SET archived_at=NULL WHERE id=$1", [unit]);
+  const property = (await db.query(`SELECT property_id::text AS id FROM maintenance_tickets WHERE id=$1`, [underUnit])).rows[0].id as string;
+  await db.query("UPDATE properties SET archived_at=now() WHERE id=$1", [property]);
+  await assert.rejects(opsInternalNote(f.staff.manager, underUnit, "Synthetic note on archived property"), notFound);
+  assert.deepEqual(await comments(underUnit), [], "archived property: no comment row");
+  assert.deepEqual((await comments(live)).length, 1, "the live ticket's note is untouched");
 });
 
 test("S2 progress guard (D4): no-op, 處理中, 已完成 → closed, refusals G1–G4 under the row lock, reassignment admin / manager only", async () => {

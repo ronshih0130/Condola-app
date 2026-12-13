@@ -47,6 +47,7 @@ function emptyRoom(): RoomDraft {
 }
 
 function stepOf(field: string) {
+  if (field === "i_split" || field === "i_rate") return 4;
   if (field === "i_unit_label" || field === "i_floor" || field === "s_8569bc8" || field === "i_room_type") return 3;
   return 1;
 }
@@ -129,7 +130,7 @@ export function PropertyWizard({
     if (!name.trim()) return "i_property_name";
     if (!city.trim()) return "i_city";
     if (!street.trim() && !number.trim()) return "i_address";
-    if (phoneInputInvalid(ownerPhone, phoneCode)) return "i_phone_mobile";
+    if (ownerMode === "new" && phoneInputInvalid(ownerPhone, phoneCode)) return "i_phone_mobile";
     if (ownerMode === "new" && !ownerName.trim()) return "s_0c5acea";
     if (throughStep >= 3 && !floor.trim()) return "i_floor";
     if (throughStep >= 3 && rentalMode === "whole_unit" && !rooms[0]?.label.trim()) return "s_8569bc8";
@@ -138,6 +139,7 @@ export function PropertyWizard({
       if (!filledRooms.length || filledRooms.some((room) => !room.label.trim())) return "s_8569bc8";
       if (filledRooms.some((room) => !room.type) || extras.some((unit) => unit.rooms.some(roomNeedsType))) return "i_room_type";
     }
+    if (throughStep >= 4 && !split) return "i_split";
     return "";
   }
 
@@ -226,29 +228,29 @@ export function PropertyWizard({
           <h3>{t("i_sec_property")}</h3>
           <div className={fieldClass("i_property_name")}>
             <label className="f">{t("i_property_name")}</label>
-            <input className="inp" name="name" data-testid="property-name" placeholder={t("i_ph_street")} value={name} {...invalidProps("i_property_name")} onChange={(event) => { setName(event.target.value); setFieldError(""); }} />
+            <input className="inp" name="name" data-testid="property-name" value={name} {...invalidProps("i_property_name")} onChange={(event) => { setName(event.target.value); setFieldError(""); }} />
             {namedField === "i_property_name" ? <p className="errmsg">{t("i_step_incomplete", { field: t("i_property_name") })}</p> : null}
           </div>
           <div className="grid2">
             <div className={fieldClass("i_city")}>
               <label className="f">{t("i_city")}</label>
-              <input className="inp" name="city" data-testid="property-city" placeholder={t("i_ph_city")} value={city} {...invalidProps("i_city")} onChange={(event) => { setCity(event.target.value); setFieldError(""); }} />
+              <input className="inp" name="city" data-testid="property-city" value={city} {...invalidProps("i_city")} onChange={(event) => { setCity(event.target.value); setFieldError(""); }} />
               {namedField === "i_city" ? <p className="errmsg">{t("i_step_incomplete", { field: t("i_city") })}</p> : null}
             </div>
             <div className="fg">
               <label className="f">{t("i_district")}</label>
-              <input className="inp" name="district" data-testid="property-district" placeholder={t("i_ph_district")} value={district} onChange={(event) => setDistrict(event.target.value)} />
+              <input className="inp" name="district" data-testid="property-district" value={district} onChange={(event) => setDistrict(event.target.value)} />
             </div>
           </div>
           <div className="grid2">
             <div className={fieldClass("i_address")}>
               <label className="f">{t("i_street")}</label>
-              <input className="inp" name="street" data-testid="property-street" placeholder={t("i_ph_street")} value={street} {...invalidProps("i_address")} onChange={(event) => { setStreet(event.target.value); setFieldError(""); }} />
+              <input className="inp" name="street" data-testid="property-street" value={street} {...invalidProps("i_address")} onChange={(event) => { setStreet(event.target.value); setFieldError(""); }} />
               {namedField === "i_address" ? <p className="errmsg" data-testid="property-address-error">{t("i_step_incomplete", { field: t("i_address") })}</p> : null}
             </div>
             <div className="fg">
               <label className="f">{t("i_number")}</label>
-              <input className="inp" name="number" placeholder={t("i_ph_no")} value={number} onChange={(event) => { setNumber(event.target.value); setFieldError(""); }} />
+              <input className="inp" name="number" value={number} onChange={(event) => { setNumber(event.target.value); setFieldError(""); }} />
             </div>
           </div>
           <input type="hidden" name="ownerMode" value={ownerMode === "new" ? "new" : existingId} />
@@ -271,34 +273,38 @@ export function PropertyWizard({
               ))}
             </select>
           ) : null}
-          <div className="grid2" style={{ marginTop: 12 }}>
-            <div className={fieldClass("s_0c5acea")}>
-              <label className="f">{t("s_0c5acea")}</label>
-              <input className="inp" name="ownerName" data-testid="owner-name" placeholder={t("i_ph_owner")} value={ownerName} onChange={(event) => { setOwnerName(event.target.value); setFieldError(""); }} />
-              {namedField === "s_0c5acea" ? <p className="errmsg">{t("i_step_incomplete", { field: t("s_0c5acea") })}</p> : null}
-            </div>
-            <div className={fieldClass("i_phone_mobile")}>
-              <label className="f">{t("i_phone_label")}</label>
-              <PhoneField
-                name="ownerPhone"
-                testId="owner-phone"
-                value={ownerPhone}
-                callingCode={phoneCode}
-                onChange={(value) => { setOwnerPhone(value); setFieldError(""); }}
-                onCallingCode={setPhoneCode}
-                invalid={namedField === "i_phone_mobile"}
-              />
-              {namedField === "i_phone_mobile" ? <p className="errmsg" data-testid="owner-phone-error">{t("i_phone_mobile")}</p> : null}
-            </div>
-          </div>
-          <div className="fg">
-            <label className="f">{t("i_email_label")} {t("i_owner_email_opt")}</label>
-            <input className="inp" name="ownerEmail" placeholder={t("i_ph_email")} value={ownerEmail} onChange={(event) => setOwnerEmail(event.target.value)} />
-            <p className="hint">{t("i_owner_email_hint")}</p>
-          </div>
-          <label className="small">
-            <input type="checkbox" name="canViewTenantPhone" /> {t("i_owner_phone_vis")}
-          </label>
+          {ownerMode === "new" ? (
+            <>
+              <div className="grid2" style={{ marginTop: 12 }}>
+                <div className={fieldClass("s_0c5acea")}>
+                  <label className="f">{t("s_0c5acea")}</label>
+                  <input className="inp" name="ownerName" data-testid="owner-name" placeholder={ownerName ? undefined : t("i_ph_owner")} value={ownerName} onChange={(event) => { setOwnerName(event.target.value); setFieldError(""); }} />
+                  {namedField === "s_0c5acea" ? <p className="errmsg">{t("i_step_incomplete", { field: t("s_0c5acea") })}</p> : null}
+                </div>
+                <div className={fieldClass("i_phone_mobile")}>
+                  <label className="f">{t("i_phone_label")}</label>
+                  <PhoneField
+                    name="ownerPhone"
+                    testId="owner-phone"
+                    value={ownerPhone}
+                    callingCode={phoneCode}
+                    onChange={(value) => { setOwnerPhone(value); setFieldError(""); }}
+                    onCallingCode={setPhoneCode}
+                    invalid={namedField === "i_phone_mobile"}
+                  />
+                  {namedField === "i_phone_mobile" ? <p className="errmsg" data-testid="owner-phone-error">{t("i_phone_mobile")}</p> : null}
+                </div>
+              </div>
+              <div className="fg">
+                <label className="f">{t("i_email_label")} {t("i_owner_email_opt")}</label>
+                <input className="inp" name="ownerEmail" placeholder={ownerEmail ? undefined : t("i_ph_email")} value={ownerEmail} onChange={(event) => setOwnerEmail(event.target.value)} />
+                <p className="hint">{t("i_owner_email_hint")}</p>
+              </div>
+              <label className="small">
+                <input type="checkbox" name="canViewTenantPhone" /> {t("i_owner_phone_vis")}
+              </label>
+            </>
+          ) : null}
         </div>
       </div>
       <div hidden={step !== 2}>
@@ -323,7 +329,7 @@ export function PropertyWizard({
             <div className="grid2">
               <div className={fieldClass("i_floor")}>
                 <label className="f">{t("i_floor")}</label>
-                <input className="inp" name="floor" data-testid="unit-floor" placeholder={t("i_floor_ph")} value={floor} onChange={(event) => {
+                <input className="inp" name="floor" data-testid="unit-floor" placeholder={floor ? undefined : t("i_floor_ph")} value={floor} onChange={(event) => {
                   const next = event.target.value;
                   setFloor(next);
                   setUnitLabel((current) => (current.trim() === "" || current === floor ? next : current));
@@ -332,7 +338,7 @@ export function PropertyWizard({
               </div>
             <div className="fg">
               <label className="f">{t("i_door")} {t("i_owner_email_opt")}</label>
-              <input className="inp" name="doorSupplement" placeholder={t("i_door_ph")} value={door} onChange={(event) => setDoor(event.target.value)} />
+              <input className="inp" name="doorSupplement" placeholder={door ? undefined : t("i_door_ph")} value={door} onChange={(event) => setDoor(event.target.value)} />
             </div>
             </div>
             <input type="hidden" name="roomCount" value={wholeUnit ? 1 : rooms.length} />
@@ -344,7 +350,6 @@ export function PropertyWizard({
                     className="inp"
                     name={`room${index}label`}
                     data-testid={wholeUnit ? "whole-unit-name" : `room-${index}-label`}
-                    placeholder={wholeUnit ? "整層" : t(index === 0 ? "i_ph_room_a" : index === 1 ? "i_ph_room_b" : "i_ph_room_c")}
                     value={room.label}
                     onChange={(event) => updateRoom(index, { label: event.target.value })}
                   />
@@ -377,7 +382,6 @@ export function PropertyWizard({
                     name={`room${index}rent`}
                     data-testid={wholeUnit ? "whole-unit-rent" : `room-${index}-rent`}
                     inputMode="decimal"
-                    placeholder={t("i_ph_rent")}
                     value={room.rent}
                     onChange={(event) => updateRoom(index, { rent: event.target.value })}
                   />
@@ -411,11 +415,11 @@ export function PropertyWizard({
                 <div className="grid2">
                   <div className="fg">
                     <label className="f">{t("i_floor")}</label>
-                    <input className="inp" name={`unit${unitIndex}floor`} placeholder={t("i_floor_ph")} value={unit.floor} onChange={(event) => setExtras(extras.map((item, itemIndex) => itemIndex === index ? { ...item, floor: event.target.value } : item))} />
+                    <input className="inp" name={`unit${unitIndex}floor`} placeholder={unit.floor ? undefined : t("i_floor_ph")} value={unit.floor} onChange={(event) => setExtras(extras.map((item, itemIndex) => itemIndex === index ? { ...item, floor: event.target.value } : item))} />
                   </div>
                   <div className="fg">
                     <label className="f">{t("i_door")}</label>
-                    <input className="inp" name={`unit${unitIndex}door`} placeholder={t("i_door_ph")} value={unit.door} onChange={(event) => setExtras(extras.map((item, itemIndex) => itemIndex === index ? { ...item, door: event.target.value } : item))} />
+                    <input className="inp" name={`unit${unitIndex}door`} placeholder={unit.door ? undefined : t("i_door_ph")} value={unit.door} onChange={(event) => setExtras(extras.map((item, itemIndex) => itemIndex === index ? { ...item, door: event.target.value } : item))} />
                   </div>
                 </div>
                 {unit.rooms.map((room, roomIndex) => (
@@ -453,17 +457,18 @@ export function PropertyWizard({
       <div hidden={step !== 4}>
         <div className="card pad" style={{ maxWidth: 760 }}>
           <h3>{t("i_sec_meter")}</h3>
-          <div className="fg">
+          <div className={fieldClass("i_split")}>
             <label className="f">{t("i_split")}</label>
             <select
               className="inp"
               name="electricSplit"
               data-testid="property-split"
+              {...invalidProps("i_split")}
               value={split}
               onKeyDown={(event) => {
                 if (event.key === "Enter") event.preventDefault();
               }}
-              onChange={(event) => setSplit(event.target.value)}
+              onChange={(event) => { setSplit(event.target.value); setFieldError(""); }}
             >
               <option value="">{t("i_choose")}</option>
               <option value="even">{t("i_split_even")}</option>
@@ -472,11 +477,12 @@ export function PropertyWizard({
               <option value="days">{t("i_split_days")}</option>
               <option value="owner">{t("i_split_owner")}</option>
             </select>
+            {namedField === "i_split" ? <p className="errmsg" data-testid="property-split-error">{t("i_step_incomplete", { field: t("i_split") })}</p> : null}
           </div>
           {split === "owner" ? null : (
           <div className="fg">
             <label className="f">{t("i_rate")}</label>
-            <input className="inp" name="electricRate" data-testid="property-rate" inputMode="decimal" placeholder={t("i_ph_rate")} value={rate} onChange={(event) => setRate(event.target.value)} />
+            <input className="inp" name="electricRate" data-testid="property-rate" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value)} />
           </div>
           )}
           {split === "sub" ? (

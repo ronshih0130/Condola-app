@@ -1,3 +1,5 @@
+import { cookies } from "next/headers";
+import { LineJoinNotice } from "@/components/line-join-notice";
 import { NotificationCenterEntry } from "@/components/notification-center-entry";
 import { HandoverEntry } from "@/components/handover-entry";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -18,6 +20,9 @@ import { reminderCopy } from "@/i18n/lanes/reminders";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { TenantBillSummary } from "@/components/tenant-payment-history";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
+import { tenantAccountEntryAllowed } from "@/server/tenant-account";
+import { tenantAccountCopy } from "@/i18n/tenant-account";
+import type { ReactNode } from "react";
 import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
@@ -29,9 +34,21 @@ export default async function TenantHome() {
   const v3 = await brandV3EnabledForOrg(session.orgId);
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
+  // B047 TEN-30/Q9. The account flag remains OFF until the queue ships.
+  // Keep the exact prior tree when this separate account entry is unavailable.
+  const accountAllowed = await tenantAccountEntryAllowed(session);
+  const joinedOrg = (await cookies()).get("condola_line_joined")?.value;
+  let joinedCompany: string | undefined;
+  const withAccount = (body: ReactNode) => {
+   const content = joinedCompany ? <><LineJoinNotice company={joinedCompany} locale={session.locale} />{body}</> : body;
+   return accountAllowed ? <>{content}
+    <p><Link className="small" href="/t/account" data-testid="tenant-account-entry">{tenantAccountCopy(session.locale).homeLink}</Link></p>
+  </> : content;
+  };
   const leases = await tenantLeases(session);
+  if (joinedOrg === session.orgId) joinedCompany = leases[0]?.firm_name;
   if (leases.length > 1 && !session.leaseId) {
-    return (
+    return withAccount(
       <div data-testid="lease-picker" data-v2-page={v2 ? "t-home" : undefined}>
         <h2>{t("i_select_lease")}</h2>
         <p className="small">{t("i_pick_hint")}</p>
@@ -50,11 +67,11 @@ export default async function TenantHome() {
     );
   }
   const lease = leases.find((item) => item.lease_id === session.leaseId) ?? leases[0];
-  if (!lease) return <p data-v2-page={v2 ? "t-home" : undefined}>{t("i_empty")}</p>;
+  if (!lease) return withAccount(<p data-v2-page={v2 ? "t-home" : undefined}>{t("i_empty")}</p>);
   // B-090 slice 1, RT-HOME (TEN-54): under brand_v3 the 首頁 sentence and cards. While the tenant payment-history
   // gate is not live for the org the v3 reader answers "off" and the existing body below renders inside the v3 shell.
-  if (v3) return <TenantHomeV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} legacy={() => legacyTenantHome(session, lease, v2, t)} />;
-  return legacyTenantHome(session, lease, v2, t);
+  if (v3) return withAccount(<TenantHomeV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} legacy={() => legacyTenantHome(session, lease, v2, t)} />);
+  return withAccount(await legacyTenantHome(session, lease, v2, t));
 }
 
 type TenantLease = Awaited<ReturnType<typeof tenantLeases>>[number];

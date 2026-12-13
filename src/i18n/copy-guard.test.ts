@@ -4,6 +4,12 @@ import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { ticketRelayCopy } from "./lanes/brand-v3-ticket-relay";
+import { brandV3TenantPayCopy } from "./lanes/brand-v3-tenant-pay";
+import { vendorTokenCopy } from "./lanes/brand-v3-vendor-token";
+import { vendorCaseCopy } from "./lanes/brand-v3-vendor-case";
+import { moneyPageCopy } from "./lanes/brand-v3-money";
+import { tenantPaymentHistoryCopy } from "./tenant-payment-history";
 import r16ReplacedPending from "../../config/exemptions/r16-replaced-pending.json";
 import r16RulePending from "../../config/exemptions/r16-rule-pending.json";
 
@@ -55,6 +61,20 @@ function sourceFiles() {
 }
 
 // Approved manager-area exception: one exact property in its owning lane only.
+// S2-custodian / MGT-83 AC6: one approved sentence about the time of deposit collection.
+function withoutCustodianNote(source: string, rel: string) {
+  const exact = 'ownerNote: "保管方依收款當時的設定。之後改設定，只影響之後收的押金。"';
+  return rel === "src/i18n/lanes/brand-v3-custodian.ts" && source.split(exact).length === 2
+    ? source.replace(exact, exact.replace("收款", "")) : source;
+}
+test("S2-custodian note exception is exact and lane-local", () => {
+  const lane = "src/i18n/lanes/brand-v3-custodian.ts";
+  const exact = 'ownerNote: "保管方依收款當時的設定。之後改設定，只影響之後收的押金。"';
+  assert.doesNotMatch(withoutCustodianNote(exact, lane), /收款/);
+  assert.equal(withoutCustodianNote(exact + exact, lane), exact + exact);
+  assert.equal(withoutCustodianNote(exact, "src/i18n/lanes/other.ts"), exact);
+});
+
 function withoutManagerAreaName(source: string, rel: string) {
   const exact = /^    money: "收款",$/gm;
   if (rel !== "src/i18n/lanes/brand-v3.ts" || [...source.matchAll(exact)].length !== 1) return source;
@@ -162,7 +182,7 @@ function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    const text = withoutR35ToMoney(withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel), rel);
+    const text = withoutR35ToMoney(withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(withoutCustodianNote(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel), rel), rel);
     if (file.endsWith(".json")) {
       const data = JSON.parse(text) as Record<string, unknown>;
       for (const [key, value] of Object.entries(data)) {
@@ -536,7 +556,7 @@ const R16_REPLACED = [
   "金額超過還沒回報的部分", "這筆已經確認過了，不能再按。", "這筆已經記錄過了，剛剛的修改沒有存。", "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "還沒繳清的帳單", "還沒有確認的繳款",
   "租客應補的錢由你在系統外收；收到後記一筆。", "管理方還沒提供匯款帳戶，請直接問他們。", "筆還沒確認", "筆還沒確認。", "筆銀行明細還沒對上", "月的銀行明細有", "月帳單還沒產生：", "位屋主在等報表", "份還沒做",
   "去收款看這一筆", "這不是帳單，點一下看總覽", "這是已記錄的實收，不是稅務證明，也不會幫你算稅。", "還沒有一次性費用", "還沒有待收款紀錄", "還沒有月報", "這筆還沒有改過。",
-  "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。", "重開了這一案：", "重開了這一案，會再安排處理。", "記下你已接這一件。", "派了這一件給你，下一步：決定要不要接。", "不接這一件？", "你沒有接這一件，",
+  "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。", "記下你已接這一件。", "派了這一件給你，下一步：決定要不要接。", "不接這一件？", "你沒有接這一件，",
   "廠商沒有接這一件。", "要求補充資料，輪到你重新估價。", "退回了估價，輪到你重新估價。", "沒有接，輪到你重新派工。", "件報修沒結案，停用前先交給別人。", "件報修還沒結案。", "先處理這一案，想看全部可以登入。",
   "這一案等安居物業派工。", "這一案已結案，照片不能再改。要補照片，請", "工作台還沒開放。請先處理這一案，或等管理方通知你。", "單案連結只能處理這一張工單，不會因此看到歷史清單。", "我們把還開著的工單歸到你的帳號，確認一下。",
   "確認要歸到你帳號的工單", "每一筆都會先問你", "超過你設的 NT", "超過預設的 NT", "尚未設定金額上限，任何維修都會先問你", "你還沒設定，目前用預設：NT", "還沒設定上限，請先設定，廠商才能送估價",
@@ -556,6 +576,7 @@ const R16_REPLACED = [
   "這個加入連結已經失效。請", "之後可以在「登入方式」加上其他方式，都是同一個帳號。", "已經有帳號？登入後加入", "每一件工單都有自己的連結，在 LINE 收到的派工訊息裡，點那則訊息就會打開。",
 ];
 const R16_REPLACED_PENDING: readonly string[] = r16ReplacedPending;
+// Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
 const r16Values = (file: string) => copyValues(decode(read(file)), file);
 
 test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; every remaining hit is a listed copy-sweep item", () => {
@@ -667,4 +688,197 @@ test("C1: approved zh-TW catalog copy and shared design entries agree", () => {
     assert.equal(app[key], value, key);
     if (Object.hasOwn(design, key)) assert.equal(design[key], value, key);
   }
+});
+
+// Copy audit C4, Ruling 3: E1–E14 apply to the 3.0 display vocabulary.
+// Match complete words in display literals, never keys, enum values or template variables.
+// E3: resident certificate is a document name, not a role. E5: uniform invoice and
+// e-invoice are document types, not bills. The qualified terms in E2/E6 are approved.
+// Other legal names, if encountered, require an exact, file-scoped C4_ALLOWED entry.
+const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|jobs?|monthly (?:reports?|statements?)|(?:open|new|view|matching) repairs?|repair (?:progress|threshold|history|jobs?))\b|(?<!\bproperty )\bmanagers?\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
+const C4_ALLOWED = new Map<string, readonly string[]>([
+  // Ruling 4: the legacy bell label has an explicit v3 override in brand-v3-mgt169.
+  ["src/i18n/lanes/notification-center.ts", ["Payment report returned"]],
+  // E1: only the lease document party name may be called lessor.
+  ["src/i18n/lanes/brand-v3-esign.ts", ["Lessor", "lessor"]],
+  ["src/i18n/lanes/brand-v3-signer.ts", ["Lessor", "lessor"]],
+]);
+// G10 (Ron 「先只有中文，試行後再補 (Recommended)」): deposit, paper lease, vendor receipt PDF and share pages stay
+// zh-TW only during the pilot; their existing English is frozen until the post-pilot EN batch.
+// The deposit surface includes the deposit top-up (brand-v3-topup, components/v3/topup) and the move-out deposit
+// settlement (brand-v3-r3mo, components/v3/settlement-r3mo) — both are deposit pages (MGT-151 / B-011).
+// Paper-contract and deposit components have no English lane in this check; share uses case-share.
+const C4_G10 = new Set([
+  "src/i18n/lanes/brand-v3-case-share.ts",
+  "src/i18n/lanes/brand-v3-topup.ts",
+  "src/i18n/lanes/brand-v3-r3mo.ts",
+  "src/i18n/lanes/vendor-receipt.ts",
+]);
+
+// Spec-Change: copy audit E2, E3, E4, E5, E6, E7
+test("C4: glossary guard catches unqualified terms without flagging approved document names", () => {
+  for (const value of ["Deposit received", "Refund deposits", "Outstanding invoice", "Invoices due",
+    "Contact the management company", "Management companies", "Monthly report", "Monthly reports",
+    "Resident", "Repair jobs", "Payment report", "Open jobs", "Accept job", "Leave it to the manager",
+    "Only admins and managers", "Monthly statements", "Open repairs", "New repair", "Repair progress",
+    "Repair threshold", "Cancelled", "Your management company has checked your ID.",
+    "Your management company asked you to upload your ID again. Reason: {r}",
+    "Income is confirmed receipts and leaves out the deposit. Expenses are approved and posted charges billed to the owner, the same amounts as the monthly owner statement. Totals and net are calculated in the database.",
+    "The deposit is over the rule limit and can't be saved.",
+    "Deposit {amount} listed separately; not income."]) assert.ok(C4_REPLACED.test(value), value);
+  for (const value of ["Security deposit received", "Security deposits", "Uniform invoice",
+    "Businesses using uniform invoices", "e-invoice", "e-invoices", "Property management company",
+    "Property management companies", "Resident certificate", "Owner statement", "Repair work",
+    "Property manager", "Property managers", "Payment details", "Do the repair", "Work order",
+    "Canceled", "Your property management company has checked your ID.",
+    "Submit a maintenance request", "My maintenance requests", "No open maintenance requests",
+    "A maintenance request shows up here", "Only maintenance requests on this lease are shown.",
+    "Security deposit {amount} listed separately; not income.", "Complete the repair"]) assert.equal(C4_REPLACED.test(value), false, value);
+});
+
+test("C4: 3.0 English lanes do not reintroduce replaced glossary terms", () => {
+  const hits: string[] = [];
+  const files = readdirSync(join(root, "src/i18n/lanes")).filter(name =>
+    /^brand-v3.*\.ts$/.test(name) && !/email|mail/.test(name) || ["notification-center.ts", "repair-owner-policy.ts", "repair-owner-override.ts"].includes(name),
+  );
+  const paths = [
+    ...files.map(name => "src/i18n/lanes/" + name),
+    "src/i18n/record-archive.ts",
+    "src/i18n/tenant-payment-history.ts",
+  ].sort();
+  for (const rel of paths) {
+    if (C4_G10.has(rel)) continue;
+    const source = ts.createSourceFile(rel, read(join(root, rel)), ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node) {
+      // Conditional branches and block-bodied returns are also display values.
+      let expression = node;
+      while (expression.parent && (ts.isParenthesizedExpression(expression.parent) ||
+        (ts.isConditionalExpression(expression.parent) && expression.parent.condition !== expression))) {
+        expression = expression.parent;
+      }
+      const parent = expression.parent;
+      if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) &&
+        (ts.isPropertyAssignment(parent) && parent.initializer === expression ||
+         ts.isArrowFunction(parent) && parent.body === expression ||
+         ts.isReturnStatement(parent) || ts.isArrayLiteralExpression(parent))) {
+        const value = ts.isTemplateExpression(node) ? node.getText(source).replace(/\$\{[^}]*\}/g, "") : node.text;
+        // Exclude zh-TW values, not English sentences that accidentally include the Chinese brand.
+        const english = value.replace(/租多啦/g, "");
+        if (/[A-Za-z]/.test(english) && !/[\u3400-\u9fff]/.test(english) &&
+          C4_REPLACED.test(value.replace(/\{[^}]*\}/g, "")) &&
+          !(C4_ALLOWED.get(rel) ?? []).includes(value)) hits.push(rel + ": " + value);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+  assert.deepEqual(hits, []);
+});
+
+// Spec-Change: copy audit E2, E4, E8
+test("C4: repair work, managing party and payment details preserve meaning", () => {
+  assert.equal(ticketRelayCopy("en").steps.do_repair, "Repair work");
+  assert.match(brandV3TenantPayCopy("en").editMax, /plus the amount in these payment details/);
+  assert.match(vendorTokenCopy("en").off, /update from the property management company/);
+  assert.match(vendorCaseCopy("en").duePreset, /The company admin set/);
+  assert.match(vendorCaseCopy("en").dueHelp, /the property management company will see it as overdue/);
+  const money = moneyPageCopy("en");
+  assert.equal(money.withdrawnLine, "Tenant withdrew their payment details · {date} {time}");
+  assert.equal(money.editedLine, "Tenant edited their payment details · {date} {time}");
+  assert.equal(money.other, "Payment details not linked to this month");
+  const history = tenantPaymentHistoryCopy("en");
+  assert.equal(history.pending, history.submitted);
+  assert.match(history.pending, /^Payment details submitted, awaiting confirmation/);
+  assert.match(history.unavailable, /^Payment details and bills are currently unavailable/);
+});
+
+test("C4: exact English sentence corrections and shared catalog parity", () => {
+  const app = JSON.parse(read(join(root, "src/i18n/en.json"))) as Record<string, string>;
+  const design = JSON.parse(read(join(root, "design/strings/en.json"))) as Record<string, string>;
+  const expected = {
+    // Spec-Change: copy audit E15
+    pm_pay_record: "Record payments, confirm payment details or send them back, and add charges",
+    i_mfa_required_err: "Your company requires two-step verification, so it cannot be turned off. Contact your company admin for help.",
+    i_role_hint: "Invitations expire after 7 days. Pending invitations count toward your team size.",
+    i_repair_internal_hint: "When selected, the tenant cannot see this and is not notified.",
+    im_err_n: "{n} rows with errors",
+    im_warn_n: "{n} rows with warnings",
+    i_page_missing_title: "Page not found",
+    i_page_missing_body: "This page may have been removed, or the link is incorrect.",
+    i_page_missing_home: "Back to home",
+    im_dry_notes: "Imported leases do not include e-signatures, and no new bills are created. The security deposit is treated as already held. Each opening balance becomes one charge.",
+  };
+  for (const [key, value] of Object.entries(expected)) assert.equal(app[key], value, key);
+  for (const [key, value] of Object.entries(design)) {
+    if (Object.hasOwn(app, key)) assert.equal(app[key], value, key);
+  }
+  assert.match(read(join(root, "src/i18n/lanes/notification-center.ts")), /esign_document_checked:"Your ID has been checked\. Continue signing\."/);
+});
+
+// Both catalogs contain v2-only entries. Check the same 3.0/shared key scope in
+// each catalog, including the reviewed common routes/forms, not the entire legacy
+// prototype catalog (Ruling 4).
+test("C4: directly referenced 3.0 catalog keys obey the English glossary", () => {
+  const app = JSON.parse(read(join(root, "src/i18n/en.json"))) as Record<string, string>;
+  const design = JSON.parse(read(join(root, "design/strings/en.json"))) as Record<string, string>;
+  // Explicitly reviewed catalog values without direct references, or reached via
+  // mixed v2/v3 routes and dynamic lookups.
+  const keys = new Set<string>(["i_repair_save", "i_vlink_read_only", "im_tpl_r4", "date.roc",
+    "i_page_missing_title", "i_page_missing_body", "i_page_missing_home",
+    "i_repair_empty", "i_repair_empty_hint", "i_repair_own_hint",
+    "i_deposit_cap", "i_deposit_separate"]);
+  const sharedSurfaces = new Set([
+    "src/app/t/repair/page.tsx",
+    "src/app/t/layout.tsx",
+    "src/app/m/reports/page.tsx",
+    "src/components/idv-flow.tsx",
+    "src/components/import-wizard.tsx",
+    "src/components/lease-terms-form.tsx",
+    "src/components/lease-wizard.tsx",
+    "src/components/repair-thread.tsx",
+  ]);
+  const hasCatalogKey = (key: string) => Object.hasOwn(app, key) || Object.hasOwn(design, key);
+  const g10Component = /^src\/components\/v3\/(?:deposit|paper-contract|share|settlement-r3mo|topup)\//;
+  for (const file of sourceFiles()) {
+    const rel = relative(root, file);
+    if (!(rel.startsWith("src/components/v3/") || rel === "src/server/nav-v3.ts" ||
+      /^src\/i18n\/lanes\/brand-v3.*\.ts$/.test(rel) || sharedSurfaces.has(rel)) || g10Component.test(rel) || C4_G10.has(rel)) continue;
+    const source = ts.createSourceFile(rel, read(file), ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node) {
+      if (ts.isStringLiteral(node) && hasCatalogKey(node.text)) keys.add(node.text);
+      if (ts.isPropertyAccessExpression(node) && hasCatalogKey(node.name.text)) keys.add(node.name.text);
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+  assert.ok(keys.has("i_pay_direct") && keys.has("i_role_hint"));
+  // Round-3 review: ensure the external route/form scan actually discovers these keys.
+  for (const key of ["i_repair_cancelled_status", "idv_ten_ok", "idv_ten_returned",
+    "i_rich_repair", "i_repair_mine", "i_report_hint"]) assert.ok(keys.has(key), key);
+  const hits: string[] = [];
+  for (const [rel, catalog] of [["src/i18n/en.json", app], ["design/strings/en.json", design]] as const) {
+    for (const key of keys) {
+      // Owner decision: the verbatim PDPA legal notice remains outside C4.
+      if (key === "idv_notice") continue;
+      // Spec-Change: CoS deputy approved this exact B-073 blocked sentence (2026-12-04).
+      if (key === "i_offboarding_billing_and_repairs" && catalog[key] === "This colleague has open repair requests and is the billing owner. Transfer one of these responsibilities before deactivating them.") continue;
+      if (Object.hasOwn(catalog, key) && C4_REPLACED.test(catalog[key].replace(/\{[^}]*\}/g, ""))) {
+        hits.push(`${rel}:${key}`);
+      }
+    }
+  }
+  assert.deepEqual(hits, []);
+});
+
+// MGT-107: Design Session 2026-12-07
+test("MGT-107 approved removal copy",async()=>{
+ const {R3MO_COPY:c,R3MO_ELECTRICITY_EN:en}=await import("./lanes/brand-v3-r3mo");
+ assert.equal(c.removeItem,"移除項目"); assert.equal(en.removeItem,"Remove item"); assert.deepEqual(Object.keys(en),["removeItem"]);
+});
+
+// MGT-170 / Round 37 (Ron 2026-12-06)
+test("MGT-170 approved electricity card copy",async()=>{
+ const {R3MO_COPY:c}=await import("./lanes/brand-v3-r3mo");
+ assert.deepEqual([c.postLeaseElectricity,c.electricityUnbilled,c.electricityPeriod,c.electricityCalculation,c.electricityShared,c.electricityCategory,c.electricityNote,c.electricitySharedNote,c.electricitySentLocked,c.electricityAdd,c.electricityAdded,c.electricityDeducted],
+ ["尚未列入帳單的電費","未列帳","電費・{起}–{迄}","NT${金額}・{n} 度 × NT${單價}","分攤","電費","{起}–{迄}，{n} 度","{起}–{迄}，分攤","結算已送出，請按「更正」加入扣款。","從押金扣","已加入扣款","已用押金扣抵"]);
 });

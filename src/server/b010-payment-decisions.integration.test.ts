@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { PayConfirmDrawer } from "../components/v3/m/money/confirm-panel";
 import { Client } from "pg";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { confirmPayment, recordPayment, rejectPayment, reversePayment } from "./domain";
+import { buildStoredConsent } from "./consent";
+import { changeTenantReport } from "./b117-report-change";
+import { brandPayConfirm } from "./b057-pay-confirm";
+import { FlowError } from "./errors";
 import { ownerCollectedPaymentIds } from "./payment-request-status";
+import { lockPaymentResultContext } from "./payment-result-events";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -32,7 +41,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
   try {
     const session = async (
       userId: string,
-      role: "manager" | "admin" | null,
+      role: "manager" | "admin" | "maintenance" | null,
       orgId = ORG_ID,
     ): Promise<Session> => {
       const sid = randomUUID();
@@ -57,6 +66,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     const manager = await session(USERS.manager, "manager");
     const admin = await session(USERS.admin, "admin");
     const coastAdmin = await session(USERS.coastAdmin, "admin", ORG2_ID);
+    const maintenance = await session(USERS.maintenance, "maintenance");
 
     const flag = async (enabled: boolean) => {
       await c.query(
@@ -77,7 +87,9 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     }>(
       `SELECT l.id::text,l.property_id::text,l.currency,lp.contact_id::text
        FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary'
-       WHERE l.org_id=$1 AND EXISTS (
+       WHERE l.org_id=$1 AND l.status IN ('active','pending_signature') AND EXISTS (
+         SELECT 1 FROM contacts ct WHERE ct.org_id=l.org_id AND ct.id=lp.contact_id AND ct.is_tenant AND ct.archived_at IS NULL AND ct.user_id IS NOT NULL
+       ) AND EXISTS (
          SELECT 1 FROM invoices i WHERE i.lease_id=l.id
          AND i.status IN ('open','partially_paid') AND i.balance_minor>=10000
        ) LIMIT 1`,
@@ -85,8 +97,8 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     )).rows[0];
     assert.ok(lease);
 
-    const owner = (await c.query<{ id: string }>(
-      `SELECT id::text FROM contacts
+    const owner = (await c.query<{ id: string; display_name: string }>(
+      `SELECT id::text,display_name FROM contacts
        WHERE org_id=$1 AND user_id=$2 AND is_owner AND archived_at IS NULL
        LIMIT 1`,
       [ORG_ID, USERS.owner],
@@ -111,13 +123,13 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       leaseId: lease.id,
     };
 
-    const makeSubmitted = async () => (await c.query<{ id: string }>(
+    const makeSubmitted = async (amount = 1000, submitter: string = USERS.tenant) => (await c.query<{ id: string }>(
       `INSERT INTO payments(
          org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,
          paid_on,method,status,source,submitted_by
-       ) VALUES ($1,$2,$3,$4,$5,1000,'2026-10-30','bank_transfer',
+       ) VALUES ($1,$2,$3,$4,$5,$7,'2026-10-30','bank_transfer',
          'submitted','tenant_portal',$6) RETURNING id::text`,
-      [ORG_ID, lease.property_id, lease.id, lease.contact_id, lease.currency, USERS.tenant],
+      [ORG_ID, lease.property_id, lease.id, lease.contact_id, lease.currency, submitter, amount],
     )).rows[0].id;
     const clearCollector = async () => {
       await c.query(
@@ -156,6 +168,239 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       `SELECT * FROM app.b010_source_events WHERE payment_id=$1 ORDER BY kind`,
       [id],
     )).rows;
+
+    // MGT-120-AC9…AC11, Round 45. The clone owns all seed changes; flags are never changed outside it.
+    const panelOwner = async (id: string) => {
+      const panel = await brandPayConfirm(manager, id);
+      assert.equal(panel.state, "ready");
+      return panel.state === "ready" ? panel.proxyOwner : undefined;
+    };
+    const keyIs = (key: string) => (error: unknown) => error instanceof FlowError && error.key === key;
+
+    await t.test("F1 owner panel, actual proxy confirmation and audit", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1);
+      assert.equal(await panelOwner(id), owner.display_name, "F1 reader resolves the collecting owner's display name");
+      const before = await ledgerCount();
+      const result = await confirmPayment(manager, id, {confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id,source:"staff_ui"});
+      assert.equal(result.proxied, true, "F1 writer returns a real proxy receipt");
+      assert.equal((await payment(id)).status, "confirmed");
+      assert.equal(await ledgerCount(), before + 1);
+      const rows = await confirmations(id);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].confirmed_via, "staff_proxy");
+      assert.equal(rows[0].on_behalf_of_owner_contact_id, owner.id);
+      const at = (await c.query<{month:string}>(`SELECT to_char(i.period_start,'YYYY-MM') AS month
+        FROM payment_allocations pa JOIN invoices i ON i.org_id=pa.org_id AND i.id=pa.invoice_id
+        WHERE pa.org_id=$1 AND pa.payment_id=$2 AND i.period_start IS NOT NULL LIMIT 1`, [ORG_ID,id])).rows[0];
+      const { proxyMoneyAudit } = await import("./b010-f1-audit");
+      const audit = await proxyMoneyAudit(manager, [lease.id], at?.month ?? "2026-10", id);
+      assert.equal(audit?.doneOwner, owner.display_name, "F1 toast owner from durable confirmation");
+      const captured = (await c.query<{actor_role:string; actor_name:string; confirmed_at:string}>(`SELECT a.actor_role,pr.display_name AS actor_name,a.created_at::text AS confirmed_at
+        FROM app.b010_payment_confirmations a JOIN profiles pr ON pr.id=a.actor_user_id WHERE a.org_id=$1 AND a.payment_id=$2`,[ORG_ID,id])).rows[0];
+      assert.ok(at?.month, "F1 confirmation allocated to a real month");
+      const expected = {payment_id:id,lease_id:lease.id,owner_name:owner.display_name,actor_id:manager.userId,
+        actor_role:"manager",actor_name:captured.actor_name,confirmed_at:captured.confirmed_at,allocated:true};
+      assert.ok(captured.actor_name && Number.isFinite(Date.parse(captured.confirmed_at)), "F1 persisted actor name and confirmation time");
+      assert.deepEqual(audit?.byLease[lease.id]?.find(row => row.payment_id === id), expected, "F1 AC10 audit by lease contains persisted owner, actor, role and time");
+      const adminAudit = await proxyMoneyAudit(admin,[lease.id],at.month,id);
+      assert.deepEqual(adminAudit?.byLease[lease.id],audit?.byLease[lease.id],"F1 AC10 admin sees the same lease audit");
+      assert.equal(adminAudit?.doneOwner,undefined,"F1 AC10 only confirming actor sees done toast");
+      assert.equal((await proxyMoneyAudit(manager,[lease.id],at.month,id.toUpperCase()))?.doneOwner,owner.display_name,"F1 uppercase done UUID resolves same toast");
+      assert.equal(captured.actor_role, "manager", "F1 actor role at confirmation time");
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id}),keyIs("errors.proxyAlreadyConfirmed"),"F1 already confirmed refused without another write");
+      assert.deepEqual(await confirmations(id), rows);
+      assert.equal(await ledgerCount(), before + 1);
+      await assert.rejects(brandPayConfirm(maintenance,id),keyIs("errors.forbidden"),"F1 P-MNT panel is denied");
+      assert.equal(await proxyMoneyAudit(maintenance,[lease.id],at?.month ?? "2026-10",id),undefined,"F1 P-MNT audit is denied");
+      const other = await brandPayConfirm(coastAdmin,id);
+      assert.equal(other.state, "not_found", "F1 cross-org panel contains no owner data");
+      assert.equal(await proxyMoneyAudit(coastAdmin,[lease.id],at?.month ?? "2026-10",id),undefined,"F1 cross-org audit contains no proxy data");
+      const anonGrant = (await c.query<{allowed:boolean}>(`SELECT has_function_privilege('anon','app.b010_f1_panel_owner(uuid,text,uuid)','EXECUTE') OR
+        has_function_privilege('anon','app.b010_f1_proxy_audit(uuid,text,uuid[],date,uuid)','EXECUTE') AS allowed`)).rows[0].allowed;
+      assert.equal(anonGrant,false,"F1 anonymous reads denied");
+    });
+    await t.test("F1 AC14 privacy: tenants, vendors, other owners and other orgs read nothing from the F1 helpers", async () => {
+      // CoS 12/08 (PLT-60-AC14): the DEFINER helpers return owner names and audit only to staff of this org,
+      // checked inside the function. Called directly in SQL as `authenticated`, everyone else gets zero rows.
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(2);
+      await confirmPayment(manager, id, {confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id,source:"staff_ui"});
+      const month = (await c.query<{month:string}>(`SELECT to_char(i.period_start,'YYYY-MM-01') AS month
+        FROM payment_allocations pa JOIN invoices i ON i.org_id=pa.org_id AND i.id=pa.invoice_id
+        WHERE pa.org_id=$1 AND pa.payment_id=$2 AND i.period_start IS NOT NULL LIMIT 1`, [ORG_ID,id])).rows[0]?.month ?? "2026-10-01";
+      const vendorUser = randomUUID();
+      await c.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,'f1-vendor@example.invalid','authenticated','authenticated')",[vendorUser]);
+      await c.query("INSERT INTO contacts(org_id,user_id,is_vendor,display_name,email,locale) VALUES($1,$2,true,'Synthetic vendor','f1-vendor@example.invalid','zh-TW')",[ORG_ID,vendorUser]);
+      const read = async (userId: string, activeOrg: string) => {
+        await c.query("BEGIN");
+        try {
+          await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+            set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [userId, activeOrg]);
+          await c.query("SET LOCAL ROLE authenticated");
+          const owner = (await c.query(`SELECT * FROM app.b010_f1_panel_owner($1::uuid,'live',$2::uuid)`, [ORG_ID, id])).rowCount;
+          const audit = (await c.query(`SELECT * FROM app.b010_f1_proxy_audit($1::uuid,'live',$2::uuid[],$3::date,$4::uuid)`,
+            [ORG_ID, [lease.id], month, id])).rowCount;
+          return { owner, audit };
+        } finally { await c.query("ROLLBACK"); }
+      };
+      const staff = await read(USERS.manager, ORG_ID);
+      assert.ok(staff.owner === 1 && (staff.audit ?? 0) >= 1, "F1 AC14 control: this org's manager reads the owner name and the audit");
+      for (const actor of [
+        { label: "same-org tenant", userId: USERS.tenant, org: ORG_ID },
+        { label: "same-org vendor", userId: vendorUser, org: ORG_ID },
+        { label: "owner of another property", userId: USERS.owner2, org: ORG_ID },
+        { label: "another org's admin", userId: USERS.coastAdmin, org: ORG2_ID },
+        { label: "another org's admin claiming this org", userId: USERS.coastAdmin, org: ORG_ID },
+      ]) assert.deepEqual(await read(actor.userId, actor.org), { owner: 0, audit: 0 }, `F1 AC14 ${actor.label} reads nothing`);
+      await flag(false);
+      try {
+        assert.deepEqual(await read(USERS.manager, ORG_ID), { owner: 0, audit: 0 }, "F1 flag OFF: both SQL readers return zero rows for the manager");
+      } finally { await flag(true); }
+    });
+    await t.test("F1 owner confirmed first while staff panel was open", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1);
+      await confirmPayment(ownerSession,id);
+      const before = await confirmations(id);
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id}),keyIs("errors.proxyAlreadyConfirmed"),"F1 owner-first race returns already-confirmed state");
+      assert.equal(before[0].confirmed_via,"owner_direct");
+      assert.deepEqual(await confirmations(id),before,"F1 owner-first evidence never overwritten");
+    });
+    await t.test("F1 company panel unchanged, owner-to-company change refuses stale proxy", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1);
+      assert.equal(await panelOwner(id),owner.display_name,"F1 opened in owner mode");
+      await clearCollector();
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id}),keyIs("errors.proxyCollectorChanged"),"F1 owner-to-company flip needs fresh explicit confirm");
+      assert.equal((await payment(id)).status,"submitted");
+      assert.equal((await confirmations(id)).length,0);
+      assert.equal(await panelOwner(id),undefined,"F1 reopened in standard mode");
+      const result = await confirmPayment(manager,id,{confirmPanel:true});
+      assert.equal(result.proxied,undefined);
+      const rows=await confirmations(id);
+      assert.equal(rows[0].confirmed_via,"management");
+      assert.equal(rows[0].on_behalf_of_owner_contact_id,null);
+    });
+    await t.test("F1 company-to-owner change requires fresh proxy acknowledgment", async () => {
+      await flag(true); await clearCollector();
+      const id = await makeSubmitted(1);
+      assert.equal(await panelOwner(id),undefined);
+      await ownerCollector();
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true}),keyIs("errors.proxyOwnerConfirmRequired"));
+      assert.equal((await payment(id)).status,"submitted");
+      assert.equal((await confirmations(id)).length,0);
+      assert.equal(await panelOwner(id),owner.display_name,"F1 company-to-owner reopens correct owner mode");
+      await confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id});
+      assert.equal((await confirmations(id))[0].confirmed_via,"staff_proxy");
+    });
+    await t.test("F1 AC11 owner A to owner B swap silently reopens without recording", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1);
+      const opened = await brandPayConfirm(manager,id);
+      assert.ok(opened.state === "ready");
+      assert.equal(opened.proxyOwnerContactId,owner.id,"F1 drawer records owner A displayed");
+      const replacement = (await c.query<{id:string; display_name:string}>(`SELECT id::text,display_name FROM contacts
+        WHERE org_id=$1 AND user_id=$2 AND is_owner AND archived_at IS NULL LIMIT 1`,[ORG_ID,USERS.owner2])).rows[0];
+      assert.ok(replacement);
+      const addedOwner = await c.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary)
+        SELECT $1::uuid,$2::uuid,$3::uuid,10000,false WHERE NOT EXISTS
+        (SELECT 1 FROM property_owners WHERE org_id=$1 AND property_id=$2 AND owner_contact_id=$3)`,[ORG_ID,lease.property_id,replacement.id]);
+      const before = await ledgerCount();
+      try {
+        await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true}),
+          keyIs("errors.proxyCollectorChanged"),"F1 missing displayed owner requires a fresh panel");
+        await c.query("UPDATE app.b010_lease_collectors SET owner_contact_id=$3 WHERE org_id=$1 AND lease_id=$2",[ORG_ID,lease.id,replacement.id]);
+        await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:opened.proxyOwnerContactId}),
+          keyIs("errors.proxyCollectorChanged"),"F1 stale displayed owner requires silent reopening");
+        assert.equal((await payment(id)).status,"submitted","F1 owner swap preserves submitted status");
+        assert.equal((await confirmations(id)).length,0,"F1 owner swap writes no confirmation");
+        assert.equal((await events(id)).length,0,"F1 owner swap emits no result event");
+        assert.equal(await ledgerCount(),before,"F1 owner swap allocates no ledger entry");
+        const reopened = await brandPayConfirm(manager,id);
+        assert.ok(reopened.state === "ready");
+        assert.equal(reopened.proxyOwnerContactId,replacement.id,"F1 reopened panel carries owner B");
+        assert.equal(reopened.proxyOwner,replacement.display_name,"F1 reopened panel displays owner B");
+      } finally {
+        await ownerCollector();
+        if (addedOwner.rowCount) await c.query("DELETE FROM property_owners WHERE org_id=$1 AND property_id=$2 AND owner_contact_id=$3",[ORG_ID,lease.property_id,replacement.id]);
+      }
+    });
+    await t.test("F1 AC11 tenant replaces report between opening and confirming", async () => {
+      await flag(true); await ownerCollector();
+      const tenantId = (await c.query<{user_id:string}>(`SELECT user_id::text FROM contacts
+        WHERE org_id=$1 AND id=$2 AND is_tenant AND archived_at IS NULL`,[ORG_ID,lease.contact_id])).rows[0]?.user_id;
+      assert.ok(tenantId,"F1 edited report belongs to the lease tenant");
+      const tenant: Session = {...await session(tenantId,null),kind:"tenant",leaseId:lease.id,consent:buildStoredConsent("signup")};
+      const orgFlags = (await c.query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
+      const editFlag = (await c.query("SELECT value FROM platform_settings WHERE key='tenant_report_edit'")).rows[0];
+      try {
+        await c.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"tenant_report_edit":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+        await c.query(`INSERT INTO platform_settings(key,value) VALUES ('tenant_report_edit',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+          ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,[ORG_ID]);
+        const id = await makeSubmitted(1,tenantId);
+        const opened = await brandPayConfirm(manager,id);
+        assert.ok(opened.state === "ready" && opened.status === "submitted");
+        const before = await ledgerCount();
+        const edited = await changeTenantReport(tenant,{kind:"edit",paymentId:id,requestId:randomUUID(),amountMajor:0.01,paidOn:"2026-10-30",last5:"54321",reference:"Synthetic edit"});
+        assert.ok(edited.state === "changed" && edited.newPaymentId,"F1 actual tenant edit replaces the opened report");
+        await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:opened.proxyOwnerContactId}),
+          keyIs("errors.paymentChangedByTenant"),"F1 real domain returns AC11 tenant-changed state");
+        assert.equal((await payment(id)).status,"replaced","F1 opened report remains replaced");
+        assert.equal((await payment(edited.newPaymentId)).status,"submitted","F1 successor remains submitted");
+        assert.equal((await confirmations(id)).length,0,"F1 edited report writes no confirmation");
+        assert.equal((await confirmations(edited.newPaymentId)).length,0,"F1 successor writes no confirmation");
+        assert.equal(await ledgerCount(),before,"F1 edit race writes no ledger entry");
+        const reopened = await brandPayConfirm(manager,id);
+        assert.ok(reopened.state === "ready" && reopened.status === "replaced","F1 panel reloads the replaced report for approved tenant-changed alert");
+        const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} };
+        const href = "/m/payments?month=2026-10";
+        const html = renderToStaticMarkup(React.createElement(AppRouterContext.Provider,{value:router as never},
+          React.createElement(PayConfirmDrawer,{session:{...manager,locale:"zh-TW"},panel:reopened,error:"errors.paymentChangedByTenant",
+            closeHref:href,retryHref:href,returnTo:href,action:async () => {}})));
+        assert.match(html,/租客已修改此筆回報，請重新整理後查看。/,"F1 real replaced report renders approved AC11 alert");
+        assert.doesNotMatch(html,/data-testid="confirm-payment"/,"F1 replaced report cannot be submitted again");
+      } finally {
+        await c.query("UPDATE organizations SET feature_flags=$2 WHERE id=$1",[ORG_ID,orgFlags]);
+        if (editFlag) await c.query("UPDATE platform_settings SET value=$1 WHERE key='tenant_report_edit'",[editFlag.value]);
+        else await c.query("DELETE FROM platform_settings WHERE key='tenant_report_edit'");
+      }
+    });
+    await t.test("F1 failed save remains a submitted report with zero confirmation or ledger writes", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1000000000000);
+      const before = await ledgerCount();
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id}),keyIs("errors.amountTooHigh"));
+      assert.equal((await payment(id)).status,"submitted");
+      assert.equal((await confirmations(id)).length,0);
+      assert.equal((await events(id)).length,0);
+      assert.equal(await ledgerCount(),before);
+      assert.equal(await panelOwner(id),owner.display_name,"F1 failed write retains proxy mode and report values");
+    });
+    await clearCollector();
+
+    await t.test("OQ-116 preserves the confirmation function's catalog contract", async () => {
+      // Expected metadata and ACL from 20261119120000_b010_review1_fix_forward.sql:114–120,231–232.
+      const rows = (await c.query(`SELECT p.oid::regprocedure::text AS signature,
+        pg_get_function_arguments(p.oid) AS arguments, pg_get_function_result(p.oid) AS result,
+        p.prosecdef, p.proconfig, p.proacl IS NOT NULL AS explicit_acl,
+        has_function_privilege('anon',p.oid,'EXECUTE') AS anon,
+        has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated,
+        has_function_privilege('service_role',p.oid,'EXECUTE') AS service_role
+        FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname='b010_record_confirmation'`)).rows;
+      assert.deepEqual(rows, [{ signature: "app.b010_record_confirmation(uuid,boolean,text)",
+        arguments: "p_payment uuid, p_proxy_owner_confirmed boolean, p_source text", result: "uuid",
+        prosecdef: true, proconfig: ["search_path=pg_catalog, public, app"], explicit_acl: true,
+        anon: false, authenticated: true, service_role: true }]);
+      const acl = (await c.query(`SELECT CASE WHEN a.grantee=p.proowner THEN 'owner'
+          WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
+        a.grantor=p.proowner AS granted_by_owner, a.privilege_type, a.is_grantable
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+        WHERE p.oid='app.b010_record_confirmation(uuid,boolean,text)'::regprocedure ORDER BY grantee`)).rows;
+      assert.deepEqual(acl, ["authenticated", "owner", "service_role"].map(grantee => ({
+        grantee, granted_by_owner: true, privilege_type: "EXECUTE", is_grantable: false,
+      })));
+    });
 
     await t.test("flag OFF leaves confirmations and collectors untouched", async () => {
       await flag(false);
@@ -413,15 +658,15 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
           [USERS.manager, ORG_ID],
         );
         await c.query("SET LOCAL ROLE authenticated");
-        // This helper runs after the domain's submitted -> confirmed UPDATE.
-        // A submitted fixture fails its transition guard with SQLSTATE 23514.
+        // Spec-Change: hub 20-build/OPEN-QUESTIONS.md OQ-116.
+        // Missing authority must be rejected before transition validation.
         await assert.rejects(
           c.query(
             `SELECT app.b010_record_confirmation($1::uuid,$2::boolean,$3::text)`,
             [id, false, "staff_ui"],
           ),
           (error: unknown) =>
-            error instanceof Error && "code" in error && error.code === "23514",
+            error instanceof Error && "code" in error && error.code === "42501",
         );
       } finally {
         await c.query("ROLLBACK");
@@ -431,6 +676,74 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       assert.equal((await confirmations(id)).length, 0);
       assert.equal((await events(id)).length, 0);
       assert.equal(await ledgerCount(), beforeLedger);
+    });
+
+    await t.test("OQ-116 foreign actors see one identical denial for missing, submitted and confirmed payments", async () => {
+      // Spec-Change: hub 20-build/OPEN-QUESTIONS.md OQ-116. Without authority, the error must not
+      // reveal whether a payment exists or which state it is in (CoS 12/08).
+      await flag(true);
+      await clearCollector();
+      const submitted = await makeSubmitted();
+      const confirmed = await makeSubmitted();
+      await confirmPayment(manager, confirmed);
+      assert.equal((await payment(confirmed)).status, "confirmed");
+      const cases = [
+        { label: "nonexistent", id: randomUUID(), source: "staff_ui" },
+        { label: "submitted", id: submitted, source: "staff_ui" },
+        { label: "confirmed", id: confirmed, source: "staff_ui" },
+        { label: "submitted, invalid source", id: submitted, source: "NOT A SOURCE" },
+      ];
+      for (const actor of [
+        { label: "another organization's admin", userId: USERS.coastAdmin, orgId: ORG2_ID },
+        { label: "same-organization tenant", userId: USERS.tenant, orgId: ORG_ID },
+      ]) {
+        const seen: string[] = [];
+        for (const item of cases) {
+          await c.query("BEGIN");
+          try {
+            await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+              set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [actor.userId, actor.orgId]);
+            await c.query("SET LOCAL ROLE authenticated");
+            const error = await c.query(`SELECT app.b010_record_confirmation($1::uuid,$2::boolean,$3::text)`,
+              [item.id, false, item.source]).then(() => null, (e: unknown) => e as { code?: string; message?: string });
+            assert.ok(error, `${actor.label}, ${item.label}: must be denied`);
+            seen.push(`${error.code} ${error.message}`);
+          } finally {
+            await c.query("ROLLBACK");
+          }
+        }
+        assert.deepEqual(seen, cases.map(() => "42501 Payment result unavailable"),
+          `OQ-116 error parity for ${actor.label}: ${JSON.stringify(seen)}`);
+      }
+      assert.equal((await payment(submitted)).status, "submitted");
+      assert.equal((await confirmations(confirmed)).length, 1);
+    });
+
+    await t.test("OQ-116 authorized management retains transition validation and confirmation", async () => {
+      await flag(true);
+      await clearCollector();
+      const id = await makeSubmitted();
+      const assertIneligible = async () => {
+        await c.query("BEGIN");
+        try {
+          await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+            set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [manager.userId, manager.orgId]);
+          await c.query("SET LOCAL ROLE authenticated");
+          assert.equal(await lockPaymentResultContext(c, manager, lease.id), true);
+          await assert.rejects(c.query(`SELECT app.b010_record_confirmation($1::uuid,$2::boolean,$3::text)`,
+            [id, false, "staff_ui"]), { code: "23514" });
+        } finally {
+          await c.query("ROLLBACK");
+        }
+      };
+      await assertIneligible(); // Submitted, no eligible transition.
+      assert.equal((await confirmations(id)).length, 0);
+      assert.equal((await confirmPayment(manager, id)).status, "confirmed");
+      const before = await confirmations(id);
+      assert.equal(before.length, 1);
+      assert.equal(before[0].confirmed_via, "management");
+      await assertIneligible(); // Confirmed, but no requirement for this transaction.
+      assert.deepEqual(await confirmations(id), before);
     });
 
     await t.test("concurrent confirmation posts once and sequential replay is a no-op", async () => {

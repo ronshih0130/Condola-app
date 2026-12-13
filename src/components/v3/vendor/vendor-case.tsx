@@ -1,9 +1,13 @@
 "use client";
 
+import type { VendorVisit } from "../../../server/b095-vendor-visit";
+import { visitDisplay } from "../../../lib/b095-visit-time";
+import { vendorVisitCopy as visitCopy } from "../../../i18n/lanes/brand-v3-vendor-visit";
+
 import React, { useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
-import type { VendorCaseStage } from "../../../server/b105-vendor-case";
+import type { VendorCase, VendorCaseStage } from "../../../server/b105-vendor-case";
 import { createDecisionController } from "./vendor-case-controller";
 import { CaseShareEntry } from "./case-share-entry";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
@@ -41,10 +45,20 @@ export type VendorCaseViewProps = {
   relay?: VendorRelayKind | null;
   /** B-066 (VEN-19-AC1, AC8, AC11): this job's estimate lead and primary; null keeps today's. */
   estimate?: CaseEstimateView | null;
+  /** B095 S2: exact admitted current visit; absent leaves the old case unchanged. */
+  visit?: VendorVisit | null;
+  visitSent?: boolean;
+  visitUnavailable?: boolean;
   /** B-066 (VEN-19-AC10): where 「再送一版」 sits, independent of the lead and primary. */
   revision?: CaseRevision | null;
   /** B-066 (MGT-123-AC6): this job's own number for 看估價 while waiting; null omits the link. Absent: ownerWaitVersion. */
   waitVersion?: number | null;
+  /** B-119 B4: company-recorded acceptance, only shown during an active accepted case. */
+  proxy?: VendorCase["proxy"];
+  /** RV-REOPENED: only an admitted, current B097 reopen awaiting a new visit.
+   * From the scoped current-job reopen reader. */
+  reopened?: { date: string; reason: string };
+  reopenCanSchedule?: boolean;
 };
 
 type Pending = "accepted" | "declined" | null;
@@ -72,41 +86,64 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       <div className="v-token-lead" role="status"><h1>{copy.declined.replace("{company}", props.company)}</h1></div>
     </>;
   }
+  const reopened = props.stage === "open" || props.stage === "accept" ? props.reopened : undefined;
   // GS-62 / GS-63: only an open case with one of the drawn projections gets a relay (RV-RELAY, RV-RELAY-WAIT).
-  const relay = props.stage === "open" && vendorRelayDrawn(props.relay ?? null) ? props.relay! : null;
+  const relay = !reopened && props.stage === "open" && vendorRelayDrawn(props.relay ?? null) ? props.relay! : null;
   // No 回報完工 primary while the company holds the case, nor on R7a (completion already reported; its own
   // 開立費用文件 primary has no job-link destination yet, OQ-097).
   const noPrimary = relay === "confirm_cost" || relay === "dispatch" || relay === "report_cost";
   // B-066: an estimate lead/primary shows only when no relay holds the turn; its solid revision then moves to 其他.
-  const estimate = props.stage === "open" && !relay && !noPrimary ? props.estimate ?? null : null;
+  const estimate = !reopened && props.stage === "open" && !relay && !noPrimary ? props.estimate ?? null : null;
   const revision = props.revision === "solid" && estimate?.kind !== "returned" ? "other" : props.revision ?? null;
   const est = vendorEstimateCopy(props.locale);
   const estPath = `${path}/estimate?compose=1`;
   const firm = props.company.trim() || brandV3Copy(props.locale).m;
-  const lead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company)
+  const visit = !reopened && props.stage === "open" && !noPrimary && props.visit?.choice === "home" && props.visit.blocker === null
+    && estimate?.kind !== "fill" && estimate?.kind !== "returned" ? props.visit : null;
+  const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
+  const visitLead = visit?.state === "question" && when ? visitCopy.waiting.replace("{when}",when)
+    : visit?.state === "waiting" ? visitCopy.changed.replace("{slots}",visit.slots.map(slot=>visitCopy.slot[slot]).join("、"))
+    : visit?.state === "agreed" && when ? visitCopy.agreed.replace("{when}",when) : null;
+  const visitPick = visit?.state === "none" || visit?.state === "waiting";
+  const visitBefore = visit?.state === "agreed" && !props.report;
+  const acceptLead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company) : null;
+  const lead = reopened ? copy.leadReopened.replace(/\{(company|date|原因)\}/g, (_, key: string) =>
+      key === "company" ? props.company : key === "date" ? reopened.date : reopened.reason)
+    : acceptLead ? acceptLead
     : props.stage === "owner_wait" ? copy.leadWait
     : relay === "confirm_cost" ? partyRelayCopy(props.locale).costSent.replace("{company}", firm)
     : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm)
-    : estimate?.kind === "approved" ? copy.leadApproved : null;
+    : visitLead ?? (estimate?.kind === "approved" ? copy.leadApproved : null);
+  // B-119 B4 (MGT-152-AC4): keep the existing lead and add the proxy status on active accepted cases only.
+  const proxy = props.stage === "open" || props.stage === "owner_wait" ? props.proxy : null;
+  const proxyLead = proxy ? copy.proxyRecorded
+    .replace("{date}", () => `${Number(proxy.recordedOn.slice(5, 7))}/${Number(proxy.recordedOn.slice(8, 10))}`)
+    .replace("{company}", () => props.company) : null;
   const status = ticketRelayCopy(props.locale).mntStatus;
   const badge = props.stage === "accept" ? { text: copy.badgeAccept, tone: "info" }
     : props.stage === "owner_wait" ? { text: copy.badgeWait, tone: "warn" }
+    : reopened ? { text: copy.badgeReopened, tone: "info" }
     : relay === "dispatch" ? { text: status.awaiting_dispatch, tone: "info" }
-    : relay === "confirm_cost" || relay === "report_cost" ? { text: status.in_progress, tone: "info" } : null;
+    : relay === "confirm_cost" || relay === "report_cost" ? { text: status.in_progress, tone: "info" }
+    : visit?.state === "question" ? { text: visitCopy.waitingBadge, tone: "info" }
+    : visit?.state === "agreed" ? { text: visitCopy.agreedBadge, tone: "info" } : null;
   const others: { href: string; label: string }[] = [];
   const waitVersion = props.waitVersion === undefined ? props.ownerWaitVersion : props.waitVersion;
   if (props.stage === "owner_wait" && props.estimates && waitVersion !== null) {
     others.push({ href: `${path}/estimate`, label: copy.viewEstimate.replace("{n}", String(waitVersion)) });
   }
+  if (visit?.state === "question") others.push({ href: `${path}/time`, label: visitCopy.phoneTitle });
   if (props.stage !== "accept") others.push({ href: `${path}/photos`, label: copy.photos });
   if (revision === "other") others.push({ href: estPath, label: est.sendAgain });
   return <>
     <CaseStyles />
-    {lead ? <div className="v-token-lead"><h1>{lead}</h1></div> : null}
+    {lead || proxyLead ? <div className="v-token-lead">{lead ? <h1>{lead}</h1> : null}
+      {reopened && acceptLead ? <p>{acceptLead}</p> : null}{proxyLead ? <p role="status">{proxyLead}</p> : null}</div> : null}
+    {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
       {badge ? <dl><div><dt>{copy.status}</dt><dd><span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span></dd></div></dl> : null}
-      {props.stage === "accept" ? <AcceptDecision {...props} /> : null}
+      {props.stage === "accept" || proxy ? <CaseDecision {...props} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
       {estimate?.kind === "fill" ? <div className="v-case-est" data-testid="vendor-case-fill">
         <p className="v-case-help">{copy.leadFill}</p>
@@ -120,8 +157,16 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         {revision === "solid" ? <a className="v-token-primary v-case-block" href={estPath}>{est.sendAgain}</a> : null}
       </div> : null}
       {revision === "outline" ? <a className="v-token-secondary v-case-block" href={estPath} data-testid="vendor-case-send-again">{est.sendAgain}</a> : null}
+      {props.visitUnavailable?<div className="v-case-error" role="alert"><p>{copy.readError}</p>
+        <button type="button" className="v-token-secondary" onClick={()=>window.location.reload()}>{copy.retry}</button></div>:null}
+      {visit?.state==="question"&&when?<dl><div><dt>{visitCopy.sentTime}</dt><dd>{when}</dd></div>
+        {visit.proposalReason?<div><dt>{visitCopy.reason}</dt><dd>{visit.proposalReason}</dd></div>:null}</dl>:null}
+      {visit?.state==="waiting"&&visit.priorStart?<dl><div><dt>{visitCopy.sentTime}</dt><dd><s>{visitDisplay(visit.priorStart,visit.timezone)}</s></dd></div></dl>:null}
+      {visit?.state === "agreed" && when ? <dl><div><dt>{visitCopy.arrival}</dt><dd>{when}</dd></div></dl> : null}
+      {(reopened && props.stage === "open" && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
+      {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
-      {props.stage === "open" && props.report && !noPrimary ? <a className="v-token-primary v-case-block" href={`${path}/done`}
+      {!reopened && props.stage === "open" && props.report && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}
         data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
     </section>
     {others.length ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>
@@ -144,7 +189,8 @@ export function CaseStyles() {
   return <link rel="stylesheet" href="/brand/v3/vendor-case.css" />;
 }
 
-function AcceptDecision(props: VendorCaseViewProps) {
+/** Shared decision controls: acceptance form only on the accept stage; the same decline button and sheet on both. */
+function CaseDecision(props: VendorCaseViewProps) {
   const copy = vendorCaseCopy(props.locale);
   const id = useId();
   const sheet = useRef<HTMLDialogElement>(null);
@@ -175,8 +221,11 @@ function AcceptDecision(props: VendorCaseViewProps) {
     <button type="button" className="v-token-secondary" onClick={() => retry(decision)} disabled={pending !== null}>{copy.retry}</button>
   </div> : null;
 
+  const declineButton = <button type="button" className="v-token-secondary v-case-block" aria-haspopup="dialog" disabled={pending !== null}
+    onClick={() => sheet.current?.showModal()}>{copy.decline}</button>;
+
   return <>
-    <form ref={acceptForm} className="v-case-form" onSubmit={event => { event.preventDefault(); void decide("accepted"); }}>
+    {props.stage === "accept" ? <form ref={acceptForm} className="v-case-form" onSubmit={event => { event.preventDefault(); void decide("accepted"); }}>
       {props.presetDate ? <p className="v-case-help">{copy.duePreset}</p> : null}
       <label className="v-case-field" htmlFor={`${id}-due`}>{copy.dueLabel}</label>
       <input id={`${id}-due`} className="v-case-input" type="date" name="agreedOn" value={date}
@@ -185,9 +234,8 @@ function AcceptDecision(props: VendorCaseViewProps) {
       <p className="v-case-help" id={`${id}-due-help`}>{copy.dueHelp}</p>
       {failure("accepted")}
       <button type="submit" className="v-token-primary v-case-block" disabled={pending !== null} aria-busy={pending === "accepted"}>{copy.accept}</button>
-      <button type="button" className="v-token-secondary v-case-block" aria-haspopup="dialog" disabled={pending !== null}
-        onClick={() => sheet.current?.showModal()}>{copy.decline}</button>
-    </form>
+      {declineButton}
+    </form> : declineButton}
     <dialog ref={sheet} className="v-token-sheet v-case-sheet" aria-labelledby={`${id}-sheet`}>
       <form ref={declineForm} onSubmit={event => { event.preventDefault(); void decide("declined"); }}>
         <h2 id={`${id}-sheet`}>{copy.declineTitle}</h2>

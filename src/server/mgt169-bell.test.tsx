@@ -38,7 +38,7 @@ test("J3 bell: the 3.0 不通過 asks the quiet writer for the bell by default; 
   assert.deepEqual(calls.at(-1)?.slice(1), [id(7), "原因", { quiet: true, bell: true }], "the bell is always the quiet writer, never the legacy one");
   assert.deepEqual(await rejectReport(manager, { paymentId: id(7), reason: "原因" }, { available: yes, reject: reject as never, bell: false }), { ok: true });
   assert.deepEqual(calls.at(-1)?.slice(1), [id(7), "原因", { quiet: true, bell: false }]);
-  // payment_results_v2 ON (or a failed lookup): refused before the writer, bell or not.
+  // A failed availability lookup: refused before the writer, bell or not.
   const before = calls.length;
   assert.deepEqual(await rejectReport(manager, { paymentId: id(7), reason: "原因" }, { available: async () => false, reject: reject as never }), { ok: false, reason: "failed" });
   assert.equal(calls.length, before);
@@ -103,10 +103,22 @@ test("TEN-53-AC7 J3 slice 3: the confirmed report uses the Round 26 title and Ro
 
 test("J3 bell (P56, source pin): the bell adds only the B-028 center ticket; the producer and every outbound writer stay out of the quiet path", () => {
   const writer = readFileSync("src/server/domain.ts", "utf8");
-  const body = writer.slice(writer.indexOf("export async function rejectPayment"), writer.indexOf("// Property and owner spreadsheets"));
+  const body = writer.slice(writer.indexOf("export async function rejectPayment"), writer.indexOf("export async function rejectOwnerPayment"));
   assert.match(body, /const center=options\.quiet && !options\.bell \? null : await beginPaymentCenter\(/);
   assert.match(body, /if \(!options\.quiet\) await producePaymentResultEvent\(client,session,paymentId\);/, "quiet never produces a notification event, bell or not");
   assert.doesNotMatch(body, /options\.bell[^;]*producePaymentResultEvent/);
+  // Spec-Change: OWN-38-AC9, hub c6e07c92. The submitted-only fixed-row
+  // mutation is now one helper shared with O-PAY, not a second implementation.
+  const mutation = writer.slice(writer.indexOf("async function mutateQuietPaymentRejection"), writer.indexOf("export async function rejectPayment"));
+  assert.match(body,/await mutateQuietPaymentRejection\(/);
+  assert.match(mutation,/reportRowSql\(leaseEnd\)/);
+  assert.match(mutation,/status='rejected',rejected_reason=\$2,rejected_row_invoice_id=\$4[\s\S]*status='submitted'/);
+  assert.doesNotMatch(mutation,/producePaymentResultEvent|emitPaymentResult|allocat|ledger/i);
+  const owner = writer.slice(writer.indexOf("export async function rejectOwnerPayment"),writer.indexOf("// Property and owner spreadsheets"));
+  assert.match(owner,/await beginPaymentCenter\(client,session,\{leaseId,paymentId,action:"reject"\}\)/);
+  assert.match(owner,/await mutateQuietPaymentRejection\(/);
+  assert.match(owner,/await emitQuietPaymentRejection\(/);
+  assert.doesNotMatch(owner,/\brejectPayment\(|\bproducePaymentResultEvent\(|\bemitPaymentResult\(/);
   // The center ticket's own writes: the occurrence, the center event, its recipients and the usage meter. Nothing
   // an email, LINE, SMS or push worker reads (those read app.b028_notification_*, app.b028_delivery_*, app.b033_*,
   // app.b037_*, app.b038_*, app.b039_*, app.b120_* and public.notifications / deliveries / email_log).

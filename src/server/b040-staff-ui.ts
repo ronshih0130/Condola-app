@@ -8,12 +8,13 @@ import { listLeases, propertyDetail, type SpaceRow } from "./queries";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { brandV3ReadForOrg } from "./brand-v3";
-import { currentInvite, currentRoomInvite, ensureRoomInvite, existingLoginHash, hashInviteToken, includeOnLease, issueInvite, issueRoomInvite, listBindings, removeBinding, rotateInvite, staffCanManage, unitLineInviteOn } from "./unit-line-invite";
+import { existingLoginHash, includeOnLease, listBindings, removeBinding, staffCanManage, unitLineInviteOn } from "./unit-line-invite";
 
 export type InviteBinding = { id: string; name: string; displayName: string; method: "line" | "email"; joinedAt: string; joinedAtLabel?: string; pending: boolean };
 export type StaffInviteData = {
   unitId: string; roomId?: string | null; firm: string; place: string; locale: Session["locale"];
-  invite: { path: string; expiresAt: string; fingerprint: string } | null;
+  invite: null;
+  currentLeaseId: string | null;
   bindings: InviteBinding[];
   leases: { id: string; label: string }[];
 };
@@ -80,8 +81,8 @@ export async function staffRoomInviteEntries(session: Session, rows: Pick<SpaceR
     let target: { unitId: string } | null = null;
     try { target = await requireStaffInviteRoom(session, row.id); }
     catch (error) { if (error instanceof FlowError && (error.key === "errors.notFound" || error.key === "errors.forbidden")) continue; throw error; }
-    const invite = await currentRoomInvite(session, target.unitId, row.id);
-    result.push({ rowId: row.id, unitId: target.unitId, roomId: row.id, bound: invite?.bound ?? 0, expiresAt: invite?.expires_at.toISOString() ?? null });
+    const live = await staffInviteLive(session, target.unitId, row.id);
+    result.push({ rowId: row.id, unitId: target.unitId, roomId: row.id, bound: live.bound, expiresAt: null });
   }
   return result;
 }
@@ -97,19 +98,17 @@ export async function staffInviteEntries(session: Session, rows: Pick<SpaceRow, 
     }
     return result;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
-  const invites = new Map<string, Awaited<ReturnType<typeof currentInvite>>>();
-  for (const { unitId } of ids) if (!invites.has(unitId)) invites.set(unitId, await currentInvite(session, unitId));
+  const counts = new Map<string, number>();
+  for (const { unitId } of ids) if (!counts.has(unitId)) counts.set(unitId, (await staffInviteLive(session, unitId)).bound);
   // No raw path/token leaves this U0 reader.
   return ids.map(({ rowId, unitId }) => {
-    const invite = invites.get(unitId);
-    return { rowId, unitId, bound: invite?.bound ?? 0, expiresAt: invite?.expires_at.toISOString() ?? null };
+    return { rowId, unitId, bound: counts.get(unitId) ?? 0, expiresAt: null };
   });
 }
 
 export async function staffInviteLive(session: Session, unitId: string, roomId: string | null = null) {
   session = await guardEffectiveSession(session, "leases.edit");
   await requireStaffInviteUnit(session, unitId);
-  const invite = roomId ? await currentRoomInvite(session, unitId, roomId) : await currentInvite(session, unitId);
   const rows = await listBindings(session, unitId);
   // B-102: a target's tenants are its own bindings only (room bindings per room; unit bindings have no room).
   const bindings: InviteBinding[] = rows.filter(r => (r.status === "pending" || r.status === "lease_linked") && (r.room_id ?? null) === roomId).map(r => ({
@@ -118,8 +117,7 @@ export async function staffInviteLive(session: Session, unitId: string, roomId: 
     joinedAt: new Date(String(r.bound_at)).toISOString(), pending: r.status === "pending",
   }));
   return { bindings, bound: bindings.length, cap: 4,
-    expiresAt: invite?.expires_at.toISOString() ?? null,
-    fingerprint: invite ? hashInviteToken(invite.token) : null };
+    expiresAt: null, fingerprint: null };
 }
 
 async function unitLeases(session: Session, unitId: string, roomId: string | null = null) {
@@ -138,6 +136,23 @@ async function unitLeases(session: Session, unitId: string, roomId: string | nul
   }), { orgId: session.orgId, environment: session.environment });
 }
 
+/** Current lease guidance is target-specific, including a current lease with no primary party yet. */
+async function currentLeaseForInvite(session: Session, unitId: string, roomId: string | null) {
+  return tx(session.userId, c => withEffectiveAuthority(c, session, "leases.edit", async () => {
+    const { rows } = await c.query<{ id: string }>(`SELECT id::text FROM public.leases
+      WHERE org_id = $1 AND unit_id = $2 AND target_room_id IS NOT DISTINCT FROM $3::uuid
+        AND status IN ('draft', 'pending_signature', 'active') AND esign_status NOT IN ('declined','voided')
+      ORDER BY start_date DESC, created_at DESC, id`, [session.orgId, unitId, roomId]);
+    for (const lease of rows) {
+      try {
+        const target = await admitLeaseArchiveAncestry(c, session.orgId, lease.id);
+        if (target.unit_id === unitId && (target.target_room_id ?? null) === roomId) return lease.id;
+      } catch (error) { if (!(error instanceof FlowError && error.key === "errors.notFound")) throw error; }
+    }
+    return null;
+  }), { orgId: session.orgId, environment: session.environment });
+}
+
 export async function staffInviteData(session: Session, unitId: string, withLeases = false, roomId: string | null = null): Promise<StaffInviteData> {
   session = await guardEffectiveSession(session, "leases.edit");
   const unit = await requireStaffInviteUnit(session, unitId);
@@ -147,9 +162,8 @@ export async function staffInviteData(session: Session, unitId: string, withLeas
   if (!property || label === undefined || (roomId && !room)) throw new FlowError("errors.forbidden");
   const firm = await loadFirmNoticeContact(session);
   const live = await staffInviteLive(session, unitId, roomId);
-  const invite = roomId ? await currentRoomInvite(session, unitId, roomId) : await currentInvite(session, unitId);
   return { unitId, roomId, firm: firm.name, place: room ? `${property.property.name} ${label} ${room.label}` : `${property.property.name} ${label}`, locale: session.locale,
-    invite: invite ? { path: invite.path, expiresAt: invite.expires_at.toISOString(), fingerprint: hashInviteToken(invite.token) } : null,
+    invite: null, currentLeaseId: await currentLeaseForInvite(session, unitId, roomId),
     bindings: live.bindings.map(binding => ({ ...binding, joinedAtLabel: new Intl.DateTimeFormat(session.locale, { dateStyle: "short", timeStyle: "short" }).format(new Date(binding.joinedAt)) })), leases: withLeases ? await unitLeases(session, unitId, roomId) : [] };
 }
 
@@ -157,16 +171,8 @@ export type StaffInviteCommand = { action: "issue" | "rotate" | "remove" | "incl
 export async function mutateStaffInvite(session: Session, unitId: string, input: StaffInviteCommand, roomId: string | null = null): Promise<void> {
   session = await guardEffectiveSession(session, "leases.edit");
   await requireStaffInviteUnit(session, unitId);
-  const current = () => roomId ? currentRoomInvite(session, unitId, roomId) : currentInvite(session, unitId);
-  if (input.action === "issue") {
-    // B-102: a room's get-or-create is atomic in SQL, so concurrent openings never revoke each other's link.
-    if (roomId) await ensureRoomInvite(session, unitId, roomId);
-    else if (!await current()) {
-      try { await issueInvite(session, unitId); }
-      catch (error) { if (!await current()) throw error; }
-    }
-  } else if (input.action === "rotate") {
-    if (roomId) await issueRoomInvite(session, unitId, roomId); else await rotateInvite(session, unitId);
+  if (input.action === "issue" || input.action === "rotate") {
+    throw new FlowError("errors.unitInviteUnavailable");
   } else if (input.action === "remove" || input.action === "include") {
     const bindings = await listBindings(session, unitId);
     const active = bindings.filter(b => (b.status === "pending" || b.status === "lease_linked") && (b.room_id ?? null) === roomId);
@@ -185,7 +191,7 @@ export async function mutateStaffInvite(session: Session, unitId: string, input:
   } else throw new FlowError("errors.invalid");
 }
 
-/** Shared page/API loader. Authorization precedes any automatic issuance. */
+/** Shared page/API loader. Read-only; obsolete QR, print and rotate URLs resolve to the same lease guidance. */
 export async function staffInvitePage(session: Session, unitId: string, view: string[], roomId: string | null = null) {
   session = await guardEffectiveSession(session, "leases.edit");
   await requireStaffInviteUnit(session, unitId);
@@ -196,13 +202,12 @@ export async function staffInvitePage(session: Session, unitId: string, view: st
   const key = view[0] ?? "", screen = screens[key];
   if (!screen || view.length > 2 || (view.length === 2 && !["remove", "lease"].includes(key)) ||
       (view[1] && !isUuid(view[1]))) throw new FlowError("errors.notFound");
-  if (["panel", "qr", "print"].includes(screen)) await mutateStaffInvite(session, unitId, { action: "issue" }, roomId);
   const data = await staffInviteData(session, unitId, screen === "lease", roomId);
   if (screen === "remove" && !data.bindings.some(b => b.id === view[1])) throw new FlowError("errors.forbidden");
   if (screen === "lease" && view[1] && !data.leases.some(l => l.id === view[1])) throw new FlowError("errors.forbidden");
   const opts: import("../lib/staff-invite").InviteOptions = {
     bindingId: screen === "remove" ? view[1] : undefined, leaseId: screen === "lease" ? view[1] : undefined,
-    notice: key === "rotated" || key === "removed" || key === "saved" ? key : undefined,
+    notice: key === "removed" || key === "saved" ? key : undefined,
   };
   return { data, screen, opts };
 }

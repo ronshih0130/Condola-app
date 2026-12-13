@@ -15,18 +15,18 @@ import type { OrgRole, Session } from "./types";
  * The service-only gateway app.b076_record_history (20261122100000) repeats every admission itself (env/live tuple,
  * session = auth.uid(), active and not B-056-paused, effective keys via public.b017_resolve, brand_v3 + record_history,
  * the record in this org). This module adds the flag predicate, the B-017 effective-permission wrap, strict parsing
- * and the staff reason mask. The accountant projection carries no reason at all. No UI in this slice; nothing is sent.
+ * and the staff reason mask. Payment accountant projections carry no reason; invoice accountant projections keep the masked staff reason. No UI in this slice; nothing is sent.
  */
 export const RECORD_HISTORY_FLAG = "record_history";
 export const RECORD_HISTORY_PAGE = 25;
-export type RecordHistoryKind = "payment" | "lease";
+export type RecordHistoryKind = "payment" | "lease" | "invoice";
 export type RecordHistoryProjection = "staff" | "accountant";
 export type RecordHistoryChange = { field: string; from: string | null; to: string | null };
 export type RecordHistoryRow = {
   id: string; occurredAt: string; at: string; table: string; action: "insert" | "update" | "delete"; event: string | null;
   actorKind: "staff" | "tenant" | "other" | "system"; actorRole: OrgRole | null; actorName: string | null;
   changes: RecordHistoryChange[]; other: boolean;
-  /** Staff projection only: the masked reason, or "" when none is worth showing. Absent for the accountant. */
+  /** Staff and invoice projections: the masked reason, or "" when none is worth showing. */
   reason?: string;
 };
 export type RecordHistory =
@@ -42,6 +42,7 @@ export const RECORD_HISTORY_FIELDS: Readonly<Record<RecordHistoryKind, Readonly<
     "payments.payer_account_last5": "last5", "payments.reference": "text",
     "payment_allocations.amount_minor": "money",
   },
+  invoice: { "invoices.status": "status", "invoices.total_minor": "money", "invoices.paid_minor": "money", "invoices.due_date": "date" },
   lease: {
     "leases.status": "status", "leases.rent_amount_minor": "money", "leases.deposit_amount_minor": "money",
     "leases.start_date": "date", "leases.end_date": "date", "leases.due_day": "day",
@@ -50,6 +51,7 @@ export const RECORD_HISTORY_FIELDS: Readonly<Record<RecordHistoryKind, Readonly<
 };
 const TABLES: Readonly<Record<RecordHistoryKind, readonly string[]>> = {
   payment: ["payments", "payment_allocations"],
+  invoice: ["invoices"],
   lease: ["leases", "lease_parties", "lease_charges", "lease_signatures"],
 };
 const SHAPES = {
@@ -104,7 +106,8 @@ export function parseRecordHistory(value: unknown, kind: RecordHistoryKind, proj
   const v = value as Record<string, unknown>;
   if (!v || typeof v !== "object" || v.kind !== kind || v.projection !== projection || !str(v.currency) || !/^[A-Z]{3}$/.test(v.currency)
     || !Array.isArray(v.rows) || !(v.next === null || id(v.next)) || Object.keys(v).length !== 5) throw new Error("Invalid record history");
-  const keys = projection === "staff" ? STAFF_KEYS : ACCOUNTANT_KEYS;
+  const hasReason = projection === "staff" || kind === "invoice";
+  const keys = hasReason ? STAFF_KEYS : ACCOUNTANT_KEYS;
   const fields = RECORD_HISTORY_FIELDS[kind];
   const rows = (v.rows as Record<string, unknown>[]).map((row): RecordHistoryRow => {
     if (!row || typeof row !== "object" || JSON.stringify(Object.keys(row).sort()) !== JSON.stringify(keys)
@@ -117,7 +120,7 @@ export function parseRecordHistory(value: unknown, kind: RecordHistoryKind, proj
       || !(row.actorRole === null || (row.actorKind === "staff" && ROLES.includes(row.actorRole as string)))
       || !(row.actorName === null || (str(row.actorName) && (row.actorKind === "staff" || row.actorKind === "tenant")))
       || typeof row.other !== "boolean" || !Array.isArray(row.changes)
-      || (projection === "staff" && !(row.reason === null || str(row.reason)))) throw new Error("Invalid record history row");
+      || (hasReason && !(row.reason === null || str(row.reason)))) throw new Error("Invalid record history row");
     const changes = (row.changes as Record<string, unknown>[]).map(change => {
       const shape = change && typeof change === "object" && str(change.field) ? fields[change.field] : undefined;
       if (!shape || Object.keys(change).length !== 3 || !(change.field as string).startsWith(`${row.table}.`)
@@ -131,7 +134,7 @@ export function parseRecordHistory(value: unknown, kind: RecordHistoryKind, proj
       actorName: row.actorName === null ? null : maskAuditText(row.actorName as string).text || null,
       changes, other: row.other as boolean,
     };
-    return projection === "staff" ? { ...base, reason: staffReason(row.reason as string | null, base.action, base.event) } : base;
+    return hasReason ? { ...base, reason: staffReason(row.reason as string | null, base.action, base.event) } : base;
   });
   return { kind, projection, currency: v.currency as string, rows, next: v.next as string | null };
 }
@@ -148,7 +151,7 @@ function sqlDenied(error: unknown): boolean {
 /** One admitted snapshot through the gateway. The caller has already applied the B-017 guard for `key`. */
 async function readHistory(session: Session, kind: RecordHistoryKind, key: PermKey, recordId: string, after: string | undefined, deps: Deps): Promise<RecordHistory> {
   const native = session.customRole?.nativeRole ?? session.role;
-  const roles = kind === "payment" ? ["admin", "manager", "accountant"] : ["admin", "manager"];
+  const roles = kind === "lease" ? ["admin", "manager"] : ["admin", "manager", "accountant"];
   if (!admissible(session) || !native || !roles.includes(native) || !can(session, key) || !isUuid(recordId)) return { state: "forbidden" };
   const projection: RecordHistoryProjection = native === "admin" || native === "manager" ? "staff" : "accountant";
   const cursor = after === undefined ? null : parseRecordHistoryAfter(after) ?? null;
@@ -192,5 +195,44 @@ export async function leaseRecordHistory(input: Session, leaseId: string, option
     return await readHistory(session, "lease", "props.view", leaseId, options.after, deps);
   } catch (error) {
     return failed(error, "b076_lease_history");
+  }
+}
+
+/** MGT-136-AC1 (hub #336): the gateway alone decides full_bill_v1 + brand_v3 (NULL is OFF). */
+export async function invoiceRecordHistory(input: Session, invoiceId: string, options: { after?: string } = {}, deps: Deps = {}): Promise<RecordHistory> {
+  try {
+    const session = await guardEffectiveSession(input, "stmt.view");
+    return await readHistory(session, "invoice", "stmt.view", invoiceId, options.after, deps);
+  } catch (error) {
+    return failed(error, "j32_bill_history");
+  }
+}
+
+/** One batch for the visible invoice IDs. Fail closed without disrupting the money page. */
+export async function billHistoryMarks(input: Session, invoiceIds: readonly string[], deps: Deps = {}): Promise<Set<string>> {
+  try {
+    if (!invoiceIds.length) return new Set();
+    if (invoiceIds.length > 500 || !invoiceIds.every(isUuid)) throw new Error("Invalid bill history IDs");
+    const session = await guardEffectiveSession(input, "stmt.view");
+    const native = session.customRole?.nativeRole ?? session.role;
+    if (!admissible(session) || !native || !["admin", "manager", "accountant"].includes(native) || !can(session, "stmt.view")) return new Set();
+    const ids = [...new Set(invoiceIds.map(id => id.toLowerCase()))];
+    const result = await (deps.transaction ?? svc)(session.userId, async client => withEffectiveAuthority(client, session, "stmt.view", async () => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      await client.query("SET LOCAL lock_timeout = '1s'");
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      const row = (await client.query<{ result: unknown }>(
+        "SELECT app.j32_bill_history_marks($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid[]) AS result",
+        [session.orgId, session.liveOrgId, session.environment, session.sessionId, ids])).rows[0];
+      if (!row) throw new Error("Missing bill history marks");
+      return row.result;
+    }), { isolation: "repeatable read" });
+    if (result === null) return new Set();
+    const requested = new Set(ids);
+    if (!Array.isArray(result) || !result.every(id => typeof id === "string" && requested.has(id))) throw new Error("Invalid bill history marks");
+    return new Set(result as string[]);
+  } catch (error) {
+    logServerError("j32_bill_history_marks", error);
+    return new Set();
   }
 }

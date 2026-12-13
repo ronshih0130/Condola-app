@@ -23,7 +23,9 @@ const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", con
  name: "測試收件人", company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
 
-test("PLT-55 regression: bell producer writes only owned rows behind the rollout gate", () => {
+// The original 20261124 body kept the v3 rollout gate; B120-F1 (20261229090000_b120_f1_bell_center.sql)
+// supersedes it so the bell follows notification_center_v2 only (see b120-f1-bell-center.integration.test.ts).
+test("PLT-55 regression: original bell producer writes only owned rows (rollout gate superseded by B120-F1)", () => {
  const bell = sql.split("CREATE FUNCTION app.b120_bell_emit(")[1].split("END $$;")[0];
  assert.match(bell, /NOT app\.b120_flag\(p_org,'handoff_notifications_v3'\)/);
  assert.match(bell, /app\.b120_brand\(p_org,p_env_v2\) IS NOT TRUE/);
@@ -293,4 +295,66 @@ for(const signing of [false,true])test(`PLT-57/AC11 invitation worker pending-si
  const email=createCaptureAdapter('email');await runDeliveryAttempts(id,email,2,{origin:'https://app.condola.app'});
  assert.equal(email.captures.length,signing?0:1);
  if(!signing)assert.equal(email.captures[0].message?.subject,'租多啦｜測試公司邀請你加入租多啦');
+});
+
+// Spec-Change: B-119 B4 / MGT-152-AC4, PLT-55-AC1 (vendor notice)
+test("PLT-55 AC1: proxy acceptance renders the approved vendor result and preserves the job destination", async () => {
+ const { B120_CENTER_KINDS } = await import("./notification-center");
+ const { eventMail } = await import("./b129-email-copy");
+ const { vendorLanding } = await import("./b064-notification-landing");
+ const kind = "vendor_acceptance_recorded";
+ const vendor = { ...ctx, kind, persona: "vendor" as const, destination: "/v/" + "a".repeat(43),
+  vars: { date: "2026-12-05", case: "熱水器不熱" } };
+ const title = "測試公司已記錄你接下此案（2026-12-05）。";
+ assert.ok(B120_CENTER_KINDS.includes(kind));
+ assert.deepEqual(handoffContent(vendor), { text: title, path: vendor.destination });
+ assert.equal(handoffContent({ ...vendor, vars: { date: "", case: "熱水器不熱" } }), null);
+ assert.equal(handoffContent({ ...vendor, locale: "en" }), null);
+ assert.equal(b120Message(kind, "zh-TW", { company: vendor.company, date: vendor.vars.date }), title);
+ const mail = eventMail({ ...vendor, name: "測試師傅", url: "https://example.invalid" + vendor.destination });
+ assert.ok(mail?.text.includes("測試公司已代你記錄接下「熱水器不熱」"));
+ const opened: CenterOpened = {
+  item: { recipient_id: id, kind, occurred_at: "2026-12-05T12:00:00Z", read_at: null, place: null, unit_label: null, org_timezone: "Asia/Taipei", title },
+  destination: { kind: "repair", ref: id, lease: null, unit: null, room: null, property: null, month: null },
+ };
+ const html = renderToStaticMarkup(NotificationListV3({ page: { items: [opened.item], continuation: null }, locale: "zh-TW", party: "v", action: "/vendor-account/notifications/open", now: new Date("2026-12-05T12:01:00Z"), empty: null }));
+ assert.ok(html.includes(title));
+ assert.equal(new URL(vendorLanding(opened).location, "https://example.invalid").pathname, "/vendor-account/jobs/" + id);
+});
+
+// Spec-Change: J7 step 5 (OWN-29, MGT-26)
+test("J7: report versions are one bell-only kind; the alternate title and place are not kinds", async () => {
+ const { B120_CENTER_KINDS } = await import("./notification-center");
+ const { eventMail } = await import("./b129-email-copy");
+ assert.ok(B120_CENTER_KINDS.includes("report_version_recorded"));
+ assert.equal(b120Copy.report_version_recorded, "{month} 月月報已出");
+ assert.equal(b120Copy.report_version_updated, "{month} 月月報已更新");
+ assert.equal(b120Copy.reportPlaceMany, "{n} 個物件");
+ const vars = { month: "10", version_no: "2", n: "3" };
+ for (const kind of ["report_version_recorded", "report_version_updated", "reportPlaceMany"]) {
+  const report = { ...ctx, kind, persona: "owner" as const, destination: "/o/statements?month=2026-10", vars };
+  assert.equal(handoffContent(report), null);
+  assert.equal(eventMail({ ...report, name: "測試屋主", url: "https://example.invalid" + report.destination }), null);
+  if (kind !== "report_version_recorded") {
+   assert.ok(!(B120_CENTER_KINDS as readonly string[]).includes(kind));
+   assert.equal(renderB120Copy(kind, "zh-TW", vars), null);
+   assert.equal(b120Message(kind, "zh-TW", vars), null);
+  }
+ }
+});
+
+test("B-119 B4: all notice replacement bodies pin the exact latest prior prosrc", () => {
+ const file = "20261208090000_b119_vendor_notice.sql";
+ const notice = readFileSync("supabase/migrations/" + file, "utf8");
+ const definitions = new Map<string, string>();
+ const pattern = /CREATE (?:OR REPLACE )?FUNCTION (app\.\w+)\([\s\S]*?\bAS\s+(\$[\w]*\$)([\s\S]*?)\2/gi;
+ for (const prior of readdirSync("supabase/migrations").sort().filter(f => f < file)) {
+  for (const m of readFileSync("supabase/migrations/" + prior, "utf8").matchAll(pattern)) definitions.set(m[1], m[3]);
+ }
+ const replaced = [...notice.matchAll(/CREATE OR REPLACE FUNCTION (app\.\w+)\(/g)].map(m => m[1]);
+ assert.equal(replaced.length, 7);
+ for (const name of replaced) {
+  const body = definitions.get(name); assert.ok(body, name);
+  assert.ok(notice.slice(0, notice.indexOf("CREATE TEMP TABLE")).includes(createHash("md5").update(body).digest("hex")), name);
+ }
 });

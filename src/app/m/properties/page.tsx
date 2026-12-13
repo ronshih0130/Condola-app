@@ -1,3 +1,4 @@
+import { PropertyEntryStatus } from "@/components/property-entry-status";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
@@ -22,7 +23,7 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
   // B-057 S1: brand_v3 + daily_ops_panel (fail closed). OFF renders today's page unchanged.
   if (await dailyOpsPanelEnabledForOrg(session.orgId)) {
     // eslint-disable-next-line @next/next/no-css-tags
-    return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><Suspense key={`${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<PropertiesListLoading locale={session.locale} />}><PropertiesListV3Page session={session} params={raw} /></Suspense></>;
+    return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<PropertiesListLoading locale={session.locale} />}><PropertiesListV3Page session={session} params={raw} /></Suspense></>;
   }
   const t = makeT(session.locale);
   const result = await searchProperties(session, raw);
@@ -44,7 +45,7 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
               </Link>
             ) : null}
             <Link className="btn pri" href="/m/properties/new">
-              + {t("s_aed91da")}
+              <PropertyEntryStatus label={`+ ${t("s_aed91da")}`} working={t("i_portal_working")} />
             </Link>
           </> : null
         }

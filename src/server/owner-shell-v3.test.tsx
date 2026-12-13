@@ -96,6 +96,7 @@ test("OV-SH-PHONE / PLT-46-AC1: owner OFF preserves old readers, order, markup a
         // The real route-identity branch: any path but /o/overview answers false with no lookup.
         ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
           v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
+      "@/server/mgt176-payee": { m176Enabled: async () => false },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
     const render = async (text: string) => {
@@ -131,6 +132,7 @@ test("OV-SH-ORG / OV-SH-NOTI: ON uses session firm and actual admission; read fa
       "@/server/b062-owner-overview": { ownerHomeV1EnabledForOrg: async (id: string) => { assert.equal(id, owner.orgId); calls.push("overview"); return overview; },
         ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
           v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
+      "@/server/mgt176-payee": { m176Enabled: async () => false },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
     const Layout = compile(source("src/app/o/layout.tsx"), mocks).default as (p: { children: React.ReactNode }) => Promise<React.ReactNode>;
@@ -232,6 +234,14 @@ test("OV-SH-NOTI / PLT-44: every admission matches the shipped owner entry and n
 });
 
 
+test("MGT-176: payee More entry is independent of notification center admission", () => {
+  for (const admission of ["enabled", "busy", "disabled", "denied"] as const) {
+    const model = nav.ownerNavigationV3(owner, [], [], admission, false, false, false, false, true);
+    assert.ok(model.more.some(entry => entry.href === "/o/payee"));
+    assert.equal(model.areas.some(entry => entry.href === "/o/notifications"), admission === "enabled" || admission === "busy");
+  }
+});
+
 test("OV-SH-ME: dual-role owners get the shipped tenant switch in the avatar menu only", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const canSwitchToTenant of [false, true]) {
     const html = renderOwner({ locale, canSwitchToTenant, open: "avatar" });
@@ -285,6 +295,7 @@ function ownerHome() {
     "../illustrations": { Illustration }, "../wait-mark": { WaitMark }, "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
     "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,
     "../../../i18n/lanes/brand-v3-party-relay": partyRelayLane,
+    "../o/renewal/renewal": {}, // B-094 RO-RENEW is absent for these shell/heading tests.
     "next/link": link }).OwnerHomeV3 as React.ComponentType<Record<string, unknown>>;
 }
 test("OV-SH-DESK-HEAD: owner 首頁 exposes exactly one h1, the O-HOME sentence; headings step down; the title row is not a heading", () => {

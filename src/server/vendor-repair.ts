@@ -520,13 +520,14 @@ export async function dispatchVendor(
       contactId = vendorId;
     }
     if (!contactId) throw new FlowError("errors.generic");
+    // Use the insertion clock for reopen ordering after waiting on the ticket lock.
     const job = await maybe<{ id: string }>(
       client,
       `INSERT INTO repair_vendor_jobs (
          org_id, ticket_id, vendor_name, vendor_phone, contact_window, token_hash, expires_at, created_by,
-         vendor_contact_id
+         vendor_contact_id, created_at
        ) VALUES (
-         $1,$2,$3,$4,$5,$6, now() + make_interval(days => $7), $8,$9
+         $1,$2,$3,$4,$5,$6, now() + make_interval(days => $7), $8,$9, clock_timestamp()
        ) RETURNING id::text`,
       [session.orgId, ticket.id, vendorNameSaved, vendorPhoneSaved, window, hash, VENDOR_LINK_DAYS, session.userId, contactId],
     );

@@ -26,9 +26,13 @@ function compile(source: string, mocks: Record<string, unknown>) {
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
+    if (name === "./global-search") return { useGlobalSearch: () => undefined };
     if (name === "./line-switch") return { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null };
     if (name === "../../../i18n/lanes/line-switch") return requireHere("../i18n/lanes/line-switch");
     if (name === "@/server/line/shell-switch") return { readLineSwitchForShell: async () => null };
+    // B-074 R6-FAB: existing shell cases render no 「＋」 (the mount is covered in b074-quick-action-access.test.ts).
+    if (name === "../m/quick-actions/host") return { QuickActionsHost: () => null };
+    if (name === "@/server/b074-quick-action-access") return { loadQuickActions: async () => [] };
 
     // Lauren 2d: a migrated gate page imports the real page wrapper, compiled with the same mocks.
     if (name === "@/server/page-flag-gate") return compile(readFileSync("src/server/page-flag-gate.ts", "utf8"), mocks);
@@ -106,6 +110,11 @@ test("PLT-46-AC1 / PLT-44-AC8: SH-ME/SH-ORG/SH-TRIAL manager OFF preserves marku
     const html = await renderLayout(source("src/app/m/layout.tsx"), mocks);
     assert.deepEqual(calls, baselineCalls);
     assert.deepEqual(itemReads, role === "admin" || role === "manager" ? [true] : []);
+    // Spec-Change: MGT-139 search options now travel in the properties area; expected authority and scope are unchanged.
+    assert.deepEqual((shellProps.areas as nav.ManagerAreaV3[]).find(area => area.id === "properties")?.search, role === "maintenance" ? undefined : {
+      phone: role === "admin" || role === "manager",
+      scope: `${actor.userId}:${actor.orgId}:${environment}:${role}:${can(actor, "props.edit")}:false`,
+    });
     assert.equal(shellProps.showReset, demo && role === "admin");
     assert.equal(shellProps.canSwitchCompany, true);
     assert.equal(shellProps.hasLiveCompany, true);
@@ -196,7 +205,14 @@ function renderShell({ path = "/m", open = null, baseline = false, ...overrides 
   };
   const shared = compile(source("src/components/v3/shell/shared-shell.tsx"), mocks);
   const text = baseline ? execFileSync("git", ["show", "54fedb07f5cd851aa22683e585dbf1dbec2eb1ca:src/components/v3/shell/manager-shell.tsx"], { encoding: "utf8" }) : source("src/components/v3/shell/manager-shell.tsx");
-  const Shell = compile(text, { ...mocks, "./shared-shell": shared }).ManagerShellV3 as React.ComponentType<Record<string, unknown>>;
+  const search = overrides.realSearch ? { "./global-search": compile(source("src/components/v3/shell/global-search.tsx"), {
+    ...mocks,
+    "../../../i18n/lanes/brand-v3-global-search": requireHere("../i18n/lanes/brand-v3-global-search"),
+    "../../../i18n/lanes/brand-v3-property": requireHere("../i18n/lanes/brand-v3-property"),
+    "../../../lib/global-search": requireHere("../lib/global-search"),
+    "../../../sample-name": requireHere("../sample-name"),
+  }) } : {};
+  const Shell = compile(text, { ...mocks, ...search, "./shared-shell": shared }).ManagerShellV3 as React.ComponentType<Record<string, unknown>>;
   return renderToStaticMarkup(<Shell areas={nav.areasFor(session)} tabs={nav.tabsFor(session)} locale={locale} name={session.name} role="admin" firm="安居代管"
     sandbox={false} showReset={true} hasLiveCompany={true} canSwitchCompany={true} todayTitle={copy.shellTodayTitle(new Date("2026-11-13T00:00:00+08:00"), locale)}
     buildSha="fixture" trialBanner={<p data-testid="trial-banner">trial</p>} {...overrides}><h1>content</h1></Shell>);
@@ -474,4 +490,18 @@ test("root controls are hidden only by scoped mounted-shell CSS, never by pathna
   ]);
   assert.doesNotMatch(source("src/app/layout.tsx"), /x-pathname|managerShell|ownerShell|portalShell/);
   assert.match(renderShell(), /<div data-v3-shell="" class="v3-shell"/);
+});
+
+test("MGT-139: search-enabled manager and accountant shells render a single authorized global input", () => {
+  for (const [phone, role, placeholder] of [[true, "admin", "搜尋租客、單位、電話"], [false, "accountant", "搜尋姓名、單位"]] as const) {
+    const actor = { ...session, role };
+    assert.equal(nav.areasFor(actor).find(area => area.id === "properties")?.search?.phone, phone);
+    const html = renderShell({ role, realSearch: true, areas: nav.areasFor(actor), tabs: nav.tabsFor(actor) });
+    assert.equal((html.match(/data-testid="global-search-input"/g) ?? []).length, 1);
+    assert.match(html, new RegExp(`placeholder="${placeholder}"`));
+    assert.match(html, /data-testid="global-search-open" aria-expanded="false"/);
+    assert.match(html, /<div class="shell-search-origin"><h1>content<\/h1><\/div>/);
+    assert.doesNotMatch(html, /data-testid="global-search-results"/);
+  }
+  assert.doesNotMatch(renderShell(), /global-search-input|shell-search-origin/);
 });

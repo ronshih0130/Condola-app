@@ -20,12 +20,36 @@ test('MGT-168 OFF and failed flag lookups read no input, params, bytes or gatewa
   assert.deepEqual(await readR3moEvidence(s, never, d), { ok: false, reason: 'disabled' });
  }
 });
-test('MGT-168 P-MNT denied before input, P-ACC edits but cannot pick/bind handover', async () => {
+test('MGT-168 P-MNT denied before input; 1124b #320: P-ACC cannot edit, pick or bind handover, P-MGR edits', async () => {
  assert.equal(reason(await r3moAction({ ...s, role: 'maintenance' }, async () => { throw Error('input read'); }, deps)), 'forbidden');
  const accountant = { ...s, role: 'accountant' as const };
- assert.equal((await r3moAction(accountant, async () => ({ action: 'edit', form }), { ...deps, gateways: { edit: async () => saved } })).ok, true);
+ // Spec-Change: 1124b #320: P-ACC (pay.record, no leases.edit) no longer edits a settlement; P-MGR does.
+ let reached = false;
+ assert.equal(reason(await r3moAction(accountant, async () => ({ action: 'edit', form }), { ...deps, gateways: { edit: async () => { reached = true; return saved; } } })), 'forbidden');
+ assert.equal(reached, false);
+ assert.equal((await r3moAction({ ...s, role: 'manager' as const }, async () => ({ action: 'edit', form }), { ...deps, gateways: { edit: async () => saved } })).ok, true);
  for (const command of [{ action: 'picker', form }, { action: 'attach', form: { ...form, lineId: id, evidenceId: id, source: { kind: 'handover_attachment', recordId: id, versionId: id, attachmentId: id } } }] as R3moCommand[]) {
   assert.equal(reason(await r3moAction(accountant, async () => command, deps)), 'forbidden');
+ }
+});
+test('1124b #320 Split by duty: loadR3mo exposes terms permission for admitted staff', async () => {
+ const d: R3moDeps = { ...deps, receipts: async () => ({ state: 'ready', amountsMinor: ['1000'] }),
+  gateways: { view: async () => ({ state: 'ready', view: { settlementId: id, revision: '1', currency: 'TWD', minorUnit: 0,
+   sentVersion: 0, versions: [], draft: { versionNo: 1, snapshot: { totals: { depositMinor: '1000', totalMinor: '0' }, lines: [] } },
+   position: null, refunds: [], topups: [] } }) } };
+ for (const role of ['accountant', 'manager'] as const) {
+  const read = await loadR3mo({ ...s, role }, async () => id, d);
+  assert.equal(read.state, 'ready');
+  assert.equal(read.view.canEditTerms, role === 'manager');
+  assert.equal(read.view.canPickHandover, role === 'manager');
+ }
+});
+test('1124b #320 Split by duty: loadR3mo exposes terms permission when no settlement exists', async () => {
+ const d: R3moDeps = { ...deps, gateways: { view: async () => ({ state: 'none' }) } };
+ for (const role of ['accountant', 'manager'] as const) {
+  const read = await loadR3mo({ ...s, role }, async () => id, d);
+  // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
+  assert.deepEqual(read, { state: 'none', canEditTerms: role === 'manager' });
  }
 });
 test('MGT-110 source unavailable is not zero; sums receipts exactly and ignores browser deposit', async () => {
@@ -110,5 +134,42 @@ test('MGT-168-AC4 verified stale actor survives the R3mo response mapping', asyn
  const batch=await r3moAction(s,async()=>({action:'saveDraft',lines:[{clientId:'one',form}]}),d);
  assert.ok('rows' in batch&&batch.rows);assert.deepEqual(batch.rows[0].result,stale);
  const sent=await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),d);
+ assert.deepEqual(sent,stale);
+});
+
+test('MGT-170 AC5/6 dedicated action checks full bill before reading input and requires terms permission', async () => {
+ const command: R3moCommand={action:'addElectricity',form:{requestId:id,leaseId:id,settlementId:id,registrationId:id,expectedRevision:'1'}};
+ const never=async():Promise<never>=>{throw Error('input read');};
+ assert.equal(reason(await r3moAction(s,never,{...deps,fullBill:async()=>false},'addElectricity')),'disabled');
+ assert.equal(reason(await r3moAction(s,never,{...deps,fullBill:never},'addElectricity')),'disabled');
+ const d:R3moDeps={...deps,fullBill:async()=>true,gateways:{addElectricity:async(_,f)=>{assert.deepEqual(f,command.form);return saved;}}};
+ assert.equal(reason(await r3moAction({...s,role:'accountant'},async()=>command,d,'addElectricity')),'forbidden');
+ assert.equal(reason(await r3moAction({...s,role:'maintenance'},never,d,'addElectricity')),'forbidden');
+ assert.equal((await r3moAction(s,async()=>command,d,'addElectricity')).ok,true);
+});
+
+test('MGT-170 projection requires precise money, dates, state and registration identity',async()=>{
+ const {projectPostLeaseElectricity}=await import('./b011-r3mo-projection');
+ const row={registrationId:id,periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled'};
+ assert.deepEqual(projectPostLeaseElectricity([row]),[row]);
+ const shared={...row,shared:true,kwh:null,rateMinor:null};
+ assert.deepEqual(projectPostLeaseElectricity([shared]),[shared]);
+ for(const bad of [{amountMinor:861},{state:'unknown'},{registrationId:'bad'},{periodEnd:'bad'},{shared:'false'},{rateMinor:4.1}])
+  assert.throws(()=>projectPostLeaseElectricity([{...row,...bad}]));
+});
+
+test('MGT-170 C5 body-only add is disabled with full bill OFF; ordinary removal stays available',async()=>{
+ const command:R3moCommand={action:'addElectricity',form:{requestId:id,leaseId:id,settlementId:id,registrationId:id,expectedRevision:'1'}};
+ const remove:R3moCommand={action:'edit',form:{...form,op:'remove_line',lineId:id}};
+ const d:R3moDeps={...deps,fullBill:async()=>false,gateways:{edit:async()=>saved,addElectricity:async()=>{throw Error('unexpected add');}}};
+ assert.equal(reason(await r3moAction(s,async()=>command,d)),'disabled');
+ assert.equal(reason(await r3moAction(s,async()=>command,{...d,fullBill:async()=>true})),'invalid');
+ assert.equal((await r3moAction({...s,role:'manager'},async()=>remove,d)).ok,true);
+ for(const role of ['accountant','maintenance'] as const)assert.equal(reason(await r3moAction({...s,role},async()=>remove,d)),'forbidden');
+ for(const kind of ['tenant','owner'] as const)assert.equal(reason(await r3moAction({...s,kind,role:null},async()=>command,{...d,fullBill:async()=>true},'addElectricity')),'forbidden');
+});
+test('MGT-170 C10 unnamed send stale maps without invented editor',async()=>{
+ const stale={ok:false as const,reason:'stale' as const,revision:'2'};
+ const sent=await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),{...deps,gateways:{send:async()=>stale}});
  assert.deepEqual(sent,stale);
 });

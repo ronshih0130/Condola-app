@@ -4,13 +4,41 @@ import { isUuid } from './repair-rules';
 const object = (x: unknown): Record<string, unknown> => { if(!x || typeof x !== 'object' || Array.isArray(x)) throw Error('Invalid projection'); return x as Record<string,unknown>; };
 const money = (x: unknown): string => { if(typeof x !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(x)) throw Error('Invalid money'); return x; };
 const array = (x: unknown): unknown[] => { if(!Array.isArray(x)) throw Error('Invalid rows'); return x; };
-export type R3moLine = { lineId: string; copiedFromLineId?: string | null; category: string; amountMinor: string; note: string | null; evidence: ReturnType<typeof parseSettlementEvidenceList>; evidenceCount: number };
+export type R3moLine = { lineId: string; copiedFromLineId?: string | null; sourceElectricityRegistrationId?: string | null; category: string; amountMinor: string; note: string | null; evidence: ReturnType<typeof parseSettlementEvidenceList>; evidenceCount: number };
 function lines(value: unknown): R3moLine[] {
  return array(value).map(x=>{
   const l=object(x); if(typeof l.lineId !== 'string' || !isUuid(l.lineId) || typeof l.category !== 'string' || !(l.note===null || typeof l.note==='string')) throw Error('Invalid line');
   const evidence=parseSettlementEvidenceList(l.evidence);
   if(l.copiedFromLineId!=null&&(typeof l.copiedFromLineId!=='string'||!isUuid(l.copiedFromLineId)))throw Error('Invalid line ancestry');
-  return {...('copiedFromLineId' in l?{copiedFromLineId:l.copiedFromLineId as string|null}:{}),lineId:l.lineId,category:l.category,amountMinor:money(l.amountMinor),note:l.note,evidence,evidenceCount:evidence.length};
+  if(l.sourceElectricityRegistrationId!=null&&(typeof l.sourceElectricityRegistrationId!=='string'||!isUuid(l.sourceElectricityRegistrationId)))throw Error('Invalid electricity source');
+  return {...('sourceElectricityRegistrationId' in l?{sourceElectricityRegistrationId:l.sourceElectricityRegistrationId as string|null}:{}),...('copiedFromLineId' in l?{copiedFromLineId:l.copiedFromLineId as string|null}:{}),lineId:l.lineId,category:l.category,amountMinor:money(l.amountMinor),note:l.note,evidence,evidenceCount:evidence.length};
+ });
+}
+export type PostLeaseElectricity = {
+ registrationId:string; periodStart:string; periodEnd:string; amountMinor:string; currency:string;
+ kwh:string|null; rateMinor:string|null; shared:boolean; state:'unbilled'|'added'|'sent_locked'|'deducted';
+};
+export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[] {
+ const date=(x:unknown):string=>{
+  if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x)||!Number.isFinite(Date.parse(x))||new Date(x).toISOString().slice(0,10)!==x)throw Error('Invalid period');
+  return x;
+ };
+ const decimal=(x:unknown):string|null=>{
+  if(x===null)return null;
+  if(typeof x!=='string'||!/^\d+(?:\.\d+)?$/.test(x))throw Error('Invalid electricity calculation');
+  return x;
+ };
+ const seen=new Set<string>();
+ return array(value).map(raw=>{
+  const r=object(raw);
+  if(typeof r.registrationId!=='string'||!isUuid(r.registrationId)||seen.has(r.registrationId)
+   ||typeof r.currency!=='string'||! /^[A-Z]{3}$/.test(r.currency)||typeof r.shared!=='boolean'
+   ||!['unbilled','added','sent_locked','deducted'].includes(r.state as string))throw Error('Invalid electricity row');
+  seen.add(r.registrationId);
+  const periodStart=date(r.periodStart),periodEnd=date(r.periodEnd);
+  if(periodStart>periodEnd)throw Error('Invalid period');
+  return {registrationId:r.registrationId,periodStart,periodEnd,amountMinor:money(r.amountMinor),currency:r.currency,
+   kwh:decimal(r.kwh),rateMinor:decimal(r.rateMinor),shared:r.shared,state:r.state as PostLeaseElectricity['state']};
  });
 }
 /** MGT-168: display projection, exact string minor units, sent history distinct from the editable draft. */
@@ -29,6 +57,6 @@ export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view'
  return {settlementId:view.settlementId,revision:String(view.revision),currency:view.currency,minorUnit:view.minorUnit,
   receiptSourceRevision:draft?.receiptSourceRevision??null,draftVersion:draft?.versionNo??null,sentVersion:view.sentVersion,lines:activeLines,versions,
   totals:{depositMinor,totalMinor,refundedMinor,toppedUpMinor,remainingRefundMinor:net===null?null:(net>BigInt(0)?net:BigInt(0)).toString(),remainingTopupMinor:net===null?null:(net<BigInt(0)?-net:BigInt(0)).toString()},
-  publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
+   ...('postLeaseElectricity' in view?{postLeaseElectricity:projectPostLeaseElectricity(view.postLeaseElectricity)}:{}),publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
 }
 export { parseR3moAmount } from '../lib/r3mo-amount';

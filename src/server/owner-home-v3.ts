@@ -29,7 +29,8 @@ export async function ownerHomeEstimates(input: Session): Promise<OwnerHomeState
       return {
         ticketId: row.ticket_id, versionId: row.version_id, version: row.version_no, requestId: randomUUID(),
         property: displaySampleName(row.property_name), item: row.item,
-        amount: ownerEstimateAmount(row.amount_minor, row.currency, row.minor_unit), vendor: row.vendor_name,
+        amount: ownerEstimateAmount(row.amount_minor, row.currency, row.minor_unit),
+        vendor: row.vendor_name ? displaySampleName(row.vendor_name) : null,
         scope: row.work_scope, managementExplanation: row.management_explanation ?? null, emergency,
       };
     }));

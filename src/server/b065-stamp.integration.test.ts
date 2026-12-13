@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
@@ -11,10 +12,16 @@ import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 import { claimVendorAccount, inviteVendorAccount } from "./vendor-accounts";
 import { saveVendorIssuerType, type IssuerType } from "./b065-vendor-activation";
+import { accountStampPresentation } from "./b065-account-stamp";
+import { b065FontLoader, generateVendorStamp } from "./b065-stamp-generator";
 import {
   STAMP_CONSENT_TEXT, consentStampByGrant, consentVendorStamp, receiptStampByGrant, saveStampByGrant, saveVendorStamp, stampPreviewByGrant,
   stampSha256, vendorReceiptStamp, vendorStampView, type StampArtInput, type StampGrantScope,
 } from "./b065-stamp";
+import { POST as stampPOST } from "../app/api/vendor-account/stamp/route";
+import { SESSION_COOKIE } from "./auth";
+import { ORG_COOKIE } from "./org-scope";
+import { vendorWorkbenchAccess } from "./vendor-workbench";
 import { hashVendorToken } from "./vendor-repair-rules";
 
 // VEN-18 (B-065 phase B slice P1) on a cloned disposable database: the real B-026 invite/claim, the real phase A issuer
@@ -383,6 +390,55 @@ test("VEN-18 isolation: same-org different vendor and cross-org are denied or se
   assert.deepEqual(await snapshot(), before);
 });
 
+test("VEN-18 account stamp POST refuses anonymous and unadmitted org requests without reading the body", async () => {
+  // B holds accounts in both seeded orgs. An unadmitted preference cannot fall back to a sole account.
+  for (const org of [ORG_ID, ORG2_ID]) {
+    const access = await vendorWorkbenchAccess(creds.b, org);
+    assert.equal(access.state, "on");
+    if (access.state !== "on") throw new Error("expected admitted workbench");
+    assert.equal(access.scope.orgId, org);
+  }
+  const before = await snapshot();
+  for (const cookie of [`${ORG_COOKIE}=${ORG_ID}`, `${SESSION_COOKIE}=${creds.b}; ${ORG_COOKIE}=${randomUUID()}`]) {
+    const request = new Request("http://localhost/api/vendor-account/stamp", {
+      method: "POST", headers: { cookie, origin: "http://localhost", "content-type": "application/json" },
+      body: JSON.stringify({ requestId: randomUUID() }),
+    });
+    const response = await stampPOST(request);
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), "");
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(request.bodyUsed, false);
+  }
+  assert.deepEqual(await snapshot(), before);
+});
+
+test("VEN-18 account stamp POST refuses latest non-exempt issuer types even with an open workbench", async () => {
+  for (const issuerType of ["individual", "invoice_business"] as const) {
+    assert.equal((await saveVendorIssuerType(creds.a, ORG_ID, { requestId: randomUUID(), issuerType })).status, "recorded");
+    try {
+      const access = await vendorWorkbenchAccess(creds.a, ORG_ID);
+      assert.equal(access.state, "on");
+      if (access.state !== "on") throw new Error("expected admitted workbench");
+      assert.equal(access.scope.orgId, ORG_ID);
+      const before = await snapshot();
+      const requestId = randomUUID();
+      const request = new Request("http://localhost/api/vendor-account/stamp", {
+        method: "POST", headers: { cookie: `${SESSION_COOKIE}=${creds.a}; ${ORG_COOKIE}=${ORG_ID}`,
+          origin: "http://localhost", "content-type": "application/json" }, body: JSON.stringify({ requestId }),
+      });
+      const response = await stampPOST(request);
+      assert.equal(response.status, 404, issuerType);
+      assert.equal(await response.text(), "");
+      assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+      assert.equal(request.bodyUsed, false);
+      assert.deepEqual(await snapshot(), before, issuerType);
+    } finally {
+      assert.equal((await saveVendorIssuerType(creds.a, ORG_ID, { requestId: randomUUID(), issuerType: "exempt_business" })).status, "recorded");
+    }
+  }
+});
+
 test("VEN-18 refusals write nothing: staff, type 1/3 and undeclared, revoked/expired grant or session, every gate OFF (vendor_activation first)", async () => {
   const sha = await inputsSha(creds.a);
   const persisted = randomUUID();
@@ -637,4 +693,43 @@ test("VEN-18 waits: admission changing during a mutex or grant-row wait refuses 
   assert.deepEqual(await snapshot(), before);
   assert.deepEqual(await ledger(busyRequest), []);
   assert.equal((await saveVendorStamp(creds.a, ORG_ID, { requestId: busyRequest, ...artFor(84, sha) })).status, "recorded", "the same id retries once free");
+});
+
+test("J510 VEN-18-AC6/AC10 real-size stamp round-trips, replays and regenerates unchanged", async () => {
+  // D has an admitted account but no profile or versions in the preceding cases.
+  const profileId = await profile(ORG_ID, contacts.d, {
+    kind: "business", display: "Gate A", business: "Gate A fictional company〔gatea-1211c〕",
+    address: "測試地址（非實址）〔gatea-1211c〕", phone: "+12025550100",
+  });
+  const fonts = b065FontLoader(
+    () => readFile("public/fonts/LXGWWenKaiTC-Regular-Big5-subset.ttf"),
+    () => readFile("public/fonts/DroidSansFallback-subset.ttf"),
+  );
+  const view = () => vendorStampView(creds.d, ORG_ID);
+  const art = await generateVendorStamp(await view(), fonts);
+  const bytes = Buffer.byteLength(art.svg), sha256 = hash(art.svg);
+  assert.ok(bytes >= 130_000);
+  const input = { ...art, requestId: randomUUID() };
+  const recorded = { status: "recorded", version: 1, sha256, replayed: false };
+  assert.deepEqual(await saveVendorStamp(creds.d, ORG_ID, input), recorded);
+
+  const loaded = await view();
+  assert.equal(loaded.current?.svg, art.svg);
+  assert.equal(loaded.current?.sha256, sha256);
+  assert.equal(accountStampPresentation(loaded).state, "generated");
+  const { scope } = await grant(ORG_ID, contacts.d, profileId);
+  assert.equal((await stampPreviewByGrant(scope)).latest?.svg, art.svg);
+  assert.deepEqual(await saveVendorStamp(creds.d, ORG_ID, input), { ...recorded, replayed: true });
+  const regenerated = await generateVendorStamp(loaded, fonts);
+  assert.deepEqual(await saveVendorStamp(creds.d, ORG_ID, { ...regenerated, requestId: randomUUID() }),
+    { ...recorded, status: "unchanged" });
+
+  const stored = await db.query(`SELECT octet_length(svg) AS bytes, sha256,
+      encode(sha256(convert_to(svg,'UTF8')),'hex') AS digest
+    FROM app.b065_stamp_versions WHERE org_id=$1 AND contact_id=$2`, [ORG_ID, contacts.d]);
+  assert.deepEqual(stored.rows, [{ bytes, sha256, digest: sha256 }]);
+  assert.deepEqual(await consents(contacts.d), []);
+  const audit = await db.query(`SELECT request_id FROM audit_log
+    WHERE org_id=$1 AND row_id=$2 AND event_type='vendor_stamp_generated'`, [ORG_ID, contacts.d]);
+  assert.deepEqual(audit.rows, [{ request_id: input.requestId }]);
 });

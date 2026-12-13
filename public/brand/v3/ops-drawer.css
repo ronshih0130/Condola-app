@@ -35,3 +35,9 @@ html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .sr-only { position:absolute
  html[data-brand="v2"][data-brand-v3] .v3-ops-grab { display:block; width:40px; height:4px; margin:0 auto; border-radius:2px; background:var(--c-border); }
  html[data-brand="v2"][data-brand-v3] .v3-ops-drawer-foot { position:sticky; bottom:0; padding:12px 0 16px; background:var(--c-surface); }
 }
+
+/* R45-PROXY: approved explanation directly below the panel title. */
+html[data-brand="v2"][data-brand-v3] .v3-proxy-note { padding: 12px; background: var(--c-info-soft); border-radius: var(--r-md); color: var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer:has(.v3-proxy-note) .v3-ops-kv dd { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer:has(.v3-proxy-note) .v3-ops-drawer-foot:not(.v3-r169-foot) { flex-direction: row-reverse; justify-content: flex-start; }
+html[data-brand="v2"][data-brand-v3] .v3-proxy-confirmed { color: var(--c-success); }

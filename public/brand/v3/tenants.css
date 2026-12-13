@@ -75,3 +75,46 @@ html[data-brand="v2"][data-brand-v3] .v3-phone-history-pager .btn { min-height:4
  html[data-brand="v2"][data-brand-v3] .v3-phone-history-table td { display:block; padding:2px 0; border:0; }
  html[data-brand="v2"][data-brand-v3] .v3-phone-history-table td[data-label]::before { content:attr(data-label); color:var(--c-text-2); display:inline-block; min-width:4em; }
 }
+
+/* R6-TENANT (MGT-140, Ron 12/04): mobile contact first; desktop contact at right.
+ * Scope all layout/style changes to the item-gated overview, leaving R2-TEN-ONE untouched. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview { gap:14px; container: tenant-overview / inline-size; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-tenants-lead { padding:12px 16px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-tenants-lead h1 { font-size:clamp(18px,2vw,24px); line-height:1.45; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-grid { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:14px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-stack { display:grid; gap:8px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card { padding:16px; border:0; box-shadow:var(--shadow-1); min-width:0; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; margin-block-end:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card h2 { font-size:16px; line-height:1.5; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card :is(ul,dl) { list-style:none; margin:0; padding:0; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card li + li,
+html[data-brand="v2"][data-brand-v3] .v3-overview-card li > .v3-overview-row + .v3-overview-row { border-top:1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card :is(.v3-overview-row,dl > div) { display:flex; align-items:center; justify-content:space-between; gap:8px 12px; padding:8px 0; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card :is(.v3-overview-row,dl > div) > * { min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card dl > div { padding:4px 0; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card dt { color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card dd { margin:0; font-weight:600; text-align:end; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card :is(.v3-overview-row,dl) { font-size:.9rem; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card .v3-overview-amount { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px; text-align:end; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card .v3-overview-sub { display:block; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card .v3-overview-action { display:inline-flex; align-items:center; justify-content:center; min-height:44px; min-width:44px; color:var(--c-brand-ink); font-weight:600; font-size:.85rem; text-decoration:underline; text-underline-offset:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card .v3-overview-outline { padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-btn); text-decoration:none; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-error { display:grid; gap:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-skeleton { display:block; background:var(--c-surface-2); width:90%; height:.9em; border-radius:var(--r-btn); margin:8px 0; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-skeleton + .v3-overview-skeleton { width:56%; }
+html[data-brand="v2"][data-brand-v3] .v3-tenants-lead .v3-overview-skeleton { width:70%; }
+@container tenant-overview (min-width:50.01em) {
+  html[data-brand="v2"][data-brand-v3] .v3-overview-with-contact { grid-template-columns:minmax(0,3fr) minmax(0,2fr); }
+  html[data-brand="v2"][data-brand-v3] .v3-overview-with-contact > .v3-overview-side { grid-column:2; grid-row:1; }
+  html[data-brand="v2"][data-brand-v3] .v3-overview-with-contact > .v3-overview-stack { grid-column:1; grid-row:1; }
+}
+
+/* R42: side stack first in DOM (and on mobile), above contact on desktop. */
+html[data-brand="v2"][data-brand-v3] .v3-overview-side { display:grid; gap:8px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-tenants-lead { display:grid; gap:4px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent { font-weight:600; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent[data-tone="danger"] { color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent[data-tone="warn"] { color:var(--c-warning); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent a { color:inherit; text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card .v3-overview-payment { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
+html[data-brand="v2"][data-brand-v3] .v3-overview-due { text-align:end; }

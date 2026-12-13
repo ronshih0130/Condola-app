@@ -14,6 +14,146 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231090000_rm_reopen.sql": {
+    addOnly: false,
+    reason: "Spec-Change: CoS 2026-12-11 RM-REOPEN bell and expired-link rulings (a) and (b). MGT-146-AC3/4/5, VEN-29-AC2/5 and PLT-55-AC5. MD5-pinned B097, B120/F1 and B064 changes use the existing center and delivery paths for the initial reopen. A private deferred dispatch trigger admits a bell-only event for a same-contact post-reopen job and preserves one immutable event per completion. The staff reader reports link availability and the vendor reader returns the latest eligible reopen with the property timezone. Keeps the shared B-062 source hook, the tenant visit logic and existing function ACLs. No backfill, flag activation or new outbound sender.",
+  },
+  "supabase/migrations/20261229090000_b120_f1_bell_center.sql": {
+    addOnly: false,
+    reason: "B120-F1 / PLT-55-AC5, OWN-29 and J7.5 (Design 2026-12-09): replace hash-pinned private b120_bell_emit to remove outbound flag from center admission; VEN-16 late B026 claim: hash-pinned b120_recipient_current allows an originally NULL-principal dispatch bell only through the current B064-authorized same job/account, never for outbound; after B026 rebind the replacement must claim and receive explicit job-link correction. Preserve brand, source, actor and job checks, private ACL, payment bell ownership, delivery-row/epoch gates and immutable snapshots. No backfill, flag activation or outbound admission/eligibility change.",
+  },
+  "supabase/migrations/20261229120000_calc1_owner_direct_rent.sql": {
+    addOnly: false,
+    reason: "CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2): one nullable bigint column owner_statements.direct_rent_minor with a new CHECK (>= 0), so not add-only by the header rule; every existing row is NULL and passes it holding a newly issued original's informational 屋主直收 rent; NULL for historical rows (unknown, never backfilled); not part of the closing CHECK; no grants, functions or data changes.",
+  },
+  "supabase/migrations/20261230090000_b062_owner_payments.sql": {
+    addOnly: false,
+    reason: "B-062 O-PAY S1 / OWN-38-AC1…AC9 (MGT-176-AC3, MGT-169-AC1…AC4): replaces app.b010_emit_quiet_rejection(uuid,uuid) for the selected collecting owner and immutable rejection actor capture, and app.b120_source_hook() to skip handoff for the admitted quiet owner confirmation (AC6); ALTER TABLE app.b010_payment_contexts adds the payment-specific quiet marker. New scoped gateways, private RLS actor table and owner_proxy_confirm flag seeded OFF. No backfill, flag activation or outbound.",
+  },
+  "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
+    addOnly: false,
+    reason: "MGT-169 / TEN-53-AC7, CoS 2026-12-09: narrow authenticated quiet-rejection result emitter (existing source metadata, same transaction/actor/org/lease requirement) and B-037 discovery/claim exclude the in-app-only marker. No table, data, flag activation or outbound change; current non-quiet gateway untouched.",
+  },
+  "supabase/migrations/20261227090000_mgt176_payee_s1.sql": {
+    addOnly: false,
+    reason: "MGT-176 Round 46: private immutable selection history and current lease account changes, default-OFF org flag, lease inheritance, service-only gateway and private immutable confirmed-payment attribution with B-010/B-014 readers; current-account lookup for awaiting payments. No activation or outbound.",
+  },
+  "supabase/migrations/20261219090000_b094_owner_renewal_r2.sql": {
+    addOnly: false,
+    reason: "B-094 RO-RENEW R2 / OWN-36-AC1 lower-rent question (Design hub #350): replaces existing functions (b094_renewal_enabled, b071_snapshot, b071_save_renewal_terms, b094_owner_renewal_home, the 8-argument b094_owner_renewal_answer kept as a compatibility wrapper) and adds b094_asks_owner and a 9-argument service-only answer gateway (search_path pg_catalog, pg_temp; no anon or authenticated EXECUTE). No table, data or flag change; no outbound.",
+  },
+  "supabase/migrations/20261216090000_mgt170_postlease_electricity.sql": {
+    addOnly: false,
+    reason: "MGT-170 / Round 37: ALTER TABLE constraints and link column, new foreign keys and unique index, replaced existing functions, and new trigger on public.invoice_lines. No flag activation or outbound.",
+  },
+  "supabase/migrations/20261210090000_b074_photo_repair.sql": {
+    addOnly: true,
+    reason: "B-074 A3 / MGT-143-AC3: one new private request-receipt table (RLS on, no client grants), two new SECURITY DEFINER receipt functions (EXECUTE to authenticated and service_role, called inside the staff createTicket transaction) and the new flag photo_repair_v1 seeded OFF with ON CONFLICT DO NOTHING. No existing object, grant, policy or data changes; no outbound.",
+  },
+  "supabase/migrations/20261215100000_j32_bill_history.sql": {
+    addOnly: false,
+    reason: "MGT-136-AC1 (hub #336): replaces record history gateway and bill audit readiness, adds service-only batch marks. No table, policy, seed, flag activation or data change; no outbound.",
+  },
+  "supabase/migrations/20261215090000_j32_c_deposit.sql": {
+    addOnly: false,
+    reason: "J3.2 C / MGT-169-AC6: sourced deposit receipts, private invoice decisions, deferred paid/reversal guard, shared B-011 receipt core and effective flag preflight. MGT-170 readiness false; no flag changes or outbound.",
+  },
+  "supabase/migrations/20261212110000_j32_electricity_registration.sql": {
+    addOnly: false,
+    reason: "J3 step 2 S2b / MGT-169-AC6 amended, Q7, Q13: private append-only RLS electricity withdrawal records, a private withdraw helper and the service-only registration gateway app.j32_electricity_sync (confirm registers instead of invoicing only when full_bill_v1 is ON, which is seeded OFF; release and void withdraw unbilled registrations). CREATE OR REPLACE of the S1 trigger function app.j32_registration_append_only (same signature, owner, ACL and search path) to admit only a DELETE recorded as a withdrawal in the same transaction and not consumed by any bill line. No other existing object, grant, policy or data changes; no outbound.",
+  },
+  "supabase/migrations/20261212100000_j32_full_bill_issue.sql": {
+    addOnly: true,
+    reason: "J3 step 2 S2a / MGT-169-AC6 amended, AC7: private append-only RLS issue receipts (occurrences and commands), private helpers and the service-only complete-bill issue command behind billing_previews, monthly_rent_posting and full_bill_v1 (OFF). No existing object, grant, policy or data changes; no activation or outbound; nothing calls it yet.",
+  },
+  "supabase/migrations/20261212090000_j32_full_bill_plan.sql": {
+    addOnly: true,
+    reason: "J3 step 2 S1 / MGT-169-AC6 amended: seed full_bill_v1 OFF, add private append-only RLS electricity registration snapshots and private SQL planner helpers, plus service-only read-only preview gateway. No existing object, grant, policy or data changes; no activation or outbound.",
+  },
+  "supabase/migrations/20261218090000_plt59_liff_handoff.sql": {
+    addOnly: false,
+    reason: "PLT-59 fix 2: additive private handoff history, composite invitation FK support and explicit RLS/privileges. No data rewrite, functions, RPC, flag activation or outbound.",
+  },
+  "supabase/migrations/20261214090000_plt59_email_code.sql": {
+    addOnly: false,
+    reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",
+  },
+  "supabase/migrations/20261223090000_b010_f1_panel.sql": {
+    addOnly: false,
+    reason: "B-010-F1 / MGT-120-AC9…AC11: read-only SECURITY DEFINER helpers (owner display name for the confirm panel, persisted proxy audit) gated on payment_results_v2, staff role and pay.record, pinned search_path, authenticated-only EXECUTE; a nullable actor_role column on app.b010_payment_confirmations filled by a BEFORE INSERT trigger from the current confirmation context. No table grant change, backfill, flag activation or outbound.",
+  },
+  "supabase/migrations/20261221090000_oq116_b009_integrity.sql": {
+    addOnly: false,
+    reason: "GO F1 fix PR (CoS 12/08) OQ-116 / B-009: CREATE OR REPLACE app.b010_record_confirmation with the identical signature, SECURITY DEFINER, search_path and grants, authorizing before transition validation; replace the b009_decisions request-pair CHECK so request_digest IS NOT NULL is also required (0 violating rows on staging). No data rewrite, backfill, flag activation or outbound.",
+  },
+  "supabase/migrations/20261220090000_mgt172_room_resend.sql": {
+    addOnly: false,
+    reason: "MGT-174-AC2 / MGT-172: replace the existing claim body to admit valid vacant room/unit invitations and include their targets in the digest. Preserve the signature, lease/owner digest, actor gates, reservation semantics and authenticated-only ACL. No flag activation or outbound.",
+  },
+  "supabase/migrations/20261217090000_mgt172_room_invite.sql": {
+    addOnly: false,
+    reason: "MGT-172 AC2/AC5/AC7/AC10: additive invitation room/unit FKs and exactly-one target CHECK (validates existing tenant rows); preserves the existing invitation RLS and pending index. Default-OFF room_invite_v1 registration. Two private service-only receipt/delivery tables with forced RLS, three scoped SECURITY DEFINER read helpers with pinned search_path and service_role-only EXECUTE. No data rewrite, outbound activation or existing ACL expansion.",
+  },
+  "supabase/migrations/20261213090000_plt59_line_join.sql": {
+    addOnly: true,
+    reason: "PLT-59 PR 1 / AC0/AC7, CoS 12/06 guard: registers only the default-OFF plt59_line_join platform setting with exactly enabled=false and allowed_org_ids=[], no expires_at, ON CONFLICT DO NOTHING. Missing expiry fails closed even if enabled alone is flipped; activation must write enabled, allowed_org_ids and a future expires_at together. No existing-row rewrite, schema, constraint, privilege, flag activation or outbound change. Ordered after J3.2 S1 20261212090000_j32_full_bill_plan.sql.",
+  },
+  "supabase/migrations/20261211090000_b094_owner_renewal.sql": {
+    addOnly: true,
+    reason: "B-094 RO-RENEW R1 / OWN-36-AC1…AC3: the new flag owner_renewal_v1 seeded OFF with ON CONFLICT DO NOTHING; two new private SECURITY DEFINER helpers (no EXECUTE for any role) and two new service-only SECURITY DEFINER gateways (search_path pg_catalog, pg_temp): the owner's renewal question and notices for 首頁, and the owner's answer written into the existing B-071 owner intent stream (source owner_app). No existing object, grant, policy or data changes; no outbound.",
+  },
+  "supabase/migrations/20261207090000_b119_proxy_evidence.sql": {
+    addOnly: false,
+    reason: "B-119 B2 / MGT-152-AC4-AC5, CoS 12/05: a new private bucket and private upload-intent table for the optional proxy-acceptance screenshot, a new FK and partial unique index on the B1 event file column, widened storage-GC tombstone path/reason checks, and a replacement of the B1 proxy-acceptance command that adds an optional defaulted file argument (B1 calls and replays unchanged). No backfill, no flag activation, no outbound delivery.",
+  },
+  "supabase/migrations/20261206090000_b119_proxy_acceptance.sql": {
+    addOnly: false,
+    reason: "B-119 B1 / MGT-152-AC4-AC6, CoS 12/05: new default-OFF org flag vendor_proxy_acceptance, two private immutable tables (proxy events, request receipts), new nullable/defaulted provenance columns and a guard trigger on the B-105 decision table, and a replacement of app.b105_vendor_decide that adds only the Q-M2 supersede branch. No backfill, no flag activation, no outbound delivery.",
+  },
+  "supabase/migrations/20261209090000_j7_report_notice.sql": {
+    addOnly: false,
+    reason: "J7 step 5 / OWN-29, MGT-26: extend B-120 handoff and bell kind/source checks for an owner report bell row, replace hash-pinned B-120 producers and center readers, add three internal no-grant helpers, and hook owner report issue and version inserts. Bell only (no delivery row, no LINE or Email); reuse current flags; no backfill, flag activation or privilege change.",
+  },
+  "supabase/migrations/20261208100000_b119_vendor_read.sql": {
+    addOnly: false,
+    reason: "B-119 B4 / MGT-152-AC4: replace the hash-pinned app.b105_vendor_case read to add a `proxy` date only while a staff-proxy acceptance is in force; no new privilege, flag or backfill.",
+  },
+  "supabase/migrations/20261208090000_b119_vendor_notice.sql": {
+    addOnly: false,
+    reason: "B-119 B4 / MGT-152-AC4, PLT-55-AC1: extend B-120 handoff and bell kind/source checks, replace hash-pinned notification producers and readers, and hook the existing proxy acceptance event. Reuse current flags, claims and copy; no backfill, flag activation or privilege change.",
+  },
+  "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": {
+    addOnly: false,
+    reason: "B-135(b) PR 3 / MGT-83-AC6: CREATE OR REPLACE of app.b011_receipt_write only (same 16-arg signature, owner, ACL, search_path and lock settings). With org flag b135b_custodian_settings ON, a new receipt takes the setting writers' advisory locks and stamps the custodian resolved at that moment (property override, else the single primary owner's setting); none resolvable returns custodian_missing and writes nothing. Flag OFF stamps owner exactly as before; corrections keep their recorded stamp; the audit row adds depositCustodian. Not add-only: rewrites existing function behavior. No table, grant, flag, data or outbound change.",
+  },
+  "supabase/migrations/20261205120000_b135b_custodian_settings.sql": {
+    addOnly: false,
+    reason: "B-135(b) / MGT-83-AC5/AC6: new private append-only owner and property deposit-custodian version tables, internal writers, a timestamp resolver (property override > is_primary owner setting > missing, never a fabricated owner) and one admin-only service command behind org flag b135b_custodian_settings (default OFF). No existing table, function or row changes; app.b011_receipt_write is untouched. Non-add-only only because of the new ACLs (service_role EXECUTE on the command, no table grants).",
+  },
+  "supabase/migrations/20261203130000_b118_auto_slot_agreement.sql": {
+    addOnly: false,
+    reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record, B088 single time-state rule and three already-authorized current visit readers (approved D4/D6 agreement basis and scoped vendor reason). No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot/change-request paths and share-link reads remain.",
+  },
+  "supabase/migrations/20261203120000_b136_independent_rent_channels.sql": {
+    addOnly: false,
+    reason: "B-136 G4: forward-only independent rent source admission, separate B028 Email and B037 LINE ownership and provider-start fences, status evidence, and no LINE-originated rent Email. Preserve B124 producer predicates, B120 non-rent/legacy policies and historical rows. New private event-ownership/admission tables and constrained nullable terminal Email owner; no flag activation. Non-add-only: function bodies, ACLs and constraint changes require full review, disposable validation and PE handoff.",
+  },
+  "supabase/migrations/20261203110000_1124b_324_cotenant_invite_gate.sql": {
+    addOnly: false,
+    reason: "1124b #324: existing resend claim eligibility narrows co-tenant invites to strict organization opt-in. Replaces one existing function; no ACL, flag activation, data backfill or outbound change. Application separately gated.",
+  },
+  "supabase/migrations/20261203100000_1124b_326_esign_read_scope.sql": {
+    addOnly: false,
+    reason: "1124b #326: forward-only metadata column privilege narrowing and existing signer-facts reader replacement; fail closed on unexpected table SELECT, preserve legacy column allowlists and existing private helper ACL. Privilege/behavior change, not add-only. No data backfill, flag or outbound change; application separately gated.",
+  },
+  "supabase/migrations/20261203090000_1124b_320_settlement_dual_authorize.sql": {
+    addOnly: false,
+    reason: "1124b #320, Ron 2026-12-02 Split by duty: CREATE OR REPLACE of seven existing settlement terms writers (app.b011_open, app.b011_edit_draft, app.b011_send 12-arg, app.b011_prepare_evidence_upload, app.b011_evidence_bytes, app.b011_attach_evidence, app.b011_change_evidence), each identical to its current body plus one b017_authorize leases.edit check after admission. Not add-only: rewrites existing function behavior (an accountant with pay.record only is now refused). Same signatures, owners, ACLs, search_path and lock settings; refund/top-up writers, readers, b011_admit and the empty-table abort unchanged; no table, grant, flag, data or outbound change.",
+  },
+  "supabase/migrations/20261202090000_b135_deposit_custodian.sql": {
+    addOnly: false,
+    reason: "B-135 option (c), hub #293: nullable CHECK-constrained deposit_custodian, no default or backfill. Redefines both active receipt insert functions (app.b011_receipt_write and app.b011_receipt_void) to stamp owner on new receipts and preserve previous custodian on revisions. Not add-only: a new CHECK and existing function behavior changes. Same signatures, owners, ACLs, append-only guard, flags and readers; no authorization or outbound change.",
+  },
   "supabase/migrations/20261201090000_b041_sa2_5_lineage.sql": {
     addOnly: false,
     reason: "B-041 S-a2.5 / PLT-34, design r3 sections 3, 4 (MFA lineage) and 10 (MFA/session), the B-075 S2 gate: two new trigger functions with pinned search_path and no client EXECUTE, app.auth_challenge_lineage_guard (BEFORE INSERT OR UPDATE on public.auth_challenges: provenance immutable; a LINE challenge needs a verified flow and the active owner at its generation) and app.line_session_lineage_guard (BEFORE INSERT OR UPDATE on app.b033_line_sessions: a new or retargeted projection belongs to its identity's principal, never sits on a non-LINE context, and must carry the active owner lineage when the identity has an owner row, else P0033). CREATE OR REPLACE of app.b041_session_context_guard (a LINE context needs its LINE projection at the same lineage; a non-LINE context never sits on one) and app.b033_liff_remember (the projection upsert carries the flow's lineage). Not add-only: new triggers on existing tables and two redefined functions change writer validation. With no owner rows (owner adoption OFF everywhere) every existing LINE and Email result is unchanged; existing rows are not rewritten. No flag, grant, data or outbound change.",

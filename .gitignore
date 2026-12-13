@@ -13,6 +13,7 @@
 # testing
 /coverage
 /test-results
+/e2e-evidence/PLT-59/
 /playwright-report
 /pg17-rehearsal-out/
 

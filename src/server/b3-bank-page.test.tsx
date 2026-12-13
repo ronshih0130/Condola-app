@@ -7,6 +7,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as i18n from "../i18n";
+import * as i18nErrors from "../i18n/errors";
+import { FlowError } from "./errors";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as bankCopy from "../i18n/bank-matching";
 import * as rules from "./bank-matching-rules";
@@ -27,7 +29,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   return exports;
 }
 const ui = compile(source("src/components/v3/m/bank/bank.tsx"), {
-  "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy, "../../../../i18n/bank-matching": bankCopy,
+  "../../../../i18n": i18n, "../../../../i18n/errors": i18nErrors, "../../../../i18n/lanes/brand-v3": copy, "../../../../i18n/bank-matching": bankCopy,
   "../../../../server/bank-matching-rules": rules, "../../../../server/format": format, "../../../empty-state": { EmptyState },
   "next/link": { default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> },
   "next/navigation": { useRouter: () => ({ refresh() {} }) },
@@ -58,7 +60,8 @@ test("R1-BANK labels/actions, exactly one solid primary, counts and upload scope
   assert.match(html, /<option value="roc">民國（例如 115\/11\/01）<\/option>/);
   const english = renderToStaticMarkup(<View data={{ ...ready, rows }} locale="en" />);
   assert.match(english, /<option value="iso">YYYY-MM-DD<\/option>/);
-  assert.match(english, /<option value="roc">ROC\/MM\/DD<\/option>/);
+  // Spec-Change: copy audit Ruling 3 E13 — English names the ROC (Minguo) calendar with an example, never bare "ROC".
+  assert.match(english, /<option value="roc">ROC \(Minguo\) calendar \(115\/01\/05 = January 5, 2026\)<\/option>/);
   // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
   for (const text of ["5 月銀行明細共 42 筆，36 筆已對帳，4 筆待你查看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是此筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
@@ -123,7 +126,19 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
   // The legacy branches after the matching check are byte-identical; only the condition line now reuses the read value.
   assert.ok(current.includes(now)); assert.equal(current.slice(current.indexOf(now) + now.length), old.slice(old.indexOf(marker) + marker.length));
   assert.match(current, /searchParams: Promise<BankSearchParams>/); assert.doesNotMatch(current, /BankPage\([^\n]*=\s*\{/);
-  assert.equal(source("src/server/bank-matching-actions.ts"), baseline("src/server/bank-matching-actions.ts"));
+  // Spec-Change: MGT-169-AC6 Deposit Q6 (hub 106545cd) — legacy bank form also returns the approved refusal.
+  const legacyActions = baseline("src/server/bank-matching-actions.ts").replace(
+    'import { decideBankMatch, importBankFile } from "./bank-matching";',
+    'import { decideBankMatch, importBankFile } from "./bank-matching";\nimport { FlowError } from "./errors";');
+  const decisionStart = legacyActions.indexOf("export async function actionDecideBankMatch");
+  assert.equal(source("src/server/bank-matching-actions.ts"), legacyActions.slice(0, decisionStart) + legacyActions.slice(decisionStart).replace(
+    '} catch { redirect("/m/bank?error=errors.generic"); }', [
+      "} catch (error) {",
+      '    const key = error instanceof FlowError && ["errors.firstBillCustodianMissing", "errors.firstBillDepositReversalRefused"].includes(error.key)',
+      '      ? error.key : "errors.generic";',
+      '    redirect(`/m/bank?error=${key}`);',
+      "  }",
+    ].join("\n")));
   // B-010 fix-forward (#34 BLK-MAC-02): bank matching changes only by the flag-ON management-collector guard and the
   // server-attributed confirmation record; with payment results OFF (resultEnabled false) both are skipped.
   const fixForward = baseline("src/server/bank-matching.ts")
@@ -155,11 +170,38 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
     .replace("  return operation(session,true,async (client) => {\n    if (requestId) {", "  return retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {")
     .replace(/    return true;\n  \}\);\n\}\n$/, "    return true;\n  }));\n}\n");
   assert.notEqual(b117, b078CashExclusion(fixForward));
-  assert.equal(source("src/server/bank-matching.ts"), b117);
-  // The JSON route changes in exactly one way: it forwards a client requestId to decideBankMatch (B009 idempotency, Codex r1).
-  assert.equal(source("src/app/api/bank/matching/route.ts"), baseline("src/app/api/bank/matching/route.ts").replace(
+  // Spec-Change: MGT-169-AC6 Deposit Q6 (hub 106545cd); preserve the full B-117
+  // baseline apart from the exact SQLSTATE mapper and the shared allocation actor.
+  const j32 = 'import { mapDbError } from "./errors";\n' + b117
+    .replace("async function authorize", [
+      "export function mapBankMatchingError(error: unknown): Error {",
+      "  const code = (error as { code?: unknown } | null)?.code;",
+      '  if (code === "J3201" || code === "J3203") return mapDbError(error);',
+      "  const failure = fail();",
+      '  if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });',
+      "  return failure;",
+      "}",
+      "async function authorize",
+    ].join("\n"))
+    .replace([
+      "      const failure = fail();",
+      "      const code = (error as { code?: unknown } | null)?.code;",
+      '      if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });',
+      "      throw failure;",
+    ].join("\n"), "      throw mapBankMatchingError(error);")
+    .replace("await allocateAndLedger(client,payment,session.userId,invoices);", "await allocateAndLedger(client,payment,session.userId,invoices,session.role ?? session.kind);");
+  // Spec-Change: GO F1 fix PR (CoS 12/08, B-009 integrity): suggestionId is lowercased before the digest, exactly like
+  // bankId and paymentId, so a mixed-case retry hashes to the same request. Exactly this one line is added.
+  const paymentIdLine = "  if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};\n";
+  assert.equal(j32.split(paymentIdLine).length - 1, 1, "B-009 lowercase anchor");
+  const b009 = j32.replace(paymentIdLine, paymentIdLine + "  if (isUuid(input.suggestionId)) input = {...input,suggestionId:input.suggestionId.toLowerCase()};\n");
+  assert.equal(source("src/server/bank-matching.ts"), b009);
+  // B009 requestId forwarding and the approved J3.2 C refusal keys only.
+  assert.equal(source("src/app/api/bank/matching/route.ts"), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',
-    'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined,...(typeof body.requestId === "string" ? {requestId:body.requestId} : {})});'));
+    'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined,...(typeof body.requestId === "string" ? {requestId:body.requestId} : {})});')
+    .replace('} catch { return Response.json({ok:false},{status:400,headers:{"Cache-Control":"private, no-store"}}); }',
+      '} catch (error) { return Response.json({ok:false,...(error instanceof FlowError && ["errors.firstBillCustodianMissing", "errors.firstBillDepositReversalRefused"].includes(error.key) ? {error:error.key} : {})},{status:400,headers:{"Cache-Control":"private, no-store"}}); }'));
   for (const matching of [false, true]) {
     const trace: string[] = [];
     const box = (name: string) => function Box(props: Record<string, unknown>) { return <div data-test={name}>{JSON.stringify(props, (_key, v) => typeof v === "function" ? undefined : v)}</div>; };
@@ -188,6 +230,7 @@ test("existing API executes consent + literal bank.reconcile + existing ops for 
   const trace: unknown[] = [];
   const session = { orgId: "synthetic" };
   const api = compile(source("src/app/api/bank/matching/route.ts"), {
+    "@/server/errors": { FlowError },
     "@/server/session": { readSession: async () => session },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown, key: string) => { trace.push(key); return s; } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); return null; } },
@@ -215,6 +258,7 @@ test("client uses the existing closed reason set without importing server crypto
 test("R1-BANK-ROW / B009: the JSON decision route forwards requestId; the v3 panel reuses one id per operation (Codex r1)", async () => {
   const seen: unknown[] = [];
   const route = compile(source("src/app/api/bank/matching/route.ts"), {
+    "@/server/errors": { FlowError },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => ({ orgId: "org", userId: "user" }) },
     "@/server/consent-gate": { requireCurrentConsent: async () => null },
     "@/server/bank-matching": { decideBankMatch: async (_session: unknown, input: unknown) => { seen.push(input); return true; }, importBankFile: async () => null },

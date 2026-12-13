@@ -663,6 +663,99 @@ test("B-091 adds two RLS tables with no application grants, the owner_rules flag
   assert.match(read("ops/flags.yaml"), /\n  owner_rules:\n    owner: Ron\n[\s\S]*?default: false/);
 });
 
+test("B-094 RO-RENEW R1: flag OFF, two private helpers, two service-only gateways; the writer locks before admission and never writes outside the intent stream", () => {
+  const sql = read("supabase/migrations/20261211090000_b094_owner_renewal.sql");
+  const code = sql.replace(/--[^\n]*/g, "");
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(m => m[1]), ["b094_renewal_enabled", "b094_renewal_owner", "b094_owner_renewal_home", "b094_owner_renewal_answer"]);
+  assert.doesNotMatch(code, /CREATE TABLE|CREATE OR REPLACE|DROP |CREATE POLICY|ALTER |UPDATE public\.|DELETE FROM|notification|outbox|TRUNCATE/i);
+  assert.match(sql, /VALUES \('owner_renewal_v1', '\{"enabled":false,"allowed_org_ids":\[\]\}'::jsonb\)\nON CONFLICT \(key\) DO NOTHING;/);
+  for (const body of sql.split("CREATE FUNCTION").slice(1)) assert.match(body, /SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS/);
+  const owner = sql.slice(sql.indexOf("CREATE FUNCTION app.b094_renewal_owner"), sql.indexOf("CREATE FUNCTION app.b094_owner_renewal_home"));
+  assert.match(owner, /current_setting\('app\.active_org_id', true\) IS DISTINCT FROM p_org::text/);
+  assert.match(owner, /x\.revoked_at IS NULL AND x\.expires_at > clock_timestamp\(\)/);
+  assert.match(owner, /po\.effective_to IS NULL OR po\.effective_to > today/);
+  assert.match(owner, /IF owners <> 1 THEN RAISE EXCEPTION 'errors\.forbidden' USING ERRCODE = '42501'/);
+  const enabled = sql.slice(sql.indexOf("CREATE FUNCTION app.b094_renewal_enabled"), sql.indexOf("CREATE FUNCTION app.b094_renewal_owner"));
+  assert.match(enabled, /f\.key IN \('owner_renewal_v1', 'owner_rules'\)/);
+  assert.match(enabled, /o\.feature_flags -> f\.key = 'true'::jsonb/);
+  const answer = sql.slice(sql.indexOf("CREATE FUNCTION app.b094_owner_renewal_answer"));
+  const admission = answer.indexOf("SELECT * INTO who FROM app.b094_renewal_owner");
+  for (const lock of ["pg_advisory_xact_lock", "app.b071_lock_context(p_org, p_lease)", "FROM public.auth_sessions x WHERE x.id = p_session FOR SHARE",
+    "c.user_id = target AND c.is_owner ORDER BY c.id FOR SHARE", "o.id IN (p_org, p_live) ORDER BY o.id FOR SHARE", "('owner_renewal_v1', 'owner_rules') ORDER BY f.key FOR SHARE"]) {
+    const at = answer.indexOf(lock);
+    assert.ok(at > 0 && at < admission, lock);
+  }
+  assert.ok(answer.lastIndexOf("FOR UPDATE") > admission, "only the receipt row is locked after admission");
+  assert.equal((answer.slice(admission).match(/FOR (UPDATE|SHARE)/g) ?? []).length, 1);
+  assert.deepEqual([...answer.matchAll(/INSERT INTO ([\w.]+)/g)].map(m => m[1]),
+    ["app.lease_party_intents", "app.lease_party_intent_versions", "app.lease_intent_audit", "public.audit_log", "app.lease_intent_receipts"]);
+  assert.match(answer, /'owner', who\.owner_id, 'owner_app'/);
+  assert.doesNotMatch(answer, /lease_move_out_notice/);
+  const compact = sql.replace(/\s+/g, "");
+  for (const signature of ["b094_owner_renewal_home(uuid,uuid,text,uuid)", "b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)"]) {
+    assert.ok(compact.includes(`REVOKEALLONFUNCTIONapp.${signature}FROMPUBLIC,anon,authenticated;`), signature);
+    assert.ok(compact.includes(`GRANTEXECUTEONFUNCTIONapp.${signature}TOservice_role;`), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes(`app.${signature}`));
+  }
+  for (const signature of ["b094_renewal_enabled(uuid)", "b094_renewal_owner(uuid,uuid,text,uuid)"])
+    assert.ok(compact.includes(`REVOKEALLONFUNCTIONapp.${signature}FROMPUBLIC,anon,authenticated,service_role;`), signature);
+  assert.equal((compact.match(/GRANT[A-Z]*ONFUNCTION/g) ?? []).length, 2);
+  assert.match(read("ops/flags.yaml"), /\n  owner_renewal_v1:\n    owner: Ron\n[\s\S]*?default: false/);
+});
+
+test("B-094 RO-RENEW R2 keeps the old service signature and R1 admission", () => {
+  const sql = read("supabase/migrations/20261219090000_b094_owner_renewal_r2.sql");
+  const code = sql.replace(/--[^\n]*/g, "");
+  assert.doesNotMatch(code, /DROP FUNCTION app\.b094_owner_renewal_answer/);
+  const enabled = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION app.b094_renewal_enabled"), sql.indexOf("REVOKE ALL ON FUNCTION app.b094_renewal_enabled"));
+  assert.match(enabled, /count\(\*\) = 2/);
+  assert.match(enabled, /f\.key IN \('owner_renewal_v1', 'owner_rules'\)/);
+  assert.doesNotMatch(enabled, /lease_renewal/);
+  const predicate = sql.slice(sql.indexOf("CREATE FUNCTION app.b094_asks_owner"), sql.indexOf("REVOKE ALL ON FUNCTION app.b094_asks_owner"));
+  assert.match(predicate, /p_rule = 'ask_every_time' OR \(\s*p_rule = 'delegate_unless_lower' AND app\.b071_enabled\(p_org, true\) AND p_proposal_currency = p_currency/);
+  const wrappers = [...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.b094_owner_renewal_answer\([^)]*\bp_expected integer,\s*p_choice text\)\s*RETURNS jsonb[\s\S]*?END \$\$;/g)];
+  assert.equal(wrappers.length, 1, "exactly one legacy overload");
+  const wrapper = wrappers[0][0];
+  assert.match(wrapper, /VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp/);
+  const lock = wrapper.indexOf("app.b071_lock_context(p_org, p_lease)");
+  const revision = wrapper.indexOf("SELECT max(revision) INTO proposal_revision");
+  const call = wrapper.indexOf("RETURN app.b094_owner_renewal_answer(");
+  const receipt = wrapper.indexOf("INTO proposal_revision FROM app.lease_intent_receipts");
+  const lockSteps = [
+    "pg_advisory_xact_lock(",
+    "app.b071_lock_context(p_org, p_lease)",
+    "SELECT x.user_id INTO target FROM public.auth_sessions x WHERE x.id = p_session FOR SHARE;",
+    "PERFORM 1 FROM public.contacts c WHERE c.org_id = p_org AND c.user_id = target AND c.is_owner ORDER BY c.id FOR SHARE;",
+    "PERFORM 1 FROM public.organizations o WHERE o.id IN (p_org, p_live) ORDER BY o.id FOR SHARE;",
+    "PERFORM 1 FROM public.platform_settings f WHERE f.key IN ('owner_renewal_v1', 'owner_rules', 'lease_renewal') ORDER BY f.key FOR SHARE;",
+    "SELECT * INTO who FROM app.b094_renewal_owner(p_org, p_live, p_env, p_session);",
+    "FROM app.b091_owner_rule_revisions r",
+  ].map(step => wrapper.indexOf(step));
+  assert.ok(lockSteps.every((pos, i) => pos >= 0 && (i === 0 || pos > lockSteps[i - 1])), "legacy guard uses the versioned lock order before resolving the rule");
+  assert.match(wrapper, /IF who\.actor IS NOT NULL AND NOT EXISTS \(SELECT 1 FROM app\.lease_intent_receipts\s+WHERE org_id = p_org AND actor_user_id = who\.actor AND request_id = p_request\s+AND payload->>0 IN \('b094-renew-v2', 'b094-renew-v1'\)\) THEN/);
+  assert.match(wrapper, /WHERE r\.org_id = p_org AND r\.owner_contact_id = who\.owner_id ORDER BY r\.revision DESC LIMIT 1\), 'delegate_notify'\)\s+INTO rule;\s+IF rule = 'delegate_unless_lower' THEN RETURN jsonb_build_object\('status', 'conflict'\); END IF;/);
+  assert.ok(lockSteps.at(-1)! < receipt, "fail-closed guard precedes legacy proposal revision resolution");
+  assert.ok(lock > 0 && receipt > lock && revision > receipt && call > revision);
+  assert.match(wrapper, /SELECT max\(revision\) INTO proposal_revision FROM app\.lease_renewal_term_revisions WHERE org_id\s*=\s*p_org AND lease_id\s*=\s*p_lease/);
+  assert.match(wrapper, /SELECT \(payload->>3\)::integer INTO proposal_revision FROM app\.lease_intent_receipts\s+WHERE org_id=p_org AND actor_user_id=\(SELECT user_id FROM public\.auth_sessions WHERE id=p_session\)\s+AND request_id=p_request AND lease_id=p_lease/);
+  assert.match(wrapper, /RETURN app\.b094_owner_renewal_answer\(p_org, p_live, p_env, p_session, p_request, p_lease, p_expected, coalesce\(proposal_revision, 0\), p_choice\)/);
+  const saveBody = sql.match(/CREATE OR REPLACE FUNCTION app\.b071_save_renewal_terms\([\s\S]*?END \$\$;/)?.[0];
+  assert.ok(saveBody);
+  const saveLock = saveBody.indexOf("PERFORM app.b071_lock_context");
+  const flagLock = saveBody.indexOf("FROM public.platform_settings");
+  assert.ok(saveLock > 0 && flagLock > saveLock, "save takes the context before platform flag locks");
+  const versionedBody = sql.match(/CREATE FUNCTION app\.b094_owner_renewal_answer\([^)]*p_proposal_revision integer,\s*p_choice text\)[\s\S]*?END \$\$;/)?.[0];
+  assert.ok(versionedBody);
+  const versionedLock = versionedBody.indexOf("PERFORM app.b071_lock_context");
+  assert.ok(versionedLock > 0 && versionedBody.indexOf("FROM public.platform_settings") > versionedLock, "answer takes the same lock order");
+  const compact = sql.replace(/\s+/g, "");
+  for (const signature of ["b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)", "b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text)"]) {
+    assert.ok(compact.includes(`REVOKEALLONFUNCTIONapp.${signature}FROMPUBLIC,anon,authenticated;`), signature);
+    assert.ok(compact.includes(`GRANTEXECUTEONFUNCTIONapp.${signature}TOservice_role;`), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes(`app.${signature}`), signature);
+  }
+});
+
 test("B-109b: a pure split helper and a run-config gateway, service-only; the preview is replaced in place, ACL kept; locks before admission", () => {
   const sql = read("supabase/migrations/20261116230000_b109b_shared_meter_bills.sql");
   assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => m[1]), ["b109_split_shares", "b109_shared_meter_split", "b109b_run_config"]);
@@ -1056,4 +1149,129 @@ test('MGT-130 AC9 B071 service-only gateways and private cores have pinned paths
  for(const m of sql.matchAll(/CREATE(?: OR REPLACE)? FUNCTION app\.b071_\w+[\s\S]*?\$\$;/g)) assert.match(m[0],/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/);
  assert.match(sql,/FROM PUBLIC,anon,authenticated,service_role;/);assert.doesNotMatch(sql,/GRANT[^;]*TO authenticated/);
  for(const table of ['lease_renewal_term_revisions','lease_renewal_receipts','lease_renewal_audit','b071_renewal_handoffs']) assert.ok(sql.includes('ALTER TABLE app.'+table+' ENABLE ROW LEVEL SECURITY'));
+});
+
+test('B-135(b) custodian settings: private history, admin command service-only, probe present', () => {
+ const sql=read('supabase/migrations/20261205120000_b135b_custodian_settings.sql'),probe=read('scripts/check-function-privileges.sh');
+ assert.match(probe,/DO \$b135b\$/);
+ assert.match(probe,/f\.proname IN \('b135b_set_custodian','b135b_read_custodian'\)/);
+ for(const table of ['b135_owner_custodian_versions','b135_property_custodian_versions']) assert.ok(sql.includes('ALTER TABLE app.'+table+' ENABLE ROW LEVEL SECURITY'));
+ for(const m of sql.matchAll(/CREATE FUNCTION app\.b135b?_\w+[\s\S]*?\$\$;/g)) assert.match(m[0],/SET search_path=pg_catalog,pg_temp/);
+ assert.doesNotMatch(sql,/GRANT [^;]* TO (authenticated|anon)/);
+});
+
+test("J3.2 S1: private planner and append-only snapshot, one read-only service gateway, flag OFF", () => {
+  const sql = read("supabase/migrations/20261212090000_j32_full_bill_plan.sql");
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(m => m[1]),
+    ["j32_registration_append_only", "j32_flag_on", "j32_full_bill_plan", "j32_plan_row", "j32_full_bill_preview"]);
+  for (const body of sql.split("CREATE FUNCTION").slice(1))
+    assert.match(body, /SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS/);
+  assert.match(sql, /'full_bill_v1', '\{"enabled":false,"allowed_org_ids":\[\]\}'::jsonb/);
+  assert.match(sql, /ON CONFLICT \(key\) DO NOTHING/);
+  assert.match(sql, /ALTER TABLE app\.j32_electricity_registrations ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /REVOKE ALL ON app\.j32_electricity_registrations FROM PUBLIC, anon, authenticated, service_role/);
+  const compact = sql.replace(/\s+/g, "");
+  const signatures = [
+    "j32_registration_append_only()", "j32_flag_on(uuid,text)", "j32_full_bill_plan(uuid,uuid,date,date)",
+    "j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)",
+    "j32_full_bill_preview(uuid,uuid,text,uuid,date)",
+  ];
+  for (const signature of signatures) {
+    assert.ok(compact.includes("app." + signature), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes("app." + signature), signature);
+  }
+  assert.match(compact, /REVOKEALLONFUNCTIONapp\.j32_registration_append_only\(\)FROMPUBLIC,anon,authenticated,service_role;/);
+  assert.match(compact, /REVOKEALLONFUNCTIONapp\.j32_flag_on\(uuid,text\),app\.j32_full_bill_plan\(uuid,uuid,date,date\),app\.j32_plan_row\([^;]+\),app\.j32_full_bill_preview\(uuid,uuid,text,uuid,date\)FROMPUBLIC,anon,authenticated,service_role;/);
+  assert.deepEqual([...sql.matchAll(/GRANT EXECUTE ON FUNCTION (.+?) TO (\w+);/g)].map(m => [m[1], m[2]]),
+    [["app.j32_full_bill_preview(uuid, uuid, text, uuid, date)", "service_role"]]);
+  const gateway = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_full_bill_preview"));
+  const checks = ["app.b011_scope", "auth.uid()", "app.b056_member_paused", "app.b011_recheck", "app.b017_effective",
+    "app.j32_flag_on(p_org, 'billing_previews')", "app.j32_flag_on(p_org, 'full_bill_v1')", "FROM public.leases"];
+  for (let i = 1; i < checks.length; i++) assert.ok(gateway.indexOf(checks[i]) > gateway.indexOf(checks[i-1]), checks[i]);
+  const planner = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_full_bill_plan"), sql.indexOf("CREATE FUNCTION app.j32_plan_row"));
+  assert.doesNotMatch(planner + gateway, /\b(?:INSERT INTO|UPDATE\s+(?:public|app)\.|DELETE FROM|FOR (?:UPDATE|SHARE)|pg_advisory_xact_lock)\b/i);
+  assert.match(read("ops/flags.yaml"), /\n  full_bill_v1:\n    owner: Ron\n[\s\S]*?default: false/);
+});
+
+test("J3.2 S2a: private append-only receipts and helpers, one service-only issue command behind three flags", () => {
+  const sql = read("supabase/migrations/20261212100000_j32_full_bill_issue.sql");
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(m => m[1]),
+    ["j32_issue_append_only", "j32_issue_result", "j32_issue_authority", "j32_issue_flags_on", "j32_full_bill_issue"]);
+  for (const body of sql.split("CREATE FUNCTION").slice(1))
+    assert.match(body, /SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS/);
+  for (const t of ["j32_full_bill_occurrences", "j32_full_bill_commands"])
+    assert.match(sql, new RegExp("ALTER TABLE app\\." + t + " ENABLE ROW LEVEL SECURITY"));
+  assert.match(sql, /REVOKE ALL ON app\.j32_full_bill_occurrences, app\.j32_full_bill_commands FROM PUBLIC, anon, authenticated, service_role/);
+  const compact = sql.replace(/\s+/g, "");
+  const signatures = ["j32_issue_append_only()", "j32_issue_result(text,uuid,uuid,uuid,text,bigint,boolean)",
+    "j32_issue_authority(uuid,uuid,text,uuid)", "j32_issue_flags_on(uuid)", "j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)"];
+  for (const signature of signatures) {
+    assert.ok(compact.includes("app." + signature), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes("app." + signature), signature);
+  }
+  assert.deepEqual([...sql.matchAll(/GRANT EXECUTE ON FUNCTION (.+?) TO (\w+);/g)].map(m => [m[1], m[2]]),
+    [["app.j32_full_bill_issue(uuid, uuid, text, uuid, uuid, uuid, date, text)", "service_role"]]);
+  assert.match(sql, /app\.j32_flag_on\(p_org, 'billing_previews'\) AND app\.j32_flag_on\(p_org, 'monthly_rent_posting'\) AND app\.j32_flag_on\(p_org, 'full_bill_v1'\)/);
+  const gateway = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_full_bill_issue"));
+  // Every wait (advisory locks, row locks, invoice-seq) comes before the last authority/flag check and the plan read.
+  const order = ["app.j32_issue_authority", "app.j32_issue_flags_on", "'monthly-rent:'", "'utility-post:'", "app.j32_issue_authority",
+    "FOR UPDATE", "hashtext('invoice-seq')", "app.j32_issue_authority", "app.j32_issue_flags_on", "app.j32_full_bill_plan",
+    "INSERT INTO public.invoices", "INSERT INTO app.j32_full_bill_occurrences"];
+  assert.equal(gateway.match(/FOR UPDATE/g)?.length, 1, "one row-lock statement, before invoice-seq");
+  assert.equal(gateway.match(/pg_advisory_xact_lock/g)?.length, 4, "request, lease, runs, invoice-seq");
+  assert.match(gateway, /v_runs := v_runs \|\| v_run;/, "the locked run set");
+  assert.match(gateway, /'runId'\)::uuid = ANY\(v_runs\)/, "only electricity from a locked run is billed");
+  let at = 0;
+  for (const step of order) { const i = gateway.indexOf(step, at); assert.ok(i >= at, step); at = i + step.length; }
+  assert.doesNotMatch(sql, /\b(?:ALTER TABLE public|DROP |CREATE (?:OR REPLACE )?FUNCTION public|UPDATE public\.platform_settings|INSERT INTO public\.platform_settings)\b/);
+});
+
+test("J3.2 S2b: private withdrawals and helper, one service-only registration gateway, flag-gated confirm", () => {
+  const sql = read("supabase/migrations/20261212110000_j32_electricity_registration.sql");
+  assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => m[1]),
+    ["j32_withdrawal_append_only", "j32_registration_append_only", "j32_electricity_withdraw", "j32_electricity_sync"]);
+  for (const body of sql.split(/CREATE (?:OR REPLACE )?FUNCTION/).slice(1))
+    assert.match(body, /SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS/);
+  assert.match(sql, /ALTER TABLE app\.j32_electricity_withdrawals ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /REVOKE ALL ON app\.j32_electricity_withdrawals FROM PUBLIC, anon, authenticated, service_role/);
+  const compact = sql.replace(/\s+/g, "");
+  for (const signature of ["j32_withdrawal_append_only()", "j32_registration_append_only()", "j32_electricity_withdraw(uuid,text,uuid)",
+    "j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)"]) {
+    assert.ok(compact.includes("app." + signature), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes("app." + signature), signature);
+  }
+  assert.deepEqual([...sql.matchAll(/GRANT EXECUTE ON FUNCTION (.+?) TO (\w+);/g)].map(m => [m[1], m[2]]),
+    [["app.j32_electricity_sync(uuid, uuid, text, uuid, uuid, text)", "service_role"]]);
+  const gateway = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_electricity_sync"));
+  const order = ["app.b011_scope", "auth.uid()", "app.b056_member_paused", "app.b011_recheck", "app.b017_effective",
+    "'utility-post:'", "FOR UPDATE", "app.j32_flag_on(p_org, 'full_bill_v1')", "INSERT INTO app.j32_electricity_registrations"];
+  let at = 0;
+  for (const step of order) { const i = gateway.indexOf(step, at); assert.ok(i >= at, step); at = i + step.length; }
+  const guard = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION app.j32_registration_append_only"), sql.indexOf("CREATE FUNCTION app.j32_electricity_withdraw"));
+  assert.match(guard, /TG_OP = 'DELETE'/);
+  assert.match(guard, /w\.tx_id = pg_catalog\.txid_current\(\)/);
+  assert.match(guard, /NOT EXISTS \(SELECT 1 FROM public\.invoice_lines/);
+  assert.doesNotMatch(sql, /\b(?:ALTER TABLE public|DROP |CREATE (?:OR REPLACE )?FUNCTION public|INSERT INTO public\.|UPDATE public\.|DELETE FROM public\.)/);
+  const ts = read("src/server/utility-posting.ts");
+  assert.match(ts, /for \(const line of fullBill\.status === "off" \? lines\.filter\(\(row\) => !frozen\.has\(row\.id\)\) : \[\]\)/,
+    "ON: no invoice posting from 確認登記電費; OFF: lines a complete bill billed are skipped");
+  assert.match(sql, /'frozen', v_frozen,\s+'withdrawn', v_withdrawn/);
+  assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "release")') < ts.indexOf("await writeShares(client, session.orgId, runId"), "release before the lines change");
+  assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "check")') > ts.indexOf("await writeShares(client, session.orgId, runId"), "check after the lines change");
+  assert.match(ts, /if \(!prior && existing && \['posted','pending_repost'\]\.includes\(existing\.status\)\) throw new FlowError\("errors\.utilityState"\);/,
+    "a run confirmed after the correction check is refused, not rewritten without its release");
+  assert.match(gateway, /IF v_run\.status = 'void' AND p_mode <> 'void' THEN RAISE EXCEPTION 'errors\.utilityState'/);
+  assert.match(gateway, /g\.lease_id IS DISTINCT FROM l\.lease_id/);
+  assert.match(gateway, /l\.lease_id IS DISTINCT FROM l\.reg_lease/);
+  const voidAt = ts.indexOf("export async function voidUtilityRun");
+  assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "void")', voidAt) < ts.indexOf("reversePostedLines(", voidAt), "void withdraws first");
+});
+
+test("MGT-174-AC2 retains the authenticated-only claim signature and pinned search path", () => {
+  const sql = read("supabase/migrations/20261220090000_mgt172_room_resend.sql");
+  assert.match(sql, /CREATE OR REPLACE FUNCTION app\.b005_resend_claim\(p_org uuid,p_source uuid,p_request uuid,p_timeout_ms integer DEFAULT 2000\)/);
+  assert.match(sql, /LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app/);
+  assert.deepEqual(sql.match(/^REVOKE .*$/gm), ["REVOKE ALL ON FUNCTION app.b005_resend_claim(uuid,uuid,uuid,integer) FROM PUBLIC,anon,authenticated,service_role;"]);
+  assert.deepEqual(sql.match(/^GRANT .*$/gm), ["GRANT EXECUTE ON FUNCTION app.b005_resend_claim(uuid,uuid,uuid,integer) TO authenticated;"]);
+  assert.ok(read("scripts/check-function-privileges.sh").includes("app.b005_resend_claim(uuid,uuid,uuid,integer)"));
 });

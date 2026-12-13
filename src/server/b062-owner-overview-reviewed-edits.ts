@@ -1,5 +1,27 @@
 /** B-062 (owner_home_v1, OWN-27 / OWN-33 / OWN-29-AC6): reverse only the exact gated host edits, once each, to restore
- * origin/main 135bb2ea. Everything else in these two host files must be byte-identical to the base. */
+ * origin/main 135bb2ea. Also reverse the approved B-094 RO-RENEW R1 and MGT-176 host edits; everything else must be byte-identical to the base. */
+// Spec-Change: MGT-176 — reverse the exact payee host edits before the unchanged B-062 proof.
+export const M176_OWNER_LAYOUT_EDITS = [
+    [
+      "",
+      "import { m176Enabled } from \"@/server/mgt176-payee\";\n"
+    ],
+    [
+      "",
+      "  if ((path === \"/o/payee\" || path === \"/o/payee/\") && (!(await brandV3EnabledForOrg(session.orgId)) || !(await m176Enabled(session)))) return children;\n"
+    ],
+    [
+      "Boolean(receiptTitle), decided, rules, overview)}",
+      "Boolean(receiptTitle), decided, rules, overview, await m176Enabled(session))}"
+    ],
+] as const;
+export function withoutM176OwnerLayoutEdits(text: string): string {
+  return M176_OWNER_LAYOUT_EDITS.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("MGT-176 host edit must apply exactly once");
+    return out.replace(after, before);
+  }, text);
+}
+
 export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
 export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
   "src/app/o/layout.tsx": [
@@ -21,6 +43,23 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ]
   ],
   "src/app/o/page.tsx": [
+    // Spec-Change: B-094 RO-RENEW R1, OWN-36-AC1…AC3 — reverse the exact renewal-only host additions first.
+    [
+      "",
+      "import { ownerRenewalHome, maskOwnerRenewalTenants, type OwnerRenewalHome } from \"@/server/b094-owner-renewal\";\n"
+    ],
+    [
+      "  const state = await ownerHomeEstimates(session);",
+      "  const [state, renewal] = await Promise.all([\n    ownerHomeEstimates(session),\n    ownerRenewalHome(session).then(result => maskOwnerRenewalTenants(result, privacy.showName, displaySampleName))\n      .catch((): OwnerRenewalHome => ({ state: \"unavailable\" })),\n  ]);"
+    ],
+    [
+      "",
+      "    {/* eslint-disable-next-line @next/next/no-css-tags -- ready-only stylesheet, scoped to html[data-brand-v3] */}\n    {renewal.state === \"ready\" ? <link rel=\"stylesheet\" href=\"/brand/v3/owner-renewal.css\" /> : null}\n"
+    ],
+    [
+      "",
+      "renewal={renewal} "
+    ],
     [
       "",
       "import { Suspense } from \"react\";\n"

@@ -1,9 +1,9 @@
+import { Mgt172RoomRows, type Mgt172Rooms } from "./room-rows";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
-import { brandV3RoomInvitesCopy } from "../../../../i18n/lanes/brand-v3-room-invites";
 import type { PropertyResult } from "../../../../server/b3-property";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { archiveCopy } from "../../../../i18n/record-archive";
@@ -12,6 +12,8 @@ import { ErrorBanner } from "../../../ui";
 import { ArchiveEntry } from "../../../record-archive-entry";
 import { moneyLabel } from "../../../../server/format";
 import type { PropertyQuery } from "./page";
+import { PropertyOverview } from "./overview";
+import type { RoomUrgency } from "./overview-rules";
 import { PropertyLegacyControls, type LegacyPropertyControls } from "./legacy-controls";
 
 export function PropertyLoading({locale}:{locale:Locale}) {
@@ -20,15 +22,52 @@ export function PropertyLoading({locale}:{locale:Locale}) {
     <p role="status">{c.loading}</p><div className="v3-property-skeleton" aria-hidden="true" />
   </section>;
 }
-export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,query={},auditHistory,archiveEntries}:{
-  data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];roomInviteAll?:{unitId:string;href:string;label:string}[];
+export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows,urgencyFacts=[],moneyMissing=false,payeeMissing=false,repairHistoryAllowed}:{
+  data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];
   archiveEntries?:Record<string,React.ReactNode>;legacy?:LegacyPropertyControls;query?:PropertyQuery;auditHistory?:React.ReactNode;
+  /** R2-PROP 物件設定 rows that exist today (B-135(b): 金流設定 behind its flag). */
+  settingsLinks?:{href:string;label:string}[];settingsTitle?:string;roomRows?:Mgt172Rooms;urgencyFacts?:RoomUrgency[];moneyMissing?:boolean;payeeMissing?:boolean;repairHistoryAllowed?:boolean;
 }) {
   const c=propertyCopy(locale);
   const t=makeT(locale);
   if(data.state!=="ready") return <section className="v3-property"><h1>{c.title}</h1>
     {data.state==="forbidden" ? <p role="status">{c.permission}</p> : <div role="alert"><p>{c.failed}</p>
       <Link className="btn" href={`/m/properties/${encodeURIComponent(id)}`}>{c.retry}</Link></div>}</section>;
+  const groups = roomRows && legacy && !data.archived && new Set([...data.rows.map(row=>row.unitId),...legacy.detail.byRoomUnits.map(unit=>unit.id)]).size > 1
+    ? Object.fromEntries(data.rows.map(row=>[row.id,{id:row.unitId,label:displaySampleName(row.unitLabel)}])) : undefined;
+  const rooms = roomRows && data.rows.length ? <>
+      {/* eslint-disable-next-line @next/next/no-css-tags */}
+      <link rel="stylesheet" href="/brand/v3/invite-card.css"/>
+      <Mgt172RoomRows data={roomRows} locale={locale} groups={groups}/>
+    </> : !data.rows.length ? <div className="v3-property-card v3-property-empty"><EmptyState id="UNIT" locale={locale} /></div> : <>
+      <div className="v3-property-card"><table className="v3-property-table">
+        <thead><tr><th scope="col">{c.room}</th><th scope="col">{c.type}</th><th scope="col">{c.status}</th><th scope="col">{c.pending}</th>
+          {data.canInvite && invites.length>0 && <th scope="col">{c.invite}</th>}</tr></thead>
+        <tbody>{data.rows.map((row,index)=>{
+          const invite=data.canInvite && !data.archived ? invites.find(i=>i.rowId===row.id) : undefined;
+          const roomType=row.kind==="whole_unit" ? c.whole : c[row.roomType as "suite"|"shared_bath"|"studio"|"other"|"whole_home"] ?? c.unspecified;
+          const leases=row.kind==="room" ? legacy?.detail.rooms.filter(room=>room.id===row.id && room.lease_id) : [];
+          const saved=row.kind==="room" ? legacy?.detail.rooms.find(room=>room.id===row.id) : legacy?.detail.wholes.find(unit=>unit.id===row.id);
+          return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id!==groups[data.rows[index-1]?.id]?.id && <tr><th className="v3-property-group" colSpan={data.canInvite && invites.length>0 ? 5 : 4}>{groups[row.id].label}</th></tr>}<tr data-testid={row.kind==="whole_unit" ? "whole-unit-saved" : undefined}>
+            <th scope="row">{row.kind==="room" && <span className="v3-property-unit">{displaySampleName(row.unitLabel)}</span>}
+              {displaySampleName(row.label.trim()) || c.whole}
+              {saved && legacy && <span className="small muted v3-property-rent">{moneyLabel(Number(saved.base_rent_minor),legacy.detail.property.currency,locale)}</span>}
+              {row.kind==="room" && saved && !leases?.length && <span className="chip bad">{t("i_vacant")}</span>}
+              {leases?.map((room,index)=><Link className="v3-property-room-lease" key={`${room.lease_id}-${index}`} href={`/m/leases/${room.lease_id}`}>{displaySampleName(room.tenant || "")}</Link>)}</th>
+            <td data-label={c.type}>{roomType}</td><td data-label={c.status}><ManagerStatusTag status={propertyCopy("zh-TW")[row.status]}>{c[row.status]}</ManagerStatusTag></td>
+            <td data-label={c.pending}><details open={row.pending.length>0 || row.unknown.length>0}>
+              <summary>{row.unknown.length ? c.unknown : row.pending.length ? `${c.pending} ${row.pending.length}` : c.done}</summary>
+              <ul aria-label={c.details}>{row.tasks.map(task=><li key={task.key}>
+                {c.tasks[task.key]} · {task.ready===null ? c.unknown : task.ready ? c.complete : c.pending}
+              </li>)}</ul>
+            </details></td>
+            {data.canInvite && invites.length>0 && <td>{invite && <a className="btn" href={invite.href} aria-label={`${row.unitLabel} ${row.label || c.whole} ${c.invite}`}>{c.invite}</a>}</td>}
+          </tr></React.Fragment>;
+        })}</tbody>
+      </table></div></>;
+  // MGT-173: the live property host always supplies detail. Keep the archived
+  // presentation and the old standalone projection for existing callers.
+  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing,rooms,repairHistoryAllowed}} />;
   const values={name:displaySampleName(data.name),n:data.rooms,k:data.pending,occupied:data.occupied,rooms:data.rooms};
   const format=(text:string)=>text.replace(/\{(name|n|k|occupied|rooms)\}/g,(_,key:keyof typeof values)=>String(values[key]));
   return <section className="v3-property" data-testid="v3-property">
@@ -48,37 +87,11 @@ export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,
         {archiveEntries ? archiveEntries[unit.id] : <ArchiveEntry refValue={{kind:"unit",id:unit.id}} locale={locale} />}
       </div>)}
     </div>}
-    {!data.rows.length ? <div className="v3-property-card v3-property-empty"><EmptyState id="UNIT" locale={locale} /></div> : <>
-      {/* B-102 FE-ROOMINV (MGT-147-AC2): one 「一次邀請全部房間」 per room-by-room unit; nothing is sent. */}
-      {data.canInvite && !data.archived && roomInviteAll.length>0 && <p className="v3-property-room-invites" data-testid="room-invite-all">
-        {roomInviteAll.map(unit=><a key={unit.unitId} className="btn" href={unit.href}>
-          {roomInviteAll.length>1 ? `${displaySampleName(unit.label)} ` : ""}{brandV3RoomInvitesCopy(locale).title}</a>)}
-      </p>}
-      <div className="v3-property-card"><table className="v3-property-table">
-        <thead><tr><th scope="col">{c.room}</th><th scope="col">{c.type}</th><th scope="col">{c.status}</th><th scope="col">{c.pending}</th>
-          {data.canInvite && invites.length>0 && <th scope="col">{c.invite}</th>}</tr></thead>
-        <tbody>{data.rows.map(row=>{
-          const invite=data.canInvite && !data.archived ? invites.find(i=>i.rowId===row.id) : undefined;
-          const roomType=row.kind==="whole_unit" ? c.whole : c[row.roomType as "suite"|"shared_bath"|"studio"|"other"|"whole_home"] ?? c.unspecified;
-          const leases=row.kind==="room" ? legacy?.detail.rooms.filter(room=>room.id===row.id && room.lease_id) : [];
-          const saved=row.kind==="room" ? legacy?.detail.rooms.find(room=>room.id===row.id) : legacy?.detail.wholes.find(unit=>unit.id===row.id);
-          return <tr key={row.id} data-testid={row.kind==="whole_unit" ? "whole-unit-saved" : undefined}>
-            <th scope="row">{row.kind==="room" && <span className="v3-property-unit">{displaySampleName(row.unitLabel)}</span>}
-              {displaySampleName(row.label.trim()) || c.whole}
-              {saved && legacy && <span className="small muted v3-property-rent">{moneyLabel(Number(saved.base_rent_minor),legacy.detail.property.currency,locale)}</span>}
-              {row.kind==="room" && saved && !leases?.length && <span className="chip bad">{t("i_vacant")}</span>}
-              {leases?.map((room,index)=><Link className="v3-property-room-lease" key={`${room.lease_id}-${index}`} href={`/m/leases/${room.lease_id}`}>{displaySampleName(room.tenant || "")}</Link>)}</th>
-            <td data-label={c.type}>{roomType}</td><td data-label={c.status}><ManagerStatusTag status={propertyCopy("zh-TW")[row.status]}>{c[row.status]}</ManagerStatusTag></td>
-            <td data-label={c.pending}><details open={row.pending.length>0 || row.unknown.length>0}>
-              <summary>{row.unknown.length ? c.unknown : row.pending.length ? `${c.pending} ${row.pending.length}` : c.done}</summary>
-              <ul aria-label={c.details}>{row.tasks.map(task=><li key={task.key}>
-                {c.tasks[task.key]} · {task.ready===null ? c.unknown : task.ready ? c.complete : c.pending}
-              </li>)}</ul>
-            </details></td>
-            {data.canInvite && invites.length>0 && <td>{invite && <a className="btn" href={invite.href} aria-label={`${row.unitLabel} ${row.label || c.whole} ${c.invite}`}>{c.invite}</a>}</td>}
-          </tr>;
-        })}</tbody>
-      </table></div></>}
+    {rooms}
+    {settingsLinks.length>0 && <nav className="v3-property-card v3-property-settings" aria-label={settingsTitle} data-testid="property-settings">
+      <h3>{settingsTitle}</h3>
+      {settingsLinks.map(link=><Link key={link.href} className="v3-property-settings-row" href={link.href}><b>{link.label}</b><span aria-hidden="true">›</span></Link>)}
+    </nav>}
     {legacy && <PropertyLegacyControls {...legacy} />}
     {auditHistory ? <div className="v3-property-audit">{auditHistory}</div> : null}
     {/* Legacy controls keep their shipped labels until their v3 homes exist.

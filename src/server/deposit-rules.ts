@@ -50,3 +50,18 @@ export function depositMinorForFrequency(currency: string, rentMinor: number, mo
   const amount = rentMinor * months / divisor;
   return currency === "TWD" ? Math.round(amount / 100) * 100 : Math.round(amount);
 }
+
+/** Bound client rule resolution; never assume a missing policy permits a save. */
+export async function settleDepositPolicy(load: () => Promise<DepositPolicy | null>, timeoutMs = 15_000): Promise<DepositPolicy | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(load),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}

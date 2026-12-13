@@ -11,21 +11,19 @@ import { signingDeviceLabel, signingLead, signingTime, staffSigningRole, type On
 export function SigningAlert({ message }: { message?: string }) {
   return message ? <p role="alert" className="v3-esign-alert">{message}</p> : null;
 }
-export function SigningSendForm({ data, leaseId, pair, companySigner, date, foreign, busy = false, error, reusePdf = false,
-  onPair, onCompany, onDate, onForeign, onSubmit, paperEntry, locale = "zh-TW",
+function useSigningFields({ data, pair, companySigner, date, foreign, busy = false, reusePdf = false,
+  onPair, onCompany, onDate, onForeign, locale = "zh-TW", wizard = false, fileSelected = false, fileName, onFile,
 }: { data: SendForm; leaseId: string; pair: string; companySigner: string; date: string; foreign: readonly string[];
   busy?: boolean; error?: string; reusePdf?: boolean; paperEntry?: ReactNode; locale?: Locale;
   onPair?: (pair: string) => void; onCompany?: (id: string) => void; onDate?: (date: string) => void;
-  onForeign?: (id: string, checked: boolean) => void; onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void }) {
+  onForeign?: (id: string, checked: boolean) => void; onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void; wizard?: boolean; fileSelected?: boolean; fileName?: string; showDetails?: boolean; onFile?: (file: File | null) => void }) {
   const c = esignCopy(locale);
   const id = useId(), self = data.organization.firm_kind === "self";
   const pdfInput = useRef<HTMLInputElement>(null);
   const current = data.companySigners.find(s => s.id === companySigner);
   const people = [...(pair === "company_tenant" ? [{ contactId: companySigner, name: current?.name ?? "", joined: true, label: self ? c.lessor : esignText(c.represents, { company: data.organization.name }) }]
     : pair === "owner_tenant" ? data.owners.map(p => ({ ...p, label: c.owner })) : []), ...data.tenants.map(p => ({ ...p, label: c.tenant }))];
-  return <form onSubmit={onSubmit} className="v3-esign-send" aria-busy={busy}>
-    <input type="hidden" name="leaseId" value={leaseId} />
-    <h3>{c.checkTitle}</h3>
+  const parties = <>
     <fieldset disabled={busy}><legend>{c.pair}</legend>
       {self ? <><input type="hidden" name="pair" value="company_tenant" /><p>{c.selfPair}</p><p className="v3-esign-note">{c.selfHelp}</p></> : <>
         <label className="v3-esign-choice"><input type="radio" name="pair" value="company_tenant" checked={pair === "company_tenant"} onChange={() => onPair?.("company_tenant")} required />
@@ -48,17 +46,50 @@ export function SigningSendForm({ data, leaseId, pair, companySigner, date, fore
         </select></label>
       </details> : null}
     </fieldset>
-    <label className="v3-esign-field">{c.file}<input ref={pdfInput} type="file" name="pdf" accept="application/pdf,.pdf" required={!reusePdf} disabled={busy} /></label>
-    <button className="btn txt" type="button" disabled={busy} onClick={() => pdfInput.current?.click()}>{c.changeFile}</button>
+  </>;
+  const pdfField = <label className="v3-esign-field">{c.file}<input ref={pdfInput} type="file" name={!wizard || fileSelected ? "pdf" : undefined} accept="application/pdf,.pdf" required={!wizard && !reusePdf} disabled={busy} hidden={wizard && Boolean(fileName) ? true : undefined} onChange={wizard ? e => onFile?.(e.currentTarget.files?.[0] ?? null) : undefined} /></label>;
+  const changeFile = <button className="btn txt" type="button" disabled={busy} onClick={() => pdfInput.current?.click()}>{c.changeFile}</button>;
+  const file = wizard && fileName ? <div className="v3-esign-wizard-file">
+    {pdfField}<div><strong>{fileName}</strong>{changeFile}</div>
+  </div> : <>{pdfField}{!wizard || fileSelected ? changeFile : null}</>;
+  const deadline = <>
     <label className="v3-esign-field">{c.deadline}<input type="date" name="signBy" value={date} min={data.organization.today} max={data.organization.maximum}
       aria-describedby={`${id}-deadline`} required disabled={busy} onChange={e => onDate?.(e.target.value)} /></label>
     <p id={`${id}-deadline`} className="v3-esign-note">{c.deadlineHelp}</p>
     <p className="v3-esign-note">{c.simultaneous}</p>
+  </>;
+  return { parties, file, deadline };
+}
+
+export function SigningSendForm({ data, leaseId, pair, companySigner, date, foreign, busy = false, error, reusePdf = false,
+  onPair, onCompany, onDate, onForeign, onSubmit, paperEntry, locale = "zh-TW",
+}: { data: SendForm; leaseId: string; pair: string; companySigner: string; date: string; foreign: readonly string[];
+  busy?: boolean; error?: string; reusePdf?: boolean; paperEntry?: ReactNode; locale?: Locale;
+  onPair?: (pair: string) => void; onCompany?: (id: string) => void; onDate?: (date: string) => void;
+  onForeign?: (id: string, checked: boolean) => void; onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void }) {
+  const c = esignCopy(locale);
+  const fields = useSigningFields({ data, leaseId, pair, companySigner, date, foreign, busy, reusePdf, onPair, onCompany, onDate, onForeign, locale });
+  return <form onSubmit={onSubmit} className="v3-esign-send" aria-busy={busy}>
+    <input type="hidden" name="leaseId" value={leaseId} />
+    <h3>{c.checkTitle}</h3>
+    {fields.parties}
+    {fields.file}
+    {fields.deadline}
     <button className="btn pri" type="submit" disabled={busy || !pair || !data.tenants.length}>{c.send}</button>
     <SigningAlert message={error} />
     {!pair ? <p className="v3-esign-note">{c.choosePair}</p> : null}
     {paperEntry}
   </form>;
+}
+
+/** MGT-172: PDF first; no nested form or independent send button. */
+export function WizardSigningFields(props: Parameters<typeof useSigningFields>[0]) {
+  const fields = useSigningFields({...props, wizard: true});
+  return <section className="v3-esign-send v3-esign-wizard" data-testid="wizard-signing">
+    <h2>{esignCopy(props.locale).title}</h2>
+    {fields.file}
+    {props.fileSelected && props.showDetails !== false ? <>{fields.parties}{fields.deadline}</> : null}
+  </section>;
 }
 
 export function SigningStatus({ view, role, timezone, ownerSelf, onVoid, onLog, onResend, onDocument, signerHref, invitations, signerInvitations,

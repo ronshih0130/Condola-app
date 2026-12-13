@@ -9,9 +9,10 @@ import { ORG_ID } from "./ids";
 import { query, withClient } from "./db";
 import { lockPortalContact } from "./portal-invite";
 import { blocked, brand, facts, fixture, gone, issue, line, pid, setup, staff, web } from "./b005-s2b-test-fixture";
-let cleanup:()=>void;
+// Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
+let cleanup:()=>Promise<void>;
 test.before(async()=>{cleanup=await setup();});
-test.after(()=>cleanup?.());
+test.after(async()=>{ await cleanup?.(); });
 
 for(const mode of ["web","LINE"] as const) for(const first of ["accept","issue"] as const) for(const rotate of [false,true]) {
   test(`MGT-160 PLT-56 S2B-LOCK ${mode} ${first} first ${rotate?"rotate":"reuse"}`,async()=>{

@@ -45,6 +45,30 @@ export function safeDbCode(value: unknown): string | undefined {
   return typeof value === "string" && /^[0-9A-Z]{5}$/.test(value) ? value : undefined;
 }
 
+/** PostgreSQL puts the code on the error, while svc wraps it in FlowError.cause. */
+export function sqlStateForLog(error: unknown): string | null {
+  const metadata = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  return safeDbCode(metadata?.code) ?? safeDbCode(metadata?.cause?.code) ?? null;
+}
+
+const allowedErrorClasses = new Set(["DatabaseError", "Error", "TypeError", "RangeError", "AggregateError", "FlowError"]);
+
+function safeErrorClass(value: unknown): string | undefined {
+  if (value === null || typeof value !== "object") return;
+  // Ignore mutable error.name and any constructor field supplied as data.
+  const ctor: unknown = Object.getPrototypeOf(value)?.constructor;
+  const name = typeof ctor === "function" ? ctor.name : undefined;
+  if (typeof name === "string" && (allowedErrorClasses.has(name) || /^[A-Z][A-Za-z]{2,40}Error$/.test(name))) return name;
+}
+
+export function errorLogFields(error: unknown) {
+  const metadata = error as { cause?: unknown } | null;
+  return {
+    sqlstate: sqlStateForLog(error),
+    errClass: safeErrorClass(error) ?? safeErrorClass(metadata?.cause) ?? "other",
+  };
+}
+
 export function safeDbIdentifier(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-z_][a-z0-9_]{0,62}$/.test(value) ? value : undefined;
 }
@@ -61,6 +85,12 @@ function pgText(value: unknown) {
 
 function dbErrorKey(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
+  const code = (error as { code?: string } | null)?.code;
+  if (code === "M1763") return "errors.proxyOwnerConfirmRequired";
+  if (code === "J3201") return "errors.firstBillCustodianMissing";
+  if (code === "J3203") return "errors.firstBillDepositReversalRefused";
+  if (code && /^(J3202|J321[1-7])$/.test(code)) return "errors.generic";
+  if (code === "55P03" && message === "j32_preflight_busy") return "errors.generic";
   let key = "errors.generic";
   if (/row-level security|permission denied|insufficient_privilege/i.test(message)) key = "errors.forbidden";
   else if (/override reason|exceeds bill average/i.test(message)) key = "errors.capReason";
@@ -103,6 +133,7 @@ function logDatabaseError(tag: string, error: unknown, key: string) {
     ...(table === undefined ? {} : { table }),
     ...(column === undefined ? {} : { column }),
     message: "database error",
+    ...errorLogFields(error),
   });
 }
 
@@ -122,10 +153,10 @@ export function isDbTimeout(error: unknown) {
   );
 }
 
-export function mapDbError(error: unknown): Error {
+export function mapDbError(error: unknown, logAt: "database" | "caller" = "database"): Error {
   if (error instanceof FlowError) return error;
   const key = dbErrorKey(error);
-  logDatabaseError("database", error, key);
+  if (logAt !== "caller") logDatabaseError("database", error, key);
   const wrapped = new FlowError(key);
   const metadata = error as { code?: unknown; constraint?: unknown } | null;
   const code = safeDbCode(metadata?.code);

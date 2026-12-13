@@ -9,15 +9,26 @@ import type { Session } from "../types";
 const session = { orgId: "org", userId: "user", role: "admin", kind: "staff",
   sessionId: "22222222-2222-4222-8222-222222222222" } as Session;
 const leaseId = "11111111-1111-4111-8111-111111111111";
-type Scenario = { signed?: boolean; legacy?: boolean; admitted?: boolean; paper?: "live" | "none" | "denied" | "throws" };
+type Scenario = { createFlag?: "on" | "off" | "throws"; selected?: boolean; signed?: boolean; legacy?: boolean; admitted?: boolean; paper?: "live" | "none" | "denied" | "throws" };
 
 function load(scenario: Scenario) {
-  let admissions = 0, paperReads = 0;
+  let admissions = 0, paperReads = 0, businessReads=0;
   const query = async (sql: string, args: unknown[]) => {
     // Emulate private-table privileges on a fresh DB, even for service_role.
     if (/app\.lease_paper_/.test(sql)) throw Object.assign(new Error("permission denied for table lease_paper_contracts"), { code: "42501" });
     let rows: unknown[];
-    if (sql.includes("AS blocked")) {
+    if (sql.includes("FROM auth_sessions")) rows = [{}];
+    else if (sql.includes('c.is_tenant AND c.archived_at')) {
+      businessReads++;
+      assert.deepEqual(args,[session.orgId,leaseId]);
+      rows=scenario.selected ? [{contactId:leaseId,name:"Tenant",joined:false}] : [];
+    }
+    else if (sql.includes("FROM property_owners po")) {
+      businessReads++;
+      assert.deepEqual(args,[session.orgId,leaseId]);
+      rows=[{contactId:leaseId,name:"Owner",joined:true}];
+    }
+    else if (sql.includes("AS blocked")) {
       assert.match(sql, /l\.esign_status='fully_signed'/);
       assert.match(sql, /EXISTS \(SELECT 1 FROM lease_signed_pdfs/);
       assert.deepEqual(args, [session.orgId, leaseId]);
@@ -31,6 +42,16 @@ function load(scenario: Scenario) {
     return { rows, rowCount: rows.length };
   };
   const mocks: Record<string, unknown> = {
+    "./create-signing-state": { joinedContactSql: (alias:string) => `app.mgt172_contact_joined(${alias}.org_id,${alias}.id)` },
+    "../portal-tenant-gate": { roomInviteEnabledOn: async (_c:unknown,orgId:string) => {
+      assert.equal(orgId,session.orgId);
+      if(scenario.createFlag==="throws")throw new Error("flag lookup");
+      return scenario.createFlag==="on";
+    }},
+    "../record-archive-admission": { admitFreshLeaseAncestry: async (_c:unknown,orgId:string,target:string) => {
+      businessReads++; assert.equal(orgId,session.orgId);assert.equal(target,leaseId);
+      return {ancestry:{propertyId:leaseId}};
+    }},
     "../brand-v3": { brandV3ReadForOrg: async (orgId: string, _unused: unknown, read: (id: string) => Promise<{ v2: boolean; v3: boolean }>) => {
       const flags = await read(orgId); return flags.v2 && flags.v3;
     } },
@@ -55,7 +76,7 @@ function load(scenario: Scenario) {
   }).outputText;
   const exports = {} as { EsignFlowV3: typeof EsignFlowV3 };
   new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
-  return { flow: new exports.EsignFlowV3({ enabled: () => true }), counts: () => ({ admissions, paperReads }) };
+  return { flow: new exports.EsignFlowV3({ enabled: () => true }), counts: () => ({ admissions, paperReads, businessReads }) };
 }
 
 for (const [name, scenario, blocked, reads] of [
@@ -74,3 +95,26 @@ for (const [name, scenario, blocked, reads] of [
     if (!scenario.signed && !scenario.legacy) assert.equal(counts().admissions, 1);
   });
 }
+
+test("MGT-172 pre-create send form: OFF and failed probe do not read selection or business data",async()=>{
+  for(const createFlag of ["off","throws"] as const){
+    const {flow,counts}=load({createFlag});
+    const selection=new Proxy({roomId:leaseId},{get:()=>assert.fail("selection read while OFF")});
+    await assert.rejects(flow.sendFormForCreate(session,selection),/Unavailable/);
+    assert.equal(counts().businessReads,0);
+  }
+});
+
+test("MGT-172 pre-create send form resolves actual property owners and selected tenant; new tenant remains a draft",async()=>{
+  const {flow}=load({createFlag:"on",selected:true});
+  const data=await flow.sendFormForCreate(session,{roomId:leaseId,tenantContactId:leaseId});
+  assert.deepEqual(data.tenants,[{contactId:leaseId,name:"Tenant",joined:false}]);
+  assert.deepEqual(data.owners,[{contactId:leaseId,name:"Owner",joined:true}]);
+  assert.equal(data.ownerOption,true);
+  assert.equal(data.onlineSendBlocked,false);
+  assert.equal(data.prospectiveTenant,null);
+  const draft=await flow.sendFormForCreate(session,{roomId:leaseId,tenantName:"Draft Tenant"});
+  assert.deepEqual(draft.tenants,[]);
+  assert.deepEqual(draft.prospectiveTenant,{name:"Draft Tenant",joined:false});
+  await assert.rejects(load({createFlag:"on"}).flow.sendFormForCreate(session,{roomId:leaseId,tenantContactId:leaseId}),/Unavailable/);
+});

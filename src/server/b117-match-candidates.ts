@@ -1,6 +1,7 @@
 import { withB078QueriesEdits } from "./b078-cash-candidates";
 import { withB124QueriesEdits } from "./b124-reviewed-edits";
 import { withB079S0aQueriesEdits } from "./b079-s0a-reviewed-edits";
+import { withUx1207QueriesEdits } from "./ux1207-reviewed-edits";
 
 /**
  * B-117 (TEN-53-AC8; Codex code r1 SHOULD): a tenant-withdrawn or tenant-replaced report is never offered as a bank match.
@@ -24,9 +25,32 @@ export function withB117QueriesEdits(text: string): string {
 }
 
 /** The queries.ts pins' expected text: a baseline plus the B-078 edits, the B-124 S2a edits, the B-117 edit, then the
- * B-079 S0a edit (four disjoint sets: listMatches cash, leaseDetail/rentRoll written_off, listMatches
- * withdrawn/replaced, leaseDetail accountant email). */
-export const withQueriesEdits = (baseline: string) => withB079S0aQueriesEdits(withB117QueriesEdits(withB124QueriesEdits(withB078QueriesEdits(baseline))));
+ * B-079 S0a edit, then UX review 12/07 item (a) (five disjoint sets: listMatches cash, leaseDetail/rentRoll written_off,
+ * listMatches withdrawn/replaced, leaseDetail accountant email, property list occupancy). */
+// Spec-Change: Design 2026-12-10 R1-STMT :149/:150/:209
+// CALC-1b: only the two issued-statement readers project the persisted informational amount.
+// Preserve the full-file byte pin (including all tenant readers) outside these exact additions.
+function withCalc1bStatementQueriesEdits(text: string): string {
+  const edits = [
+    ['      rent: string;\n      other: string;', '      rent: string;\n      directRent: string | null;\n      other: string;'],
+    ['s.rent_received_minor::text AS rent,\n              s.other_income_minor', 's.rent_received_minor::text AS rent,\n              s.direct_rent_minor::text AS "directRent",\n              s.other_income_minor'],
+  ] as const;
+  for (const name of ["statementDetail", "statementPdfSource"]) {
+    const marker = `export async function ${name}(`;
+    if (text.split(marker).length !== 2) throw new Error(`CALC-1b missing or duplicate ${name}`);
+    const start = text.indexOf(marker);
+    const end = text.indexOf("\n}", start);
+    if (end < 0) throw new Error(`CALC-1b missing end of ${name}`);
+    const before = text.slice(start, end);
+    const after = edits.reduce<string>((out, [from, to]) => {
+      if (out.split(from).length !== 2) throw new Error(`CALC-1b ${name} edit must apply exactly once`);
+      return out.replace(from, to);
+    }, before);
+    text = text.slice(0, start) + after + text.slice(end);
+  }
+  return text;
+}
+export const withQueriesEdits = (baseline: string) => withCalc1bStatementQueriesEdits(withUx1207QueriesEdits(withB079S0aQueriesEdits(withB117QueriesEdits(withB124QueriesEdits(withB078QueriesEdits(baseline))))));
 
 /**
  * B-117 (PR-061 a): the legacy readers show a tenant-withdrawn / tenant-replaced report truthfully, with the approved

@@ -20,7 +20,7 @@ const copy = {
     active: "In progress", endingSoon: "Ending soon", view: "View",
     empty: "No leases yet", emptyHint: "Leases appear here once you create the first one.", create: "Create lease",
     noResult: "No matching results", noResultHint: "Try another keyword, or clear the search to see everything.", clearSearch: "Clear search",
-    permission: "You don't have permission to view this page", permissionHint: "Only admins and managers can see this page.",
+    permission: "You don't have permission to view this page", permissionHint: "Only admins and property managers can see this page.",
     failed: "Could not load data", retry: "Try again",
     lead: "{n} leases, {k} still need details.", gap: "Needs details", fill: "Add details",
     panel: { title: "Lease · {租客}", tenant: "Tenant", term: "Term", unit: "Unit", gapsHead: "Details still to add", gapsHint: "These won't block your daily work",

@@ -1,3 +1,6 @@
+import { maskInviteEmail } from "@/lib/invite-mask";
+import { lineCardEnabled } from "@/server/line/card-gate";
+import { handoffSecretReady } from "@/server/line/invite-handoff";
 import { LineInviteEntry } from "@/components/line-invite-entry";
 import { lineInviteEntry } from "@/server/line/tenant-entry";
 import { headers } from "next/headers";
@@ -10,7 +13,7 @@ import { describeInviteForPage } from "@/server/auth";
 import { describeInviteIdentity } from "@/server/invite-identity";
 import { InviteAcceptV3 } from "@/components/v3/invite/invite-accept";
 import { InviteShellV3 } from "@/components/v3/invite/invite-shell";
-import { InviteDeadV3, InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
+import { InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
 import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { inviteStateMessageKey } from "@/server/team-invites";
 import { readSession, requestPrefs } from "@/server/session";
@@ -75,27 +78,28 @@ export default async function AcceptPage({
                     ? t("i_reconsent_error")
                   : "";
   // B-005 S1 (R14-ACCEPT, R17-ACCEPT-*, R10-JOIN-DEAD): only when this invitation's organization has brand_v3 ON.
-  // Every other case (OFF, failed lookup, invalid/locked/timeout links) falls through to the unchanged page below.
+  // #319: unavailable links have no company context and use the unchanged generic state page.
   if (invitePage?.brandV3 === true) {
-    const v3Copy = inviteAcceptCopy(prefs.locale);
-    const company = invitePage.firm;
-    if (invite.state === "expired" || invite.state === "revoked" || invite.state === "used") {
-      return <InviteDeadV3 locale={prefs.locale} company={company} />;
-    }
     if (invite.state === "ready" && (invite.kind === "owner" || invite.kind === "tenant")) {
+      const v3Copy = inviteAcceptCopy(prefs.locale);
+      const company = invitePage.firm;
       if (otherAccount) {
-        return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={invite.email}
+        return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={maskInviteEmail(invite.email)}
           currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
       const identityLine = identity ? [role, identity.places.join(v3Copy.placeSep)].filter(Boolean).join(v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
+      // PLT-59: an admitted tenant's LINE join always mints a handoff (the start path also sends handoff=true), which
+      // needs ESIGN_EMAIL_SECRET. Without it, offer no LINE button at all: 「用 Email 加入」 is solid (PLT-56-AC5).
+      const cardOn = lineEntry?.persona === "tenant" && await lineCardEnabled(lineEntry.orgId);
+      const line = lineEntry && !(cardOn && !handoffSecretReady()) ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(cardOn ? { handoff: true } : {}) } : null;
       return (
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={v3Copy.lead.replaceAll("{company}", company)} identity={identityLine}
-            line={lineEntry ? { orgId: lineEntry.orgId, persona: lineEntry.persona } : null}
+            line={line}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
         </InviteShellV3>
       );
@@ -109,10 +113,10 @@ export default async function AcceptPage({
           <h1 data-testid="portal-invite-title">{t("i_portal_invite_title", { firm: invite.firm })}</h1>
           <div className="fg">
             <label className="f">{t("i_portal_login_email")}</label>
-            <input className="inp" type="email" value={invite.email} readOnly data-testid="portal-email" autoComplete="off" />
+            <input className="inp" type="email" value={maskInviteEmail(invite.email)} readOnly data-testid="portal-email" autoComplete="off" />
           </div>
           <div className="alert info" data-testid="portal-other-account">
-            {t("i_portal_signed_in_other", { current: session?.email ?? "", invite: invite.email })}
+            {t("i_portal_signed_in_other", { current: session?.email ?? "", invite: maskInviteEmail(invite.email) })}
           </div>
           <form action={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} method="post">
             <button className="btn pri block" type="submit" data-testid="portal-sign-out-continue">

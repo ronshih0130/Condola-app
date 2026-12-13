@@ -1,9 +1,10 @@
+import { fullBillEnabledForOrg } from './j32-full-bill-preview';
 import { readReceipts } from './b011-receipts';
 import { projectR3mo } from './b011-r3mo-projection';
 import { brandV3EnabledForOrg } from './brand-v3';
 import { svc } from './db';
 import { guardEffectiveSession } from './b017-custom-role-governance';
-import { assertPerm } from './perms';
+import { assertPerm, can } from './perms';
 import { FlowError } from './errors';
 import { isUuid } from './repair-rules';
 import type { Session } from './types';
@@ -15,6 +16,7 @@ import { r3moMessage, type R3moMessage } from './b011-r3mo-copy';
 
 type Form<F extends (...args: never[]) => unknown> = Parameters<F>[1];
 export type R3moCommand =
+ | { action: 'addElectricity'; form: Form<typeof ds.addPostLeaseElectricity> }
  | { action: 'open'; form: { requestId: string; leaseId: string } }
  | { action: 'edit'; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' }> }
  | { action: 'evidenceLink'; form: Form<typeof ds.changeEvidence> }
@@ -34,9 +36,10 @@ export type R3moResult = (ds.DepositSettlementWriteResult | ds.RefundResult | Aw
 export type ReceiptSource = (session: Session, leaseId: string) => Promise<{ state: 'ready'; amountsMinor: string[] } | { state: 'unavailable' }>;
 export type R3moDeps = {
  transaction?: typeof svc; v3?: typeof brandV3EnabledForOrg;
+ fullBill?: (orgId:string) => Promise<unknown>;
  enabled?: (session: Session) => Promise<boolean>;
  receipts?: ReceiptSource;
- gateways?: Partial<{ open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
+ gateways?: Partial<{ addElectricity: typeof ds.addPostLeaseElectricity; open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
  send: typeof ds.finalizeSettlement; refund: typeof ds.recordPayment; topup: typeof recordDepositTopup;
  view: typeof ds.depositSettlementView; prepare: typeof ev.prepareSettlementEvidenceUpload; picker: typeof ev.settlementHandoverEvidencePicker }>;
 };
@@ -83,11 +86,27 @@ function validateLine(form: Form<typeof ds.addOrUpdateLine>): R3moFailure | null
  return Object.keys(fields).length ? {ok:false,reason:'invalid',fields,message:{key:'invalidFields'}} : null;
 }
 /** Server-only adapter. readInput stays lazy so OFF never reads a request, params or bytes. */
-export async function r3moAction(input: Session, readInput: () => Promise<R3moCommand>, deps: R3moDeps = {}) {
+const TERMS_ACTIONS = new Set<string>(['addElectricity','open','edit','saveDraft','evidenceLink','attach','prepareUpload','send']);
+export async function r3moAction(input: Session, readInput: () => Promise<R3moCommand>, deps: R3moDeps = {}, route?: 'addElectricity') {
+ if (route === 'addElectricity' && !await fullBillEnabledForOrg(input.orgId, deps.fullBill)) return failure('disabled');
  if (!await r3moEnabled(input, deps)) return failure('disabled');
  try {
-  const s = await admission(input), command = await readInput(), g = deps.gateways ?? {};
+  let s = await admission(input);
+  if (route === 'addElectricity') {
+   s = await guardEffectiveSession(s, 'leases.edit');
+   assertPerm(s, 'leases.edit');
+  }
+  const command = await readInput(), g = deps.gateways ?? {};
   if (!command || typeof command !== 'object') return failure('invalid');
+  // Legacy body-only requests cannot be recognized before decoding; refuse them as OFF when the flag is off.
+  if (command.action==='addElectricity' && route!=='addElectricity' && !await fullBillEnabledForOrg(s.orgId,deps.fullBill)) return failure('disabled');
+  // 1124b #320 「Split by duty」: actions that change settlement terms also need leases.edit; money actions
+  // (refund, topup, prepareRefundProof) stay pay.record; the picker keeps its own admission.
+  if (TERMS_ACTIONS.has(command.action)) {
+   s = await guardEffectiveSession(s, 'leases.edit');
+   assertPerm(s, 'leases.edit');
+  }
+  if ((command.action==='addElectricity') !== (route==='addElectricity')) return failure('invalid');
   if (command.action === 'saveDraft') {
    if (!Array.isArray(command.lines) || command.lines.length === 0 || command.lines.length > 100) return failure('invalid');
    // Caller retains each original requestId and expectedRevision on retry. Once saved, carry the returned
@@ -112,6 +131,7 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   const f = command.form;
   if (!f || !isUuid(f.leaseId)) return failure('invalid');
   switch (command.action) {
+   case 'addElectricity': return mapped(await (g.addElectricity ?? ds.addPostLeaseElectricity)(s, command.form, deps));
    case 'open': {
     // PR-097(a): SQL derives the source inside its lease lock; no pre-open amount read.
     return mapped(await (g.open ?? ds.openSettlement)(s, { requestId:command.form.requestId, leaseId:command.form.leaseId }, deps));
@@ -148,7 +168,7 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   }
  } catch (e) { return failure(e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'failed'); }
 }
-export type R3moRead = { state: 'off'|'none'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'ready'; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean } };
+export type R3moRead = { state: 'off'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'none'; canEditTerms:boolean } | { state:'ready'; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean; canEditTerms:boolean } };
 /** Page loader, no React. It never creates a draft. */
 export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}): Promise<R3moRead> {
  if (!await r3moEnabled(input, deps)) return { state: 'off' as const };
@@ -156,10 +176,11 @@ export async function loadR3mo(input: Session, readLease: () => Promise<string>,
   const s = await admission(input), leaseId = await readLease();
   if (!isUuid(leaseId)) return { state: 'invalid' as const };
   const read = await (deps.gateways?.view ?? ds.depositSettlementView)(s, leaseId, deps);
-  if (read.state !== 'ready') return { ...read, message: r3moMessage(read.state, true) };
+  if (read.state === 'none') return { state: 'none', canEditTerms: can(s, 'leases.edit') };
+  if (read.state !== 'ready') return { state: read.state, message: r3moMessage(read.state, true) };
   const deposit = await actualDeposit(s, leaseId, deps);
   return { state: 'ready' as const, view: { ...projectR3mo(read.view), actualDeposit: deposit === null
-   ? { state: 'unavailable' as const } : { state: 'ready' as const, amountMinor: deposit }, canPickHandover: s.role !== 'accountant' } };
+   ? { state: 'unavailable' as const } : { state: 'ready' as const, amountMinor: deposit }, canPickHandover: s.role !== 'accountant', canEditTerms: can(s, 'leases.edit') } };
  } catch (e) { const code = e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'unavailable'; return { state: code, message: r3moMessage(code, true) }; }
 }
 /** LPQ-69 path: admission before byte reception; authorization repeats after storage I/O. */

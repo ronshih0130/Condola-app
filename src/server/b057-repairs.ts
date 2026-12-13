@@ -9,6 +9,7 @@ import { assertPerm } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { isUuid } from "./repair-rules";
+import { lockRepairAssignment } from "./b073-offboarding";
 import { checkProgress, dispatchable, isTicketStatus, progressOptions, progressValue, repairBucket,
   type ProgressFacts, type ProgressTarget, type RepairBucket, type TicketStatus } from "./b057-repair-rules";
 import type { Session } from "./types";
@@ -53,13 +54,14 @@ export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS numb
  CASE WHEN t.status IN ('closed','cancelled','resolved') THEN NULL
  ELSE greatest((current_timestamp AT TIME ZONE p.timezone)::date - (t.created_at AT TIME ZONE p.timezone)::date, 0) END AS "waitingDays",
  p.name || coalesce(' ' || r.label, '') AS place,
- coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN j.vendor_name END) AS handler
+ coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler
  FROM maintenance_tickets t
  JOIN properties p ON p.id = t.property_id
  LEFT JOIN rooms r ON r.id = t.room_id
  LEFT JOIN org_members m ON m.id = t.assigned_member_id AND m.org_id = t.org_id
  LEFT JOIN profiles pr ON pr.id = m.user_id
- LEFT JOIN LATERAL (SELECT x.id, x.vendor_name FROM repair_vendor_jobs x
+ LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id
+ LEFT JOIN LATERAL (SELECT x.id FROM repair_vendor_jobs x
    WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL
    ORDER BY x.created_at DESC LIMIT 1) j ON true
  WHERE t.org_id = $1
@@ -68,14 +70,15 @@ export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS numb
 /** $1 org, $2 ticket. The drawer's facts (no lock; the writer re-reads them under the row lock). */
 export const REPAIR_TICKET_SQL = `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text AS status,
  p.name || coalesce(' ' || r.label, '') AS place, t.assigned_member_id::text AS "memberId",
- coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN j.vendor_name END) AS handler,
+ coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler,
  j.id IS NOT NULL AS "vendorJob"
  FROM maintenance_tickets t
  JOIN properties p ON p.id = t.property_id
  LEFT JOIN rooms r ON r.id = t.room_id
  LEFT JOIN org_members m ON m.id = t.assigned_member_id AND m.org_id = t.org_id
  LEFT JOIN profiles pr ON pr.id = m.user_id
- LEFT JOIN LATERAL (SELECT x.id, x.vendor_name FROM repair_vendor_jobs x
+ LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id
+ LEFT JOIN LATERAL (SELECT x.id FROM repair_vendor_jobs x
    WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL
    ORDER BY x.created_at DESC LIMIT 1) j ON true
  WHERE t.org_id = $1 AND t.id = $2`;
@@ -207,6 +210,7 @@ export async function opsRepairWrite(session: Session, ticketId: string, input: 
   const pending = await (deps.estimate ?? estimatePending)(admitted, ticketId);
   await (deps.transaction ?? tx)(admitted.userId, async client => withEffectiveAuthority(client, admitted, "tickets.update", async () => {
     await assertCustomAuthorityOn(client, admitted, "tickets.update");
+    if (memberId) await lockRepairAssignment(client, admitted.orgId, memberId);
     const visible = await maybe<{ id: string }>(client, `SELECT id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`, [ticketId, admitted.orgId]);
     if (!visible) throw new FlowError("errors.notFound");
     await admitTicketArchiveAncestry(client, admitted.orgId, ticketId);
@@ -261,6 +265,8 @@ export async function opsInternalNote(session: Session, ticketId: string, note: 
     await assertCustomAuthorityOn(client, admitted, "tickets.update");
     const visible = await maybe<{ id: string }>(client, `SELECT id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`, [ticketId, admitted.orgId]);
     if (!visible) throw new FlowError("errors.notFound");
+    // 1124b #305: the same archive admission as opsRepairWrite, before the note is written.
+    await admitTicketArchiveAncestry(client, admitted.orgId, ticketId);
     await insertInternalNote(client, admitted.orgId, ticketId, admitted.userId, text);
     await assertCurrentArchiveCaller(client, admitted);
   }), requireOrgScope(admitted));

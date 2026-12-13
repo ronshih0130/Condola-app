@@ -1,4 +1,5 @@
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
+import { withoutRepairVendorDisplayEdits } from "./repair-vendor-display-reviewed-edits";
 import assert from "node:assert/strict";
 // B-117 (TEN-53-AC8; Codex code r1 SHOULD): queries.ts = baseline + the B-078 cash edits + the B-124 S2a written_off edits
 // + the B-117 withdrawn/replaced edit (withQueriesEdits).
@@ -274,7 +275,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
-    assert.equal(withoutCopyC2Edits(file, readFileSync(file, "utf8")), expected, `${file} is origin/main's`);
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
   }
 });
 
@@ -428,6 +429,8 @@ test("PR-043 / OQ-107 (B-090 slice 3): brand_v3 OFF /t/lease makes origin/main's
 
 test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我的租約 routes call the slice-3 view", () => {
   // Every file whose code the OFF pages run (readers, helpers, components) is origin/main's, byte for byte.
+  // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
+  // Statement-only BigInt formatting lives in statement-format.ts; format.ts stays pinned, without an exception.
   for (const file of ["src/server/queries.ts", "src/server/upload-recovery.ts", "src/server/id-docs.ts", "src/server/id-sign-gate.ts", "src/server/repair-rules.ts",
     "src/lib/tenant-lease.ts", "src/lib/repair-labels.ts", "src/components/repair-thread.tsx", "src/components/ui.tsx", "src/components/pdf-download-button.tsx",
     "src/components/first-period-summary.tsx", "src/components/v3/illustrations.tsx", "src/server/brand-v3.ts", "src/server/session.ts", "src/server/consent-gate.ts",
@@ -442,9 +445,22 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
+        // Spec-Change: MGT-172 AC7 create-lease result carries the signing outcome
+        .replace("  leaseHref?: string;\n", "  leaseHref?: string;\n  signing?: import(\"./esign/create-signing-state\").CreateSigningResult;\n")
+        .replace("    if (created.billKept) notice.set(\"bill\", \"kept\");\n", "    if (created.billKept) notice.set(\"bill\", \"kept\");\n    const signing = \"signing\" in created ? created.signing : undefined;\n    if (signing) notice.set(\"signing\", signing.state);\n")
+        .replace("    return { error: \"\", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : \"\"}` };", "    return { error: \"\", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : \"\"}`, ...(signing ? {signing} : {}) };")
+        // Spec-Change: MGT-172 stories.md:1941 — precise signing refusal projection (all other actions pinned).
+        .replace("export type ActionState = {\n", "export type ActionState = {\n  signingRefusal?: import(\"./esign/failure-v3\").SigningFailureReason;\n")
+        .replace("    return actionError(error, \"errors.leaseFailed\");\n  }\n}\n\nexport async function actionUpdateLease", "    const { EsignDenied, EsignUnavailable } = await import(\"./esign/access\");\n    if (error instanceof EsignDenied || error instanceof EsignUnavailable) {\n      const { signingFailure } = await import(\"./esign/failure-v3\");\n      return { error: \"errors.leaseFailed\", signingRefusal: signingFailure(error).reason };\n    }\n    return actionError(error, \"errors.leaseFailed\");\n  }\n}\n\nexport async function actionUpdateLease")
+        // Spec-Change: MGT-169-AC6 amended (hub #335) custodian backstop keeps the review panel open
+        .replace("    redirect(returnTo);\n  } catch (error) {\n    bounce(returnTo, error);\n  }\n}\n\nexport async function actionRejectPayment(", "    redirect(returnTo);\n  } catch (error) {\n    // MGT-169-AC6: retain the review drawer for this specific refusal.\n    const panel = error instanceof FlowError && error.key === \"errors.firstBillCustodianMissing\"\n      && formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);\n  }\n}\n\nexport async function actionRejectPayment(")
+        // Spec-Change: UX review 12/07 item (d) — 分攤方式 required server-side when a shared meter is configured
+        .replace("  const rateRaw = text(formData.get(\"electricRate\")).trim();", "  // The create-property wizard always presents the shared-meter step; owner pays is an explicit choice.\n  if (!split) throw new FlowError(\"errors.required\", { field: \"i_split\", step: 4 });\n  const rateRaw = text(formData.get(\"electricRate\")).trim();")
+        // Spec-Change: GO F1 (CoS 12/08, MGT-120): the 確認已繳款 panel maps proxy refusals back into the drawer; proxySaveFailed only for genuine failures
+        .replace("import { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    await confirmPayment(session, id, {\n      proxyOwnerConfirmed: readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\")),\n      source: \"staff_ui\",\n    });\n    redirect(returnTo);\n  } catch (error) {\n    // MGT-169-AC6: retain the review drawer for this specific refusal.\n    const panel = error instanceof FlowError && error.key === \"errors.firstBillCustodianMissing\"\n      && formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);\n", "import { ERRORS } from \"../i18n/errors\";\nimport { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  const panel = formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n  const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;\n  const proxy = readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\"));\n  const shownOwner = text(formData.get(\"proxyOwnerContactId\"));\n  const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    const result = await confirmPayment(session, id, {\n      proxyOwnerConfirmed: proxy,\n      source: \"staff_ui\",\n      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),\n    });\n    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);\n  } catch (error) {\n    if (isRedirect(error)) throw error;\n    const key = error instanceof FlowError ? error.key : \"errors.generic\";\n    if (panel && (key === \"errors.proxyOwnerConfirmRequired\" || key === \"errors.proxyCollectorChanged\")) redirect(reopen);\n    if (panel && (key === \"errors.proxyAlreadyConfirmed\" || key === \"errors.firstBillCustodianMissing\" || proxy && key === \"errors.paymentChangedByTenant\")) {\n      bounce(reopen, error);\n    }\n    if (panel && proxy && (key === \"errors.generic\" || !Object.hasOwn(ERRORS, key))) {\n      logServerError(\"b010_f1_confirm\", error);\n      redirect(`${reopen}&error=errors.proxySaveFailed`);\n    }\n    bounce(returnTo, error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
-    assert.equal(withoutCopyC2Edits(file, readFileSync(file, "utf8")), expected, `${file} is origin/main's`);
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");

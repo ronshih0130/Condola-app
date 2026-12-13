@@ -136,8 +136,8 @@
     "sha256": "56c669a62e607787b0d4cdea34657e20e05337972d5d7dc95c2e5130161719ca"
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
-    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session",
-    "sha256": "8e324e72699e567dba8fc9099db4ef290f345eac94b0e976b5da799f38109df9"
+    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved.",
+    "sha256": "e2c37ab2ac82bb4b35fe18d90d0ed57d55043b9417b2e00b4db380f20d881fb2"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",
@@ -224,8 +224,8 @@
     "sha256": "fba9dda7ca40dbcb277861338bdabad89cb872749af7a8fe82c5a0924e6543cc"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "4117426ecb54adf7d9c76f39608f1645ac4d05cc32bbdc0b30ecabf615183bf8"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady): no new authority, read or write",
+    "sha256": "a268a91a164e10583ad9026f9bdc75684801ad530f7a13b8d7fa4c9e1988785f"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
@@ -240,8 +240,8 @@
     "sha256": "c1d0448122fa2c292e24014aab2e23be426510a0d553faf0034c6e3f4878c993"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "eefecbedd8e77f35a930ba0d24893d549b562e19ed7f32d957330fb243098e87"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders)",
+    "sha256": "25f08bb6c0eacd29f9827e2ad835ff41ca18eaec5843b6812a753729584a9012"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first) and posts to today's account actions unchanged",
@@ -327,13 +327,17 @@
     "reason": "Tenant-only preference gateway rejects staff before any query",
     "sha256": "7a80824228f92e5cd7dd26c266b6ca00c4e76a73d3ee27aae9791f9ab5212cfd"
   },
+  "src/server/b097-vendor-close.ts#loadTenantReopenPending": {
+    "reason": "Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Spec-Change: CoS 2026-12-11 VEN-29-AC2/AC5 tenant time. The reader rejects staff and uses a read-only service transaction with tenant session, lease and ticket ownership checks in the SQL gateway. It returns boolean | null: true when visit time is pending in an active reopened turn, false when the visit time is agreed or informed, and null when the reader is disabled, the turn is inactive, or admission fails.",
+    "sha256": "7cc75ff2b5aea484974dc6e599b1baf2984f5870837b0cfbd265c6edfd10e60e"
+  },
   "src/app/v/documents/[token]/page.tsx#VendorDocumentsPage": {
     "reason": "B-025 vendor document-grant bearer page (vendorDocumentContext admits the grant token, no staff role or session). GS-32 adds one presentation read through the same grant admission (vendorDocsV3Brand) gated by vendor_docs_v3 + brand_v3; writes stay on the existing B-025 actions.",
     "sha256": "0ddd9ba58846da8ffb49009a5adccf7957f769dfa8f1a7424d8b3ad39d916fa7"
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
-    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only.",
-    "sha256": "e95f2769acb876b3a26e9036c12cb7e312b4a56372a580eb004fab56c1b944a2"
+    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone.",
+    "sha256": "f4d43733eeeb9424a2c4c10eae89f3598876e0671b32204cb264081b948591e2"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
@@ -364,8 +368,8 @@
     "sha256": "48db42f97bc07efaa169b860c502fccfd20f8165850e5c764179ca6c3c9f3a8b"
   },
   "src/server/payment-center-events.ts#beginPaymentCenter": {
-    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body",
-    "sha256": "cc697db00e5a279cfc11edf233ea2456a208ce8b43dea60342e223116acf7eda"
+    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body. Re-reviewed 2026-12-09 (center owner-direct fix): OWN-38-AC9: the owner branch admits only an owner-persona confirm or reject passing app.b010_authorize_owner_payment_confirm for the exact lease (collecting owner contact); staff branch and restoration unchanged",
+    "sha256": "b51d3fe3df05de553ea0bc62df214e4ca23bccb667b59490413b2cbeb0a726eb"
   },
   "src/server/payment-result-events.ts#lockPaymentResultContext": {
     "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body",
@@ -434,6 +438,11 @@
   "src/app/api/vendor-account/route.ts#POST": {
     "reason": "Vendor account self-service by auth-cookie identity; vendor-owned records only, no member session",
     "sha256": "2ccb3abbd16f5261f4e36cf0a3f6a533d71b5a17891b890cfc5988ad04f77a8e"
+  },
+  "src/app/api/vendor-account/stamp/route.ts#POST": {
+    "classification": "portal-self-service",
+    "reason": "B-065 P2-A vendor account cookie and consent via vendorWorkbenchAccess, P1 account-session gateway before request body and on save; no staff role, no client art or org authority.",
+    "sha256": "ad171bc07689ed74f170b1cccac0906b518ddb06ef7a484d2cfde3a03631607f"
   },
   "src/server/vendor-accounts.ts#authorizeVendorAccountRequest": {
     "reason": "Establish identity: auth-cookie session lookup and current consent only; no business data",
@@ -506,6 +515,11 @@
     "reason": "Starts LINE login/invite flows; bind/unlink flows require the session user to own the contact; no staff authority",
     "sha256": "b597daefa00cf6db330b7fff61ff6579cbc6b0782d83361d90492a78a5c3c755"
   },
+  "src/app/api/line/handoff/redeem/route.ts#POST": {
+    "classification": "identity-establishment",
+    "reason": "PLT-59 pre-consent invitation handoff redemption; LINE proof and same-origin CSRF admission establish an invite flow, not staff authority",
+    "sha256": "30304300737b747e1769bf323988ab7ae494ffe0db9daf29cd15fb1d729b507a"
+  },
   "src/app/api/line/identity/route.ts#DELETE": {
     "classification": "portal-self-service",
     "reason": "Session user revokes their own LINE identity after recent re-authentication; no staff authority",
@@ -525,17 +539,17 @@
   "src/app/api/line/links/route.ts#GET": {
     "classification": "portal-self-service",
     "reason": "Session user lists links of their own LINE identity only; no staff authority",
-    "sha256": "16485d61b541522f9701182b4868e5dcea88ebec3c0a893dfec1b1ac5025d6a6"
+    "sha256": "05e2d2f4e87e5fb14e07822033d1a92659305edf7fdab111d24cff8f0be08073"
   },
   "src/app/api/line/login/callback/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "LINE OAuth callback verifies state/PKCE/nonce and establishes the linked account session",
-    "sha256": "78fc9f6329a9b499a2bf43db57e7e3313693dfa811ef216c91c19ad3304f6c09"
+    "sha256": "4928d6721fefbcd2775ae8e8b15d23a84b2c5214459c1c9a9d434ffd603938d2"
   },
   "src/app/api/line/login/start/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "LINE OAuth start for an existing browser-bound flow; no member authority",
-    "sha256": "6282e6c00f6bf8cd7f11a46718676291ac48de92539b4cc83f908601b0ce74c6"
+    "sha256": "e852850c2fe5b2152ec1e4a5b69db422b347792f84eab0138d17bbc9dfdc17c7"
   },
   "src/app/api/line/portal/route.ts#POST": {
     "classification": "portal-self-service",
@@ -581,7 +595,7 @@
   },
   "src/server/onboarding-progress.ts#readSetupStepOn": {
     "reason": "Aggregate setup reader shared by every staff page, not a feature grant: resolves current custom role, requires an existing effective native-ceiling permission, validates active membership/session and effective permission in a lock-free read-only snapshot, and filters steps and returned permissions with can. Only flagged live admin/manager completion opens a separate write transaction, revalidating authority and completion conditions under the existing rollout/org/member/session locks before one audited write. No caller-selected permission or mutation input.",
-    "sha256": "2278bffca9275589fa3f8557956564411307bdd71a73fd51fb9280cfb31e162d"
+    "sha256": "301d4dffe78fff35e55651a05607339e6dea8aa1c36b8e85d76bda84793977fd"
   },
   "src/server/onboarding-progress.ts#readSetupStep": {
     "reason": "Connection wrapper only; readSetupStepOn owns identity, membership, effective-permission and completion-write authorization. No business SQL before that reader.",
@@ -634,8 +648,8 @@
     "sha256": "a0dca7e4a791ba71825635425d4210765b90319555d7a031f09178078d35a6e9"
   },
   "src/app/vendor-account/account/stamp/page.tsx#VendorStampPage": {
-    "reason": "B-064 OV-SH-NOTI on a B-063 workbench page: vendor account self-service by auth-cookie identity (vendorWorkbenchRoute admits first); the only added read is the vendor-account notification center admission (app.b064_center_vendor_account_enabled, the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2) deciding whether the bell and 通知 tab show; no staff role or member session",
-    "sha256": "ffa3f82adb1a44bbb43a4d31a5b1b01c71c7480436256362ab3c6cfbdc34f66f"
+    "reason": "B-065 P2-A vendor account: workbench and exempt-business admission then read-only P1 vendorStampView, current generated art and actual consent history only; existing vendor-account notification center admission still chooses bell/tab through the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2; no staff member session, no write.",
+    "sha256": "714a7a857d4d7317797096576f9709917a12a4f7262f82c313b2491559a5c569"
   },
   "src/app/vendor-account/notifications/open/route.ts#POST": {
     "reason": "B-064 VEN-16-AC1 open route: vendor account self-service by auth-cookie identity; vendorNotificationAccess (B-026 actor, consent, organization, brand_v3, the vendor-account center gate) before the body; then app.b064_center_vendor_account (locks and re-checks the account, contact, link, ticket and job; deferred commit re-check); no staff role or member session",
@@ -822,5 +836,45 @@
     "classification": "identity-establishment",
     "reason": "B-041 S-a2.4 / PLT-34 (DESIGN-r3 §5): multi_login_context gate before input; rotates the bearer's own session into a context for one of its own currently valid grants; shadow mode, no authorization helper consults it",
     "sha256": "07a6dfdd74a1325351f35d5d01dd4ef9523fadb05fa44ccd89dfd8fcaf34ce7f"
+  },
+  "src/server/b073-offboarding.ts#handoverBeforeDeactivate": {
+    "reason": "Internal: MGT-134 offboarding handover helper. Callers own the transaction and authority: auth.ts setMemberActive guards team.manage before it and re-checks effective team.manage (plus tickets.update when repairs moved) inside the same transaction before commit; b017-custom-role-governance changeCustomRoleMember is the guard implementation. Reads org_members, maintenance_tickets and the ticket's property/unit/room ancestry, and writes only maintenance_tickets assignment, all scoped to session.orgId; no direct request parsing (receives caller-supplied member and target IDs).",
+    "sha256": "4a3acbd3592b4f999c686dbd12db7e83c7b3bab45f48250eca88d968686409f1"
+  },
+  "src/app/api/vendor-jobs/visit-propose/route.ts#POST": {
+    "reason": "B095 R13 vendor bearer-only proposal through existing app.b095_vendor_propose gateway, no member session.",
+    "sha256": "dee696aaae70bf7fb11363e6a00224bc3e42f2099c884197297e8811d7c0e901"
+  },
+  "src/app/api/vendor-jobs/visit-phone/route.ts#POST": {
+    "reason": "B095 R13 vendor bearer-only explicit phone confirmation through app.b095_vendor_record_phone, no member session.",
+    "sha256": "facd734603271798876272179656868b1a51b3f7ef7b6b6770d748102b0b9c77"
+  },
+  "src/server/b135b-custodian.ts#custodianSettingsEnabled": {
+    "reason": "Feature-flag admission read only (boolean b135b_custodian_settings for the session org, pinned to its live org and environment); no business data; every caller then guards props.view or settings.edit before its first business query, and the database command re-checks the flag",
+    "sha256": "6a450bda1a1d16179c96062f0fd31531fdb9fcf44f204284563448742a666228"
+  },
+  "src/server/room-invite.ts#roomInviteEnabledForOrg": {
+    "reason": "Spec-Change: MGT-172. Feature-flag metadata predicate only, before current leases.edit authority and any business reads. Returns one org-scoped boolean; lookup failures fail closed. No business data, writes, or authority.",
+    "sha256": "1fca00ca56a03a3fd7b96b8d7c2c223ffcf99410736562e46c625c40965fc3ea"
+  },
+  "src/server/esign/create-signing.ts#settleCreateSigning": {
+    "reason": "Spec-Change: MGT-172. Internal system completion only after the original authorized lease create commits its start receipt; exact org/lease/request/digest and unsettled started row. Records one existing result enum even after permission/flag denial. No business reads, no invitation or version writes, no provider call, no request entry.",
+    "sha256": "812c47e34a131dfa8c786c74bc75e2049b38f1eea8872ac54abf12bc5b9d4ff1"
+  },
+  "src/server/mgt176-payee.ts#m176Enabled": {
+    "reason": "Feature-flag admission metadata only (strict mgt176_payee_s1 org and global expiry checks); no business data, each caller then invokes the guarded MGT-176 gateway which rechecks session, org/environment, role and scope.",
+    "sha256": "4c21a3667e5d353972ac04e98d6f87655b7b76ae3008ddb72a4e02ad234af30a"
+  },
+  "src/server/b062-owner-payment-context.ts#ownerPaymentsEnabled": {
+    "reason": "Feature-flag admission metadata only (OWN-38 item and dependency flags); no business data; every command independently checks owner persona and database admission.",
+    "sha256": "68c6a67b48986395d3d436c85e081fbce36b7ed6a9778aa30423d5c7707cd765"
+  },
+  "src/server/b062-owner-payment-context.ts#pendingReportsOn": {
+    "reason": "Internal: read-only exact-collector SQL gateway; request callers guard first and remain scanned through this body.",
+    "sha256": "c1367bf9d1156550646fa6d8e2a0f057e884dc9029c1cbdc979edbc2d14600ca"
+  },
+  "src/server/b062-owner-payment-context.ts#lockOwnerDecision": {
+    "reason": "Internal: authenticated exact-collector transaction authorization helper only; request callers guard first and remain scanned through this body.",
+    "sha256": "5f485b5590f0ddae25dd2ce233550221fb10da2d1aad68e8542b0069a83911db"
   }
 }

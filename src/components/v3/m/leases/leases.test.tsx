@@ -27,6 +27,13 @@ test("R3-LIST rows: tenant + address, 1–2 statuses, one outline 查看, no mon
   assert.deepEqual(leaseStatusLabels(list.rows[0], "zh-TW"), ["進行中"]);
   for (const text of ["待補資料", "補資料", "還要補資料", "有 3 份租約"]) assert.ok(!html.includes(text), text);
 });
+// Spec-Change: hub f02548fa (R3-LIST amended).
+test("R3-LIST populated search toolbar exposes the permitted outline create action", () => {
+  const html = renderList(list);
+  assert.match(html, /class="v3-leases-toolbar"><form[^>]*>.*?<\/form><a class="btn" href="\/m\/leases\/new">建立租約<\/a><\/div>/, "Populated lease list missing outline create action");
+  assert.doesNotMatch(renderList(list, {}, false), /href="\/m\/leases\/new"/);
+  assert.doesNotMatch(renderList({ ...list, q: "nobody", rows: [], filteredCount: 0 }), /href="\/m\/leases\/new"/);
+});
 test("empty list: approved daily-ops wording and the existing create flow as the one primary", () => {
   const empty = { ...list, rows: [], total: 0, filteredCount: 0 };
   const html = renderList(empty);
@@ -78,6 +85,7 @@ test("English copy renders for every state", () => {
   assert.ok(en({ ...list, rows: [], total: 0, filteredCount: 0 }).includes("No leases yet"));
   assert.ok(en({ ...list, q: "x", rows: [], filteredCount: 0 }).includes("No matching results"));
   assert.ok(en({ state: "unavailable" }).includes("Try again"));
-  assert.ok(en({ state: "forbidden" }).includes("Only admins and managers can see this page."));
+  // Spec-Change: copy audit E2
+  assert.ok(en({ state: "forbidden" }).includes("Only admins and property managers can see this page."));
   assert.ok(en(list).includes("In progress"));
 });

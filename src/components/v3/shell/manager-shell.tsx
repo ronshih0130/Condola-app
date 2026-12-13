@@ -8,14 +8,20 @@ import { brandV3Copy, brandV3NavigationCopy, brandV3ShellCopy } from "../../../i
 import { areaForPath, crumbsForAreas, navLabel, type ManagerAreaV3 } from "../../../server/nav-v3";
 import type { OrgRole } from "../../../server/types";
 import { ResetButton } from "../../chrome";
+import { useGlobalSearch } from "./global-search";
 import { ShellV3, type ShellEntry } from "./shared-shell";
+import { QuickActionsHost } from "../m/quick-actions/host";
+import type { QuickAction } from "../m/quick-actions/quick-actions";
 
-export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner }: {
+export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner, quickActions = [] }: {
   children: ReactNode; areas: ManagerAreaV3[]; tabs: ManagerAreaV3[];
   locale: Locale; name: string; role: OrgRole | null; firm: string;
   sandbox: boolean; showReset: boolean; hasLiveCompany: boolean; canSwitchCompany: boolean; todayTitle: string; buildSha: string; trialBanner: ReactNode;
+  /** B-074 R6-FAB: the server-derived 「＋」 actions (quickActionsFor); empty → no 「＋」. */
+  quickActions?: QuickAction[];
 }) {
   const path = usePathname() || "/m";
+  const globalSearch = useGlobalSearch(areas.find(area => area.id === "properties")?.search, locale, path);
   const t = makeT(locale);
   const copy = brandV3NavigationCopy(locale);
   const current = areas.find(area => area.id === areaForPath(path)?.id);
@@ -32,6 +38,7 @@ export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm
   return <ShellV3 areas={areas.map(entry)} tabs={tabs.map(entry)} path={path} currentId={current?.id} moreOn={moreOn}
     locale={locale} name={name} party="m" brand={brand} context={context} company={company} title={title} buildSha={buildSha}
     menuContext={shellCopy.menuContext.replace("{role}", role ? t(`i_role_${role}`) : "").replace("{company}", company)}
+    search={globalSearch}
     canSwitchCompany={canSwitchCompany}
     account={<Link role="menuitem" className="shell-account" data-testid="avatar-account" href="/m/account">{t("i_account")}</Link>}
     menuExtra={showReset && role === "admin" ? <ResetButton shellMenu /> : null}
@@ -49,5 +56,6 @@ export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm
       {hasLiveCompany ? <a href={`/api/env?set=live&next=${next}`} data-testid="env-banner-live">{t("i_env_return_company")}</a> : null}
     </div> : path === "/m" && role === "admin" ? trialBanner : null}>
     {children}
+    {quickActions.length ? <QuickActionsHost locale={locale} available={quickActions} /> : null}
   </ShellV3>;
 }

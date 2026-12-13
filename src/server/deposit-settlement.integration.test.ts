@@ -93,7 +93,8 @@ async function sentSettlement(target: string, d: string, lines: string[]) {
     assert.equal(saved.status, "saved"); rev = Number(saved.revision);
   }
   const total = lines.reduce((a, b) => a + BigInt(b), BigInt(0)).toString();
-  const out = await send("accountant", target, id, rev, d, total, lines.length);
+  // Spec-Change: 1124b #320 「Split by duty」: send needs leases.edit too, so a manager sends (the accountant is refused).
+  const out = await send("manager", target, id, rev, d, total, lines.length);
   assert.equal(out.status, "saved", JSON.stringify(out));
   return { id, rev: Number(out.revision), answer: out };
 }
@@ -190,7 +191,21 @@ test("M1 (#1, G7, MGT-107-AC3/AC4): open → lines → send; T>D is 應補, refu
     ["confirmed", 1, null, "1000000", "1200000"]);
   const staff = await view("manager", "staff", lease), tenant = await view("tenant", "tenant", lease), owner = await view("owner", "owner", lease);
   assert.ok(staff && tenant && owner);
-  assert.deepEqual(tenant.versions, staff.versions); assert.deepEqual(owner.versions, staff.versions);
+  // Spec-Change: MGT-170 / Round 37 (Ron 2026-12-06): registration links are staff-only metadata.
+  assert.ok(Array.isArray(staff.versions) && Array.isArray(tenant.versions) && Array.isArray(owner.versions));
+  const publicVersions = staff.versions.map(version => ({
+    ...version,
+    lines: version.lines.map((line: Record<string, unknown>) => {
+      assert.equal(line.sourceElectricityRegistrationId, null);
+      const publicLine = { ...line };
+      delete publicLine.sourceElectricityRegistrationId;
+      return publicLine;
+    }),
+  }));
+  for (const portal of [tenant.versions, owner.versions]) {
+    for (const version of portal) for (const line of version.lines) assert.equal(Object.hasOwn(line, "sourceElectricityRegistrationId"), false);
+    assert.deepEqual(portal, publicVersions);
+  }
   assert.deepEqual(tenant.position, staff.position);
   assert.equal(tenant.draft, null); assert.equal(tenant.agreedDepositMinor, null); assert.equal(owner.canEdit, false); assert.equal(staff.canEdit, true);
   // P1: the shipped MO-TOPUP reader shows the same 應補 with no change to it.
@@ -231,7 +246,9 @@ test("M5 (#1): send recomputes under lock; any figure the user did not see is st
 
 test("MGT-107-AC1 / AC7: line fields; invalid input; lease state; maintenance, tenant and owner refused (403)", async () => {
   await clean(); await flag(true);
-  const opened = await open("accountant", lease, "1000000");
+  // Spec-Change: 1124b #320 「Split by duty」: MGT-107-AC7 as amended — the accountant cannot open; a manager opens.
+  await assert.rejects(open("accountant", lease, "1000000"), code("42501"), "accountant open");
+  const opened = await open("manager", lease, "1000000");
   const id = opened.settlementId as string;
   for (const x of [{ category: "", amount: "1" }, { category: "x".repeat(181), amount: "1" }, { category: "a", amount: "0" },
     { category: "a", amount: "1000000000000001" }, { category: "a", amount: "1", note: "n".repeat(4001) }, { category: "a", amount: "1", charge: randomUUID() }])
@@ -450,10 +467,11 @@ test("W1 / W2 (#7): revocation or deactivation committed while the writer waits 
   const revoke = await holdAndCall("UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", [sid.doomed],
     o => gw("open", "doomed", [randomUUID(), lease, "1"], { ...o, sub: USERS.manager }), 400);
   assert.equal(revoke.ok, false);
-  const deactivate = await holdAndCall("UPDATE public.org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.accountant],
-    o => gw("open", "accountant", [randomUUID(), lease, "1"], o), 400);
+  // Spec-Change: 1124b #320 「Split by duty」: deactivate a manager (an accountant is refused open anyway, which would make this vacuous).
+  const deactivate = await holdAndCall("UPDATE public.org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager],
+    o => gw("open", "manager", [randomUUID(), lease, "1"], o), 400);
   assert.equal(deactivate.ok, false);
-  await db.query("UPDATE public.org_members SET status='active' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.accountant]);
+  await db.query("UPDATE public.org_members SET status='active' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager]);
   assert.deepEqual(await counts(), before);
 });
 
@@ -525,7 +543,10 @@ test("TS wrappers: staff writers and the reader map gateway answers; maintenance
   const o = await openSettlement(admin, { requestId: randomUUID(), leaseId: lease });
   assert.equal(o.ok, true);
   if (!o.ok) return;
-  const l = await addOrUpdateLine(session("accountant", "staff", "accountant"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
+  // Spec-Change: 1124b #320 「Split by duty」: the accountant's edit is forbidden; a manager edits.
+  assert.deepEqual(await addOrUpdateLine(session("accountant", "staff", "accountant"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
+    expectedRevision: o.revision, op: "save_line", category: "清潔費", amountMinor: "1200000" }), { ok: false, reason: "forbidden" });
+  const l = await addOrUpdateLine(session("manager", "staff", "manager"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
     expectedRevision: o.revision, op: "save_line", category: "清潔費", amountMinor: "1200000" });
   assert.equal(l.ok, true);
   if (!l.ok) return;

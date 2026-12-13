@@ -14,3 +14,8 @@ export const staffInviteHeaders: Record<string, string> = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
 };
+
+/** MGT-171: carry a room-scoped entry into the wizard. */
+export function leaseWizardPath(roomId?: string) {
+  return roomId ? `/m/leases/new?roomId=${encodeURIComponent(roomId)}` : "/m/leases/new";
+}

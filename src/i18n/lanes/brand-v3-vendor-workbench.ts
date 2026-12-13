@@ -18,14 +18,14 @@ const copy = {
     jobsEmpty: "管理方派工給你後，案件會出現在此處。",
   },
   en: {
-    jobsTab: "Jobs",
-    openJobs: "Open jobs",
+    jobsTab: "Work orders",
+    openJobs: "Open work orders",
     visit: "Visit pending",
     working: "In progress",
     view: "View",
     note: "This is a recorded amount owed to you. Condola does not pay it for anyone.",
-    emptyTitle: "No open jobs",
-    jobsEmpty: "Jobs appear here once the manager assigns them to you.",
+    emptyTitle: "No open work orders",
+    jobsEmpty: "Work orders appear here once the company assigns them to you.",
   },
 } as const;
 export type VendorWorkbenchCopy = (typeof copy)["zh-TW"] | (typeof copy)["en"];

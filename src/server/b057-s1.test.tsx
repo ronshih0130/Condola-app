@@ -139,10 +139,11 @@ test("S1 reader: legacy rows/search/paging, org totals and 即將到期 for the 
   const failing = await brandPropertyList(session, {}, { search, transaction: async () => { throw Error("synthetic"); } });
   assert.deepEqual(failing, { state: "unavailable" });
   await assert.rejects(brandPropertyList({ ...session, role: "maintenance" }, {}, { search: (() => assert.fail("no read")) as never, transaction: never }), denied);
-  // The totals SQL keeps the legacy room / occupancy expressions.
+  // Spec-Change: UX review 12/07 (a), MGT-112 / MGT-82: the expressions now live in one shared helper.
   const legacy = read("src/server/queries.ts");
-  for (const part of ["u.rental_mode = 'by_room'", "u.rental_mode = 'whole_unit'", "l.status IN ('pending_signature','active')", "r.archived_at IS NULL AND u.archived_at IS NULL"])
-    assert.ok(legacy.includes(part) && PROPERTY_TOTALS_SQL.includes(part), part);
+  assert.match(legacy, /propertyOccupancySql\("p.org_id", "p.id"\)/);
+  for (const part of ["u.rental_mode = 'by_room'", "u.rental_mode = 'whole_unit'", "IN ('pending_signature','active')", "r.archived_at IS NULL AND u.archived_at IS NULL"])
+    assert.ok(PROPERTY_TOTALS_SQL.includes(part), part);
 });
 
 // ---- S1 property list view ----
@@ -210,6 +211,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
 function propertiesPageMocks(trace: string[], flag: boolean | "throw") {
   const legacy = { rows: [legacyRow(1, 1, 2)], q: "", page: 1, hasNext: false, total: 1, from: 1, to: 1 };
   return {
+    "@/components/property-entry-status": requireHere("../components/property-entry-status"),
     "@/components/management-empty-state": { ManagementEmptyState: ({ page }: { page: string }) => <div data-es={page} /> },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },
     "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
@@ -242,16 +244,31 @@ test("/m/properties flag OFF renders exactly the base page (same reads); ON rend
   assert.deepEqual(on.trace, ["consent", "session", "flag", "v3"], "ON: the v3 body only, no legacy read");
   assert.match(on.html, /ops-list\.css/);
 });
-test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the outline 清除搜尋; ON routes only a native accountant", async () => {
+test("/m/properties flag OFF: pending create link uses the existing working text", async () => {
+  const trace: string[] = [];
+  const page = compile(read("src/app/m/properties/page.tsx"), {
+    ...propertiesPageMocks(trace, false),
+    "@/components/property-entry-status": compile(read("src/components/property-entry-status.tsx"), {
+      "next/link": { useLinkStatus: () => ({ pending: true }) },
+    }),
+  }).default as (p: unknown) => Promise<React.ReactElement>;
+  const html = renderToStaticMarkup(await page({ searchParams: Promise.resolve({}) }));
+  const entry = html.match(/<a[^>]*href="\/m\/properties\/new"[^>]*>(.*?)<\/a>/)?.[1] ?? "";
+  assert.match(entry, /aria-busy="true"/);
+  assert.match(entry, /i_portal_working/);
+});
+test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the outline 清除搜尋; ON routes through MGT-175 with R3-LIST permissions", async () => {
   for (const flag of [false, true]) for (const role of ["accountant", "manager"] as const) {
     const seen: string[] = [];
     const reader = (name: string) => async () => { seen.push(name); return { state: "ready", q: "z", page: 1, total: 1, filteredCount: 0, lastPage: 1, hasNext: false, rows: [] }; };
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
       "../../../../server/b3-leases": { brandLeases: reader("brandLeases"), brandLeasesReadOnly: reader("brandLeasesReadOnly"), nativeStaffRole },
+      "../../../../server/mgt175-lists": { readMgt175List: async () => { seen.push("mgt175"); return { state:role==="accountant"?"forbidden":"ready",rows:[] }; } },
+      "../lists/list": { mgt175Href:()=>"/m/leases" },
       "../../../../server/errors": { FlowError, logServerError: () => {} },
-      "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
+      "../../../../server/onboarding-progress": { readSetupStep: async () => ({permissions:[]}) },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
-      "./leases": { LeasesView: ({ ops }: { ops?: boolean }) => <div data-ops={String(ops)} />, leasesHref: () => "/m/leases", leasePanelHref: () => "/m/leases?lease=x" },
+      "./leases": { LeasesView: ({ ops, data }: { ops?: boolean; data: {state:string;list?:{state:string}} }) => <div data-ops={String(ops)} data-state={data.state==="mgt175"?data.list?.state:data.state} />, leasesHref: () => "/m/leases", leasePanelHref: () => "/m/leases?lease=x" },
       "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => flag },
       // B-057 S3: the 待補資料 reader runs only with the flag ON; the drawer reader only with ?lease=.
       "./lease-panel": { LeasePanelDrawer: () => <div data-drawer /> },
@@ -260,7 +277,19 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
       "../../../../server/repair-rules": { isUuid: () => true },
     });
     const html = renderToStaticMarkup(await (mod.LeasesV3Page as (p: unknown) => Promise<React.ReactElement>)({ session: { ...session, role }, params: { q: "z" } }));
-    assert.deepEqual(seen, [flag && role === "accountant" ? "brandLeasesReadOnly" : "brandLeases", ...(flag ? ["gaps"] : [])], `${flag} ${role}`);
+    // Spec-Change: MGT-175-AC3/AC6 — gated list reads its batched facts, not the retired gap lead.
+    assert.deepEqual(seen, flag?["mgt175"]:["brandLeases"], `${flag} ${role}`);
     assert.match(html, new RegExp(`data-ops="${flag}"`));
+    assert.match(html, new RegExp(`data-state="${flag && role==="accountant"?"forbidden":"ready"}"`));
   }
+});
+
+test("UX walk 12/07: list totals and property hero use one rentable-target definition", () => {
+  const list = read("src/server/queries.ts");
+  const totals = read("src/server/b3-properties-list.ts");
+  const hero = read("src/server/b3-property.ts");
+  assert.match(list, /propertyOccupancySql\(/);
+  assert.match(totals, /propertyOccupancySql\(/);
+  assert.match(hero, /propertyTargetsSql\(/);
+  assert.match(hero, /propertyLeaseStatusSql\(/);
 });

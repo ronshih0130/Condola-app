@@ -310,7 +310,7 @@ function detectAssertionMutations(diffText) {
   return offending;
 }
 
-const SPEC_CHANGE_RE = /^\s*(?:[-*]|\d+\.)?\s*Spec-Change:\s+\S+/m;
+export const SPEC_CHANGE_RE = /^\s*(?:[-*]|\d+\.)?\s*Spec-Change:\s+\S+/m;
 
 function runR2() {
   const base = resolveBase();
@@ -491,7 +491,7 @@ export function verificationSection(cleanBody) {
   return { found, lines: section, blocks };
 }
 
-function blockEvidence(block) {
+export function blockEvidence(block) {
   const commands = [];
   const output = [];
   for (const line of block) {
@@ -548,7 +548,7 @@ export function isBugFix(cleanBody, title) {
   return reasons;
 }
 
-function checkVerification(body, title) {
+export function checkVerification(body, title) {
   const clean = stripHtmlComments(body || '');
   const sec = verificationSection(clean);
   const problems = [];

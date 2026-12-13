@@ -317,7 +317,8 @@ test("TEN-55-AC1: tenant tab bar 首頁／繳款／報修／訊息／更多 link
   const lease = renderToStaticMarkup(<TenantShellV3 locale="en" view={{ ...shellView, notification: null }}><main /></TenantShellV3>);
   assert.match(lease, /<button type="button" data-area="more" class="on" aria-current="page"/);
   assert.doesNotMatch(lease, /shell-bell/);
-  assert.match(lease, /Home<\/a>.*Pay<\/a>.*Repairs<\/a>.*Messages<\/a>.*More<\/button>/);
+  // Spec-Change: copy audit E4
+  assert.match(lease, /Home<\/a>.*Pay<\/a>.*Maintenance requests<\/a>.*Messages<\/a>.*More<\/button>/);
   const menu = renderToStaticMarkup(<>{(shellModule("/t/history", "more").TenantShellV3)({ locale: "zh-TW", view: shellView, children: <main /> })}</>);
   assert.match(menu, /role="menuitem" href="\/t\/lease" class="shell-more-entry">.*我的租約.*role="menuitem" href="\/t\/history" class="shell-more-entry" aria-current="page">/);
   assert.equal(tenantShellContext({ name: " ", place: "A 2F" }, "zh-TW"), "A 2F");
@@ -341,10 +342,13 @@ test("TEN-52-AC4 rule on this slice: no 收款 or 入帳 in the tenant lane, the
 
 // ---------- flag OFF parity: /t and the tenant layout render exactly what origin/main rendered, with the same reads ----------
 const stub = (testid: string) => function Stub() { return <i data-stub={testid} />; };
-type PageState = { v3: boolean; leases: unknown[]; leaseId: string | null; history: unknown; money: unknown; idReady: boolean };
+type PageState = { account?: boolean; v3: boolean; leases: unknown[]; leaseId: string | null; history: unknown; money: unknown; idReady: boolean };
 function pageMocks(state: PageState, calls: unknown[] = []) {
   const read = <T,>(name: string, value: T) => async (...args: unknown[]) => { calls.push([name, ...args.map(a => typeof a === "object" && a && "orgId" in a ? "session" : a)]); return value; };
   return {
+    // PLT-59 OFF: no informational join flash; existing render/read assertions stay unchanged.
+    "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    "@/components/line-join-notice": { LineJoinNotice: () => null },
     "@/components/notification-center-entry": { NotificationCenterEntry: stub("notification-entry") },
     "@/components/handover-entry": { HandoverEntry: stub("handover-entry") },
     "@/server/consent-gate": { requireCurrentConsent: read("consent", undefined) },
@@ -354,6 +358,8 @@ function pageMocks(state: PageState, calls: unknown[] = []) {
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/brand-v3": { brandV3EnabledForOrg: read("brand_v3", state.v3) },
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: stub("tenant-home-v3") },
+    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", state.account ?? false) },
+    "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/format": { moneyLabel: (m: unknown, c: string) => `${c}:${m}` },
     "@/server/id-docs": { loadLeaseIdCheck: read("id_check", { ready: state.idReady }) },
     "@/server/id-sign-gate": { identityRequiredForSigningFor: read("id_required", true) },
@@ -389,7 +395,9 @@ test("TEN-54 / PLT-46: brand_v3 OFF, /t renders byte-for-byte what origin/main r
     // Same reads with the same arguments (the shared reader still gets { view: 'current' } only); the one addition is
     // the flag lookup, right after consent and session (OQ-107).
     assert.deepEqual(headCalls.slice(0, 3), [["consent", undefined, "page"], ["session"], ["brand_v3", "org"]]);
-    assert.deepEqual(headCalls.filter(call => (call as unknown[])[0] !== "brand_v3"), baseCalls);
+    // Spec-Change B047 Q9 allows exactly one additional account admission; all legacy reads still match.
+    assert.deepEqual(headCalls.filter(call => (call as unknown[])[0] === "account_gate"), [["account_gate","session"]]);
+    assert.deepEqual(headCalls.filter(call => !["brand_v3","account_gate"].includes(String((call as unknown[])[0]))), baseCalls);
     if (c.leases.length === 1 || c.leaseId) assert.ok(baseCalls.some(call => JSON.stringify(call) === JSON.stringify(["payment_history", "session", c.leaseId ?? "a", { view: "current" }])));
   }
   // ON: the RT-HOME route replaces the body; the lease picker and the empty state stay the existing ones.
@@ -399,6 +407,12 @@ test("TEN-54 / PLT-46: brand_v3 OFF, /t renders byte-for-byte what origin/main r
   assert.ok(!onCalls.some(call => (call as unknown[])[0] === "payment_history"), "ON: the legacy body's readers run only if the v3 reader says off");
   assert.match(await on(cases[0]), /data-testid="lease-picker"/);
   assert.equal(await on(cases[1]), '<p data-v2-page="t-home">i_empty</p>');
+  // B047 link on admitted account settings, even with no selected lease; same existing home body retained.
+  for (const v3 of [true,false]) for (const c of [cases[0],cases[1],cases[2]]) {
+    const html=renderToStaticMarkup(await (compile(source("src/app/t/page.tsx"),pageMocks({v3,account:true,...c})).default as ()=>Promise<React.ReactElement>)());
+    assert.equal((html.match(/data-testid="tenant-account-entry"/g)??[]).length,1);
+    assert.match(html, /href="\/t\/account"[^>]*data-testid="tenant-account-entry">帳號與資料<\/a>/);
+  }
 });
 
 function layoutMocks(state: { v3: boolean; path: string; line: boolean; kind?: string }, calls: unknown[] = []) {

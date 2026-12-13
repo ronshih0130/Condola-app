@@ -1,5 +1,9 @@
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { readMgt175List } from "@/server/mgt175-lists";
+import { Suspense } from "react";
+import { Mgt175List, Mgt175ListLoading } from "@/components/v3/m/lists/list";
 import { ManagementEmptyState } from "@/components/management-empty-state";
-import { staffInviteVisible, staffInviteEntries, staffInvitePath } from "@/server/b040-staff-ui";
+import { staffInviteVisible, staffInviteEntries, staffInvitePath, staffRoomInviteEntries, staffRoomInvitePath } from "@/server/b040-staff-ui";
 import { staffInviteCopy } from "@/i18n/staff-invite";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
@@ -19,11 +23,22 @@ export default async function UnitsPage({ searchParams }: { searchParams: Promis
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const raw = await searchParams;
+  if (await brandV3EnabledForOrg(session.orgId)) {
+    async function UnitsV3Body() {
+      return <Mgt175List kind="units" data={await readMgt175List(session,"units")} locale={session.locale} params={raw} canCreate={can(session,"props.edit")} emptyContent={<ManagementEmptyState session={session} page="UNIT"/>}/>;
+    }
+    return <><link rel="stylesheet" href="/brand/v3/mgt175.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<Mgt175ListLoading locale={session.locale}/>}><UnitsV3Body/></Suspense></>;
+  }
   const t = makeT(session.locale);
   const result = await searchSpaces(session, raw);
   const { rows, q, page, hasNext, total, from, to } = result;
   const summary = listSummary(t, result);
-  const inviteEntries = await staffInviteVisible(session) ? await staffInviteEntries(session, rows) : [];
+  const inviteVisible = await staffInviteVisible(session);
+  const inviteEntries = inviteVisible ? await staffInviteEntries(session, rows) : [];
+  // B-102 room admission is brand-v3 gated; preserve the older unit fallback when that flag is OFF.
+  const roomRows = rows.filter(row => row.kind === "room");
+  const roomInvites = inviteVisible && roomRows.length ? await staffRoomInviteEntries(session, roomRows) : [];
+  const roomInvitePaths = new Map(roomInvites.map(entry => [entry.rowId, staffRoomInvitePath(entry.roomId)]));
   const inviteCopy = staffInviteCopy(session.locale);
   const editable = can(session, "props.edit");
   const roomTypeKey: Record<string, string> = {
@@ -92,9 +107,7 @@ export default async function UnitsPage({ searchParams }: { searchParams: Promis
                 <td className="r">
                   {inviteEntries.filter(entry => entry.rowId === row.id).map(entry => (
                     <span key={entry.unitId} data-testid="staff-invite-entry">
-                      <span className="muted">{inviteCopy.text("status", { n: entry.bound })}</span>{" "}
-                      {entry.expiresAt && new Date(entry.expiresAt).getTime() - Date.now() <= 3 * 86400000 ? <span className="alert warn">{inviteCopy.text("soon", { n: Math.max(1, Math.ceil((new Date(entry.expiresAt).getTime() - Date.now()) / 86400000)) })}</span> : null}{" "}
-                      <a className="btn sm" href={staffInvitePath(entry.unitId)}>{inviteCopy.text("invite")}</a>{" "}
+                      <a className="btn sm" href={roomInvitePaths.get(entry.rowId) ?? staffInvitePath(entry.unitId)}>{inviteCopy.text("invite")}</a>{" "}
                     </span>
                   ))}
                   {editable ? (

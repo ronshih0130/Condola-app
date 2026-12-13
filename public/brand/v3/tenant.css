@@ -33,9 +33,11 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-lead { margin:0; padd
   html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-lead { padding:16px 20px; border-radius:var(--r-lg); }
 }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay :is(.t-pay-wait, .t-pay-redo) { margin:0; display:flex; align-items:flex-start; flex-wrap:wrap; gap:4px 8px; padding:12px 16px; border-radius:var(--r-lg); background:var(--c-surface); border:1px solid var(--c-border); color:var(--c-text-2); line-height:1.6; overflow-wrap:anywhere; }
-html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-wait { flex-wrap:nowrap; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-wait .v3-wait { margin-top:.2em; flex:none; }
-html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-wait > span:last-child { flex:1; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-wait > .v3-wait + span { flex:1; min-width:0; }
+/* TEN-53-AC8: let the two actions wrap together before they crowd the message. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-wait > span:has(+ .t-pay-actions) { flex-basis:14em; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-wait > .t-pay-actions { flex:none; display:inline-flex; gap:8px; align-items:center; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-redo { border-color:var(--c-warning); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-redo b { color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-card { background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); padding:16px 20px; display:flex; flex-direction:column; gap:10px; min-width:0; }

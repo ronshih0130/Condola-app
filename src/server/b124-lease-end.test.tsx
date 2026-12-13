@@ -1,9 +1,14 @@
+// F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
+import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
+import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
+import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 overdue and icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
+import { billActionCell } from "../components/v3/m/money/action-cell";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import { CompletionCheck } from "../components/v3/completion-check";
 import assert from "node:assert/strict";
@@ -185,13 +190,14 @@ const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../wide-status": { WideStatus }, "../../completion-check": { CompletionCheck },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
+  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
   "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
   // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
@@ -285,6 +291,8 @@ test("the server action applies consent first and delegates to the flag-first ga
 // T-SWEEP: a void-only invoice predicate (status <> 'void' / NOT IN ('draft','void')) would count a written-off bill as
 // owed. Every remaining occurrence is reviewed below (file → count, with why it is safe); a new one fails the build.
 const REVIEWED: Record<string, [number, string]> = {
+  "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
+  "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
   "src/server/queries.ts": [6, "dashboard 'billed' keeps written_off (it was billed; OQ-9); utility runs and owner_statements status"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
   "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
@@ -312,10 +320,14 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261121210000_b124_s2_bill_stop.sql": [1, "the patch's own search text"],
   "src/server/b124-reviewed-edits.ts": [2, "the byte pins' baseline search text"],
+  "supabase/migrations/20261216090000_mgt170_postlease_electricity.sql": [2, "MGT-170 latest sent deduction and staff view filters on deposit_settlement_records, not invoices; S2b consumption includes all invoice statuses"],
   "supabase/migrations/20261123160000_b011_s1a_deposit_settlement.sql": [3, "deposit_settlement_records status (one live settlement per lease), not invoices"],
   "supabase/migrations/20261123180000_b011_s1b_refund_topup.sql": [1, "app.b011_view's deposit_settlement_records status (unchanged S1a line), not invoices"],
   "supabase/migrations/20261125120000_b011_s1c_settlement_evidence.sql": [1, "app.b011_view's r.status filter on app.deposit_settlement_records (unchanged S1a/S1b); no invoice read"],
   "supabase/migrations/20261127200000_b011_receipt_record_stale.sql": [1, "MGT-110-AC11: unchanged settlement-record filter in new overload; no invoice read"],
+  "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": [1, "Spec-Change: B-135(b) PR 3; b011_receipt_write's unchanged settlement-record filter, no invoice read"],
+  "supabase/migrations/20261202090000_b135_deposit_custodian.sql": [2, "Spec-Change: hub #293 B-135 (c); unchanged settlement-record filters in both receipt writers, no invoice read"],
+  "supabase/migrations/20261203090000_1124b_320_settlement_dual_authorize.sql": [1, "Spec-Change: 1124b #320 Split by duty; b011_open's unchanged deposit_settlement_records status filter (S1a body), no invoice read"],
   "supabase/migrations/20261127100000_b011_mgt110_receipts.sql": [4, "Spec-Change: PR-097(a), Round 33 MGT-110-AC10; settlement-record status only (including void draft refresh), no invoice reads"],
   "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": [1, "Spec-Change: 20-build/specs/B-011.md LPQ-69; same settlement-record filter, no invoice read"],
 };
@@ -554,12 +566,13 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
     "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
     // B-057 S4 imports (daily_ops_pay_confirm OFF here: the page is exactly the body above).
+    "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("OFF") },
     "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => false },
     "../../../../server/actions": { actionConfirmPayment: async () => {} }, "../../../../server/b057-pay-confirm": { brandPayConfirm: async () => ({ state: "not_found" }) },
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/errors": { FlowError }, "./confirm-panel": { MoneyLoading: () => null, PayConfirmDrawer: () => null },
+    "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };
   const manager: Session = { ...admin, role: "manager", customRole: { orgId: ORG, userId: admin.userId, sessionId: admin.sessionId, nativeRole: "manager",

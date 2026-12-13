@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { KIT_GALLERY_ROUTE, KIT_LAYOUT_ANCHOR, KIT_LAYOUT_BASE, KIT_LAYOUT_EDIT, KIT_LAYOUT_PATH, withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
 import { launchMountedBrowser } from "./mounted-browser";
 import { B169_BILLS_ROUTE, B169_LAYOUT_ANCHOR, B169_LAYOUT_EDIT, withoutB169LayoutEdit } from "./b169-reviewed-edits";
+import { withoutB074LayoutEdit } from "./b074-reviewed-edits";
 import { kitGalleryAdmitted } from "../components/v3/kit/admission";
 
 // Brand 3.0 basic components (hub 07-brand/brand-3.0-1113/components-basic-spec.md, PROPOSED until Ron approves the
@@ -23,6 +24,9 @@ const SCOPE = 'html[data-brand="v2"][data-brand-v3]';
 const read = (path: string) => readFileSync(path, "utf8");
 const KIT_CSS = "public/brand/v3/components.css", GALLERY_CSS = "public/brand/v3/components-gallery.css";
 const PAGE = "src/app/m/settings/components/page.tsx";
+// Pages that adopt the kit before Ron's one-time gallery approval, each named with its decision.
+// Spec-Change: DECISIONS 2026-12-06 A3 follow-up + hub #347 (components-basic-spec §4.1 ImageField): 照片報修, behind photo_repair_v1 (OFF).
+const ADOPTERS = new Set(["src/components/v3/m/photo-repair/form.tsx", "public/brand/v3/photo-repair.css"]);
 const requireHere = createRequire(import.meta.url);
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   ["node_modules", ".next"].includes(entry.name) ? [] : entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
@@ -113,7 +117,7 @@ test("existing pages unchanged: no shared stylesheet list, page or component out
   const kitFiles = (path: string) => path.startsWith("src/components/v3/kit/") || path === PAGE || path === "src/i18n/lanes/brand-v3-kit.ts";
   const hits: string[] = [];
   for (const file of [...walk("src"), ...walk("public/brand")]) {
-    if (kitFiles(file) || /\.test\.tsx?$/.test(file) || !/\.(tsx?|css)$/.test(file)) continue;
+    if (kitFiles(file) || ADOPTERS.has(file) || /\.test\.tsx?$/.test(file) || !/\.(tsx?|css)$/.test(file)) continue;
     const text = read(file);
     if (file === "public/brand/v3/components.css" || file === GALLERY_CSS) continue;
     if (/\/brand\/v3\/components(-gallery)?\.css/.test(text)) hits.push(`${file}: links the kit stylesheet`);
@@ -445,10 +449,11 @@ test("§6.2 mounted keyboard: Tab and other focus moves never close the 復原 t
 
 // Spec-Change: MGT-169 R1-BILL (hub stories.md § MGT-169, b169-reviewed-edits.ts) adds a second reviewed /m layout
 // edit; the base is restored by reversing exactly both reviewed edits, each exactly once.
-test("§8 inherited /m layout: minus exactly the reviewed gallery and MGT-169 bills edits, the layout is byte-identical to its base", () => {
+test("§8 inherited /m layout: minus exactly the reviewed gallery, MGT-169 bills and B-074 quick-action edits, the layout is byte-identical to its base", () => {
   const current = read(KIT_LAYOUT_PATH);
   const base = execFileSync("git", ["show", `${KIT_LAYOUT_BASE}:${KIT_LAYOUT_PATH}`], { encoding: "utf8" });
-  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(current)), base);
+  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(withoutB074LayoutEdit(current))), base);
+  assert.throws(() => withoutB074LayoutEdit(base), /exactly once/);
   assert.throws(() => withoutKitGalleryLayoutEdit(base), /exactly once/);
   assert.throws(() => withoutKitGalleryLayoutEdit(current + KIT_LAYOUT_ANCHOR + KIT_LAYOUT_EDIT), /exactly once/);
   assert.throws(() => withoutB169LayoutEdit(base), /exactly once/);

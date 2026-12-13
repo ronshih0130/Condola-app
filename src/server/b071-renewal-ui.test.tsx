@@ -1,3 +1,4 @@
+import { withoutMgt172HostEdits } from "./mgt172-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -119,7 +120,7 @@ test('B-071 §6 real parent layout + page composition: renewal route isolated be
 test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout, lease page)', () => {
   for (const file of Object.keys(B071_HOST_EDITS)) {
     // Spec-Change: copy audit Ruling 3, Z2, Z9
-    const current = withoutCopyC2Edits(file, read(file));
+    const current = withoutCopyC2Edits(file, withoutMgt172HostEdits(file,read(file)));
     assert.equal(withoutB071HostEdits(file, current), base(file), file);
     for (const [, added] of B071_HOST_EDITS[file]) {
       assert.throws(() => withoutB071HostEdits(file, current.replace(added, '')), /exactly once/);
@@ -127,8 +128,11 @@ test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout,
     }
   }
   assert.deepEqual(Object.keys(B071_HOST_EDITS).sort(), [LAYOUT, LEASE_PAGE, PAGE].sort());
-  // Ordinary 新增租約 is untouched.
-  assert.equal(read('src/app/m/leases/new/page.tsx'), base('src/app/m/leases/new/page.tsx'));
+  // Spec-Change: UX review 12/07 (e), MGT-171-AC3 room-scoped wizard handoff. Only these two host edits are allowed.
+  const ordinary = withoutMgt172HostEdits("src/app/m/leases/new/page.tsx", read("src/app/m/leases/new/page.tsx"));
+  assert.equal(ordinary, base('src/app/m/leases/new/page.tsx')
+    .replace('Promise<{ error?: string }>', 'Promise<{ error?: string; roomId?: string }>')
+    .replace('rooms={rooms}', 'rooms={rooms}\n        initialRoomId={params.roomId}'));
 });
 
 /* ---------- MGT-130-AC1 entry and AC9 roles ---------- */
@@ -322,7 +326,8 @@ test('hub #234 (a): tenant 要續約, owner on 租金不降就交給管理方, n
   assert.doesNotMatch(out, /兩方都要續約：|<h2>接下來|建立續約租約<\/button>|新租金比現在低/);
   assert.doesNotMatch(render(state({ owners: [conditional] }, { canWrite: false })), /依屋主的規則/, 'P-ACC: no editor, no line');
   assert.doesNotMatch(render(state({ owners: [ownerRule] })), /依屋主的規則|新租金比現在低/, 'delegate_notify: no conditional lines');
-  assert.match(render(state({ owners: [conditional] }), 'en'), /Under the owner&#x27;s rule, it is left to the manager if the new rent is not lower than now\. Enter the new terms first\./);
+  // Spec-Change: copy audit E2
+  assert.match(render(state({ owners: [conditional] }), 'en'), /Under the owner&#x27;s rule, it is left to the property management company if the new rent is not lower than now\. Enter the new terms first\./);
 });
 
 test('hub #234 (b): saved new rent lower than now → owner stays 尚未決定; the approved line sits above 記下意向 / 在訊息問; no skip button; not lower → 依授權規則', () => {
@@ -543,7 +548,16 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
     const Wizard = compile(source, wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
     return renderToStaticMarkup(<Wizard {...props} {...extra} />);
   };
-  assert.equal(ssr(read('src/components/lease-wizard.tsx')), ssr(base('src/components/lease-wizard.tsx')), 'no renewal prop: byte-identical SSR');
+  // Spec-Change: UX review 12/07 (c) and step-8 summary; leave all other ordinary SSR bytes pinned.
+  const ordinary = ssr(base('src/components/lease-wizard.tsx'))
+    .replace('inputMode="decimal" placeholder="2" value="2"', 'inputMode="decimal" value="2"')
+    .replace('inputMode="numeric" placeholder="5" value="5"', 'inputMode="numeric" value="5"')
+    // Spec-Change: UX 12/07 follow-up — Design removes value-like placeholders (#485 follow-up)
+    // The historical source uses the current catalog, so retired keys render as their key names.
+    .replace('data-testid="term-months" inputMode="numeric" placeholder="i_ph_term"', 'data-testid="term-months" inputMode="numeric"')
+    .replace('data-testid="rent" inputMode="decimal" placeholder="i_ph_rent"', 'data-testid="rent" inputMode="decimal"')
+    .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td>12</td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
+  assert.equal(ssr(read('src/components/lease-wizard.tsx')), ordinary, 'no renewal prop: only the specified UX changes');
   const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
     rent: '18500', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} } });
   assert.match(out, new RegExp(`<input type="hidden" name="renewalHandoffId" value="${STAFF}"/>`));
@@ -552,4 +566,147 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
   assert.match(out, /data-testid="lease-room" disabled=""/);
   assert.match(out, /<input type="hidden" name="roomId" value="room-1"\/>/);
   assert.match(out, /<input type="hidden" name="tenantMode" value="contact-1"\/>/);
+});
+
+test('UX 12/07: lease wizard selects only a visible room passed by the room invite entry', () => {
+  const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: 'Synthetic', currency: 'TWD', baseRentMinor: 1200000, unitRooms: [], leases: [] }];
+  (globalThis as { React?: typeof React }).React = React;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  for (const initialRoomId of ['room-1', 'archived-or-unseen', undefined]) {
+    const out = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" initialRoomId={initialRoomId} />);
+    assert.match(out, initialRoomId === 'room-1' ? /<option value="room-1" selected="">/ : /<option value="" selected="">/);
+    assert.match(out, initialRoomId === 'room-1' ? /name="roomId" value="room-1"/ : /name="roomId" value=""/);
+  }
+  assert.match(read('src/app/m/leases/new/page.tsx'), /initialRoomId=\{params.roomId\}/);
+});
+
+test('UX 12/07: no lease wizard rendered field has a placeholder matching its value', () => {
+  (globalThis as { React?: typeof React }).React = React;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: 'Synthetic', currency: 'TWD', baseRentMinor: 1200000, unitRooms: [], leases: [] }];
+  const renewal = { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: 'Synthetic', start: '2027-01-01', months: '12',
+    rent: '12000', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} };
+  for (const seed of [undefined, renewal]) {
+    const out = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" renewal={seed} />);
+    for (const [field] of out.matchAll(/<(?:input|textarea)\b[^>]*>/g)) {
+      const ph = /placeholder="([^"]*)"/.exec(field)?.[1];
+      const value = /value="([^"]*)"/.exec(field)?.[1];
+      if (ph !== undefined) assert.notEqual(ph, value, field);
+    }
+  }
+});
+
+test('UX 12/07 follow-up: lease wizard terms step omits value-like placeholders', () => {
+  (globalThis as { React?: typeof React }).React = React;
+  let stateIndex = 0;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), {
+    ...wizardMocks([]),
+    react: { ...React, useState: (initial: unknown) => React.useState(++stateIndex === 3 ? 3 : initial) },
+  }, 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  const out = renderToStaticMarkup(<Wizard rooms={[]} tenants={[]} firmLocale="zh-TW" />);
+  assert.doesNotMatch(out, /placeholder="(?:松德路|台北市|松山區|100|12000|6\.00|12)"/);
+  for (const testid of ['term-months', 'rent']) {
+    const field = out.match(new RegExp(`<input[^>]*data-testid="${testid}"[^>]*>`))?.[0];
+    assert.ok(field, testid);
+    assert.doesNotMatch(field, /\bplaceholder=/, testid);
+  }
+});
+
+test('UX 12/07: confirmation displays the agreed dates, term, due day and language with existing labels', () => {
+  (globalThis as { React?: typeof React }).React = React;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: 'Synthetic', currency: 'TWD', baseRentMinor: 1200000, unitRooms: [], leases: [] }];
+  const renewal = { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: 'Synthetic', start: '2026-12-16', months: '12',
+    rent: '12000', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} };
+  const out = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" renewal={renewal} />);
+  for (const [label, value] of [['起租日', '2026年12月16日'], ['到期日', '2027年12月15日'], ['租期（月）', '12'], ['每月繳租日', '5'], ['合約範本語言', '繁體中文']]) {
+    assert.ok(out.includes(`<td>${label}</td><td>${value}</td>`), label);
+  }
+});
+
+test('MGT-130 R2: a valid lower-rent comparison gives a save fingerprint without changing readiness', async () => {
+  const calls: string[] = [];
+  const ui = termsUi({ ready: false, proposalSavable: true, owners: [{ partyKey: OWNER, revision: 0, choice: 'undecided', rule: 'delegate_unless_lower' }] }, calls);
+  const check = ui.compareRenewalTermsFor as (s: unknown, i: () => unknown) => Promise<unknown>;
+  const inputs = { startDate: '2027-01-01', months: '12', rent: '17000', dueDay: '5', depositMonths: '2' };
+  assert.deepEqual(await check({}, () => ({ leaseId: LEASE, inputs, depositReason: '', base: { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` } })),
+    { status: 'not_ready', fingerprint: 'fp-rev0', reason: 'owner', ruleOwners: [OWNER] });
+  assert.deepEqual(calls, ['compare']);
+});
+
+// Spec-Change: MGT-172 AC3/AC4. Existing options only; omitted prefill keeps the existing SSR pin.
+test("MGT-172 wizard preselects admitted room and existing tenant",()=>{
+  (globalThis as {React?:typeof React}).React=React;
+  const Wizard=compile(read("src/components/lease-wizard.tsx"),wizardMocks([]),"src/components").LeaseWizard as React.FC<Record<string,unknown>>;
+  const props={rooms:[{id:"room-1",label:"A",unitLabel:"2F",propertyName:"Synthetic",currency:"TWD",baseRentMinor:1200000,unitRooms:[],leases:[]}],
+    tenants:[{id:"contact-1",name:"Synthetic",email:null,phone:null}],firmLocale:"zh-TW"};
+  const out=renderToStaticMarkup(<Wizard {...props} initialRoomId="room-1" initialTenantId="contact-1"/>);
+  assert.match(out,/name="tenantMode" value="contact-1"/);
+  assert.match(out,/name="roomId" value="room-1"/);
+  const invalid=renderToStaticMarkup(<Wizard {...props} initialRoomId="not-listed" initialTenantId="contact-1"/>);
+  assert.match(invalid,/name="tenantMode" value="new"/);
+});
+
+// MGT-172 AC6/7/8/9 and Rule 6: simulate the actual wizard hooks at step 8.
+// Keep the original SSR OFF comparison above unchanged.
+test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one AC24 refusal",async()=>{
+  const {makeT}=await import("../i18n");
+  const {parseSigningForm}=await import("./esign/send-form-input");
+  const {PDFDocument}=await import("pdf-lib");
+  const doc=await PDFDocument.create();doc.addPage();
+  const bytes=await doc.save(), file=new File([Buffer.from(bytes)],"fixture.pdf");
+  const source=read("src/components/lease-wizard.tsx");
+  const room={id:"room-1",label:"A",unitLabel:"2F",propertyName:"Synthetic",currency:"TWD",baseRentMinor:1200000,unitRooms:[],leases:[]};
+  const config=({on=true,withFile=true,pair="",joined=false,hasEmail=false,newTenant=false,reason,sourceOverride=source}:{
+    on?:boolean;withFile?:boolean;pair?:string;joined?:boolean;hasEmail?:boolean;newTenant?:boolean;reason?:"owner";sourceOverride?:string;
+  }={})=>{
+    const hookNames=[...sourceOverride.matchAll(/const \[(\w+),\s*\w+\] = useState(?:<[^\n]*?>)?\(/g)].map(m=>m[1]);
+    let index=0, calls=0;
+    let posted:FormData|undefined;
+    let invoke:((p:unknown,f:FormData)=>Promise<unknown>)|undefined;
+    const tenantId=newTenant?"wizard:tenant":"22222222-2222-4222-8222-222222222222";
+    const company="11111111-1111-4111-8111-111111111111";
+    const data={organization:{name:"測試公司",timezone:"Asia/Taipei",firm_kind:"firm",created_by:company,today:"2026-12-07",maximum:"2027-01-06"},
+      companySigners:[{id:company,name:"測試管理員"}],defaultCompanySigner:company,tenants:[{contactId:tenantId,name:"測試租客",joined}],owners:[],ownerOption:false,onlineSendBlocked:false};
+    const values:Record<string,unknown>={step:8,submitReady:true,tenant:"測試租客",tenantEmail:hasEmail?"fixture@example.invalid":"",
+      rent:"12000",months:"12",start:"2026-12-16",depositPolicy:{regionalEnabled:false,ruleId:null,maxMonths:null,enforcement:null},policyLoading:false,
+      signingFile:withFile?file:null,signingData:data,signingPair:pair,signingCompany:company,signingDate:data.organization.maximum,signingForeign:[tenantId]};
+    const Wizard=compile(sourceOverride,{
+      ...wizardMocks([]),
+      react:{...React,useState:(initial:unknown)=>{const key=hookNames[index++];return [key in values?values[key]:initial,()=>{}];},
+        useRef:(initial:unknown)=>({current:initial}),useMemo:(fn:()=>unknown)=>fn(),useEffect:()=>{},
+        useActionState:(action:typeof invoke)=>{invoke=action;return [reason?{error:"errors.leaseFailed",signingRefusal:reason}:{error:""},()=>{},false];}},
+      "./locale":{useLocale:()=>"zh-TW",useT:()=>makeT("zh-TW")},
+      "@/server/actions":{actionCreateLease:async(_prev:unknown,form:FormData)=>{calls++;posted=form;return {error:""};}},
+    },"src/components").LeaseWizard as React.FC<Record<string,unknown>>;
+    const out=renderToStaticMarkup(<Wizard rooms={[room]} tenants={newTenant?[]:[{id:tenantId,name:"測試租客",phone:null,email:hasEmail?"fixture@example.invalid":null}]}
+      initialRoomId={room.id} initialTenantId={newTenant?undefined:tenantId} firmLocale="zh-TW" wizardSigningOn={on}/>);
+    return {out,submit:()=>invoke!({error:""},new FormData()),calls:()=>calls,posted:()=>posted};
+  };
+  const offBase=execFileSync("git",["show","3273ca68095eaf347a17a0af5a3318397647c51f:src/components/lease-wizard.tsx"],{encoding:"utf8"});
+  assert.equal(config({on:false,withFile:false}).out,config({on:false,withFile:false,sourceOverride:offBase}).out);
+  for(const newTenant of [true,false]) for(const hasEmail of [true,false]) {
+    const {out}=config({newTenant,hasEmail,pair:"company_tenant"});
+    assert.match(out,/data-testid="wizard-signing"/);
+    assert.ok(out.includes(hasEmail?"建立後，系統會寄邀請給租客，租客點開即可加入並簽署。":"建立後，請在租約頁複製連結，用 LINE 傳給租客。"));
+  }
+  assert.match(config({joined:true,pair:"company_tenant"}).out,/建立後，系統會通知租客簽署。/);
+  const none=config({withFile:false});
+  assert.match(none.out,/租約檔案/);
+  assert.doesNotMatch(none.out,/建立後，系統會|建立後，請在租約頁|簽約方式/);
+  assert.doesNotMatch(none.out,/data-testid="submit-lease"[^>]*disabled/);
+  await none.submit();assert.equal(none.calls(),1);assert.equal(none.posted()!.has("pdf"),false);
+  const noPair=config();
+  assert.match(noPair.out,/data-testid="submit-lease"[^>]*disabled/);
+  assert.match(noPair.out,/請先選擇簽約方式/);
+  await noPair.submit();assert.equal(noPair.calls(),0);
+  const ready=config({newTenant:true,pair:"company_tenant"});
+  await ready.submit();assert.equal(ready.calls(),1);
+  const input=await parseSigningForm(ready.posted()!);
+  assert.deepEqual(input.pdf,bytes);assert.deepEqual(input.foreign,["wizard:tenant"]);
+  const refused=config({pair:"owner_tenant",reason:"owner"});
+  const sentence="此租約尚無屋主，無法送出簽署。請先在租約中加入屋主。";
+  assert.equal(refused.out.split(sentence).length-1,1);
+  assert.ok(refused.out.indexOf(sentence)>refused.out.indexOf('data-testid="submit-lease"'));
+  await refused.submit();assert.equal(refused.calls(),0);
 });

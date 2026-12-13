@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { PAY_CONFIRM_SQL, type PayConfirmPanel } from "./b057-pay-confirm";
-import { MoneyLoading, PayConfirmDrawer } from "../components/v3/m/money/confirm-panel";
+import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
 import { dictionary } from "../i18n";
 import { formatDate } from "./format";
 import type { Session } from "./types";
@@ -39,8 +39,9 @@ test("S4 panel (R10-PAY-SHOT-PANEL, D2 = A): title, read-only 金額 / 繳款日
   assert.match(html, /NT\$12,000/);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   const inputs = [...html.matchAll(/<input [^>]*>/g)].map(m => m[0]);
-  assert.deepEqual(inputs.map(i => i.match(/name="([^"]+)"/)?.[1]), ["paymentId", "returnTo"], "no editable field and no proxyOwnerConfirmed (D2/D3)");
+  assert.deepEqual(inputs.map(i => i.match(/name="([^"]+)"/)?.[1]), ["paymentId", "confirmPanel", "returnTo"], "no editable field and no proxyOwnerConfirmed (D2/D3)");
   assert.ok(inputs.every(i => /type="hidden"/.test(i)));
+  assert.match(html, /name="confirmPanel" value="1"/); // Spec-Change: MGT-169-AC6 Deposit Q6, refusal stays in drawer.
   assert.match(html, /name="returnTo" value="\/m\/payments\?month=2026-11&amp;tab=yours"/);
   assert.ok(anchors(html).some(([href, label]) => href === "/m/payments?month=2026-11&tab=yours" && label === "取消"), "cancel keeps the page (AC5)");
   for (const word of ["收款日期", "確認已收到", "代屋主"]) assert.ok(!html.includes(word), word);
@@ -61,17 +62,19 @@ test("S4 states: already confirmed (no button), read error with retry inside the
   assert.ok(forbidden.includes("你沒有查看此頁的權限")); assert.doesNotMatch(forbidden, /<form|btn pri/);
   assert.doesNotMatch(renderToStaticMarkup(<MoneyLoading label="x" />).replace(/<[^>]+>/g, ""), /NT\$|\d/);
 });
-test("S4 reader SQL: a tenant-portal report of this organisation only; the reader never writes; actionConfirmPayment and confirmPayment are unchanged", () => {
+test("S4 reader SQL: a tenant-portal report of this organisation only; the reader never writes; payment writers unchanged outside approved J3.2 C deltas", () => {
   assert.match(PAY_CONFIRM_SQL, /WHERE p\.org_id = \$1 AND p\.id = \$2 AND p\.source = 'tenant_portal'/);
   const reader = read("src/server/b057-pay-confirm.ts");
   assert.doesNotMatch(reader, /\b(INSERT|UPDATE|DELETE)\b/); assert.match(reader, /readOnly: true/);
   const slice = (s: string, from: string, to: string) => s.slice(s.indexOf(from), s.indexOf(to, s.indexOf(from)));
-  assert.equal(slice(read("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"),
-    slice(onMain("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"));
-  assert.equal(slice(read("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"),
-    slice(onMain("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"));
+  // Spec-Change: hub 70bb7a3f stories.md MGT-120-AC9…AC11 approves changes in confirmPayment
+  // and actionConfirmPayment. F1's behavioral tests cover the changed writer; rejection stays pinned.
+  assert.equal(slice(read("src/server/actions.ts"), "export async function actionRejectPayment", "export async function actionImportCsv"),
+    slice(onMain("src/server/actions.ts"), "export async function actionRejectPayment", "export async function actionImportCsv"));
   for (const file of ["src/server/b057-pay-confirm.ts", "src/components/v3/m/money/confirm-panel.tsx", "src/components/v3/m/money/page.tsx"])
-    assert.doesNotMatch(read(file), /TWILIO|sendSms|sendEmail|queueDemoNotice|proxyOwnerConfirmed/i, file);
+    assert.doesNotMatch(read(file), /TWILIO|sendSms|sendEmail|queueDemoNotice/i, file);
+  assert.doesNotMatch(reader, /proxyOwnerConfirmed/); // no client mode in the reader
+
 });
 
 function compile(source: string, mocks: Record<string, unknown>) {
@@ -101,11 +104,12 @@ test("money month page flag OFF: exactly main's page (same reads and MoneyPage p
       "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
       "./money": { MoneyPage: (props: Record<string, unknown>) => { trace.push(["page", Object.keys(props).sort()]); return <main>{props.panel as React.ReactNode}</main>; } },
       "../../../../server/actions": { actionConfirmPayment: "/confirm" },
+      "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("no visible leases or proxy toast") },
       "../../../../server/b057-pay-confirm": { brandPayConfirm: async (_s: Session, p: string) => { trace.push(["panel", p]); return { state: "not_found" }; } },
       "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { trace.push("flag"); return flag; } },
       "../../../../server/errors": { FlowError },
       "../../../../server/repair-rules": { isUuid: () => true },
-      "./confirm-panel": { MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
+      "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
       "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
       // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
       "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },

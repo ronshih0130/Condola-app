@@ -36,6 +36,36 @@ npm run test:e2e
 
 Playwright covers the three try-out tasks in zh-TW and English, plus the phone-width manager shell, the rent-only LINE notice, empty forms, and the lease-signed checklist. It signs in through `/login`.
 
+## Adding a test
+
+Every test under `src/` or `scripts/` must be auto-collected or explicitly
+listed. Auto-collected tests are appended in path order after explicit entries.
+
+- `src/**/*.integration.test.{ts,tsx}` runs as one serial RLS batch after the
+  explicit `after-base` batches. Both shard planners include it.
+- Other `src/**/*.test.tsx` files run in unit chunk `05`.
+- Other `src/**/*.test.{ts,mjs}` and `scripts/**/*.test.{ts,mjs}` files run in
+  unit chunk `01`. An `.integration.test.*` name outside the RLS pattern is an error.
+
+Browser-launching tests belong only in `unit/05`, which runs one file at a time.
+List a browser test named `.test.ts` explicitly in `unit/05`.
+
+Add a list entry only to override the default phase, chunk, prefix, or order.
+Use a uniquely named `*.txt` under `tests/lists/` with the target's existing
+command prefix on the first line and one repo-relative test path per line after
+that. Manifest names sort lexically and paths retain their listed order.
+CI runs only `src/server/id-worker.integration.test.ts` through `test:worker`.
+Keep that file out of the unit and RLS manifests. Record existing tests outside
+CI by exact path in `tests/lists/not-in-ci.txt` with a `#` comment for each reason.
+Other paths mentioned in `package.json` scripts follow the default collection
+rules. Duplicate list entries, missing files, symlinks under `src/` or `scripts/`,
+invalid prefixes, and unsupported `.test.*` paths fail early.
+
+Inspect without running tests: `npm run -s test:unit -- --list`,
+`npm run -s test:rls -- --list`, and `npm run -s test:rls:b021-base -- --list`.
+The unit runner still runs all chunks even after test failures; the full RLS
+chain stops on its first failing invocation.
+
 ## Where the design lives
 
 Swap these without hunting through pages:

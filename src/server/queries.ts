@@ -1,3 +1,4 @@
+import { propertyOccupancySql } from "./property-occupancy";
 import { ownerPropertyScope, ownerStatementScope } from "./owner-scope";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import { customRolesAdmitted, customRolesEnabledOn, customAuthorityAllowsOn, requireEffectivePerm, maskContactFields, resolveCustomRoleSession } from "./b017-custom-role-governance";
@@ -246,24 +247,10 @@ type PropertyListRow = {
 
 const PROPERTY_LIST_SQL = `SELECT p.id::text, p.name, coalesce(p.address_display,'') AS address_display, p.currency,
               p.default_rental_mode::text AS rental_mode,
-              (
-                (SELECT count(*) FROM rooms r JOIN units u ON u.id = r.unit_id
-                  WHERE u.property_id = p.id AND r.archived_at IS NULL AND u.archived_at IS NULL AND u.rental_mode = 'by_room')
-                + (SELECT count(*) FROM units u
-                    WHERE u.property_id = p.id AND u.archived_at IS NULL AND u.rental_mode = 'whole_unit')
-              )::text AS rooms,
-              (
-                (SELECT count(DISTINCT l.target_room_id) FROM leases l
-                   JOIN rooms r ON r.id = l.target_room_id
-                   JOIN units u ON u.id = r.unit_id
-                  WHERE l.property_id = p.id AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
-                + (SELECT count(DISTINCT l.target_unit_id) FROM leases l
-                    JOIN units u ON u.id = l.target_unit_id
-                   WHERE l.property_id = p.id AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit')
-              )::text AS occupied,
+              occupancy.rooms::text AS rooms, occupancy.occupied::text AS occupied,
               (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id
                 WHERE po.property_id = p.id AND po.is_primary LIMIT 1) AS owner_name
-         FROM properties p
+         FROM properties p CROSS JOIN LATERAL (${propertyOccupancySql("p.org_id", "p.id")}) occupancy
         WHERE p.org_id = $1 AND p.archived_at IS NULL
           ${propertySearchSql()}
         ORDER BY p.created_at, p.id`;
@@ -323,7 +310,9 @@ export async function searchProperties(session: Session, raw?: { q?: string; pag
   return { ...result, q: parsed.q, page: parsed.page };
 }
 
-export async function propertyDetail(session: Session, id: string) {
+const ASSIGNED_VENDOR_JOIN = "\n         LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id";
+
+export async function propertyDetail(session: Session, id: string, brandV3 = false) {
   session = await guardEffectiveSession(session, "props.view");
   await admitCustomRead(session, "props.view");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "props.view", async () => {
@@ -393,15 +382,15 @@ export async function propertyDetail(session: Session, id: string) {
     }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text,
-              coalesce(r.label, u.label, '') AS place, t.vendor_name,
+              coalesce(r.label, u.label, '') AS place, ${brandV3 ? "vc.display_name AS vendor_name" : "t.vendor_name"},
               t.scheduled_on::text, t.completed_on::text, t.final_cost_minor::text AS final_cost, t.currency
          FROM maintenance_tickets t
          LEFT JOIN units u ON u.id = t.unit_id
-         LEFT JOIN rooms r ON r.id = t.room_id
-        WHERE t.property_id = $1
+         LEFT JOIN rooms r ON r.id = t.room_id${brandV3 ? ASSIGNED_VENDOR_JOIN : ""}
+        WHERE t.property_id = $1${brandV3 ? " AND t.org_id = $2" : ""}
         ORDER BY t.created_at DESC
         LIMIT 50`,
-      [id],
+      brandV3 ? [id, session.orgId] : [id],
     );
     const wholes = await many<{ id: string; label: string; base_rent_minor: string }>(
       client,
@@ -1102,6 +1091,7 @@ export async function statementDetail(session: Session, id: string) {
       currency: string;
       opening: string;
       rent: string;
+      directRent: string | null;
       other: string;
       fee: string;
       expenses: string;
@@ -1112,6 +1102,7 @@ export async function statementDetail(session: Session, id: string) {
       client,
       `SELECT s.id::text, c.display_name AS owner_name, s.period_start::text, s.period_end::text, s.currency,
               s.opening_balance_minor::text AS opening, s.rent_received_minor::text AS rent,
+              s.direct_rent_minor::text AS "directRent",
               s.other_income_minor::text AS other, s.management_fee_minor::text AS fee,
               s.expenses_minor::text AS expenses, s.payouts_minor::text AS payouts,
               s.closing_balance_minor::text AS closing, s.status::text
@@ -1233,6 +1224,7 @@ export async function listTicketFilters(session: Session) {
 export async function listTickets(
   session: Session,
   filters: { propertyId?: string | null; unitId?: string | null; roomId?: string | null } = {},
+  brandV3 = false,
 ) {
   session = await guardEffectiveSession(session, "tickets.update");
   await admitCustomRead(session, "tickets.update");
@@ -1255,11 +1247,11 @@ export async function listTickets(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text, t.priority::text,
               p.name || coalesce(' ' || r.label, '') AS place, t.property_id::text,
-              t.vendor_name, t.scheduled_on::text, t.completed_on::text,
+              ${brandV3 ? "vc.display_name AS vendor_name" : "t.vendor_name"}, t.scheduled_on::text, t.completed_on::text,
               t.final_cost_minor::text AS final_cost, t.currency
          FROM maintenance_tickets t
          JOIN properties p ON p.id = t.property_id
-         LEFT JOIN rooms r ON r.id = t.room_id
+         LEFT JOIN rooms r ON r.id = t.room_id${brandV3 ? ASSIGNED_VENDOR_JOIN : ""}
         WHERE t.org_id = $1
           AND ($2::uuid IS NULL OR t.property_id = $2)
           AND ($3::uuid IS NULL OR t.unit_id = $3)
@@ -1271,7 +1263,7 @@ export async function listTickets(
 }
 
 /** Recent repairs for one room, or for a whole unit that has no rooms. */
-export async function spaceRepairs(session: Session, target: { roomId: string } | { unitId: string }) {
+export async function spaceRepairs(session: Session, target: { roomId: string } | { unitId: string }, brandV3 = false) {
   session = await guardEffectiveSession(session, "tickets.update");
   await admitCustomRead(session, "tickets.update");
   const roomId = "roomId" in target ? target.roomId : null;
@@ -1286,10 +1278,10 @@ export async function spaceRepairs(session: Session, target: { roomId: string } 
       currency: string;
     }>(
       client,
-      `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.vendor_name,
+      `SELECT t.id::text, t.ticket_number::text AS number, t.title, ${brandV3 ? "vc.display_name AS vendor_name" : "t.vendor_name"},
               t.final_cost_minor::text AS final_cost, coalesce(t.currency, p.currency) AS currency
          FROM maintenance_tickets t
-         JOIN properties p ON p.id = t.property_id
+         JOIN properties p ON p.id = t.property_id${brandV3 ? ASSIGNED_VENDOR_JOIN : ""}
         WHERE t.org_id = $1
           AND ($2::uuid IS NULL OR t.room_id = $2)
           AND ($3::uuid IS NULL OR (t.unit_id = $3 AND t.room_id IS NULL))
@@ -1315,7 +1307,7 @@ export async function tenantRepairs(session: Session, leaseId: string) {
   );
 }
 
-export async function ticketDetail(session: Session, ticketId: string) {
+export async function ticketDetail(session: Session, ticketId: string, includeAssignedVendor = false) {
   session = await guardEffectiveSession(session, "tickets.update");
   await admitCustomRead(session, "tickets.update");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "tickets.update", async () => {
@@ -1332,6 +1324,7 @@ export async function ticketDetail(session: Session, ticketId: string) {
       currency: string | null;
       property_currency: string;
       vendor_name: string | null;
+      assigned_vendor_name?: string | null;
       estimated_cost: string | null;
       final_cost: string | null;
       cost_bearer: string;
@@ -1343,14 +1336,14 @@ export async function ticketDetail(session: Session, ticketId: string) {
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.description, t.status::text, t.category::text,
               p.name || coalesce(' ' || r.label, '') AS place, t.property_id::text, p.name AS property_name,
-              t.currency, p.currency AS property_currency, t.vendor_name,
+              t.currency, p.currency AS property_currency, ${includeAssignedVendor ? "NULL::text AS vendor_name, vc.display_name AS assigned_vendor_name" : "t.vendor_name"},
               t.estimated_cost_minor::text AS estimated_cost, t.final_cost_minor::text AS final_cost,
               t.cost_bearer::text, t.scheduled_on::text, t.completed_on::text, t.expense_id::text,
               e.status::text AS expense_status
          FROM maintenance_tickets t
          JOIN properties p ON p.id = t.property_id
          LEFT JOIN rooms r ON r.id = t.room_id
-         LEFT JOIN expenses e ON e.id = t.expense_id AND e.org_id = t.org_id
+         LEFT JOIN expenses e ON e.id = t.expense_id AND e.org_id = t.org_id${includeAssignedVendor ? ASSIGNED_VENDOR_JOIN : ""}
         WHERE t.id = $1 AND t.org_id = $2`,
       [ticketId, session.orgId],
     );
@@ -1990,6 +1983,7 @@ export async function statementPdfSource(session: Session, id: string) {
       currency: string;
       opening: string;
       rent: string;
+      directRent: string | null;
       other: string;
       fee: string;
       expenses: string;
@@ -2000,6 +1994,7 @@ export async function statementPdfSource(session: Session, id: string) {
       `SELECT s.id::text AS id, s.org_id::text AS "orgId", c.display_name AS "ownerName",
               s.period_start::text AS "periodStart", s.period_end::text AS "periodEnd", s.currency,
               s.opening_balance_minor::text AS opening, s.rent_received_minor::text AS rent,
+              s.direct_rent_minor::text AS "directRent",
               s.other_income_minor::text AS other, s.management_fee_minor::text AS fee,
               s.expenses_minor::text AS expenses, s.payouts_minor::text AS payouts,
               s.closing_balance_minor::text AS closing

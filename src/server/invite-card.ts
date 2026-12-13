@@ -1,9 +1,14 @@
 import type { Client } from "pg";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
-import { tx } from "./db";
+import { svc, tx } from "./db";
 import { can } from "./perms";
 import { mintedLoginEmail, portalLoginReady } from "./portal-invite";
-import { portalResendEnabled } from "./portal-resend";
+import { assertCurrentArchiveCaller } from "./record-archive-caller";
+import { TENANTS_ADMISSION_SQL } from "./b3-tenants";
+import { roomInviteTargetSql } from "./portal-tenant-gate";
+import { roomInviteEnabledForOrg } from "./room-invite";
+import { readCreateSigningCardFacts, type CreateDeliveryState } from "./esign/create-signing-state";
+import { portalResendControl, portalResendEnabled } from "./portal-resend";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../lib/invite-mask";
 import { sameId } from "../lib/portal-page";
 import type { Session } from "./types";
@@ -30,36 +35,42 @@ export type InviteCardData =
       to: string;
       channel: "email" | "phone" | null;
       resend: { sourceId: string; company: string; used: boolean } | null;
+      delivery?: CreateDeliveryState;
     };
 export type TenantInviteCard = { contactId: string; name: string; role: "primary" | "co_tenant"; data: Exclude<InviteCardData, { state: "joined" }> };
 
 type Pending = {
-  id: string; kind: string; lease_id: string | null; email: string | null; phone_e164: string | null; created_at: Date; company: string; place: string | null;
+  id: string; kind: string; lease_id: string | null; target_room_id:string|null; target_unit_id:string|null; email: string | null; phone_e164: string | null; created_at: Date; company: string; place: string | null;
 };
-type Read = { userId: string | null; pending: Pending | null; used: boolean | null };
+type Read = { userId: string | null; pending: Pending | null; used: boolean | null; joined?:boolean; delivery?:CreateDeliveryState };
 
 function allowed(session: Session) {
   return session.kind === "staff" && ["admin", "manager"].includes(session.role ?? "") && can(session, "leases.edit");
 }
 
+// Shared single live contact invitation (MGT-160 / MGT-174).
+export const LIVE_CONTACT_INVITE_SQL = "i.status = 'pending' AND i.kind IN ('owner', 'tenant') AND i.expires_at > now()";
 /** The writer's contact-wide pending read (portal-invite.ts), without its row lock, plus the display place. */
-async function readOn(client: Client, session: Session, contact: { id: string; user_id: string | null }): Promise<Read> {
+async function readOn(client: Client, session: Session, contact: { id: string; user_id: string | null }, tenantCard = false): Promise<Read> {
   const pending = (await client.query<Pending>(
-    `SELECT i.id::text, i.kind::text, i.lease_id::text AS lease_id, i.email::text AS email, i.phone_e164,
+    `SELECT i.id::text, i.kind::text, i.lease_id::text AS lease_id, i.target_room_id::text, i.target_unit_id::text, i.email::text AS email, i.phone_e164,
             i.created_at, o.name AS company,
             CASE i.kind
-              WHEN 'tenant' THEN (SELECT p.name || ' ' || u.label || coalesce(' ' || r.label, '')
+              WHEN 'tenant' THEN coalesce((SELECT p.name || ' ' || u.label || coalesce(' ' || r.label, '')
                                     FROM leases l JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
                                     JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
                                     LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
-                                   WHERE l.id = i.lease_id AND l.org_id = i.org_id)
+                                   WHERE l.id = i.lease_id AND l.org_id = i.org_id),
+                 (SELECT concat_ws(' ',p.name,u.label,r.label)
+                   FROM units u JOIN properties p ON p.org_id=u.org_id AND p.id=u.property_id
+                   LEFT JOIN rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.id=i.target_room_id
+                   WHERE u.org_id=i.org_id AND (u.id=i.target_unit_id OR r.id IS NOT NULL)))
               WHEN 'owner' THEN (SELECT string_agg(p.name, '、' ORDER BY p.name, p.id)
                                    FROM property_owners po JOIN properties p ON p.id = po.property_id AND p.org_id = po.org_id
                                   WHERE po.owner_contact_id = i.contact_id AND po.org_id = i.org_id AND p.archived_at IS NULL)
             END AS place
        FROM invitations i JOIN organizations o ON o.id = i.org_id
-      WHERE i.org_id = $1 AND i.contact_id = $2 AND i.status = 'pending'
-        AND i.kind IN ('owner', 'tenant') AND i.expires_at > now()
+      WHERE i.org_id = $1 AND i.contact_id = $2 AND ${LIVE_CONTACT_INVITE_SQL}
       ORDER BY i.created_at DESC, i.id LIMIT 1`,
     [session.orgId, contact.id],
   )).rows[0] ?? null;
@@ -67,16 +78,22 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
   if (pending && await portalResendEnabled(client, session.orgId)) {
     used = (await client.query<{ used: boolean }>(`SELECT app.b005_resend_used($1, $2) AS used`, [session.orgId, pending.id])).rows[0]?.used === true;
   }
-  return { userId: contact.user_id, pending, used };
+  const facts = tenantCard
+    ? await readCreateSigningCardFacts(session,contact.id,pending?.id) : null;
+  return { userId: contact.user_id, pending, used,
+    ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
 }
 
-async function decide(read: Read, kind: "owner" | "tenant", contactId: string, leaseId?: string): Promise<InviteCardData> {
+async function decide(read: Read, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
   const { pending, used } = read;
-  if (!pending) return (await portalLoginReady(read.userId)) ? { state: "joined" } : { state: "none" };
-  const mine = pending.kind === kind && (kind === "owner" || sameId(pending.lease_id ?? "", leaseId ?? ""));
+  if (!pending) return (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" } : { state: "none" };
+  const mine = pending.kind === kind && (kind === "owner" || (targetId ? !pending.lease_id && sameId(pending.target_room_id ?? pending.target_unit_id ?? "", targetId) : !!leaseId && sameId(pending.lease_id ?? "", leaseId)));
   if (!mine) {
     const role = pending.kind === "owner" ? "owner" : "tenant";
-    const href = role === "owner" ? `/m/owners/${contactId}` : `/m/leases/${pending.lease_id ?? ""}`;
+    const href = role === "owner" ? `/m/owners/${contactId}`
+      : pending.target_room_id ? `/m/rooms/${pending.target_room_id}`
+      : pending.target_unit_id ? `/m/units/${pending.target_unit_id}`
+      : `/m/leases/${pending.lease_id ?? ""}`;
     return { state: "elsewhere", role, place: pending.place ?? "", href };
   }
   const email = (pending.email ?? "").trim();
@@ -91,6 +108,7 @@ async function decide(read: Read, kind: "owner" | "tenant", contactId: string, l
     to: channel === "email" ? maskInviteEmail(email) : channel === "phone" ? maskInvitePhone(phone) : "",
     channel,
     resend: used === null ? null : { sourceId: pending.id, company: pending.company, used },
+    ...(read.delivery ? {delivery:read.delivery} : {}),
   };
 }
 
@@ -117,6 +135,7 @@ export async function inviteCardV3(session: Session, input: { kind: "owner"; con
 export async function leaseInviteCardsV3(session: Session, leaseId: string): Promise<TenantInviteCard[] | null> {
   if (!allowed(session)) return null;
   session = await guardEffectiveSession(session, "leases.edit");
+  const roomInvite = await roomInviteEnabledForOrg(session.orgId);
   const reads = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
     const parties = (await client.query<{ id: string; user_id: string | null; name: string; role: "primary" | "co_tenant" }>(
       `SELECT c.id::text, c.user_id::text AS user_id, c.display_name AS name, lp.role::text AS role
@@ -127,7 +146,7 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
       [session.orgId, leaseId],
     )).rows;
     const out: Array<{ party: (typeof parties)[number]; read: Read }> = [];
-    for (const party of parties) out.push({ party, read: await readOn(client, session, party) });
+    for (const party of parties) out.push({ party, read: await readOn(client, session, party, roomInvite) });
     return out;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
   const cards: TenantInviteCard[] = [];
@@ -136,4 +155,85 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
     if (data.state !== "joined") cards.push({ contactId: party.id, name: party.name, role: party.role, data });
   }
   return cards;
+}
+
+export type TenantPageInvite = {data: InviteCardData; leaseId?: string; targetId?: string; place?: string; associationDate?: string | null};
+
+// Match OVERVIEW_LEASE_IDS_SQL and the MGT-175 history lateral's admitted party scope.
+export const tenantHistoryPartySql = (directory: boolean) => `(lp.role='primary' OR (${directory} AND lp.role='co_tenant'))`;
+
+// overview-rules.ts formerTenantLease/currentRoomAssociation: take the latest
+// move-out across ALL scoped former leases, not the lease ordered by start_date.
+export const tenantRoomAssociationSql = (directory: boolean) => `
+      WITH former AS (
+        SELECT max(coalesce(l.moved_out_on,l.terminated_on,l.end_date)) AS ended_on
+        FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id
+        WHERE l.org_id=$1 AND lp.contact_id=$2 AND ${tenantHistoryPartySql(directory)} AND l.status IN ('ended','terminated')
+      ), targets AS (
+        SELECT coalesce(r.id,u.id) AS id, u.id AS unit_id, r.id AS room_id,
+          concat_ws(' ',p.name,u.label,r.label) AS place
+        FROM units u JOIN properties p ON p.org_id=u.org_id AND p.id=u.property_id
+        LEFT JOIN rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.archived_at IS NULL AND u.rental_mode='by_room'
+        WHERE u.org_id=$1 AND u.archived_at IS NULL AND p.archived_at IS NULL
+          AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND l.status NOT IN ('ended','terminated','cancelled')
+            AND (l.target_room_id=r.id OR l.target_unit_id=u.id OR (r.id IS NULL AND l.unit_id=u.id)))
+      ), associations AS (
+        SELECT t.id,t.place,i.created_at AS at
+        FROM invitations i JOIN targets t ON t.id=coalesce(i.target_room_id,i.target_unit_id)
+        WHERE i.org_id=$1 AND i.contact_id=$2 AND i.kind='tenant' AND ${roomInviteTargetSql("i")}
+        UNION ALL
+        SELECT t.id,t.place,b.bound_at FROM app.unit_bindings b
+        JOIN targets t ON t.unit_id=b.unit_id AND (b.room_id=t.room_id OR (b.room_id IS NULL AND t.room_id IS NULL))
+        JOIN contacts c ON c.org_id=b.org_id AND c.id=b.contact_id AND c.user_id=b.user_id
+        WHERE b.org_id=$1 AND b.contact_id=$2 AND b.status='pending'
+        UNION ALL
+        SELECT t.id,t.place,NULL::timestamptz FROM targets t
+        CROSS JOIN LATERAL app.mgt172_unit_qr_joined($1,t.unit_id) a
+        WHERE t.room_id IS NULL AND a.contact_id=$2
+      )
+      SELECT id::text AS "targetId",place,(at AT TIME ZONE 'Asia/Taipei')::date::text AS "associationDate"
+      FROM associations CROSS JOIN former
+      -- The QR helper exposes no timestamp; it cannot prove a new association
+      -- after a known move-out. Preserve it only when no former lease exists.
+      WHERE ended_on IS NULL OR (at AT TIME ZONE 'Asia/Taipei')::date > ended_on
+      ORDER BY at DESC NULLS LAST,id LIMIT 1`;
+
+/** MGT-174: a lease card is a selection of the existing MGT-160 list, never
+ * a second invitation lookup. For a pre-lease tenant, preserve the room
+ * association even after expiry/replacement; only the shared live reader
+ * determines what actions may be offered. */
+export async function tenantPageInviteV3(session: Session, contactId: string, leaseId?: string, leaseReader = leaseInviteCardsV3): Promise<TenantPageInvite | null> {
+  if (!allowed(session)) return null;
+  if (leaseId) {
+    const cards = await leaseReader(session, leaseId);
+    return cards ? {leaseId, data: cards.find(card => sameId(card.contactId,contactId))?.data ?? {state:"joined"}} : null;
+  }
+  if (!await roomInviteEnabledForOrg(session.orgId)) return null;
+  session = await guardEffectiveSession(session, "leases.edit");
+  // Room associations are the same invitations/bindings that MGT-172 uses,
+  // plus the expired/revoked invitation history required by R42.
+  const scope = await svc(session.userId, c => withEffectiveAuthority(c,session,"leases.edit",async () => {
+    await assertCurrentArchiveCaller(c,session);
+    const context = (await c.query<{directory:boolean}>(TENANTS_ADMISSION_SQL,
+      [session.orgId,session.sessionId,session.userId,session.environment,session.liveOrgId])).rows[0];
+    if (!context) return null;
+    return (await c.query<{targetId:string;place:string;associationDate:string|null}>(tenantRoomAssociationSql(context.directory),[session.orgId,contactId])).rows[0] ?? null;
+  }),{readOnly:true});
+  if (!scope) return null;
+  const read = await tx(session.userId, c=>withEffectiveAuthority(c,session,"leases.edit",async()=>{
+    const contact = (await c.query<{id:string;user_id:string|null}>(
+      "SELECT id::text,user_id::text FROM contacts WHERE org_id=$1 AND id=$2 AND is_tenant AND archived_at IS NULL",
+      [session.orgId,contactId])).rows[0];
+    return contact ? readOn(c,session,contact,true) : null;
+  }),{orgId:session.orgId,environment:session.environment},{readOnly:true});
+  if (!read) return null;
+  const data = await decide(read,"tenant",contactId,undefined,scope.targetId);
+  if (data.state === "pending" && data.resend) {
+    // Use the existing room/unit resend adapter and keep the card's contact-wide
+    // invitation selection. A concurrent rotation must not switch its source.
+    const control = await portalResendControl(session,contactId,"tenant",undefined,scope.targetId);
+    if (!control || !sameId(control.id,data.inviteId)) return {...scope,data:{...data,resend:null}};
+  }
+  return {...scope,data};
 }

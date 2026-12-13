@@ -1,6 +1,6 @@
 import React from "react";
 import { makeT, type Locale } from "../../../../i18n";
-import { brandV3AuditCopy, fillAudit } from "../../../../i18n/lanes/brand-v3-r5-audit";
+import { brandV3AuditCopy, fillAudit, proxySourceLabel } from "../../../../i18n/lanes/brand-v3-r5-audit";
 import {
   AUDIT_V3_HREF,
   AUDIT_V3_ITEMS,
@@ -35,8 +35,14 @@ export function AuditError({ locale, retryHref = AUDIT_V3_HREF }: { locale: Loca
 export function entryText(locale: Locale, entry: AuditV3Entry) {
   const c = brandV3AuditCopy(locale);
   let text: string;
+  if (entry.event?.kind === "m176_payee_change") return entry.event.line;
   if (entry.event?.kind === "line_relink") {
     text = fillAudit(locale, c.lineRelink, { vendor: entry.event.vendor });
+  } else if (entry.event?.kind === "proxy_accept") {
+    const { vendor, source } = entry.event;
+    text = vendor ? fillAudit(locale, c.proxyAccepted, { who: entry.who, vendor }) : fillAudit(locale, c.proxyAcceptedNoVendor, { who: entry.who });
+    const label = source ? proxySourceLabel(locale, source) : null;
+    if (label) text += fillAudit(locale, c.proxySource, { source: label });
   } else if (entry.plain) {
     const { record, field, from, to, quoted } = entry.plain;
     text = fillAudit(locale, quoted ? c.changedQuoted : c.changed, { who: entry.who, record, field, from, to });
@@ -84,8 +90,11 @@ export function AuditView({ locale, page }: { locale: Locale; page: AuditV3Page 
         : <ol className="v3-audit-list" data-testid="audit-v3-list">
             {entries.map(entry => <li className="v3-audit-entry" key={entry.key} data-testid="audit-v3-entry">
               {entryText(locale, entry)}
+              {/* MGT-152-AC5: the protected file (admin/manager with tickets.update; everyone else gets a 404). */}
+              {entry.event?.kind === "proxy_accept" && entry.event.fileHref
+                ? <>{c.sep}<a href={entry.event.fileHref} target="_blank" rel="noopener noreferrer" data-testid="audit-v3-proxy-file">{c.proxyFile}</a></> : null}
               {/* MGT-136-AC6: a relink row shows only its time beside the sentence (frame R5-AUDIT-RELINK), no item name. */}
-              <span className="v3-audit-meta">{entry.event ? entry.when : fillAudit(locale, c.itemTime, { item: entry.item, when: entry.when })}</span>
+              <span className="v3-audit-meta">{entry.event?.kind === "line_relink" ? entry.when : fillAudit(locale, c.itemTime, { item: entry.item, when: entry.when })}</span>
             </li>)}
           </ol>}
       {page.prev !== null || page.next

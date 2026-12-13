@@ -6,11 +6,13 @@ import { usePathname, useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
+import { mgt172Copy } from "../../../i18n/lanes/brand-v3-mgt172";
+import { actionMgt172RetryMail } from "../../../server/mgt172-actions";
 import { inviteCardCopy } from "../../../i18n/lanes/brand-v3-invite-card";
 import { resendText } from "../../../i18n/portal-resend";
 import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
 import { signingOwnerInviteTarget } from "./leases/esign-invite-target";
-import { portalPageTarget, sameId } from "../../../lib/portal-page";
+import { portalPageTarget, sameId, tenantInvitePageMatches } from "../../../lib/portal-page";
 import { inviteQrSvg } from "../../../lib/staff-invite-qr";
 import { actionIssuePortalInvite } from "../../../server/auth-actions";
 import type { InviteCardData } from "../../../server/invite-card";
@@ -18,7 +20,7 @@ import { actionResendPortalInvite } from "../../../server/portal-resend-actions"
 
 type CardData = Exclude<InviteCardData, { state: "joined" }>;
 type Props = {
-  inline?: boolean; kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
+  tenantPage?: boolean; targetId?: string; inline?: boolean; kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
   /** Tenant cards (R20-TEN-INVITE-MULTI): the party role shown on the 身分 row. */
   partyRole?: "primary" | "co_tenant";
   data: CardData; requestId: string; locale: Locale;
@@ -49,40 +51,48 @@ export function InviteCardV3(props: Props) {
   return <InviteActions {...props} data={props.data} />;
 }
 
-function InviteActions({ inline = false, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
+function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
   const c = inviteCardCopy(locale), t = makeT(locale);
   const router = useRouter();
   const pathname = usePathname() || "";
+  const [issuedHere, setIssuedHere] = useState(false);
   const [url, setUrl] = useState("");
   const [copied, setCopied] = useState(false);
   const [recipient, setRecipient] = useState({ name: "", email: "" });
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"copy" | "qr" | "regenerate" | null>(null);
+  const issueGuard = useRef(false);
   const [qrUrl, setQrUrl] = useState("");
   const regenDialog = useRef<HTMLDialogElement>(null), qrDialog = useRef<HTMLDialogElement>(null);
   const regenTrigger = useRef<HTMLButtonElement>(null), qrTrigger = useRef<HTMLButtonElement>(null);
-  const propsRef = useRef({ kind, contactId, leaseId });
-  propsRef.current = { kind, contactId, leaseId };
+  const propsRef = useRef({ kind, contactId, leaseId, tenantPage, targetId });
+  propsRef.current = { kind, contactId, leaseId, tenantPage, targetId };
 
   // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
   useEffect(() => {
-    setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(false); setQrUrl("");
-  }, [pathname, kind, contactId, leaseId]);
+    setIssuedHere(false); setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(null); setQrUrl("");
+  }, [pathname, kind, contactId, leaseId, targetId]);
+
+  // Once the authoritative pending state is observed, future refreshes can show expiry/revocation normally.
+  useEffect(() => { if (data.state === "pending") setIssuedHere(false); }, [data.state]);
 
   /** Issue or reuse the link for the live page target. `clipboard` false is 顯示 QR (no copy). */
   async function issue(rotate: boolean, clipboard: boolean): Promise<string | null> {
     const current = propsRef.current;
     // B001-S3 AC19: the lease's owner row uses the existing owner action only while this lease is still open.
-    const live = (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
+    const onTenant = current.tenantPage && current.kind === "tenant" && tenantInvitePageMatches(window.location.pathname,current.contactId);
+    const live = (onTenant ? {kind:"tenant" as const,pageId:current.contactId} : null) ?? (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
       ?? portalPageTarget(window.location.pathname);
     if (!live || live.kind !== current.kind) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     const pageId = live.pageId;
     const contact = live.kind === "owner" ? live.pageId : current.contactId;
-    const lease = live.kind === "tenant" ? live.pageId : undefined;
+    const lease = live.kind === "tenant" ? (onTenant ? current.leaseId : live.pageId) : undefined;
     if (live.kind === "owner" && !sameId(contact, current.contactId)) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     if (live.kind === "tenant" && !sameId(lease ?? "", current.leaseId ?? "")) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
-    setBusy(true); setError("");
+    if (issueGuard.current) return null;
+    issueGuard.current = true;
+    setBusy(rotate ? "regenerate" : clipboard ? "copy" : "qr"); setError("");
     if (rotate) { setUrl(""); setCopied(false); setFailed(false); }
     let resolveLink: (value: string) => void = () => {};
     let rejectLink: (reason: unknown) => void = () => {};
@@ -91,10 +101,13 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
     void link.catch(() => undefined);
     const copyPromise = clipboard ? startPortalCopy(link, navigator.clipboard ?? {}) : null;
     try {
-      const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate });
+      const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate, ...(onTenant ? {targetId:current.targetId} : {}) });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
       if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
-      if (result.activated) { rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }
+      if (result.activated) { setIssuedHere(false); rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }
+      // Issuance succeeded independently of clipboard permission or refresh latency.
+      setIssuedHere(data.state === "none");
+      router.refresh();
       resolveLink(result.url);
       if (copyPromise) {
         const outcome = await copyPromise;
@@ -103,7 +116,6 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
         setCopied(outcome.ok);
         setFailed(!outcome.ok);
       }
-      router.refresh();
       return result.url;
     } catch (caught) {
       rejectLink(caught);
@@ -111,7 +123,8 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
       setError(t(portalIssueFailureKey(caught, typeof navigator === "undefined" ? true : navigator.onLine)));
       return null;
     } finally {
-      setBusy(false);
+      issueGuard.current = false;
+      setBusy(null);
     }
   }
 
@@ -136,23 +149,26 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
   function closeQr() { qrDialog.current?.close(); qrTrigger.current?.focus(); }
 
   const pending = data.state === "pending" ? data : null;
-  const resend = pending && pending.channel && pending.resend ? pending.resend : null;
-  return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : "none"}>
+  const resend = pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
+  const sendFailed = pending?.delivery === "rejected";
+  return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : issuedHere ? "pending" : "none"}>
     {!inline && <h2>{title}</h2>}
     {!inline && kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
       <div><dt>{c.identity}</dt><dd data-testid="v3-invite-role">{partyRole === "primary" ? c.primary : c.coTenant}</dd></div>
     </dl> : null}
     {!inline && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
-      {pending.to ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
-    </dl> : <p className="v3-invite-line" data-testid="v3-invite-none">{c.none}</p>)}
+      {pending.to && pending.delivery !== "link" ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
+    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : c.none}</p>)}
+    {sendFailed && <p role="alert" className="v3-invite-error" data-testid="mgt172-mail-failed">{mgt172Copy(locale).sendFailed}</p>}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">
-      <button type="button" className="v3-invite-text" disabled={busy} aria-busy={busy || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy ? t("i_portal_issuing") : c.copy}</button>
-      {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
-      {resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
+      <button type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "copy" || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy === "copy" ? t("i_portal_issuing") : c.copy}</button>
+      {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "qr" || undefined} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
+      {sendFailed && pending && !(tenantPage && !leaseId) ? <CreateSigningRetry invitationId={pending.inviteId} locale={locale} onDone={() => router.refresh()} /> : null}
+      {!sendFailed && resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
         label={inline ? esignCopy(locale).resendInvite : pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
-      {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
+      {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
     </div>
     {pending && !resend?.used && !inline ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
     {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
@@ -196,4 +212,20 @@ function InviteResend({ sourceId, requestId, label, locale, onDone }: {
     {pending ? <span role="status">{resendText(locale, "processing")}</span> : null}
     {result ? <span role="status" data-testid="v3-invite-resend-result" data-status={result.status}>{resendText(locale, result.status)}</span> : null}
   </form>;
+}
+
+// AC10: a create-mail retry is independent of the one MGT-160 resend.
+function CreateSigningRetry({invitationId,locale,onDone}:{invitationId:string;locale:Locale;onDone:()=>void}) {
+  const [busy,setBusy]=useState(false);
+  const guard=useRef(false);
+  return <><button type="button" className="v3-invite-text" disabled={busy} data-testid="mgt172-mail-retry" onClick={async()=>{
+    if(guard.current)return;
+    guard.current=true;setBusy(true);
+    const form=new FormData();form.set("invitationId",invitationId);form.set("requestId",crypto.randomUUID());
+    try {
+      await actionMgt172RetryMail(form);
+      onDone();
+    } catch { /* The parent card already displays the send-failure alert. */ }
+    finally {guard.current=false;setBusy(false);}
+  }}>{inviteCardCopy(locale).resendEmail}</button></>;
 }

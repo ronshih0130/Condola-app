@@ -1,3 +1,5 @@
+import { sendInviteEmailCode } from "./invite-email-code";
+import { inviteJoinPanel } from "./invite-join-panel";
 import { buildLiffFlowPath } from "./liff-url";
 import { vendorMatchContextOn } from "./vendor-match";
 import { LINE_JOB_COOKIE } from "./vendor-scope";
@@ -12,11 +14,12 @@ import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
 import { LineError, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
- listLineLinks, revokeLineIdentity, startLineLogin, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
+ inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
 export const LINE_BROWSER_COOKIE = "condola_line_browser";
 export const LINE_CSRF_COOKIE = "condola_line_csrf";
 export const LINE_FLOW_COOKIE = "condola_line_flow";
+export const LINE_JOIN_RECOVERY_COOKIE = "condola_line_join_recovery";
 export const LINE_PKCE_COOKIE = "condola_line_pkce";
 export const privateHeaders = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
 export function cookie(request: Request, name: string) {
@@ -25,13 +28,21 @@ export function cookie(request: Request, name: string) {
  if (values.length !== 1) return undefined;
  try { return decodeURIComponent(values[0].slice(name.length + 1)); } catch { return undefined; }
 }
-export function browserProof(request: Request): BrowserProof {
- const browser = cookie(request, LINE_BROWSER_COOKIE), csrf = cookie(request, LINE_CSRF_COOKIE);
+export function browserProof(request: Request, recoverJoin = false): BrowserProof {
+ let browser = cookie(request, LINE_BROWSER_COOKIE), csrf = cookie(request, LINE_CSRF_COOKIE);
+ if (!browser && !csrf && recoverJoin) {
+  const saved = cookie(request, LINE_JOIN_RECOVERY_COOKIE);
+  if (saved && /^[\w-]{43}\.[\w-]{43}$/.test(saved)) [browser, csrf] = saved.split(".");
+ }
  if (!browser || !csrf || !/^[\w-]{43}$/.test(browser) || !/^[\w-]{43}$/.test(csrf)) rejectLine(403, "csrf");
  return { browser, csrf };
 }
-export function lineCookie(response: NextResponse, name: string, value: string, httpOnly = true) {
- response.cookies.set(name, value, { secure: true, httpOnly, sameSite: "lax", path: "/", maxAge: 300 });
+export function lineCookie(response: NextResponse, name: string, value: string, httpOnly = true, maxAge = 300) {
+ response.cookies.set(name, value, { secure: true, httpOnly, sameSite: "lax", path: "/", maxAge });
+}
+/** Proof survives the 15-minute operation only to render/restart its still-valid invitation. */
+export function joinRecoveryCookie(res: NextResponse, proof: BrowserProof) {
+ lineCookie(res, LINE_JOIN_RECOVERY_COOKIE, `${proof.browser}.${proof.csrf}`, true, 1800);
 }
 function response(body: unknown, status = 200, token?: string, scope?: { orgId: string; persona: LinePersona }) {
  const res = NextResponse.json(body, { status, headers: privateHeaders });
@@ -47,7 +58,7 @@ function portalCookies(res: NextResponse, scope: { orgId: string; persona: LineP
 }
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
- catch (error) { return error instanceof LineError ? response({ error: error.code }, error.status) : response({ error: "line_unavailable" }, 503); }
+ catch (error) { return error instanceof LineError ? response({ error: error.code, ...(error.code === "contact_company" && error.company ? { company: error.company } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
 }
 export function envGate() { if (!readLineConfig().platformEnabled) rejectLine(404, "not_found"); }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,46 +79,34 @@ export function csrfCheck(request: Request, proof: BrowserProof, csrf: string | 
  if (request.headers.get("origin") !== new URL(request.url).origin || !csrf || csrf !== proof.csrf
   || (request.headers.get("sec-fetch-site") && !["same-origin", "none"].includes(request.headers.get("sec-fetch-site")!))) rejectLine(403, "csrf");
 }
+/** JSON flow admission: browser proof and same-origin CSRF precede minting. */
+export async function createFlowForRequest(request: Request, b: Record<string, string>) {
+ const proof = browserProof(request);
+ if (!["login", "invite", "bind", "unlink"].includes(b.purpose)) rejectLine(400, "invalid_request");
+ if (b.persona && !["tenant", "owner", "vendor"].includes(b.persona)) rejectLine(400, "invalid_request");
+ csrfCheck(request, proof, b.csrf);
+ const result = await createLineFlow({ ...b, purpose: b.purpose as "login" | "invite" | "bind" | "unlink",
+  persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof);
+ return { result, proof };
+}
 function auth(request: Request, input: Record<string, string> = {}) {
  return { sessionToken: cookie(request, SESSION_COOKIE), email: input.email, password: input.password, secondFactor: input.secondFactor };
 }
 function meta(request: Request) { return { ua: request.headers.get("user-agent"), ip: null }; }
-export function createLineHandlers(deps: { resolveSecret?: SecretResolver; exchangeCode?: LineCodeExchange } = {}) {
+type LineHandlerDeps = { resolveSecret?: SecretResolver; exchangeCode?: LineCodeExchange; sendJoinMail?: typeof import("../mail").sendMail };
+/** GET entrypoints cannot reach consent writers; keep the factory separate from POST binding. */
+export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
  const resolve = deps.resolveSecret ?? resolveLocalLineSecret;
  const exchange = deps.exchangeCode ?? (async () => rejectLine(503, "line_unavailable"));
  return {
-  portal: (request: Request) => lineResponse(async () => {
-   envGate(); const b = await body(request);
-   if (!b.orgId || !["tenant", "owner", "vendor"].includes(b.persona)) rejectLine(400, "invalid_request");
-   const scope = { orgId: b.orgId, persona: b.persona as LinePersona };
-   // Match flow endpoints: a disabled portal is absent even without browser cookies.
-   await lineTransaction(async c => {
-    if (!(await c.query("SELECT app.b033_portal_enabled($1,$2) enabled", [scope.orgId, scope.persona])).rows[0].enabled) rejectLine(404, "not_found");
-   });
-   csrfCheck(request, browserProof(request), b.csrf);
-   const result = await selectLinePortal(cookie(request, SESSION_COOKIE), scope);
-   return response(result, 200, undefined, scope);
-  }),
-  reauth: (request: Request) => lineResponse(async () => {
-   envGate(); const b = await body(request), proof = browserProof(request);
-   if (!b.orgId || !["tenant", "owner", "vendor"].includes(b.persona)) rejectLine(400, "invalid_request");
-   csrfCheck(request, proof, b.csrf);
-   return response(await stepUpLine({ ...auth(request, b), orgId: b.orgId, persona: b.persona as LinePersona }));
-  }),
-  flows: (request: Request) => lineResponse(async () => {
-   envGate(); const b = await body(request), proof = browserProof(request);
-   if (!["login", "invite", "bind", "unlink"].includes(b.purpose)) rejectLine(400, "invalid_request");
-   if (b.persona && !["tenant", "owner", "vendor"].includes(b.persona)) rejectLine(400, "invalid_request");
-   csrfCheck(request, proof, b.csrf);
-   const result = await createLineFlow({ ...b, purpose: b.purpose as "login" | "invite" | "bind" | "unlink",
-    persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof);
-   return response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
-  }),
   start: (request: Request) => lineResponse(async () => {
    envGate(); const url = new URL(request.url), proof = browserProof(request), handle = url.searchParams.get("flow") ?? "";
    const result = await startLineLogin(handle, proof, url.origin);
    const res = new NextResponse(null, { status: 302, headers: { ...privateHeaders, Location: result.url } });
-   lineCookie(res, LINE_FLOW_COOKIE, handle); lineCookie(res, LINE_PKCE_COOKIE, result.verifier); return res;
+   lineCookie(res, LINE_FLOW_COOKIE, handle, true, result.cookieMaxAge); lineCookie(res, LINE_PKCE_COOKIE, result.verifier, true, result.cookieMaxAge);
+   // Recovery is explicitly authorized by the effective flagged tenant-invite decision.
+   if (result.joinRecovery && result.cookieMaxAge) { joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
+   return res;
   }),
   callback: (request: Request) => lineResponse(async () => {
    envGate(); const url = new URL(request.url), proof = browserProof(request);
@@ -131,6 +130,41 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
    if ("orgId" in result && result.orgId && result.persona) portalCookies(res, { orgId: result.orgId, persona: result.persona });
    res.cookies.set(LINE_PKCE_COOKIE, "", { path: "/", maxAge: 0 }); return res;
   }),
+  links: (request: Request) => lineResponse(async () => { envGate(); return response(await listLineLinks(cookie(request, SESSION_COOKIE))); }),
+ };
+}
+
+export function createLineHandlers(deps: LineHandlerDeps = {}) {
+ const resolve = deps.resolveSecret ?? resolveLocalLineSecret;
+ return {
+  ...createLineReadHandlers(deps),
+  portal: (request: Request) => lineResponse(async () => {
+   envGate(); const b = await body(request);
+   if (!b.orgId || !["tenant", "owner", "vendor"].includes(b.persona)) rejectLine(400, "invalid_request");
+   const scope = { orgId: b.orgId, persona: b.persona as LinePersona };
+   // Match flow endpoints: a disabled portal is absent even without browser cookies.
+   await lineTransaction(async c => {
+    if (!(await c.query("SELECT app.b033_portal_enabled($1,$2) enabled", [scope.orgId, scope.persona])).rows[0].enabled) rejectLine(404, "not_found");
+   });
+   csrfCheck(request, browserProof(request), b.csrf);
+   const result = await selectLinePortal(cookie(request, SESSION_COOKIE), scope);
+   return response(result, 200, undefined, scope);
+  }),
+  reauth: (request: Request) => lineResponse(async () => {
+   envGate(); const b = await body(request), proof = browserProof(request);
+   if (!b.orgId || !["tenant", "owner", "vendor"].includes(b.persona)) rejectLine(400, "invalid_request");
+   csrfCheck(request, proof, b.csrf);
+   return response(await stepUpLine({ ...auth(request, b), orgId: b.orgId, persona: b.persona as LinePersona }));
+  }),
+  flows: (request: Request) => lineResponse(async () => {
+   envGate(); const b = await body(request);
+   const { result, proof } = await createFlowForRequest(request, b);
+   if (result.handoffUrl) return response({ handoffUrl: result.handoffUrl }, 201);
+   const res = response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
+   // Recovery is explicitly authorized by the effective flagged tenant-invite decision.
+   if (result.joinRecovery && result.cookieMaxAge) { joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
+   return res;
+  }),
   session: (request: Request) => lineResponse(async () => {
    envGate(); const b = await body(request), proof = browserProof(request);
    await lineTransaction(c => flowOn(c, b.flow ?? "", proof)); // portal OFF precedes CSRF and all writes
@@ -141,7 +175,6 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
   }),
   bind: (request: Request) => link(request, "bind"),
   accept: (request: Request) => link(request, "invite"),
-  links: (request: Request) => lineResponse(async () => { envGate(); return response(await listLineLinks(cookie(request, SESSION_COOKIE))); }),
   unlink: (request: Request, id: string) => lineResponse(async () => {
    envGate(); const b = await body(request), proof = browserProof(request); csrfCheck(request, proof, b.csrf);
    if (!uuid.test(id)) rejectLine(404, "not_found");
@@ -154,11 +187,32 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
  };
  function link(request: Request, purpose: "bind" | "invite") {
   return lineResponse(async () => {
-   envGate(); const b = await body(request), proof = browserProof(request);
-   await lineTransaction(c => flowOn(c, b.flow ?? "", proof)); csrfCheck(request, proof, b.csrf);
+   envGate(); const b = await body(request), proof = browserProof(request, purpose === "invite" && b.emailAction === "restart");
+   await lineTransaction(c => flowOn(c, b.flow ?? "", proof, false, purpose === "invite" && b.emailAction === "restart")); csrfCheck(request, proof, b.csrf);
+   if (purpose === "invite" && b.emailAction) {
+    if (b.emailAction === "restart") {
+     const restarted = await restartInviteJoin(b.flow ?? "", proof);
+     const res = response(restarted); joinRecoveryCookie(res, proof);
+     lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, 900); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, 900);
+     return res;
+    }
+    if (!["send", "view"].includes(b.emailAction)) rejectLine(400, "invalid_request");
+    const view = b.emailAction === "send" ? await sendInviteEmailCode(b.flow ?? "", proof, deps.sendJoinMail) : await lineTransaction(async c => {
+     const f = await flowOn(c, b.flow ?? "", proof);
+     const join = await inviteJoinViewOn(c, b.flow ?? "", proof);
+     if (!join.emailCode) rejectLine(404, "not_found");
+     const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
+     return { ...join, verified: true, company };
+    });
+    if (b.emailError === "send_locked" && view.emailCode?.resendBlocked) view.emailCode.state = "send_locked";
+    return response({ emailCode: view.emailCode, panel: inviteJoinPanel(view, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW") });
+   }
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b) }, proof, resolve, meta(request), purpose);
-   return response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
+   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
+   if (result.joined) res.cookies.set("condola_line_joined", result.orgId, { secure: true, httpOnly: false, sameSite: "lax", path: "/", maxAge: 900 });
+   return res;
   });
  }
 }
+export const lineReadHandlers = createLineReadHandlers({ exchangeCode: createLineCodeExchange() });
 export const lineHandlers = createLineHandlers({ exchangeCode: createLineCodeExchange() });

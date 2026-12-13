@@ -10,8 +10,13 @@ form{display:grid;gap:16px;margin:24px 0}
 label{display:block}
 input:not([type=checkbox]){display:block;width:100%;min-height:44px;padding:8px;margin-top:6px;font:inherit;border:1px solid var(--c-border-strong,#7F8B9C);border-radius:8px}
 input[type=checkbox]{width:20px;height:20px;vertical-align:middle;margin-right:8px}
-button{width:100%;min-height:44px;padding:10px 16px;margin:8px 0;font:inherit;border:1px solid var(--c-primary,#14325C);border-radius:8px;background:var(--c-surface,#fff);color:var(--c-primary,#14325C);cursor:pointer}
-button[type=submit]{background:var(--c-primary,#14325C);color:#fff}
+button,a.line-primary{width:100%;min-height:44px;padding:10px 16px;margin:8px 0;font:inherit;border:1px solid var(--c-primary,#14325C);border-radius:8px;background:var(--c-surface,#fff);color:var(--c-primary,#14325C);cursor:pointer}
+button[type=submit],a.line-primary{background:var(--c-primary,#14325C);color:#fff}
+a.line-primary{display:block;text-align:center;text-decoration:none}
 button:disabled{opacity:.6;cursor:wait}
 :focus-visible{outline:3px solid var(--c-focus,#2F6BFF);outline-offset:3px}
 [hidden]{display:none}
+
+/* Neutral entry skeleton, using the existing surface and rounded skeleton pattern. */
+.line-entry-skeleton{display:block;height:1em;margin:14px 0;border-radius:8px;background:var(--c-surface-2,#DDE3EA)}
+.line-entry-skeleton.short{width:60%}

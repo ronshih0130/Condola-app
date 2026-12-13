@@ -97,7 +97,8 @@ test("export uses all rows in one snapshot and revalidates current native member
 
 test("CSV exact lines/totals, formula escaping, multiline quoting, large integers, no currency conversion", () => {
   const csv = incomeReportCsv(ready, "en");
-  assert.equal(csv, '\uFEFF"Section","Date","Item","Property","Owner","Currency","Amount","Source","Income","Expenses","Net","Deposits","Rent received in advance","Prepayments","Payment date","Lease","Service month"\r\n'
+  // Spec-Change: copy audit E6
+  assert.equal(csv, '\uFEFF"Section","Date","Item","Property","Owner","Currency","Amount","Source","Income","Expenses","Net","Security deposits","Rent received in advance","Prepayments","Payment date","Lease","Service month"\r\n'
     + `"Expenses","2030-05-01","'=SUM(1,2)","Synthetic, ""property""","'@owner","TWD","90071992547409.93","${id(7)}",,,,,,,"","",""\r\n`
     + '"Total",,"Total",,,"TWD",,,"1000.00","320.00","680.00","10.00","0.00","0.00",,,\r\n');
   assert.equal(reportMajor("-9007199254740993"), "-90071992547409.93");
@@ -144,6 +145,12 @@ test("OFF page/export legacy bodies and legacy reader stay byte-identical", () =
     .replace(/    if \(await brandV3EnabledForOrg\(session.orgId\)\) \{[\s\S]*?\n    \}\n/, "");
   assert.equal(sha(page), "1902b326637a537aa8a979cc38a7dec319039208e78a54e33d2cfc5a4bc3141a"); assert.equal(sha(route), "15bda5dc8e694fb4a1fa127c6176a2931b8aa9143caa82dc004ee8cea53b3db4");
   assert.equal(sha(readFileSync("src/server/income-expense.ts", "utf8")), "1e0d426e7d0f627bec41cd376f550b29077e100530ba70350f012dde4d3c8574");
+});
+
+test("B-014: a deposit refund cannot take priority over rent or become report income", () => {
+  for (const sql of [INCOME_REPORT_SUMMARY_SQL, INCOME_REPORT_LIST_SQL]) {
+    assert.match(sql, /FROM line_inputs il\s+WHERE il\.charge_type <> 'deposit_refund'/);
+  }
 });
 
 test("financial SQL contract classifies after cumulative allocation, retaining owner/company liability", () => {

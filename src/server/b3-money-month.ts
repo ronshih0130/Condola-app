@@ -25,6 +25,8 @@ export type MoneyMonthBill = {
   propertyToday: string;
   /** B-124 (lease_end_invoices ON only): lease-end and stop facts for this row. Absent while the flag is OFF. */
   leaseEnd?: MoneyLeaseEnd;
+  /** MGT-136-AC1: unique non-void recurring invoice for this lease/month; null if none or ambiguous. */
+  billInvoiceId?: string | null;
 };
 export type MoneyFilteredTotal = {
   status: MoneyMonthFilterStatus; currency: string; count: number; totalMinor: string; confirmedMinor: string; remainingMinor: string;
@@ -243,12 +245,19 @@ SELECT DISTINCT ON (t.lease_id) t.lease_id::text AS lease_id, to_char(l.updated_
 export const REJECTED_LOG_LEASES_SQL = `WITH ${rejectedTargetsCte()}
 SELECT DISTINCT t.lease_id::text AS lease_id FROM rejected_targets t WHERE t.month = $2::date`;
 
+// MGT-136-AC1: count all RLS-visible recurring invoices for the row, not only receivable invoices.
+const BILL_INVOICE_ID_SQL = `(SELECT CASE WHEN count(*) = 1 THEN min(i.id::text) ELSE NULL END
+         FROM public.invoices i WHERE i.org_id = $1 AND i.lease_id = b.lease_id
+           AND i.period_start >= b.month AND i.period_start < b.month + interval '1 month'
+           AND i.source = 'recurring' AND i.status <> 'void') AS "billInvoiceId"`;
+
 // $4 status, $5 last due date, $6 last lease id, $7 lookahead limit.
 export const BILLS_LIST_SQL_FOR_TEST = `${POPULATION_SQL}
 SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.place,
        tenant.display_name AS "tenantName", b.currency, b.due_date::text AS "dueDate",
        b.total::text AS "totalMinor", b.confirmed::text AS "confirmedMinor", b.remaining::text AS "remainingMinor",
-       b.property_today::text AS "propertyToday", b.has_pending_report
+       b.property_today::text AS "propertyToday", b.has_pending_report,
+       ${BILL_INVOICE_ID_SQL}
   FROM selected_bills b
   LEFT JOIN LATERAL (
     SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = $1
@@ -345,6 +354,18 @@ SELECT ${TENANT_MONTHS_COLUMNS}
   FROM bill_rows b CROSS JOIN calendar c
  WHERE b.lease_id = ANY($4::uuid[]) AND b.month BETWEEN ${TENANT_MONTHS_WINDOW}
  ORDER BY 2 DESC, 1`;
+/** MGT-175: batch the current month and its exact attached report for list rows.
+ * This is the same rent status source as the record pages, not another ledger. */
+export function mgt175CurrentMonthSql(leaseEnd: boolean, ids: string, reports: boolean, allOpen = false) {
+  const source = leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL;
+  const attached = "EXISTS (SELECT 1 FROM attachments a WHERE a.lease_id=b.lease_id AND a.month=b.month)";
+  return `${source}
+    SELECT ${allOpen?"DISTINCT ON (b.lease_id)":""} ${TENANT_MONTHS_COLUMNS},
+      ${reports ? "(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id=a.report_id WHERE a.lease_id=b.lease_id AND a.month=b.month ORDER BY pr.created_at,pr.id LIMIT 1)" : "NULL::text"} AS "reportId"
+    FROM bill_rows b CROSS JOIN calendar c WHERE b.lease_id = ANY(${ids})
+    ${allOpen ? `AND b.confirmed<b.total AND (b.due_date<b.property_today ${reports?`OR ${attached}`:""})
+      ORDER BY b.lease_id,${reports?`CASE WHEN ${attached} THEN 0 ELSE 1 END,`:""} b.due_date,b.month` : "AND b.month=date_trunc('month',c.today)::date"}`;
+}
 /** lease_end_invoices ON: the B-124 population (ended leases with a collectible or stopped bill that month) plus the
  * stopped-only months, as B124_BILLS_LIST_SQL_FOR_TEST builds them for one selected month. */
 export const B124_TENANT_MONTHS_SQL_FOR_TEST = `${B124_POPULATION_SQL}, b079_tenant_stops AS (
@@ -376,7 +397,8 @@ SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.pl
        b.stop_count, b.stop_amount::text AS stop_amount, b.stop_kind, b.stop_items, coalesce(t.bills, '[]'::jsonb) AS bills,
        coalesce(e.lease_ended AND t.lease_id IS NOT NULL AND NOT t.einvoice AND NOT EXISTS (
          SELECT 1 FROM payments sp WHERE sp.org_id = $1 AND sp.lease_id = b.lease_id AND sp.status = 'submitted'), false) AS can_stop,
-       coalesce(NOT t.paid, false) AS can_void
+       coalesce(NOT t.paid, false) AS can_void,
+       ${BILL_INVOICE_ID_SQL}
   FROM b124_rows b
   JOIN eligible_leases e ON e.lease_id = b.lease_id
   LEFT JOIN b124_targets t ON t.lease_id = b.lease_id
@@ -515,7 +537,7 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
         const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT).map((raw): MoneyMonthBill => {
           const { has_pending_report } = raw;
           const row = { leaseId: raw.leaseId, month: raw.month, place: raw.place, tenantName: raw.tenantName, currency: raw.currency, dueDate: raw.dueDate,
-            totalMinor: raw.totalMinor, confirmedMinor: raw.confirmedMinor, remainingMinor: raw.remainingMinor, propertyToday: raw.propertyToday };
+            totalMinor: raw.totalMinor, confirmedMinor: raw.confirmedMinor, remainingMinor: raw.remainingMinor, propertyToday: raw.propertyToday, billInvoiceId: raw.billInvoiceId ?? null };
           // PLT-54: never fall back to the organization date; a missing property date is unavailable.
           if (!validDate(row.propertyToday)) throw new Error("Missing property date");
           if (!leaseEnd) return { ...row, status: moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday) };

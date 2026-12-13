@@ -1,0 +1,55 @@
+import { emailCodeCopy as ec } from "./invite-email-code";
+import { makeT, type Locale } from "../../i18n";
+import { inviteAcceptCopy } from "../../i18n/lanes/brand-v3-invite-accept";
+import { lineTenantCopy } from "../../i18n/line-tenant";
+import type { JoinView } from "./invite-join";
+const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+function portalConsentCheckbox(locale: Locale) {
+ const t = makeT(locale);
+ return `<label><input type="checkbox" name="portalConsent" required><span>${escape(t("i_portal_consent_lead"))}<a href="/terms" target="_blank" rel="noopener noreferrer">${escape(t("i_portal_consent_terms"))}</a>${escape(t("i_portal_consent_and"))}<a href="/privacy" target="_blank" rel="noopener noreferrer">${escape(t("i_portal_consent_privacy"))}</a></span></label>`;
+}
+/** R38-LINE-NEW: only the server-verified AC0 / AC8 branch may render this card. */
+export function inviteJoinPanel(config: JoinView & { verified?: boolean; company?: string }, locale: Locale): string | null {
+ if (config.lineJoin && config.joinDead) {
+  const c = inviteAcceptCopy(locale), t = makeT(locale);
+  return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div id="plt59-join-panel" class="inv-v3 plt59-join" data-testid="plt59-line-dead"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong></header><div class="inv-v3-top"><h1>${escape(c.deadTitle)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card inv-v3-stack"><p>${escape(t("i_portal_invite_invalid"))}</p></section></main></div>`;
+ }
+ if (config.lineJoin && config.joinContactCompany) {
+  const line = lineTenantCopy(locale);
+  return `<p id="line-status" role="status">${escape(line.contactCompany.replace("{company}", config.company ?? ""))}</p>`;
+ }
+ if (config.lineJoin && config.joinExpired) return emailJoinPanel(config, locale);
+ if (!config.verified) {
+  if (!config.lineJoin) return null;
+  const c = inviteAcceptCopy(locale), line = lineTenantCopy(locale);
+  return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div class="inv-v3 plt59-join"><div class="inv-v3-top"><h1>${escape(c.title.replace("{company}",config.company ?? ""))}</h1></div><p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" hidden>${escape(line.unavailable)}</p></div>`;
+ }
+ if (config.lineJoin && config.emailCode) return emailJoinPanel(config, locale);
+ if (config.joinWithoutCredentials !== true) return null;
+ const c = inviteAcceptCopy(locale), line = lineTenantCopy(locale);
+ const company = config.company ?? "";
+ const replace = (value: string) => escape(value.replace("{company}", company));
+ const identity = c.tenant + (config.joinIdentity ? c.roleSep + config.joinIdentity : "");
+ return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div class="inv-v3 plt59-join" data-testid="plt59-line-new"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong><span>${replace(c.context)}</span></header><div class="inv-v3-top"><h1>${replace(c.title)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card"><form id="line-confirm" class="inv-v3-stack" method="post" action="/api/line/invites/accept"><h2 class="inv-v3-lead">${replace(c.lead)}</h2><p class="inv-v3-kv"><span>${escape(c.identity)}</span><b>${escape(identity)}</b></p><p class="plt59-note">${escape(c.lineJoinNote)}</p><label><input type="checkbox" name="consent" required>${escape(line.consent)}</label>${portalConsentCheckbox(locale)}<button id="line-submit" class="inv-v3-btn pri" type="submit" disabled>${escape(c.line)}</button></form><p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" hidden>${escape(line.unavailable)}</p></section></main></div>`;
+}
+
+/** Approved frames 1–6. Only masked destination leaves the server. */
+function emailJoinPanel(config: JoinView & { company?: string }, locale: Locale) {
+ const c = inviteAcceptCopy(locale), line = lineTenantCopy(locale), company = config.company ?? "";
+ const replace = (value: string) => escape(value.replace("{company}", company));
+ const v = config.emailCode, state = v?.state ?? "send", sending = state === "send";
+ const locked = state === "code_locked" || state === "send_locked";
+ const resendSeconds = Math.max(0, Math.ceil(((v?.resendAt ?? 0) - Date.now()) / 1000));
+ const identity = `<p class="inv-v3-kv"><span>${escape(c.identity)}</span><b>${escape(c.tenant + (config.joinIdentity ? c.roleSep + config.joinIdentity : ""))}</b></p>`;
+ const button = (id: string, text: string, disabled = false, primary = true) => `<button id="${id}" class="inv-v3-btn ${primary ? "pri" : "plt59-text"}" type="button"${disabled ? " disabled" : ""}>${escape(text)}</button>`;
+ const resend = button("plt59-send", resendSeconds ? `重新寄送（${resendSeconds} 秒後）` : ec.resend, state === "send_locked" || v?.resendBlocked === true || resendSeconds > 0, locked);
+ let card: string;
+ if (config.joinExpired) card = `<h2 class="inv-v3-lead">${ec.expiredTitle}</h2><p>為了保護你的帳號，這次操作已失效，尚未加入${escape(company)}。</p>${button("plt59-restart",ec.restart)}`;
+ else if (sending) card = `<h2 class="inv-v3-lead">${ec.sendTitle}</h2><p>為了確認是你本人，會寄 6 位數驗證碼到這個帳號的 Email：${escape(v!.maskedEmail)}。</p>${identity}<div id="plt59-send-actions" class="inv-v3-stack">${button("plt59-send",ec.send)}${button("plt59-not-mine",ec.notMine,false,false)}</div><p id="plt59-correct-email" hidden>請聯絡${escape(company)}更正邀請的 Email。</p>`;
+ else card = `<h2 class="inv-v3-lead">${ec.codeTitle}</h2><p>驗證碼已寄到 ${escape(v!.maskedEmail)}，10 分鐘內有效。</p>${identity}`
+  + (locked ? `<p class="plt59-error">${ec[state]}</p>${resend}`
+   : `<form id="line-confirm" class="inv-v3-stack"><label>${ec.codeLabel}<input name="emailCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>`
+    + (v!.requiresTotp ? `<label>${ec.totpLabel}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><p>${ec.totpHelp}</p>` : "")
+    + `<p id="plt59-code-error" class="plt59-error" role="alert"${state === "code" ? " hidden" : ""}>${state === "code_wrong" || state === "code_expired" ? ec[state] : ""}</p><p>${ec.spam}</p>${resend}<label><input type="checkbox" name="consent" required>${escape(line.consent)}</label>${portalConsentCheckbox(locale)}<button id="line-submit" class="inv-v3-btn pri" type="submit" disabled>${ec.confirm}</button></form>`);
+ return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div id="plt59-join-panel" class="inv-v3 plt59-join" data-testid="plt59-line-${config.joinExpired ? "expired" : v!.requiresTotp && state === "code" ? "2fa" : state}"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong><span>${replace(c.context)}</span></header><div class="inv-v3-top"><h1>${replace(c.title)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card inv-v3-stack">${card}<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" hidden>${escape(line.unavailable)}</p></section></main></div>`;
+}

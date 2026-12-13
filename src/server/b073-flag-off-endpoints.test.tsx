@@ -1,3 +1,5 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
+import { withoutMgt172HostEdits } from "./mgt172-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { FlowError } from "./errors";
 import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-reviewed-edits";
@@ -15,6 +17,8 @@ import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-un
 import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { billPreviewEnabledForOrg } from "./b169-bills";
+import { photoRepairEnabledForOrg } from "./b074-photo-repair";
+import { recordMoneyEnabledForOrg } from "./b074-quick-action-access";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { asIntentView } from "../components/v3/tenant/intent-model";
 import { FLAG_GATE } from "./flag-gate";
@@ -50,12 +54,14 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
 }
 
 const cases = [
+  { path: "src/app/api/m/global-search/route.ts", input: { q: "陳家" } },
   { path: "src/app/api/owner-view/route.ts", input: { field: "showPhone", value: true } },
   { path: "src/app/api/team-security/route.ts", input: { required: true } },
   ...NOTIFY_BLOCKS.map(block => ({ path: "src/app/api/notify-settings/route.ts", input: { block, field: "leaseExpiry", value: true } })),
   { path: "src/app/o/units/[unitId]/page.tsx" },
   // B-059 (MGT-118): brand_v3 first, then maint_unit_assign (second table below).
   { path: "src/app/api/maint-unit-assign/route.ts", input: { requestId: UNIT, target: UNIT, units: [UNIT] } },
+  { path: "src/app/api/m/photo-repair/route.ts", input: { requestId: UNIT, unitId: UNIT, description: "" } },
   { path: "src/app/m/assign/page.tsx" },
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
@@ -74,6 +80,12 @@ const cases = [
   { path: "src/app/m/settings/components/page.tsx" },
   // MGT-169 R1-BILL (帳單預覽, rent only): brand_v3 first, then billing_previews (second table below).
   { path: "src/app/m/payments/bills/page.tsx" },
+  // B-135(b) MGT-83 / S2-custodian: brand_v3 first, then b135b_custodian_settings (b135b-custodian-access.test.tsx).
+  { path: "src/app/m/properties/[id]/financial/page.tsx" },
+  { path: "src/app/m/owners/[id]/billing/page.tsx" },
+  // B-074 / MGT-143 R6-FAB 「記錄收到的錢」: brand_v3 OFF or a failed lookup 404s before params or the pay.record reader.
+  { path: "src/app/m/payments/record/page.tsx" },
+  { path: "src/app/m/tickets/new/photo/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -84,6 +96,11 @@ const itemCases = [
   // B-062 O-OVW (PENDING-RON PR-008 a): brand_v3 ON with owner_home_v1 OFF or a failed lookup 404s before any read.
   { path: "src/app/o/overview/page.tsx", guard: "ownerHomeV1EnabledForOrg" },
   { path: "src/app/m/payments/bills/page.tsx", guard: "billPreviewEnabledForOrg" },
+  // B-074 記錄收到的錢 (CoS 12/05 a): brand_v3 ON with payment_results_v2 OFF or a failed lookup 404s before params or the reader.
+  { path: "src/app/m/payments/record/page.tsx", guard: "recordMoneyEnabledForOrg" },
+  // B-074 A3 拍照建立報修 (MGT-143-AC3): the page and its POST, brand_v3 ON with photo_repair_v1 OFF or a failed lookup.
+  { path: "src/app/m/tickets/new/photo/page.tsx", guard: "photoRepairEnabledForOrg" },
+  { path: "src/app/api/m/photo-repair/route.ts", input: { requestId: UNIT, unitId: UNIT, description: "" }, guard: "photoRepairEnabledForOrg" },
 ];
 /** The real fail-closed item predicate behind each guard name (so a throwing lookup is exercised through it). */
 const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) => Promise<unknown>) => Promise<boolean>> = {
@@ -91,6 +108,8 @@ const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) =>
   importGridEnabledForOrg,
   ownerHomeV1EnabledForOrg: (orgId, lookup) => ownerHomeV1EnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
   billPreviewEnabledForOrg: (orgId, lookup) => billPreviewEnabledForOrg(orgId, lookup),
+  photoRepairEnabledForOrg,
+  recordMoneyEnabledForOrg: (orgId, lookup) => recordMoneyEnabledForOrg(orgId, lookup),
 };
 const encode = (text: string) => new TextEncoder().encode(text);
 function streamed(chunks: Uint8Array[], contentLength?: string, path = "/api/owner-view") {
@@ -315,6 +334,8 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
         readSession: async () => { calls.push("session"); return { orgId: ORG, kind: input ? "staff" : "owner", role: input ? "admin" : null }; },
         getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "owner", role: null }; },
       },
+      "@/server/b074-global-search": { canGlobalSearch: record("permission"), globalSearch: record("read") },
+      "@/lib/global-search": { parseSearchInput: record("input") },
       "@/server/b073-owner-view": { authorizeSettingsEdit: record("permission"), saveOwnerView: save },
       "@/server/b073-team": { saveTeamSecurity: save },
       "@/server/b073-notify-settings": { authorizeNotifySettings: record("permission"), saveNotifySetting: save },
@@ -331,6 +352,7 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/today-v3": { readTodayTurns: record("read") },
       "@/server/b058-import-grid": { importGridEnabledForOrg: record("item-flag"), authorizeImportGrid: record("permission"), rememberedImportMapping: save,
         isHeaderSignature: () => true, GRID_LOOKUP_BODY_LIMIT: 1024 },
+      "@/server/b074-photo-repair": { photoRepairEnabledForOrg: record("item-flag"), photoRepairAllowed: record("permission"), createPhotoRepair: save },
       "@/components/v3/owner/unit": {},
       "@/components/v3/owner/units": {},
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
@@ -393,6 +415,8 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
         "@/server/b059-maint-unit-assign": { ...item, authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
         "@/server/b058-import-grid": { ...item, authorizeImportGrid: record("permission"), rememberedImportMapping: save, isHeaderSignature: () => true,
           GRID_LOOKUP_BODY_LIMIT: 1024 },
+        "@/server/b074-photo-repair": { ...item, photoRepairAllowed: () => { calls.push("permission"); return true; }, createPhotoRepair: save },
+        "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("permission"); return s; } },
         "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); return null; } },
         "@/server/session": { readSession: async () => { calls.push("session"); return session; } },
         "@/server/read-capped-json": { readCappedJson: (request: Request) => { calls.push("body"); return readCappedJson(request); } },
@@ -414,6 +438,8 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
         ["@/server/b059-maint-unit-assign", item],
         ["@/server/b062-owner-overview", item],
         ["@/server/b169-bills", item],
+        ["@/server/b074-quick-action-access", item],
+        ["@/server/b074-photo-repair", item],
         ["next/navigation", { notFound }],
       ]);
       const route = compile(source, (name: string) => recordingDependency(name, calls, allowed.get(name)));
@@ -530,6 +556,8 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/line/tenant-entry": { tenantLineEntryEnabled: read("line", true) },
+    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", false) },
+    "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/queries": { tenantLeases: read("leases", [lease]), tenantLeaseMoney: read("lease_money", { lease: { rent: "1", deposit: "2", currency: "TWD", status: "active", place: "P 2F" }, dueMinor: 1, paidMinor: 0, currency: "TWD",
       rentLines: [{ amount: "1" }], depositLines: [], utilityLines: [], otherLines: [] }),
       tenantRepairs: read("repairs", [{ id: TICKET, number: "1", title: "Leak", status: "open", category: "plumbing", created_at: "2026-11-15" }]),
@@ -539,6 +567,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/repair-rules": { isUuid: (v: string) => /^[0-9a-f-]{36}$/.test(v) },
     "@/lib/repair-labels": { REPAIR_CAT_KEY: { plumbing: "i_cat_plumbing" } },
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
+    "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
     "@/components/pdf-download-button": { PdfDownloadButton: stub("pdf") },
     "@/components/first-period-summary": { FirstPeriodSummary: stub("first-period") },
@@ -573,7 +602,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/i18n/tenant-payment-history": { tenantPaymentHistoryCopy: () => ({ unavailable: "x" }) },
     "@/i18n/line-tenant": { lineTenantCopy: () => ({ manage: "x" }) },
     "@/i18n/tenant-lease-history": { tenantLeaseHistoryCopy: () => ({ link: "x" }) },
-    "next/headers": { headers: async () => ({ get: () => path }) },
+    "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => ({ get: () => undefined }) },
     "next/link": { __esModule: true, default: link },
     "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); }, notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
   };
@@ -605,7 +634,9 @@ test("brand_v3 tenant 首頁, 繳款 and layout (B-090): OFF and a throwing look
     const head = await runTenantEntry(read(path), kind, at, fail, read(TENANT_LEASE_LIB));
     assert.equal(head.html, base.html, `${label}: the legacy markup`);
     // /t/pay already read the flag on origin/main (after its lease read); the 首頁 and the layout did not.
-    assert.deepEqual(head.calls.filter(call => call !== "flag"), base.calls.filter(call => call !== "flag"), `${label}: origin/main's reads, in order, plus only the flag lookup`);
+    // B047 Q9: precisely one additional account admission on /t home, independent from brand.
+    assert.equal(head.calls.filter(call=>call==="account_gate").length,path==="src/app/t/page.tsx"?1:0,label);
+    assert.deepEqual(head.calls.filter(call => call !== "flag" && call !== "account_gate"), base.calls.filter(call => call !== "flag"), `${label}: origin/main's reads, in order, plus approved flag lookups`);
     assert.ok(base.calls.filter(call => call === "flag").length <= 1, label);
     assert.equal(head.calls.filter(call => call === "flag").length, 1, label);
     assert.ok(!head.calls.some(call => call.startsWith("read:v3:") || call === "write" || call === "audit" || call === "notFound"), `${label}: ${head.calls.join(",")}`);
@@ -746,18 +777,21 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
   assert.deepEqual(exported, [...visitActionCases].sort());
 });
 
+// Spec-Change: MGT-176 — both new endpoints have their own two-flag runtime case below (GET, POST and owner page).
+const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/app/o/payee/page.tsx" } as const;
+
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/tenant-intent/route.ts"]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
   for (const path of flagged) if (added.has(path)) assert.ok(covered.has(path), `Missing flag-OFF case: ${path}`);
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
-  const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
+  const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx", ...Object.values(mgt176GatePaths)]);
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
-    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg|billPreviewEnabledForOrg)\(/.test(read(path)));
+    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg|billPreviewEnabledForOrg|photoRepairEnabledForOrg)\(/.test(read(path)) || /flagKey:\s*"mgt176_payee_s1"/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
   // B-090: every tenant page or layout that started reading the flag after TENANT_BASE is in the tenant table above.
   const tenantCovered = new Set<string>(tenantCases.map(row => row.path));
@@ -1345,6 +1379,8 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       "./b169-bills": {
         billPostingEnabledForOrg: (org: string) => { calls.push("item-flag"); return bills.billPostingEnabledForOrg(org, item); },
         generateBills: async () => { calls.push("command"); return { month: "2026-12", outcomes: [] }; },
+        readBillPreview: async () => { calls.push("readback"); return { state: "ready", month: "2026-12", rows: [] }; },
+        billsView: bills.billsView,
       },
       "./b169-paths": await import("./b169-paths"),
       "./errors": { FlowError },
@@ -1357,7 +1393,9 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       if (name === "rejectReportAction") assert.deepEqual(await action(input), { ok: true });
       else {
         const form = new FormData(); form.set("month", "2026-12"); form.append("lease", `${UNIT}:${"a".repeat(64)}`);
-        await assert.rejects(action(form), /^Error: NEXT_REDIRECT$/);
+        // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
+        assert.deepEqual(await action(form), bills.billsView({ state: "ready", month: "2026-12", rows: [] }, true));
+        assert.equal(calls.at(-1), "readback");
       }
       assert.deepEqual(calls.slice(0, 2 + gate.length + 1), ["consent", "session", ...gate, "command"], `${name} ${label}`);
     } else {
@@ -1391,7 +1429,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
     const stub = () => null;
     const Layout = compile(read("src/app/m/layout.tsx"), {
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
-      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
@@ -1534,6 +1572,8 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
    const response = await route(new Request('http://localhost/api/settlement-r3mo?action=refundProof', {method,headers:{origin:'http://localhost','content-type':'application/octet-stream'}}), {});
    assert.equal(response.status,404);
   }
+  const electricity=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo?action=addElectricity',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:'{}'}),{});
+  assert.equal(electricity.status,404);
   for(const op of ['detach_evidence','restore_evidence']){
    const response=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'evidenceLink',form:{op}})}),{});
    assert.equal(response.status,404);
@@ -1689,7 +1729,7 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
   const previous = execFileSync("git", ["show", `${DEPOSIT_UI_BASE}:src/app/m/leases/[id]/page.tsx`], { encoding: "utf8" });
   assert.doesNotMatch(previous, /\/deposit\x60/);
   // Spec-Change: copy audit Ruling 3, Z2, Z9
-  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", read("src/app/m/leases/[id]/page.tsx"));
+  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", withoutMgt172HostEdits("src/app/m/leases/[id]/page.tsx",read("src/app/m/leases/[id]/page.tsx")));
   const entry = current.match(/^      \{depositEntry && <Link[^\n]+\n/m)?.[0];
   const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
   assert.ok(entry && gate, "only the conditional entry and its gate are added");
@@ -2042,7 +2082,7 @@ test('MGT-130 AC6 renewal form never reads linked client fields and OFF/failed a
 
 /** PLT-34-AC4: shared LINE OFF boundary, separate from brand-v3 and selected-portal admission. */
 const ONE_LIFF_ENDPOINTS = [
- ["src/app/(line)/liff/route.ts", "GET"], ["src/app/api/line/entry/route.ts", "POST"],
+ ["src/app/(line)/liff/route.ts", "GET"], ["src/app/api/line/entry/route.ts", "POST"], ["src/app/api/line/handoff/redeem/route.ts", "POST"], // Spec-Change: docs/plt59/fix2-handoff.md
  ["src/app/api/line/switch/route.ts", "GET"], ["src/app/api/line/switch/route.ts", "POST"],
  ["src/app/(line)/t/liff/route.ts", "GET"], ["src/app/(line)/o/liff/route.ts", "GET"], ["src/app/(line)/v/liff/route.ts", "GET"],
 ] as const;
@@ -2050,11 +2090,12 @@ test("PLT-34-AC4 shared/alias OFF and failed lookup precede every input, cookie,
  const { createUnifiedLiffHandlers } = await import("./line/entry");
  const { createLineSwitchHandlers } = await import("./line/switch");
  const { createLegacyLiffAlias } = await import("./line/alias");
+ const { createHandoffRedeemHandler } = await import("./line/invite-handoff-route");
  for (const failed of [false, true]) {
   const gate = async () => { if (failed) throw new Error("flag lookup failed"); return null; };
   const entries = createUnifiedLiffHandlers({ admission: gate, resolve: async () => { throw new Error("business read while OFF"); } });
   const switches = createLineSwitchHandlers({ admission: gate });
-  const handlers = [entries.GET, entries.POST, switches.GET, switches.POST,
+  const handlers = [entries.GET, entries.POST, switches.GET, switches.POST, createHandoffRedeemHandler({ admission: gate }),
    ...(["tenant", "owner", "vendor"] as const).map(persona => createLegacyLiffAlias(persona, { admission: async () => Boolean(await gate()), legacy: async () => { throw new Error("legacy work while OFF"); } }))];
   for (const handler of handlers) {
    const request = new Proxy({}, { get(_target, key) { throw new Error(`OFF read ${String(key)}`); } }) as Request;
@@ -2068,8 +2109,8 @@ test("PLT-34-AC4 new LINE entry handlers and changed aliases are complete in the
  function routes(dir: string) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
    const p = `${dir}/${entry.name}`; if (entry.isDirectory()) routes(p);
-   else if (entry.name === "route.ts" && /unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias/.test(read(p))) {
-    for (const match of read(p).matchAll(/export const (GET|POST)\s*=\s*(unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias)/g)) discovered.push(`${p}#${match[1]}`);
+   else if (entry.name === "route.ts" && /unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler/.test(read(p))) {
+    for (const match of read(p).matchAll(/export const (GET|POST)\s*=\s*(unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler)/g)) discovered.push(`${p}#${match[1]}`);
    }
   }
  }
@@ -2240,6 +2281,8 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     ["@/i18n/lanes/brand-v3", { shellTodayTitle: () => "fixture" }],
     ["@/server/nav-v3", { areasFor: () => [], tabsFor: () => [] }],
     ["@/components/v3/shell/manager-shell", { ManagerShellV3: () => null }],
+    // B-074 R6-FAB: pure, from the session already admitted (no read).
+    ["@/server/b074-quick-action-access", { loadQuickActions: async () => [] }],
     ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
     ["@/components/b056-trial-banner", { TrialBanner: () => null }],
   ]);
@@ -2343,5 +2386,892 @@ test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed
     assert.deepEqual(sql.filter(text => /\b(INSERT|UPDATE|DELETE)\b|audit_log|FOR (UPDATE|SHARE|KEY SHARE)/i.test(text)), [], `${what}: no write, lock or audit`);
     assert.equal(sql[0], "BEGIN READ ONLY", `${what}: the gate runs read only`);
     assert.deepEqual(logs, setting === "throw" ? ["b041-account-context-flag"] : [], `${what}: a failed lookup is logged once`);
+  }
+});
+
+// B-065 P2-A has an existing vendor-account workbench/P1 gateway, not a member Session. Test the actual
+// route's admission ordering independently rather than pretending it uses the staff/tenant brand_v3 wrapper.
+test("B065 account stamp POST: OFF, failed gate lookup and missing account read no request input or writer", async () => {
+  const file = "src/app/api/vendor-account/stamp/route.ts";
+  for (const state of ["off", "other", "anonymous", "consent", "throw", "p1-off", "no-cookie", "cross-org"] as const) {
+    let viewReads = 0;
+    const accessCalls: unknown[][] = [];
+    let unexpected = 0;
+    const preferredOrg = state === "cross-org" ? UNIT : ORG;
+    const forbidden = () => { unexpected++; throw new Error(`unexpected work ${state}`); };
+    const { POST } = compile(read(file), {
+      "@/server/auth": { SESSION_COOKIE: "session" },
+      "@/server/org-scope": { ORG_COOKIE: "org" },
+      "@/server/vendor-workbench": {
+        cookieFrom: requireHere("./vendor-workbench").cookieFrom,
+        vendorWorkbenchAccess: async (credential: string, org: string) => {
+          accessCalls.push([credential, org]);
+          if (state === "cross-org") return { state: "off" };
+          if (state === "throw") throw new Error("flag lookup unavailable");
+          if (state === "p1-off") return { state: "on", scope: { orgId: ORG } };
+          if (state === "no-cookie") return forbidden();
+          return { state };
+        },
+      },
+      "@/server/b065-stamp": { vendorStampView: async () => { viewReads++; throw new FlowError("errors.forbidden"); }, saveVendorStamp: forbidden },
+      "@/server/b065-stamp-generator": { generateVendorStamp: forbidden, StampGenerationError: Error },
+      "@/server/b065-account-stamp": { generateAccountStamp: forbidden, parseAccountStampRequest: forbidden },
+      "@/server/http-body": { readCapped: forbidden },
+      "@/server/errors": { FlowError },
+    }) as { POST: (request: Request) => Promise<Response> };
+    const request = { headers: { get(name: string) {
+      if (name !== "cookie") return forbidden();
+      return state === "no-cookie" ? null : `session=synthetic; org=${preferredOrg}`;
+    } }, get body() { return forbidden(); }, get url() { return forbidden(); } } as unknown as Request;
+    const response = await POST(request);
+    assert.deepEqual(accessCalls, state === "no-cookie" ? [] : [["synthetic", preferredOrg]], state);
+    assert.equal(response.status, 404, state); assert.equal(await response.text(), "", state);
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store", state);
+    assert.equal(viewReads, state === "p1-off" ? 1 : 0, state);
+    assert.equal(unexpected, 0, state);
+  }
+});
+
+test("B065 account stamp POST admitted input is one request ID, bounded, same-origin, status-only result", async () => {
+  const file = "src/app/api/vendor-account/stamp/route.ts";
+  const uuid = "00000000-0000-4000-8000-000000000001";
+  const scope = { orgId: ORG, view: { state: "none" } };
+  let admitted = 0, parsed = 0, generated = 0, saves = 0;
+  let denySave = false;
+  const accessCalls: unknown[][] = [], viewCalls: unknown[][] = [], saveCalls: unknown[][] = [];
+  const helpers = requireHere("./b065-account-stamp") as typeof import("./b065-account-stamp");
+  const { POST } = compile(read(file), {
+    "@/server/auth": { SESSION_COOKIE: "session" }, "@/server/org-scope": { ORG_COOKIE: "org" },
+    "@/server/vendor-workbench": { cookieFrom: requireHere("./vendor-workbench").cookieFrom,
+      vendorWorkbenchAccess: async (credential: string, org: string) => {
+        admitted++; accessCalls.push([credential, org]); return { state: "on", scope };
+      } },
+    "@/server/b065-stamp": { vendorStampView: async (credential: string, org: string) => {
+      viewCalls.push([credential, org]);
+      return { state:"none", status:"needs_stamp", current:null, consents:[], inputsFit:true,
+        inputs:{name:"Synthetic",tax_id:"00000000",representative:null,address:null,phone_e164:null}, inputsSha256:"a".repeat(64) };
+      },
+      saveVendorStamp: async (credential: string, orgId: string, input: {requestId:string}) => {
+        saveCalls.push([credential, orgId]);
+        saves++; assert.equal(credential,"synthetic"); assert.equal(orgId, ORG); assert.equal(input.requestId, uuid);
+        if (denySave) throw new FlowError("errors.forbidden");
+        return {status:"recorded",version:7,sha256:"a".repeat(64),replayed:false};
+      } },
+    "@/server/b065-stamp-generator": { generateVendorStamp: async () => { generated++; return {svg:"synthetic",inputsSha256:"a".repeat(64),fontId:"test",generatorVersion:"test",fallbackCodepoints:[]}; }, StampGenerationError: Error },
+    "@/server/b065-account-stamp": { ...helpers, parseAccountStampRequest: (value:unknown) => { parsed++; return helpers.parseAccountStampRequest(value); } },
+    "@/server/http-body": requireHere("./http-body"), "@/server/errors": { FlowError },
+  }) as {POST: (request:Request)=>Promise<Response>};
+  const request = (body:string, origin=URL, contentType="application/json") => new Request(`${URL}/api/vendor-account/stamp`, {method:"POST",headers:{origin,"content-type":contentType,cookie:`session=synthetic; org=${UNIT}`},body});
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid}), "http://other.test"))).status,403);
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid}),URL,"text/plain"))).status,415);
+  assert.equal((await POST(request(" ".repeat(257)))).status,413);
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid, orgId:ORG})))).status,400);
+  assert.equal(admitted,4); assert.equal(parsed,1); assert.equal(generated,0); assert.equal(saves,0);
+  const success = await POST(request(JSON.stringify({requestId:uuid})));
+  assert.equal(success.status,200); assert.deepEqual(await success.json(),{status:"recorded"});
+  assert.equal(generated,1); assert.equal(saves,1); assert.equal(success.headers.get("Cache-Control"),"private, no-store");
+  // A single-org workbench may fall back from the cookie preference; only the admitted scope reaches P1.
+  assert.deepEqual(accessCalls, Array.from({length: 5}, () => ["synthetic", UNIT]));
+  assert.deepEqual(viewCalls, Array.from({length: 5}, () => ["synthetic", ORG]));
+  assert.deepEqual(saveCalls, [["synthetic", ORG]]);
+  denySave = true;
+  const refused = await POST(request(JSON.stringify({requestId:uuid})));
+  assert.equal(refused.status, 404);
+  assert.equal(await refused.text(), "");
+  assert.equal(refused.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(admitted, 6); assert.equal(generated, 2); assert.equal(saves, 2);
+  assert.deepEqual(saveCalls, [["synthetic", ORG], ["synthetic", ORG]]);
+});
+
+test("B065 VEN-18 account stamp page: workbench and P1 denials, admitted scope and rendering states", async () => {
+  const stamp = requireHere("./b065-stamp") as typeof import("./b065-stamp");
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="1" y="1" width="98" height="98" fill="#B31B1B"/></svg>';
+  const none: import("./b065-stamp").StampView = { state: "none", status: "needs_stamp", inputs: null,
+    inputsFit: true, inputsSha256: null, current: null, consents: [] };
+  const generated: typeof none = { ...none, state: "generated", status: "needs_consent",
+    current: { source: "generated", version: 1, svg, sha256: stamp.stampSha256(svg), sealId: null, consented: false, createdAt: "2026-12-01T00:00:00Z" } };
+  for (const state of ["off", "cross-org", "p1-off", "non-exempt", "none", "generated", "hidden", "error"] as const) {
+    const calls: unknown[][] = [];
+    const preferredOrg = state === "cross-org" || state === "generated" ? UNIT : ORG;
+    const notFound = () => { throw new Error("NEXT_NOT_FOUND"); };
+    const paths = requireHere("../lib/vendor-workbench-paths");
+    const workbench = requireHere("../components/v3/vendor/workbench");
+    const workbenchRoute = compile(read("src/components/v3/vendor/workbench-page.tsx"), {
+      "../../../server/line/shell-switch": {}, "next/navigation": { notFound },
+      "../../../lib/vendor-workbench-paths": paths,
+      "../../../server/vendor-workbench": { currentVendorWorkbench: async () => {
+        calls.push(["workbench", preferredOrg]);
+        return state === "off" || state === "cross-org" ? { state: "off" }
+          : { state: "on", scope: { orgId: ORG, name: "Synthetic", company: "Synthetic company" } };
+      } },
+      "./account-sync": {}, "../../../server/vendor-notification-access": {}, "./workbench-shell": {}, "./workbench": workbench,
+    });
+    const { default: Page } = compile(read("src/app/vendor-account/account/stamp/page.tsx"), {
+      "next/headers": { cookies: async () => ({ get: (key: string) => key === "session" ? { value: "synthetic" } : key === "org" ? { value: preferredOrg } : undefined }) },
+      "next/navigation": { notFound },
+      "@/components/v3/vendor/workbench-page": workbenchRoute,
+      "@/components/v3/vendor/workbench-shell": { VendorShellV3: ({ children }: { children: React.ReactNode }) => <main>{children}</main> },
+      "@/server/vendor-notification-access": { vendorBellAdmitted: async (orgId: string) => { calls.push(["bell", orgId]); return false; } },
+      "@/server/auth": { SESSION_COOKIE: "session" },
+      "@/server/b065-vendor-activation": { vendorIssuerType: async (credential: string, orgId: string) => {
+        calls.push(["issuer", credential, orgId]); return state === "non-exempt" ? "invoice_business" : "exempt_business";
+      } },
+      "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/i18n/lanes/brand-v3-vendor-activation": requireHere("../i18n/lanes/brand-v3-vendor-activation"),
+      "@/components/v3/vendor/account-stamp": requireHere("../components/v3/vendor/account-stamp"),
+      "@/components/v3/vendor/vendor-activation": requireHere("../components/v3/vendor/vendor-activation"),
+      "@/components/v3/vendor/workbench": workbench,
+      "@/server/b065-stamp": { vendorStampView: async (credential: string, orgId: string) => {
+        calls.push(["view", credential, orgId]);
+        if (state === "p1-off") throw new FlowError("errors.forbidden");
+        if (state === "error") throw new Error("read unavailable");
+        return state === "none" ? none : state === "hidden" ? { ...generated, current: { ...generated.current!, source: "uploaded" } } : generated;
+      } },
+      "@/server/b065-account-stamp": requireHere("./b065-account-stamp"),
+      "@/server/errors": { FlowError }, "@/lib/vendor-workbench-paths": paths,
+    }) as { default: () => Promise<React.ReactElement> };
+    const expected: unknown[][] = [["workbench", preferredOrg]];
+    if (state === "off" || state === "cross-org") {
+      await assert.rejects(Page(), /NEXT_NOT_FOUND/);
+    } else {
+      expected.push(["issuer", "synthetic", ORG]);
+      if (state === "non-exempt") await assert.rejects(Page(), /NEXT_NOT_FOUND/);
+      else {
+        expected.push(["view", "synthetic", ORG]);
+        if (state === "p1-off") await assert.rejects(Page(), /NEXT_NOT_FOUND/);
+        else {
+          const html = renderToStaticMarkup(await Page());
+          expected.push(["bell", ORG]);
+          assert.match(html, /<h1[^>]*>印章<\/h1>/);
+          if (state === "none") {
+            assert.match(html, /尚無印章/); assert.match(html, /產生印章/);
+            assert.doesNotMatch(html, /account-stamp-preview|重新產生/);
+          } else if (state === "generated") {
+            assert.match(html, /account-stamp-preview/); assert.match(html, /重新產生/); assert.match(html, /尚無同意紀錄/);
+          } else if (state === "hidden") {
+            assert.doesNotMatch(html, /account-stamp-preview|產生印章|重新產生|同意紀錄/);
+          } else {
+            assert.match(html, /再試一次/); assert.match(html, /href="\/vendor-account\/account\/stamp"/);
+            assert.doesNotMatch(html, /account-stamp-preview|產生印章|重新產生/);
+          }
+        }
+      }
+    }
+    assert.deepEqual(calls, expected, state);
+  }
+});
+
+// #324: primary remains legacy-eligible; only co-tenant admission requires the strict opt-in.
+// Recording connection exercises the server helper with synthetic parameters. Actual write-free
+// issue, web, LINE and resend fixtures are covered by the corresponding disposable integration files.
+test("B005 #324 co-tenant portal flag OFF and failed lookup stop at the eligibility read", async () => {
+  const issue = read("src/server/portal-invite.ts");
+  const issueStart = issue.indexOf("export async function issuePortalInvite");
+  const issueGate = issue.indexOf("portalTenantPartyAllowedOn(client",issueStart);
+  assert.ok(issueGate>issueStart && issueGate<issue.indexOf("const login = ",issueStart),
+    "co-tenant issue must use the default-off eligibility gate before business work");
+  const gate = compile(read("src/server/portal-tenant-gate.ts"), {}) as unknown as typeof import("./portal-tenant-gate");
+  for (const failure of [false, true]) {
+    const calls: string[] = [];
+    const c = { query: async (sql: string, params: unknown[]) => {
+      calls.push(sql);
+      assert.deepEqual(params, ["org", "lease", "contact"]);
+      assert.match(sql, /lp\.role='primary' OR \(lp\.role='co_tenant' AND o\.feature_flags->'cotenant_portal_invite'='true'::jsonb\)/);
+      if (failure) throw new Error("fixture lookup failure");
+      return { rows: [] };
+    } } as unknown as Pick<import("pg").Client,"query">;
+    if (failure) await assert.rejects(gate.portalTenantPartyAllowedOn(c,"org","lease","contact"));
+    else assert.equal(await gate.portalTenantPartyAllowedOn(c,"org","lease","contact"),false);
+    assert.equal(calls.length,1);
+    assert.doesNotMatch(calls[0], /\b(INSERT|UPDATE|DELETE)\b|audit_log/i);
+  }
+  const registry = read("ops/flags.yaml");
+  assert.match(registry,/cotenant_portal_invite:\n[\s\S]*?default: false/);
+  const line = read("src/server/line/login-link.ts");
+  const creation = line.slice(line.indexOf("export async function createLineFlow"),line.indexOf("export async function admitFlow"));
+  assert.ok(creation.indexOf("portalTenantPartyAllowedOn")>=0 && creation.indexOf("portalTenantPartyAllowedOn")<creation.indexOf("await admit(c,"));
+  const admission = line.slice(line.indexOf("export async function admitFlow"),line.indexOf("export async function verifyFlowOn"));
+  assert.ok(admission.indexOf("portalTenantPartyAllowedOn")>=0 && admission.indexOf("portalTenantPartyAllowedOn")<admission.indexOf("await admit(c,"));
+  const accept = line.slice(line.indexOf("export async function acceptLineLink"));
+  assert.ok(accept.indexOf("portalTenantPartyAllowedOn")>=0 && accept.indexOf("portalTenantPartyAllowedOn")<accept.indexOf("await verifyFlowOn"));
+});
+
+test("B005 #324 manager primary party lock does not require org admin; co-tenant pins only its flag", async () => {
+  const gate = compile(read("src/server/portal-tenant-gate.ts"), {}) as unknown as typeof import("./portal-tenant-gate");
+  for (const [role, flag, expected, flagReads] of [
+    ["primary", false, true, 0], ["co_tenant", false, false, 1],
+    ["co_tenant", true, true, 1], [null, true, false, 0],
+  ] as const) {
+    let calls = 0, locks = 0;
+    const c = { query: async (sql: string, params: unknown[]) => {
+      calls++;
+      assert.deepEqual(params, ["org", "lease", "contact"]);
+      assert.match(sql, /FOR SHARE OF lp/);
+      assert.doesNotMatch(sql, /JOIN organizations|FOR SHARE OF lp,o/);
+      return { rows: role ? [{ role }] : [] };
+    } } as unknown as Pick<import("pg").Client,"query">;
+    const result = await gate.portalTenantPartyAllowedOn(c, "org", "lease", "contact", true, async () => {
+      locks++;
+      assert.equal(calls, 1);
+      return flag;
+    });
+    assert.equal(result, expected);
+    assert.equal(calls, 1);
+    assert.equal(locks, flagReads);
+  }
+});
+
+// B-074 / MGT-139: the read-only search POST must not consume a search term,
+// resolve entity permissions, read business data, or audit on OFF/failed flags.
+test("B-074 global search endpoint registry: brand OFF or failed lookup returns 404 before input", async () => {
+  const path = "src/app/api/m/global-search/route.ts";
+  for (const mode of ["off", "throws", "anonymous"] as const) {
+    const calls: string[] = [];
+    const mod = compile(read(path), {
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); return null; } },
+      "@/server/session": { readSession: async () => { calls.push("session"); return mode === "anonymous" ? null : { orgId: ORG }; } },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); if (mode === "throws") throw Error("lookup"); return false; } },
+      "@/server/b074-global-search": { canGlobalSearch: () => assert.fail("permission"), globalSearch: () => assert.fail("business read") },
+      "@/server/read-capped-json": { readCappedJson: () => assert.fail("body") },
+      "@/lib/global-search": { parseSearchInput: () => assert.fail("input") },
+      "@/server/errors": { FlowError, logServerError: () => {} },
+    });
+    const req = new Request(URL + "/api/m/global-search", { method: "POST", headers: { Origin: URL }, body: "{}", });
+    const response = await (mod.POST as (request: Request) => Promise<Response>)(req);
+    assert.equal(response.status, mode === "anonymous" ? 401 : 404);
+    assert.equal(req.bodyUsed, false);
+    assert.deepEqual(calls, mode === "anonymous" ? ["consent", "session"] : ["consent", "session", "brand"]);
+    assert.equal((mod.POST as Record<symbol, unknown>)[FLAG_GATE], "brand_v3");
+  }
+});
+
+test("MGT-139: global search brand ON validates the body, enforces authority and returns uncached JSON", async () => {
+  const { canGlobalSearch } = await import("./b074-global-search");
+  const { parseSearchInput } = await import("../lib/global-search");
+  const session: import("./types").Session = {
+    kind: "staff", role: "manager", orgId: ORG, liveOrgId: ORG, userId: UNIT, sessionId: UNIT,
+    name: "Fixture", email: "", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null,
+  };
+  const calls: unknown[] = [];
+  let actor = session;
+  let forbidden = false;
+  const result = { sections: [{ group: "tenants", total: 1, rows: [{ id: UNIT, name: "Fixture", href: "/m/tenants/" + UNIT, detail: null }] }] };
+  const mod = compile(read("src/app/api/m/global-search/route.ts"), {
+    "@/server/consent-gate": { requireCurrentConsent: async () => null },
+    "@/server/session": { readSession: async () => actor },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async (id: string) => { assert.equal(id, ORG); return true; } },
+    "@/server/b074-global-search": { canGlobalSearch, globalSearch: async (s: unknown, input: unknown) => {
+      calls.push([s, input]); if (forbidden) throw new FlowError("errors.forbidden"); return result;
+    } },
+    "@/server/read-capped-json": { readCappedJson },
+    "@/lib/global-search": { parseSearchInput },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+  });
+  const post = mod.POST as (request: Request) => Promise<Response>;
+  const req = (body: string, origin = URL) => new Request(URL + "/api/m/global-search", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body,
+  });
+  actor = { ...session, role: "maintenance" };
+  const denied = req('{"q":"Fixture"}');
+  assert.equal((await post(denied)).status, 403);
+  assert.equal(denied.bodyUsed, false);
+  actor = session;
+  const crossOrigin = req('{"q":"Fixture"}', "http://other.invalid");
+  assert.equal((await post(crossOrigin)).status, 403);
+  assert.equal(crossOrigin.bodyUsed, false);
+  for (const body of ["{", "null", '{"q":1}', '{"q":"Fixture","orgId":"other"}', '{"q":"Fixture","group":"tenants","page":0}']) {
+    assert.equal((await post(req(body))).status, 400, body);
+  }
+  assert.equal((await post(req(JSON.stringify({ q: "x".repeat(2049) })))).status, 413);
+  assert.deepEqual(calls, []);
+  const response = await post(req('{"q":" Fixture ","group":"tenants","page":2}'));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("vary"), "Cookie");
+  assert.deepEqual(await response.json(), result);
+  assert.deepEqual(calls, [[session, { q: "Fixture", group: "tenants", page: 2 }]]);
+  forbidden = true;
+  assert.equal((await post(req('{"q":"Fixture"}'))).status, 403);
+  assert.equal(calls.length, 2);
+});
+
+// MGT-169-AC8, J3.2 S2c A: the complete-bill action has one additional flag (full_bill_v1) and
+// must not inspect submitted rows or run a writer when any of its effective flags are OFF or unavailable.
+test("J3.2 complete bill action registry: OFF and failed lookups are 404 before input or writer", async () => {
+  const bills = await import("./b169-bills");
+  const full = await import("./j32-full-bill-preview");
+  const source = read("src/server/j32-full-bill-actions.ts");
+  assert.deepEqual([...source.matchAll(/export async function (\w+)/g)].map(m => m[1]), ["generateFullBillsAction"]);
+  for (const target of ["brand_v3", "billing_previews", "monthly_rent_posting", "full_bill_v1", "on"]) {
+    for (const failure of target === "on" ? [false] : [false, true]) {
+      const calls: string[] = [];
+      const lookup = async (key: string) => {
+        calls.push(key);
+        if (key !== target) return true;
+        if (failure) throw new Error("lookup failed");
+        return false;
+      };
+      const action = compile(source, {
+        "next/navigation": { notFound: () => { calls.push("notFound"); throw Error("NEXT_NOT_FOUND"); }, redirect: () => assert.fail("redirect") },
+        "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+        "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG }; } },
+        "./brand-v3": { brandV3EnabledForOrg: async () => { try { return await lookup("brand_v3"); } catch { return false; } } },
+        "./b169-bills": { billPostingEnabledForOrg: (org: string) => bills.billPostingEnabledForOrg(org, (_org, key) => lookup(key)) },
+        "./j32-full-bill-preview": { fullBillEnabledForOrg: (org: string) => full.fullBillEnabledForOrg(org, () => lookup("full_bill_v1")),
+          readFullBillPreview: async () => assert.fail("preview read") },
+        "./j32-full-bill-generate": { generateFullBills: async () => { calls.push("writer"); return { outcomes: [], totals: { generated: 0, failed: 0 } }; } },
+        "./errors": { FlowError },
+      }).generateFullBillsAction as (input: unknown) => Promise<unknown>;
+      const input = new Proxy({}, { get() { assert.fail("input was read"); }, ownKeys() { assert.fail("input was enumerated"); } });
+      const flags = ["brand_v3", "billing_previews", "monthly_rent_posting", "full_bill_v1"];
+      if (target === "on") {
+        await action({ month: "2030-12", rows: [] });
+        assert.deepEqual(calls, ["consent", "session", ...flags, "writer"]);
+      } else {
+        await assert.rejects(action(input), /NEXT_NOT_FOUND/);
+        assert.deepEqual(calls, ["consent", "session", ...flags.slice(0, flags.indexOf(target) + 1), "notFound"], `${target} failure=${failure}`);
+      }
+    }
+  }
+});
+
+test("PLT-59 AC0/AC7 flag registry: additive invite behavior is OFF; existing LINE endpoints retain v2", async () => {
+  // No new endpoint: strict LINE portal OFF remains covered by B033/B034. This nested
+  // rollout intentionally falls back to the existing password form rather than hiding it.
+  const { lineJoinEnabledOn, inviteFlowSeconds } = await import("./line/invite-join");
+  const db = { query: async () => ({ rows: [] }) } as unknown as import("pg").Client;
+  assert.equal(await lineJoinEnabledOn(db, "org"), false);
+  assert.equal(inviteFlowSeconds("invite", "tenant", false), 300);
+  assert.match(read("ops/flags.yaml"), /^  plt59_line_join:$/m);
+  const migration = read("supabase/migrations/20261213090000_plt59_line_join.sql");
+  const match = migration.match(/VALUES\s*\('plt59_line_join','([^']+)'::jsonb\)/);
+  assert.ok(match);
+  const seed = JSON.parse(match[1]);
+  assert.deepEqual(seed, { enabled: false, allowed_org_ids: [] });
+  assert.equal(Object.hasOwn(seed, "expires_at"), false);
+  assert.match(migration, /ON CONFLICT\(key\) DO NOTHING;/);
+  for (const value of [seed, { ...seed, enabled: true }]) {
+    const seededDb = { query: async () => ({ rows: [{ value }] }) } as unknown as import("pg").Client;
+    assert.equal(await lineJoinEnabledOn(seededDb, ORG), false);
+  }
+  assert.ok(listSuite("unit").flatMap(batch => batch.files).includes("src/server/line/invite-join-ui.test.ts"));
+  assert.ok(listSuite("rls").flatMap(batch => batch.files).includes("src/server/plt59-line-join.integration.test.ts"));
+});
+
+test("J3.2 complete bill action: already-issued reconciliation returns stored rows or null, and redirects on forbidden preview", async () => {
+  const session = { orgId: ORG };
+  const input = { month: "2030-12", rows: [{ leaseId: UNIT, digest: "a".repeat(64) }] };
+  const result = { outcomes: [{ leaseId: UNIT, status: "already_issued" }], totals: { generated: 1, failed: 0 } };
+  const rows = [{ leaseId: UNIT, state: "generated", totalMinor: "2900000" }];
+  for (const preview of [{ state: "ready", month: input.month, rows }, { state: "unavailable" }, { state: "forbidden" }]) {
+    const calls: string[] = [];
+    const action = compile(read("src/server/j32-full-bill-actions.ts"), {
+      "next/navigation": { notFound: () => assert.fail("notFound"), redirect: (to: string) => { calls.push(to); throw new Error("NEXT_REDIRECT"); } },
+      "./consent-gate": { requireCurrentConsent: async () => {} },
+      "./session": { getSession: async () => session },
+      "./brand-v3": { brandV3EnabledForOrg: async () => true },
+      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true,
+        readFullBillPreview: async (s: unknown, m: string) => { assert.equal(s, session); assert.equal(m, input.month); calls.push("preview"); return preview; } },
+      "./j32-full-bill-generate": { generateFullBills: async (s: unknown, r: unknown) => { assert.equal(s, session); assert.equal(r, input); calls.push("writer"); return result; } },
+      "./errors": { FlowError },
+    }).generateFullBillsAction as (input: unknown) => Promise<unknown>;
+    if (preview.state === "forbidden") {
+      await assert.rejects(action(input), /NEXT_REDIRECT/);
+      assert.deepEqual(calls, ["writer", "preview", "/m/noperm?need=stmt.generate"]);
+    } else {
+      assert.deepEqual(await action(input), { ...result, reconciled: preview.state === "ready" ? rows : null });
+      assert.deepEqual(calls, ["writer", "preview"]);
+    }
+  }
+});
+
+test("J3.2 complete bill action: forbidden generation redirects, any other error is rethrown unchanged", async () => {
+  for (const error of [new FlowError("errors.forbidden"), new Error("network drop"), new FlowError("errors.invalid")]) {
+    const redirects: string[] = [];
+    const action = compile(read("src/server/j32-full-bill-actions.ts"), {
+      "next/navigation": { notFound: () => assert.fail("notFound"), redirect: (to: string) => { redirects.push(to); throw new Error("NEXT_REDIRECT"); } },
+      "./consent-gate": { requireCurrentConsent: async () => {} },
+      "./session": { getSession: async () => ({ orgId: ORG }) },
+      "./brand-v3": { brandV3EnabledForOrg: async () => true },
+      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true, readFullBillPreview: async () => assert.fail("preview after throw") },
+      "./j32-full-bill-generate": { generateFullBills: async () => { throw error; } },
+      "./errors": { FlowError },
+    }).generateFullBillsAction as (input: unknown) => Promise<unknown>;
+    if (error instanceof FlowError && error.key === "errors.forbidden") {
+      await assert.rejects(action({ month: "2030-12", rows: [] }), /NEXT_REDIRECT/);
+      assert.deepEqual(redirects, ["/m/noperm?need=stmt.generate"]);
+    } else {
+      await assert.rejects(action({ month: "2030-12", rows: [] }), thrown => thrown === error);
+      assert.deepEqual(redirects, []);
+    }
+  }
+});
+
+test("Design hub #332 rent-only action: authoritative readback keeps failed submitted digests, not newly ready rows' failure tags", async () => {
+  const bills = await import("./b169-bills");
+  const conflict = UNIT;
+  const failed = "00000000-0000-4000-8000-000000000003";
+  const created = "00000000-0000-4000-8000-000000000004";
+  const unattempted = "00000000-0000-4000-8000-000000000005";
+  const month = "2030-12";
+  const old = "a".repeat(64), fresh = "b".repeat(64);
+  const preview = { state: "ready" as const, month, rows: [conflict, failed, created, unattempted].map(leaseId => ({
+    leaseId, state: leaseId === created ? "generated" as const : "ready" as const,
+    digest: leaseId === created ? null : fresh, currency: "TWD", place: "房屋", tenant: null, amountMinor: "10000", reason: null,
+  })) };
+  const request = [conflict, failed, created].map(leaseId => `${leaseId}:${old}`);
+  const session = { orgId: ORG };
+  const action = compile(read("src/server/b169-actions.ts"), {
+    "next/navigation": { notFound: () => assert.fail("notFound"), redirect: () => assert.fail("redirect") },
+    "./consent-gate": { requireCurrentConsent: async () => {} },
+    "./session": { getSession: async () => session },
+    "./b057-daily-ops-flags": {},
+    "./brand-v3": { brandV3EnabledForOrg: async () => true },
+    "./b169-bills": {
+      billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
+      generateBills: async (s: unknown, input: unknown) => {
+        assert.equal(s, session);
+        assert.deepEqual(input, { month, entries: request });
+        return { month, outcomes: [{ leaseId: conflict, status: "rejected_conflict" }, { leaseId: failed, status: "error" }, { leaseId: created, status: "created" }] };
+      },
+      readBillPreview: async (s: unknown, m: string) => { assert.equal(s, session); assert.equal(m, month); return preview; },
+    },
+    "./b169-paths": await import("./b169-paths"),
+    "./errors": { FlowError },
+    "./b169-reject": {},
+  }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView>;
+  const form = new FormData();
+  form.set("month", month);
+  for (const entry of request) form.append("lease", entry);
+  const result = await action(form);
+  assert.equal(result.mode, "part");
+  assert.deepEqual(result.failures, [conflict, failed]);
+  assert.deepEqual(result.conflicts, [conflict]);
+  assert.deepEqual(result.entries, [...request.slice(0, 2), `${unattempted}:${fresh}`]);
+  assert.equal(result.generated.count, 1);
+  assert.equal(result.missing, 3);
+});
+
+test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns null, issuance outcomes retain only failed digests", async () => {
+  const bills = await import("./b169-bills");
+  const month = "2030-12";
+  const old = "a".repeat(64), fresh = "b".repeat(64);
+  const statuses = ["already_issued", "replay", "rejected_disabled", "unsupported", "error", "rejected_conflict"] as const;
+  const outcomes = statuses.map((status, i) => ({ leaseId: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, status }));
+  const request = outcomes.map(({ leaseId }) => `${leaseId}:${old}`);
+  const form = new FormData();
+  form.set("month", month);
+  for (const entry of request) form.append("lease", entry);
+  form.append("lease", `${outcomes[2].leaseId}:${fresh}`);
+  let preview: import("./b169-bills").BillPreview = { state: "forbidden" };
+  const action = compile(read("src/server/b169-actions.ts"), {
+    "next/navigation": { notFound: () => assert.fail("notFound"), redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); } },
+    "./consent-gate": { requireCurrentConsent: async () => {} },
+    "./session": { getSession: async () => ({ orgId: ORG }) },
+    "./b057-daily-ops-flags": {},
+    "./brand-v3": { brandV3EnabledForOrg: async () => true },
+    "./b169-bills": {
+      billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
+      generateBills: async () => ({ month, outcomes }),
+      readBillPreview: async () => preview,
+    },
+    "./b169-paths": await import("./b169-paths"),
+    "./errors": { FlowError },
+    "./b169-reject": {},
+  }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView | null>;
+  await assert.rejects(action(form), { message: "REDIRECT:/m/noperm?need=stmt.generate" });
+  preview = { state: "unavailable" };
+  assert.equal(await action(form), null);
+  // Both successful outcomes are generated on authoritative readback. The planner can still show ready after a failure.
+  preview = { state: "ready", month, rows: outcomes.map(({ leaseId }, i) => ({
+    leaseId, state: i < 2 ? "generated" : "ready", digest: i < 2 ? null : fresh,
+    currency: "TWD", place: "房屋", tenant: null, amountMinor: "10000", reason: null,
+  })) };
+  const result = await action(form);
+  assert.ok(result);
+  assert.equal(result.mode, "part");
+  assert.equal(result.generated.count, 2);
+  assert.deepEqual(result.failures, outcomes.slice(2).map(({ leaseId }) => leaseId));
+  assert.deepEqual(result.conflicts, [outcomes[5].leaseId]);
+  assert.deepEqual(result.entries, request.slice(2));
+  // Even if readback still classifies a successful lease as ready, the outcome itself is not a failure.
+  preview = { ...preview, rows: preview.rows.map(row => ({ ...row, state: "ready", digest: fresh })) };
+  const ready = await action(form);
+  assert.ok(ready);
+  assert.deepEqual(ready.failures, result.failures);
+  assert.deepEqual(ready.conflicts, result.conflicts);
+  assert.deepEqual(ready.entries, [...outcomes.slice(0, 2).map(({ leaseId }) => `${leaseId}:${fresh}`), ...request.slice(2)]);
+});
+
+test("MGT-172 server-only entry registry: no room invite/receipt read before the new default-OFF admission", () => {
+  const flags=read("ops/flags.yaml");
+  assert.match(flags,/^  room_invite_v1:\n[\s\S]*?default: false/m);
+  const issue=read("src/server/portal-invite.ts").split("export async function issuePortalInvite")[1];
+  assert.ok(issue.indexOf('if (!enabled) throw new FlowError("errors.required")') < issue.indexOf("const issued = await tx"));
+  assert.ok(issue.indexOf('if (!enabled) throw new FlowError("errors.required")') >= 0);
+  const readState=read("src/server/room-invite.ts").split("export async function readRoomInviteState")[1];
+  assert.ok(readState.indexOf("roomInviteEnabledForOrg") < readState.indexOf("return svc"));
+  const state=read("src/server/esign/create-signing-state.ts").split("async function staffOperation")[1];
+  assert.ok(state.indexOf("roomInviteEnabledOn") < state.indexOf("return operation(c)"));
+  const domain=read("src/server/domain.ts").split("export async function createLease")[1];
+  assert.ok(domain.indexOf("await roomInviteEnabledForOrg") < domain.indexOf("await validateLeaseCreateSigning"));
+  assert.match(domain,/if \(signing && idempotencyKey\.value\) \{/);
+});
+
+// Spec-Change: MGT-172 — the form adapter must distinguish missing signing
+// from malformed signing so the domain can validate only after keyed replay.
+test("MGT-172 lease form forwards supplied malformed signing only when ON",async()=>{
+  const money=await import("./money"),rules=await import("./lease-rules");
+  const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  const signingForm=await import("./esign/send-form-input");
+  for(const enabled of [false,true]) {
+    const source=compile(read("src/server/lease-form.ts"),{
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
+      "./money":money,"./lease-rules":rules,
+      "./esign/send-form-input":signingForm,
+      "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
+    });
+    const run=source.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
+    const form=new FormData();
+    assert.equal((await run({},form)).signing,undefined);
+    form.set("pair","invalid");
+    const supplied=(await run({},form)).signing;
+    if(enabled) {
+      assert.ok(supplied);
+      await assert.rejects(()=>validateLeaseCreateSigning(supplied),/errors.required/);
+    } else assert.equal(supplied,undefined);
+  }
+});
+
+test("MGT-172 AC7 wizard create parses exact signing fields ON, never reads signing fields or PDF OFF", async()=>{
+  const money=await import("./money"),rules=await import("./lease-rules");
+  const signingForm=await import("./esign/send-form-input");
+  const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  const {PDFDocument}=await import("pdf-lib");
+  const doc=await PDFDocument.create(); doc.addPage();
+  const bytes=await doc.save();
+  const signer="11111111-1111-4111-8111-111111111111", tenant="22222222-2222-4222-8222-222222222222";
+  const form=new FormData();
+  form.set("idempotencyKey","33333333-3333-4333-8333-333333333333");
+  form.set("pair","company_tenant"); form.set("companySignerId",signer);
+  form.set("signBy","2026-12-24"); form.append("foreign",signer); form.append("foreign",tenant);
+  form.append("coTenantContactIds",tenant);
+  const file=new File([Buffer.from(bytes)],"fixture.pdf");
+  let pdfReads=0;
+  const readPdf=file.arrayBuffer.bind(file);
+  file.arrayBuffer=()=>{pdfReads++;return readPdf();};
+  form.set("pdf",file);
+  const plain=new FormData(); plain.set("idempotencyKey",form.get("idempotencyKey")!);
+  const signingKeys=new Set(["pair","companySignerId","signBy","foreign","coTenantContactIds","pdf"]);
+  for(const enabled of [false,true]){
+    const compiled=compile(read("src/server/lease-form.ts"),{
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
+      "./money":money,"./lease-rules":rules,"./esign/send-form-input":signingForm,
+      "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
+    });
+    const run=compiled.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
+    const errors=await import("./errors");
+    const mocks:Record<string,unknown>={
+      "./errors":errors,
+      "./esign/access":await import("./esign/access"),
+      "./esign/failure-v3":await import("./esign/failure-v3"),
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./consent-gate":{requireCurrentConsent:async()=>{}},
+      "./session":{getSession:async()=>({orgId:ORG})},
+      "./lease-form":{createLeaseFromForm:async(s:unknown,f:FormData)=>{
+        const input=await run(s,f);
+        if(input.signing)await validateLeaseCreateSigning(input.signing);
+        return {leaseId:UNIT,tenantUserId:ORG};
+      }},
+      "next/headers":{cookies:async()=>({set(){}})},
+      "./public-origin":{appCookieOptions:()=>({})},
+      "next/cache":{revalidatePath(){}},
+    };
+    const action=compile(read("src/server/actions.ts"),name=>mocks[name]??{}).actionCreateLease as typeof import("./actions").actionCreateLease;
+    if(!enabled){
+      const poisoned=new Proxy(form,{get(target,key){
+        if (key==="get" || key==="getAll" || key==="has") return (name:string)=>{
+          assert.ok(!signingKeys.has(name),"OFF read a signing field");
+          return target[key](name);
+        };
+        return Reflect.get(target,key,target);
+      }});
+      assert.deepEqual(await run({},poisoned),await run({},plain));
+      assert.deepEqual(await action({error:""},poisoned),await action({error:""},plain));
+      assert.equal(pdfReads,0);
+    } else {
+      const actual=await run({},form);
+      assert.equal(pdfReads,1);
+      assert.equal(actual.idempotencyKey,form.get("idempotencyKey"));
+      assert.deepEqual(actual.signing,{pair:"company_tenant",companySignerId:signer,signBy:"2026-12-24",
+        foreign:[signer,tenant],coTenantContactIds:[tenant],pdf:bytes});
+      await validateLeaseCreateSigning(actual.signing);
+      assert.equal((await action({error:""},form)).error,"");
+      for(const invalid of [new File(["not PDF"],"bad.pdf"),new File([new Uint8Array(7*1024*1024+1)],"large.pdf")]){
+        form.set("pdf",invalid);
+        await assert.rejects(()=>run({},form).then(input=>validateLeaseCreateSigning(input.signing)),/errors.required/);
+        assert.deepEqual(await action({error:""},form),{error:"errors.required"});
+      }
+    }
+  }
+});
+
+// Spec-Change: MGT-172 — Today is an optional reader, not a new HTTP route.
+// Its OFF result is omission of the extra source, not an unavailable Today.
+test("MGT-172 Today room-invite OFF and failed flag probe precede guard and business reads", async () => {
+  const { management, EsignDenied, EsignUnavailable } = await import("./esign/access");
+  const { can } = await import("./perms");
+  const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
+  const off = { state: "off" } as const;
+  for (const failed of [false, true]) {
+    const calls: string[] = [];
+    const {roomInviteEnabledForOrg} = compile(read("src/server/room-invite.ts"), name => {
+      if (name === "./db") return {query: async () => { calls.push("flag"); if (failed) throw new Error("fixture lookup failure"); return {rows:[{enabled:false}]}; }};
+      if (name === "./portal-tenant-gate") return {roomInviteFlagSql: () => "false", roomInviteTargetSql: () => "false"};
+      return {};
+    }) as typeof import("./room-invite");
+    const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
+      if (name === "./access") return {management, esignEnabled: () => true, EsignDenied, EsignUnavailable};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg};
+      if (name === "../b017-custom-role-governance") return {guardEffectiveSession: () => assert.fail("OFF authority guard")};
+      if (name === "../db") return {svc: () => assert.fail("OFF business read")};
+      return {};
+    }) as typeof import("./esign/create-signing-state");
+    assert.deepEqual(await reader.readInviteFailureTurns(viewer), off);
+    const today = compile(read("src/server/today-v3.ts"), name => {
+      if (name === "./perms") return {can};
+      if (name === "./errors") return {FlowError, logServerError: () => undefined};
+      return {};
+    }) as typeof import("./today-v3");
+    const deps = {enabled: async () => true, payments: async () => off, rentals: async () => off,
+      overdue: async () => off, repairs: async () => off, bank: async () => off, monthClose: async () => off,
+      reply: async () => off, roomUnits: async () => ({})};
+    const baseline = await today.readTodayTurns(viewer,deps);
+    assert.deepEqual(await today.readTodayTurns(viewer,{...deps,inviteFailures:reader.readInviteFailureTurns}),baseline);
+    assert.deepEqual(calls,["flag","flag"]);
+    assert.equal("inviteFailures" in baseline,false);
+  }
+});
+
+// Spec-Change: MGT-172 — disabled or unauthorized optional readers are off;
+// a failure of an admitted read is the only unavailable branch.
+test("MGT-172 Today invite failure reader distinguishes permission/esign OFF from a real read failure", async () => {
+  const { management, EsignDenied, EsignUnavailable } = await import("./esign/access");
+  const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
+  for (const scenario of ["native-denied", "esign-global-off", "permission-denied", "esign-org-off", "read-failed"] as const) {
+    const calls: string[] = [];
+    const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
+      if (name === "./access") return { management, esignEnabled: () => scenario !== "esign-global-off", EsignDenied, EsignUnavailable,
+        requireManagement: () => undefined, requireEsign: () => undefined,
+        requireEsignOrganization: async () => { if (scenario === "esign-org-off") throw new EsignUnavailable("fixture"); } };
+      if (name === "../errors") return {FlowError};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg: async () => { calls.push("flag"); return true; }};
+      if (name === "../b017-custom-role-governance") return {
+        guardEffectiveSession: async () => { calls.push("guard"); if (scenario === "permission-denied") throw new FlowError("errors.forbidden"); return viewer; },
+        withEffectiveAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => Promise<unknown>) => run(),
+      };
+      if (name === "../portal-tenant-gate") return {roomInviteEnabledOn: async () => true};
+      if (name === "../record-archive-caller") return {assertCurrentArchiveCaller: async () => undefined};
+      if (name === "../db") return {svc: async (_u: unknown, run: (c: unknown) => Promise<unknown>) => {
+        calls.push("svc"); return run({query:async () => { calls.push("read"); throw new Error("fixture read failure"); }});
+      }};
+      return {};
+    }) as typeof import("./esign/create-signing-state");
+    const subject = scenario === "native-denied" ? {...viewer,role:"accountant" as const} : viewer;
+    assert.deepEqual(await reader.readInviteFailureTurns(subject),{state:scenario === "read-failed" ? "unavailable" : "off"},scenario);
+    assert.deepEqual(calls, scenario === "native-denied" || scenario === "esign-global-off" ? [] :
+      scenario === "permission-denied" ? ["flag","guard"] :
+      scenario === "esign-org-off" ? ["flag","guard","svc"] : ["flag","guard","svc","read"],scenario);
+  }
+});
+
+test("MGT-170 C5 actual route and adapter: full-bill OFF and P-MNT refusal",async()=>{
+ const {r3moAction}=await import("./b011-r3mo");
+ const perms=await import("./perms");
+ for(const [role,fullBill,query,expected,bodyReads] of [
+  ["admin",false,true,404,0],["admin",false,false,404,1],["maintenance",true,true,403,0],["maintenance",false,true,404,0],
+  ["accountant",true,true,403,0],["accountant",true,false,403,1],["maintenance",true,false,403,0],["maintenance",false,false,403,0],
+ ] as const){
+  const session={orgId:ORG,liveOrgId:ORG,userId:ORG,sessionId:ORG,role,kind:"staff",environment:"live",locale:"zh-TW",calendar:"gregorian",leaseId:null,name:"",email:""} as const;
+  let reads=0;
+  const guard=async(s:typeof session,key:Parameters<typeof perms.can>[1])=>{if(!perms.can(s,key))throw new FlowError("errors.forbidden");return s;};
+  const route=compile(read("src/app/api/settlement-r3mo/route.ts"),{
+   "@/server/consent-gate":{requireCurrentConsent:async()=>null},
+   "@/server/session":{readSession:async()=>session},
+   "@/server/errors":{FlowError,logServerError:()=>{}},
+   "@/server/b017-custom-role-governance":{guardEffectiveSession:guard},
+   "@/server/b011-r3mo":{r3moEnabled:async()=>true,r3moAction:(s:typeof session,readInput:Parameters<typeof r3moAction>[1],_:unknown,hint:"addElectricity"|undefined)=>r3moAction(s,readInput,{v3:async()=>true,enabled:async()=>true,fullBill:async()=>fullBill,gateways:{addElectricity:async()=>assert.fail("unexpected write")}},hint)},
+   "@/server/read-capped-json":{readCappedJson:async(request:Request)=>{reads++;return {ok:true,value:await request.json()};}},
+  });
+  const response=await (route.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request("http://localhost/api/settlement-r3mo"+(query?"?action=addElectricity":""),{method:"POST",headers:{origin:"http://localhost","content-type":"application/json"},body:JSON.stringify({action:"addElectricity",form:{requestId:ORG,leaseId:ORG,settlementId:ORG,registrationId:ORG,expectedRevision:"1"}})}),{});
+  assert.equal(response.status,expected);assert.equal(reads,bodyReads);
+ }
+});
+
+test("MGT-170 C3 electricity registration page renders the deducted status from the run detail",async()=>{
+ const {j32Copy}=await import("../i18n/lanes/brand-v3-j32");
+ const {makeT}=await import("../i18n");
+ const format=await import("./format");
+ const money=await import("./money");
+ for(const status of ["posted","approved"] as const)for(const deductedFromDeposit of [true,false]){
+  const noop=()=>null;
+  const detail={run:{id:ORG,unit_id:ORG,property_id:ORG,property_name:"A",unit_label:"A",currency:"TWD",status,period_start:"2030-11-01",period_end:"2030-11-30"},correctionSpaces:[],correctionAvailable:false,
+   lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
+  const mod=compile(read("src/app/m/rent/utilities/page.tsx"),{
+   "@/components/management-empty-state":{ManagementEmptyState:noop}, "@/server/consent-gate":{requireCurrentConsent:async()=>null},
+   "next/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
+   "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
+   "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
+   "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
+   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
+   "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
+   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
+  });
+  const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
+  const html=renderToStaticMarkup(jsx);assert.match(html,/data-testid="utility-share"/);assert.equal(html.includes("已用押金扣抵"),deductedFromDeposit);
+  assert.equal(html.includes("Synthetic board"),status==="approved");
+  assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
+ }
+});
+
+test("PLT-59 handoff redeem OFF and failed lookup precede all body, cookie and business access", async () => {
+ const { createHandoffRedeemHandler } = await import("./line/invite-handoff-route");
+ const admission = { scopes: [], channel: { id: "", liff_id: "", login_channel_id: "", login_channel_secret_ref: "", line_provider_id: "" } };
+ for (const failed of [false, true]) {
+  const handler = createHandoffRedeemHandler({ admission: async () => admission, enabled: async () => {
+   if (failed) throw Error("flag lookup"); return false;
+  } });
+  const request = new Proxy({}, { get() { assert.fail("OFF input read"); } }) as Request;
+  const response = await handler(request);
+  assert.equal(response.status, 404); assert.equal(response.headers.get("set-cookie"), null);
+ }
+ assert.match(read("src/app/api/line/handoff/redeem/route.ts"), /export const POST = redeemHandoffHandler/);
+});
+
+// Spec-Change: MGT-172 UI actions join the flag-OFF inventory. No form reads or business calls.
+test("MGT-172 UI actions are 404 with room invite OFF",async()=>{
+  const {can}=await import("./perms");
+  for (const action of ["actionMgt172RoomInvite","actionMgt172RetryMail","actionMgt172SigningOptions"] as const) for (const failed of [false,true]) {
+    const calls:string[]=[];
+    const {roomInviteEnabledForOrg}=compile(read("src/server/room-invite.ts"),name=>{
+      if(name==="./db")return {query:async()=>{calls.push("flag");if(failed)throw new Error("flag unavailable");return {rows:[{enabled:false}]};}};
+      if(name==="./portal-tenant-gate")return {roomInviteFlagSql:()=>"false",roomInviteTargetSql:()=>"false"};
+      return {};
+    }) as typeof import("./room-invite");
+    const mod=compile(read("src/server/mgt172-actions.ts"), name=>{
+      if(name==="next/navigation")return {notFound:()=>{throw new Error("NEXT_NOT_FOUND");}};
+      if(name==="./consent-gate")return {requireCurrentConsent:async()=>{calls.push("consent");}};
+      if(name==="./session")return {getSession:async()=>{calls.push("session");return {kind:"staff",role:"admin",orgId:ORG};}};
+      if(name==="./perms")return {can};
+      if(name==="./room-invite")return {roomInviteEnabledForOrg};
+      if(name==="./b017-custom-role-governance")return {guardEffectiveSession:()=>assert.fail("OFF guard")};
+      if(name==="./portal-invite")return {issuePortalInvite:()=>assert.fail("OFF issue")};
+      if(name==="./esign/create-signing-state")return {retryCreateSigningMail:()=>assert.fail("OFF retry")};
+      return {};
+    }) as typeof import("./mgt172-actions");
+    const input=new Proxy(new FormData(),{get(){assert.fail("OFF form read");}});
+    await assert.rejects(()=>mod[action](input),/NEXT_NOT_FOUND/);
+    assert.deepEqual(calls,["consent","session","flag"]);
+  }
+});
+
+// MGT-176 / Round 46: new owner page and read/write API. The staff billing
+// and property financial pages already have their separate combined-lane gate.
+test("MGT-176 new API and owner page fail closed before input or business reads", async () => {
+  for(const condition of ["brand_off","brand_error","item_off","item_error"] as const){
+    const calls:string[]=[];
+    const session={orgId:ORG,userId:UNIT,kind:"owner",role:null};
+    const brandOff=condition==="brand_off" || condition==="brand_error";
+    const flagAdapter=compile(read("src/server/mgt176-payee.ts"),{
+      "./db":{svc:async (id:unknown,run:(c:unknown)=>Promise<unknown>)=>{
+        calls.push(`svc:${id}`);
+        return run({query:async(sql:string,args:unknown[])=>{
+          calls.push(`query:${sql}:${JSON.stringify(args)}`);
+          if(condition==="item_error")throw new Error("flag unavailable");
+          return {rows:[{enabled:false}]};
+        }});
+      }},
+      "./b017-custom-role-governance":{},
+      "./payee-rules":{},
+    });
+    const itemCalls=brandOff?[]:["item",`svc:${session.userId}`,`query:SELECT app.m176_enabled($1::uuid) enabled:${JSON.stringify([session.orgId])}`];
+    const mocks={
+      "@/server/consent-gate":{requireCurrentConsent:async()=>{calls.push("consent");return null;}},
+      "@/server/session":{readSession:async()=>{calls.push("session");return session;},getSession:async()=>{calls.push("session");return session;}},
+      "@/server/errors":{logServerError:()=>{}},
+      "@/server/brand-v3":{brandV3EnabledForOrg:(orgId:string)=>brandV3EnabledForOrg(orgId,{},async id=>{
+        calls.push(`brand_v3:${id}`);
+        if(condition==="brand_error")throw new Error("brand lookup failed");
+        return !brandOff;
+      },async()=>true)},
+      "@/server/mgt176-payee":{m176Enabled:async(s:unknown)=>{calls.push("item");assert.equal(s,session);return (flagAdapter.m176Enabled as (s:unknown)=>Promise<boolean>)(s);},m176Admitted:()=>assert.fail("permission before flag"),m176Call:()=>assert.fail("business read before flag")},
+      "@/server/read-capped-json":{readCappedJson:()=>assert.fail("body before flag")},
+      "@/components/v3/payee/settings":{},
+      "@/components/v3/m/custodian/loading":{},
+      "next/navigation":{notFound:()=>{throw new Error("M176_NOT_FOUND");}},
+    };
+    const route=compile(read(mgt176GatePaths.api),mocks);
+    assert.deepEqual(Object.keys(route).filter(key=>HTTP_METHODS.includes(key)).sort(),["GET","POST"]);
+    for(const method of ["GET","POST"]){
+      calls.length=0;
+      const stream=method==="POST"?streamed([encode("{}")],undefined,"/api/mgt176-payee"):null;
+      const req=stream?.request ?? new Request(URL+"/api/mgt176-payee",{method,headers:{Origin:URL}});
+      assert.equal((await (route[method] as (r:Request)=>Promise<Response>)(req)).status,404);
+      assert.equal(req.bodyUsed,false);
+      if(stream)assert.deepEqual(stream.calls,{pulls:0,cancels:0});
+      assert.deepEqual(calls,["consent","session",`brand_v3:${session.orgId}`,...itemCalls]);
+      assert.equal((route[method] as Record<symbol,unknown>)[FLAG_GATE],"mgt176_payee_s1");
+    }
+    const page=compile(read(mgt176GatePaths.page),mocks).default as ((props:unknown)=>Promise<unknown>) & {readonly [FLAG_GATE]:string};
+    assert.equal(page[FLAG_GATE],"mgt176_payee_s1");
+    calls.length=0;
+    await assert.rejects(page({params:trackPageInput("params",{},calls),searchParams:trackPageInput("searchParams",{},calls)}),/M176_NOT_FOUND/);
+    assert.deepEqual(calls,["consent","session",`brand_v3:${session.orgId}`,...itemCalls]);
+
+    // Spec-Change: MGT-176 — the parent layout must also bypass its business reads for the new OFF page.
+    for(const path of ["/o/payee","/o/payee/"]){
+      const allowed=new Map<string,unknown>(Object.entries({
+        ...mocks,
+        "next/headers":{headers:async()=>{calls.push("path");return new Headers({"x-pathname":path});}},
+        "@/server/brand-v2":{brandV2EnabledForOrg:async()=>{calls.push("brand_v2");return true;}},
+        "@/server/b062-owner-overview":{ownerOverviewLayoutBypass},
+      }));
+      const Layout=compile(read("src/app/o/layout.tsx"),name=>allowed.get(name) ?? recordingDependency(name,calls)).default as (props:{children:React.ReactNode})=>Promise<unknown>;
+      calls.length=0;
+      const child=<i data-page=""/>;
+      assert.equal(await Layout({children:child}),child,condition+" "+path);
+      assert.deepEqual(calls,["session","brand_v2","path","consent",`brand_v3:${session.orgId}`,...itemCalls]);
+    }
+  }
+});
+
+// OWN-38 AC8 — the complete S1 server-action registry. No UI/route in S1.
+test("B062 O-PAY actions: OFF and lookup failure refuse before input or any business operation", async () => {
+  const file="src/server/b062-owner-payment-actions.ts";
+  const entries=["ownerPendingPaymentsAction","ownerConfirmPaymentAction","ownerRejectPaymentAction"];
+  for (const enabled of [false,"error"]) {
+    const calls:string[]=[];
+    const compiled=compile(read(file),{
+      "next/navigation":{notFound:()=>{throw new Error("404");}},
+      "./consent-gate":{requireCurrentConsent:async()=>{calls.push("consent");}},
+      "./session":{getSession:async()=>{calls.push("session");return {orgId:ORG,userId:UNIT,kind:"owner",role:null};}},
+      "./b017-custom-role-governance":{guardEffectiveSession:()=>assert.fail("guard before item flag")},
+      "./b062-owner-payment-context":{
+        ownerPaymentsEnabled:async()=>{calls.push("flag");if(enabled==="error")throw new Error("lookup");return enabled;},
+        isOwnerPaymentPersona:()=>assert.fail("persona before item flag"),
+      },
+      "./b062-owner-payments":{decideOwnerPayment:()=>assert.fail("writer while OFF"),ownerPendingPayments:()=>assert.fail("reader while OFF")},
+    });
+    assert.deepEqual(Object.keys(compiled).sort(),[...entries].sort());
+    for (const entry of entries) {
+      calls.length=0;
+      const unread=new Proxy({}, {get:()=>assert.fail("input read while OFF")});
+      await assert.rejects((compiled[entry] as (input:unknown)=>Promise<unknown>)(unread),/404/);
+      assert.deepEqual(calls,["consent","session","flag"]);
+    }
   }
 });

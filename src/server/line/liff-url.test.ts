@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildLiffFlowPath, buildLiffUrl, parseLiffSelectors } from "./liff-url";
+import { buildLiffFlowPath, buildLiffHandoffUrl, buildLiffUrl, parseLiffSelectors } from "./liff-url";
 import { rentPushLiffUrl } from "./rent-pushes";
 import { repairLiffLink } from "./repair-push";
 import { handoffLiffUrl } from "./handoff-pushes";
 const org = "00000000-0000-4000-8000-000000000001", id = "1234567890-Shared", handle = "a".repeat(43);
+test("PLT-59 A1 bare LIFF URL uses the configured ID with no selectors or handoff", () => {
+ assert.equal(buildLiffUrl({ liffId: id }), `https://liff.line.me/${id}`);
+ assert.throws(() => buildLiffUrl({ liffId: "" }), /invalid_request/);
+});
 test("PLT-34-AC4 all producer personas use one ID with an explicit portal", () => {
  for (const portal of ["tenant", "owner", "vendor"] as const) {
   const next = portal === "tenant" ? "/t" : portal === "owner" ? "/o/statements" : `/v/${handle}`;
@@ -49,4 +53,57 @@ test("PLT-34-AC4 vendor job client accepts canonical and legacy opaque continuat
   const ok = await continueInLine(handle, { fetch: async path => ({ ok: true, json: async () => path === "/v/liff" ? { csrf: "proof" } : { liffUrl: url } }), navigate: path => navigations.push(path) });
   assert.equal(ok, accepted); assert.deepEqual(navigations, accepted ? [url] : []);
  }
+});
+
+test("PLT-59 re-entry ignores exactly the LINE redirect keys, even selector-shaped values", () => {
+ const keys = ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"];
+ for (const key of keys) {
+  const provider = new URLSearchParams([[key, "portal=owner&org=" + org], [key, "/t"]]);
+  assert.deepEqual(parseLiffSelectors("?" + provider), { kind: "bare" });
+  assert.deepEqual(parseLiffSelectors(`?portal=tenant&org=${org}&${provider}`), { kind: "portal", portal: "tenant", org });
+ }
+ for (const key of ["Code", "stateExtra", "errorDescription", "unknown"]) assert.throws(() => parseLiffSelectors("?" + key + "=x"), /invalid_request/);
+ assert.throws(() => parseLiffSelectors("?code=x&liff.state=x"), /invalid_request/);
+});
+
+test("PLT-59 persona-only entry is distinct from explicit org and flow selectors", () => {
+ for (const portal of ["tenant", "owner", "vendor"] as const) {
+  assert.deepEqual(parseLiffSelectors("?portal=" + portal), { kind: "persona", portal });
+  assert.deepEqual(parseLiffSelectors("", portal), { kind: "persona", portal });
+  for (const extra of ["&org=", "&next=/t", "&mode=manage", "&flow="]) assert.throws(() => parseLiffSelectors("?portal=" + portal + extra), /invalid_request/);
+ }
+});
+
+test("PLT-59 handoff selector is exclusive and retains only exact LINE redirect keys", () => {
+ const query = new URL(buildLiffHandoffUrl(id, handle)).search;
+ assert.deepEqual(parseLiffSelectors(query + "&code=fixture&state=fixture"), { kind: "handoff", handoff: handle });
+ for (const extra of ["portal=tenant", "org=" + org, "next=/t", "mode=manage", "flow=" + handle, "handoff=" + handle, "liff.state=opaque", "unknown=x"])
+  assert.throws(() => parseLiffSelectors(query + "&" + extra), /invalid_request/);
+ assert.throws(() => parseLiffSelectors(query, "tenant"), /invalid_request/);
+});
+
+test("PLT-59 handoff migration only adds private table and index, no new SQL functions/RPC", async () => {
+ const { readFileSync } = await import("node:fs");
+ const sql = readFileSync("supabase/migrations/20261218090000_plt59_liff_handoff.sql", "utf8");
+ assert.match(sql, /code_hash text PRIMARY KEY/);
+ assert.match(sql, /FOREIGN KEY \(org_id,invitation_id\) REFERENCES public.invitations\(org_id,id\)/);
+ assert.match(sql, /ENABLE ROW LEVEL SECURITY/);
+ assert.match(sql, /REVOKE ALL.*PUBLIC,anon,authenticated/);
+ assert.match(sql, /GRANT SELECT,INSERT,UPDATE,DELETE.*service_role/);
+ assert.doesNotMatch(sql, /CREATE\s+(?:OR REPLACE\s+)?FUNCTION|SECURITY DEFINER|CREATE POLICY/i);
+});
+
+test("PLT-59 handoff hash is domain separated and requires the existing secret length", async () => {
+ const { handoffHash } = await import("./invite-handoff");
+ const { randomBytes, createHmac } = await import("node:crypto");
+ const previous = process.env.ESIGN_EMAIL_SECRET;
+ try {
+  delete process.env.ESIGN_EMAIL_SECRET;
+  assert.throws(() => handoffHash(handle), /line_unavailable/);
+  process.env.ESIGN_EMAIL_SECRET = randomBytes(32).toString("hex");
+  const hash = handoffHash(handle);
+  assert.match(hash, /^[a-f0-9]{64}$/);
+  assert.equal(hash === createHmac("sha256", process.env.ESIGN_EMAIL_SECRET).update(handle).digest("hex"), false);
+  assert.equal(hash === handoffHash(handle), true);
+ } finally { if (previous === undefined) delete process.env.ESIGN_EMAIL_SECRET; else process.env.ESIGN_EMAIL_SECRET = previous; }
 });

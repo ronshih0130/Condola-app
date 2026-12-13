@@ -13,12 +13,14 @@ const staffEnd = "此信依你的通知設定寄出，可在「設定 › 通知
 const tenantEnd = "此信由租多啦代安居物業寄出。租多啦是安居物業使用的管理軟體，不經手租金與押金；如有疑問，請聯絡安居物業。\n\n通知可在租多啦的「通知」頁調整。";
 const footer = "租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜403 台中市西區府後街38號｜service@condola.app｜0975-317-990";
 
-test("PLT-57-AC3 v2 with-contact subject, text and HTML are byte-identical to pre-change outputs", () => {
+// Spec-Change: r16 tone (Ron 11/23; CoS 12/09)
+// SHA-256 of the original rendered objects with only the pronoun replaced.
+test("PLT-57-AC3 v2 with-contact subject, text and HTML match pre-change outputs except r16 tone", () => {
   const frozen = {
-    leaseAdminMail: "da4bb7433957b2b68b4d93460520d510dc60db1bffac42a0fcc19e6d266a268e",
-    leaseTenantMail: "e9559afa81465068de73a0dfeb3603ebd027121c6f1413e0d471dd1127dfffd9",
-    overdueAdminMail: "5292e7a2595e0767d7803b76750cbaead8d7694d04d355ed60b8f02ccd420d4d",
-    overdueTenantMail: "d9eac26c6f5588774a20602be9a46c826aeeb8232fb1a4b7f98dc408afab7b22",
+    leaseAdminMail: "fbca82ef672add4213e24ad01e3b792f4aca09b3c86cb1db59b9c8c48a151c56",
+    leaseTenantMail: "656e18ba30ca38ac38521fe92af434b89128ca2870888a62d3b456d85ba045ba",
+    overdueAdminMail: "6d3d401fb570b6d59260c764418f20da4029edf62dc8504292ab0ccb45b49c61",
+    overdueTenantMail: "476408f1c2cdfa53759f4c56c7c811c25950c1ccdfc4771b8b2362aa3730dd5f",
   };
   for (const kind of Object.keys(frozen) as (keyof typeof frozen)[]) {
     const bytes = JSON.stringify(legacy[kind]({ ...vars, month: "2026年12月" }));
@@ -123,4 +125,38 @@ test("G3 company phone and/or email retain the existing contact lines and footer
       assert.ok(mail.text.endsWith(footer));
     }
   }
+});
+
+test("B136 v3 Email context uses the approved tenant rent copy, never fallback copy", async () => {
+  const { renderB136RentMail } = await import("./b136-rent-mail");
+  const ctx = { kind: "rent_due", email: "tenant@example.test", locale: "zh-TW", name: "小陳",
+    company: "測試公司", companyEmail: null, companyPhone: null, dueDate: "2026-12-05",
+    periodStart: "2026-12-01", balanceMinor: "1200000", currency: "TWD",
+    address: "測試物件", unitLabel: null, roomLabel: null };
+  const due = renderB136RentMail(ctx, "https://example.test");
+  assert.ok(due);
+  assert.match(due.subject, /12 月帳單將於/);
+  assert.match(due.text, /測試公司提醒你/);
+  assert.match(due.html, /https:\/\/example\.test\/t\/pay/);
+  assert.doesNotMatch(due.text, /改以 Email/);
+  const late = renderB136RentMail({ ...ctx, kind: "rent_overdue" }, "https://example.test");
+  assert.ok(late);
+  assert.match(late.subject, /12 月帳單已過繳款日/);
+  assert.match(late.text, /請聯絡測試公司。/);
+  for (const invalid of [{ email: null }, { balanceMinor: "0" }, { currency: "USD" }, { locale: "en" }, { kind: "payment_confirmed" }])
+    assert.equal(renderB136RentMail({ ...ctx, ...invalid }, "https://example.test"), null);
+});
+
+test("B136 G4 manager status lists only accepted channels; no-channel is actual absence", async () => {
+ const { b136RentStatus } = await import("./b136-rent-status");
+ const base = { line_sent: false, email_sent: false, line_bound: true, email_present: true, pending: false };
+ assert.deepEqual(b136RentStatus({ ...base, line_sent: true, email_sent: true }),
+  { status: "sent", channels: ["LINE", "Email"], label: "已發送提醒（LINE、Email）" });
+ assert.equal(b136RentStatus({ ...base, line_sent: true })?.label, "已發送提醒（LINE）");
+ assert.equal(b136RentStatus({ ...base, email_sent: true })?.label, "已發送提醒（Email）");
+ assert.deepEqual(b136RentStatus({ ...base, line_bound: false, email_present: false }),
+  { status: "no_channel", channels: [], label: "無法發送提醒：租客未綁定 LINE，也沒有 Email。" });
+ assert.equal(b136RentStatus({ ...base, pending: true })?.label, "");
+ assert.equal(b136RentStatus(base)?.label, "");
+ assert.equal(b136RentStatus(null), null);
 });

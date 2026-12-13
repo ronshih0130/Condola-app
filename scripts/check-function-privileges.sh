@@ -106,6 +106,42 @@ SQL
   done
 } | psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q
 
+# MGT-172: only scoped, service-only join projections; no public or portal execution.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $mgt172$
+DECLARE fn record; signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY['app.mgt172_contact_joined(uuid,uuid)','app.mgt172_unit_qr_joined(uuid,uuid)','app.mgt172_room_invitation_source(uuid,text,uuid)'] LOOP
+    SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+    IF NOT fn.prosecdef OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
+      OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+      OR has_function_privilege('anon',fn.oid,'EXECUTE')
+      OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+      OR EXISTS (SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl
+          WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') THEN
+      RAISE EXCEPTION 'MGT-172 function ACL/config mismatch: %',signature;
+    END IF;
+  END LOOP;
+END $mgt172$;
+SQL
+
+# MGT-174-AC2: replacement must preserve the B-005 authenticated-only ACL.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $mgt172_resend$
+DECLARE fn record;
+BEGIN
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid='app.b005_resend_claim(uuid,uuid,uuid,integer)'::regprocedure;
+  IF NOT fn.prosecdef OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, public, app'],false)
+    OR NOT has_function_privilege('authenticated',fn.oid,'EXECUTE')
+    OR has_function_privilege('anon',fn.oid,'EXECUTE')
+    OR has_function_privilege('service_role',fn.oid,'EXECUTE')
+    OR EXISTS (SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl
+        WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') THEN
+    RAISE EXCEPTION 'MGT-174 resend claim ACL/config mismatch';
+  END IF;
+END $mgt172_resend$;
+SQL
+
 # PR-015 owner gateway ACL/config probe. The general scan below covers public;
 # the two owner readers must retain service-only execution after CREATE OR REPLACE.
 # Also check the unchanged decision function's existing ACL/config and 3s lock timeout.
@@ -264,6 +300,57 @@ DO $b071$ DECLARE t text; f record; BEGIN
   THEN RAISE EXCEPTION 'B071 function privilege: %',f.proname; END IF;
  END LOOP;
 END $b071$;
+-- B-135(b) MGT-83-AC5: custodian history is private; only the admin command is executable, by service_role only.
+DO $b135b$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['b135_owner_custodian_versions','b135_property_custodian_versions'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'B135b private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND (proname LIKE 'b135\_%' OR proname LIKE 'b135b\_%') LOOP
+  IF NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('b135b_set_custodian','b135b_read_custodian'))
+   OR (f.proname LIKE 'b135b\_%' AND (f.proowner<>'postgres'::regrole OR NOT f.prosecdef))
+  THEN RAISE EXCEPTION 'B135b function privilege: %',f.proname; END IF;
+ END LOOP;
+END $b135b$;
+-- MGT-176 / Round 46: private history and change timestamp; narrow gateway and read-only flag/policy functions.
+DO $m176$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['m176_selections','m176_lease_changes','m176_payment_attributions'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'M176 private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'm176\_%' LOOP
+  IF NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='m176_bank_row_allowed')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('m176_enabled','m176_gateway'))
+  THEN RAISE EXCEPTION 'M176 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $m176$;
+-- B-074 A3 MGT-143-AC3: photo-repair request receipts are private; the two receipt functions run only inside the
+-- staff createTicket transaction (authenticated and service_role), owned by postgres, SECURITY DEFINER, pinned search_path.
+DO $b074photo$ DECLARE f record; n int := 0; BEGIN
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='app.b074_photo_repair_requests'::regclass)
+  OR has_table_privilege('anon','app.b074_photo_repair_requests','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  OR has_table_privilege('authenticated','app.b074_photo_repair_requests','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  OR has_table_privilege('service_role','app.b074_photo_repair_requests','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+ THEN RAISE EXCEPTION 'B074 photo repair receipt table privilege leaked'; END IF;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b074\_photo\_repair\_%' LOOP
+  n := n + 1;
+  IF f.proowner<>'postgres'::regrole OR NOT f.prosecdef OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR NOT has_function_privilege('authenticated',f.oid,'EXECUTE') OR NOT has_function_privilege('service_role',f.oid,'EXECUTE')
+  THEN RAISE EXCEPTION 'B074 photo repair function privilege: %',f.proname; END IF;
+ END LOOP;
+ IF n <> 2 THEN RAISE EXCEPTION 'B074 photo repair functions: expected 2, found %',n; END IF;
+END $b074photo$;
 DO $b089$ DECLARE t text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['b089_action_fact_producers','lease_party_intents','lease_party_intent_versions','lease_move_out_notices','lease_move_out_notice_versions','lease_intent_receipts','lease_intent_staff_actions','lease_intent_audit'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
@@ -481,6 +568,33 @@ BEGIN
   THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
  END LOOP;
 END $b120$;
+-- B136: private admission rows; only the bounded worker/start/status gateways
+-- are callable by service_role. No access for anon/authenticated or PUBLIC.
+DO $b136$
+DECLARE f record; role_name text; t text;
+BEGIN
+ FOREACH t IN ARRAY ARRAY['b136_rent_admissions','b136_rent_event_owners'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass) THEN
+   RAISE EXCEPTION 'B136 table RLS missing: %',t; END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,'app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+    RAISE EXCEPTION 'B136 private admission table ACL: % %',t,role_name; END IF;
+  END LOOP;
+ END LOOP;
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>17 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+ FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%' LOOP
+  IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(CASE WHEN cardinality(coalesce(f.proacl,acldefault('f',f.proowner)))>0
+    THEN coalesce(f.proacl,acldefault('f',f.proowner)) ELSE NULL::aclitem[] END) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN (
+     'b136_line_scope','b136_line_current','b136_pending_line','b136_claim_line','b136_email_start','b136_email_cancel','b136_status'))
+  THEN RAISE EXCEPTION 'B136 function ACL/config: %',f.proname; END IF;
+ END LOOP;
+END $b136$;
+
 -- B001-S3a-30d (20261124130000): trigger-only; no caller may execute it directly.
 DO $b001s3a30$
 DECLARE fn record; role_name text;
@@ -861,6 +975,152 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b091_gateways$;
+-- J3 step 2 S1 / MGT-170: the named gateways are service_role-only; all underlying helpers remain private.
+DO $j32_full_bill$
+DECLARE signature text; fn record; role_name text; priv text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.j32_registration_append_only()',
+  'app.j32_postlease_offerable(app.j32_electricity_registrations,date)',
+  'app.b011_electricity_link_guard()',
+  'app.j32_registration_current(app.j32_electricity_registrations)',
+  'app.j32_registration_unbilled(app.j32_electricity_registrations)',
+  'app.j32_same_electricity_period(app.j32_electricity_registrations,uuid)',
+  'app.j32_allocation_deducted(uuid,uuid)',
+  'app.j32_postlease_end(uuid,uuid,date)',
+  'app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)',
+  'app.j32_electricity_deducted(uuid,uuid)',
+  'app.j32_deducted_invoice_guard()',
+  'app.j32_deducted_allocations(uuid,uuid,text,uuid,uuid)',
+  'app.j32_move_in_allocation(uuid,uuid,uuid[],boolean)',
+  'app.j32_mgt170_ready()',
+  'app.j32_flag_on(uuid,text)',
+  'app.j32_full_bill_plan(uuid,uuid,date,date)',
+  'app.j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)',
+  'app.j32_full_bill_preview(uuid,uuid,text,uuid,date)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%' OR signature LIKE 'app.j32_deducted_allocations%' OR signature LIKE 'app.j32_move_in_allocation%')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J3.2 function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='app.j32_electricity_registrations'::regclass AND relrowsecurity) THEN
+  RAISE EXCEPTION 'J3.2 registration RLS missing';
+ END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
+   IF has_table_privilege(role_name,'app.j32_electricity_registrations',priv) THEN
+    RAISE EXCEPTION 'J3.2 registration grant: % %',role_name,priv;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $j32_full_bill$;
+-- B-094 RO-RENEW R1/R2 (OWN-36): the reader and both answer overloads are service-only SECURITY DEFINER with a pinned search_path;
+-- the three private helpers are executable by no application role.
+DO $b094_renewal$
+DECLARE signature text; fn record; role_name text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b094_owner_renewal_home(uuid,uuid,text,uuid)',
+  'app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)',
+  'app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-094 gateway ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH signature IN ARRAY ARRAY['app.b094_renewal_enabled(uuid)','app.b094_renewal_owner(uuid,uuid,text,uuid)','app.b094_asks_owner(uuid,text,text,text,bigint,text,bigint)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-094 helper ACL/config mismatch: %',signature;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_function_privilege(role_name,fn.oid,'EXECUTE') THEN RAISE EXCEPTION 'B-094 helper executable by %: %',role_name,signature; END IF;
+  END LOOP;
+ END LOOP;
+END $b094_renewal$;
+-- J3 step 2 S2a: only the issue command may be called by service_role; receipts and helpers stay private.
+DO $j32_full_bill_issue$
+DECLARE signature text; fn record; role_name text; priv text; tbl text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.j32_issue_append_only()',
+  'app.j32_issue_result(text,uuid,uuid,uuid,text,bigint,boolean)',
+  'app.j32_issue_authority(uuid,uuid,text,uuid)',
+  'app.j32_issue_flags_on(uuid)',
+  'app.j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_issue%')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J3.2 S2a function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH tbl IN ARRAY ARRAY['app.j32_full_bill_occurrences','app.j32_full_bill_commands'] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=tbl::regclass AND relrowsecurity) THEN
+   RAISE EXCEPTION 'J3.2 S2a RLS missing: %',tbl;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
+    IF has_table_privilege(role_name,tbl,priv) THEN
+     RAISE EXCEPTION 'J3.2 S2a grant: % % %',tbl,role_name,priv;
+    END IF;
+   END LOOP;
+  END LOOP;
+ END LOOP;
+END $j32_full_bill_issue$;
+-- J3 step 2 S2b: only the registration gateway may be called by service_role; withdrawals and helpers stay private.
+DO $j32_electricity_registration$
+DECLARE signature text; fn record; role_name text; priv text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.j32_withdrawal_append_only()',
+  'app.j32_registration_append_only()',
+  'app.j32_electricity_withdraw(uuid,text,uuid)',
+  'app.j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_electricity_sync%')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J3.2 S2b function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='app.j32_electricity_withdrawals'::regclass AND relrowsecurity) THEN
+  RAISE EXCEPTION 'J3.2 S2b withdrawal RLS missing';
+ END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
+   IF has_table_privilege(role_name,'app.j32_electricity_withdrawals',priv) THEN
+    RAISE EXCEPTION 'J3.2 S2b withdrawal grant: % %',role_name,priv;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $j32_electricity_registration$;
 -- B-109b service-only functions: the pure split helper (IMMUTABLE) and the run config gateway (VOLATILE); the
 -- replaced app.b109_shared_meter_split keeps the B-109 probe above.
 DO $b109b_functions$
@@ -1017,6 +1277,89 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b095_visit$;
+-- B118: append-only slot evidence, no app-role table access, helper private.
+DO $b118$
+DECLARE f record; role_name text; table_name text:='app.b118_slot_agreements';
+BEGIN
+ SELECT * INTO STRICT f FROM pg_proc WHERE oid='app.b118_slot_match(uuid,uuid,timestamptz)'::regprocedure;
+ IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) cfg WHERE cfg LIKE 'search_path=%')
+  OR EXISTS(SELECT 1 FROM aclexplode(CASE WHEN cardinality(coalesce(f.proacl,acldefault('f',f.proowner)))>0
+   THEN coalesce(f.proacl,acldefault('f',f.proowner)) ELSE NULL::aclitem[] END) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'B118 helper config/ACL'; END IF;
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=table_name::regclass) THEN RAISE EXCEPTION 'B118 table RLS off'; END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  IF has_function_privilege(role_name,f.oid,'EXECUTE')
+   OR has_table_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+   OR has_any_column_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,REFERENCES')
+  THEN RAISE EXCEPTION 'B118 privilege mismatch: %',role_name; END IF;
+ END LOOP;
+END $b118$;
+-- B-119 slice B1 (R8-ON-BEHALF): two service-only gateways (the writer pins lock_timeout=3s), four internal helpers
+-- with no role EXECUTE (the trigger function included), both private tables revoked with RLS on. The replaced
+-- app.b105_vendor_decide keeps its B-105 config and grants (checked by the B-105 block above).
+-- B-119 B2 adds three service-only gateways (prepare and bytes pin lock_timeout=3s, the file read does not), the
+-- operator-only expiry sweep and the intent guard (no role EXECUTE), the private intent table, and replaces the
+-- B1 writer with an optional defaulted file argument.
+DO $b119_proxy$
+DECLARE signature text; fn record; role_name text; table_name text; writer boolean; gateway boolean;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b119_staff_record_acceptance(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,date,text,uuid)',
+  'app.b119_staff_acceptance_context(uuid,uuid,text,uuid,boolean,uuid)',
+  'app.b119_evidence_prepare(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,integer)',
+  'app.b119_evidence_bytes(uuid,uuid,text,uuid,boolean,uuid,text)',
+  'app.b119_evidence_read(uuid,uuid,text,uuid,boolean,uuid)',
+  'app.b119_evidence_expire(integer)',
+  'app.b119_enabled(uuid,boolean)',
+  'app.b119_admit_staff(uuid,uuid,text,uuid,boolean,uuid,boolean)',
+  'app.b119_open_job(uuid,uuid)',
+  'app.b119_decision_guard()',
+  'app.b119_evidence_guard()'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  writer:=signature LIKE 'app.b119_staff_record_acceptance%' OR signature LIKE 'app.b119_evidence_prepare%'
+   OR signature LIKE 'app.b119_evidence_bytes%';
+  gateway:=writer OR signature LIKE 'app.b119_staff_acceptance_context%' OR signature LIKE 'app.b119_evidence_read%';
+  IF (signature NOT LIKE '%_guard()' AND NOT fn.prosecdef) OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM (CASE WHEN writer THEN ARRAY['search_path=pg_catalog, pg_temp','lock_timeout=3s'] ELSE ARRAY['search_path=pg_catalog, pg_temp'] END)
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> gateway
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-119 function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ IF EXISTS(SELECT 1 FROM pg_proc WHERE proname='b119_staff_record_acceptance' AND pronamespace='app'::regnamespace AND pronargs<>12) THEN
+  RAISE EXCEPTION 'B-119: a superseded proxy-acceptance writer overload remains';
+ END IF;
+ FOREACH table_name IN ARRAY ARRAY['app.b119_vendor_acceptance_events','app.b119_requests','app.b119_evidence_intents'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=table_name::regclass) THEN
+   RAISE EXCEPTION 'B-119 table RLS is off: %',table_name;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_any_column_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,REFERENCES')
+   THEN RAISE EXCEPTION 'B-119 table privilege mismatch: % %',role_name,table_name; END IF;
+  END LOOP;
+ END LOOP;
+END $b119_proxy$;
+-- J7 step 5: three internal report helpers (no role EXECUTE); the replaced B-120 and center functions keep
+-- their grants (checked by the B-120 block above).
+DO $j7_report$
+DECLARE signature text; fn record;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY['app.j7_report_statement(uuid,text,uuid)','app.j7_report_covered(uuid,uuid)','app.j7_report_property(uuid,uuid,uuid)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public, app']
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J7 report helper ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+END $j7_report$;
+
 -- B-102 INV-ROOM: the new room-issue gateway and the replaced B2 invite functions stay service-only definers.
 DO $b102_invites$
 DECLARE signature text; fn record;

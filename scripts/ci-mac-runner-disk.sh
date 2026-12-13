@@ -7,7 +7,7 @@ die() {
 }
 
 usage() {
-    printf 'Usage: %s {cleanup|guard|prune}\n' "$0" >&2
+    printf 'Usage: %s {cleanup|stop-shards|stop-all|guard|prune}\n' "$0" >&2
     exit 2
 }
 
@@ -140,19 +140,47 @@ absolute_entry() {
     printf '%s/%s\n' "${parent%/}" "${path##*/}"
 }
 
+# Only signal a positive PID whose command identifies this physical cluster.
+# pg_ctl itself does not check process identity when stopping a stale pid file.
+matches_postmaster() {
+    local entry="$1" pid="" command data actual
+    [ -f "$entry/postmaster.pid" ] || return 1
+    IFS= read -r pid < "$entry/postmaster.pid" || [ -n "$pid" ] || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    command="$(ps -ww -o command= -p "$pid" 2>/dev/null)" || return 1
+    [[ "$command" =~ ^([^[:space:]]*/)?(postgres|postmaster)[[:space:]] ]] || return 1
+    [[ "$command" =~ [[:space:]]-D[[:space:]]+(.+)$ ]] || return 1
+    # pg_ctl starts postgres with an absolute -D argument, followed by options.
+    data="${BASH_REMATCH[1]%% -*}"
+    case "$data" in /*) ;; *) return 1 ;; esac
+    actual="$(cd -- "$data" 2>/dev/null && pwd -P)" || return 1
+    [ "$actual" = "$(cd -- "$entry" && pwd -P)" ]
+}
+
 stop_postgres() {
-    local ctl
+    local ctl status
+    matches_postmaster "$PGDATA" || return 0
     for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
         /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
         /usr/local/opt/postgresql@16/bin/pg_ctl \
         /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
         "$(command -v pg_ctl || true)"; do
         if [ -n "$ctl" ] && [ -x "$ctl" ]; then
-            if "$ctl" -D "$PGDATA" -m immediate stop; then
-                return 0
-            fi
+            matches_postmaster "$PGDATA" || return 0
+            "$ctl" -D "$PGDATA" -m immediate stop || true
+            [ -e "$PGDATA/postmaster.pid" ] || return 0
+            status=0
+            "$ctl" -D "$PGDATA" status || status=$?
+            # Only pg_ctl's explicit no-server status confirms a stale PID.
+            [ "$status" -ne 3 ] || return 0
+            [ "$status" -ne 0 ] || break
         fi
     done
+    # A live or unconfirmed postmaster must not have its data deleted.
+    if [ -e "$PGDATA/postmaster.pid" ]; then
+        printf 'ci-mac-runner-disk: could not stop PostgreSQL datadir: %s\n' "$PGDATA" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -206,23 +234,63 @@ prune() {
         ' bash {} + || die 'prune failed'
 }
 
-cleanup() {
-    [ -n "${RUNNER_TEMP:-}" ] || die 'RUNNER_TEMP is required for cleanup'
-    PGDATA="$(absolute_entry "$RUNNER_TEMP/condola-pg16-data")" || die 'cannot resolve PGDATA parent'
-    PGSOCK="$(absolute_entry "$RUNNER_TEMP/condola-pg16-sock")" || die 'cannot resolve PGSOCK parent'
-    guard_path "$PGDATA" >/dev/null || exit 1
-    guard_path "$PGSOCK" >/dev/null || exit 1
+# PostgreSQL targets are stricter than artifact paths: only direct children
+# of the physical RUNNER_TEMP, and never symlinks (even within that root).
+guard_pg_path() {
+    local entry="$1" resolved
+    [ -n "$HOME_ROOT" ] && [ -d "$HOME_ROOT" ] || die "HOME is unset or invalid"
+    resolved="$(guard_path "$entry")" || exit 1
+    within "$resolved" "$TEMP_ROOT" || die "refusing PostgreSQL path outside RUNNER_TEMP: $entry"
+    [ ! -L "$entry" ] || die "refusing symlinked PostgreSQL path: $entry"
+    [ ! -e "$entry" ] || [ -d "$entry" ] || die "not a directory: $entry"
+}
 
-    if [ -d "$PGDATA" ]; then
-        stop_postgres || true
+cleanup_pg() {
+    local mode="$1" entry blocked_entry failed=0 skip
+    [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || die 'RUNNER_TEMP is required for cleanup'
+    local entries=() blocked=()
+    if [ "$mode" = all ]; then
+        entries+=("$TEMP_ROOT/condola-pg16-data" "$TEMP_ROOT/condola-pg16-sock")
     fi
-    rm -rf -- "$PGDATA" || printf 'ci-mac-runner-disk: rm failed: %s\n' "$PGDATA" >&2
-    if [ -e "$PGDATA" ] || [ -L "$PGDATA" ]; then
-        ls -ld "$PGDATA" >&2
-        die "PGDATA still exists: $PGDATA"
-    fi
-    rm -rf -- "$PGSOCK" || die "cannot remove PGSOCK: $PGSOCK"
+    for entry in "$TEMP_ROOT"/condola-pg16-data-s* "$TEMP_ROOT"/condola-pg16-sock-s*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        [[ "${entry##*/}" =~ ^condola-pg16-(data|sock)-s[0-9]+$ ]] || continue
+        entries+=("$entry")
+    done
+    # Validate every target before stopping or deleting any of them.
+    for entry in "${entries[@]+"${entries[@]}"}"; do
+        guard_pg_path "$entry"
+    done
+    for entry in "${entries[@]+"${entries[@]}"}"; do
+        case "${entry##*/}" in
+            condola-pg16-data*)
+                PGDATA="$entry"
+                if [ -d "$PGDATA" ] && ! stop_postgres; then
+                    failed=1
+                    blocked+=("$entry" "$TEMP_ROOT/condola-pg16-sock${entry##*/condola-pg16-data}")
+                fi
+                ;;
+        esac
+    done
+    for entry in "${entries[@]+"${entries[@]}"}"; do
+        skip=0
+        for blocked_entry in "${blocked[@]+"${blocked[@]}"}"; do
+            [ "$entry" != "$blocked_entry" ] || skip=1
+        done
+        [ "$skip" -eq 0 ] || continue
+        if ! rm -rf -- "$entry" || [ -e "$entry" ] || [ -L "$entry" ]; then
+            printf 'ci-mac-runner-disk: cannot remove PostgreSQL path: %s\n' "$entry" >&2
+            failed=1
+        fi
+    done
+    return "$failed"
+}
+
+cleanup() {
+    local failed=0
+    cleanup_pg all || failed=1
     prune
+    return "$failed"
 }
 
 guard() {
@@ -245,9 +313,14 @@ guard() {
     fi
 }
 
+# The shards helper sources the path guards and datadir cleanup.
+if [ "${BASH_SOURCE[0]:-$0}" != "$0" ]; then return 0; fi
+
 [ "$#" -eq 1 ] || usage
 case "$1" in
     cleanup) init_roots; cleanup ;;
+    stop-shards) init_roots; cleanup_pg shards ;;
+    stop-all) init_roots; cleanup_pg all ;;
     prune) init_roots; prune ;;
     guard) guard ;;
     *) usage ;;

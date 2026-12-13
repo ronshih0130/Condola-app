@@ -17,6 +17,7 @@ import frozen from './b129-legacy-email.json';
 const now = new Date('2026-11-26T12:00:00Z');
 const url = 'https://example.invalid/accept/synthetic';
 const base = { company: '測試公司', property: '測試物件', inviter: '邀請人', role: '經理', expires_at: '2026-11-29T12:00:00Z' };
+// Spec-Change: r16 tone (Ron 11/23; CoS 12/09): the frozen v2 fixture now carries 你 instead of 您.
 test('PLT-57-AC6 v2 signup and reset are byte-identical to origin/main frozen output', () => {
  for (const kind of ['signup','reset'] as const) assert.deepEqual(accountMail(kind, frozen.url, false), frozen[kind]);
 });
@@ -97,8 +98,10 @@ test('PLT-57 account brand uses the actual default reader without overriding its
   return {rows:[{v2:true,v3:args[0]!=='mixed'}]};
  });
  assert.equal(await accountBrandV3('u',async()=>['a','b']),true);
+ assert.deepEqual(calls.slice().sort(),['a','b']);
+ const firstCallCount = calls.length;
  assert.equal(await accountBrandV3('u',async()=>['a','mixed']),false);
- assert.deepEqual(calls,['a','b','a','mixed']);
+ assert.deepEqual(calls.slice(firstCallCount).sort(),['a','mixed']);
 });
 test('PLT-57-AC5 reader uses real invitation row expiry and suppression, zero transport', async () => {
  const calls:string[]=[];
@@ -276,4 +279,65 @@ test('PLT-57 staff context localizes every persisted org_role using existing lab
  for(const role of ['admin','manager','accountant','maintenance'])assert.ok(sql.includes(`WHEN '${role}' THEN '${translations['i_role_'+role]}'`));
  assert.match(sql,/recipient\.org_id=i\.org_id AND recipient\.id=i\.contact_id/);
  assert.match(sql,/recipient\.locale::text AS locale/);
+});
+
+test("MGT-172 PLT-57 room delivery never falls through to the legacy adapter on flag/target refusal",async()=>{
+ for(const mode of ["brand-off","flag-off","target-on"] as const){
+  const calls:string[]=[];
+  const c={query:async(sql:string,args:unknown[])=>{
+   calls.push(sql);
+   if(sql.includes("mgt172_room_invitation_source")){
+    assert.deepEqual(args,["org","invitation","invite"]);
+    return {rows:[{v2:true,v3:mode!=="brand-off",room_invitation:true}]};
+   }
+   if(sql.includes("b129_invitation_labels"))return {rows:[{...base,property:null,invitation_id:"invite",kind:"tenant",locale:"zh-TW",email:"synthetic@example.invalid",status:"pending",suppressed:false}]};
+   if(sql.includes("target_room_id"))return {rows:[{property:"Fixture property",enabled:mode==="target-on"}]};
+   if(sql.includes("portal_invite_secrets"))return {rows:[{token:"synthetic"}]};
+   assert.fail("Unexpected query");
+  }} as unknown as Client;
+  const result=await prepareInvitationMail(c,{orgId:"org",sourceKind:"invitation",sourceId:"invite",origin:"https://app.condola.app",now,envV2:true});
+  if(mode==="target-on"){
+   assert.equal(result.state,"ready");
+   assert.ok(result.state==="ready"&&result.message.text.includes("Fixture property"));
+  }else{
+   assert.equal(result.state,"unavailable");
+   assert.ok(!calls.some(sql=>sql.includes("portal_invite_secrets")));
+  }
+ }
+});
+
+test("MGT-174-AC2 resend control uses the room predicate, keeps the lease path, and reads no invitations when OFF",async t=>{
+ const {portalResendControl}=await import("./portal-resend");
+ const {roomInviteTargetSql}=await import("./portal-tenant-gate");
+ const orgId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",contactId="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+ const targetId="cccccccc-cccc-4ccc-8ccc-cccccccccccc",leaseId="dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+ const session={kind:"staff",role:"admin",orgId,userId:contactId,environment:"live",liveOrgId:orgId,sessionId:"session",email:"",name:"",locale:"en",calendar:"gregorian",leaseId:null} as const;
+ const row={id:"synthetic-invite",company:"Synthetic company"};
+ let enabled=true,found=true;
+ const reads:{sql:string;args:unknown[]}[]=[];
+ t.mock.method(PgClient.prototype,"connect",async()=>{});
+ t.mock.method(PgClient.prototype,"end",async()=>{});
+ t.mock.method(PgClient.prototype,"query",async(sql:string,args:unknown[]=[])=>{
+  if(sql.includes("key='INVITE_RESEND_RESULTS'"))return {rows:[{value:{enabled,allowed_org_ids:[orgId]},feature_flags:{INVITE_RESEND_RESULTS:true}}]};
+  if(sql.includes("FROM invitations i")){
+   reads.push({sql,args});
+   return {rows:found?[row]:[]};
+  }
+  return {rows:[]};
+ });
+ assert.deepEqual(await portalResendControl(session,contactId,"tenant",undefined,targetId),row);
+ assert.deepEqual(reads[0].args,[orgId,contactId,targetId]);
+ assert.ok(reads[0].sql.includes(roomInviteTargetSql("i")));
+ assert.match(reads[0].sql,/i\.kind='tenant' AND i\.status='pending'/);
+ assert.match(reads[0].sql,/coalesce\(i\.target_room_id,i\.target_unit_id\)=\$3/);
+ found=false;
+ assert.equal(await portalResendControl(session,contactId,"tenant",undefined,targetId),null);
+ found=true;
+ assert.deepEqual(await portalResendControl(session,contactId,"tenant",leaseId),row);
+ assert.deepEqual(reads[2].args,[orgId,contactId,"tenant",leaseId]);
+ assert.ok(reads[2].sql.includes("AND ($3='owner' OR i.lease_id=$4)"));
+ assert.ok(!reads[2].sql.includes("target_room_id"));
+ enabled=false;
+ assert.equal(await portalResendControl(session,contactId,"tenant",undefined,targetId),null);
+ assert.equal(reads.length,3);
 });

@@ -1,0 +1,86 @@
+import type { Session } from "./types";
+import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { requireOrgScope } from "./org-guard";
+import { tx } from "./db";
+import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
+import { can } from "./perms";
+import { roomInviteEnabledForOrg, readRoomInviteState } from "./room-invite";
+import { loadOrgCountry } from "./org-country";
+import { rentRoll, leaseDetail, type propertyDetail } from "./queries";
+import { moneyMonthBills, type MoneyMonthRowStatus } from "./b3-money-month";
+import { readMoneyPage, moneyBillMatchesTab } from "./money-page";
+import { tenantOverviewEnabledForOrg } from "./b3-tenant-one";
+import { brandLeasePanel } from "./b3-lease-panel";
+import type { PropertyReady } from "./b3-property";
+import type { Mgt172Rooms, Mgt172Room } from "../components/v3/m/properties/room-rows";
+
+// Existing rent roll uses stmt.view; do not independently broaden the role set.
+export function mgt172MoneyAllowed(session: Session) {
+  return session.kind === "staff" && can(session, "stmt.view");
+}
+/** MGT-172 AC1 / MGT-174 AC5: one destination for the actual row scope. */
+export function mgt172TenantHref(leaseId: string | null, lease: Awaited<ReturnType<typeof brandLeasePanel>> | null,
+  invite: Mgt172Room["invite"], tenantPageReady: boolean) {
+  return lease?.state==="ready" && lease.parties.length>1 ? `/m/leases/${leaseId}#tenant-invite`
+    : lease?.state==="ready" && lease.parties[0] ? `/m/tenants/${lease.parties[0].contactId}`
+    : (invite?.state==="joined" || (invite && tenantPageReady)) ? `/m/tenants/${invite.contactId}` : undefined;
+}
+export async function readMgt172RoomRows(session: Session, data: PropertyReady, detail: NonNullable<Awaited<ReturnType<typeof propertyDetail>>>, includeOverviewFacts = false): Promise<Mgt172Rooms | undefined> {
+  if (data.archived || !await roomInviteEnabledForOrg(session.orgId)) return undefined;
+  session=await guardEffectiveSession(session,"props.view");
+  const manage = session.kind === "staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"leases.edit") && data.canInvite;
+  const tenantPageReady=manage && session.locale==="zh-TW" && await tenantOverviewEnabledForOrg(session.orgId);
+  const country=manage ? await loadOrgCountry(session.orgId) : undefined;
+  // Reuse the property's exact lease precedence independently of money permission.
+  // This is the link target only, not another rent-roll calculation.
+  const leaseIdsByRoom = (manage || mgt172MoneyAllowed(session)) ? await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>{
+    const {rows}=await c.query<{id:string;lease_id:string|null}>(`SELECT t.id::text, ${propertyLeaseStatusSql("$1","$2::uuid","id")} AS lease_id
+      FROM (${propertyTargetsSql("$1","$2::uuid")}) t`,[session.orgId,data.id]);
+    return new Map(rows.map(row=>[row.id,row.lease_id]));
+  }),requireOrgScope(session),{readOnly:true}) : new Map<string,string|null>();
+  let money = mgt172MoneyAllowed(session);
+  let moneyRows: Awaited<ReturnType<typeof rentRoll>> = [];
+  let month: string | undefined;
+  const statuses = new Map<string, MoneyMonthRowStatus>();
+  const dueDates = new Map<string, string>();
+  if (money) {
+    try {
+      moneyRows = (await rentRoll(session)).filter(row=>row.property_id===data.id);
+      const leaseIds = new Set(moneyRows.flatMap(row=>row.lease_id ? [row.lease_id] : []));
+      // The same 3.0 rent page reader, including its month correction and report visibility.
+      let page = await readMoneyPage(session, {}, {bills:moneyMonthBills,fullBill:async()=>false});
+      month = String(Number(page.month.slice(5)));
+      while (page.bills.state === "ready") {
+        for (const bill of page.bills.rows) {
+          if (leaseIds.has(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) {
+            statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
+            if (includeOverviewFacts) dueDates.set(bill.leaseId,bill.dueDate);
+          }
+          leaseIds.delete(bill.leaseId);
+        }
+        if (!leaseIds.size || !page.bills.nextCursor) break;
+        page = await readMoneyPage(session,{month:page.month,cursor:page.bills.nextCursor},{bills:moneyMonthBills,fullBill:async()=>false});
+      }
+      if (page.bills.state !== "ready") { money=false; moneyRows=[]; statuses.clear(); }
+    } catch { money=false; moneyRows=[]; statuses.clear(); }
+  }
+  const rows = await Promise.all(data.rows.map(async (row): Promise<Mgt172Room> => {
+    const saved = row.kind === "room" ? detail.rooms.find(r=>r.id===row.id) : detail.wholes.find(r=>r.id===row.id);
+    const authorityLeaseId=leaseIdsByRoom.get(row.id);
+    const roll = moneyRows.find(r=>r.space_id===row.id && (authorityLeaseId===undefined || r.lease_id===authorityLeaseId));
+    const leaseId=leaseIdsByRoom.has(row.id) ? authorityLeaseId ?? null : roll?.lease_id ?? detail.rooms.find(r=>r.id===row.id)?.lease_id ?? null;
+    const people=manage && !row.leaseStatus ? await readRoomInviteState(session,row.id,includeOverviewFacts) : null;
+    const invite=people?.length===1 ? people[0] : undefined;
+    const inviteAvailable = people?.length===0;
+    const lease=manage && leaseId ? await brandLeasePanel(session,leaseId) : null;
+    // Drafts are not in the rent-roll population. Its monthly amount comes
+    // from the existing lease reader, only after the same admitted money read.
+    const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
+    const rent=roll?.rent ?? draft?.lease.rent ?? (!row.leaseStatus ? saved?.base_rent_minor : undefined);
+    const tenantHref = mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
+    return {id:row.id,label:row.label || row.unitLabel,place:[data.name,row.unitLabel,row.label].filter(Boolean).join(" "),
+      leaseId,leaseStatus:row.leaseStatus,callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
+      ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
+  }));
+  return {rows,manage,money,month};
+}

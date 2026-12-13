@@ -6,7 +6,7 @@ import test from "node:test";
 import { query, tx } from "./db";
 import { FlowError } from "./errors";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
-import { inviteCardV3, leaseInviteCardsV3 } from "./invite-card";
+import { inviteCardV3, leaseInviteCardsV3, tenantPageInviteV3 } from "./invite-card";
 import { issuePortalInvite } from "./portal-invite";
 import { resendPortalInvite } from "./portal-resend";
 import { resetAndSeed } from "./seed";
@@ -67,6 +67,8 @@ async function resend(sourceId: string, session = admin()) {
 
 test.before(async () => {
   await resetAndSeed();
+  // #324: existing co-tenant-positive cases are explicit ON in this disposable fixture only.
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error("External HTTP forbidden in B-005 S2a tests"); };
   test.after(() => { globalThis.fetch = originalFetch; });
@@ -159,9 +161,11 @@ async function cardOf(contactId: string, leaseId = lease, session = admin()) {
 test("MGT-160-AC1…AC4, AC8 lease card reader: none → pending (email first / phone) → used → regenerated", async () => {
   const contact = await party("co_tenant", { email: "chen@gmail.com", phone: "+886912345678" });
   assert.deepEqual(await cardOf(contact), { state: "none" });
+  assert.deepEqual((await tenantPageInviteV3(admin(),contact,lease))?.data,{state:"none"});
   await issue(contact);
   const pending = await cardOf(contact);
   assert.ok(pending !== null && pending !== "absent" && pending.state === "pending");
+  assert.deepEqual((await tenantPageInviteV3(admin(),contact,lease))?.data,pending,"MGT-174 same invitation");
   assert.equal(pending.to, "c***@gmail.com", "email first when both exist (MGT-160-AC8)");
   assert.equal(pending.channel, "email");
   assert.match(pending.sentAt, /^\d\d\/\d\d \d\d:\d\d$/);
@@ -177,6 +181,7 @@ test("MGT-160-AC1…AC4, AC8 lease card reader: none → pending (email first / 
     assert.equal(await resend(pending.inviteId), "captured");
     const after = await cardOf(contact);
     assert.ok(after !== null && after !== "absent" && after.state === "pending" && after.resend?.used === true);
+    assert.deepEqual((await tenantPageInviteV3(admin(),contact,lease))?.data,after,"MGT-174 same durable resend usage");
     await issue(contact, admin(), lease, true);
     const rotated = await cardOf(contact);
     assert.ok(rotated !== null && rotated !== "absent" && rotated.state === "pending" && rotated.inviteId !== pending.inviteId && rotated.resend?.used === false,
@@ -236,4 +241,26 @@ test("MGT-160-AC1 owner card reader: the seeded owner without a pending invitati
   await issuePortalInvite(admin(), { kind: "owner", contactId: owner, pageId: owner }, origin);
   const card = await inviteCardV3(staff(USERS.manager, "manager"), { kind: "owner", contactId: owner });
   assert.equal(card?.state === "pending" && card.to, "o***@local.test");
+});
+
+test("#324 explicit OFF/missing/malformed opt-in leaves synthetic co-tenant issue and resend write-free", async () => {
+  for (const flag of [false, null, "true"]) {
+    await query(`UPDATE organizations SET feature_flags=(feature_flags-'cotenant_portal_invite')
+      || jsonb_strip_nulls(jsonb_build_object('cotenant_portal_invite',$2::jsonb)) WHERE id=$1`,
+      [ORG_ID, JSON.stringify(flag)]);
+    try {
+      const contact = await party("co_tenant");
+      const auditBefore = (await query<{ n: string }>("SELECT count(*)::text n FROM audit_log WHERE org_id=$1", [ORG_ID])).rows[0].n;
+      assert.equal(await errorOf(() => issue(contact)), "errors.portalMismatch");
+      assert.equal(await pendingId(contact), undefined);
+      assert.equal((await query<{ n: string }>("SELECT count(*)::text n FROM audit_log WHERE org_id=$1", [ORG_ID])).rows[0].n, auditBefore);
+      const source = await rawInvite(contact);
+      await resendOn();
+      assert.equal(await resend(source), "unavailable");
+      assert.equal((await query<{ n: string }>("SELECT count(*)::text n FROM app.b005_resend_requests WHERE source_id=$1", [source])).rows[0].n, "0");
+    } finally {
+      await resendOn(false);
+      await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    }
+  }
 });

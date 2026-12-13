@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits } from "./b062-owner-overview-reviewed-edits";
+import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits, M176_OWNER_LAYOUT_EDITS, withoutM176OwnerLayoutEdits } from "./b062-owner-overview-reviewed-edits";
 import { createRequire } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -261,7 +261,15 @@ test("CSS: its own file, every rule scoped to html[data-brand=v2][data-brand-v3]
 
 test("host files: /o layout and /o page differ from origin/main only by the reviewed B-062 edits, each exactly once", () => {
   for (const file of Object.keys(B062_HOST_EDITS)) {
-    const current = readFileSync(file, "utf8");
+    const actual = readFileSync(file, "utf8");
+    // Spec-Change: MGT-176 — prove each payee edit independently, then mutate each B-062 edit on the restored source.
+    if (file === "src/app/o/layout.tsx") {
+      for (const [, added] of M176_OWNER_LAYOUT_EDITS) {
+        assert.throws(() => withoutM176OwnerLayoutEdits(actual.replace(added, "")), /exactly once/);
+        assert.throws(() => withoutM176OwnerLayoutEdits(actual + added), /exactly once/);
+      }
+    }
+    const current = file === "src/app/o/layout.tsx" ? withoutM176OwnerLayoutEdits(actual) : actual;
     const base = execFileSync("git", ["show", `${B062_HOST_BASE}:${file}`], { encoding: "utf8" });
     assert.equal(withoutB062HostEdits(file, current), base, file);
     for (const [, added] of B062_HOST_EDITS[file]) {

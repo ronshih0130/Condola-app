@@ -62,7 +62,14 @@ test('MGT-168-AC5/AC6 cancel, draft evidence release, immutable sent history, pr
  assert.ok(sent.ok&&'revision' in sent&&sent.revision);revision=sent.revision;
  const original=(await db.query('SELECT to_jsonb(v) value FROM app.deposit_settlement_versions v WHERE settlement_id=$1',[settlementId])).rows;
 
- for(const role of ['admin','manager','accountant'] as const){
+ // Spec-Change: 1124b #320 「Split by duty」: correction, evidence upload/attach and cancel are terms edits; the accountant is forbidden on each.
+ const accountantTerms: R3moCommand[]=[{action:'edit',form:{...target(),op:'begin_correction'}},{action:'edit',form:{...target(),op:'cancel_correction'}},
+  {action:'prepareUpload',form:{...target(),lineId:originalLine,fileName:'draft.pdf',mime:'application/pdf',size:bytes.length}},
+  {action:'attach',form:{...target(),lineId:originalLine,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:initial.intentId as string}}}];
+ for(const command of accountantTerms)
+  assert.equal(reason(await run(command,'accountant')),'forbidden');
+ // Spec-Change: 1124b #320 「Split by duty」: admin and manager run the correction/evidence matrix (accountant removed; refused above).
+ for(const role of ['admin','manager'] as const){
   const began=await run({action:'edit',form:{...target(),op:'begin_correction'}},role);assert.ok(began.ok&&'revision' in began&&began.revision);revision=began.revision;
   const line=(await db.query('SELECT id FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=2',[settlementId])).rows[0].id;
   const prep=await run({action:'prepareUpload',form:{...target(),lineId:line,fileName:'draft.pdf',mime:'application/pdf',size:bytes.length}},role);

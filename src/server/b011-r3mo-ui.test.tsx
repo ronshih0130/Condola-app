@@ -1,13 +1,15 @@
 import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SettlementEditor } from '../components/v3/settlement-r3mo/editor';
+import { SettlementEditor,dispatchFailedAttempt } from '../components/v3/settlement-r3mo/editor';
 import { validateLines, editableLines, mergeLatest, conflictBanner, type R3moView } from '../lib/r3mo-ui';
 import { launchListBrowser } from './b131-render-fixtures';
+import { R3MO_COPY } from '../i18n/lanes/brand-v3-r3mo';
 const id='10000000-0000-4000-8000-000000000001';
-const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,receiptSourceRevision:'1',draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000'},canPickHandover:true} satisfies R3moView;
+const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,receiptSourceRevision:'1',draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000'},canPickHandover:true,canEditTerms:true} satisfies R3moView;
 test('MGT-168 AC2/4 exact view mapping, validation and dirty edits preserved',()=>{
  const local=editableLines(fixture);assert.equal(local[0].amount,'500');
  const invalid=validateLines([{...local[0],category:'',amount:'0'}],0);assert.deepEqual(invalid.fields[id],{category:'請填類別。',amount:'金額要大於 0。'});
@@ -30,27 +32,93 @@ test('R30-MO-PAGE verified owner appears in both header and shared version card'
   assert.match(html,/<aside[^>]*>.*<span>屋主<\/span><b>張先生<\/b>/);
  } finally {runtime.React=previous;}
 });
+test('1124b #320 Split by duty: static role views retain reads and published refunds',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try{
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view}}/>);
+  const draft:R3moView={...fixture,lines:[{...fixture.lines[0],evidence:[{evidenceId:id,fileName:'proof.pdf',mime:'application/pdf',kind:'settlement_upload'}],evidenceCount:1}]};
+  const accountant={...draft,canEditTerms:false,canPickHandover:false};
+  const sent={...accountant,draftVersion:null,sentVersion:1};
+  const correcting={...sent,draftVersion:2};
+  for(const view of [accountant,sent,correcting]){
+   const html=render(view);
+   assert.match(html,/<span>清潔<\/span><b>NT\$500<\/b>/);
+   assert.match(html,new RegExp('versionNo='+ (view.draftVersion??view.sentVersion)+'&amp;'));
+   assert.match(html,/>proof\.pdf<\/a>/);
+   assert.doesNotMatch(html,/上傳照片或檔案|從點交照片選取|移除此檔案|先存草稿|送出給租客和屋主|新增扣款|>更正<|>取消更正<|inputmode="decimal"/);
+   assert.equal(html.includes('>記錄已退</button>'),view.draftVersion===null);
+  }
+  const manager=render(draft);
+  assert.match(manager,/上傳照片或檔案/);assert.match(manager,/先存草稿/);assert.match(manager,/送出給租客和屋主/);
+  assert.match(render({...sent,canEditTerms:true}),/>更正<\/button>/);
+  assert.match(render({...correcting,canEditTerms:true}),/>取消更正<\/button>/);
+ }finally{runtime.React=previous;}
+});
+test('1124b #320 Split by duty: no settlement renders existing no-permission message for accountant',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try{
+  const html=renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'none',canEditTerms:false}}/>);
+  // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
+  assert.ok(html.includes(R3MO_COPY.noPermission));
+  assert.ok(!html.includes(R3MO_COPY.readFailed));
+  assert.doesNotMatch(html,/aria-busy="true"/);
+ }finally{runtime.React=previous;}
+});
 const source=`import React from 'react'; import {createRoot} from 'react-dom/client'; import {SettlementEditor} from './src/components/v3/settlement-r3mo/editor';
 const fixture=${JSON.stringify(fixture)};
 const scenario=new URL(location.href).searchParams.get('scenario');
 const attached={evidenceId:fixture.settlementId,fileName:'proof.pdf',mime:'application/pdf',kind:'settlement_upload'};
-if(scenario==='detach'||scenario==='r1-link')fixture.lines[0].evidence=[attached];
-if(scenario==='accountant')fixture.canPickHandover=false;
-if(['correction','refund','r1-correction','r1-refund'].includes(scenario)){fixture.draftVersion=null;fixture.sentVersion=1;fixture.versions=[{versionNo:1,sentAt:'2026-11-27T00:00:00Z',depositMinor:'1000',totalMinor:'500',lines:fixture.lines,removed:[]}];}
+if(['detach','r1-link','accountant','manager','accountant-refund','accountant-correction'].includes(scenario))fixture.lines[0].evidence=[attached];
+if(scenario?.startsWith('accountant')){fixture.canPickHandover=false;fixture.canEditTerms=false;}
+if(['correction','refund','r1-correction','r1-refund','accountant-refund','accountant-correction'].includes(scenario)){fixture.draftVersion=null;fixture.sentVersion=1;fixture.versions=[{versionNo:1,sentAt:'2026-11-27T00:00:00Z',depositMinor:'1000',totalMinor:'500',lines:fixture.lines,removed:[]}];}
+if(scenario==='accountant-correction')fixture.draftVersion=2;
+if(scenario?.startsWith('mgt170'))fixture.postLeaseElectricity=[{registrationId:'10000000-0000-4000-8000-000000000123',periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled'}];
+if(scenario==='mgt170-two')fixture.lines.push({...fixture.lines[0],lineId:'10000000-0000-4000-8000-000000000124',category:'鑰匙'});
+if(scenario==='mgt170-correction'){
+ fixture.draftVersion=null;fixture.sentVersion=1;fixture.postLeaseElectricity[0].state='deducted';
+ fixture.lines=[{...fixture.lines[0],category:'電費',amountMinor:'861',note:'12/1–12/20，210 度',sourceElectricityRegistrationId:fixture.postLeaseElectricity[0].registrationId}];
+ fixture.totals.totalMinor='861';
+}
+
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
 
-window.calls=[];window.response='success';window.serverView=fixture;window.refusals={};window.prepared=0;
+let missing=scenario==='accountant-none'||scenario==='manager-none'||scenario==='manager-none-revoked';
+const initial=missing?{state:'none',canEditTerms:fixture.canEditTerms}:{state:'ready',view:fixture};
+window.reads=0;window.calls=[];window.response='success';window.serverView=fixture;window.refusals={};window.prepared=0;
 window.fetch=async (url,init)=>{if(init?.method==='POST'){if(init.headers['Content-Type']==='application/octet-stream'){window.calls.push({action:'bytes'});return Response.json({status:'uploaded'});}
 const command=JSON.parse(init.body);window.calls.push(command);
+if(command.action==='open'){if(!fixture.canEditTerms||scenario==='manager-none-revoked')return Response.json({ok:false,reason:'forbidden'},{status:403});missing=false;return Response.json({ok:true});}
 const refusal=window.refusals[command.action]?.shift();if(refusal==='lost')throw Error('lost reply');if(refusal)return Response.json({ok:false,reason:refusal});
 if(command.action==='prepareUpload'||command.action==='prepareRefundProof')return Response.json({ok:true,status:'prepared',intentId:scenario==='r1-refund'?'10000000-0000-4000-8000-'+String(++window.prepared).padStart(12,'0'):fixture.settlementId});
 if(command.action==='attach'){await new Promise(resolve=>{window.finishAttach=resolve});fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='evidenceLink'){fixture.lines[0].evidence=command.form.op==='detach_evidence'?[]:[attached];fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='picker')return Response.json({ok:true,items:[{recordId:fixture.settlementId,versionId:fixture.settlementId,attachmentId:fixture.settlementId,fileName:'點交.jpg',mime:'image/jpeg',size:3}]});
-if(command.action==='edit'){fixture.draftVersion=command.form.op==='begin_correction'?2:null;fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
+if(command.action==='edit'&&command.form.op==='remove_line'){
+ const line=fixture.lines.find(l=>l.lineId===command.form.lineId);
+ fixture.lines=fixture.lines.filter(l=>l.lineId!==command.form.lineId);
+ if(line?.sourceElectricityRegistrationId)fixture.postLeaseElectricity.find(p=>p.registrationId===line.sourceElectricityRegistrationId).state='unbilled';
+ fixture.totals.totalMinor=String(fixture.lines.reduce((total,l)=>total+BigInt(l.amountMinor),0n));
+ fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});
+}
+if(command.action==='edit'){if(fixture.postLeaseElectricity)for(const p of fixture.postLeaseElectricity)if(p.state==='sent_locked')p.state='unbilled';else if(p.state==='deducted')p.state='added';fixture.draftVersion=command.form.op==='begin_correction'?2:null;fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='refund'){if(window.response==='lost'){window.response='success';throw Error('lost reply');}return Response.json({ok:true});}
-if(command.action==='saveDraft'){const rows=command.lines.map((l,i)=>({clientId:l.clientId,result:['stale','unnamedStale'].includes(window.response)?{ok:false,reason:'stale',...(window.response==='stale'?{lastEditorName:'王怡君'}:{})}:window.response==='partial'&&i===1?{ok:false,reason:'failed'}:{ok:true,lineId:l.form.lineId??crypto.randomUUID(),settlementId:fixture.settlementId,revision:'2'}}));return Response.json({ok:window.response==='success',revision:'2',rows});}if(command.action==='send')return Response.json(window.response==='sendStale'?{ok:false,reason:'stale',lastEditorName:'王怡君'}:{ok:true});}return Response.json({state:'ready',view:fixture});};
-createRoot(document.getElementById('root')).render(<SettlementEditor leaseId={fixture.settlementId} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view:fixture}}/>);`;
+if(command.action==='addElectricity'){
+  fixture.postLeaseElectricity[0].state='added';fixture.lines.push({lineId:crypto.randomUUID(),category:'電費',note:'12/1–12/20，210 度',amountMinor:'861',evidence:[],evidenceCount:0,sourceElectricityRegistrationId:command.form.registrationId});
+  fixture.revision='3';return Response.json({ok:true,revision:'3'});
+}
+if(command.action==='saveDraft'){if(scenario?.startsWith('mgt170')&&window.response==='success'){for(const row of command.lines){const line=fixture.lines.find(l=>l.lineId===row.form.lineId);if(line)line.amountMinor=row.form.amountMinor;}fixture.revision=String(Number(fixture.revision)+1);}const rows=command.lines.map((l,i)=>({clientId:l.clientId,result:['stale','unnamedStale'].includes(window.response)?{ok:false,reason:'stale',...(window.response==='stale'?{lastEditorName:'王怡君'}:{})}:window.response==='partial'&&i===1?{ok:false,reason:'failed'}:{ok:true,lineId:l.form.lineId??crypto.randomUUID(),settlementId:fixture.settlementId,revision:'2'}}));return Response.json({ok:window.response==='success',revision:'2',rows});}if(command.action==='send'){
+ if(window.response==='sendStale')return Response.json({ok:false,reason:'stale',lastEditorName:'王怡君'});
+ const saved=window.calls.filter(c=>c.action==='saveDraft').at(-1);
+ if(saved)for(const row of saved.lines){
+  const index=fixture.lines.findIndex(l=>l.lineId===row.form.lineId);
+  const prior=fixture.lines[index];
+  const line={...prior,lineId:row.form.lineId??crypto.randomUUID(),category:row.form.category,amountMinor:row.form.amountMinor,note:row.form.note,evidence:prior?.evidence??[],evidenceCount:prior?.evidenceCount??0};
+  if(index<0)fixture.lines.push(line);else fixture.lines[index]=line;
+ }
+ fixture.totals.totalMinor=command.form.expectedTotalDeductionMinor;
+ fixture.revision=String(Number(command.form.expectedRevision)+1);fixture.sentVersion=fixture.draftVersion;fixture.draftVersion=null;
+ window.sendCommitted=true;return Response.json({ok:true});}}if(window.holdSentRead&&window.sendCommitted){await new Promise(resolve=>{window.releaseSentRead=resolve});window.holdSentRead=false;}window.reads++;return Response.json(missing?{state:'none',canEditTerms:fixture.canEditTerms&&scenario!=='manager-none-revoked'}:{state:'ready',view:fixture});};
+createRoot(document.getElementById('root')).render(<SettlementEditor leaseId={fixture.settlementId} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={initial}/>);`;
 let shared:Promise<{code:string;browser:Awaited<ReturnType<typeof launchListBrowser>>}>|undefined;
 let bundled:Promise<string>|undefined;
 const bundle=()=>bundled??=(async()=>{const {build}=await import('esbuild');const result=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',banner:{js:'var process = { env: { NODE_ENV: "test" } };'},define:{'process.env.NODE_ENV':'"test"'}});return result.outputFiles[0].text;})();
@@ -58,6 +126,24 @@ const mount=()=>shared??=(async()=>({code:await bundle(),browser:await launchLis
 test('MGT-168 mounted bundle compiles with shared stubs and browser banner',async()=>{assert.match(await bundle(),/NODE_ENV/);});
 
 after(async()=>{if(shared)await (await shared).browser.close();});
+for(const scenario of ['accountant-none','manager-none','manager-none-revoked'] as const)test(`1124b #320 Split by duty: mounted ${scenario}`,{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto(`http://127.0.0.1/?scenario=${scenario}`);await page.addScriptTag({content:code});
+ const root=page.locator('#root');
+ const calls=()=>page.evaluate(()=>(window as unknown as {calls:Array<{action:string}>}).calls.map(c=>c.action));
+ // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
+ if(scenario==='manager-none'){
+  await root.getByRole('button',{name:R3MO_COPY.sendAction,exact:true}).waitFor();
+  assert.deepEqual(await calls(),['open']);
+  assert.equal(await root.getByText(R3MO_COPY.noPermission,{exact:true}).count(),0);
+ }else{
+  await root.getByRole('alert').filter({hasText:R3MO_COPY.noPermission}).waitFor();
+  assert.deepEqual(await calls(),[]);
+  assert.equal(await root.getByText(R3MO_COPY.readFailed,{exact:true}).count(),0);
+ }
+});
 for(const mode of ['validation','partial','conflict','unnamedConflict','sendConflict','send'] as const)test(`MGT-168 mounted ${mode}`,{timeout:120000},async t=>{
  const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
  const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
@@ -69,11 +155,11 @@ for(const mode of ['validation','partial','conflict','unnamedConflict','sendConf
  if(mode==='conflict'){await page.evaluate(()=>{(window as unknown as {response:string}).response='stale';});await inputs.nth(1).fill('600');await click('先存草稿');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await root.getByText('王怡君剛才修改了此份結算。請先查看最新內容，你尚未儲存的修改會保留。',{exact:false}).waitFor();await click('送出給租客和屋主');assert.equal(await root.getByRole('dialog').count(),0);assert.equal((await calls()).length,1);assert.equal(await inputs.nth(1).inputValue(),'600');}
  if(mode==='unnamedConflict'){await page.evaluate(()=>{(window as unknown as {response:string}).response='unnamedStale';});await inputs.nth(1).fill('600');await click('先存草稿');const banner=root.locator('.r3mo-banner').filter({hasText:'查看最新內容'});await banner.waitFor();assert.match(await banner.innerText(),/沒有存成功，請再試一次。/);assert.doesNotMatch(await banner.innerText(),/王怡君|\{名字\}/);assert.equal(await inputs.nth(1).inputValue(),'600');}
  if(mode==='sendConflict'){await page.evaluate(()=>{(window as unknown as {response:string}).response='sendStale';});await click('送出給租客和屋主');await root.getByRole('dialog').waitFor();await click('送出');await root.getByText('王怡君剛才修改了此份結算。請先查看最新內容，你尚未儲存的修改會保留。',{exact:false}).waitFor();await click('送出給租客和屋主');assert.equal(await root.getByRole('dialog').count(),0);assert.equal((await calls()).length,1);}
- if(mode==='send'){await inputs.nth(1).fill('1500');await root.getByText('租客應補').waitFor();await click('送出給租客和屋主');await root.getByRole('dialog').waitFor();assert.deepEqual(await calls(),[]);await click('取消');assert.deepEqual(await calls(),[]);await click('送出給租客和屋主');await click('送出');await root.getByText('已送出給租客和屋主').waitFor();assert.equal((await calls()).length,2);}
+ if(mode==='send'){await inputs.nth(1).fill('1500');await root.getByText('租客應補').waitFor();await click('送出給租客和屋主');await root.getByRole('dialog').waitFor();assert.deepEqual(await calls(),[]);await click('取消');assert.deepEqual(await calls(),[]);await click('送出給租客和屋主');await page.evaluate(()=>{(window as unknown as {holdSentRead:boolean}).holdSentRead=true;});await click('送出');await page.waitForFunction(()=>(window as unknown as {releaseSentRead?:unknown}).releaseSentRead!=null);await root.locator('[aria-busy=true]').waitFor({state:'attached'});assert.equal(await root.getByText('NT$500',{exact:true}).count(),0);assert.equal(await root.getByRole('button',{name:'記錄已退',exact:true}).count(),0);await page.evaluate(()=>(window as unknown as {releaseSentRead:()=>void}).releaseSentRead());await root.getByText('已送出給租客和屋主').waitFor();await root.getByText('NT$1,500',{exact:true}).first().waitFor();assert.equal(await root.getByRole('button',{name:'送出給租客和屋主',exact:true}).count(),0);assert.equal((await calls()).length,2);}
 });
 
 // MGT-168 slice 2: same shared bundle/browser and #root render barrier as slice 1.
-for(const scenario of ['evidence','accountant','picker','correction','refund','usd'] as const)test(`MGT-168 slice2 mounted ${scenario}`,{timeout:120000},async t=>{
+for(const scenario of ['evidence','accountant','manager','accountant-correction','accountant-refund','picker','correction','refund','usd'] as const)test(`MGT-168 slice2 mounted ${scenario}`,{timeout:120000},async t=>{
  const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
  const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
  await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
@@ -81,7 +167,31 @@ for(const scenario of ['evidence','accountant','picker','correction','refund','u
  const root=page.locator('#root');await root.getByRole('heading',{name:'退租結算・林小美'}).waitFor();
  const click=(name:string)=>root.getByRole('button',{name,exact:true}).click();
  const calls=()=>page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form?:Record<string,unknown>}>}).calls);
- if(scenario==='accountant'){assert.equal(await root.getByRole('button',{name:'從點交照片選取'}).count(),0);assert.equal(await root.getByRole('button',{name:'上傳照片或檔案'}).count(),1);}
+ if(scenario.startsWith('accountant')){
+  // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
+  for(const name of ['從點交照片選取','上傳照片或檔案','移除此檔案','復原','＋ 新增扣款','先存草稿','送出給租客和屋主','送出','更正','取消更正']){
+   assert.equal(await root.getByRole('button',{name,exact:true}).count(),0,name);
+  }
+  assert.equal(await root.locator('input[inputmode=decimal]').count(),0);
+  assert.equal(await root.locator('input[type=file]').count(),0);
+  assert.equal(await root.locator('.r3mo-fields input').count(),0);
+  await root.getByText('清潔',{exact:true}).first().waitFor();
+  const evidence=root.getByRole('link',{name:'proof.pdf'});await evidence.waitFor();
+  assert.match((await evidence.getAttribute('href'))!,new RegExp('versionNo='+ (scenario==='accountant-correction'?2:1)+'&'));
+  assert.equal(await root.getByRole('button',{name:'記錄已退',exact:true}).count(),scenario==='accountant-refund'?1:0);
+ }
+ if(scenario==='manager'){
+  for(const name of ['從點交照片選取','上傳照片或檔案','移除此檔案','＋ 新增扣款','先存草稿','送出給租客和屋主']){
+   assert.equal(await root.getByRole('button',{name,exact:true}).count(),1,name);
+  }
+  assert.equal(await root.locator('input[inputmode=decimal]').count(),1);
+ }
+ // Optional matched draft screenshots for CoS; no filesystem work when the variable is unset.
+ if(process.env.R3MO_SCREENSHOT_DIR&&(scenario==='accountant'||scenario==='manager'||scenario==='accountant-refund')){
+  const dir=process.env.R3MO_SCREENSHOT_DIR;mkdirSync(dir,{recursive:true});
+  await page.addStyleTag({content:readFileSync('public/brand/v3/settlement-r3mo.css','utf8')});
+  await page.screenshot({path:join(dir,`${scenario}.png`),fullPage:true});
+ }
  if(scenario==='evidence'){
   const input=root.locator('input[type=file]');await input.setInputFiles({name:'bad.gif',mimeType:'image/gif',buffer:Buffer.from('gif')});await root.getByText('僅能上傳 JPG、PNG、WebP 或 PDF。').waitFor();assert.deepEqual(await calls(),[]);
   await input.setInputFiles({name:'proof.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4')});
@@ -99,11 +209,12 @@ for(const scenario of ['evidence','accountant','picker','correction','refund','u
  if(scenario==='correction'){
   await click('更正');await root.getByText('正在更正版本 1。送出後將成為版本 2，版本 1 會保留在更正紀錄。',{exact:false}).waitFor();await click('取消更正');await root.getByRole('button',{name:'更正',exact:true}).waitFor();assert.deepEqual((await calls()).map(c=>c.form?.op),['begin_correction','cancel_correction']);
  }
- if(scenario==='refund'||scenario==='usd'){
+ if(scenario==='refund'||scenario==='accountant-refund'||scenario==='usd'){
   await click('記錄已退');const dialog=root.getByRole('dialog',{name:'記錄已退'});await dialog.waitFor();const amount=dialog.locator('input[inputmode=decimal]');await amount.fill('999');await amount.press('Enter');assert.deepEqual(await calls(),[]);await dialog.getByRole('button',{name:'記錄已退',exact:true}).click();await dialog.getByText(scenario==='usd'?'退回金額不能超過剩餘的 USD 5。':'退回金額不能超過剩餘的 NT$500。').waitFor();assert.deepEqual(await calls(),[]);
-  if(scenario==='refund'){
+  if(scenario==='refund'||scenario==='accountant-refund'){
+   assert.equal(await dialog.getByRole('button',{name:'上傳照片或檔案',exact:true}).count(),1);
    await amount.fill('100');await dialog.locator('input[type=file]').setInputFiles({name:'proof.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4')});await page.waitForFunction(()=>(window as unknown as {calls:Array<{action:string}>}).calls.some(c=>c.action==='bytes'));
-   await page.evaluate(()=>{(window as unknown as {response:string}).response='lost';});await dialog.getByRole('button',{name:'記錄已退',exact:true}).click();await root.getByText('已記錄退款').waitFor();const refunds=(await calls()).filter(c=>c.action==='refund');assert.equal(refunds.length,2);assert.deepEqual(refunds[0],refunds[1]);assert.equal(refunds[0].form?.proofIntentId,id);
+   await page.evaluate(()=>{(window as unknown as {response:string}).response='lost';});await dialog.getByRole('button',{name:'記錄已退',exact:true}).click();await root.getByText('已記錄退款').waitFor();const requests=await calls();assert.equal(requests.filter(c=>c.action==='prepareRefundProof').length,1);const refunds=requests.filter(c=>c.action==='refund');assert.equal(refunds.length,2);assert.deepEqual(refunds[0],refunds[1]);assert.equal(refunds[0].form?.proofIntentId,id);
   }
  }
 });
@@ -180,7 +291,7 @@ test('review r1 m3 proof read has scope before admission without writer locks',(
  assert.match(read,/app\.deposit_settlement_records WHERE org_id=p_org AND lease_id=p_lease AND id=p_settlement/);
  assert.match(read,/app\.b011_recheck/);
 });
-for(const scenario of ['correction','replaced','refund','link','restore-limit','picker','upload'] as const)test(`review r1 mounted ${scenario}`,{timeout:120000},async t=>{
+for(const scenario of ['correction','replaced','refund','link','restore-limit','picker','upload','readonly-refresh'] as const)test(`review r1 mounted ${scenario}`,{timeout:120000},async t=>{
  const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
  await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<div id="root"></div>'}):route.abort());
  const mode=scenario==='refund'?'refund':scenario==='correction'?'correction':scenario==='picker'||scenario==='upload'?'picker':'link';
@@ -194,7 +305,23 @@ for(const scenario of ['correction','replaced','refund','link','restore-limit','
   const edits=(await calls()).filter(c=>c.action==='edit');assert.equal(edits.length,2);assert.equal(edits[1].form.expectedRevision,'9');assert.notEqual(edits[0].form.requestId,edits[1].form.requestId);
  }
  if(scenario==='replaced'){
-  await refuse('evidenceLink','stale');await click('移除此檔案');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await advance(true);await click('查看最新內容');await root.getByRole('button',{name:'更正',exact:true}).waitFor();await root.getByText('最新清潔',{exact:true}).waitFor();assert.equal(await root.getByRole('button',{name:'查看最新內容'}).count(),0);
+  // Fresh content can paint before the async conflict recovery settles. Require the banner to disappear, then assert zero.
+  await refuse('evidenceLink','stale');await click('移除此檔案');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await advance(true);await click('查看最新內容');await root.getByRole('button',{name:'更正',exact:true}).waitFor();await root.getByText('最新清潔',{exact:true}).waitFor();await root.getByRole('button',{name:'查看最新內容'}).waitFor({state:'hidden'});assert.equal(await root.getByRole('button',{name:'查看最新內容'}).count(),0);
+ }
+ if(scenario==='readonly-refresh'){
+  // A refreshed read-only view must show persisted terms, not the previous editable form's unsaved values.
+  await root.locator('.r3mo-fields input').first().fill('尚未儲存的類別');
+  await refuse('evidenceLink','stale');await click('移除此檔案');
+  await root.getByRole('button',{name:'查看最新內容'}).waitFor();
+  await page.evaluate(()=>{const view=(window as unknown as {serverView:R3moView}).serverView;view.revision='9';view.canEditTerms=false;view.canPickHandover=false;});
+  await click('查看最新內容');
+  await root.getByText('清潔',{exact:true}).waitFor();
+  await root.getByRole('button',{name:'查看最新內容'}).waitFor({state:'hidden'});
+  assert.equal(await root.getByRole('button',{name:'查看最新內容'}).count(),0);
+  assert.equal(await root.getByText('尚未儲存的類別',{exact:true}).count(),0);
+  assert.equal(await root.locator('.r3mo-fields input').count(),0);
+  assert.equal(await root.getByRole('button',{name:'先存草稿',exact:true}).count(),0);
+  assert.equal(await root.getByRole('button',{name:'上傳照片或檔案',exact:true}).count(),0);
  }
  if(scenario==='refund'){
   await click('記錄已退');const dialog=root.getByRole('dialog',{name:'記錄已退'});await dialog.locator('input[inputmode=decimal]').fill('100');await dialog.locator('input[type=date]').fill('2000-01-02');
@@ -257,4 +384,172 @@ test('review r1 M1/M2 HTTP refusal is definitive but malformed or failed transpo
   globalThis.fetch=async()=>Response.json({ok:false,reason:'forbidden'},{status:403});assert.equal((await r3moPost(command)).reason,'forbidden');
   globalThis.fetch=async()=>new Response('unavailable',{status:503});await assert.rejects(r3moPost(command));
  }finally{globalThis.fetch=prior;}
+});
+
+test('MGT-170 Round 37 card: four states, exact copy, and omitted card',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view}}/>);
+  assert.doesNotMatch(render(fixture),/尚未列入帳單的電費/);
+  assert.doesNotMatch(render({...fixture,postLeaseElectricity:[]}),/尚未列入帳單的電費/);
+  const base={registrationId:id,periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false};
+  for(const negative of [{canEditTerms:false,currency:'TWD'},{canEditTerms:true,currency:'USD'}]){
+   const html=render({...fixture,canEditTerms:negative.canEditTerms,draftVersion:null,sentVersion:1,postLeaseElectricity:[{...base,state:'sent_locked',currency:negative.currency}]});
+   assert.doesNotMatch(html,/結算已送出，請按「更正」加入扣款。/);
+  }
+  assert.doesNotMatch(render({...fixture,canEditTerms:false,postLeaseElectricity:[{...base,state:'unbilled'}]}),/>從押金扣<\/button>/);
+  const shared=render({...fixture,postLeaseElectricity:[{...base,shared:true,state:'unbilled'}]});
+  assert.match(shared,/NT\$861・分攤/);assert.doesNotMatch(shared,/210 度 ×/);
+  for(const state of ['unbilled','added','sent_locked','deducted'] as const){
+   const html=render({...fixture,postLeaseElectricity:[{...base,state}],...(['sent_locked','deducted'].includes(state)?{draftVersion:null,sentVersion:1}:{})});
+   assert.match(html,/尚未列入帳單的電費/);
+   assert.match(html,/電費・12\/1–12\/20/);
+   assert.match(html,/NT\$861・210 度 × NT\$4\.1/);
+   assert.equal(html.includes('>從押金扣</button>'),state==='unbilled');
+   assert.equal(html.includes('已加入扣款'),state==='added');
+   assert.equal(html.includes('結算已送出，請按「更正」加入扣款。'),state==='sent_locked');
+   assert.equal(html.includes('已用押金扣抵'),state==='deducted');
+  }
+ }finally{runtime.React=previous;}
+});
+
+test('MGT-170 clicking deduction saves dirty lines first and carries the returned revision', {timeout:120000}, async t=>{
+ const {chromium}=await import('playwright');
+ if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');await root.locator('input[inputmode=decimal]').fill('777');
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).click();
+ await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ const calls=await page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form?:{expectedRevision:string};lines?:{form:{amountMinor:string}}[]}>}).calls);
+ assert.deepEqual(calls.map(c=>c.action),['saveDraft','addElectricity']);
+ assert.equal(calls[0].lines?.[0].form.amountMinor,'777');
+ assert.equal(calls[1].form?.expectedRevision,'2');
+ assert.deepEqual(await root.locator('input[inputmode=decimal]').evaluateAll(xs=>xs.map(x=>(x as HTMLInputElement).value)),['777','861']);
+});
+
+// Design Session 2026-12-07 / MGT-107: every editable deduction item has the same remove control.
+test('MGT-107 remove item is rendered for drafts and corrections, never sent or read-only',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  const lines=[...fixture.lines,{...fixture.lines[0],lineId:'10000000-0000-4000-8000-000000000123',category:'電費',sourceElectricityRegistrationId:id}];
+  for(const [draftVersion,sentVersion,canEditTerms,count] of [[1,0,true,2],[2,1,true,2],[null,1,true,0],[1,0,false,0],[2,1,false,0]] as const){
+   const html=renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view:{...fixture,lines,draftVersion,sentVersion,canEditTerms}}}/>);
+   assert.equal((html.match(/>移除項目<\/button>/g)??[]).length,count);
+  }
+ }finally{runtime.React=previous;}
+});
+test('MGT-107/MGT-170 remove normal and linked items, update totals and return electricity to unbilled',{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');
+ if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).click();
+ await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ const total=root.locator('.r3mo-kv').filter({hasText:R3MO_COPY.total});
+ assert.match(await total.innerText(),/1,361/);
+ await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).first().click();
+ await root.locator('input[inputmode=decimal]').nth(1).waitFor({state:'detached'});
+ assert.match(await total.innerText(),/861/);
+ assert.equal(await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).count(),1);
+ await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).click();
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).waitFor();
+ assert.match(await total.innerText(),/NT\$0/);
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),0);
+ assert.equal(await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).count(),0);
+ assert.equal(await root.getByRole('dialog').count(),0);
+ assert.equal(await root.getByText(R3MO_COPY.draftSaved,{exact:true}).count(),0);
+ const calls=await page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form?:{op:string}}>}).calls);
+ assert.deepEqual(calls.map(c=>c.action),['addElectricity','edit','edit']);
+ assert.deepEqual(calls.slice(1).map(c=>c.form?.op),['remove_line','remove_line']);
+ await root.getByRole('button',{name:R3MO_COPY.add,exact:true}).click();
+ await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).click();
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),0);
+ assert.equal(await page.evaluate(()=>(window as unknown as {calls:unknown[]}).calls.length),3);
+});
+
+// B1: only the last failed action owns the retry, including failures during its pre-save.
+for(const mode of ['remove-add','add-save','add-remove-presave','remove-add-success-save'] as const)test('MGT-170 B1 latest failed action: '+mode,{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario='+ (mode==='add-remove-presave'?'mgt170-two':'mgt170'));await page.addScriptTag({content:code});
+ const root=page.locator('#root');
+ const click=(name:string)=>root.getByRole('button',{name,exact:true}).first().click();
+ const retry=root.getByRole('button',{name:R3MO_COPY.retry,exact:true});
+ const refuse=async(action:string,reason:string)=>page.evaluate(({action,reason})=>{(window as unknown as {refusals:Record<string,string[]>}).refusals[action]=[reason];},{action,reason});
+ const calls=()=>page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form?:{op:string;requestId:string}}>}).calls);
+ if(mode.startsWith('remove')){
+  await refuse('edit','lost');await click(R3MO_COPY.removeItem);await retry.waitFor();
+  if(mode==='remove-add')await refuse('addElectricity','lost');
+  await click(R3MO_COPY.electricityAdd);
+  if(mode==='remove-add'){await retry.waitFor();await retry.click();await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();assert.deepEqual((await calls()).map(c=>c.action),['edit','addElectricity','addElectricity']);return;}
+  await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ }else{await refuse('addElectricity','lost');await click(R3MO_COPY.electricityAdd);await retry.waitFor();}
+ if(mode==='add-remove-presave'){
+  // Two saved items: removing the first must pre-save the dirty second.
+  await root.locator('input[inputmode=decimal]').nth(1).fill('852');
+  await refuse('saveDraft','lost');await click(R3MO_COPY.removeItem);await retry.waitFor();await retry.click();
+  await root.locator('input[inputmode=decimal]').nth(1).waitFor({state:'detached'});
+  assert.deepEqual((await calls()).slice(-3).map(c=>c.action),['saveDraft','saveDraft','edit']);return;
+ }
+ await root.locator('input[inputmode=decimal]').first().fill('777');
+ await refuse('saveDraft','lost');await click(R3MO_COPY.draft);await retry.waitFor();await retry.click();
+ await root.getByText(R3MO_COPY.draftSaved,{exact:true}).waitFor();
+ assert.deepEqual((await calls()).slice(-2).map(c=>c.action),['saveDraft','saveDraft']);
+});
+for(const reason of ['lost','stale'] as const)test('MGT-170 C10 failed pre-save aborts add '+reason,{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');await root.locator('input[inputmode=decimal]').fill('777');
+ await page.evaluate(reason=>{(window as unknown as {refusals:Record<string,string[]>}).refusals.saveDraft=[reason];},reason);
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).click();
+ await root.getByRole('button',{name:reason==='stale'?R3MO_COPY.latest:R3MO_COPY.retry,exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>(window as unknown as {calls:Array<{action:string}>}).calls.map(c=>c.action)),['saveDraft']);
+});
+
+test('MGT-170 B1 missing removal target refreshes rather than replaying any stale action',()=>{
+ const seen:string[]=[];
+ const handlers={add:()=>seen.push('add'),remove:()=>seen.push('remove'),run:()=>seen.push('run'),correction:()=>seen.push('correction'),refresh:()=>seen.push('refresh')};
+ dispatchFailedAttempt({kind:'remove',lineId:id},editableLines(fixture),handlers);
+ dispatchFailedAttempt({kind:'remove',lineId:id},[],handlers);
+ dispatchFailedAttempt({kind:'add',registrationId:id},[],handlers);
+ dispatchFailedAttempt({kind:'run',send:false},[],handlers);
+ assert.deepEqual(seen,['remove','refresh','add','run']);
+});
+test('MGT-170 C10 correction removes and re-adds the linked line interactively',{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170-correction');await page.addScriptTag({content:code});
+ const root=page.locator('#root');const click=(name:string)=>root.getByRole('button',{name,exact:true}).click();
+ await click(R3MO_COPY.correct);await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ await click(R3MO_COPY.removeItem);await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).waitFor();
+ await click(R3MO_COPY.electricityAdd);await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),1);
+ assert.deepEqual(await page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form:{op?:string}}>}).calls.map(c=>c.form.op??c.action)),['begin_correction','remove_line','addElectricity']);
+});
+
+for(const action of ['addElectricity','edit'] as const)for(const reason of ['stale','invalid'] as const)test('MGT-170 C10 '+action+' '+reason+' retains safe failure UI',{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');
+ await page.evaluate(({action,reason})=>{(window as unknown as {refusals:Record<string,string[]>}).refusals[action]=[reason];},{action,reason});
+ await root.getByRole('button',{name:action==='edit'?R3MO_COPY.removeItem:R3MO_COPY.electricityAdd,exact:true}).click();
+ const retry=root.getByRole('button',{name:R3MO_COPY.retry,exact:true});
+ await retry.waitFor();assert.equal(await retry.isEnabled(),reason!=='stale');
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),1);
+ if(reason==='stale')await root.getByRole('button',{name:R3MO_COPY.latest,exact:true}).waitFor();
+ else{
+  await retry.click();
+  if(action==='edit')await root.locator('input[inputmode=decimal]').waitFor({state:'detached'});
+  else await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ }
 });

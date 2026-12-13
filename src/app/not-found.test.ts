@@ -20,8 +20,8 @@ test("the Chinese missing page is the only copy on / and /m", () => {
   assert.equal(zh.i_page_missing_body, "這個頁面可能已經移除，或網址有誤。");
   assert.equal(zh.i_page_missing_home, "回到首頁");
   for (const key of ["i_page_missing_title", "i_page_missing_body", "i_page_missing_home"]) {
-    // Spec-Change: copy audit Ruling 1, C P1 not-found titles; en is unchanged.
-    assert.equal(en[key], key === "i_page_missing_title" ? "找不到這個頁面" : zh[key], key);
+    // Spec-Change: copy audit E22
+    assert.equal(en[key], { i_page_missing_title: "Page not found", i_page_missing_body: "This page may have been removed, or the link is incorrect.", i_page_missing_home: "Back to home" }[key], key);
     assert.equal(/[A-Za-z]/.test(zh[key]), false, key);
     for (const word of BANNED) assert.equal(zh[key].includes(word), false, `${key} ${word}`);
   }

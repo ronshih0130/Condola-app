@@ -35,7 +35,7 @@ export async function OwnerReportPage({ session, month }: { session: Session; mo
 export function OwnerReportView({ data, locale }: { data: OwnerReportData; locale: Locale }) {
   const t = makeT(locale), copy = brandV3OwnerReportCopy(locale);
   if (!data.month) return <section className="v3-owner-report" data-testid="owner-report-empty">
-    <div className="owner-empty"><Illustration name="19" /><h2>{copy.empty}</h2></div>
+    <div className="owner-empty"><Illustration name="19" /><h2>{copy.empty}</h2><p>{copy.emptyNote}</p></div>
   </section>;
   const title = (month: string) => copy.title.replace("{month}", locale === "en" ? month : String(Number(month.slice(5))));
   return <section className="v3-owner-report" data-testid="owner-report" data-month={data.month}>

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { svc, tx, withClient } from "./db";
 import { createTicket } from "./domain";
-import { cancelTenantRepair } from "./repairs";
+import { cancelTenantRepair, saveRepairRecord } from "./repairs";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { loadIncomeExpense } from "./income-expense";
@@ -11,7 +11,9 @@ import { PHOTO_BUCKET, PHOTO_LIMIT, ticketPhotoPath } from "./repair-rules";
 import { issueVendorUploadGrant } from "./ticket-photos";
 import type { Session } from "./types";
 import {
+  __setVendorLinkKillSwitchForTests,
   addVendor,
+  approveVendorSharing,
   confirmVendorCost,
   confirmVendorPhoto,
   dispatchVendor,
@@ -135,6 +137,83 @@ async function dropFirms() {
 }
 
 describe("vendor repair dispatch", { concurrency: false }, () => {
+  test("MGT-116 / MGT-150: v3 repair names preserve the job, re-dispatch replaces it, v2 still clears it", async () => {
+    const title = `repair-vendor-${randomUUID()}`;
+    const admin = staff(USERS.admin, "admin");
+    const lease = await leaseFor(USERS.tenant2);
+    const saved = await svc(null, c => c.query("SELECT feature_flags::text FROM organizations WHERE id = $1", [ORG]));
+    const names = [`${title}-first`, `${title}-next`];
+    try {
+      __setVendorLinkKillSwitchForTests(true);
+      await svc(null, c => c.query(`UPDATE organizations SET feature_flags = feature_flags ||
+        '{"brand_v2":true,"brand_v3":true,"vendor_link":true,"vendor_dispatch":true}'::jsonb WHERE id = $1`, [ORG]));
+      const ticketId = await createTicket(tenant(USERS.tenant2), {
+        leaseId: lease.id, category: "plumbing", title, description: "Shared repair",
+      });
+      const first = await addVendor(admin, ticketId, { name: names[0], phone: "0912000111", trade: "water" });
+      const next = await addVendor(admin, ticketId, { name: names[1], phone: "0912000222", trade: "water" });
+      const dispatch = async (vendorId: string) => {
+        const job = await dispatchVendor(admin, ticketId, {
+          vendorId, vendorName: "", vendorPhone: "", contactWindow: "Monday",
+        }, ORIGIN);
+        await approveVendorSharing(admin, ticketId, job.jobId, { description: "Shared repair", attachmentIds: [] });
+        return job;
+      };
+      const state = async (jobId: string) => (await svc(null, c => c.query(
+        `SELECT t.vendor_name, t.assigned_vendor_contact_id, j.vendor_contact_id, j.active,
+                j.revoked_at IS NOT NULL AS revoked, e.vendor_contact_id AS expense_vendor,
+                (SELECT count(*)::int FROM repair_vendor_sharing_history h
+                  WHERE h.org_id = t.org_id AND h.job_id = j.id AND h.reason = 'vendor_reassigned') AS reassignments
+           FROM maintenance_tickets t
+           JOIN repair_vendor_jobs j ON j.org_id = t.org_id AND j.ticket_id = t.id
+           LEFT JOIN expenses e ON e.org_id = t.org_id AND e.id = t.expense_id
+          WHERE t.org_id = $1 AND t.id = $2 AND j.id = $3`, [ORG, ticketId, jobId],
+      ))).rows[0];
+      const form = {
+        status: "assigned", note: "", internal: false, vendorName: names[1], estimated: "",
+        finalCost: "", costBearer: "owner", scheduledOn: "", completedOn: "", postExpense: false,
+      };
+      const original = await dispatch(first);
+      await saveRepairRecord(admin, ticketId, form);
+      assert.deepEqual(await state(original.jobId), {
+        vendor_name: names[1], assigned_vendor_contact_id: first, vendor_contact_id: first,
+        active: true, revoked: false, expense_vendor: null, reassignments: 0,
+      });
+      assert.equal((await loadVendorJob(tokenOf(original.url)))?.vendorLink?.capability, "write");
+
+      const replacement = await dispatch(next);
+      assert.equal((await state(original.jobId)).revoked, true);
+      assert.equal(await loadVendorJob(tokenOf(original.url)), null);
+      assert.equal((await state(replacement.jobId)).assigned_vendor_contact_id, next);
+
+      // Gate A run C: record an already closed repair as a draft expense.
+      await svc(null, c => c.query("UPDATE maintenance_tickets SET status = 'closed' WHERE org_id = $1 AND id = $2", [ORG, ticketId]));
+      const link = async () => (await loadVendorJob(tokenOf(replacement.url)))?.vendorLink;
+      assert.equal((await link())?.capability, "read_only");
+      const closed = { ...form, status: "closed", vendorName: "", finalCost: "100", postExpense: true };
+      await saveRepairRecord(admin, ticketId, closed);
+      assert.deepEqual(await state(replacement.jobId), {
+        vendor_name: null, assigned_vendor_contact_id: next, vendor_contact_id: next,
+        active: true, revoked: false, expense_vendor: next, reassignments: 0,
+      });
+      const retained = await link();
+      assert.equal(retained?.capability, "read_only");
+      assert.equal(retained?.sharingApproved, true);
+
+      await svc(null, c => c.query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v3":false}'::jsonb WHERE id = $1`, [ORG]));
+      await saveRepairRecord(admin, ticketId, { ...closed, postExpense: false });
+      assert.deepEqual(await state(replacement.jobId), {
+        vendor_name: null, assigned_vendor_contact_id: null, vendor_contact_id: next,
+        active: false, revoked: true, expense_vendor: next, reassignments: 1,
+      });
+    } finally {
+      __setVendorLinkKillSwitchForTests(null);
+      await svc(null, c => c.query("UPDATE organizations SET feature_flags = $2::jsonb WHERE id = $1", [ORG, saved.rows[0].feature_flags]));
+      await cleanup(title);
+      await svc(null, c => c.query("DELETE FROM contacts WHERE org_id = $1 AND display_name = ANY($2::text[])", [ORG, names]));
+    }
+  });
+
   test("permissions, expiry, revocation, and the owner expense", async () => {
     const title = `師傅派工${Date.now()}`;
     const wang = await leaseFor(USERS.tenant2);

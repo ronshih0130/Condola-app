@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3BankCopy } from "../../../../i18n/lanes/brand-v3";
+import { errorText } from "../../../../i18n/errors";
 import { bankMatchingStrings } from "../../../../i18n/bank-matching";
 import type { BankCandidate, BankMonth, BankMonthFilter, BankMonthRow } from "../../../../server/b3-bank-month";
 import { EmptyState } from "../../../empty-state";
@@ -35,8 +36,8 @@ export async function submitBankRequest(body: FormData | Record<string, string>,
     method: "POST", credentials: "same-origin",
     ...(multipart ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
-  const result = await response.json() as { ok?: boolean };
-  if (!response.ok || result.ok !== true) throw new Error(response.status === 403 ? "errors.forbidden" : "errors.generic");
+  const result = await response.json() as { ok?: boolean; error?: string };
+  if (!response.ok || result.ok !== true) throw new Error((result.error === "errors.firstBillCustodianMissing" || result.error === "errors.firstBillDepositReversalRefused") ? result.error : response.status === 403 ? "errors.forbidden" : "errors.generic");
 }
 export function BankLoading({ locale }: { locale: Locale }) {
   const s = brandV3BankCopy(locale);
@@ -71,7 +72,7 @@ export function BankDecision({ row, locale, mode, onClose, onSuccess }: {
       await submitBankRequest({ bankId: row.id, decision: mode, reason, requestId: operation.current.id,
         ...(selected.suggestionId ? { suggestionId: selected.suggestionId } : { paymentId: selected.paymentId }) });
       onSuccess();
-    } catch (e) { setError(t(e instanceof Error && e.message === "errors.forbidden" ? "errors.forbidden" : "errors.generic")); }
+    } catch (e) { setError(errorText(t, e instanceof Error ? e.message : "errors.generic")); }
     finally { sending.current = false; setBusy(false); }
   }
   return <section className="v3-bank-panel" aria-label={mode === "reject" ? s.reject : s.confirm} data-testid="bank-decision">
@@ -114,7 +115,7 @@ function BankUpload({ accounts, locale, onSuccess }: { accounts: Extract<BankMon
         <label className="fg">{legacy.account}<select name="account" className="inp" required>{accounts.map(a => <option key={a.id} value={a.id}>{a.nickname} · {a.currency}</option>)}</select></label>
         <label className="fg">{legacy.csv}<input className="inp" type="file" name="file" accept=".csv,text/csv" required /></label>
         <label className="fg">{legacy.encoding}<select className="inp" name="encoding"><option value="utf-8">UTF-8</option><option value="big5">Big5</option></select></label>
-        <label className="fg">{legacy.dateFormat}<select className="inp" name="dateFormat"><option value="iso">{locale === "zh-TW" ? "西元（例如 2026-11-01）" : "YYYY-MM-DD"}</option><option value="roc">{locale === "zh-TW" ? "民國（例如 115/11/01）" : "ROC/MM/DD"}</option></select></label>
+        <label className="fg">{legacy.dateFormat}<select className="inp" name="dateFormat"><option value="iso">{locale === "zh-TW" ? "西元（例如 2026-11-01）" : "YYYY-MM-DD"}</option><option value="roc">{locale === "zh-TW" ? "民國（例如 115/11/01）" : "ROC (Minguo) calendar (115/01/05 = January 5, 2026)"}</option></select></label>
         <button className="btn">{s.upload}</button>
       </fieldset> : <p>{legacy.noAccounts}</p>}
       {error && <p role="alert">{error}</p>}

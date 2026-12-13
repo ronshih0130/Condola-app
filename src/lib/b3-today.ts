@@ -15,6 +15,8 @@ export type TodayTurns = {
   repairs?: TodayRepairs; payments: StaffPaymentTurns; rentals: StaffRentalTurns; overdue: StaffOverdueTurns; roomUnits: Record<string, string>;
   bank?: TodayBank | Failed; monthClose?: TodayMonthClose | Failed; reply?: TodayReply | Failed;
   snoozes?: TodaySnoozes | Failed;
+  /** MGT-172 backend source; Design mockup/UI round will render the approved item. */
+  inviteFailures?: import("../server/esign/create-signing-state").InviteFailureTurns;
 };
 export type TodayRow =
   | { type: "payment"; row: Extract<StaffPaymentTurns, { state: "ready" }>["mine"][number] }
@@ -23,7 +25,8 @@ export type TodayRow =
   | { type: "repair"; row: TodayRepairRow }
   | { type: "bank"; row: { count: number; oldestMonth: string | null; since: string | null } }
   | { type: "monthClose"; row: NonNullable<Extract<TodayMonthClose, { state: "ready" }>["row"]> }
-  | { type: "reply"; row: { threads: number; oldest: string | null } };
+  | { type: "reply"; row: { threads: number; oldest: string | null } }
+  | { type: "inviteFailure"; row: import("../server/esign/create-signing-state").InviteFailureTurn };
 export type TodayMoreKind = "payments" | "vacant" | "renewal" | "early" | "overdue" | "repairs";
 export type TodayMore = { href: string; count: number; kind: TodayMoreKind };
 export function repairTodayKey(ticketId: string) { return `repair:${ticketId}`; }
@@ -35,6 +38,7 @@ export function rowKey(item: TodayRow): string {
     case "bank": return "bank";
     case "monthClose": return `month-close:${item.row.period}`;
     case "reply": return "reply";
+    case "inviteFailure": return `invite-failure:${item.row.invitationId}`;
     default: return `rental:${item.row.kind}:${item.row.targetKind}:${item.row.targetId}`;
   }
 }
@@ -46,6 +50,7 @@ function rowDate(item: TodayRow): string | null {
     case "bank": return item.row.since;
     case "monthClose": return item.row.since;
     case "reply": return item.row.oldest;
+    case "inviteFailure": return item.row.failedAt;
     default: return item.row.date;
   }
 }
@@ -57,6 +62,7 @@ const MINE_RANK = { payment: 0, confirm_cost: 1, dispatch: 2, re_estimate: 3, in
   renewal_ask: 12, early_vacancy: 13, vacant: 14 } as const;
 export function kindRank(item: TodayRow): number {
   if (item.type === "payment") return 0;
+  if (item.type === "inviteFailure") return 11;
   if (item.type === "overdue") return 1;
   if (item.type === "repair") {
     // 等別人 repairs follow payment and rental rows, by date only (MGT-149-AC4).
@@ -84,7 +90,7 @@ export function oldestFirst(rows: TodayRow[]): TodayRow[] {
 export type RepairMineStep = "confirm_cost" | "dispatch" | "re_estimate" | "in_progress";
 export type WaitingParty = "tenant" | "owner" | "vendor" | "manager";
 /** 輪到你 rows exactly as the readers returned them, before the overview's 50-row cap (B-077 snooze candidates). */
-export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply }: TodayTurns): TodayRow[] {
+export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply, inviteFailures }: TodayTurns): TodayRow[] {
   const p = payments.state === "ready" ? payments : undefined;
   const r = rentals.state === "ready" ? rentals : undefined;
   const fix = repairs?.state === "ready" ? repairs : undefined;
@@ -97,12 +103,13 @@ export function todayMineRows({ payments, rentals, repairs, bank, monthClose, re
     ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest } }] : []),
     ...(b && b.count > 0 ? [{ type: "bank" as const, row: { count: b.count, oldestMonth: b.oldestMonth, since: b.since } }] : []),
     ...(c?.row ? [{ type: "monthClose" as const, row: c.row }] : []),
+    ...(inviteFailures?.state === "ready" ? inviteFailures.rows.map(row => ({ type: "inviteFailure" as const, row })) : []),
   ];
 }
 export type TodayCollapsed = { item: TodayRow; until: string };
 export function todayOverview(turns: TodayTurns) {
-  const { payments, rentals, overdue, repairs, bank, monthClose, reply } = turns;
-  const sources = [payments, rentals, overdue, repairs, bank, monthClose, reply].filter((s): s is NonNullable<typeof s> => !!s);
+  const { payments, rentals, overdue, repairs, bank, monthClose, reply, inviteFailures } = turns;
+  const sources = [payments, rentals, overdue, repairs, bank, monthClose, reply, inviteFailures].filter((s): s is NonNullable<typeof s> => !!s);
   if (sources.some(source => source.state === "unavailable")) return { state: "unavailable" as const };
   if (sources.every(source => source.state === "off")) return { state: "off" as const };
   const p = payments.state === "ready" ? payments : undefined;
@@ -141,7 +148,7 @@ export function todayOverview(turns: TodayTurns) {
     else if (item.type === "bank") counts.bank = 0;
     else if (item.type === "monthClose") counts.monthClose = 0;
   }
-  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant;
+  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant + (inviteFailures?.state === "ready" ? inviteFailures.rows.length : 0);
   const paymentOthers = p?.counts.filter(x => x.holder === "tenant").reduce((sum, x) => sum + x.count, 0) ?? 0;
   const repairOthers = (holder: WaitingParty) => fix?.counts.filter(x => x.holder === holder && !(holder === "manager" && x.canAct)).reduce((n, x) => n + x.count, 0) ?? 0;
   const waiting: Record<WaitingParty, number> = { tenant: paymentOthers + (o?.count ?? 0), owner: repairOthers("owner"), vendor: repairOthers("vendor"), manager: repairOthers("manager") };
@@ -184,6 +191,7 @@ export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>):
     case "bank": return bankHref(item.row.oldestMonth);
     case "monthClose": return "/m/close";
     case "reply": return "/m/messages";
+    case "inviteFailure": return `/m/leases/${encodeURIComponent(item.row.leaseId)}#tenant-invite`;
   }
   if (item.row.kind === "renewal_ask") return `/m/leases/${item.row.leaseId}`;
   const unitId = item.row.targetKind === "unit" ? item.row.targetId : roomUnits[item.row.targetId];

@@ -9,6 +9,9 @@ import ts from "typescript";
 import { checkProgress, progressOptions, progressValue, repairBucket, targetStatus, TICKET_STATUSES, type ProgressFacts, type TicketStatus } from "./b057-repair-rules";
 import { RepairsForbidden, RepairsLoading, RepairsView, DispatchDrawer, DispatchedDrawer, ProgressDrawer, repairAction } from "../components/v3/m/tickets/ops";
 import type { RepairListResult, RepairPanel } from "./b057-repairs";
+import { REPAIR_LIST_SQL, REPAIR_TICKET_SQL, brandRepairList, brandRepairPanel } from "./b057-repairs";
+import type { Client } from "pg";
+import type { tx } from "./db";
 import type { Session } from "./types";
 
 // B-057 S2 (MGT-116-AC1…AC8, MGT-112-AC1…AC8; Round 10 batch 4 Q58–Q60, Q62; design note D1/D4/D6/D7 = A). Synthetic.
@@ -144,7 +147,16 @@ test("S2 D6/D7: no send path, no TWILIO, internal notes, the legacy updateTicket
   assert.match(repairs, /FOR UPDATE/);
   const domain = read("src/server/domain.ts"), baseDomain = baseline("src/server/domain.ts");
   const slice = (s: string) => s.slice(s.indexOf("export async function updateTicket"), s.indexOf("export async function postMessage"));
-  assert.equal(slice(domain), slice(baseDomain), "D4 = A: legacy updateTicket unchanged");
+  // Spec-Change: MGT-134 offboarding requires the same transaction fence and
+  // active-member recheck in the legacy writer; all other legacy logic stays byte-identical.
+  const assignmentFence = `    if (patch.assigneeMemberId) {
+      await lockRepairAssignment(client, session.orgId, patch.assigneeMemberId);
+      const member = await maybe<{ id: string }>(client, "SELECT id::text FROM org_members WHERE org_id=$1 AND id=$2 AND status='active'", [session.orgId, patch.assigneeMemberId]);
+      if (!member) throw new FlowError("errors.notFound");
+    }
+`;
+  assert.ok(slice(domain).includes(assignmentFence));
+  assert.equal(slice(domain).replace(assignmentFence, ""), slice(baseDomain), "D4 = A: only MGT-134 assignment fence added");
 });
 
 // ---- Page: flag OFF parity ----
@@ -160,8 +172,8 @@ function compile(source: string, mocks: Record<string, unknown>) {
 }
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
   locale: "zh-TW", calendar: "gregorian", leaseId: null, name: "Synthetic", email: "" };
-test("/m/tickets flag OFF renders exactly the base page (same reads); ON renders only the v3 body", async () => {
-  const run = async (source: string, flag: boolean, query: Record<string, string> = {}) => {
+test("/m/tickets v2 flag OFF matches the base page; v3 uses the assigned contact in both list paths", async () => {
+  const run = async (source: string, brandV3: boolean, ops: boolean, assigned: string | null, query: Record<string, string> = {}) => {
     const trace: string[] = [];
     const Stub = (name: string) => { const C = (props: { children?: React.ReactNode }) => <div data-stub={name}>{props.children}</div>; C.displayName = name; return C; };
     const page = compile(source, {
@@ -177,27 +189,59 @@ test("/m/tickets flag OFF renders exactly the base page (same reads); ON renders
       "@/server/repair-rules": { isUuid: () => false },
       "@/server/queries": { listLeases: async () => { trace.push("leases"); return []; }, listTicketProperties: async () => { trace.push("props"); return []; },
         listTicketFilters: async () => { trace.push("filters"); return { units: [], rooms: [] }; },
-        listTickets: async () => { trace.push("tickets"); return [{ id: id(5), number: "5", title: "T", status: "open", category: "plumbing", place: "P", vendor_name: null, scheduled_on: null, final_cost: null, currency: null }]; } },
+        listTickets: async (_session: Session, _filters: unknown, useAssignedVendor = false) => {
+          trace.push("tickets");
+          return [{ id: id(5), number: "5", title: "T", status: "open", category: "plumbing", place: "P",
+            vendor_name: useAssignedVendor ? assigned : "Stale ticket name", scheduled_on: null, final_cost: null, currency: null }];
+        } },
       "@/server/sandbox-data": { displaySampleName: (v: string) => v },
       "@/server/session": { getSession: async () => { trace.push("session"); return session; } },
-      "@/server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => { trace.push("flag"); return flag; } },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => { trace.push("brand"); return brandV3; } },
+      "@/server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => { trace.push("flag"); return ops; } },
       "@/components/v3/m/tickets/ops-page": { RepairsV3Page: () => { trace.push("v3"); return <div data-v3 />; } },
       "@/components/v3/m/tickets/ops": { RepairsLoading: () => <div data-loading /> },
     }).default as (p: unknown) => Promise<React.ReactElement>;
     return { html: renderToStaticMarkup(await page({ searchParams: Promise.resolve(query) })), trace };
   };
-  const base = await run(baseline("src/app/m/tickets/page.tsx"), false);
-  const off = await run(read("src/app/m/tickets/page.tsx"), false);
+  const source = read("src/app/m/tickets/page.tsx");
+  const base = await run(baseline("src/app/m/tickets/page.tsx"), false, false, null);
+  const off = await run(source, false, false, "Assigned contact");
   assert.equal(off.html, base.html);
-  assert.deepEqual(off.trace, ["consent", "session", "flag", ...base.trace.slice(2)]);
-  const on = await run(read("src/app/m/tickets/page.tsx"), true);
-  assert.deepEqual(on.trace, ["consent", "session", "flag", "v3"]);
+  assert.match(off.html, /P · cat · Stale ticket name/);
+  assert.deepEqual(off.trace, ["consent", "session", "brand", ...base.trace.slice(2)]);
+  const on = await run(source, true, true, null);
+  assert.deepEqual(on.trace, ["consent", "session", "brand", "flag", "v3"]);
   assert.match(on.html, /ops-list\.css/); assert.match(on.html, /ops-drawer\.css/);
-  // 幫租客新增報修 (?new=1): today's full page with its create form, flag ON or OFF.
-  const create = await run(read("src/app/m/tickets/page.tsx"), true, { new: "1" });
-  const createBase = await run(baseline("src/app/m/tickets/page.tsx"), false, { new: "1" });
-  assert.equal(create.html, createBase.html); assert.match(create.html, /id="new-ticket"/);
-  assert.deepEqual(create.trace, ["consent", "session", "flag", ...createBase.trace.slice(2)]);
+  for (const [ops, query] of [[false, {}], [true, { new: "1" }]] as const) {
+    for (const assigned of ["Assigned contact", null]) {
+      const fallback = await run(source, true, ops, assigned, query);
+      assert.equal(fallback.html, base.html.replace("Stale ticket name", assigned ?? "—"));
+      assert.match(fallback.html, /id="new-ticket"/);
+      assert.deepEqual(fallback.trace, ["consent", "session", "brand", "flag", ...base.trace.slice(2)]);
+    }
+  }
+});
+
+test("MGT-116: v3 ops list and progress drawer use the assigned contact even when a job has stale text", async () => {
+  for (const sql of [REPAIR_LIST_SQL, REPAIR_TICKET_SQL]) {
+    assert.match(sql, /vc\.display_name[^\n]* AS handler/);
+    assert.match(sql, /LEFT JOIN contacts vc ON vc\.org_id = t\.org_id AND vc\.id = t\.assigned_vendor_contact_id/);
+    assert.doesNotMatch(sql, /\bvendor_name\b/);
+  }
+  for (const handler of ["Assigned contact", null]) {
+    const transaction: typeof tx = async (_user, fn) => fn({ query: async (sql: string) => ({
+      rows: sql === REPAIR_LIST_SQL || sql === REPAIR_TICKET_SQL
+        ? [{ ...row(9, "assigned", handler), memberId: null, vendorJob: true, vendor_name: "Stale job name" }]
+        : [],
+    }) } as unknown as Client);
+    const data = await brandRepairList(session, {}, { transaction, approvalPolicy: async () => ({ estimates: false, approvals: false }) });
+    const progress = await brandRepairPanel(session, id(9), "progress", { transaction, estimate: async () => false });
+    const page = renderToStaticMarkup(<RepairsView data={data} locale="zh-TW" params={{}} />);
+    const drawer = renderToStaticMarkup(<ProgressDrawer panel={progress} locale="zh-TW" params={{}} closeHref="/m/tickets" action={noop} />);
+    assert.doesNotMatch(page + drawer, /Stale job name/);
+    assert.ok(page.includes(`Unit 3F・${handler ?? "—"}`));
+    assert.ok(drawer.includes(`data-testid="ops-handler">${handler ?? "—"}</dd>`));
+  }
 });
 
 // ---- Server actions: flag OFF → 404 before any input is read ----

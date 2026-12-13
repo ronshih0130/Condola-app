@@ -32,7 +32,7 @@ const copy = {
   },
   en: {
     fill: "Fill in estimate",
-    empty: "This job has no estimate yet.",
+    empty: "This work order has no estimate yet.",
     amount: "Amount",
     submittedAt: "Sent",
     content: "Details",
@@ -48,7 +48,7 @@ const copy = {
     rowApprovedVersion: "Approved version",
     rowStatus: "Status",
     approvedRule: "To change the amount, send a new version and have it confirmed again. The approved version is never silently overwritten.",
-    back: "Back to this job",
+    back: "Back to this work order",
     sendAgain: "Send another version",
     reason: "Reason: {reason}",
     versionLine: "Version {n} {amount} · {day}",

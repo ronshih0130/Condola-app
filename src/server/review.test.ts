@@ -14,14 +14,16 @@ const SPEC_LABELS = [
   "Add or edit properties; import data",
   "Create, renew and end leases; send for signing",
   "See tenant phone numbers",
-  "Record, confirm or return payments; add charges",
+  // Spec-Change: copy audit E15
+  "Record payments, confirm payment details or send them back, and add charges",
   "Reverse or correct ledger entries",
   "Bank reconciliation",
   "View rent roll and owner statements",
   "Generate or reissue owner statements",
   "Add expenses (with receipt)",
   "Month-close",
-  "Update repair tickets",
+  // Spec-Change: copy audit E4
+  "Update maintenance requests",
   "Message tenants",
   "Export reports (CSV)",
   "Invite members, change roles, deactivate",
@@ -110,7 +112,8 @@ test("invite expiry, lockout, reset, and no-access copy match the prototype", ()
   assert.equal(zh.i_auth_locked, "嘗試次數過多，請 15 分鐘後再試或重設密碼");
   assert.equal(en.i_auth_locked, "Too many attempts. Try again in 15 minutes or reset your password");
   assert.equal(zh.i_forgot_sent, "如果這個 Email 有租多啦帳號，重設連結已寄出，請於 60 分鐘內使用。沒收到請檢查垃圾郵件。");
-  assert.equal(en.i_forgot_sent, "If this email has a 租多啦 account, a reset link has been sent. Use it within 60 minutes. If it doesn’t arrive, check your spam folder.");
+  // Spec-Change: copy audit E10
+  assert.equal(en.i_forgot_sent, "If this email has a Condola account, a reset link has been sent. Use it within 60 minutes. If it doesn’t arrive, check your spam folder.");
   assert.equal(zh.i_forgot_sent.includes("{email}"), false);
   assert.equal(zh.i_forgot_sub, "輸入您的 Email，我們會寄送重設密碼的連結。");
   assert.equal(zh.i_send_reset, "寄送重設連結");
@@ -133,7 +136,9 @@ test("invite expiry, lockout, reset, and no-access copy match the prototype", ()
 
 test("error messages include a next step", () => {
   for (const key of ERROR_KEYS) {
-    assert.match(en[key], /Please /);
+    // Spec-Change: copy audit E16 — this approved error gives a direct help instruction instead of "Please".
+    if (key === "i_mfa_required_err") assert.match(en[key], /Contact your company admin for help\.$/);
+    else assert.match(en[key], /Please /);
     assert.match(zh[key], /請/);
   }
 });

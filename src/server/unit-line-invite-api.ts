@@ -3,9 +3,6 @@ import { NextResponse } from "next/server";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
 import {
-  currentInvite,
-  issueInvite,
-  rotateInvite,
   listBindings,
   acceptBindExisting,
   hashInviteToken,
@@ -54,10 +51,9 @@ export async function handleStaffLive(
   if (!UUID_RE.test(unitId)) return badId();
   try {
     await requireStaffInviteUnit(session, unitId);
-    const cur = await currentInvite(session, unitId);
     const rows = await listBindings(session, unitId);
     const filtered = rows.filter(
-      (row) => row.status === "pending" || row.status === "lease_linked",
+      (row) => (row.status === "pending" || row.status === "lease_linked") && (row.room_id ?? null) === null,
     );
     const mapped = filtered.map((row) => ({
       display_name: String(row.display_name ?? ""),
@@ -69,11 +65,9 @@ export async function handleStaffLive(
     return json(
       {
         ok: true,
-        bound: cur?.bound ?? filtered.length,
+        bound: filtered.length,
         cap: 4,
-        expires_at: cur?.expires_at
-          ? new Date(cur.expires_at).toISOString()
-          : null,
+        expires_at: null,
         bindings: mapped,
       },
       200,
@@ -91,37 +85,7 @@ export async function handleStaffIssue(
   if (!UUID_RE.test(unitId)) return badId();
   try {
     await requireStaffInviteUnit(session, unitId);
-    const cur = await currentInvite(session, unitId);
-    if (cur) {
-      return json(
-        {
-          ok: true,
-          result: {
-            token: cur.token,
-            path: cur.path,
-            expires_at: new Date(cur.expires_at).toISOString(),
-            bound: cur.bound,
-            cap: cur.cap,
-          },
-        },
-        200,
-      );
-    }
-    const issued = await issueInvite(session, unitId);
-    const after = await currentInvite(session, unitId);
-    return json(
-      {
-        ok: true,
-        result: {
-          token: issued.token,
-          path: issued.path,
-          expires_at: after ? new Date(after.expires_at).toISOString() : null,
-          bound: after?.bound ?? 0,
-          cap: 4,
-        },
-      },
-      200,
-    );
+    return json({ ok: false, error: "errors.generic" }, 409);
   } catch (err) {
     return fail(err);
   }
@@ -135,21 +99,7 @@ export async function handleStaffRotate(
   if (!UUID_RE.test(unitId)) return badId();
   try {
     await requireStaffInviteUnit(session, unitId);
-    const rotated = await rotateInvite(session, unitId);
-    const after = await currentInvite(session, unitId);
-    return json(
-      {
-        ok: true,
-        result: {
-          token: rotated.token,
-          path: rotated.path,
-          expires_at: after ? new Date(after.expires_at).toISOString() : null,
-          bound: after?.bound ?? 0,
-          cap: 4,
-        },
-      },
-      200,
-    );
+    return json({ ok: false, error: "errors.generic" }, 409);
   } catch (err) {
     return fail(err);
   }

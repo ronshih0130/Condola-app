@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   addOrUpdateLine,
   attachEvidence,
+  changeEvidence,
   finalizeSettlement,
   getDepositSettlementStatus,
   openSettlement,
@@ -56,7 +57,7 @@ function stub(answer: unknown) {
   return { calls, transaction };
 }
 
-// MGT-107-AC7: maintenance, tenants and owners never reach a writer; admin, manager and accountant (pay.record) do.
+// MGT-107-AC7 as amended by 1124b #320: maintenance, tenants and owners never reach a writer; admin and manager (pay.record + leases.edit) do.
 test("writers refuse non-pay.record sessions before any database call (MGT-107-AC7)", async () => {
   for (const session of [staff("maintenance"), { ...staff(null), kind: "tenant" } as Session, { ...staff(null), kind: "owner" } as Session]) {
     const s = stub({ status: "saved" });
@@ -67,8 +68,31 @@ test("writers refuse non-pay.record sessions before any database call (MGT-107-A
   }
 });
 
+// 1124b #320, Ron 2026-12-02 「Split by duty」: open/edit/send need leases.edit AND pay.record; refund/top-up money stays pay.record.
+test("1124b #320 (Split by duty): an accountant (pay.record, no leases.edit) is refused by open/edit/evidence/send before any database call; refund recording still reaches the gateway", async () => {
+  const session = staff("accountant");
+  const s = stub({ status: "saved" });
+  const fin = { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 };
+  const line = "40000000-0000-4000-8000-000000000001", evidence = "50000000-0000-4000-8000-000000000001";
+  assert.deepEqual(await openSettlement(session, { requestId: target.requestId, leaseId: target.leaseId, depositHeldMinor: "100" }, s), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await addOrUpdateLine(session, { ...target, op: "begin_correction" }, s), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await attachEvidence(session, { ...target, lineId: line, evidenceId: evidence, source: { kind: "settlement_upload", completedUploadId: evidence } }, s), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await changeEvidence(session, { ...target, op: "detach_evidence", lineId: line, evidenceId: evidence }, s), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await finalizeSettlement(session, fin, s), { ok: false, reason: "forbidden" });
+  assert.equal(s.calls.length, 0);
+  // 「Split by duty」: recording the refund money stays allowed for an accountant (pay.record); it reaches the gateway.
+  const r = stub({ status: "recorded" });
+  await recordPayment(session, { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId,
+    amountMinor: "100", paidOn: "2026-11-20", method: "cash" } as Parameters<typeof recordPayment>[1], r);
+  assert.ok(r.calls.length > 0, "accountant refund reaches the gateway");
+  // The same calls from a manager (both permissions) reach the gateway.
+  const m = stub({ status: "saved" });
+  await finalizeSettlement(staff("manager"), fin, m);
+  assert.ok(m.calls.length > 0);
+});
+
 test("writers reject malformed input before any database call", async () => {
-  for (const role of ["admin", "manager", "accountant"] as const) {
+  for (const role of ["admin", "manager"] as const) {
     const s = stub({ status: "saved" });
     const bad = [
       openSettlement(staff(role), { requestId: "x", leaseId: target.leaseId, depositHeldMinor: "100" }, s),
@@ -89,7 +113,7 @@ test("writers reject malformed input before any database call", async () => {
 
 test("writers pin org and env, call exactly one gateway, and parse a saved answer strictly", async () => {
   const s = stub({ status: "saved", settlementId: target.settlementId, revision: 2, draftVersion: 1, lineId: null, replayed: false });
-  const out = await addOrUpdateLine(staff("accountant"), { ...target, op: "save_line", category: "  清潔費  ", amountMinor: "150000", note: null }, s);
+  const out = await addOrUpdateLine(staff("manager"), { ...target, op: "save_line", category: "  清潔費  ", amountMinor: "150000", note: null }, s);
   assert.deepEqual(out, { ok: true, settlementId: target.settlementId, revision: "2", draftVersion: 1, lineId: null, replayed: false });
   assert.match(s.calls[1].sql, /set_config\('app\.active_org_id'/);
   assert.deepEqual(s.calls[1].params, [ORG, "live"]);
@@ -195,7 +219,7 @@ test("stale edit/send resolve the last editor in the same scoped transaction; re
           if (sql.includes("app.b011_stale_editor(")) { lookups.push(params); return { rows: [{ name }] }; }
           return { rows: [{ result: { ...answer, lastEditorName: "unverified" } }] };
         } })) as never;
-      const session = staff("accountant");
+      const session = staff("manager");
       const result = op === "edit"
         ? await addOrUpdateLine(session, { ...target, op: "begin_correction" }, { transaction })
         : await finalizeSettlement(session, { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
@@ -212,6 +236,6 @@ test("MGT-168-AC4 a failed optional name lookup retains stale status and figures
     if (sql.includes("app.b011_stale_editor(")) throw Error("Synthetic lookup unavailable");
     return { rows: [{ result: { status: "stale", revision: 2, depositMinor: "100", totalMinor: "20", lineCount: 1 } }] };
   } })) as never;
-  const result = await finalizeSettlement(staff("accountant"), { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
+  const result = await finalizeSettlement(staff("manager"), { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
   assert.deepEqual(result, { ok: false, reason: "stale", revision: "2", depositMinor: "100", totalMinor: "20", lineCount: 1 });
 });

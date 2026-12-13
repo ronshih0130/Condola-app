@@ -3,6 +3,9 @@
 export const statusTones = {
   manager: {
     "逾期未繳": "danger",
+    // Spec-Change: MGT-175-AC2 (same urgency as MGT-173).
+    "邀請寄送失敗": "danger",
+    "已加入・尚未建立租約": "warn",
     "逾期 N 天": "danger",
     "不同意電子簽署": "danger",
     "簽署已過期": "danger",
@@ -78,6 +81,8 @@ export const statusTones = {
     "已修改": "mute",
     // MGT-169 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): R35-BILL-PART danger 「未產生」; the staff
     // 看紀錄 tag 「未通過」 is grey like the approved 已撤回 (MGT-169-AC3).
+    // MGT-170 / Round 37 (Ron 2026-12-06)
+    "未列帳": "warn",
     "未產生": "danger",
     "未通過": "mute",
   },

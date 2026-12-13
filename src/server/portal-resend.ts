@@ -6,6 +6,7 @@ import type { DeliveryRequest } from "./notification-delivery";
 import { can } from "./perms";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { portalResendMockTransport } from "./portal-resend-mock-transport";
+import { roomInviteTargetSql } from "./portal-tenant-gate";
 import type { Session } from "./types";
 
 export function portalResendOn(global: unknown, flags: unknown, orgId: string): boolean {
@@ -75,11 +76,20 @@ export async function resendPortalInvite(session: Session, input: Input, depende
 }
 
 /** Read-only page adapter. Flag OFF returns before reading any invitation. */
-export async function portalResendControl(session: Session, contactId: string, kind: "owner" | "tenant", leaseId?: string) {
+export async function portalResendControl(session: Session, contactId: string, kind: "owner" | "tenant", leaseId?: string, targetId?: string) {
   if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "") || !can(session, "leases.edit")) return null;
   session = await guardEffectiveSession(session, "leases.edit");
   return tx(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
     if (!await portalResendEnabled(client, session.orgId)) return null;
+    if (kind === "tenant" && !leaseId && targetId) {
+      const { rows } = await client.query<{ id: string; company: string }>(
+        `SELECT i.id,o.name AS company FROM invitations i JOIN organizations o ON o.id=i.org_id
+         WHERE i.org_id=$1 AND i.contact_id=$2 AND i.kind='tenant' AND i.status='pending'
+           AND i.expires_at>clock_timestamp() AND coalesce(i.target_room_id,i.target_unit_id)=$3
+           AND ${roomInviteTargetSql("i")} ORDER BY i.created_at DESC,i.id LIMIT 1`,
+        [session.orgId, contactId, targetId]);
+      return rows[0] ?? null;
+    }
     const { rows } = await client.query<{ id: string; company: string }>(
       `SELECT i.id,o.name AS company FROM invitations i JOIN organizations o ON o.id=i.org_id
        WHERE i.org_id=$1 AND i.contact_id=$2 AND i.kind=$3

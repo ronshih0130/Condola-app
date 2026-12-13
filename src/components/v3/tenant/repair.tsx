@@ -95,6 +95,7 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
   const dict = dictionary(locale);
   const ended = repair.stage === "done" || repair.stage === "cancelled";
   const visit = repair.visit;
+  const reopenedVisitLead = repair.stage === "working" && repair.reopened ? visitLead(visit, locale) : null;
   const back = `/t/repair?id=${encodeURIComponent(repair.id)}`;
   const answerable = controls && visit?.appointmentId && (visit.state === "question" || visit.state === "agreed");
   const authorised = controls && visit?.choice === "authorised_entry" && !ended;
@@ -105,17 +106,26 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
     <input type="hidden" name="response" value={response} />
   </>;
   return <section className="v3-tenant-repair" data-testid="tenant-repair-v3" data-view="progress" data-stage={repair.stage}>
-    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{visitLead(visit, locale) ?? repairLead(repair.stage, locale, company)}</h1>
+    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{repair.stage === "working" && repair.reopened
+      ? copy.reopenedLead.replace("{company}", () => company)
+      : visitLead(visit, locale) ?? repairLead(repair.stage, locale, company)}</h1>
     {notices}
+    {/* Keep the approved reopen lead without hiding the new proposal's date/time or waiting sentence. */}
+    {reopenedVisitLead ? <p className="t-rp-muted">{reopenedVisitLead}</p> : null}
     {answerable || authorised ? <div className="t-rp-card" data-testid="tenant-visit-time">
       {answerable && visit.state === "question" ? <>
+        {visit.proposalReason ? <p className="t-rp-muted" data-testid="tenant-visit-proposal-reason">{fill(v.proposalReason,{reason:visit.proposalReason})}</p> : null}
         <div className="t-rp-actions">
           <form action={controls.respond}>{hidden("accepted")}<button className="btn pri" type="submit" data-testid="tenant-visit-yes">{v.yes}</button></form>
           <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change">{v.change}</Link>
         </div>
         {visit.currentSlots.length ? <p className="t-rp-muted">{fill(v.changeHint, { slots: visit.currentSlots.map(k => v.slots[k]).join(v.slotJoin) })}</p> : null}
       </> : null}
-      {answerable && visit.state === "agreed" ? <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change">{v.change}</Link> : null}
+      {answerable && visit.state === "agreed" ? <>
+        {visit.autoSlot?<p className="t-rp-muted" data-testid="tenant-visit-auto-basis">{fill(v.autoAgreement,{slot:v.slots[visit.autoSlot]})}</p>:null}
+        {visit.phoneAgreed?<p className="t-rp-muted" data-testid="tenant-visit-phone-basis">{v.phoneAgreement}</p>:null}
+        <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change">{v.change}</Link>
+      </> : null}
       {authorised ? <Link className="t-rp-text" href={`${back}&withdraw=1${controls.keep ?? ""}`} data-testid="tenant-visit-withdraw">{v.withdraw}</Link> : null}
     </div> : null}
     {answerable && controls.sheet === "change" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-change-title" data-testid="tenant-visit-change-sheet">

@@ -94,7 +94,8 @@ async function sentSettlement(target: string, d: string, lines: string[]) {
     assert.equal(saved.status, "saved"); rev = Number(saved.revision);
   }
   const total = lines.reduce((a, b) => a + BigInt(b), BigInt(0)).toString();
-  const out = await send("accountant", target, id, rev, d, total, lines.length);
+  // Spec-Change: 1124b #320 「Split by duty」: send needs leases.edit too, so a manager sends (the accountant is refused).
+  const out = await send("manager", target, id, rev, d, total, lines.length);
   assert.equal(out.status, "saved", JSON.stringify(out));
   return { id, rev: Number(out.revision), answer: out };
 }
@@ -224,6 +225,61 @@ test("flag OFF: refund and top-up answer disabled; the top-up view is NULL; noth
   assert.deepEqual(await recordPayment(staffSession("admin", "admin"), { leaseId: lease, settlementId: id, requestId: randomUUID(), amountMinor: "1", paidOn: "2026-11-20", method: "cash" }),
     { ok: false, reason: "disabled" });
   assert.deepEqual(await counts(), before);
+});
+
+// Spec-Change: 1124b #320 「Split by duty」 (Ron 2026-12-02): MGT-107-AC7 as amended — admin and manager open/edit/send;
+// admin, manager and accountant record refunds and top-ups. The gateways themselves enforce it, not only the TS layer.
+test("1124b #320: an accountant calling app.b011_open, b011_edit_draft and b011_send directly is refused and writes nothing; the same accountant records a refund and a top-up on a manager's settlement", async () => {
+  await clean(); await flag(true);
+  const outside = await untouched();
+  const denied = (e: unknown) => code("42501")(e) && /B017 native authority denied/.test(String((e as Error).message));
+  const settlementRows = async () => (await db.query("SELECT count(*)::int n FROM app.deposit_settlement_records WHERE lease_id=$1", [lease])).rows[0].n;
+  let before = await counts();
+  await assert.rejects(open("accountant", lease, "1000000"), denied, "split by duty: accountant open was not refused");
+  assert.deepEqual(await counts(), before, "a refused open writes nothing");
+  assert.equal(await settlementRows(), 0);
+  const opened = await open("manager", lease, "1000000");
+  assert.equal(opened.status, "saved", JSON.stringify(opened));
+  const id = opened.settlementId as string;
+  before = await counts();
+  await assert.rejects(edit("accountant", lease, id, 1, "save_line", { category: "清潔費", amount: "800000", note: "退租清潔" }), denied,
+    "split by duty: accountant edit was not refused");
+  assert.deepEqual(await counts(), before, "a refused edit writes nothing");
+  const saved = await edit("manager", lease, id, 1, "save_line", { category: "清潔費", amount: "800000", note: "退租清潔" });
+  assert.equal(saved.status, "saved", JSON.stringify(saved));
+  before = await counts();
+  await assert.rejects(send("accountant", lease, id, Number(saved.revision), "1000000", "800000", 1), denied, "split by duty: accountant send was not refused");
+  assert.deepEqual(await counts(), before, "a refused send writes nothing");
+  assert.deepEqual((await db.query("SELECT status,sent_version FROM app.deposit_settlement_records WHERE id=$1", [id])).rows[0], { status: "draft", sent_version: 0 });
+  const sent = await send("manager", lease, id, Number(saved.revision), "1000000", "800000", 1);
+  assert.equal(sent.status, "saved", JSON.stringify(sent));
+  // A correction is an edit too: refused for the accountant.
+  before = await counts();
+  await assert.rejects(edit("accountant", lease, id, Number(sent.revision), "begin_correction"), denied, "split by duty: accountant correction was not refused");
+  assert.deepEqual(await counts(), before, "a refused correction writes nothing");
+  // Money stays pay.record: the accountant records the refund on the manager's sent settlement.
+  const refunded = await refund("accountant", lease, id, "150000");
+  assert.equal(refunded.status, "recorded", JSON.stringify(refunded));
+  // The manager corrects to T>D (1,200,000 against 1,000,000 plus the 150,000 refunded): 350,000 is owed.
+  const v = (await db.query("SELECT document_revision r FROM app.deposit_settlement_records WHERE id=$1", [id])).rows[0];
+  const begin = await edit("manager", lease, id, v.r, "begin_correction");
+  assert.equal(begin.status, "saved", JSON.stringify(begin));
+  const copied = (await db.query("SELECT id FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=2", [id])).rows[0].id;
+  const raised = await edit("manager", lease, id, Number(begin.revision), "save_line", { line: copied, category: "清潔費", amount: "1200000", note: "退租清潔" });
+  assert.equal(raised.status, "saved", JSON.stringify(raised));
+  const v2 = await send("manager", lease, id, Number(raised.revision), "1000000", "1200000", 1);
+  assert.equal(v2.status, "saved", JSON.stringify(v2));
+  assert.equal((await position(id)).remainingTopupMinor, "350000");
+  // The same accountant records the top-up.
+  const topped = await topup("accountant", lease, id, "350000");
+  assert.equal(topped.status, "recorded", JSON.stringify(topped));
+  assert.deepEqual([(await position(id)).remainingRefundMinor, (await position(id)).remainingTopupMinor], ["0", "0"]);
+  assert.deepEqual((await db.query("SELECT reported_by FROM app.deposit_settlement_payments WHERE settlement_id=$1", [id])).rows.map(r => r.reported_by), [USERS.accountant]);
+  assert.deepEqual((await db.query("SELECT recorded_by FROM app.deposit_settlement_topups WHERE settlement_id=$1", [id])).rows.map(r => r.recorded_by), [USERS.accountant]);
+  const writers = (await db.query(`SELECT DISTINCT actor_user_id FROM public.audit_log WHERE row_id=$1 AND event_type IN
+    ('deposit_settlement_opened','deposit_settlement_line_saved','deposit_settlement_sent')`, [id])).rows.map(r => r.actor_user_id);
+  assert.ok(writers.length > 0 && !writers.includes(USERS.accountant), "no settlement-terms write is the accountant's");
+  assert.deepEqual(await untouched(), outside, "zero outbound (PR-071 OQ-11)");
 });
 
 test("W5 (#1, MGT-107-AC6): refunds up to the remaining 應退 are recorded; one minor unit more is over_refund; nothing left is unavailable", async () => {

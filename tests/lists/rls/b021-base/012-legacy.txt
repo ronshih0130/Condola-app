@@ -1,0 +1,2 @@
+tsx --test
+src/server/property-owner.integration.test.ts

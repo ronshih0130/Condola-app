@@ -7,7 +7,7 @@ import { assertPerm } from "./perms";
 import { ilikePattern, parseListQuery, textSearch } from "./list-search";
 import type { Session } from "./types";
 
-export type TenantsInput = { q?: string; filter?: string; cursor?: string };
+export type TenantsInput = { tab?: string; q?: string; filter?: string; cursor?: string };
 // S0a / R12-ACC-TENANTS (Design Session round 12, hub 3ee27b8; Ron 2026-11-22 decision 2: no personal details for
 // accountants): for a native accountant (an accountant-based custom role included) the LINE status is never selected
 // and legal names are never searched; admin and manager views are unchanged.

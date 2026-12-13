@@ -1,3 +1,8 @@
+import { roomInviteEnabledForOrg } from "@/server/room-invite";
+import { brandProperty } from "@/server/b3-property";
+import { propertyDetail } from "@/server/queries";
+import { readMgt172RoomRows } from "@/server/mgt172-room-rows";
+import { Mgt172RoomRows } from "@/components/v3/m/properties/room-rows";
 import {brandV3EnabledForOrg} from '@/server/brand-v3';
 import {ArchiveEntryV3} from '@/components/v3/m/archive/controls';
 import {archiveScope} from '@/server/record-archive';
@@ -36,16 +41,29 @@ export default async function EditWholeUnitPage({
     spaceEditor(session, "whole_unit", id),
     listProperties(session),
     listOwners(session),
-    spaceRepairs(session, { unitId: id }),
+    spaceRepairs(session, { unitId: id }, v3),
   ]);
   if (!space) notFound();
   const propertyName = properties.find((property) => property.id === space.propertyId)?.name ?? "";
+  let roomRows;
+  if (v3 && await roomInviteEnabledForOrg(session.orgId)) {
+    const data = await brandProperty(session,space.propertyId);
+    const detail = data.state === "ready" ? await propertyDetail(session,space.propertyId) : null;
+    if (data.state === "ready" && detail) roomRows = await readMgt172RoomRows(session,{...data,rows:data.rows.filter(row=>row.id===id)},detail);
+  }
   return (
     <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       {v3&&<link rel="stylesheet" href="/brand/v3/archive.css"/>}
       <PageHeader title={t("i_space_edit")} crumb={t("i_units_title")} actions={v3 ? <ArchiveEntryV3 refValue={{kind:"unit",id}} scope={archiveScope(session)} locale={session.locale} role={session.role}/> : <ArchiveEntry refValue={{kind:"unit",id}} locale={session.locale} />} />
       <ErrorBanner t={t} error={query.error} />
+      {roomRows && <>
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/property.css"/>
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/invite-card.css"/>
+        <Mgt172RoomRows data={roomRows} locale={session.locale}/>
+      </>}
       <SpaceForm
         action={actionUpdateSpace}
         spaceId={space.id}
@@ -70,6 +88,7 @@ export default async function EditWholeUnitPage({
         }}
       />
       <SpaceRepairs
+        brandV3={v3}
         t={t}
         locale={session.locale}
         repairs={repairs}

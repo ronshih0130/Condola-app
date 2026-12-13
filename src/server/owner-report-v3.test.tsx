@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -9,8 +10,12 @@ import { Illustration } from "../components/v3/illustrations";
 import ts from "typescript";
 import postcss from "postcss";
 import * as i18n from "../i18n";
+import * as billingPreview from "../i18n/billing-preview";
+import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
+import { buildStatementPdf } from "./pdf-docs";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as format from "./format";
+import * as statementFormat from "./statement-format";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
@@ -37,7 +42,9 @@ const actor: Session = { kind: "owner", role: null, orgId: "org", liveOrgId: "or
 const row = { id: "s1", owner_id: "o", owner_name: "Owner", properties: "A", period_start: "2026-10-01", period_end: "2026-10-31", currency: "TWD", opening: "70000", rent: "1500000", other: "5000", fee: "150000", expenses: "30000", payouts: "20000", closing: "1375000", status: "issued" };
 const lines = [{ line_type: "rent", description: "A", amount: "1500000" }, { line_type: "expense", description: "Private Tenant repair", amount: "-30000" }];
 const link = { __esModule: true, default: "a" };
-const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format };
+// Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
+// Execute the actual statement formatter while keeping the baseline on the shared formatter.
+const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -84,7 +91,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail are byte-identical to the
     const detail = empty ? null : { statement: { ...row, rent }, lines };
     const mocks = {
       "react": React, "next/link": link, "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: () => assert.fail("OFF redirect") },
-      "@/i18n": i18n, "@/server/format": format, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+      "@/i18n": i18n, "@/server/format": format, "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...actor, locale }) },
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => v2 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/components/v3/o/report/page": { OwnerReportPage: () => assert.fail("OFF v3"), OwnerReportLoading: () => assert.fail("OFF loading") },
@@ -177,9 +184,13 @@ test("O-RPT-EMPTY: approved heading and drawing 19 only, including draft/void-on
     assert.match(html, /data-testid="owner-report-empty"/);
     assert.match(html, /data-v3-illustration="19"/);
     assert.match(html, /aria-hidden="true" focusable="false"/);
-    assert.match(html, new RegExp(`<h2>${locale === "en" ? "No monthly reports yet" : "尚無月報"}</h2>`));
+    // Spec-Change: copy audit E7
+    assert.match(html, new RegExp(`<h2>${locale === "en" ? "No owner statements yet" : "尚無月報"}</h2>`));
     assert.match(html, /d="M47 67l39 23 39-23"/);
-    assert.doesNotMatch(html, /<p\b|<a\b|<button\b|<nav\b|<article\b|<details\b|statement-document|report-month|report-rent-source|owner-report-(loading|error)|data-testid="(ledger|replies)"|aria-busy|role="alert"/);
+    // MF-03 S9 sentence (CoS 2026-12-05): exactly one paragraph, the approved supporting sentence.
+    assert.equal(html.match(/<p\b/g)?.length, 1);
+    assert.match(html, new RegExp(`<p>${locale === "en" ? "After the first month ends, rent, management fees and company-advanced costs will appear here." : "第一個月結束後，此處會顯示租金、管理費和公司代墊的明細。"}</p>`));
+    assert.doesNotMatch(html.replace(/<p>[^<]*<\/p>/, ""), /<p\b|<a\b|<button\b|<nav\b|<article\b|<details\b|statement-document|report-month|report-rent-source|owner-report-(loading|error)|data-testid="(ledger|replies)"|aria-busy|role="alert"/);
   }
 });
 
@@ -190,7 +201,8 @@ test("O-STATES: blank loading and in-place error never show the empty state", as
   const failure = renderToStaticMarkup(await OwnerReportPage({ session: actor, month: "2026-10" }));
   assert.match(failure, /目前無法載入，請再試一次。/); assert.match(failure, /href="\/o\/statements\?month=2026-10"[^>]*>再試一次/);
   assert.doesNotMatch(failure, /statement-document|NT\$|btn pri/);
-  for (const html of [loading, failure]) assert.doesNotMatch(html, /data-v3-illustration|owner-report-empty|尚無月報|No monthly reports yet/);
+  // Spec-Change: copy audit E7
+  for (const html of [loading, failure]) assert.doesNotMatch(html, /data-v3-illustration|owner-report-empty|尚無月報|No owner statements yet|第一個月結束後|After the first month ends/);
 });
 
 test("O-RPT / OWN-02: removed authority after listing produces error without partial figures", async () => {
@@ -204,7 +216,7 @@ test("O-RPT / OWN-02: removed authority after listing produces error without par
 test("O-RPT: ON list resolves required searchParams and streams blank loading; detail redirects only authorized issued ids", async () => {
   const calls: string[] = [];
   const mocks = {
-    "react": React, "next/link": link, "@/i18n": i18n, "@/server/format": format,
+    "react": React, "next/link": link, "@/i18n": i18n, "@/server/format": format, "@/server/statement-format": statementFormat,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
@@ -298,7 +310,7 @@ test("O-RPT / O-STATES: CSS stays v3-scoped, token colors, 44px targets, no fill
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(|gradient\(/i);
   assert.match(css, /min-width: 44px; min-height: 44px/);
   assert.match(css, /\.btn:hover \{ background: var\(--c-surface\)/);
-  const first = JSON.parse(source("package.json")).scripts["test:unit"].split("&&")[0];
+  const first = listSuite("unit")[0].files;
   assert.ok(first.includes("src/server/owner-report-v3.test.tsx"));
 });
 
@@ -428,5 +440,56 @@ test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant 
   for (const [kind, view] of [["owner", "owner"], ["tenant", "own"], ["staff", "history"]] as const) {
     assert.equal(await screenshotListed({ ...session, kind }, uuid, {}, statement), true);
     assert.deepEqual(calls.at(-1), [uuid, uuid, "live", uuid, kind, uuid, view, kind === "owner" ? statement : null, true]);
+  }
+});
+
+// Spec-Change: Design 2026-12-10 R1-STMT :149/:150/:209
+test("CALC-1b / MGT-60-AC3: preview, issued document, owner report, B014 and PDF share the approved labels", async () => {
+  const ownerId = "00000000-0000-4000-8000-000000000011";
+  const directRow = { ...row, opening: "0", rent: "20000", directRent: "10000", other: "0", fee: "0", expenses: "0", payouts: "5000", closing: "15000" };
+  for (const locale of ["zh-TW", "en"] as const) {
+    const t = i18n.makeT(locale);
+    const directLabel = locale === "zh-TW" ? "屋主直收" : "Rent paid directly to the owner (shown only)";
+    const payoutLabel = locale === "zh-TW" ? "公司已匯給屋主" : "Recorded company-to-owner transfers";
+    const fmt = (value: string) => statementFormat.statementSignedMoney(value, directRow.currency, locale);
+    const Document = document.StatementDocument;
+    const html = renderToStaticMarkup(<Document t={t} locale={locale} row={directRow} />);
+    assert.ok(html.includes(`<td>${directLabel}</td><td class="num" data-testid="statement-direct-rent">${fmt("10000")}</td>`));
+    assert.ok(html.includes(`<td>${payoutLabel}</td><td class="num" data-testid="statement-payouts">${fmt("5000")}</td>`));
+    assert.ok(html.includes(`data-testid="statement-closing">${fmt("15000")}</td>`));
+    for (const oldAmount of [null, "0"]) {
+      const oldDocument = renderToStaticMarkup(<Document t={t} locale={locale} row={{...directRow, directRent:oldAmount}} />);
+      assert.doesNotMatch(oldDocument, /statement-direct-rent/);
+    }
+    const report = await model({statementDetail: async () => ({statement:directRow,lines:[]})})
+      .loadOwnerReport({...actor,locale}, undefined);
+    const { OwnerReportView } = ui();
+    const ownerHtml = renderToStaticMarkup(<OwnerReportView data={report} locale={locale} />);
+    assert.ok(ownerHtml.includes(directLabel));
+    assert.ok(ownerHtml.includes(payoutLabel));
+    const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(source("src/app/m/statements/preview/page.tsx"), {
+      "next/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
+      "@/i18n": i18n, "@/i18n/billing-preview": billingPreview,
+      "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+      "@/server/session": { getSession: async () => ({...actor, locale}) },
+      "@/server/perms": {can: () => false},
+      "@/components/ui": {PageHeader: () => null}, "@/components/dialogs": {PreviewGenerateForm: () => null},
+      "@/server/queries": {statementRoster: async () => [{owner_id:ownerId,period_start:"2026-10-01"}]},
+      "@/server/statement-preview": {statementPreview: async () => ({
+        ...directRow, start:"2026-10-01",end:"2026-10-31",directRent:BigInt(10000),payouts:BigInt(5000),
+        expenseTotal:BigInt(0), propertyAmounts:[],payments:[],
+      })},
+    }).default;
+    const preview = renderToStaticMarkup(await Preview({searchParams:Promise.resolve({owner:ownerId,month:"2026-10"})}));
+    assert.ok(preview.includes(`<dt>${directLabel}</dt><dd>${fmt("10000")}</dd>`));
+    assert.ok(preview.includes(`<dt>${payoutLabel}</dt><dd>${fmt("5000")}</dd>`));
+    const pdfDoc = buildStatementPdf({...directRow,orgId:"org",ownerName:"Owner",periodStart:"2026-10-01",
+      periodEnd:"2026-10-31",lines:[],addresses:[],audience:"owner"},locale,"gregorian",t);
+    const pdfRows = pdfDoc.blocks.flatMap(block => block.kind === "rows" ? block.rows : []);
+    assert.deepEqual(pdfRows.find(line => line.label === directLabel),{label:directLabel,value:fmt("10000")});
+    assert.deepEqual(pdfRows.find(line => line.label === payoutLabel),{label:payoutLabel,value:fmt("5000")});
+    assert.equal(pdfRows.find(line => line.label === t("i_stmt_closing"))?.value,fmt("15000"));
+    assert.equal(ownerNetLedgerCopy(locale).lines.direct_rent,directLabel);
+    assert.equal(ownerNetLedgerCopy(locale).lines.payouts,payoutLabel);
   }
 });

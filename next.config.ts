@@ -23,6 +23,9 @@ const INVITE_HEADERS = [...NO_STORE, { key: "Referrer-Policy", value: "no-referr
 const sha = buildSha();
 
 const nextConfig: NextConfig = {
+  // Next dev logs raw request URLs. Suppress LIFF navigation (including encoded
+  // SDK redirect state) rather than let a bearer handoff reach the request log.
+  logging: { incomingRequests: { ignore: [/^(?:https?:\/\/[^/]+)?\/(?:[tvo]\/)?liff\/?\?/i, /[?&]handoff=/i] } },
   env: {
     NEXT_PUBLIC_BUILD_SHA: sha,
     NEXT_PUBLIC_COMMIT: sha,

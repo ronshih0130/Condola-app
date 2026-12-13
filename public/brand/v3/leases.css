@@ -5,7 +5,7 @@ html[data-brand="v2"][data-brand-v3] .v3-leases .btn { display:inline-flex; alig
 html[data-brand="v2"][data-brand-v3] .v3-leases .btn.pri { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-leases :is(a,button,input):focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-card { background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); min-width:0; }
-html[data-brand="v2"][data-brand-v3] .v3-leases-toolbar { padding:20px 24px; }
+html[data-brand="v2"][data-brand-v3] .v3-leases-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:20px 24px; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-leases-search,.v3-leases-pager) { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
 html[data-brand="v2"][data-brand-v3] .v3-leases input[type="search"] { min-height:44px; min-width:0; width:100%; max-width:320px; padding:10px 14px; border:1px solid var(--c-border); border-radius:var(--r-btn); color:var(--c-text); background:var(--c-surface); font:inherit; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-table { border-collapse:collapse; width:100%; text-align:start; }

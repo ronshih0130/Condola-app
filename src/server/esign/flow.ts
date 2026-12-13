@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
+import { FALLBACK_BYTES, FALLBACK_FONT_PATH, FALLBACK_SHA, readStaticFontBytes } from "../static-font-assets";
 import { sendMail, type MailMessage, type MailResult } from "../mail";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
@@ -8,7 +9,7 @@ import { contractVersionDigest } from "./document";
 import { emailCode, matchesEmailCode } from "./email";
 import { signaturePng } from "./evidence";
 import { EsignRepo, type Connection, type TransactionRunner } from "./repo";
-import { lockSigningCase, lockSigningLeaseForCreate } from "./lock";
+import { lockSigningCase, lockSigningLeaseForCreate, SigningAdmissionDenied } from "./lock";
 import { recordContentOpen, recordReviewDelivery, requireReviewDelivery } from "./review";
 import { auditView, replacementLine, type Version, type Stroke, type AuditEvent } from "./rules";
 import { generateContractPdf, stampSignature } from "./stamp";
@@ -60,14 +61,19 @@ function uuid(value: string) {
 }
 
 export async function defaultFont() {
-  const origin = new URL(process.env.ESIGN_ASSET_ORIGIN ?? "");
-  ensure(origin.protocol === "https:" ||
-    (process.env.NODE_ENV !== "production" && origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname)));
-  const response = await fetch(new URL("/fonts/DroidSansFallback-subset.ttf", origin), { redirect: "error" });
-  ensure(response.ok, "Font unavailable");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  ensure(bytes.length <= 4 * 1024 * 1024, "Font too large");
-  return bytes;
+  return readStaticFontBytes({
+    path: FALLBACK_FONT_PATH, length: FALLBACK_BYTES, sha256: FALLBACK_SHA,
+    // Keep the e-sign-specific origin validation for plain Node only.
+    nodeOrigin: () => {
+      const origin = new URL(process.env.ESIGN_ASSET_ORIGIN ?? "");
+      ensure(origin.protocol === "https:" ||
+        (process.env.NODE_ENV !== "production" && origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname)));
+      return origin;
+    },
+    onFailure: (stage, _error, status) => {
+      if (stage !== "fetch" || (status !== undefined && status !== 200)) throw new EsignDenied("Font unavailable");
+    },
+  });
 }
 
 /** Only session evidence enters this boundary. No actor, org, role, clock or
@@ -207,7 +213,13 @@ export class EsignFlow {
         const prior = await c.query<{state:Version}>(`SELECT v.state FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.id=$1 AND ec.org_id=$2 AND v.id=$3`,[uuid(command.caseId),session.orgId,uuid(command.versionId)]);
         possibleEmailReplay = Boolean(prior.rows[0]?.state.signers.find(x=>x.id===session.userId && x.role===session.kind)?.emailChallenge);
       }
-      const loaded = await this.load(c, session, command.caseId, command.versionId, command.type !== "void" && command.type !== "object" && !possibleEmailReplay);
+      const loaded = await this.load(c, session, command.caseId, command.versionId, command.type !== "void" && command.type !== "object" && !possibleEmailReplay)
+        .catch((error: unknown) => {
+          // S3A-R01: an unadmitted legacy command is unavailable, regardless of why
+          // admission returned no row. Do not probe the denied version or relax the predicate.
+          if (error instanceof SigningAdmissionDenied) throw new EsignUnavailable("Signing context unavailable");
+          throw error;
+        });
       await this.legacyOnly(c, session, command.versionId);
       const versionId = command.versionId, caseId = command.caseId;
       const signer = loaded.state.signers.find((s) => s.id === session.userId && s.role === session.kind);

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Client } from 'pg';
 import { tx, svcOn } from './db';
 import { billingPreviewsEnabled, monthlyRentPostingEnabled } from './billing-preview-rules';
+import { DAILY_OPS_FLAG_SQL } from './b057-daily-ops-flags';
 import { monthlyBounds, type LeaseSource, type RentSource } from './monthly-billing-rules';
 import { planMonthlyRentOperation, type MonthlyRentParty } from './monthly-rent-operation-plan';
 import { nextInvoiceNumber } from './invoice-number';
@@ -74,6 +75,14 @@ export async function readMonthlyRentHistory(
   }), { orgId: session.orgId, environment: session.environment });
 }
 
+/** J3 step 2 S2c (MGT-169-AC6 amended, Q6/Q7): with full_bill_v1 ON the complete monthly bill (app.j32_full_bill_issue)
+ * is the only monthly writer, so this rent-only writer refuses as if its flags were OFF. Checked before and again after
+ * the monthly-rent:{lease} wait, the key S2a shares, so a flag turned ON while waiting stops the write. Same strict
+ * predicate as the page (fullBillEnabledForOrg). */
+async function fullBillOn(client: Client, orgId: string): Promise<boolean> {
+  return (await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [orgId, 'full_bill_v1'])).rows[0]?.on === true;
+}
+
 export async function writeMonthlyRent(session: Session, input: Input): Promise<IssuanceResult> {
   session = await guardEffectiveSession(session, "stmt.generate");
   let period: ReturnType<typeof monthlyBounds>;
@@ -92,7 +101,8 @@ export async function writeMonthlyRent(session: Session, input: Input): Promise<
   })).digest('hex');
   return tx(session.userId, async client => withEffectiveAuthority(client, session, "stmt.generate", async () => {
     if (!(await billingPreviewsEnabled(client, session.orgId)) ||
-        !(await monthlyRentPostingEnabled(client, session.orgId))) return { status: 'rejected_disabled' };
+        !(await monthlyRentPostingEnabled(client, session.orgId)) ||
+        await fullBillOn(client, session.orgId)) return { status: 'rejected_disabled' };
     // Serialize both request reuse across leases and issuance for this lease.
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))`,
       [session.orgId, `${session.userId}:${requestId}`]);
@@ -101,7 +111,8 @@ export async function writeMonthlyRent(session: Session, input: Input): Promise<
     // Re-check both flags after waiting on the serialization locks: a flag
     // turned OFF while this request waited must stop every later write.
     if (!(await billingPreviewsEnabled(client, session.orgId)) ||
-        !(await monthlyRentPostingEnabled(client, session.orgId))) return { status: 'rejected_disabled' };
+        !(await monthlyRentPostingEnabled(client, session.orgId)) ||
+        await fullBillOn(client, session.orgId)) return { status: 'rejected_disabled' };
     if (!(await leaseVisible(client, session.orgId, leaseId))) return { status: 'unsupported' };
     await assertCustomAuthorityOn(client, session, "stmt.generate");
     const replay = await receipts(client, session, async service => (

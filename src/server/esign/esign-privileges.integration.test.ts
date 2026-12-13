@@ -168,3 +168,69 @@ test("e-sign RLS helpers preserve intended access and honor environment pins", a
     }
   });
 });
+
+test("1124b #326 catalog: signing metadata and identity-fact privileges stay narrow", async () => {
+  await withClient(async client => {
+    const columns = await client.query<{ role_name: string; relation: string; column_name: string; allowed: boolean }>(`
+      SELECT r.role_name, c.relation, c.column_name,
+             has_column_privilege(r.role_name, c.relation, c.column_name, 'SELECT') AS allowed
+      FROM (VALUES ('anon'), ('authenticated')) AS r(role_name)
+      CROSS JOIN (VALUES ('public.esign_versions','signing_pair'),
+                         ('public.esign_versions','sign_by'),
+                         ('public.esign_signers','identity_method')) AS c(relation,column_name)`);
+    assert.equal(columns.rowCount, 6);
+    for (const r of columns.rows) assert.equal(r.allowed, false, `${r.role_name} ${r.relation}.${r.column_name}`);
+    const tables = await client.query<{ allowed: boolean }>(`
+      SELECT has_table_privilege(r.role_name, t.relation, 'SELECT') AS allowed
+      FROM (VALUES ('anon'), ('authenticated')) AS r(role_name)
+      CROSS JOIN (VALUES ('public.esign_versions'), ('public.esign_signers')) AS t(relation)`);
+    assert.equal(tables.rowCount, 4);
+    assert.ok(tables.rows.every(r => r.allowed === false));
+    const legacy = await client.query<{ relation: string; column_name: string }>(`
+      SELECT t.relname AS relation, a.attname AS column_name
+        FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+       WHERE n.nspname='public' AND t.relname IN ('esign_versions','esign_signers')
+         AND a.attnum>0 AND NOT a.attisdropped
+         AND has_column_privilege('authenticated', t.oid, a.attnum, 'SELECT')`);
+    const allowed = (table: string) => legacy.rows.filter(r=>r.relation===table).map(r=>r.column_name).sort();
+    assert.deepEqual(allowed("esign_versions"), [
+      "id","case_id","status","body","pdf_bytes","content_digest","final_pdf_bytes","final_digest","completed_at",
+      "previous_version_id","supersedes_version_id","replacement_text","retention_until","created_at",
+    ].sort());
+    assert.deepEqual(allowed("esign_signers"), [
+      "version_id","id","party_role","email","email_step_state","email_step_at","signed_at",
+    ].sort());
+    // PUBLIC is a pseudo-role; effective privileges above include PUBLIC, and catalog ACLs check it directly.
+    // NULL/empty column ACL means no explicit column grant; aclexplode requires a nonempty one-dimensional array.
+    const publicMetadata = await client.query<{ allowed: boolean }>(`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+        CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(coalesce(t.relacl,acldefault('r',t.relowner)))>0
+          THEN coalesce(t.relacl,acldefault('r',t.relowner)) ELSE NULL::aclitem[] END) acl
+        WHERE n.nspname='public' AND t.relname IN ('esign_versions','esign_signers')
+          AND acl.grantee=0 AND acl.privilege_type='SELECT'
+        UNION ALL
+        SELECT 1 FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+        CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(a.attacl)>0 THEN a.attacl ELSE NULL::aclitem[] END) acl
+        WHERE n.nspname='public' AND t.relname IN ('esign_versions','esign_signers')
+          AND a.attname IN ('signing_pair','sign_by','identity_method') AND acl.grantee=0 AND acl.privilege_type='SELECT'
+      ) AS allowed`);
+    assert.equal(publicMetadata.rows[0].allowed, false);
+    const functions = await client.query<{ role_name: string; fact_reader: boolean; line_helper: boolean }>(`
+      SELECT r.role_name,
+        has_function_privilege(r.role_name, 'app.b001s3a_signer_facts(uuid,uuid)', 'EXECUTE') AS fact_reader,
+        has_function_privilege(r.role_name, 'app.b001s3a_line_linked(uuid,uuid)', 'EXECUTE') AS line_helper
+      FROM (VALUES ('anon'), ('authenticated'), ('service_role')) AS r(role_name)`);
+    assert.deepEqual(Object.fromEntries(functions.rows.map(r => [r.role_name, r.fact_reader])),
+      { anon: false, authenticated: false, service_role: true });
+    assert.deepEqual(Object.fromEntries(functions.rows.map(r => [r.role_name, r.line_helper])),
+      { anon: false, authenticated: false, service_role: false });
+    // Inspect the definition rather than requesting any account's identity facts.
+    const definition = await client.query<{ definition: string }>(
+      "SELECT pg_get_functiondef('app.b001s3a_signer_facts(uuid,uuid)'::regprocedure) AS definition");
+    assert.match(definition.rows[0].definition, /m\.org_id\s*=\s*p_org[\s\S]*m\.user_id\s*=\s*p_user[\s\S]*m\.status\s*=\s*'active'/);
+    assert.match(definition.rows[0].definition, /c\.org_id\s*=\s*p_org[\s\S]*c\.user_id\s*=\s*p_user[\s\S]*c\.archived_at IS NULL/);
+    assert.match(definition.rows[0].definition, /SECURITY DEFINER/i);
+    assert.match(definition.rows[0].definition, /SET search_path[^\n]*pg_catalog[^\n]*pg_temp/i);
+  });
+});

@@ -69,12 +69,13 @@ export function resolveEmptyCta({ page, setup, can, pageAction = emptyPageAction
   const next = [EMPTY_ACTIONS.company, EMPTY_ACTIONS.unit, EMPTY_ACTIONS.invite, EMPTY_ACTIONS.invite];
   const target = invite(page === "DASH" && !setup.hasUnits ? EMPTY_ACTIONS.import : page === "MSG" ? EMPTY_ACTIONS.invite
     : setup.checklistOn && setup.step < 4 ? next[setup.step] : own);
+  const targetKey = target?.key;
   let primary: EmptyAction | null = null;
   const links: EmptyAction[] = [];
   if (target && allowed(target)) {
     primary = target;
     if (own && allowed(own) && own.key !== target.key) links.push(own);
-  } else if (own && allowed(own) && own.key !== target?.key) primary = own;
+  } else if (own && allowed(own) && own.key !== targetKey) primary = own;
   const showAdminHint = !primary && setup.step < 4;
   if (page === "DASH") {
     if (!setup.hasUnits) {

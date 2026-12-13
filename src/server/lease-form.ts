@@ -69,7 +69,26 @@ export function leaseInputFromForm(formData: FormData): LeaseInput {
 /** The lease wizard's server action calls this, then the database. */
 export async function createLeaseFromForm(session: Session, formData: FormData) {
   session = await guardEffectiveSession(session, "leases.edit");
-  return createLease(session, leaseInputFromForm(formData));
+  const input = leaseInputFromForm(formData);
+  const { roomInviteEnabledForOrg } = await import("./room-invite");
+  if (await roomInviteEnabledForOrg(session.orgId)) {
+    // Absence is legacy create. Malformed input is passed to the existing domain
+    // validator (which runs after keyed replay), rather than rejected prematurely.
+    if (["pdf","pair","companySignerId","signBy","foreign","coTenantContactIds"].some(key=>formData.has(key))) {
+      const { parseSigningForm, InvalidSigningField } = await import("./esign/send-form-input");
+      try {
+        input.signing = {
+          ...await parseSigningForm(formData),
+          coTenantContactIds: formData.getAll("coTenantContactIds").filter((v):v is string=>typeof v==="string"),
+        };
+      } catch (error) {
+        if (!(error instanceof InvalidSigningField)) throw error;
+        input.signing = { pair: "company_tenant", pdf: new Uint8Array(), foreign: [] };
+      }
+    }
+  }
+  // Only this server form adapter admits the wizard-only prospective tenant key.
+  return input.signing ? createLease(session, input, undefined, true) : createLease(session, input);
 }
 
 /** MGT-130 AC5/6: opaque id only; linked values are resolved by createLease. */

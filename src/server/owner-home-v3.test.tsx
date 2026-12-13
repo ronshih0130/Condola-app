@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import ts from "typescript";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3";
@@ -18,6 +19,8 @@ import * as ticketRelayLane from "../i18n/lanes/brand-v3-ticket-relay";
 import * as partyRelayLane from "../i18n/lanes/brand-v3-party-relay";
 import type { EstimateRow, OwnerHomeState } from "../components/v3/owner/home";
 import * as overviewFlag from "./b062-owner-overview";
+import * as renewalUI from "../components/v3/o/renewal/renewal";
+import { maskOwnerRenewalTenants, type OwnerRenewalHome } from "./b094-owner-renewal";
 
 const requireHere = createRequire(import.meta.url);
 const source = (path: string) => readFileSync(path, "utf8");
@@ -38,6 +41,7 @@ const uiMocks = { "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "
   "../../../app/o/approvals/emergency": emergency, "../illustrations": { Illustration }, "../wait-mark": { WaitMark },
   "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,
   "../../../i18n/lanes/brand-v3-party-relay": partyRelayLane,
+  "../o/renewal/renewal": renewalUI,
   "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
   "next/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> } };
 const ui = compile(source("src/components/v3/owner/home.tsx"), uiMocks);
@@ -226,6 +230,8 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
     "@/components/notification-center-entry": { NotificationCenterEntry: Stub },
     "@/components/v3/owner/home": { OwnerHomeV3: Home },
     "@/server/owner-home-v3": { ownerHomeEstimates: async () => ({ status: "ready", rows: pending }) },
+    // B-094 RO-RENEW (OWN-36-AC1…AC3) is OFF for the existing byte-parity tests.
+    "@/server/b094-owner-renewal": { ownerRenewalHome: async () => ({ state: "off" }), maskOwnerRenewalTenants: (home: unknown) => home },
     "@/server/repair-approval": { repairApprovalsEnabled: async () => true, ownerPending: async () => pending.map(r => ({ ticket_id: r.ticketId })), ownerHistory: async () => [] },
     "@/server/repair-rules": { isUuid: (id: string) => /^[0-9a-f-]{36}$/.test(id) },
     "./approval-cards": { ApprovalCards: Stub }, "../approval-cards": { ApprovalHistoryCards: Stub },
@@ -264,6 +270,37 @@ test("O-HOME / OQ-055: OFF /o and approvals HTML equal baseline; ON preserves ex
   assert.ok(html.indexOf("owner-task-card") < html.indexOf('data-owner-units="ready"'));
   const failed = renderToStaticMarkup(await pageFunction(source("src/app/o/page.tsx"), { ...pageMocks(true), "@/server/owner-home-v3": { ownerHomeEstimates: async () => ({ status: "error" }) } })({ searchParams: Promise.resolve({}) }));
   assert.doesNotMatch(failed, /v3-owner-legacy|data-owner-units|0 件/);
+});
+test("B-094 RO-RENEW OWN-36-AC1…AC3: v3-only read, privacy masking, ready-only CSS, and isolated read failure", async () => {
+  const data: OwnerRenewalHome = { state: "ready", rule: "ask_every_time", today: "2027-03-02",
+    questions: [{ leaseId: "synthetic", property: "測試公寓", unit: null, room: null, tenant: "陳怡君", endDate: "2027-04-30", revision: 0, proposalRevision: 0, proposalRent: null, undecided: false }],
+    renewed: [], moveOuts: [] };
+  let renewalReads = 0;
+  const mocks = { ownerRenewalHome: async () => { renewalReads++; return data; }, maskOwnerRenewalTenants };
+  const props = { searchParams: Promise.resolve({}) };
+  const page = source("src/app/o/page.tsx");
+  const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
+  const renderPage = (node: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>);
+  const legacy = renderPage(await pageFunction(page, { ...pageMocks(false), "@/server/b094-owner-renewal": mocks })(props));
+  assert.equal(renewalReads, 0);
+  assert.doesNotMatch(legacy, /owner-renewal/);
+  const masked = renderPage(await pageFunction(page, { ...pageMocks(true), "@/server/b094-owner-renewal": mocks })(props));
+  assert.equal(renewalReads, 1);
+  assert.match(masked, /租客的租約 2027-04-30 到期，要續租嗎？/);
+  assert.doesNotMatch(masked, /陳怡君/);
+  assert.match(masked, /href="\/brand\/v3\/owner-renewal\.css"/);
+  const shown = renderPage(await pageFunction(page, { ...pageMocks(true), "@/server/b094-owner-renewal": mocks,
+    "@/server/auth": { ownerPrivacy: async () => ({ name: "測試物業", showName: true, showPhone: false }) },
+    "@/server/sandbox-data": { displaySampleName: (name: string) => name === "陳怡君" ? "王小明" : name },
+  })(props));
+  assert.match(shown, /王小明的租約 2027-04-30 到期，要續租嗎？/);
+  assert.doesNotMatch(shown, /陳怡君/);
+  const failed = renderPage(await pageFunction(page, { ...pageMocks(true), "@/server/b094-owner-renewal": {
+    ...mocks, ownerRenewalHome: async () => { throw new Error("synthetic read failure"); },
+  } })(props));
+  assert.match(failed, /目前無法載入，請再試一次。/);
+  assert.match(failed, /data-testid="owner-estimate-row"/);
+  assert.doesNotMatch(failed, /owner-renewal\.css/);
 });
 test("FE-OWNEMPTY: no interim tenant box without tenants; one 首頁 at most; OFF keeps the empty legacy table", async () => {
   const noTenants = { "@/server/queries": { ownerHome: async () => [] } };
@@ -363,6 +400,14 @@ test("O-EST emergency fields preserve the existing read-only card content", () =
   const html = renderToStaticMarkup(<Panel row={{ ...row, emergency: history }} locale="zh-TW" onClose={() => {}} />);
   for (const value of ["緊急例外", "水務", "水管破裂", "photo-reference", "通知意圖", "意圖已記錄"]) assert.ok(html.includes(value));
 });
+
+test("OWN-31: the vendor field renders the assigned contact or the empty marker", () => {
+  for (const vendor of ["Assigned Vendor", null]) {
+    const html = renderToStaticMarkup(<Panel row={{ ...row, vendor }} locale="zh-TW" onClose={() => {}} />);
+    assert.ok(html.includes(`<dt>廠商</dt><dd>${vendor ?? "—"}</dd>`));
+    assert.doesNotMatch(html, /Stale Vendor Text/);
+  }
+});
 test("O-EMPTY drawing 20 / O-STATES / OWN-26-AC3: token-only adopted drawing and scoped responsive CSS", () => {
   const svg = renderToStaticMarkup(<Illustration name="20" />);
   assert.match(svg, /M62 46c-6-12 2-24 14-24/); assert.doesNotMatch(svg, /#[0-9a-f]{3,8}\b/i);
@@ -437,4 +482,21 @@ test("PLT-52-AC6: a conflict answer withdraws the 你 claim (no relay); a retrya
   const retry = harness("EstimatePanel", { row, locale: "zh-TW", firm: "安居物業", onClose() {} });
   await submit(retry.render());
   assert.match(renderToStaticMarkup(retry.render()), /owner-estimate-relay/);
+});
+
+test("OWN-36-AC1 R2: stale alert remains visible when refresh removes the question", () => {
+  const renewal: Extract<OwnerRenewalHome, { state: "ready" }> = {
+    state: "ready", rule: "delegate_unless_lower", today: "2027-03-02", renewed: [], moveOuts: [],
+    questions: [{ leaseId: "synthetic", property: "測試公寓", unit: null, room: null, tenant: "陳怡君",
+      endDate: "2027-04-30", revision: 0, proposalRevision: 1, proposalRent: { rentMinor: "1100000", currency: "TWD", minorUnit: 2 }, undecided: false }],
+  };
+  const props = { name: "測試屋主", locale: "zh-TW", state: { status: "ready", rows: [] }, renewal };
+  const h = harness("OwnerHomeV3", props);
+  const card = all(h.render()).find(node => node.type === renewalUI.OwnerRenewalQuestion);
+  assert.ok(card);
+  (card.props.onStale as (message: string) => void)("狀態已變更，請重新整理。");
+  props.renewal = { ...renewal, questions: [] };
+  const refreshed = all(h.render());
+  assert.ok(refreshed.some(node => node.props.role === "alert" && node.props.children === "狀態已變更，請重新整理。"));
+  assert.ok(!refreshed.some(node => node.type === renewalUI.OwnerRenewalQuestion));
 });

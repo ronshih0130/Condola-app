@@ -1,0 +1,24 @@
+/* Round 43. Only the four gated Brand 3.0 lists opt into this layout. */
+html[data-brand="v2"][data-brand-v3] .mgt175-list {display:grid;gap:var(--sp-4);min-width:0}
+html[data-brand="v2"][data-brand-v3] .mgt175-toolbar {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-3);padding:var(--sp-4);background:var(--c-surface-2);border-radius:var(--r-lg)}
+html[data-brand="v2"][data-brand-v3] .mgt175-toolbar p {margin:0}
+html[data-brand="v2"][data-brand-v3] .mgt175-toolbar>div,html[data-brand="v2"][data-brand-v3] .mgt175-search {display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2)}
+html[data-brand="v2"][data-brand-v3] .mgt175-search input {min-height:var(--tap-min);max-width:100%;border:1px solid var(--c-border-strong);border-radius:var(--r-md);padding:var(--sp-2);font:inherit;background:var(--c-surface)}
+html[data-brand="v2"][data-brand-v3] .mgt175-tabs {display:flex;flex-wrap:wrap;gap:var(--sp-2);padding:0}
+html[data-brand="v2"][data-brand-v3] .mgt175-tabs a {display:inline-flex;align-items:center;gap:var(--sp-1);min-height:var(--tap-min);padding:0 var(--sp-3);border:1px solid var(--c-border-strong);border-radius:var(--r-btn);text-decoration:none;color:var(--c-text);background:var(--c-surface);white-space:nowrap}
+html[data-brand="v2"][data-brand-v3] .mgt175-tabs a[aria-current="page"] {background:var(--c-primary);color:var(--c-on-primary);border-color:var(--c-primary)}
+html[data-brand="v2"][data-brand-v3] .mgt175-card {background:var(--c-surface);border-radius:var(--r-lg);padding:var(--sp-4);min-width:0}
+html[data-brand="v2"][data-brand-v3] .mgt175-card .v3-wide-table :is(td,th) {padding:var(--sp-2);position:static}
+html[data-brand="v2"][data-brand-v3] .mgt175-card .v3-wide-table tr:last-child td {border-bottom:0}
+html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row {position:relative;display:grid;gap:var(--sp-2);border-top:1px solid var(--c-divider);padding:var(--sp-3) 0;color:var(--c-text-2)}
+html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row strong {color:var(--c-text)}
+html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row small {display:block;color:var(--c-text-2)}
+html[data-brand="v2"][data-brand-v3] .mgt175-first {display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-2)}
+html[data-brand="v2"][data-brand-v3] .mgt175-phone {white-space:nowrap;font-variant-numeric:tabular-nums}
+html[data-brand="v2"][data-brand-v3] .mgt175-debt {color:var(--c-danger)}
+html[data-brand="v2"][data-brand-v3] .mgt175-room-actions,html[data-brand="v2"][data-brand-v3] .mgt175-pager {display:flex;gap:var(--sp-3);flex-wrap:wrap}
+html[data-brand="v2"][data-brand-v3] .mgt175-empty {text-align:center;padding:var(--sp-6)}
+html[data-brand="v2"][data-brand-v3] .mgt175-card .v3-wide-table .v3-wide-number {text-align:end}
+html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row .v3-wide-row-link {min-width:0;overflow-wrap:anywhere}
+html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row .v3-wide-status {flex:none}
+html[data-brand="v2"][data-brand-v3] .mgt175-room-actions>* {min-width:7rem}

@@ -49,12 +49,14 @@ import { meterUsageKwh } from "./utility-post";
 import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
 export type ActionState = {
+  signingRefusal?: import("./esign/failure-v3").SigningFailureReason;
   error: string;
   field?: string;
   step?: number;
   vars?: Record<string, string>;
   propertyId?: string;
   leaseHref?: string;
+  signing?: import("./esign/create-signing-state").CreateSigningResult;
 };
 
 const EMPTY_ACTION: ActionState = { error: "" };
@@ -139,6 +141,8 @@ function propertyInput(formData: FormData): PropertyInput {
   const rawCurrency = text(formData.get("currency"));
   const splitRaw = text(formData.get("electricSplit"));
   const split = splitRaw === "even" || splitRaw === "sub" || splitRaw === "owner" || splitRaw === "reading" || splitRaw === "days" ? splitRaw : "";
+  // The create-property wizard always presents the shared-meter step; owner pays is an explicit choice.
+  if (!split) throw new FlowError("errors.required", { field: "i_split", step: 4 });
   const rateRaw = text(formData.get("electricRate")).trim();
   const roomCount = Number(text(formData.get("roomCount"))) || 0;
   const rooms = postedRooms(formData, "room", roomCount);
@@ -235,11 +239,18 @@ export async function actionCreateLease(prev: ActionState = EMPTY_ACTION, formDa
     const notice = new URLSearchParams();
     if (created.utilityKept) notice.set("utility", "kept");
     if (created.billKept) notice.set("bill", "kept");
+    const signing = "signing" in created ? created.signing : undefined;
+    if (signing) notice.set("signing", signing.state);
     const extra = notice.toString();
     revalidatePath("/m/leases");
     revalidatePath(`/m/leases/${created.leaseId}`);
-    return { error: "", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : ""}` };
+    return { error: "", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : ""}`, ...(signing ? {signing} : {}) };
   } catch (error) {
+    const { EsignDenied, EsignUnavailable } = await import("./esign/access");
+    if (error instanceof EsignDenied || error instanceof EsignUnavailable) {
+      const { signingFailure } = await import("./esign/failure-v3");
+      return { error: "errors.leaseFailed", signingRefusal: signingFailure(error).reason };
+    }
     return actionError(error, "errors.leaseFailed");
   }
 }
@@ -339,20 +350,38 @@ export async function actionRecordPayment(formData: FormData) {
   }
 }
 
+import { ERRORS } from "../i18n/errors";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
 
 export async function actionConfirmPayment(formData: FormData) {
   await requireCurrentConsent();
   const returnTo = paymentReturnTo(formData.get("returnTo"));
   const id = text(formData.get("paymentId"));
+  const panel = formData.get("confirmPanel") === "1" && returnTo.startsWith("/m/payments?")
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+  const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;
+  const proxy = readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed"));
+  const shownOwner = text(formData.get("proxyOwnerContactId"));
+  const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
-    await confirmPayment(session, id, {
-      proxyOwnerConfirmed: readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed")),
+    const result = await confirmPayment(session, id, {
+      proxyOwnerConfirmed: proxy,
       source: "staff_ui",
+      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
     });
-    redirect(returnTo);
+    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);
   } catch (error) {
+    if (isRedirect(error)) throw error;
+    const key = error instanceof FlowError ? error.key : "errors.generic";
+    if (panel && (key === "errors.proxyOwnerConfirmRequired" || key === "errors.proxyCollectorChanged")) redirect(reopen);
+    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || proxy && key === "errors.paymentChangedByTenant")) {
+      bounce(reopen, error);
+    }
+    if (panel && proxy && (key === "errors.generic" || !Object.hasOwn(ERRORS, key))) {
+      logServerError("b010_f1_confirm", error);
+      redirect(`${reopen}&error=errors.proxySaveFailed`);
+    }
     bounce(returnTo, error);
   }
 }
@@ -444,7 +473,7 @@ export async function actionSaveRepair(formData: FormData) {
       status: text(formData.get("status")),
       note: text(formData.get("note")),
       internal: formData.get("internal") === "on",
-      vendorName: text(formData.get("vendorName")),
+      vendorName: formData.has("vendorName") ? text(formData.get("vendorName")) : undefined,
       estimated: text(formData.get("estimated")),
       finalCost: text(formData.get("finalCost")),
       costBearer: text(formData.get("costBearer")) || "undecided",

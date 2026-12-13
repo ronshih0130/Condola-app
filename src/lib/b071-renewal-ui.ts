@@ -134,7 +134,8 @@ export function projectRenewal(dto: unknown, extras: RenewalExtras): RenewalView
   const bothRenew = tenantChoice === 'renew' && (r.owners as Record<string, unknown>[]).every(o => o.choice === 'renew');
   // A revision-0 owner on delegate_unless_lower resolves only once a candidate monthly rent exists (OQ-4, OWN-36).
   const conditional = (o: Record<string, unknown>) => o.revision === 0 && o.rule === 'delegate_unless_lower';
-  const termsNeeded = tenantChoice === 'renew' && (r.owners as Record<string, unknown>[]).every(o => o.choice === 'renew' || conditional(o));
+  const termsNeeded = r.proposalEditable === true ||
+    (tenantChoice === 'renew' && (r.owners as Record<string, unknown>[]).every(o => o.choice === 'renew' || conditional(o)));
   const saved = r.savedTerms as Record<string, unknown> | null;
   const savedInputs = saved && typeof saved === 'object' ? inputsOf(saved.inputs) : null;
   const savedTerms = savedInputs ? renewalTerms(savedInputs, current.currency, current.minorUnit) : null;
@@ -198,7 +199,7 @@ export const RENEWAL_CHOICES = CHOICES;
 export type RenewalReply = {
   status: 'saved' | 'ready' | 'conflict' | 'invalid' | 'invalid_date' | 'not_ready' | 'denied' | 'error';
   fields?: Partial<Record<keyof RenewalInputs, RenewalFieldCode>>; deposit?: 'reason' | 'block'; revision?: number;
-  /** compare step only: the S1 fingerprint for exactly these inputs, saved with them. */
+  /** Compare step only: the fingerprint for exactly these savable inputs; R2 may return it with not_ready. */
   fingerprint?: string; reason?: 'owner';
   /** hub #234: owners whose 租金不降就交給管理方 rule does not accept these terms (new rent lower than now). */
   ruleOwners?: string[];

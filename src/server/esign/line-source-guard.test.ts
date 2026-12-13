@@ -82,6 +82,22 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  "src/server/calc1-statement.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
+  // Spec-Change: CoS ruling C / STMT-V1a — fixed local role pair for the admitted, private
+  // opening SELECT and its mocked role-restoration assertions only; no LINE capability.
+  "src/server/statement-opening.ts": "6b349e2e0d79d23e298efb6942a63dd9c56d36fc954a6f720c764c8bb1609242",
+  "src/server/stmt-v1a-opening.test.ts": "068e474b87d0bde6a571452f37d92a949f64c8545183e56602e974ece01a0d33",
+  // MGT-176: disposable DB access and denial fixtures only. Spec-Change (CoS 12/09): adds one SET LOCAL ROLE
+  // authenticated before the SECURITY DEFINER attribution probe, which must still fail to change the permanent log.
+  "src/server/mgt176-payee.integration.test.ts": "3e4d46af1086f82c5b76a1669f482b888ca33a7642176c87ce62e61846d79a4a",
+  // Spec-Change: MGT-172 — exact anon admission and existing round 7 disposable elapsed-deadline fixture.
+  "src/server/mgt172-room-invite.integration.test.ts": "d7bd8bbe27be7e83001c5e4c54637337a2b0482208ac8538bedcd8915f933fc0",
+  // J3.2 C (MGT-169-AC6 amended, Gemini r1A A3): exact transaction-local role statements around the private decision hook.
+  "src/server/j32-c-deposit.ts": "8ebd75f222943c9969484d20aa55c5290dea938953ed5d552c55d41133d36c2c",
+  // Gemini r1B MINOR 1: exact role SQL assertions on a mocked Client; no database writer.
+  "src/server/j32-c-deposit.test.ts": "52698fd21733774dfdc8ac0f3b91cb0833d3382e02fcf5c4146ca9150345490f",
+  // Bill-level 看紀錄: one transaction-local session_replication_role line that writes a pre-audit invoice (audit_log is append-only); local disposable DB only.
+  "src/server/j32-bill-history.integration.test.ts": "683cb9d9ea3bd35ad505b81cf1d7fde2169f034d6c430f145542cd73d814ee28",
   "src/server/mgt131-handover-schedule.integration.test.ts": "d7db027a270ecaa646b54cb26bb89a17cf7ed41455808bb8a294597623f18d20", // MGT-131-AC9 disposable tests; B-071 adds one RESET/SET LOCAL ROLE pair around the renewal producer fixture
   // Spec-Change: B-071 renewal S1 (MGT-130-AC6). The save adapter elevates to service_role only for the narrow
   // b071 prepare/record gateways on the SAME createLease transaction and returns to authenticated (db.ts svcOn pattern).
@@ -90,6 +106,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b071-renewal.test.ts": "b3d1676996b1c3e0dd2c403939c5f63f3dc7eeca63965bf76c22cb11b435cf62", // static adapter-shape assertion
   "src/server/r34-handover-schedule-fixtures.ts": "4fe9ea4fb74a075ed9d6ff8ec6f9bc8b689f1dab3bc04e55014a84e45a3fd478", // MGT-131-AC9 disposable test roles only.
   "src/server/b011-mgt110-receipts.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // PR-097(a): integration-only service role admission.
+  "src/server/b135-deposit-custodian.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // B-135 option (c), hub #293: exact disposable-DB service role admission only.
+  "src/server/b135b-custodian-settings.integration.test.ts": "1fdf19df5a91fe9ac8bc328afa6fd5996dd235354b255bdbaae65812847dbbc2", // B-135(b) storage: disposable-DB service_role command calls and the anon/authenticated/service_role table and EXECUTE denial probes only.
   "src/server/b089-ten-intent.integration.test.ts": "f04ca34fb9ae51dbbe74ee9224e8f7857a5eab8da63a3dda707564bfec34a244",
   // MGT-159 AC2: exact disposable owner/role admission ACL probes; no LINE writer.
   "src/server/b005-s4a-signup.integration.test.ts": "ed6d02d7872cb6eab3051f6e0223e07b360f9a4a2f4e185d4e130712ec3e84a6", // + review-fix probes: service_role trigger probe; replica role only to plant an inconsistent fixture the deferred check must catch
@@ -118,7 +136,7 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b007-deposit.integration.test.ts": "18dc6f63d5ffa75030c64d06dc85dddf392286d86f0e8fb325c99221670f27ad",
   "src/server/b008-monthly-rent.integration.test.ts": "af0088fd11055f1c228d6baacf7d3925787c017b58d4082360192e31526b8cd5",
   "src/server/b010-lock-order.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
-  "src/server/b010-payment-decisions.integration.test.ts": "438554f4208b88e4e22cbbbdda7ab5207498c944374eb98dfc5f82e7e98e58d2",
+  "src/server/b010-payment-decisions.integration.test.ts": "5e379753b4a5db5d96dff15769e2b1100a4ce731a4fb321ce956a7b4121b3c34",
   "src/server/b014-owner-net-ledger.integration.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/b017-custom-role-governance.integration.test.ts": "de47993c035d8b98d1038ca657b6f9d7f795a25d76fe7179197f5f546091e6dd",
   "src/server/b017-custom-role-governance.ts": "662fec3701aa1475a4dd59260df9fa71570457ebce18f85855118e619bc6da13",
@@ -188,6 +206,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b3-tenant-one.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   "src/server/b3-tenants.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   "src/server/bank-matching.integration.test.ts": "7736c01c35fcb3a6c786aee97158da6e803df640503552cdf8b35b9e2a3fa2e0",
+  // Spec-Change: center owner-direct round 3; test-only role projection and restoration checks.
+  "src/server/center-owner-direct.integration.test.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   "src/server/consents.integration.test.ts": "00c6e721c64b4f85ead653faad9c893db0f6ca974de8d39d9c8a2416686f099f",
   "src/server/db.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   "src/server/deposit-settlement-red.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
@@ -198,7 +218,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   // B-011 S1c (#349): service_role grant checks, lease_parties role-column updates, session_replication_role only in fixture cleanup; test-only.
   "src/server/deposit-settlement-s1c.integration.test.ts": "7b96298a56054a54ab4ffd6a4bff1a5780bb54e211a1e32a9deb5a1520e80ca4",
   "src/server/deposit-settlement.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
-  "src/server/domain.ts": "e2eac49922f119379e1ac96cadba32530dbe3aa8957f19393660c255dc9dfd89",
+  // MGT-172: exact transaction-local flag/receipt role pairs, no LINE writer calls.
+  "src/server/domain.ts": "95b2e7adc262d680a69bd448f2b9265a389e033434de467e92ee5fc862deb559",
   "src/server/esign/b001-s2-item12-esign-rls.integration.test.ts": "8b649d528fc30b040951b1a3a357948bc3eef428d6aebf437e79e4f276f3f751",
   "src/server/esign/b001-s3a-30day.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/esign/b001-s3a-esign.integration.test.ts": "a6b5409ec6f12c06f1c60a2e957963bfd5fca3ebfa7f72ee657c8d3631459bd9",
@@ -241,7 +262,12 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/payee-gateway.integration.test.ts": "7d6d1aa4891ec01cc58ca82b251d11d6e969980b1371ca951877f2652d0cbaa2",
   "src/server/payee.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/payment-center-events.integration.test.ts": "437a68e32e1e07830e60a9a4d189aeee2e69a66b34e0ee4e14d70d833cd6c30c",
-  "src/server/payment-center-events.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
+  // Spec-Change: center owner-direct fix (CoS 12/09), round 3: leave() restores only the captured entry role
+  // in finally (including on denials). Against main this adds only the captured-role restore
+  // `SET LOCAL ROLE service_role` (owner-confirm path); no product code enters a role the caller did not have.
+  "src/server/payment-center-events.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
+  // Test-only: asserts (as strings) that the center gate restores the captured authenticated role.
+  "src/server/payment-center-roles.test.ts": "de86117af62788415ef663a1f44255bc1d0f78d7155a46e77348f8a790f2d6b5",
   "src/server/payment-result-events.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/payment-result-flow.integration.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/payment-result-guard.integration.test.ts": "5fba438a35787c61ca8dc05582feff77ad03d8a74ab2077548187317642bfc7c",

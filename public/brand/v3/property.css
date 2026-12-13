@@ -34,3 +34,71 @@ html[data-brand="v2"][data-brand-v3] .v3-property-skeleton { min-height:100px; b
  html[data-brand="v2"][data-brand-v3] .v3-property-table :is(td,th) { padding:6px 0; }
  html[data-brand="v2"][data-brand-v3] .v3-property-table td[data-label]::before { content:attr(data-label); display:inline-block; min-width:5em; color:var(--c-text-2); }
 }
+/* B-135(b) PR 4: R2-PROP 物件設定 rows (only 金流設定 exists today). */
+html[data-brand="v2"][data-brand-v3] .v3-property-settings { padding:16px 24px; display:grid; gap:4px; }
+html[data-brand="v2"][data-brand-v3] .v3-property-settings h3 { margin:0 0 4px; }
+html[data-brand="v2"][data-brand-v3] .v3-property-settings-row { display:flex; align-items:center; justify-content:space-between; min-height:44px; color:var(--c-text); text-decoration:none; border-top:1px solid var(--c-border); }
+
+/* MGT-172 R40: fixed lease and tenant places on every row. */
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid {
+  display:grid; grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr); gap:12px;
+  align-items:center; padding:16px; border-bottom:1px solid var(--c-divider);
+}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="true"] {grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr) 7rem 8rem;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-manage="true"] {grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr) 7rem 7rem;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="true"][data-manage="true"] {grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr) 7rem 8rem 7rem 7rem;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-state {display:flex;flex-direction:column;align-items:flex-start;gap:4px;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-place {width:100%;text-align:center;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-place .btn {width:100%;white-space:nowrap;}
+html[data-brand="v2"][data-brand-v3] .mgt172-rent {text-align:right;}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="info"] {color:var(--c-info);}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="warn"] {color:var(--c-warning);}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="danger"] {color:var(--c-danger);}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="ok"] {color:var(--c-success);}
+@media(max-width:760px) {
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-manage] {grid-template-columns:repeat(2,minmax(0,1fr));}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="true"][data-manage="true"] {grid-template-columns:repeat(2,minmax(0,1fr));}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-header,html[data-brand="v2"][data-brand-v3] .mgt172-month-status {display:none;}
+  html[data-brand="v2"][data-brand-v3] .mgt172-rent {grid-column:2;}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-state {align-items:flex-end;}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="false"] .mgt172-room-person {grid-column:1/-1;}
+  html[data-brand="v2"][data-brand-v3] .v3-invite-dialog.mgt172-invite-dialog {inset:auto 0 0;width:100%;margin:0;border-radius:var(--r-lg) var(--r-lg) 0 0;}
+}
+
+html[data-brand="v2"][data-brand-v3] .mgt172-rooms > h2 {padding:16px 16px 0;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-place > a:not(.btn) {text-decoration:underline;}
+html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog form {display:grid;gap:8px;}
+
+/* MGT-173 R41: record header, rare actions and property cards.
+   MGT-172 row grid and its responsive rules above are unchanged. */
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-head { position:relative; grid-template-columns:minmax(0,1fr) auto; gap:6px 12px; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-head > p { grid-column:1/-1; }
+html[data-brand="v2"][data-brand-v3] .v3-property-rent-count { white-space:nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-property-urgent { font-weight:600; }
+html[data-brand="v2"][data-brand-v3] .v3-property-urgent[data-tone="danger"] { color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3-property-urgent[data-tone="warn"] { color:var(--c-warning); }
+html[data-brand="v2"][data-brand-v3] .v3-property-urgent a { color:inherit; text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] .v3-property-more { justify-self:end; align-self:start; }
+html[data-brand="v2"][data-brand-v3] .v3-property-menu { position:absolute; z-index:2; inset-inline-end:16px; width:max-content; max-width:calc(100% - 32px); padding:8px; background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); }
+html[data-brand="v2"][data-brand-v3] .v3-property-menu > :is(a,details,span) { display:block; min-height:44px; padding:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-property-menu > a { display:flex; align-items:center; }
+html[data-brand="v2"][data-brand-v3] .v3-property-menu .v3-property-audit { max-width:100%; overflow:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards[data-three="true"] { grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr); }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards[data-one="true"] { grid-template-columns:minmax(0,1fr); }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-card { padding:16px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-card h2 { display:flex; align-items:center; gap:8px; margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-card h2 a { margin-inline-start:auto; font-size:inherit; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-card dl { margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-row { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:52px; border-top:1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-row dd { margin:0; text-align:end; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-row dt { flex-shrink:0; }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-card a { display:inline-flex; align-items:center; min-height:44px; text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] .v3-property-missing-count { color:var(--c-warning); font-variant-numeric:tabular-nums; }
+html[data-brand="v2"][data-brand-v3] .v3-property .v3-property-group { padding:12px 16px 4px; color:var(--c-text-2); font-weight:600; border-bottom:1px solid var(--c-divider); }
+@media (max-width:50em) {
+  html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards,html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards[data-three="true"] { grid-template-columns:minmax(0,1fr); }
+}
+html[data-brand="v2"][data-brand-v3] .v3-property-menu { min-width:11rem; }
+html[data-brand="v2"][data-brand-v3] .v3-property-menu > .v3-archive > .btn { border:0; padding:0; justify-content:flex-start; }
+html[data-brand="v2"][data-brand-v3] .v3-property-menu > :is(a,details,span) + :is(a,details,span) { border-top:1px solid var(--c-divider); }
