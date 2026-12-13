@@ -133,6 +133,8 @@
 | Idempotent commands (monthly rent, payments, bank decisions) | DB unique keys in `app.b008_*`, `app.b009_*`, `app.b010_*` + Server |
 | A tenant report is not a confirmed payment | DB status model (`submitted` → `confirmed`) + copy guard |
 
+**Owner payee account numbers (storage fact, 2026-12-13).** Full numbers are stored in plaintext in `payee_account_numbers.account_number` (`20261031100000_payee_details.sql:23`). Direct table and legacy-function grants are revoked for `PUBLIC`, `anon`, `authenticated` and `service_role` (`20261031100202_b003_payee_gateway.sql:41-42`); the standard tenant and admin paths read full numbers through the audited `app.payee_gateway` (`20261227090000_mgt176_payee_s1.sql`, read logging around :1570 and :1671). The inner `app.m176_gateway`, which `service_role` can execute directly, also returns the full number on its authorized tenant branch without auditing that read (same file, :126, :661–676, :818). The base-schema column `bank_accounts.account_number_enc_ref` and its inline comment "Vault ref only" (`20261018120000_schema.sql:1006`) are stale: no application code or later migration explicitly references that column, and no Vault encryption is in place. Applied migrations are not edited; this note is the correction. Encrypting numbers (Vault/pgsodium) remains a separate proposal.
+
 **Gaps.**
 - `deposit_settlement` stays OFF; custodian override is legally locked (handoff §2.2).
 - Condola's own subscription billing (what a 管理方 pays Condola) is **not** in this ledger; it is the Plans domain (§8).
