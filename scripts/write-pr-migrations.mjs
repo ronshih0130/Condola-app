@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261229090000_b120_f1_bell_center.sql": {
+    addOnly: false,
+    reason: "B120-F1 / PLT-55-AC5, OWN-29 and J7.5 (Design 2026-12-09): replace hash-pinned private b120_bell_emit to remove outbound flag from center admission; VEN-16 late B026 claim: hash-pinned b120_recipient_current allows an originally NULL-principal dispatch bell only through the current B064-authorized same job/account, never for outbound; after B026 rebind the replacement must claim and receive explicit job-link correction. Preserve brand, source, actor and job checks, private ACL, payment bell ownership, delivery-row/epoch gates and immutable snapshots. No backfill, flag activation or outbound admission/eligibility change.",
+  },
   "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
     addOnly: false,
     reason: "MGT-169 / TEN-53-AC7, CoS 2026-12-09: narrow authenticated quiet-rejection result emitter (existing source metadata, same transaction/actor/org/lease requirement) and B-037 discovery/claim exclude the in-app-only marker. No table, data, flag activation or outbound change; current non-quiet gateway untouched.",
