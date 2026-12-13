@@ -31,7 +31,7 @@ export type RelayHidden =
 export type Decision = "approved" | "rejected" | "more_information";
 
 export type EstimateFacts = {
-  turn: Pick<RepairTurn, "rule" | "holder" | "step" | "sinceExact"> & { viewerCanAct: boolean };
+  turn: Pick<RepairTurn, "rule" | "holder" | "step" | "sinceExact"> & { viewerCanAct: boolean; jobDeclined?: true };
   status: RepairStatus;
   /** Current estimate head from the existing manager approval view; null when approvals are OFF or no estimate exists. */
   current: { requiresOwner: boolean; decision: Decision | null; emergency: boolean;
@@ -82,6 +82,7 @@ function consistent(f: EstimateFacts): boolean {
 function blockedKind(f: EstimateFacts, jobs: NonNullable<EstimateFacts["jobs"]>): "declined" | "link" | null {
   if (f.turn.rule === "R6") return "declined";
   if (f.turn.rule !== "R8-blocked" || f.turn.step !== "dispatch") return null;
+  if (f.turn.jobDeclined === true) return "declined";
   if (jobs.currentCreatedAt) {
     const at = f.current?.eventAt ? Date.parse(f.current.eventAt) : NaN;
     return f.current?.eventKind === "vendor_rejected" && at >= Date.parse(jobs.currentCreatedAt) ? "declined" : "link";
@@ -132,7 +133,9 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
     ...(c?.decision === "rejected" ? [{ kind: "sent_back" } as const] : c?.decision === "more_information" ? [{ kind: "more_info" } as const] : [])];
   const O = (state: RelayNode["state"]): RelayNode[] => showOwner ? [{ party: "o", step: "approve_estimate", state, subs: ownerSubs }] : [];
   // A vendor who declined or lost the link is not shown as the next 廠 (frame: no name after 沒有接).
-  const V = (state: RelayNode["state"], s: RelayStep = "do_repair"): RelayNode => ({ party: "v", step: s, state, subs: blocked ? [] : name(f.names.vendor) });
+  const V = (state: RelayNode["state"], s: RelayStep = "do_repair"): RelayNode => ({
+    party: "v", step: s, state, subs: blocked ? [] : name(f.names.vendor || "—"),
+  });
   const M = (s: RelayStep, state: RelayNode["state"]): RelayNode => ({ party: "m", step: s, state, subs: mgr(state) });
   const ownerState = decided ? "done" : "next";
 
@@ -186,7 +189,7 @@ export type MaintenanceRelay = { status: RepairStatus; word: MaintenanceStatusWo
 export function maintenanceRelay(input: { status: RepairStatus; names: { tenant: string | null; vendor: string | null } }): MaintenanceRelay {
   const T: RelayNode = { party: "t", step: "report", state: "done", subs: name(input.names.tenant) };
   const M = (step: RelayStep, state: RelayNode["state"]): RelayNode => ({ party: "m", step, state, subs: [{ kind: "manager" }] });
-  const V = (state: RelayNode["state"]): RelayNode => ({ party: "v", step: "do_repair", state, subs: name(input.names.vendor) });
+  const V = (state: RelayNode["state"]): RelayNode => ({ party: "v", step: "do_repair", state, subs: name(input.names.vendor || "—") });
   const word = MAINTENANCE_STATUS_WORD[input.status];
   const make = (nodes: RelayNode[], end: RelayEnd | null = null): MaintenanceRelay => ({ status: input.status, word, nodes, end, hidden: [] });
   switch (input.status) {

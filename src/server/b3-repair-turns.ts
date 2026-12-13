@@ -9,7 +9,11 @@ import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import type { RepairTurn } from "./b3-repair-turn-rules";
 
-export type RepairMatter = RepairTurn & { ticketId: string; viewerCanAct: boolean; timezone: string; place: string };
+export type RepairMatter = RepairTurn & {
+  ticketId: string; viewerCanAct: boolean; timezone: string; place: string; jobDeclined?: true;
+};
+/** Only the detail read can compare jobs across the turn and name snapshots. */
+type RepairDetail = RepairMatter & { declinedJobId?: string };
 export type RepairCursor = { since: string | null; ticketId: string };
 export type RepairOptions = { ticketId?: string; group?: "mine" | "others"; after?: RepairCursor; limit?: number };
 export type StaffRepairTurns = { state: "off" | "unavailable" } | {
@@ -17,7 +21,7 @@ export type StaffRepairTurns = { state: "off" | "unavailable" } | {
   counts: { holder: RepairTurn["holder"]; step: RepairTurn["step"]; canAct: boolean; count: number }[];
   yourTurn: number; mine: RepairMatter[]; others: RepairMatter[];
   next: { mine: RepairCursor | null; others: RepairCursor | null };
-  detail: RepairMatter | { ticketId: string; status: string; holder: null; step: null; viewerCanAct: false; since: null; sinceExact: false } | null;
+  detail: RepairDetail | { ticketId: string; status: string; holder: null; step: null; viewerCanAct: false; since: null; sinceExact: false } | null;
 };
 type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc };
 /** MGT-125/126, PLT-53. Counts and pages are computed by one admitted SQL snapshot. */

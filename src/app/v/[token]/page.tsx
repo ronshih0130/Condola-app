@@ -1,3 +1,6 @@
+import { vendorTenantPhone } from "@/server/b098-vendor-phone";
+import { loadVendorReopenFacts } from "@/server/b097-vendor-close";
+import { estimateDay } from "@/lib/b066-estimate";
 import { loadVendorVisit } from "@/server/b095-vendor-visit";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import type { ReactNode } from "react";
@@ -50,17 +53,28 @@ export default async function VendorJobPage({
   const vendorCase = tokenBrand && job.vendorLink?.sharingApproved ? await loadVendorCase(token) : null;
   if (tokenBrand && vendorCase) {
     const heading = [tokenBrand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");
+    const stage = vendorCase.state === "ready" ? vendorCaseStage(vendorCase.value) : "unavailable";
     // PLT-52-AC9/AC10: relay only for an open case, read again with the turn in one snapshot (null draws none).
-    const relay = vendorCase.state === "ready" && vendorCaseStage(vendorCase.value) === "open"
+    const relay = vendorCase.state === "ready" && stage === "open"
       ? relayForPage(await loadVendorCaseRelay(token), vendorCaseReportReady(vendorCase.value)) : null;
-    const visitRead = vendorCase.state === "ready" && vendorCaseStage(vendorCase.value) === "open"
+    const visitRead = stage === "open"
       ? await loadVendorVisit(token).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
       : {value:null,failed:false};
     const visit = visitRead.value;
+    const reopenRead = (stage === "open" || stage === "accept") && !visitRead.failed
+      && (!visit || visit.state === "none")
+      ? await loadVendorReopenFacts(token).then(facts => ({
+        value: facts ? { date: estimateDay(facts.date, facts.timezone), reason: facts.reason } : null, failed: false,
+      })).catch(() => ({ value: null, failed: true }))
+      : { value: null, failed: false };
+    const reopened = reopenRead.value ?? undefined;
+    // The existing time page also supports a phone-only turn when B095 is unavailable.
+    const reopenCanSchedule = stage === "open" && !!reopened && (visit?.choice === "home" && visit.blocker === null ||
+      !!await vendorTenantPhone(token).catch(() => null));
     const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading}
-      company={vendorCase.value.company} stage={vendorCaseStage(vendorCase.value)} presetDate={null}
+      company={vendorCase.value.company} stage={stage} presetDate={null}
       proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn} ownerWaitVersion={vendorCase.value.ownerWaitVersion}
-      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={visitRead.failed} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
+      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={visitRead.failed || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
     const caseMatch = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
     return <VendorTokenShell locale={prefs.locale} context={tokenBrand}

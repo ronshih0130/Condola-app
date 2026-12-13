@@ -310,7 +310,9 @@ export async function searchProperties(session: Session, raw?: { q?: string; pag
   return { ...result, q: parsed.q, page: parsed.page };
 }
 
-export async function propertyDetail(session: Session, id: string) {
+const ASSIGNED_VENDOR_JOIN = "\n         LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id";
+
+export async function propertyDetail(session: Session, id: string, brandV3 = false) {
   session = await guardEffectiveSession(session, "props.view");
   await admitCustomRead(session, "props.view");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "props.view", async () => {
@@ -380,15 +382,15 @@ export async function propertyDetail(session: Session, id: string) {
     }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text,
-              coalesce(r.label, u.label, '') AS place, t.vendor_name,
+              coalesce(r.label, u.label, '') AS place, ${brandV3 ? "vc.display_name AS vendor_name" : "t.vendor_name"},
               t.scheduled_on::text, t.completed_on::text, t.final_cost_minor::text AS final_cost, t.currency
          FROM maintenance_tickets t
          LEFT JOIN units u ON u.id = t.unit_id
-         LEFT JOIN rooms r ON r.id = t.room_id
-        WHERE t.property_id = $1
+         LEFT JOIN rooms r ON r.id = t.room_id${brandV3 ? ASSIGNED_VENDOR_JOIN : ""}
+        WHERE t.property_id = $1${brandV3 ? " AND t.org_id = $2" : ""}
         ORDER BY t.created_at DESC
         LIMIT 50`,
-      [id],
+      brandV3 ? [id, session.orgId] : [id],
     );
     const wholes = await many<{ id: string; label: string; base_rent_minor: string }>(
       client,
@@ -1224,6 +1226,7 @@ export async function listTicketFilters(session: Session) {
 export async function listTickets(
   session: Session,
   filters: { propertyId?: string | null; unitId?: string | null; roomId?: string | null } = {},
+  brandV3 = false,
 ) {
   session = await guardEffectiveSession(session, "tickets.update");
   await admitCustomRead(session, "tickets.update");
@@ -1246,11 +1249,11 @@ export async function listTickets(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text, t.priority::text,
               p.name || coalesce(' ' || r.label, '') AS place, t.property_id::text,
-              t.vendor_name, t.scheduled_on::text, t.completed_on::text,
+              ${brandV3 ? "vc.display_name AS vendor_name" : "t.vendor_name"}, t.scheduled_on::text, t.completed_on::text,
               t.final_cost_minor::text AS final_cost, t.currency
          FROM maintenance_tickets t
          JOIN properties p ON p.id = t.property_id
-         LEFT JOIN rooms r ON r.id = t.room_id
+         LEFT JOIN rooms r ON r.id = t.room_id${brandV3 ? ASSIGNED_VENDOR_JOIN : ""}
         WHERE t.org_id = $1
           AND ($2::uuid IS NULL OR t.property_id = $2)
           AND ($3::uuid IS NULL OR t.unit_id = $3)
@@ -1262,7 +1265,7 @@ export async function listTickets(
 }
 
 /** Recent repairs for one room, or for a whole unit that has no rooms. */
-export async function spaceRepairs(session: Session, target: { roomId: string } | { unitId: string }) {
+export async function spaceRepairs(session: Session, target: { roomId: string } | { unitId: string }, brandV3 = false) {
   session = await guardEffectiveSession(session, "tickets.update");
   await admitCustomRead(session, "tickets.update");
   const roomId = "roomId" in target ? target.roomId : null;
@@ -1277,10 +1280,10 @@ export async function spaceRepairs(session: Session, target: { roomId: string } 
       currency: string;
     }>(
       client,
-      `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.vendor_name,
+      `SELECT t.id::text, t.ticket_number::text AS number, t.title, ${brandV3 ? "vc.display_name AS vendor_name" : "t.vendor_name"},
               t.final_cost_minor::text AS final_cost, coalesce(t.currency, p.currency) AS currency
          FROM maintenance_tickets t
-         JOIN properties p ON p.id = t.property_id
+         JOIN properties p ON p.id = t.property_id${brandV3 ? ASSIGNED_VENDOR_JOIN : ""}
         WHERE t.org_id = $1
           AND ($2::uuid IS NULL OR t.room_id = $2)
           AND ($3::uuid IS NULL OR (t.unit_id = $3 AND t.room_id IS NULL))
@@ -1306,7 +1309,7 @@ export async function tenantRepairs(session: Session, leaseId: string) {
   );
 }
 
-export async function ticketDetail(session: Session, ticketId: string) {
+export async function ticketDetail(session: Session, ticketId: string, includeAssignedVendor = false) {
   session = await guardEffectiveSession(session, "tickets.update");
   await admitCustomRead(session, "tickets.update");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "tickets.update", async () => {
@@ -1323,6 +1326,7 @@ export async function ticketDetail(session: Session, ticketId: string) {
       currency: string | null;
       property_currency: string;
       vendor_name: string | null;
+      assigned_vendor_name?: string | null;
       estimated_cost: string | null;
       final_cost: string | null;
       cost_bearer: string;
@@ -1334,14 +1338,14 @@ export async function ticketDetail(session: Session, ticketId: string) {
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.description, t.status::text, t.category::text,
               p.name || coalesce(' ' || r.label, '') AS place, t.property_id::text, p.name AS property_name,
-              t.currency, p.currency AS property_currency, t.vendor_name,
+              t.currency, p.currency AS property_currency, ${includeAssignedVendor ? "NULL::text AS vendor_name, vc.display_name AS assigned_vendor_name" : "t.vendor_name"},
               t.estimated_cost_minor::text AS estimated_cost, t.final_cost_minor::text AS final_cost,
               t.cost_bearer::text, t.scheduled_on::text, t.completed_on::text, t.expense_id::text,
               e.status::text AS expense_status
          FROM maintenance_tickets t
          JOIN properties p ON p.id = t.property_id
          LEFT JOIN rooms r ON r.id = t.room_id
-         LEFT JOIN expenses e ON e.id = t.expense_id AND e.org_id = t.org_id
+         LEFT JOIN expenses e ON e.id = t.expense_id AND e.org_id = t.org_id${includeAssignedVendor ? ASSIGNED_VENDOR_JOIN : ""}
         WHERE t.id = $1 AND t.org_id = $2`,
       [ticketId, session.orgId],
     );

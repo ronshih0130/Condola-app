@@ -315,6 +315,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261031100213_b001_zero_first_invoice.sql": [1, "move-in existence at activation"],
   "supabase/migrations/20261031100216_b001_invoices_index_concurrently.sql": [2, "move-in existence index"],
   "supabase/migrations/20261115170100_b3_staff_repair_turns.sql": [1, "expenses"],
+  "supabase/migrations/20261231120000_b3_staff_proxy_decline.sql": [1, "expenses (unchanged M2 predicate)"],
   "supabase/migrations/20261115170200_b3_vendor_repair_turn.sql": [1, "expenses"],
   "supabase/migrations/20261117110000_b092_owner_units.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],

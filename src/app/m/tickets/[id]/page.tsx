@@ -28,6 +28,9 @@ import { loadStaffVisit } from "@/server/b095-vendor-visit";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
 import { VendorAcceptanceHost } from "@/components/v3/m/tickets/vendor-acceptance-host";
+import { loadStaffReopenOffer } from "@/server/b097-vendor-close";
+import { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";
+import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 
 export const dynamic = "force-dynamic";
 
@@ -44,7 +47,8 @@ export default async function TicketDetailPage({
   const session = await getSession();
   const t = makeT(session.locale);
   const query = await searchParams;
-  const detail = await ticketDetail(session, id);
+  const brandV3 = await brandV3EnabledForOrg(session.orgId);
+  const detail = await ticketDetail(session, id, brandV3);
   if (!detail) notFound();
   const canWrite = can(session, "tickets.update");
   const canPost = can(session, "exp.add");
@@ -54,11 +58,13 @@ export default async function TicketDetailPage({
   const dispatch = await loadVendorDispatch(session, id, host ? `${proto}://${host}` : "");
   const uploadRecovery = canWrite ? await ticketPhotoRecovery(session, id) : null;
   const ticket = detail.ticket;
+  const assignedVendorName = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null;
   const currency = ticket.currency || ticket.property_currency;
   const readonly = t("i_repair_readonly_role");
   const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
-  const relay = await brandV3EnabledForOrg(session.orgId) ? await loadTicketRelay(session, ticket.id) : null;
+  const relay = brandV3 ? await loadTicketRelay(session, ticket.id) : null;
+  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;
   const visitRead = relay && canWrite && session.kind==="staff" && ["admin","manager"].includes(session.role??"")
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
@@ -79,6 +85,7 @@ export default async function TicketDetailPage({
         {/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
         <TicketRelayV3 relay={relay} place={displaySampleName(ticket.place)} item={ticket.title} locale={session.locale} />
+        {reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={session.locale} offer={reopenOffer} /> : null}
         {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}
           vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}
         {documents?.state === "ready" ? <TicketDocumentsV3 locale={session.locale} currency={documents.currency} documents={documents.documents} /> : null}
@@ -92,7 +99,7 @@ export default async function TicketDetailPage({
       {visit?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-visit.css"/>
         <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
-          vendor={dispatch?.job?.vendorName??ticket.vendor_name??null} nowIso={new Date().toISOString()}/></>:null}
+          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()}/></>:null}
       <ErrorBanner t={t} error={query.error} />
       {relay ? null : <h2>
         #{ticket.number} {ticket.title}
@@ -117,10 +124,17 @@ export default async function TicketDetailPage({
               ))}
             </select>
           </div>
-          <div className="fg">
-            <label className="f">{t("i_repair_vendor")}</label>
-            <input className="inp" name="vendorName" defaultValue={ticket.vendor_name ?? ""} disabled={!canWrite} data-testid="repair-vendor" />
-          </div>
+          {brandV3 ? (
+            <div className="fg">
+              <label className="f" htmlFor="repair-current-handler">{repairsOpsCopy(session.locale).current}</label>
+              <output id="repair-current-handler">{assignedVendorName || "—"}</output>
+            </div>
+          ) : (
+            <div className="fg">
+              <label className="f">{t("i_repair_vendor")}</label>
+              <input className="inp" name="vendorName" defaultValue={ticket.vendor_name ?? ""} disabled={!canWrite} data-testid="repair-vendor" />
+            </div>
+          )}
           <div className="fg">
             <label className="f">
               {t("i_repair_estimate")} ({currency})

@@ -10,7 +10,7 @@ import type { Session } from "./types";
 
 /** MGT-149-AC5 why clauses: 「廠商沒有接」 / 「廠商的連結已失效」. */
 export type RepairWhy = "declined" | "link";
-export type TodayRepairRow = RepairMatter & { title: string; why: RepairWhy | null; dayNumber: number | null };
+export type TodayRepairRow = Omit<RepairMatter, "jobDeclined"> & { title: string; why: RepairWhy | null; dayNumber: number | null };
 export type TodayRepairs = { state: "off" | "unavailable" } | {
   state: "ready"; counts: Extract<StaffRepairTurns, { state: "ready" }>["counts"]; yourTurn: number;
   mine: TodayRepairRow[]; others: TodayRepairRow[];
@@ -18,13 +18,13 @@ export type TodayRepairs = { state: "off" | "unavailable" } | {
 export type RepairJobFacts = { title: string; activeJob: boolean; expired: boolean; unshared: boolean; lastRevoked: boolean };
 
 /**
- * Only states whose cause is a fact we can show: R6 is by definition a declined job; an R8-blocked job is
- * explained only when its link is expired, unshared (enhanced links) or the latest job was revoked. Any other
- * blocked cause (authorisation, cost guard, a declined job that is not yet re-dispatchable) gets no clause.
+ * R6 and a marked R8-blocked dispatch explain a decline even if the link later expired.
+ * Other blocked rows need evidence of a link problem to show a reason.
  */
-export function repairWhy(matter: Pick<RepairMatter, "rule">, facts: Omit<RepairJobFacts, "title">, enhanced: boolean): RepairWhy | null {
+export function repairWhy(matter: Pick<RepairMatter, "rule" | "jobDeclined">, facts: Omit<RepairJobFacts, "title">, enhanced: boolean): RepairWhy | null {
   if (matter.rule === "R6") return "declined";
   if (matter.rule !== "R8-blocked") return null;
+  if (matter.jobDeclined === true) return "declined";
   if (facts.activeJob) return facts.expired || (enhanced && facts.unshared) ? "link" : null;
   return facts.lastRevoked ? "link" : null;
 }
@@ -85,7 +85,8 @@ export async function todayRepairRows(session: Session, deps: Deps = {}): Promis
   const row = (m: RepairMatter): TodayRepairRow => {
     const fact = facts[m.ticketId];
     if (!fact) throw new Error("Missing repair row facts");
-    return { ...m, title: fact.title, why: repairWhy(m, fact, enhanced), dayNumber: repairDayNumber(m, now) };
+    const { jobDeclined, ...matter } = m;
+    return { ...matter, title: fact.title, why: repairWhy({ rule: matter.rule, jobDeclined }, fact, enhanced), dayNumber: repairDayNumber(m, now) };
   };
   return { state: "ready", counts: turns.counts, yourTurn: turns.yourTurn, mine: turns.mine.map(row), others: turns.others.map(row) };
 }

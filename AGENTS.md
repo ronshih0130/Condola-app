@@ -32,7 +32,7 @@ Real npm scripts (there is no script named exactly `test`):
 - `typecheck` — `tsc --noEmit`
 - `lint` — eslint
 - `test:unit`, `test:rls`, `test:worker`, `test:e2e`
-- Register new unit/RLS files with a unique manifest in `tests/lists/`, not edits to the shared package.json scripts. See README.md “Adding a test” for chunk prefixes, ordering, and dry-run commands.
+- New unit/RLS files are auto-collected. Add a unique manifest in `tests/lists/` only to override the defaults. See README.md “Adding a test” for routing, ordering, and dry-run commands.
 - `copy:check`
 - `cf:build`, `cf:deploy:staging`
 - `db:reset`, `db:migrate`

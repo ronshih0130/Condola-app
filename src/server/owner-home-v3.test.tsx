@@ -400,6 +400,14 @@ test("O-EST emergency fields preserve the existing read-only card content", () =
   const html = renderToStaticMarkup(<Panel row={{ ...row, emergency: history }} locale="zh-TW" onClose={() => {}} />);
   for (const value of ["緊急例外", "水務", "水管破裂", "photo-reference", "通知意圖", "意圖已記錄"]) assert.ok(html.includes(value));
 });
+
+test("OWN-31: the vendor field renders the assigned contact or the empty marker", () => {
+  for (const vendor of ["Assigned Vendor", null]) {
+    const html = renderToStaticMarkup(<Panel row={{ ...row, vendor }} locale="zh-TW" onClose={() => {}} />);
+    assert.ok(html.includes(`<dt>廠商</dt><dd>${vendor ?? "—"}</dd>`));
+    assert.doesNotMatch(html, /Stale Vendor Text/);
+  }
+});
 test("O-EMPTY drawing 20 / O-STATES / OWN-26-AC3: token-only adopted drawing and scoped responsive CSS", () => {
   const svg = renderToStaticMarkup(<Illustration name="20" />);
   assert.match(svg, /M62 46c-6-12 2-24 14-24/); assert.doesNotMatch(svg, /#[0-9a-f]{3,8}\b/i);

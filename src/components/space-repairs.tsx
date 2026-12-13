@@ -1,13 +1,16 @@
 import Link from "next/link";
 import type { Locale } from "@/i18n";
 import { moneyLabel } from "@/server/format";
+import { displaySampleName } from "@/sample-name";
 
 export function SpaceRepairs({
+  brandV3,
   t,
   locale,
   repairs,
   href,
 }: {
+  brandV3: boolean;
   t: (key: string) => string;
   locale: Locale;
   repairs: {
@@ -26,7 +29,8 @@ export function SpaceRepairs({
       {repairs.length === 0 ? <p className="small muted">{t("i_repair_none")}</p> : null}
       {repairs.map((repair) => {
         const cost = repair.final_cost ? moneyLabel(repair.final_cost, repair.currency, locale) : "";
-        const detail = [repair.vendor_name, cost].filter(Boolean).join(" · ");
+        const vendor = brandV3 ? displaySampleName(repair.vendor_name ?? "") || "—" : repair.vendor_name;
+        const detail = [vendor, cost].filter(Boolean).join(" · ");
         return (
           <div className="n" key={repair.id}>
             <Link href={`/m/tickets/${repair.id}`}>
