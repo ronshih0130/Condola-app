@@ -12,16 +12,18 @@ const contexts = new WeakMap<Ticket,Context>();
 const unavailable = () => new Error("Payment notification unavailable");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+const ownerDecision = (session: Session, action: PaymentCenterAction) => session.kind === "owner" && (action === "confirm" || action === "reject");
+
 type EntryState = Readonly<{role:"authenticated"|"service_role"|"connection_owner";jwt:string|null}>;
 
 /** Only these fixed private operations may temporarily return to the connection owner. */
-async function enter<T>(client:Client,ownerConfirm:Session|undefined,run:(state:EntryState)=>Promise<T>):Promise<T> {
+async function enter<T>(client:Client,ownerDecisionSession:Session|undefined,run:(state:EntryState)=>Promise<T>):Promise<T> {
   // B-010 ownerElevated runs under service_role, not authenticated. Admit only
-  // that owner-confirm bridge with its existing actor claim; never mint a JWT
+  // that owner-decision bridge with its existing actor claim; never mint a JWT
   // for it. The payment-specific authorization below still has to succeed.
   const state=(await client.query<{authenticated:boolean;owner:boolean;service:boolean;jwt:string|null}>(`SELECT current_user='authenticated' AS authenticated,current_user=session_user AS owner,current_user='service_role' AS service,current_setting('request.jwt.claim.sub',true) AS jwt`)).rows[0];
-  if (state.service && !ownerConfirm) throw unavailable();
-  if (ownerConfirm && state.jwt!==ownerConfirm.userId) throw unavailable();
+  if (state.service && !ownerDecisionSession) throw unavailable();
+  if (ownerDecisionSession && state.jwt!==ownerDecisionSession.userId) throw unavailable();
   if (!state.authenticated && !state.owner && !state.service) throw unavailable();
   const entry:EntryState={role:state.authenticated ? "authenticated" : state.service ? "service_role" : "connection_owner",jwt:state.jwt};
   let failed=false;
@@ -50,7 +52,7 @@ async function leave(client:Client,state:EntryState) {
   else await client.query("RESET ROLE");
 }
 async function authorize(client:Client,session:Session,leaseId:string,action:PaymentCenterAction,paymentId:string) {
-  if (session.kind==="owner" && action==="confirm") {
+  if (ownerDecision(session,action)) {
     if (session.role!==null || session.needsSandbox || !uuid.test(session.sessionId)) throw unavailable();
     // B-010 is the sole payment/collector authority, including on finalization.
     // B-028 already accepts the owner persona for live session, org and flag admission.
@@ -80,7 +82,7 @@ export async function beginPaymentCenter(client:Client,session:Session,input:{le
   if (!optedIn) return null;
   const present=(await client.query<{ok:boolean}>(`SELECT to_regprocedure('app.b017_resolve_key(uuid,uuid,text,uuid,uuid,uuid,text)') IS NOT NULL AS ok`)).rows[0].ok;
   if (!present) return null;
-  return enter(client,session.kind==="owner" && input.action==="confirm" ? session : undefined,async state => {
+  return enter(client,ownerDecision(session,input.action) ? session : undefined,async state => {
     await client.query("LOCK TABLE public.platform_settings IN SHARE MODE NOWAIT");
     await client.query(`SELECT id FROM public.organizations WHERE id=$1 FOR SHARE NOWAIT`,[session.orgId]);
     const enabled=(await client.query<{ok:boolean}>(`SELECT EXISTS(SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key='notification_center_v2' WHERE o.id=$1 AND o.feature_flags->'notification_center_v2'='true'::jsonb AND f.value->'enabled'='true'::jsonb AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) AS ok`,[session.orgId])).rows[0].ok;
@@ -110,7 +112,7 @@ export async function finalizePaymentCenter(client:Client,ticket:Ticket|null,sou
   if (!context || context.client!==client) throw unavailable();
   contexts.delete(ticket);
   const {session,leaseId,paymentId,kind,action}=context;
-  await enter(client,session.kind==="owner" && action==="confirm" ? session : undefined,async () => {
+  await enter(client,ownerDecision(session,action) ? session : undefined,async () => {
     await authorize(client,session,leaseId,action,paymentId);
     if (!context.fresh) return;
     // Locks and the DB source trigger bind the payer snapshot even when no tenant is eligible.

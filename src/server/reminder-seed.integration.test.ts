@@ -73,6 +73,8 @@ test("a synthetic schema-absence probe without event tables still resets",async(
     // Capability-absence compatibility, not a historical-upgrade claim. This
     // is the uniquely owned clone, never its shared source. New center children
     // must be absent before removing their referenced B010 event table.
+    // OWN-38-AC9: the immutable rejection attribution references the B010 source row.
+    await c.query(`DROP TABLE IF EXISTS app.b062_rejection_actors`);
     // B136's private source-ownership children reference the B010 source table.
     await c.query(`DROP TABLE IF EXISTS app.b136_rent_admissions,app.b136_rent_event_owners`);
     await c.query(`DROP TABLE IF EXISTS app.b037_event_marks,app.b037_rent_push_claims`);

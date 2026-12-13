@@ -41,7 +41,7 @@ export default async function EditRoomPage({
     spaceEditor(session, "room", id),
     listProperties(session),
     listOwners(session),
-    spaceRepairs(session, { roomId: id }),
+    spaceRepairs(session, { roomId: id }, v3),
   ]);
   if (!space) notFound();
   const propertyName = properties.find((property) => property.id === space.propertyId)?.name ?? "";
@@ -90,6 +90,7 @@ export default async function EditRoomPage({
         }}
       />
       <SpaceRepairs
+        brandV3={v3}
         t={t}
         locale={session.locale}
         repairs={repairs}

@@ -80,6 +80,8 @@ test("every error key has a translation, and an empty amount uses the amount sen
     table: "id_upload_slots",
     column: "ciphertext",
     message: "database error",
+    sqlstate: "23514",
+    errClass: "other",
   }]);
   assert.equal(JSON.stringify(lines).includes("A123456789"), false);
   const period = mapDbError(new Error('duplicate key value violates unique constraint "utility_allocation_runs_open_period_uidx"'));
@@ -103,6 +105,8 @@ test("every error key has a translation, and an empty amount uses the amount sen
   assert.deepEqual(logged, [["database failed", {
     key: "errors.generic",
     message: "database error",
+    sqlstate: null,
+    errClass: "Error",
   }]]);
 });
 
@@ -291,6 +295,8 @@ test("database errors log once with safe metadata and never log arbitrary messag
           table: "contacts",
           column: "email",
           message: "database error",
+          sqlstate: "23505",
+          errClass: asError ? "Error" : "other",
         }]);
         assert.deepEqual(mapped.cause, { code: "23505", constraint });
       }
@@ -308,7 +314,7 @@ test("database errors log once with safe metadata and never log arbitrary messag
       const mapped = mapDbError(new Error(message));
       assert.ok(mapped instanceof FlowError);
       assert.equal(mapped.key, key);
-      assert.deepEqual(errors, [["database failed", { key, message: "database error" }]]);
+      assert.deepEqual(errors, [["database failed", { key, message: "database error", sqlstate: null, errClass: "Error" }]]);
       assert.deepEqual(mapped.cause, {});
     }
   } finally {
@@ -329,6 +335,8 @@ test("plain-object tenant constraint messages preserve generic error mapping", (
     assert.deepEqual(lines, [["database failed", {
       key: "errors.generic",
       message: "database error",
+      sqlstate: null,
+      errClass: "other",
     }]]);
   } finally {
     console.error = original;
@@ -362,6 +370,8 @@ test("database metadata validators omit invalid fields instead of logging their 
       assert.deepEqual(lines, [["database failed", {
         key: "errors.generic",
         message: "database error",
+        sqlstate: null,
+        errClass: "other",
       }]]);
       assert.deepEqual(mapped.cause, {});
     }
@@ -381,6 +391,8 @@ test("database metadata validators omit invalid fields instead of logging their 
       table: "leases",
       column: "deposit",
       message: "database error",
+      sqlstate: "23514",
+      errClass: "other",
     }]]);
   } finally {
     console.error = original;
