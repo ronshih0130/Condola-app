@@ -4,7 +4,8 @@ import test from "node:test";
 import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
-import { ORG_ID, USERS } from "./ids";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { FlowError } from "./errors";
 import { generateStatement } from "./domain";
 import { statementPreview } from "./statement-preview";
 import { calculateStatement } from "./statement-calculation";
@@ -37,29 +38,38 @@ async function flag(key:string,on:boolean) {
     ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[key,on,ORG_ID]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($1::text,$2::boolean) WHERE id=$3`,[key,on,ORG_ID]);
 }
-async function fixture() {
-  const owner=(await db.query<{id:string}>(`INSERT INTO contacts(org_id,is_owner,display_name) VALUES($1,true,'CALC-1 owner') RETURNING id`,[ORG_ID])).rows[0].id;
+async function fixture(orgId = ORG_ID) {
+  const owner=(await db.query<{id:string}>(`INSERT INTO contacts(org_id,is_owner,display_name) VALUES($1,true,'CALC-1 owner') RETURNING id`,[orgId])).rows[0].id;
   const property=(await db.query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone)
-    VALUES($1,$2,'US','USD','America/Los_Angeles') RETURNING id`,[ORG_ID,randomUUID()])).rows[0].id;
-  await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2094-01-01')`,[ORG_ID,property,owner]);
-  const unit=(await db.query<{id:string}>(`INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'101') RETURNING id`,[ORG_ID,property])).rows[0].id;
+    VALUES($1,$2,'US','USD','America/Los_Angeles') RETURNING id`,[orgId,randomUUID()])).rows[0].id;
+  await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2094-01-01')`,[orgId,property,owner]);
+  const unit=(await db.query<{id:string}>(`INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'101') RETURNING id`,[orgId,property])).rows[0].id;
   const lease=(await db.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor,due_day)
-    VALUES($1,$2,$3,$3,'active','2094-01-01','USD',1000,1) RETURNING id`,[ORG_ID,property,unit])).rows[0].id;
-  return {owner,property,lease};
+    VALUES($1,$2,$3,$3,'active','2094-01-01','USD',1000,1) RETURNING id`,[orgId,property,unit])).rows[0].id;
+  return {orgId,owner,property,lease,actor:orgId === ORG_ID ? USERS.admin : USERS.coastAdmin};
 }
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 
-async function payment(f:Fixture,amount:string,isDeposit=false,electricity="0") {
+async function invoiceFor(f:Fixture,amount:string,electricity="0") {
+  const {orgId,actor} = f;
   const invoice=(await db.query<{id:string}>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,issue_date,due_date,period_start,period_end,status,source,created_by)
-    VALUES($1,$2,$3,$4,'USD','2095-01-01','2095-01-05','2095-01-01','2095-01-31','open','recurring',$5) RETURNING id`,[ORG_ID,f.property,f.lease,randomUUID(),USERS.admin])).rows[0].id;
+    VALUES($1,$2,$3,$4,'USD','2095-01-01','2095-01-05','2095-01-01','2095-01-31','open','recurring',$5) RETURNING id`,[orgId,f.property,f.lease,randomUUID(),actor])).rows[0].id;
   await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
-    VALUES($1,$2,1,'rent','CALC-1 rent',1,LEAST($3::numeric,999999999999),$3::bigint)`,[ORG_ID,invoice,(BigInt(amount)-BigInt(electricity)).toString()]);
+    VALUES($1,$2,1,'rent','CALC-1 rent',1,LEAST($3::numeric,999999999999),$3::bigint)`,[orgId,invoice,(BigInt(amount)-BigInt(electricity)).toString()]);
   if (BigInt(electricity)>BigInt(0)) await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
-    VALUES($1,$2,2,'utility','CALC-1b electricity',1,$3::numeric,$3::bigint)`,[ORG_ID,invoice,electricity]);
+    VALUES($1,$2,2,'utility','CALC-1b electricity',1,$3::numeric,$3::bigint)`,[orgId,invoice,electricity]);
+  return invoice;
+}
+async function allocate(f:Fixture,invoice:string,amount:string,paidOn:string,isDeposit=false,status="confirmed") {
+  const {orgId,actor} = f;
   const id=(await db.query<{id:string}>(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at,is_deposit)
-    VALUES($1,$2,$3,'USD',$4::bigint,'2095-01-10','bank_transfer','confirmed','manager_entry',$5,$5,now(),$6) RETURNING id`,[ORG_ID,f.property,f.lease,amount,USERS.admin,isDeposit])).rows[0].id;
-  await db.query(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor,created_by) VALUES($1,$2,$3,$4::bigint,$5)`,[ORG_ID,id,invoice,amount,USERS.admin]);
+    VALUES($1,$2,$3,'USD',$4::bigint,$5::date,'bank_transfer',$6::payment_status,'manager_entry',$7,
+      CASE WHEN $6='confirmed' THEN $7::uuid END,CASE WHEN $6='confirmed' THEN now() END,$8) RETURNING id`,[orgId,f.property,f.lease,amount,paidOn,status,actor,isDeposit])).rows[0].id;
+  await db.query(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor,created_by) VALUES($1,$2,$3,$4::bigint,$5)`,[orgId,id,invoice,amount,actor]);
   return id;
+}
+async function payment(f:Fixture,amount:string,isDeposit=false,electricity="0") {
+  return allocate(f,await invoiceFor(f,amount,electricity),amount,"2095-01-10",isDeposit);
 }
 async function fee(f:Fixture) {
   const id=(await db.query<{id:string}>(`INSERT INTO fee_rules(org_id,name,purpose,kind,currency,percent_bp)
@@ -131,6 +141,96 @@ async function verifyUnchangedVersion(f:Fixture,previewEnabled:boolean,expected:
   const nextId=await issue(f,nextMonth,previewEnabled);
   assert.equal((await stored(nextId)).opening,original.closing);
 }
+
+test("B-014 / MGT-25: prior-month owner receipt limits this month's company rent, fee, issued lines and correction",async()=>{
+  await flag("billing_previews",true);
+  await flag("owner_net_ledger",false);
+  const f=await fixture(), invoice=await invoiceFor(f,"1200","200");
+  await fee(f);
+  const earlier=await allocate(f,invoice,"800","2095-01-31");
+  await db.query(`INSERT INTO app.b010_payment_confirmations(org_id,payment_id,actor_user_id,confirmed_via,source,from_status,to_status)
+    VALUES($1,$2,$3,'owner_direct','fixture','submitted','confirmed')`,[ORG_ID,earlier,USERS.admin]);
+  const current=await allocate(f,invoice,"250","2095-02-01");
+  const jan=await calculateStatement(db,ORG_ID,f.owner,month);
+  assert.deepEqual([jan.rent,jan.directRent,jan.fee],[BigInt(0),BigInt(800),BigInt(80)]);
+  const preview=await statementPreview(manager,f.owner,nextMonth);
+  assert.ok(preview);
+  assert.deepEqual(preview.payments.map(p=>p.id),[current]);
+  assert.equal(preview.payments[0].allocations[0].prior_minor,"800");
+  assert.deepEqual([preview.rent,preview.propertyAmounts[0].utility,preview.fee,preview.closing],
+    [BigInt(200),BigInt(50),BigInt(20),"230"]);
+
+  // No allocation, invoice or selected payment changes. The earlier ordering
+  // key alone must make this preview stale, even though the offset is still 800.
+  await db.query(`UPDATE payments SET confirmed_at=confirmed_at+interval '1 microsecond'
+    WHERE org_id=$1 AND id=$2`,[ORG_ID,earlier]);
+  await assert.rejects(generateStatement(staff,{ownerContactId:f.owner,month:nextMonth,previewFingerprint:preview.fingerprint}),
+    (e:unknown)=>e instanceof FlowError && e.key==="errors.statementPreviewChanged");
+  const id=await issue(f,nextMonth,true);
+  assert.deepEqual(await stored(id),{opening:"0",rent:"200",other:"50",fee:"20",expenses:"0",payouts:"0",closing:"230"});
+  const lines=await db.query(`SELECT line_type,amount_minor::text AS amount FROM owner_statement_lines
+    WHERE org_id=$1 AND statement_id=$2 AND line_type IN ('rent','other_income')`,[ORG_ID,id]);
+  assert.deepEqual(Object.fromEntries(lines.rows.map(l=>[l.line_type,l.amount])),{rent:"200",other_income:"50"});
+  await flag("owner_net_ledger",true);
+  const version=await recordStatementVersion(staff,{statementId:id,requestId:randomUUID(),reason:"Verify split receipt"});
+  assert.equal(version.state,"recorded");
+  const snapshot=(await ownerNetLedgerView(staff,id))?.latest?.snapshot;
+  assert.ok(snapshot);
+  assert.deepEqual([snapshot.company_rent_minor,snapshot.other_income_minor,snapshot.management_fee_minor],["200","50","20"]);
+});
+
+test("B-014: reversed, submitted and deposit-marked allocations leave rent available",async()=>{
+  const f=await fixture(), invoice=await invoiceFor(f,"1200","200");
+  const earlier=await allocate(f,invoice,"800","2095-01-10");
+  await allocate(f,invoice,"250","2095-02-02");
+  assert.equal((await calculateStatement(db,ORG_ID,f.owner,nextMonth)).rent,BigInt(200));
+  await db.query("UPDATE payments SET status='reversed' WHERE org_id=$1 AND id=$2",[ORG_ID,earlier]);
+  await allocate(f,invoice,"800","2095-01-11",false,"submitted");
+  const deposit=await allocate(f,invoice,"800","2095-01-12",true);
+  const jan=await calculateStatement(db,ORG_ID,f.owner,month);
+  assert.deepEqual(jan.payments.map(p=>p.id),[deposit]);
+  assert.equal(jan.payments[0].allocations[0].attributed.deposit,BigInt(800));
+  const feb=await calculateStatement(db,ORG_ID,f.owner,nextMonth);
+  assert.equal(feb.payments[0].allocations[0].prior_minor,"0");
+  assert.deepEqual([feb.rent,feb.other],[BigInt(250),BigInt(0)]);
+});
+
+test("B-014: same-day confirmation time precedes payment ID, including microsecond ties",async()=>{
+  const f=await fixture(), invoice=await invoiceFor(f,"1200","200");
+  const ids=[await allocate(f,invoice,"600","2095-01-10"),await allocate(f,invoice,"600","2095-01-10")].sort();
+  for (const tied of [false,true]) {
+    await db.query(`UPDATE payments SET confirmed_at=timestamptz '2095-01-10 12:00:00Z'
+      + CASE WHEN id=$3 AND NOT $4::boolean THEN interval '1 microsecond' ELSE interval '0' END
+      WHERE org_id=$1 AND id=ANY($2::uuid[])`,[ORG_ID,ids,ids[0],tied]);
+    const calc=await calculateStatement(db,ORG_ID,f.owner,month);
+    assert.deepEqual(calc.payments.map(p=>p.id),ids);
+    assert.deepEqual(calc.payments.map(p=>p.allocations[0].attributed.rent),
+      tied ? [BigInt(600),BigInt(400)] : [BigInt(400),BigInt(600)]);
+  }
+});
+
+test("B-014: foreign allocations affect neither prior consumption nor the fingerprint, anonymous reads denied",async()=>{
+  await flag("billing_previews",true);
+  const f=await fixture(), invoice=await invoiceFor(f,"1200","200");
+  const current=await allocate(f,invoice,"250","2095-02-01");
+  const before=await calculateStatement(db,ORG_ID,f.owner,nextMonth);
+  const foreign=await fixture(ORG2_ID), otherInvoice=await invoiceFor(foreign,"1200","200");
+  await allocate(foreign,otherInvoice,"800","2095-01-31");
+  await allocate(foreign,otherInvoice,"250","2095-02-01");
+  const after=await statementPreview(staff,f.owner,nextMonth);
+  assert.ok(after);
+  assert.equal(after.fingerprint,before.fingerprint);
+  assert.deepEqual(after.payments.map(p=>p.id),[current]);
+  assert.equal(after.rent,BigInt(250));
+  await assert.rejects(statementPreview(staff,foreign.owner,nextMonth),
+    (e:unknown)=>e instanceof FlowError && e.key==="errors.notFound");
+  await db.query("BEGIN READ ONLY");
+  try {
+    await db.query("SET LOCAL ROLE anon");
+    await assert.rejects(calculateStatement(db,ORG_ID,f.owner,nextMonth),
+      (e:unknown)=>(e as {code?:string}).code==="42501");
+  } finally { await db.query("ROLLBACK"); }
+});
 
 for (const previewEnabled of [false,true]) {
   const mode=previewEnabled ? "ON" : "OFF";
