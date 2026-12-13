@@ -25,8 +25,8 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     const expected = [...new Set([...changed, ...untracked])];
     const recorded = [...manifest.matchAll(/^\| ([^|]+\.sql) \|/gm)].map((match) => match[1]);
     assert.deepEqual([...recorded].sort(), [...expected].sort());
-    assert.match(manifest, /^\| 20261229130000_calc_s1_statement_offsets\.sql \| A \| no \|/m);
-    assert.match(manifest, /^\| 20261229140000_calc_s1_payment_allocations_invoice_idx\.sql \| A \| yes \|/m);
+    assert.match(manifest, /^\| 20261231100000_calc_s1_statement_offsets\.sql \| A \| no \|/m);
+    assert.match(manifest, /^\| 20261231110000_calc_s1_payment_allocations_invoice_idx\.sql \| A \| yes \|/m);
     const copied = readdirSync(out).filter((name) => name.endsWith(".sql"));
     assert.deepEqual([...copied].sort(), [...expected].sort());
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {

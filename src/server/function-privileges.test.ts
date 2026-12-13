@@ -10,7 +10,7 @@ function read(path: string) {
 }
 
 test("CALC-S1 / MGT-62: private history has just one staff-scoped, current-version reader", () => {
-  const sql = read("supabase/migrations/20261229130000_calc_s1_statement_offsets.sql");
+  const sql = read("supabase/migrations/20261231100000_calc_s1_statement_offsets.sql");
   assert.match(sql, /ALTER TABLE app\.owner_statement_offsets ENABLE ROW LEVEL SECURITY/);
   assert.match(sql, /REVOKE ALL ON app\.owner_statement_offsets FROM PUBLIC, anon, authenticated, service_role/);
   // Spec-Change: CALC-S1 / MGT-62, CoS decision A (12/12). Missing history must raise.
