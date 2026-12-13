@@ -136,6 +136,7 @@ const STATEMENT_COPY_KEYS = [
   "i_fee",
   "i_expenses",
   "i_payouts",
+  "i_stmt_direct_rent",
   "i_closing",
   "i_net_owner",
   "i_actor",
@@ -184,7 +185,11 @@ test("owner statements say 已繳租金 and not 已收租金", () => {
   assert.match(zh.i_stmt_negative, /本期支出與撥付高於已登記租金，屋主淨額為 \{amount\}/);
   const en = catalog("app", "en");
   assert.match(en.i_stmt_negative, /Expenses and payouts this period are higher than recorded rent, so the owner net is \{amount\}/);
-  assert.equal(en.i_payouts, "Payouts");
+  // Spec-Change: Design 2026-12-10 R1-STMT :149/:150/:209
+  assert.equal(zh.i_payouts, "公司已匯給屋主");
+  assert.equal(zh.i_stmt_direct_rent, "屋主直收");
+  assert.equal(en.i_payouts, "Recorded company-to-owner transfers");
+  assert.equal(en.i_stmt_direct_rent, "Rent paid directly to the owner (shown only)");
   assert.equal(zh.i_rent_received, "已繳租金");
 
   const oldPhrase = "已收" + "租金";

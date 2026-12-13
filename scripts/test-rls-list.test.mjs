@@ -37,7 +37,7 @@ test("test:rls (including b021-base) lists each existing test file exactly once"
   }
 });
 
-test("list validation is deterministic and rejects duplicate, missing and unregistered paths", async () => {
+test("lists explicit entries before auto-collected tests and rejects duplicate, missing or invalid entries", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -53,7 +53,13 @@ test("list validation is deterministic and rejects duplicate, missing and unregi
   try {
     write("scripts/special.test.mjs");
     write("src/special.test.ts");
-    write("package.json", JSON.stringify({ scripts: { specialty: "tsx --test src/special.test.ts scripts/special.test.mjs" } }));
+    const worker = "src/server/id-worker.integration.test.ts";
+    write(worker);
+    write("package.json", JSON.stringify({ scripts: {
+      specialty: "tsx --test src/special.test.ts scripts/special.test.mjs",
+      "test:worker": `tsx --test ${worker}`,
+    } }));
+    write("tests/lists/not-in-ci.txt");
     const real = listSuite("unit");
     for (const [i, { prefix }] of real.entries()) {
       const file = `src/u${i}.test.ts`;
@@ -67,14 +73,18 @@ test("list validation is deterministic and rejects duplicate, missing and unregi
     write("src/first.test.ts");
     const extra = "tests/lists/unit/01/001-pr.txt";
     write(extra, "tsx --test --test-force-exit\nsrc/first.test.ts\n");
-    assert.deepEqual(loadTestLists(fixture).unit[0].files, ["src/first.test.ts", "src/u0.test.ts"]);
+    assert.deepEqual(loadTestLists(fixture).unit[0].files, [
+      "src/first.test.ts", "src/u0.test.ts", "scripts/special.test.mjs", "src/special.test.ts",
+    ]);
     write(extra, "tsx --test --test-force-exit\nsrc/u0.test.ts\n");
     assert.throws(() => loadTestLists(fixture), /Duplicate test file: src\/u0/);
     write(extra, "tsx --test --test-force-exit\nsrc/missing.test.ts\n");
     assert.throws(() => loadTestLists(fixture), /Missing test file: src\/missing/);
     write(extra, "tsx --test --test-force-exit\nsrc/first.test.ts\n");
-    write("scripts/unregistered.test.mjs");
-    assert.throws(() => loadTestLists(fixture), /Unregistered tests:.*\nscripts\/unregistered.test.mjs/);
+    write("scripts/auto-collected.test.mjs");
+    assert.deepEqual(loadTestLists(fixture).unit[0].files, [
+      "src/first.test.ts", "src/u0.test.ts", "scripts/auto-collected.test.mjs", "scripts/special.test.mjs", "src/special.test.ts",
+    ]);
     write(extra, "node --test\nsrc/first.test.ts\n");
     assert.throws(() => loadTestLists(fixture), /Invalid prefix/);
   } finally {

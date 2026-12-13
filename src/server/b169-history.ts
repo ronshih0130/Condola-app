@@ -17,7 +17,9 @@ import { screenshotListed, screenshotsEnabledForOrg } from "./b086-screenshots";
  */
 export type RejectedHistoryLine = { id: string; tenant: string | null; amountMinor: string; currency: string; at: string; reason: string;
   /** R10-PAY-SHOT-HIST / MGT-156-AC6: this viewer may see the report's screenshot (B-086 'history' rules). */
-  screenshot?: boolean };
+  screenshot?: boolean;
+  /** OWN-38-AC9: role captured at the decision, not the actor's current role. */
+  actor?: { role: "admin" | "manager" | "accountant" | "owner"; name: string } };
 export type RejectedHistory = { state: "forbidden" | "unavailable" } | { state: "ready"; lines: RejectedHistoryLine[] };
 export const REJECTED_HISTORY_LIMIT = 20;
 
@@ -41,7 +43,19 @@ export async function rejectedReportHistory(input: Session, leaseId: string, mon
     if (!isUuid(leaseId) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { state: "ready", lines: [] };
     const lines = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", async () => {
       await client.query("SET LOCAL statement_timeout = '2s'");
-      return (await client.query<RejectedHistoryLine>(REJECTED_HISTORY_SQL, [session.orgId, leaseId, `${month}-01`, REJECTED_HISTORY_LIMIT])).rows;
+      const rows = (await client.query<RejectedHistoryLine>(REJECTED_HISTORY_SQL, [session.orgId, leaseId, `${month}-01`, REJECTED_HISTORY_LIMIT])).rows;
+      if (rows.length && (await client.query<{present:boolean}>("SELECT to_regprocedure('app.b062_rejected_actors(uuid,text,uuid[])') IS NOT NULL AS present")).rows[0]?.present === true) {
+        // The private gateway reads only flag metadata while OFF and performs
+        // its own staff/effective permission check before reading attribution.
+        const actors = (await client.query<{payment_id:string;actor_role:NonNullable<RejectedHistoryLine["actor"]>["role"];actor_name:string|null}>(
+          "SELECT payment_id::text,actor_role,actor_name FROM app.b062_rejected_actors($1,$2,$3)",
+          [session.orgId,session.environment,rows.map(row => row.id)])).rows;
+        for (const row of rows) {
+          const actor=actors.find(a => a.payment_id===row.id);
+          if (actor?.actor_name) row.actor={role:actor.actor_role,name:actor.actor_name};
+        }
+      }
+      return rows;
     }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
     // The screenshot (MGT-156-AC6: a rejected report keeps its image) only while tenant_payment_screenshots is ON, under
     // B-086's own read rules; a failed check shows the entry without it.

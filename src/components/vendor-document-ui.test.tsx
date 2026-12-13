@@ -58,8 +58,12 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     assert.equal(page.split(before).length, 2, 'exact v3 change occurs once');
     page = page.replace(before, after);
   }
+  // Spec-Change: screens.md row 989 (RM-REOPEN, MGT-146-AC5, CoS 2026-12-10): exact v3-only reopen entry.
   // Every other byte must still match the original baseline; the exact added reader short-circuits on OFF.
   for (const addition of [
+    'import { loadStaffReopenOffer } from "@/server/b097-vendor-close";\nimport { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";\n',
+    '  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;\n',
+    '        {reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={session.locale} offer={reopenOffer} /> : null}\n',
     'import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";\n',
     '  const assignedVendorName = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null;\n',
     "import { TicketVisitCard } from \"@/components/v3/m/tickets/ticket-visit\";\nimport { vendorVisitCopy } from \"@/i18n/lanes/brand-v3-vendor-visit\";\nimport { loadStaffVisit } from \"@/server/b095-vendor-visit\";\n",

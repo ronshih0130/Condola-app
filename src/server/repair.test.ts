@@ -368,9 +368,10 @@ test("the repair migration follows 20261023090000 and posts only a draft link", 
   assert.match(photoRoute, /return ticketPhotoResponse\(\(\) => openTicketPhoto\(session, id\)\)/);
   assert.doesNotMatch(photoRoute, /photo\.bytes/);
   assert.equal(existsSync(new URL("../app/api/tickets/photos/route.ts", import.meta.url)), false);
-  const domain = readFileSync(new URL("./domain.ts", import.meta.url), "utf8");
+  // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
+  const calculator = readFileSync(new URL("./statement-calculation.ts", import.meta.url), "utf8");
   const expenses = readFileSync(new URL("./expenses.ts", import.meta.url), "utf8");
-  assert.match(domain, /STATEMENT_EXPENSE_SQL/);
+  assert.match(calculator, /FROM expenses WHERE [^`]*\$\{STATEMENT_EXPENSE_SQL\}/);
   assert.match(expenses, /status IN \('approved','posted'\)/);
   assert.match(expenses, /u\.label \|\| ' · ' \|\| rm\.label/);
   assert.match(expenses, /LEFT JOIN rooms rm ON rm\.id = t\.room_id/);

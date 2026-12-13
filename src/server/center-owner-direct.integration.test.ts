@@ -7,9 +7,10 @@ import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { centerSessionItems, centerSessionOpen } from "./notification-center";
 import { beginPaymentCenter, finalizePaymentCenter } from "./payment-center-events";
-import { emitPaymentResult, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
+import { emitPaymentResult, emitQuietPaymentRejection, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -352,6 +353,50 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
       const management = await submitted();
       await confirmPayment(staff,management);
       await checkConfirmed(management,staff,"management",null,"staff_ui");
+    });
+    await t.test("OWN-38-AC9: M176 collecting owner quiet reject restores role at both center gates; other owner, co-owner and tenant denied", async () => {
+      await setOwnerPaymentFlags(c,true);
+      const nonCollecting=await syntheticOwner(c);
+      await assignOwner(property,nonCollecting.contact);
+      await selectOwnerAccount(c,ORG_ID,property,lease,ownerContact);
+      const id=await submitted();
+      const before=await snapshot(id);
+      // Authenticate for the center ticket and the Q508 emitter. Only the
+      // submitted payment mutation runs in the existing elevated savepoint.
+      await withAuthenticatedCenterTransaction(owner,async()=>{
+        assert.equal(await currentRole(c),"authenticated");
+        const ticket=await beginPaymentCenter(c,owner,{leaseId:lease,paymentId:id,action:"reject"});
+        assert.ok(ticket);
+        assert.equal(await currentRole(c),"authenticated");
+        await ownerElevated(c,owner,async scoped=>{
+          assert.equal(await currentRole(scoped),"service_role");
+          assert.equal((await scoped.query("UPDATE public.payments SET status='rejected',rejected_reason='Synthetic' WHERE id=$1 AND org_id=$2 AND status='submitted'",[id,ORG_ID])).rowCount,1);
+        });
+        assert.equal(await currentRole(c),"authenticated");
+        const source=await emitQuietPaymentRejection(c,ORG_ID,id);
+        assert.equal(await currentRole(c),"authenticated");
+        await finalizePaymentCenter(c,ticket,source);
+        assert.equal(await currentRole(c),"authenticated");
+        // Existing helper rolls back the test; observe the center result in
+        // the same transaction before rollback, not merely its return value.
+        await c.query("RESET ROLE");
+        const rows=await center(id);
+        assert.equal(rows.length,1);
+        assert.equal(rows[0].kind,"payment_rejected");
+        assert.equal(rows[0].actor_id,owner.userId);
+        assert.equal(rows[0].principal_user_id,tenant.userId);
+        assert.deepEqual(await delivery(id),[]);
+        assert.deepEqual(await handoff(id),[]);
+      });
+      assert.deepEqual(await snapshot(id),before);
+      for (const actor of [otherOwner,nonCollecting.session,tenant]) {
+        const rejected=await submitted(), prior=await snapshot(rejected);
+        await withOwnerCenterTransaction(actor,async scoped=>{
+          await assertGateDenied(scoped,"service_role",()=>beginPaymentCenter(scoped,actor,{leaseId:lease,paymentId:rejected,action:"reject"}));
+          assert.equal(await currentRole(scoped),"service_role");
+        });
+        assert.deepEqual(await snapshot(rejected),prior);
+      }
     });
   } finally {
     await c.end();
