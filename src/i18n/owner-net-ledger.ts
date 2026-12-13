@@ -1,5 +1,8 @@
+import { makeT } from "./index";
+
 export type OwnerNetLedgerCopy = ReturnType<typeof ownerNetLedgerCopy>;
 export function ownerNetLedgerCopy(locale: string) {
+  const label = makeT(locale === 'zh-TW' ? 'zh-TW' : 'en');
   return locale === 'zh-TW' ? {
     title: '淨額帳與報表版本',
     latest: '目前版本',
@@ -11,12 +14,12 @@ export function ownerNetLedgerCopy(locale: string) {
     lines: {
       opening: '期初餘額',
       company_rent: '經管理公司繳款的租金',
-      direct_rent: '租客直接繳給屋主的租金（僅列示）',
+      direct_rent: label("i_stmt_direct_rent"),
       other_income: '水電與其他費用',
       management_fee: '管理費',
       expenses: '代墊與支出',
       prepay_draws: '預付抵用（預留，尚未啟用）',
-      payouts: '已記錄的管理公司對屋主轉帳',
+      payouts: label("i_payouts"),
       closing: '期末餘額',
     } as Record<string, string>,
     net: '本期淨額',
@@ -52,12 +55,12 @@ export function ownerNetLedgerCopy(locale: string) {
     lines: {
       opening: 'Opening balance',
       company_rent: 'Rent paid through the management company',
-      direct_rent: 'Rent paid directly to the owner (shown only)',
+      direct_rent: label("i_stmt_direct_rent"),
       other_income: 'Utilities and other charges',
       management_fee: 'Management fee',
       expenses: 'Advances and expenses',
       prepay_draws: 'Prepayment used (reserved, not active)',
-      payouts: 'Recorded company-to-owner transfers',
+      payouts: label("i_payouts"),
       closing: 'Closing balance',
     } as Record<string, string>,
     net: 'Net for the period',

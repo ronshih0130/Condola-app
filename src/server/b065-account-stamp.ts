@@ -51,7 +51,10 @@ export async function generateAccountStamp(admitted: AdmittedAccountStamp, reque
     const view = current.view;
     const presentation = accountStampPresentation(view);
     if (presentation.state === "hidden") return conflict;
-    if (presentation.state === "error") { console.error({ event: "b065_stamp_route", stage: "presentation", cls: "stored_art_invalid", status: 503 }); return unavailable; }
+    if (presentation.state === "error") {
+      console.error({ event: "b065_stamp_route", stage: "presentation", cls: "stored_art_invalid", status: 503, sqlstate: null, errClass: "other" });
+      return unavailable;
+    }
     if (!view.inputsFit || !view.inputs || !view.inputsSha256 || !/^[a-f0-9]{64}$/.test(view.inputsSha256)) return invalid;
     let result: StampWriteResult;
     let stage: "generate" | "save" = "generate";
@@ -66,7 +69,10 @@ export async function generateAccountStamp(admitted: AdmittedAccountStamp, reque
     }
     if (result.status === "recorded" || result.status === "unchanged") return { http: 200, status: result.status };
     if (result.status === "rejected_invalid") return invalid;
-    if (result.status === "busy") { console.error({ event: "b065_stamp_route", stage: "save", cls: "busy", status: 503 }); return unavailable; }
+    if (result.status === "busy") {
+      console.error({ event: "b065_stamp_route", stage: "save", cls: "busy", status: 503, sqlstate: null, errClass: "other" });
+      return unavailable;
+    }
     if (result.status !== "rejected_stale" || attempt !== 0) return conflict;
     // Same request and cookie/account admission; re-read canonical inputs, not client inputs. P3 uploaded writing remains absent.
     let refreshed: AdmittedAccountStamp | null;

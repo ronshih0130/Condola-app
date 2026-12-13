@@ -58,7 +58,8 @@ export function TicketRelayV3({ relay, place, item, locale }: {
     const r = relay.relay;
     if (r.lead) lead = c.lead[r.lead.kind].replace("{name}", r.lead.name);
     if (r.nodes) {
-      const who = r.now ? r.now.you ? c.you : `${brandV3Copy(locale)[r.now.party]}${r.now.name ?? ""}` : "";
+      const name = r.now?.name === "—" ? "" : r.now?.name ?? "";
+      const who = r.now ? r.now.you ? c.you : `${brandV3Copy(locale)[r.now.party]}${name}` : "";
       const label = r.now ? c.progressNow.replace("{who}", who).replace("{step}", c.steps[r.now.step]) : c.progress;
       card = <>
         <RelayRail nodes={r.nodes} end={r.end} label={label} locale={locale} />

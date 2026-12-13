@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as i18n from "../i18n";
+import * as repairsOps from "../i18n/lanes/brand-v3-repairs-ops";
+import * as repairLabels from "../lib/repair-labels";
+import * as sampleName from "../sample-name";
+import * as perms from "./perms";
+import * as repairRules from "./repair-rules";
+import * as listSearch from "./list-search";
+import type { Session } from "./types";
+
+const requireHere = createRequire(import.meta.url);
+const pageSource = readFileSync(new URL("../app/m/tickets/[id]/page.tsx", import.meta.url), "utf8");
+const compiled = ts.transpileModule(pageSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+const ticketId = "00000000-0000-4000-8000-0000000000c1";
+const session: Session = {
+  kind: "staff", role: "manager", orgId: ticketId, liveOrgId: ticketId, userId: ticketId, sessionId: ticketId,
+  environment: "live", name: "Fixture", email: "", locale: "zh-TW", calendar: "gregorian", leaseId: null,
+};
+const stale = "Stale Vendor Text";
+const omit = () => null;
+
+async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
+  const mocks: Record<string, unknown> = {
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "next/headers": { headers: async () => new Headers() },
+    "next/navigation": { notFound: () => assert.fail("ticket should exist") },
+    "next/link": { __esModule: true, default: omit },
+    "@/i18n": i18n,
+    "@/i18n/lanes/brand-v3-repairs-ops": repairsOps,
+    "@/lib/repair-labels": repairLabels,
+    "@/server/repair-rules": repairRules,
+    "@/server/perms": perms,
+    "@/server/actions": { actionSaveRepair: async () => {} },
+    "@/server/queries": { ticketDetail: async () => ({
+      ticket: {
+        id: ticketId, number: "1", title: "Repair", place: "Fixture", property_name: "Fixture",
+        property_id: ticketId, category: "other", property_currency: "TWD", status: "open",
+        vendor_name: stale, assigned_vendor_name: assignedVendorName, cost_bearer: "undecided",
+      },
+      comments: [], photos: [], hiddenPhotoCount: 0,
+    }) },
+    "@/server/sandbox-data": sampleName,
+    "@/server/session": { getSession: async () => session },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async () => brandV3 },
+    "@/server/vendor-repair": { loadVendorDispatch: async () => null },
+    "@/server/upload-recovery": { ticketPhotoRecovery: async () => null },
+    "@/server/b3-ticket-relay": { loadTicketRelay: async () => ({ state: "unavailable" }) },
+    "@/server/b095-vendor-visit": { loadStaffVisit: async () => null },
+    "@/server/gs32-vendor-docs": { loadTicketDocuments: async () => null },
+    "@/server/b066-estimate-versions": { loadTicketEstimatesV3: async () => null },
+    "@/server/b119-vendor-acceptance": { loadProxyAcceptanceContext: async () => null },
+    "@/i18n/lanes/brand-v3-vendor-visit": {},
+    "@/components/repair-thread": { RepairThread: omit },
+    "@/components/vendor-dispatch": { VendorDispatch: omit },
+    "@/components/ui": { ErrorBanner: omit, PageHeader: omit, statusKey: () => "i_status" },
+    "./approval-panel": { ApprovalPanel: omit },
+    "@/components/v3/m/tickets/ticket-relay": { TicketRelayV3: omit },
+    "@/components/v3/m/tickets/ticket-documents": { TicketDocumentsV3: omit },
+    "@/components/v3/m/tickets/ticket-estimates": { TicketEstimatesV3: omit },
+    "@/components/v3/m/tickets/ticket-visit": { TicketVisitCard: omit },
+    "@/components/v3/m/tickets/vendor-acceptance-host": { VendorAcceptanceHost: omit },
+  };
+  const exports = {} as { default: typeof import("../app/m/tickets/[id]/page").default };
+  new Function("require", "exports", compiled)((name: string) => {
+    if (name === "react/jsx-runtime") return requireHere(name);
+    assert.ok(name in mocks, `Missing mock for ${name}`);
+    return mocks[name];
+  }, exports);
+  const page: ReactElement = await exports.default({
+    params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}),
+  });
+  const form = renderToStaticMarkup(page).match(/<form[^>]*data-testid="repair-record"[^>]*>[\s\S]*?<\/form>/)?.[0];
+  assert.ok(form, "expected the repair record form");
+  return form;
+}
+
+test("MGT-150: v3 shows the assigned name or dash and submits no vendorName", async () => {
+  for (const vendor of ["Assigned Vendor", null]) {
+    const form = await renderPage(true, vendor);
+    assert.match(form, /目前處理人/);
+    assert.ok(form.includes(`>${vendor ?? "—"}</output>`));
+    assert.doesNotMatch(form, /Stale Vendor Text|name="vendorName"|data-testid="repair-vendor"/);
+  }
+});
+
+test("MGT-150: v2 still posts the editable free-text value", async () => {
+  const form = await renderPage(false, "Assigned Vendor");
+  const input = form.match(/<input[^>]*name="vendorName"[^>]*>/)?.[0];
+  assert.ok(input);
+  assert.match(input, /data-testid="repair-vendor"/);
+  assert.match(input, /value="Stale Vendor Text"/);
+  assert.doesNotMatch(input, /disabled|readonly/);
+  assert.doesNotMatch(form, /Assigned Vendor|目前處理人/);
+});
+
+function loadSource<T>(file: string, mocks: Record<string, unknown>): T {
+  const source = readFileSync(file, "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports = {};
+  new Function("require", "exports", outputText)((name: string) => {
+    if (name === "react/jsx-runtime") return requireHere(name);
+    assert.ok(name in mocks, `Missing mock for ${name}`);
+    return mocks[name];
+  }, exports);
+  return exports as T;
+}
+
+test("repair list and history readers project the contact only on v3 and scope the join to the ticket org", async () => {
+  const statements: { sql: string; args: unknown[] }[] = [];
+  const scope = {
+    guardEffectiveSession: async (session: Session) => session,
+    effectiveReadOptions: () => ({}),
+    withEffectiveReadAuthority: async (_client: unknown, _session: Session, _permission: string, read: () => unknown) => read(),
+    customRolesAdmitted: () => false,
+  };
+  const queries = loadSource<typeof import("./queries")>("src/server/queries.ts", {
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
+    "./list-search": listSearch, "./money": {}, "./errors": {}, "./tenant-signed-pdf-rules": {},
+    "./b017-custom-role-governance": scope, "@/server/b017-custom-role-governance": scope,
+    "./org-guard": { requireOrgScope: () => ({ orgId: session.orgId }) },
+    "./db": {
+      tx: async (_user: string, read: (client: unknown) => unknown) => read({}),
+      maybe: async (_client: unknown, sql: string, args: unknown[]) => {
+        if (sql.includes("FROM maintenance_tickets t")) statements.push({ sql, args });
+        return sql.includes("FROM properties WHERE") ? { id: ticketId } : null;
+      },
+      many: async (_client: unknown, sql: string, args: unknown[]) => {
+        if (sql.includes("FROM maintenance_tickets t")) statements.push({ sql, args });
+        return [];
+      },
+    },
+  });
+  for (const brandV3 of [false, true]) {
+    statements.length = 0;
+    await queries.propertyDetail(session, ticketId, brandV3);
+    await queries.listTickets(session, { propertyId: ticketId }, brandV3);
+    await queries.spaceRepairs(session, { roomId: ticketId }, brandV3);
+    await queries.spaceRepairs(session, { unitId: ticketId }, brandV3);
+    assert.equal(statements.length, 4);
+    assert.deepEqual(statements.map(({ args }) => args), [
+      brandV3 ? [ticketId, session.orgId] : [ticketId],
+      [session.orgId, ticketId, null, null], [session.orgId, ticketId, null], [session.orgId, null, ticketId],
+    ]);
+    for (const { sql } of statements) {
+      if (brandV3) {
+        assert.match(sql, /vc\.display_name AS vendor_name/);
+        assert.match(sql, /LEFT JOIN contacts vc ON vc\.org_id = t\.org_id AND vc\.id = t\.assigned_vendor_contact_id/);
+        assert.doesNotMatch(sql, /t\.vendor_name/);
+      } else {
+        assert.match(sql, /t\.vendor_name/);
+        assert.doesNotMatch(sql, /assigned_vendor_contact_id/);
+      }
+    }
+    if (brandV3) assert.match(statements[0].sql, /WHERE t\.property_id = \$1 AND t\.org_id = \$2/);
+  }
+
+  statements.length = 0;
+  await queries.ticketDetail(session, ticketId);
+  await queries.ticketDetail(session, ticketId, true);
+  const baseline: { "ticket-detail": string[] } = JSON.parse(readFileSync(new URL("./fixtures/b031-upload-off-sql.json", import.meta.url), "utf8"));
+  assert.equal(statements[0].sql, baseline["ticket-detail"].find(sql => sql.includes("FROM maintenance_tickets t")));
+  assert.match(statements[1].sql, /vc\.display_name AS assigned_vendor_name/);
+  assert.match(statements[1].sql, /vc\.org_id = t\.org_id AND vc\.id = t\.assigned_vendor_contact_id/);
+  assert.doesNotMatch(statements[1].sql, /t\.vendor_name/);
+});
+
+test("room and whole-unit repair histories show the assigned contact or dash only on v3", async () => {
+  const link = { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => createElement("a", { href }, children) };
+  const format = { moneyLabel: () => "NT$100" };
+  const history = loadSource<typeof import("../components/space-repairs")>("src/components/space-repairs.tsx", {
+    "next/link": link, "@/server/format": format, "@/sample-name": sampleName,
+  });
+  for (const [kind, target] of [["room", { roomId: ticketId }], ["whole", { unitId: ticketId }]] as const) {
+    for (const [v3, assigned] of [[false, "Assigned contact"], [true, "Assigned contact"], [true, null]] as const) {
+      const route = loadSource<typeof import("../app/m/units/room/[id]/page")>(`src/app/m/units/${kind}/[id]/page.tsx`, {
+        "@/server/room-invite": { roomInviteEnabledForOrg: async () => false },
+        "@/server/b3-property": {}, "@/server/mgt172-room-rows": {}, "@/components/v3/m/properties/room-rows": {},
+        "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+        "@/components/v3/m/archive/controls": { ArchiveEntryV3: omit },
+        "@/server/record-archive": { archiveScope: omit, archiveView: async () => ({ state: "ready", observed: { inherited: [] } }) },
+        "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+        "next/navigation": { notFound: () => assert.fail("expected a space"), redirect: () => assert.fail("unexpected redirect") },
+        "@/components/record-archive-entry": { ArchiveEntry: omit },
+        "@/i18n": i18n, "@/components/space-form": { SpaceForm: omit }, "@/components/space-repairs": history,
+        "@/components/ui": { ErrorBanner: omit, PageHeader: omit }, "@/server/actions": {}, "@/server/portfolio": { majorField: omit },
+        "@/server/session": { getSession: async () => session },
+        "@/server/queries": {
+          spaceEditor: async () => ({ id: ticketId, propertyId: ticketId }), listOwners: async () => [], listProperties: async () => [],
+          spaceRepairs: async (_session: Session, actualTarget: unknown, useAssignedVendor = false) => {
+            assert.deepEqual(actualTarget, target);
+            return [{ id: ticketId, number: "1", title: "Repair", vendor_name: useAssignedVendor ? assigned : stale, final_cost: "100", currency: "TWD" }];
+          },
+        },
+      });
+      const page = await route.default({ params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}) });
+      const html = renderToStaticMarkup(page);
+      assert.ok(html.includes(`>${v3 ? assigned ?? "—" : stale} · NT$100</div>`));
+      if (v3) assert.doesNotMatch(html, /Stale Vendor Text/);
+    }
+  }
+});

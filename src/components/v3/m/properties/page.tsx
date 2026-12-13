@@ -27,7 +27,7 @@ export async function PropertyV3Page({session,id,query}:{session:Session;id:stri
   let invites:{rowId:string;href:string}[]=[];
   try {
     data=await brandProperty(session,id);
-    if(data.state==="ready") detail=await propertyDetail(session,id);
+    if(data.state==="ready") detail=await propertyDetail(session,id,true);
     if(data.state==="ready" && detail) roomRows=await readMgt172RoomRows(session,data,detail,true);
     if(!roomRows && data.state==="ready" && data.canInvite && await staffInviteVisible(session)) {
       // Whole-unit rows use the B-040 unit invite. B-102 (MGT-147): each room of a by_room unit has its own invite
