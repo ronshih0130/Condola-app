@@ -18,11 +18,11 @@ const added = {
     addOnly: false,
     reason: "MGT-150 / MGT-149 Q-M2: replaces the staff repair turn reader to recognize a current proxy decline before counting and paging. Existing service-only ACLs and business writes are unchanged.",
   },
-  "supabase/migrations/20261229130000_calc_s1_statement_offsets.sql": {
+  "supabase/migrations/20261231100000_calc_s1_statement_offsets.sql": {
     addOnly: false,
     reason: "CALC-S1 / MGT-62-AC1…5: private append-only RLS history with new constraints and an authenticated staff-only current-version reader. No existing grants, closing checks, flags or historical amounts changed.",
   },
-  "supabase/migrations/20261229140000_calc_s1_payment_allocations_invoice_idx.sql": {
+  "supabase/migrations/20261231110000_calc_s1_payment_allocations_invoice_idx.sql": {
     addOnly: true,
     reason: "CALC-S1 / #523: one non-unique index on payment_allocations (org_id, invoice_id) for prior invoice consumption. No constraints, data or privilege changes.",
   },
