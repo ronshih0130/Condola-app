@@ -10,6 +10,6 @@ export async function statementPreview(session: Session, ownerId: string, month:
   assertPerm(session,"stmt.view");
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", async () => {
     if (!(await billingPreviewsEnabled(client,session.orgId))) return null;
-    return calculateStatement(client,session.orgId,ownerId,month,undefined,{repairCostFilter:true});
+    return calculateStatement(client,session.orgId,ownerId,month);
   }), {orgId:session.orgId,environment:session.environment}, {isolation:"repeatable read",readOnly:true});
 }

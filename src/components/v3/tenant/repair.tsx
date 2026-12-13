@@ -95,6 +95,7 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
   const dict = dictionary(locale);
   const ended = repair.stage === "done" || repair.stage === "cancelled";
   const visit = repair.visit;
+  const reopenedVisitLead = repair.stage === "working" && repair.reopened ? visitLead(visit, locale) : null;
   const back = `/t/repair?id=${encodeURIComponent(repair.id)}`;
   const answerable = controls && visit?.appointmentId && (visit.state === "question" || visit.state === "agreed");
   const authorised = controls && visit?.choice === "authorised_entry" && !ended;
@@ -105,8 +106,12 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
     <input type="hidden" name="response" value={response} />
   </>;
   return <section className="v3-tenant-repair" data-testid="tenant-repair-v3" data-view="progress" data-stage={repair.stage}>
-    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{visitLead(visit, locale) ?? repairLead(repair.stage, locale, company)}</h1>
+    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{repair.stage === "working" && repair.reopened
+      ? copy.reopenedLead.replace("{company}", () => company)
+      : visitLead(visit, locale) ?? repairLead(repair.stage, locale, company)}</h1>
     {notices}
+    {/* Keep the approved reopen lead without hiding the new proposal's date/time or waiting sentence. */}
+    {reopenedVisitLead ? <p className="t-rp-muted">{reopenedVisitLead}</p> : null}
     {answerable || authorised ? <div className="t-rp-card" data-testid="tenant-visit-time">
       {answerable && visit.state === "question" ? <>
         {visit.proposalReason ? <p className="t-rp-muted" data-testid="tenant-visit-proposal-reason">{fill(v.proposalReason,{reason:visit.proposalReason})}</p> : null}

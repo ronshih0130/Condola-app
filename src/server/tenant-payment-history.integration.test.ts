@@ -57,8 +57,10 @@ function validateSeed(v:Controls) {
  const allow=new Set([...v.registry,'deposit_settlement','go_live_lock','id_documents.max_retention_days_after_close','id_documents.org_retention_locked','partner_consent_approved_agreements']);
  if(v.settings.some(x=>!allow.has(x.key))||v.settings.some(x=>x.key===targetKey))throw Error('Unknown setting or B018 already present');
  // Spec-Change: MGT-176 — the migration's OFF control includes a hard expiry; all other registry rows keep the exact existing shape.
+ // Spec-Change: B-062 S1 (OWN-38) — owner_proxy_confirm's OFF control has the same hard expiry (ops/flags.yaml).
+ const HARD_EXPIRY=new Set(['mgt176_payee_s1','owner_proxy_confirm']);
  for(const row of v.settings.filter(x=>v.registry.includes(x.key))){
-  const expected=row.key==='mgt176_payee_s1'?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};
+  const expected=HARD_EXPIRY.has(row.key)?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};
   if(!same(row.value,expected))throw Error('Unexpected registry flag');
  }
  const settlement=v.settings.filter(x=>x.key==='deposit_settlement');

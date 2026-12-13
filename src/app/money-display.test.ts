@@ -40,7 +40,8 @@ test("statement document wraps negative row amounts only when v2 is enabled", ()
   assert.match(source, /\{amount\(signed\(figures\.payouts\)\)\}/);
   assert.match(source, /\{amount\(signed\(periodNet\)\)\}/);
   assert.match(source, /\{amount\(signed\(figures\.closing\)\)\}/);
-  assert.match(source, /\{amount\(signed\(Number\(line\.amount\)\)\)\}/);
+  // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — preserve the same signed styling without lossy parsing.
+  assert.match(source, /\{amount\(signed\(BigInt\(line\.amount\)\)\)\}/);
 });
 
 test("server pages select signed money by brand, and documents use U+2212", () => {

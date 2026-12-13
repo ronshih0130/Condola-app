@@ -41,7 +41,7 @@ export default async function EditWholeUnitPage({
     spaceEditor(session, "whole_unit", id),
     listProperties(session),
     listOwners(session),
-    spaceRepairs(session, { unitId: id }),
+    spaceRepairs(session, { unitId: id }, v3),
   ]);
   if (!space) notFound();
   const propertyName = properties.find((property) => property.id === space.propertyId)?.name ?? "";
@@ -88,6 +88,7 @@ export default async function EditWholeUnitPage({
         }}
       />
       <SpaceRepairs
+        brandV3={v3}
         t={t}
         locale={session.locale}
         repairs={repairs}

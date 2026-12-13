@@ -123,7 +123,8 @@ test("opening plus period net equals closing for positive, zero, negative, and p
   assert.equal(negative.includes("statement-payouts"), false);
   assert.match(negative, /本期支出與撥付高於已登記租金/);
   assert.match(payouts, /data-testid="owner-owes"/);
-  assert.match(payouts, />撥付</);
+  // Spec-Change: Design 2026-12-10 R1-STMT :149/:150/:209
+  assert.match(payouts, />公司已匯給屋主</);
   assert.match(payouts, /data-testid="statement-payouts">NT\$5,000/);
   assert.match(payouts, /本期淨額為負/);
   assert.match(payouts, /data-testid="statement-net"[^>]*>\s*(?:<span[^>]*>)?\u2212NT\$3,000/);
@@ -159,7 +160,8 @@ test("rendered statement PDFs show -NT$ and opening plus net equals closing", ()
   assert.match(positiveText, /NT\$17,000/);
   assert.match(zeroText, /NT\$5,000/);
   assert.match(payoutsText, /-NT\$3,000/);
-  assert.match(payoutsText, /撥付\s+NT\$5,000/);
+  // Spec-Change: Design 2026-12-10 R1-STMT :149/:150/:209
+  assert.match(payoutsText, /公司已匯給屋主\s+NT\$5,000/);
   assert.match(payoutsText, /本期淨額為負/);
   assert.match(payoutsText, /期末餘額/);
   assert.equal(payoutsText.includes("應付屋主"), false);

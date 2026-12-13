@@ -303,11 +303,12 @@ function readApprovals<T>(
   const sql = "SELECT coalesce(jsonb_agg(to_jsonb(r) || jsonb_build_object("
     + "'version_no',r.version_no::text,'amount_minor',r.amount_minor::text,"
     + "'captured_threshold_minor',r.captured_threshold_minor::text)"
-    + (homeDetails ? " || jsonb_build_object('property_name',p.name,'item',t.title,'vendor_name',t.vendor_name)" : "")
+    + (homeDetails ? " || jsonb_build_object('property_name',p.name,'item',t.title,'vendor_name',vc.display_name)" : "")
     + " ORDER BY r.submitted_at DESC,r.version_id),'[]'::jsonb) AS r FROM app."
     + gateway + "(" + args + ") r"
     + (homeDetails ? " LEFT JOIN public.maintenance_tickets t ON t.id=r.ticket_id AND t.org_id=$1 AND t.property_id=r.property_id"
       + " LEFT JOIN public.properties p ON p.id=r.property_id AND p.org_id=$1"
+      + " LEFT JOIN public.contacts vc ON vc.org_id=t.org_id AND vc.id=t.assigned_vendor_contact_id"
       // `run` reads with the service role, and the gateway admits by the estimate snapshot's designated owner.
       // The home projection reads CURRENT property/ticket fields, so it also requires the owner's current
       // property_owners authority (the ownerPropertyScope rule, bound to this session's user): a property whose
@@ -324,7 +325,7 @@ function readApprovals<T>(
   return run(session, sql, params, approvalRows<T>);
 }
 
-/** Presentation fields are joined only to rows admitted by the existing owner gateway.
+/** v3 owner home presentation fields, joined only to rows admitted by the existing owner gateway.
  * No private repair comments are projected as a management explanation. */
 export type OwnerPendingHomeRow = OwnerPendingRow & {
   property_name: string; item: string; vendor_name: string | null;
