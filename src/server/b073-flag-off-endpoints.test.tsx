@@ -3248,3 +3248,30 @@ test("MGT-176 new API and owner page fail closed before input or business reads"
     }
   }
 });
+
+// OWN-38 AC8 — the complete S1 server-action registry. No UI/route in S1.
+test("B062 O-PAY actions: OFF and lookup failure refuse before input or any business operation", async () => {
+  const file="src/server/b062-owner-payment-actions.ts";
+  const entries=["ownerPendingPaymentsAction","ownerConfirmPaymentAction","ownerRejectPaymentAction"];
+  for (const enabled of [false,"error"]) {
+    const calls:string[]=[];
+    const compiled=compile(read(file),{
+      "next/navigation":{notFound:()=>{throw new Error("404");}},
+      "./consent-gate":{requireCurrentConsent:async()=>{calls.push("consent");}},
+      "./session":{getSession:async()=>{calls.push("session");return {orgId:ORG,userId:UNIT,kind:"owner",role:null};}},
+      "./b017-custom-role-governance":{guardEffectiveSession:()=>assert.fail("guard before item flag")},
+      "./b062-owner-payment-context":{
+        ownerPaymentsEnabled:async()=>{calls.push("flag");if(enabled==="error")throw new Error("lookup");return enabled;},
+        isOwnerPaymentPersona:()=>assert.fail("persona before item flag"),
+      },
+      "./b062-owner-payments":{decideOwnerPayment:()=>assert.fail("writer while OFF"),ownerPendingPayments:()=>assert.fail("reader while OFF")},
+    });
+    assert.deepEqual(Object.keys(compiled).sort(),[...entries].sort());
+    for (const entry of entries) {
+      calls.length=0;
+      const unread=new Proxy({}, {get:()=>assert.fail("input read while OFF")});
+      await assert.rejects((compiled[entry] as (input:unknown)=>Promise<unknown>)(unread),/404/);
+      assert.deepEqual(calls,["consent","session","flag"]);
+    }
+  }
+});

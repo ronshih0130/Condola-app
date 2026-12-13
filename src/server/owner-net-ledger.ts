@@ -4,9 +4,10 @@ import { tx } from "./db";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import { calculateStatement } from "./statement-calculation";
+import { appendStatementOffsets } from "./statement-offset-history";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
-import { attributePaymentBig, buildSnapshot, managementFeeBig, reconcileSnapshot, type OwnerNetSnapshot } from "./owner-net-ledger-rules";
+import { buildSnapshot, reconcileSnapshot, type OwnerNetSnapshot } from "./owner-net-ledger-rules";
 import { MockReportDeliveryAdapter, type ReportDeliveryInput, type ReportDeliveryResult } from "./report-delivery-adapter";
 import type { Session } from "./types";
 
@@ -60,46 +61,13 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
 }
 
 async function calculateSnapshot(client: Client, session: Session, statement: Statement) {
-  const calc = await calculateStatement(client,session.orgId,statement.owner_contact_id,statement.period_start.slice(0,7),undefined,{repairCostFilter:true});
+  const calc = await calculateStatement(client,session.orgId,statement.owner_contact_id,statement.period_start.slice(0,7));
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
-  const previous = (await client.query<{id:string;closing_balance_minor:string}>(`SELECT id::text,closing_balance_minor::text FROM public.owner_statements
-    WHERE org_id=$1 AND owner_contact_id=$2 AND currency=$3 AND status='issued' AND period_end<$4::date
-    ORDER BY period_end DESC,id DESC LIMIT 1`,[session.orgId,statement.owner_contact_id,statement.currency,statement.period_start])).rows[0];
-  const previousVersion = previous ? (await versionsFor(client,previous.id))[0] : null;
-  const opening = BigInt(previousVersion?.snapshot.closing_minor ?? previous?.closing_balance_minor ?? "0");
-  const collectors = new Map((await client.query<{payment_id:string;collector:string}>(
-    `SELECT * FROM app.b014_payment_collectors($1,$2::uuid[])`,[session.orgId,calc.payments.map(p=>p.id)],
-  )).rows.map(row=>[row.payment_id,row.collector]));
-  const depositIds = new Set((await client.query<{id:string}>(`SELECT id::text FROM public.payments
-    WHERE org_id=$1 AND id=ANY($2::uuid[]) AND is_deposit`,[session.orgId,calc.payments.map(p=>p.id)])).rows.map(p=>p.id));
-  // Recompute from the raw integer strings in BigInt (calculateStatement's totals use Number).
-  // Deposit payments are excluded before the fee basis is formed.
-  let companyRent = BigInt(0), directRent = BigInt(0), otherIncome = BigInt(0);
-  for (const payment of calc.payments) {
-    if (depositIds.has(payment.id)) continue;
-    let rent = BigInt(0);
-    for (const allocation of payment.allocations) {
-      const lines = allocation.lines.map(l=>({charge_type:l.charge_type,amount_minor:BigInt(l.amount_minor),description:l.description}));
-      const attributed = attributePaymentBig(lines,BigInt(allocation.amount_minor));
-      rent += attributed.rent; otherIncome += attributed.utility + attributed.other;
-    }
-    if (collectors.get(payment.id) === "owner_direct") directRent += rent;
-    else companyRent += rent;
-  }
-  const managementFee = calc.rule ? managementFeeBig(calc.rule, companyRent + directRent) : BigInt(0);
-  const expenses = calc.expenses.reduce((sum,e)=>sum+BigInt(e.amount_minor),BigInt(0));
-  // A payable entry carries the sign: payout positive, its reversal negative.
-  // Attribution is by the recorded owner on the owner_payable entry, so a later
-  // reversal still counts after the property's ownership period ended.
-  const payouts = (await client.query<{amount:string}>(`SELECT coalesce(sum(e.amount_minor),0)::text AS amount
-    FROM public.ledger_transactions t JOIN public.ledger_entries e ON e.org_id=t.org_id AND e.transaction_id=t.id
-    WHERE t.org_id=$1 AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')
-      AND t.currency=$3 AND e.currency=t.currency AND e.account='owner_payable' AND e.contact_id=$2
-      AND t.effective_date BETWEEN $4::date AND $5::date`,
-    [session.orgId,statement.owner_contact_id,statement.currency,statement.period_start,statement.period_end])).rows[0].amount;
-  return buildSnapshot({opening,companyRent,directRent,otherIncome,managementFee,
-    expenses,payouts:BigInt(payouts),prepayDraws:BigInt(0)},
-  {currency:statement.currency,periodStart:statement.period_start,periodEnd:statement.period_end,statementId:statement.id,calculationFingerprint:calc.fingerprint});
+  const snapshot = buildSnapshot(calc.netInput, {
+    currency:statement.currency, periodStart:statement.period_start, periodEnd:statement.period_end,
+    statementId:statement.id, calculationFingerprint:calc.fingerprint,
+  });
+  return { snapshot, calc };
 }
 
 export async function recordStatementVersion(session: Session, input: RecordStatementVersionInput) {
@@ -121,10 +89,11 @@ export async function recordStatementVersion(session: Session, input: RecordStat
           [statement.id,input.requestId])).rows[0];
         if (prior) return prior.statement_id === statement.id && prior.reason === input.reason && prior.actor_user_id === session.userId
           ? {state:"recorded" as const,versionId:prior.id} : unavailable;
-        const snapshot = await calculateSnapshot(client,session,statement);
+        const { snapshot, calc } = await calculateSnapshot(client,session,statement);
         if (!reconcileSnapshot(snapshot)) return {state:"unchanged_identity_error" as const};
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
           [statement.id,input.requestId,input.reason,JSON.stringify(snapshot)]);
+        await appendStatementOffsets(client, statement.id, result.rows[0].id, calc);
         await produceNotificationEvent(client,session.orgId,"statement_version",result.rows[0].id);
         return {state:"recorded" as const,versionId:result.rows[0].id};
       }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read"});

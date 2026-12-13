@@ -106,6 +106,32 @@ SQL
   done
 } | psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q
 
+# CALC-S1: history is private. Only the current-version reader is executable.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $calc_s1$
+DECLARE
+  t regclass := 'app.owner_statement_offsets'::regclass;
+  f regprocedure := 'app.current_owner_statement_offsets(uuid)'::regprocedure;
+  r text;
+BEGIN
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t) THEN
+    RAISE EXCEPTION 'CALC-S1 RLS off';
+  END IF;
+  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_table_privilege(r,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(r,t,'SELECT,INSERT,UPDATE,REFERENCES')
+       OR has_function_privilege(r,f,'EXECUTE') IS DISTINCT FROM (r='authenticated') THEN
+      RAISE EXCEPTION 'CALC-S1 unexpected grants for %',r;
+    END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid=f AND prosecdef AND provolatile='s'
+                   AND prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
+                   AND proconfig @> ARRAY['search_path=pg_catalog, pg_temp']) THEN
+    RAISE EXCEPTION 'CALC-S1 reader configuration';
+  END IF;
+END $calc_s1$;
+SQL
+
 # MGT-172: only scoped, service-only join projections; no public or portal execution.
 psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
 DO $mgt172$

@@ -447,7 +447,9 @@ test("REVIEW-CHECKLIST 11: the only control is the 維修 crumb link, ≥44px; C
 
 test("page wiring: brand_v3 only; the legacy header stays for OFF; the relay reader owns its admission", () => {
   const page = read("src/app/m/tickets/[id]/page.tsx");
-  assert.match(page, /const relay = await brandV3EnabledForOrg\(session\.orgId\) \? await loadTicketRelay\(session, ticket\.id\) : null;/);
+  // 12/12 CoS vendor display ruling: the form and relay share the same brand gate.
+  assert.match(page, /const brandV3 = await brandV3EnabledForOrg\(session\.orgId\);/);
+  assert.match(page, /const relay = brandV3 \? await loadTicketRelay\(session, ticket\.id\) : null;/);
   assert.match(page, /relay \? <>[\s\S]*ticket-relay\.css[\s\S]*<TicketRelayV3[\s\S]*: <PageHeader/);
   const reader = read("src/server/b3-ticket-relay.ts");
   const maintenance = reader.slice(reader.indexOf('if (turns.projection === "maintenance")'), reader.indexOf('if (!("rule" in detail))'));
@@ -455,6 +457,32 @@ test("page wiring: brand_v3 only; the legacy header stays for OFF; the relay rea
   const publicRead = reader.slice(reader.indexOf("async function readPublicFacts"), reader.indexOf("/**\n * Estimate viewers only"));
   assert.doesNotMatch(publicRead, /b013|estimate|repair_vendor_jobs|property_owners|status/);
   assert.match(publicRead, /guardEffectiveSession\(input, "tickets.update"\);\n  assertPerm\(session, "tickets.update"\);/);
+});
+
+test("MGT-150: estimate and maintenance relays render the empty assignment marker", () => {
+  const vendor = null;
+  const estimate = estimateRelay(facts({ rule: "R8", step: "in_progress", names: { ...names, vendor } }));
+  const maintenance = maintenanceRelay({ status: "in_progress", names: { ...names, vendor } });
+  for (const page of [html({ state: "ready", view: "estimate", relay: estimate }),
+    html({ state: "ready", view: "maintenance", relay: maintenance })]) {
+    assert.match(page, /data-party="v"[^>]*>(?:(?!<\/li>)[\s\S])*class="v3-st-s">—<\/span>/);
+  }
+});
+
+test("MGT-150: a blocked vendor step with no assignment omits its name line", () => {
+  for (const rule of ["R6", "R8-blocked"] as const) {
+    const relay = estimateRelay(facts({ rule, step: "dispatch", jobs: job(), names: { ...names, vendor: null } }));
+    assert.deepEqual(relay.nodes?.find(node => node.party === "v")?.subs, []);
+  }
+});
+
+test("MGT-150: R7 uses the vendor role alone in the label when the name slot shows a dash", () => {
+  for (const [rule, step, text] of [["R7a", "report_cost", "回報費用"], ["R7b", "do_repair", "到場維修"]] as const) {
+    const relay = estimateRelay(facts({ rule, holder: "vendor", step, canAct: false, names: { ...names, vendor: null } }));
+    const page = html({ state: "ready", view: "estimate", relay });
+    assert.ok(page.includes(`aria-label="報修進度，現在輪到廠商${text}"`));
+    assert.match(page, /data-party="v"[^>]*>(?:(?!<\/li>)[\s\S])*class="v3-st-s">—<\/span>/);
+  }
 });
 
 test("MGT-150 proxy decline without a head uses R16 only for the same current job", async () => {

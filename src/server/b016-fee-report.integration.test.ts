@@ -47,7 +47,6 @@ test("B-016 January fee snapshot, totals and lines survive rule edit, February i
   const flags = (await query<{ feature_flags: object }>(`SELECT feature_flags FROM organizations WHERE id=$1`, [ORG_ID])).rows[0].feature_flags;
   const platform = (await query<{ key: string; value: object }>(`
     SELECT key,value FROM platform_settings WHERE key IN ('billing_previews','owner_net_ledger')`)).rows;
-  const issuedIds: string[] = [];
   assert.equal((await query(`SELECT count(*)::int AS n FROM owner_statements
     WHERE owner_contact_id=$1 AND period_start IN ('2199-01-01','2199-02-01')`, [payment.owner])).rows[0].n, 0);
   try {
@@ -59,7 +58,6 @@ test("B-016 January fee snapshot, totals and lines survive rule edit, February i
     await query(`UPDATE fee_rules SET percent_bp=1000 WHERE id=$1`, [payment.rule]);
     await query(`UPDATE payments SET paid_on='2199-01-15' WHERE id=$1`, [payment.id]);
     const january = await generateStatement(admin, { ownerContactId: payment.owner, month: "2199-01" });
-    issuedIds.push(january.statementId);
     const original = await storedStatement(january.statementId);
     assert.equal(original.statement.fee_rule_snapshot.percent_bp, 1000);
     const rent = BigInt(original.statement.rent_received_minor);
@@ -70,7 +68,6 @@ test("B-016 January fee snapshot, totals and lines survive rule edit, February i
     await query(`UPDATE fee_rules SET percent_bp=1500 WHERE id=$1`, [payment.rule]);
     await query(`UPDATE payments SET paid_on='2199-02-15' WHERE id=$1`, [payment.id]);
     const february = await generateStatement(admin, { ownerContactId: payment.owner, month: "2199-02" });
-    issuedIds.push(february.statementId);
     const changed = await storedStatement(february.statementId);
     assert.equal(changed.statement.fee_rule_snapshot.percent_bp, 1500);
     assert.equal(BigInt(changed.statement.rent_received_minor), rent);
@@ -88,8 +85,7 @@ test("B-016 January fee snapshot, totals and lines survive rule edit, February i
       await query(`UPDATE invoices SET owner_statement_id=$2 WHERE id=$1 AND owner_statement_id IS DISTINCT FROM $2::uuid`,
         [invoice.id, invoice.owner_statement_id]);
     }
-    await query(`DELETE FROM owner_statement_lines WHERE statement_id=ANY($1::uuid[])`, [issuedIds]);
-    await query(`DELETE FROM owner_statements WHERE id=ANY($1::uuid[])`, [issuedIds]);
+    // CALC-S1: immutable issued history and its parent rows leave together with the disposable clone.
     for (const setting of platform) await query(`UPDATE platform_settings SET value=$2::jsonb WHERE key=$1`, [setting.key, JSON.stringify(setting.value)]);
     await query(`UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1`, [ORG_ID, JSON.stringify(flags)]);
   }

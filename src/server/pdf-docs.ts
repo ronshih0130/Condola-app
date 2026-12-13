@@ -1,6 +1,8 @@
 import { dictionary, type Locale, type T } from "@/i18n";
 import type { PdfBlock, PdfDocument, PdfRow } from "@/lib/pdf-document";
-import { formatDate, moneyLabel, ownerSettlement, statementPeriodNet, statementSignedMoney } from "@/server/format";
+import { formatDate } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
+import { CALC_S1_POLICY } from "./statement-offsets";
 import { renderOfficialLease } from "@/server/official-lease";
 import { can } from "@/server/perms";
 import type { CalendarMode, Session } from "@/server/types";
@@ -43,23 +45,25 @@ export type LeasePdfSource = {
   bankName: string | null;
 };
 
-export type StatementPdfLine = { lineType: string; description: string | null; amount: number };
+export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T };
 
-export type StatementPdfSource = {
+export type StatementPdfSource<T = number> = {
   id: string;
   orgId: string;
   ownerName: string;
   periodStart: string;
   periodEnd: string;
   currency: string;
-  opening: number;
-  rent: number;
-  other: number;
-  fee: number;
-  expenses: number;
-  payouts: number;
-  closing: number;
-  lines: StatementPdfLine[];
+  opening: T;
+  rent: T;
+  directRent?: T | null;
+  calculationPolicy?: string | null;
+  other: T;
+  fee: T;
+  expenses: T;
+  payouts: T;
+  closing: T;
+  lines: StatementPdfLine<T>[];
   addresses: string[];
   audience: "owner" | "staff";
 };
@@ -102,9 +106,9 @@ export function buildLeasePdf(source: LeasePdfSource, t: T): PdfDocument {
   };
 }
 
-export function buildStatementPdf(source: StatementPdfSource, locale: Locale, calendar: CalendarMode, t: T): PdfDocument {
+export function buildStatementPdf(source: StatementPdfSource<number | string | bigint>, locale: Locale, calendar: CalendarMode, t: T): PdfDocument {
   const dict = dictionary(locale);
-  const figures = ownerSettlement({
+  const figures = ownerSettlementBig({
     opening: source.opening,
     rent: source.rent,
     other: source.other,
@@ -113,17 +117,21 @@ export function buildStatementPdf(source: StatementPdfSource, locale: Locale, ca
     payouts: source.payouts,
     closing: source.closing,
   });
-  const money = (minor: number) => moneyLabel(minor, source.currency, locale);
-  const signed = (minor: number) => statementSignedMoney(minor, source.currency, locale);
-  const periodNet = statementPeriodNet(figures);
+  const money = (minor: bigint) => moneyLabel(minor, source.currency, locale);
+  const signed = (minor: bigint) => statementSignedMoney(minor, source.currency, locale);
+  // Preserve untagged PDFs. The S1 cap can leave just a credit visible.
+  const expenseMoney = source.calculationPolicy === CALC_S1_POLICY ? signed : money;
+  const periodNet = statementPeriodNetBig(figures);
+  const directRent = BigInt(source.directRent ?? 0);
   const rows: PdfRow[] = [
     { label: t("i_stmt_opening"), value: signed(figures.opening) },
     { label: t("i_rent_received"), value: money(figures.rent) },
+    ...(directRent !== BigInt(0) ? [{ label: t("i_stmt_direct_rent"), value: signed(directRent) }] : []),
     { label: t("i_other_income"), value: money(figures.other) },
     { label: t("i_fee"), value: money(figures.fee) },
-    { label: t("i_expenses"), value: money(figures.expenses) },
+    { label: t("i_expenses"), value: expenseMoney(figures.expenses) },
   ];
-  if (figures.payouts !== 0) {
+  if (figures.payouts !== BigInt(0)) {
     rows.push({ label: t("i_payouts"), value: signed(figures.payouts) });
   }
   if (periodNet < 0) {
@@ -156,13 +164,14 @@ export function buildStatementPdf(source: StatementPdfSource, locale: Locale, ca
       lines: [t("i_stmt_negative", { amount: signed(periodNet) })],
     });
   }
-  if (source.lines.length) {
+  const visibleLines = source.lines.filter(line => line.lineType !== "expense" || BigInt(line.amount) !== BigInt(0));
+  if (visibleLines.length) {
     blocks.push({
       kind: "rows",
       heading: t("pdf_lines"),
-      rows: source.lines.map((line) => ({
+      rows: visibleLines.map((line) => ({
         label: line.description || t("i_expenses"),
-        value: money(line.amount),
+        value: line.lineType === "expense" ? expenseMoney(BigInt(line.amount)) : money(BigInt(line.amount)),
       })),
     });
   }

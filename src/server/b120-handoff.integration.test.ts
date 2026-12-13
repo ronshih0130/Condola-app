@@ -243,7 +243,8 @@ test("amendment 12: real B117 edit/withdraw emits only its result, never replace
 
 test("amendments 6/10/14: OFF admission never backfills; approved copy only; 2027-01-24 review",async()=>{
  await flag('handoff_notifications_v3',false);const source=await version();assert.equal((await counts()).events,1);
- const bell=(await db.query("SELECT ent.id FROM app.b028_center_events e JOIN app.b028_center_recipients ent ON ent.org_id=e.org_id AND ent.event_id=e.id JOIN app.b120_handoff_events he ON he.id=e.b120_event_id WHERE he.source_id=$1",[source])).rows;assert.equal(bell.length,0,'OFF creates no B120 bell (docs/b120-regression-contract.md)');
+ // Spec-Change: Design 2026-12-09 (hub 10-product/workbench-four-party-1112/stories.md OWN-29; PLT-55-AC5): bell follows the center, not v3.
+ const bell=(await db.query("SELECT ent.id FROM app.b028_center_events e JOIN app.b028_center_recipients ent ON ent.org_id=e.org_id AND ent.event_id=e.id JOIN app.b120_handoff_events he ON he.id=e.b120_event_id WHERE he.source_id=$1",[source])).rows;assert.ok(bell.length>0,'outbound OFF preserves B120 bell (Design 2026-12-09, PLT-55-AC5)');
  assert.equal((await db.query('SELECT count(*)::int n FROM app.b120_handoff_deliveries')).rows[0].n,0);
  await run(false);assert.equal((await counts()).emails,0);
  await flag('handoff_notifications_v3',true);await run(false);assert.equal((await counts()).emails,0);
@@ -318,8 +319,9 @@ for(const admission of ['on','off','v2'] as const)test(`PLT-55 regression: dispa
  const job=(await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,scope,sharing_approved_at,sharing_approved_by,created_by) VALUES($1,$2,'Synthetic','+886900000001','Synthetic',$3,now()+interval '1 day',$4,'case_collaboration',now(),$5,$5) RETURNING id",[ORG_ID,ticket,randomBytes(32).toString('hex'),vendor,USERS.admin])).rows[0].id;
  assert.deepEqual(await legacy(),before,'B120 must not write or mutate any legacy event or recipient');
  const owned=(await db.query('SELECT b120_event_id FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2',[ORG_ID,job])).rows;
- assert.equal(owned.length,admission==='on'?1:0);
- if(admission==='on')assert.ok(owned[0].b120_event_id);
+ // Spec-Change: Design 2026-12-09 (hub 10-product/workbench-four-party-1112/stories.md OWN-29; PLT-55-AC5): v3 controls outbound only.
+ assert.equal(owned.length,admission==='v2'?0:1);
+ if(admission!=='v2')assert.ok(owned[0].b120_event_id);
  // The unchanged B064 fixture must still be free to insert its own legacy row.
  await db.query("INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at) SELECT org_id,'vendor_job_assigned',ticket_id,id,created_at FROM repair_vendor_jobs WHERE org_id=$1 AND id=$2",[ORG_ID,job]);
  assert.equal((await db.query('SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2 AND b120_event_id IS NULL',[ORG_ID,job])).rows[0].n,1);

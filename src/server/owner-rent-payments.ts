@@ -9,8 +9,9 @@ import type { Session } from "./types";
  * Tier 2 read-only SQL; no new SQL objects, no RLS bypass. It lives outside queries.ts so that file stays pinned to its
  * reviewed edits (today-v3 and B-090 reader pins).
  *
- * OWNER_RENT_ATTRIBUTION is ownerStatementRentSource's attribution CTE (queries.ts) plus three read-only columns
- * (paid_on, currency, source). owner-rent-payments.test.ts asserts that, apart from those columns, the CTE is
+ * OWNER_RENT_ATTRIBUTION is ownerStatementRentSource's attribution CTE (queries.ts) plus three read-only columns.
+ * CALC-S1 keeps gross rent intact. Only rent lines enter the sum, including when the statement has zero-applied
+ * expense links. owner-report-v3.test.tsx asserts that, apart from paid_on, currency and source, the CTE is
  * byte-identical to the one inside ownerStatementRentSource, and that the `complete` rule is the same. So the list
  * can never disagree with the 「{n} 筆・{date}」 source line: the list is returned only when that line would be, and
  * only when it has exactly that many payments.

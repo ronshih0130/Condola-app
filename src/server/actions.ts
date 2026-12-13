@@ -473,7 +473,7 @@ export async function actionSaveRepair(formData: FormData) {
       status: text(formData.get("status")),
       note: text(formData.get("note")),
       internal: formData.get("internal") === "on",
-      vendorName: text(formData.get("vendorName")),
+      vendorName: formData.has("vendorName") ? text(formData.get("vendorName")) : undefined,
       estimated: text(formData.get("estimated")),
       finalCost: text(formData.get("finalCost")),
       costBearer: text(formData.get("costBearer")) || "undecided",

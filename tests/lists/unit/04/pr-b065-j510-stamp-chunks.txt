@@ -1,0 +1,3 @@
+node --import tsx --test --test-force-exit
+src/server/b065-stamp-protocol.test.ts
+src/server/pg-text-chunks.test.ts

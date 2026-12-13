@@ -147,6 +147,12 @@ test("OFF page/export legacy bodies and legacy reader stay byte-identical", () =
   assert.equal(sha(readFileSync("src/server/income-expense.ts", "utf8")), "1e0d426e7d0f627bec41cd376f550b29077e100530ba70350f012dde4d3c8574");
 });
 
+test("B-014: a deposit refund cannot take priority over rent or become report income", () => {
+  for (const sql of [INCOME_REPORT_SUMMARY_SQL, INCOME_REPORT_LIST_SQL]) {
+    assert.match(sql, /FROM line_inputs il\s+WHERE il\.charge_type <> 'deposit_refund'/);
+  }
+});
+
 test("financial SQL contract classifies after cumulative allocation, retaining owner/company liability", () => {
   // Policy assertions, paired with executable real-row fixtures in the Mac integration suite.
   assert.ok(INCOME_REPORT_SUMMARY_SQL.indexOf("PARTITION BY invoice_id, currency") < INCOME_REPORT_SUMMARY_SQL.indexOf("date BETWEEN $2::date"));

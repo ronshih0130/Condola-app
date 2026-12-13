@@ -93,7 +93,7 @@ function auditComponent(s:typeof session,query:PropertyQuery={}) {
   return loaded.AuditHistory as (props:Record<string,unknown>)=>Promise<React.ReactElement|null>;
 }
 const auditProps=(query:PropertyQuery)=>({table:"properties",rowId:"p",cursor:query.audit,path:"/m/properties/p",preserve:{error:query.error}});
-async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query:PropertyQuery={}) {
+async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query:PropertyQuery={},assignedVendor?:string|null) {
   const AuditHistory=auditComponent(s,query);
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
@@ -103,7 +103,10 @@ async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query
     "../../../../server/b3-property":{brandProperty:async()=>ready},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
     "../../../../server/errors":{FlowError:Error,logServerError:()=>assert.fail("Unexpected error")},
-    "../../../../server/queries":{propertyDetail:async()=>d},
+    "../../../../server/queries":{propertyDetail:async(_session:typeof session,_id:string,useAssignedVendor=false)=>
+      useAssignedVendor && assignedVendor !== undefined
+        ? {...d,repairs:d.repairs.map(repair=>({...repair,vendor_name:assignedVendor}))}
+        : d},
     "../../../../server/actions":actions,"./property":{PropertyView},
     "../../../audit-log":{AuditHistory},
   });
@@ -128,6 +131,17 @@ async function legacyPage(s:typeof session,d:typeof detail,query:PropertyQuery={
   });
   return (loaded.default as (props:unknown)=>Promise<React.ReactElement>)({params:Promise.resolve({id:"p"}),searchParams:Promise.resolve(query)});
 }
+
+test("v3 property history uses the assigned contact or dash; v2 shows the saved text",async()=>{
+  const d={...detail,repairs:[{...detail.repairs[0],vendor_name:"Stale ticket name"}]};
+  const legacy=renderToStaticMarkup(await legacyPage(session,d));
+  assert.match(legacy,/data-testid="property-repair-10"[\s\S]*?A · Stale ticket name/);
+  for(const assigned of ["Assigned contact",null]){
+    const html=renderToStaticMarkup(await v3Page(session,d,data,{},assigned));
+    assert.ok(html.includes(`A · ${assigned??"—"}</div>`));
+    assert.doesNotMatch(html,/Stale ticket name/);
+  }
+});
 function elements(node:React.ReactNode):React.ReactElement<Record<string,unknown>>[] {
   if(Array.isArray(node))return node.flatMap(elements);
   if(!React.isValidElement<Record<string,unknown>>(node))return [];
@@ -330,12 +344,16 @@ function loadRouteSource(source:string,mocks:Record<string,unknown>={}){
 }
 
 // Spec-Change: MGT-173 — full active OFF markup, including saved rows and controls.
-test("MGT-173 room invite OFF matches the pre-MGT-173 PropertyView byte for byte",()=>{
+test("MGT-173 room invite OFF preserves the pre-MGT-173 view with the v3 repair name slot",()=>{
   const props={data,locale:"zh-TW" as const,id:"p",legacy:{session,detail,...actions},invites:[{rowId:"r",href:"/m/rooms/r/invite"}],
     settingsLinks:[{href:"/m/properties/p/financial",label:"金流設定"}],settingsTitle:"物件設定",auditHistory:<div>audit</div>};
   const oldControls=loadRouteSource(execFileSync("git",["show","fcc14eb0^:src/components/v3/m/properties/legacy-controls.tsx"],{encoding:"utf8"}));
   const base=loadRouteSource(execFileSync("git",["show","fcc14eb0^:src/components/v3/m/properties/property.tsx"],{encoding:"utf8"}),{"./legacy-controls":oldControls});
-  assert.equal(renderToStaticMarkup(<PropertyView {...props}/>),renderToStaticMarkup(<base.PropertyView {...props}/>));
+  // Spec-Change: the v3 repair history now shows the empty assignment marker.
+  const previous=renderToStaticMarkup(<base.PropertyView {...props}/>);
+  const place='<div class="small muted">A</div>';
+  assert.equal(previous.split(place).length,2);
+  assert.equal(renderToStaticMarkup(<PropertyView {...props}/>),previous.replace(place,'<div class="small muted">A · —</div>'));
 });
 test("MGT-173 AC8 actual property guard denies maintenance before business reads",async()=>{
   const {brandProperty}=await import("../../../../server/b3-property");

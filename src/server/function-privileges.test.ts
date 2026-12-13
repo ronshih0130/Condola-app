@@ -9,6 +9,29 @@ function read(path: string) {
   return readFileSync(path, "utf8");
 }
 
+test("CALC-S1 / MGT-62: private history has just one staff-scoped, current-version reader", () => {
+  const sql = read("supabase/migrations/20261229130000_calc_s1_statement_offsets.sql");
+  assert.match(sql, /ALTER TABLE app\.owner_statement_offsets ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /REVOKE ALL ON app\.owner_statement_offsets FROM PUBLIC, anon, authenticated, service_role/);
+  // Spec-Change: CALC-S1 / MGT-62, CoS decision A (12/12). Missing history must raise.
+  assert.match(sql, /s\.fee_rule_snapshot->>'calculation_policy' = 'calc-s1-v1'/);
+  assert.match(sql, /LANGUAGE plpgsql STABLE SECURITY DEFINER\nSET search_path = pg_catalog, pg_temp/);
+  assert.match(sql, /s\.org_id::text = current_setting\('app\.active_org_id', true\)/);
+  assert.match(sql, /app\.has_role\(s\.org_id, '\{admin,manager,accountant\}'/);
+  assert.match(sql, /ORDER BY v\.version_no DESC LIMIT 1/);
+  // Both the completeness check and the returned rows are scoped to that version.
+  assert.equal(sql.match(/a\.version_id IS NOT DISTINCT FROM v_version_id/g)?.length, 2);
+  assert.match(sql, /a\.expense_id IS NULL\s+\) THEN\s+RAISE EXCEPTION 'Statement offsets incomplete' USING ERRCODE = 'P0S01'/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION app\.current_owner_statement_offsets\(uuid\) FROM PUBLIC, anon, authenticated, service_role/);
+  assert.deepEqual(sql.match(/\bGRANT\b[^;]+/gi), [
+    "GRANT EXECUTE ON FUNCTION app.current_owner_statement_offsets(uuid) TO authenticated",
+  ]);
+  const probe = read("scripts/check-function-privileges.sh");
+  assert.match(probe, /'app\.current_owner_statement_offsets\(uuid\)'::regprocedure/);
+  assert.match(probe, /prolang = \(SELECT oid FROM pg_language WHERE lanname = 'plpgsql'\)/);
+  assert.match(probe, /CALC-S1 unexpected grants/);
+});
+
 test("B-104 adds only three stable definer helpers owned by the migration role", () => {
   const sql = read("supabase/migrations/20261115160000_b104_vendor_b013_read_helpers.sql");
   assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(match => match[1]), [
