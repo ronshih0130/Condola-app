@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/calc1-statement.test.ts
