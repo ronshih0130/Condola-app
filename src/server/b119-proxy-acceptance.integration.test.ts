@@ -33,7 +33,7 @@ const ON = (org = ORG_ID) => ({ enabled: true, allowed_org_ids: [org] });
 const brandEnv = process.env.BRAND_V2;
 type Role = "admin" | "manager" | "accountant" | "maintenance";
 const staff: Partial<Record<Role, Session>> = {};
-type Fixture = { ticket: string; job: string; token: string; contact: string };
+type Fixture = { ticket: string; job: string; token: string; contact: string; contactName: string };
 
 async function setPlatform(key: string, value: unknown) {
   await db.query(`INSERT INTO public.platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`,
@@ -85,8 +85,9 @@ test.after(async () => {
 async function fixture(opts: { org?: string; scheduledOn?: string | null } = {}): Promise<Fixture> {
   const org = opts.org ?? ORG_ID;
   const ticket = randomUUID(), job = randomUUID(), token = newVendorToken();
+  const contactName = `B-119 師傅 ${randomUUID().slice(0, 6)}`;
   const contact = (await db.query(`INSERT INTO public.contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade)
-    VALUES($1,true,$2,'+886900000119','plumbing') RETURNING id::text`, [org, `B-119 師傅 ${randomUUID().slice(0, 6)}`])).rows[0].id as string;
+    VALUES($1,true,$2,'+886900000119','plumbing') RETURNING id::text`, [org, contactName])).rows[0].id as string;
   const place = (await db.query("SELECT id FROM public.properties WHERE org_id=$1 AND archived_at IS NULL ORDER BY id LIMIT 1", [org])).rows[0].id;
   assert.equal((await db.query(`INSERT INTO public.maintenance_tickets
     (id,org_id,ticket_number,property_id,category,priority,status,title,cost_bearer,owner_approval,assigned_vendor_contact_id,scheduled_on)
@@ -99,7 +100,7 @@ async function fixture(opts: { org?: string; scheduledOn?: string | null } = {})
      scope,sharing_approved_at,sharing_approved_by,shared_description,vendor_contact_id)
     VALUES($1,$2,$3,'B-119 vendor','+886900000119','平日白天',$4,clock_timestamp()+interval '1 day',$6,
      'case_collaboration',clock_timestamp(),NULL,'熱水器不熱',$5)`, [job, org, ticket, hashVendorToken(token), contact, USERS.admin]);
-  return { ticket, job, token, contact };
+  return { ticket, job, token, contact, contactName };
 }
 const input = (f: Fixture, patch: Partial<ProxyAcceptanceInput> = {}): ProxyAcceptanceInput =>
   ({ ticketId: f.ticket, jobId: f.job, requestId: randomUUID(), source: "phone", agreedOn: null, note: null, ...patch });
@@ -204,11 +205,12 @@ async function proxyDeclineBlocksRelay(approvals: boolean) {
     [["dispatch", "declined", null]]);
   const relay = await managerRelay(f);
   assert.equal(relay.why, "blocked_declined");
-  assert.deepEqual(relay.lead, { kind: "declined", name: "B-119 vendor" });
+  assert.deepEqual(relay.lead, { kind: "declined", name: f.contactName });
   assert.deepEqual(relay.now, { party: "m", step: "dispatch", you: true, name: null });
   assert.deepEqual(relay.nodes?.find(n => n.party === "v"), { party: "v", step: "do_repair", state: "next", subs: [] });
   assert.ok(!JSON.stringify([turn, after, today, relay]).includes(reason));
   assert.ok(!JSON.stringify([turn, after, today]).includes("B-119 vendor"));
+  assert.ok(!JSON.stringify([turn, after, today]).includes(f.contactName));
   assert.ok(!JSON.stringify([today, relay]).includes(f.job));
   assert.ok(!JSON.stringify([today, relay]).includes("jobDeclined"));
   assert.equal((await decideVendorCase(f.token, request)).status, "recorded");
@@ -326,7 +328,7 @@ test("MGT-150 declined job stays private on OWN-33 unit and TEN-56 repair progre
   await db.query("UPDATE public.repair_vendor_jobs SET vendor_name=$2 WHERE id=$1", [f.job, vendor]);
   await acceptProxy(f);
   await decline(f, reason);
-  assert.equal((await managerRelay(f)).lead?.name, vendor);
+  assert.equal((await managerRelay(f)).lead?.name, f.contactName);
   const owner: Session = { ...staffSession(USERS.owner, "manager", await sessionRow(USERS.owner)), kind: "owner", role: null };
   const tenant: Session = { ...staffSession(USERS.tenant2, "manager", await sessionRow(USERS.tenant2)), kind: "tenant", role: null, leaseId: space.lease_id };
   for (const viewer of [owner, tenant]) {
@@ -342,6 +344,7 @@ test("MGT-150 declined job stays private on OWN-33 unit and TEN-56 repair progre
   for (const shape of [unit, progress, list]) {
     const serialized = JSON.stringify(shape);
     assert.ok(!serialized.includes(vendor) && !serialized.includes(reason) && !serialized.includes(f.job));
+    assert.ok(!serialized.includes(f.contactName));
     assert.doesNotMatch(serialized, /decline_reason|declinedJobId|jobDeclined|vendor_name/);
   }
 }));
