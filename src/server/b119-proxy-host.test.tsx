@@ -181,7 +181,8 @@ test("dialog: the note is capped at the server's 500 characters", () => {
 test("page wiring: brand_v3 relay, admin/manager with tickets.update, SQL context owns eligibility", () => {
   const page = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8");
   assert.match(page, /const proxyAcceptance = relay && canWrite && session\.kind==="staff" && \["admin","manager"\]\.includes\(session\.role\?\?""\)\n    \? await loadProxyAcceptanceContext\(session, ticket\.id\)\.catch\(/);
-  assert.match(page, /<TicketRelayV3[^\n]*\/>\n        \{proxyAcceptance\?\.eligible \? <VendorAcceptanceHost /);
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN bell
+  assert.match(page, /<TicketRelayV3[^\n]*\/>\n        \{reopenOffer \? <TicketReopenV3[^\n]*\/> : null\}\n        \{proxyAcceptance\?\.eligible \? <VendorAcceptanceHost /);
 });
 
 /** Gemini MAJOR 3: the real route with mocked session/consent/gateway; real body cap, parser and errors. */

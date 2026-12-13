@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b062-owner-payments.integration.test.ts
