@@ -1,0 +1,62 @@
+name: Merge gate
+
+on:
+  workflow_run:
+    workflows: ["CI shadow (self-hosted)", "CI Shadow Linux"]
+    types: [completed, requested]
+  # Use main's definition. This writer must never run PR code or consume PR artifacts.
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  statuses: write
+  actions: read
+  contents: read
+  pull-requests: read # Associate open PRs and check the full list of changed files.
+
+jobs:
+  reconcile:
+    # Skip forks before taking the per-head slot. A workflow display name
+    # alone is not evidence. Check exact paths again in the adapter.
+    if: >-
+      github.repository == 'ronshih0130/Condola-app' &&
+      ((github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        ((github.event.workflow_run.path || github.event.workflow.path) == '.github/workflows/ci-shadow.yml' ||
+         (github.event.workflow_run.path || github.event.workflow.path) == '.github/workflows/ci-shadow-linux.yml')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: condola-merge-gate-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+
+    steps:
+      # Reconcile after initialization even if a lane already finished.
+      - name: Initialize the PR head status
+        if: github.event_name == 'pull_request_target'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" --silent \
+            -f context=condola/merge-gate -f state=pending \
+            -f description='Mac and Linux awaiting CI evidence' \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Read only the trusted gate from main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/merge-gate.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Reconcile current lane results
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/merge-gate.mjs
