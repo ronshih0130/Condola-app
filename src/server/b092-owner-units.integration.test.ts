@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { query, withClient } from "./db";
+import { query, svcOn, withClient, type svc } from "./db";
+import { sqlStateForLog } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { insertTestAuthSession } from "./test-auth-session";
@@ -99,6 +100,37 @@ test("OWN-33-AC1: one line per authorised space with tenant, rent and this month
   assert.deepEqual([pick(rows, f.split, f.rd)?.status, pick(rows, f.split, f.rd)?.vacantDays, pick(rows, f.split, f.rd)?.tenant, pick(rows, f.split, f.rd)?.rentMinor], ["vacant", 10, null, null]);
   assert.ok(!JSON.stringify(res.rows).includes("phone"), "never a phone field");
 });
+
+for (const revoke of [false, true]) {
+  test(`OWN-33-AC1/AC4: re-admit after a concurrent session ${revoke ? "revocation" : "touch"}`, async () => {
+    const f = await fixture(), o = await person(ORG_ID);
+    await own(f.p, o.contact);
+    const failures: (string | null)[] = [];
+    let attempts = 0;
+    const result = await withClient(async reader => {
+      const transaction: typeof svc = (user, read, options) => svcOn(reader, user, async client => {
+        if (++attempts === 1) {
+          // A holds a snapshot but no row lock. query() uses a separate autocommit
+          // connection B. Its update commits before A's gateway takes FOR SHARE.
+          await client.query("SELECT 1");
+          const change = await query(revoke
+            ? "UPDATE auth_sessions SET revoked_at = clock_timestamp() WHERE id = $1"
+            : "UPDATE auth_sessions SET last_active_at = clock_timestamp() WHERE id = $1", [o.s.sessionId]);
+          assert.equal(change.rowCount, 1);
+        }
+        return read(client);
+      }, options).catch(error => {
+        failures.push(sqlStateForLog(error));
+        throw error;
+      });
+      return ownerUnits(o.s, { v3, transaction });
+    });
+    assert.equal(attempts, 2);
+    assert.deepEqual(failures, revoke ? ["40001", "42501"] : ["40001"]);
+    assert.equal(result.state, revoke ? "forbidden" : "ready");
+    if (result.state === "ready") assert.ok(result.rows.some(row => row.unitId === f.whole));
+  });
+}
 
 test("MGT-138: with the company's name switch off every row reads 「租客」 (tenant null), never a partial mix", async () => {
   const f = await fixture(), o = await person(ORG_ID);
