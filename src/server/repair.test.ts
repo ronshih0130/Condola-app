@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { Client } from "pg";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RepairPhotos } from "@/components/repair-photos";
 import { makeT } from "@/i18n";
 import { can } from "@/server/perms";
 import { FlowError } from "./errors";
+import { ORG_ID, USERS } from "./ids";
+import { saveRepairRecord } from "./repairs";
 import {
   EXPENSE_STATUSES,
   PHOTO_MAX_BYTES,
@@ -253,6 +256,54 @@ test("dates, money, vendor, and the expense link stay optional", () => {
     (error: unknown) => error instanceof FlowError && error.key === "errors.amount",
   );
 });
+
+// MGT-116 / MGT-150. Exercise the writer, including the transaction-local reassignment switch.
+for (const [v3, name, assigned, expected] of [
+  [true, "", "original", "original"],
+  [true, "Other", "original", "original"],
+  [true, "Other", null, null],
+  [false, "", "original", null],
+  [false, "Other", "original", "other"],
+] as const) {
+  test(`repair save v${v3 ? 3 : 2} with ${name || "blank"} and ${assigned || "no vendor"} on file`, async t => {
+    const id = "30000000-0000-4000-8000-000000000001";
+    const admin: Session = {
+      userId: USERS.admin, sessionId: "repair", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live",
+      kind: "staff", role: "admin", name: "Staff", email: "", locale: "zh-TW", calendar: "gregorian", leaseId: null,
+    };
+    // Even a previously saved display name can match a different contact.
+    const ticket = { id, org_id: ORG_ID, status: "closed", vendor_name: name || null, assigned_vendor_contact_id: assigned };
+    const writes: unknown[] = [];
+    let matches = 0, switches = 0;
+    t.mock.method(Client.prototype, "connect", async () => undefined);
+    t.mock.method(Client.prototype, "end", async () => undefined);
+    t.mock.method(Client.prototype, "query", async (sql: string, args: unknown[]) => {
+      if (sql.includes("FROM maintenance_tickets")) return { rows: [ticket] };
+      if (sql.includes("'brand_v3'")) {
+        assert.deepEqual(args, [ORG_ID]);
+        return { rows: [{ v2: true, v3 }] };
+      }
+      if (sql.includes("FROM contacts")) {
+        matches++;
+        return { rows: [{ id: "other" }] };
+      }
+      if (sql.includes("app.vendor_link_reassignment")) switches++;
+      if (sql.includes("UPDATE maintenance_tickets") && sql.includes("vendor_name")) writes.push(args[3], args[4]);
+      if (sql.includes("INSERT INTO expenses")) {
+        writes.push(args[4]);
+        return { rows: [{ id: "draft" }] };
+      }
+      return { rows: [] };
+    });
+    await saveRepairRecord(admin, id, {
+      status: "closed", note: "", internal: false, vendorName: name, estimated: "", finalCost: "100",
+      costBearer: "owner", scheduledOn: "", completedOn: "", postExpense: true,
+    });
+    assert.deepEqual(writes, [name || null, expected, expected], "display name, ticket contact, draft contact");
+    assert.equal(matches, !v3 && name ? 1 : 0);
+    assert.equal(switches, assigned === expected ? 0 : 1);
+  });
+}
 
 test("the repair migration follows 20261023090000 and posts only a draft link", () => {
   const names = readdirSync(new URL("supabase/migrations/", root)).filter((name) => name.endsWith(".sql")).sort();
