@@ -12,6 +12,7 @@ import { listLeases, listTicketFilters, listTicketProperties, listTickets } from
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 import { Suspense } from "react";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { dailyOpsPanelEnabledForOrg } from "@/server/b057-daily-ops-flags";
 import { RepairsV3Page } from "@/components/v3/m/tickets/ops-page";
 import { RepairsLoading } from "@/components/v3/m/tickets/ops";
@@ -25,9 +26,9 @@ export default async function TicketsPage({
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
-  // B-057 S2: brand_v3 + daily_ops_panel (fail closed). OFF renders today's page unchanged. ?new=1 (幫租客新增報修)
-  // keeps today's full page with its #new-ticket create form, so creating a repair never needs a new frame.
-  if (await dailyOpsPanelEnabledForOrg(session.orgId) && (await searchParams).new !== "1") {
+  const brandV3 = await brandV3EnabledForOrg(session.orgId);
+  // B-057 S2: ?new=1 (幫租客新增報修) keeps the full page with its #new-ticket create form.
+  if (brandV3 && await dailyOpsPanelEnabledForOrg(session.orgId, { v3: async () => brandV3 }) && (await searchParams).new !== "1") {
     const raw = await searchParams;
     const params = { filter: raw.filter, panel: raw.panel, ticket: raw.ticket, failed: raw.failed, note: raw.note };
     // eslint-disable-next-line @next/next/no-css-tags
@@ -55,7 +56,7 @@ export default async function TicketsPage({
     propertyId: propertyId || null,
     unitId: unitId || null,
     roomId: roomId || null,
-  });
+  }, brandV3);
   const canWrite = can(session, "tickets.update");
   const readonly = t("i_repair_readonly_role");
   return (
@@ -111,7 +112,7 @@ export default async function TicketsPage({
                     </b>
                     <div className="small muted">
                       {displaySampleName(ticket.place)} · {t(REPAIR_CAT_KEY[ticket.category] ?? "i_cat_other")}
-                      {ticket.vendor_name ? ` · ${ticket.vendor_name}` : ""}
+                      {brandV3 ? ` · ${displaySampleName(ticket.vendor_name ?? "") || "—"}` : ticket.vendor_name ? ` · ${ticket.vendor_name}` : ""}
                       {ticket.scheduled_on ? ` · ${ticket.scheduled_on}` : ""}
                     </div>
                     {ticket.final_cost ? (

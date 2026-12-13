@@ -37,7 +37,7 @@ export type RepairInput = {
   status: string;
   note: string;
   internal: boolean;
-  vendorName: string;
+  vendorName?: string;
   estimated: string;
   finalCost: string;
   costBearer: string;
@@ -136,7 +136,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
   assertPerm(session, "tickets.update");
   assertTicketStatus(input.status);
   assertCostBearer(input.costBearer || "undecided");
-  const vendorName = cleanVendorName(input.vendorName);
+  const vendorName = cleanVendorName(input.vendorName ?? "");
   const estimated = parseOptionalMoney(input.estimated);
   const finalCost = parseOptionalMoney(input.finalCost);
   const scheduledOn = parseOptionalDate(input.scheduledOn);
@@ -241,7 +241,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
         ticket.id,
         session.orgId,
         input.status,
-        vendorName,
+        brandV3 && input.vendorName === undefined ? ticket.vendor_name : vendorName,
         vendorId,
         estimated,
         finalCost,

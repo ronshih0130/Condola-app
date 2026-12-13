@@ -258,21 +258,23 @@ test("dates, money, vendor, and the expense link stay optional", () => {
 });
 
 // MGT-116 / MGT-150. Exercise the writer, including the transaction-local reassignment switch.
-for (const [v3, name, assigned, expected] of [
+for (const [v3, name, assigned, expected, priorName] of [
   [true, "", "original", "original"],
   [true, "Other", "original", "original"],
   [true, "Other", null, null],
   [false, "", "original", null],
   [false, "Other", "original", "other"],
+  [true, undefined, "original", "original", "Stale Vendor Text"],
 ] as const) {
-  test(`repair save v${v3 ? 3 : 2} with ${name || "blank"} and ${assigned || "no vendor"} on file`, async t => {
+  const inputLabel = name === undefined ? "omitted vendor name" : name === "" ? "blank vendor name" : name;
+  test(`repair save v${v3 ? 3 : 2} with ${inputLabel} and ${assigned || "no vendor"} on file`, async t => {
     const id = "30000000-0000-4000-8000-000000000001";
     const admin: Session = {
       userId: USERS.admin, sessionId: "repair", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live",
       kind: "staff", role: "admin", name: "Staff", email: "", locale: "zh-TW", calendar: "gregorian", leaseId: null,
     };
     // Even a previously saved display name can match a different contact.
-    const ticket = { id, org_id: ORG_ID, status: "closed", vendor_name: name || null, assigned_vendor_contact_id: assigned };
+    const ticket = { id, org_id: ORG_ID, status: "closed", vendor_name: priorName ?? (name || null), assigned_vendor_contact_id: assigned };
     const writes: unknown[] = [];
     let matches = 0, switches = 0;
     t.mock.method(Client.prototype, "connect", async () => undefined);
@@ -299,7 +301,7 @@ for (const [v3, name, assigned, expected] of [
       status: "closed", note: "", internal: false, vendorName: name, estimated: "", finalCost: "100",
       costBearer: "owner", scheduledOn: "", completedOn: "", postExpense: true,
     });
-    assert.deepEqual(writes, [name || null, expected, expected], "display name, ticket contact, draft contact");
+    assert.deepEqual(writes, [priorName ?? (name || null), expected, expected], "display name, ticket contact, draft contact");
     assert.equal(matches, !v3 && name ? 1 : 0);
     assert.equal(switches, assigned === expected ? 0 : 1);
   });
