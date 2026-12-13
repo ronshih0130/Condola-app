@@ -49,7 +49,7 @@ export function PropertyLegacyControls({ session, detail, actionSetMeter, action
             <Link href={`/m/tickets/${repair.id}`}><b>#{repair.number} {repair.title}</b></Link>
             <div className="small muted">
               {displaySampleName(repair.place)}
-              {repair.vendor_name ? ` · ${repair.vendor_name}` : ""}
+              {` · ${displaySampleName(repair.vendor_name ?? "") || "—"}`}
               {repair.completed_on ? ` · ${repair.completed_on}` : repair.scheduled_on ? ` · ${repair.scheduled_on}` : ""}
               {repair.final_cost ? ` · ${moneyLabel(repair.final_cost, repair.currency || detail.property.currency, session.locale)}` : ""}
             </div>

@@ -1,0 +1,10 @@
+scripts/claim-github.test.sh # Standalone Bash test. No CI job runs it.
+scripts/preflight-node-major.test.mjs # test:preflight
+scripts/staging-deploy-guard.test.sh # Standalone Bash test. No CI job runs it.
+src/server/b005-s4a-signup-ui.test.tsx # test:b005:s4a:ui
+src/server/b011-r3mo-slice2a.integration.test.ts # test:b011-r3mo:db
+src/server/b071-renewal-producer.integration.test.ts # test:b071:db
+src/server/b071-renewal-ui.integration.test.ts # test:b071:db
+src/server/b071-renewal.integration.test.ts # test:b071:db
+src/server/negfix-evidence.test.ts # evidence:negfix
+src/server/row-links-webkit.test.ts # test:webkit-rows

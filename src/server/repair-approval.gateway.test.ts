@@ -77,7 +77,16 @@ test("B-021 service uses contracted gateways and the registered rendering contro
       // The home projection's read-only authority clause: the owner's CURRENT property_owners row
       // (ownerPropertyScope rule, bound to the session user). No other table and no write.
       else if (match[2] === "property_owners") assert.match(before, /WHERE EXISTS \(SELECT 1 FROM $/);
-      else if (match[2] === "contacts") assert.match(before, /property_owners hpo JOIN $/);
+      else if (match[2] === "contacts") {
+        // 12/12 CoS vendor display ruling: only the v3 home projection gets the assigned name.
+        const after = source.slice(match.index! + match[0].length);
+        if (after.startsWith(" vc ")) {
+          assert.match(before, /LEFT JOIN $/);
+          assert.match(after, /^ vc ON vc\.org_id=t\.org_id AND vc\.id=t\.assigned_vendor_contact_id"/);
+        } else {
+          assert.match(before, /property_owners hpo JOIN $/);
+        }
+      }
       // PR-015: the organization's time zone for the org-local current-owner date (same rule as the gateways).
       else if (match[2] === "organizations") assert.match(before, /" JOIN $/);
       else assert.fail(`unexpected public table ${match[2]}`);
@@ -92,6 +101,7 @@ test("B-021 service uses contracted gateways and the registered rendering contro
   assert.match(source, /svc\(session\.userId,/);
   assert.match(source, /homeDetails \? " LEFT JOIN public\.maintenance_tickets t ON t\.id=r\.ticket_id AND t\.org_id=\$1 AND t\.property_id=r\.property_id/);
   assert.match(source, /LEFT JOIN public\.properties p ON p\.id=r\.property_id AND p\.org_id=\$1/);
+  assert.match(source, /homeDetails \? " \|\| jsonb_build_object\('property_name',p\.name,'item',t\.title,'vendor_name',vc\.display_name\)" : ""/);
   assert.match(source, /B-013 shared state; B-021 flag-gated/);
   const readerNames = [...source.matchAll(/"(b013_(?:owner_pending|owner_history|manager_view))"/g)].map(match => match[1]);
   assert.deepEqual([...new Set(readerNames)].sort(), ["b013_manager_view", "b013_owner_history", "b013_owner_pending"]);

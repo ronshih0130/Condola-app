@@ -54,13 +54,14 @@ export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS numb
  CASE WHEN t.status IN ('closed','cancelled','resolved') THEN NULL
  ELSE greatest((current_timestamp AT TIME ZONE p.timezone)::date - (t.created_at AT TIME ZONE p.timezone)::date, 0) END AS "waitingDays",
  p.name || coalesce(' ' || r.label, '') AS place,
- coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN j.vendor_name END) AS handler
+ coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler
  FROM maintenance_tickets t
  JOIN properties p ON p.id = t.property_id
  LEFT JOIN rooms r ON r.id = t.room_id
  LEFT JOIN org_members m ON m.id = t.assigned_member_id AND m.org_id = t.org_id
  LEFT JOIN profiles pr ON pr.id = m.user_id
- LEFT JOIN LATERAL (SELECT x.id, x.vendor_name FROM repair_vendor_jobs x
+ LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id
+ LEFT JOIN LATERAL (SELECT x.id FROM repair_vendor_jobs x
    WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL
    ORDER BY x.created_at DESC LIMIT 1) j ON true
  WHERE t.org_id = $1
@@ -69,14 +70,15 @@ export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS numb
 /** $1 org, $2 ticket. The drawer's facts (no lock; the writer re-reads them under the row lock). */
 export const REPAIR_TICKET_SQL = `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text AS status,
  p.name || coalesce(' ' || r.label, '') AS place, t.assigned_member_id::text AS "memberId",
- coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN j.vendor_name END) AS handler,
+ coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler,
  j.id IS NOT NULL AS "vendorJob"
  FROM maintenance_tickets t
  JOIN properties p ON p.id = t.property_id
  LEFT JOIN rooms r ON r.id = t.room_id
  LEFT JOIN org_members m ON m.id = t.assigned_member_id AND m.org_id = t.org_id
  LEFT JOIN profiles pr ON pr.id = m.user_id
- LEFT JOIN LATERAL (SELECT x.id, x.vendor_name FROM repair_vendor_jobs x
+ LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id
+ LEFT JOIN LATERAL (SELECT x.id FROM repair_vendor_jobs x
    WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL
    ORDER BY x.created_at DESC LIMIT 1) j ON true
  WHERE t.org_id = $1 AND t.id = $2`;

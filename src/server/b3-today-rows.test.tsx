@@ -382,3 +382,18 @@ test("MGT-172 AC10 Today failure row and optional source parity", () => {
   assert.match(html,/邀請寄送失敗・張家豪/);
   assert.match(html,/\/m\/leases\/fixture-lease#tenant-invite/);
 });
+
+test("MGT-149-AC5 proxy decline takes priority over link expiry and stays out of Today row fields", async () => {
+  const matter = { ...repair("manager", "dispatch", { rule: "R8-blocked" }), jobDeclined: true as const };
+  const result = await todayRepairRows(session, {
+    turns: async () => snapshot([matter]),
+    facts: async () => ({ enhanced: true, facts: { [matter.ticketId]: {
+      title: matter.title, activeJob: true, expired: true, unshared: false, lastRevoked: false,
+    } } }),
+  });
+  assert.ok(result.state === "ready");
+  assert.equal(result.mine[0].why, "declined");
+  assert.equal(result.mine[0].dayNumber, null);
+  assert.ok(!("jobDeclined" in result.mine[0]));
+  assert.match(render({ ...empty, repairs: result }), /廠商沒有接/);
+});

@@ -88,7 +88,17 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
     // Spec-Change: MGT-173 AC1–AC9 — reverse exactly the approved property-host additions before the unchanged MGT-172 byte pin.
     const actual=readFileSync(file,"utf8");
     // Spec-Change: MGT-176 — undo the exact payee additions before the MGT-173 and MGT-172 reversals.
-    const source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(actual)) : actual;
+    let source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(actual)) : actual;
+    // Spec-Change: reverse only the v3 vendor-display wiring before comparing against the original pin.
+    const spaceTarget = file === "src/app/m/units/room/[id]/page.tsx" ? "roomId" : file === "src/app/m/units/whole/[id]/page.tsx" ? "unitId" : null;
+    const vendorDisplayEdits = spaceTarget ? [
+      [`spaceRepairs(session, { ${spaceTarget}: id }, v3)`, `spaceRepairs(session, { ${spaceTarget}: id })`],
+      ['      <SpaceRepairs\n        brandV3={v3}\n', '      <SpaceRepairs\n'],
+    ] : file === "src/components/v3/m/properties/page.tsx" ? [["propertyDetail(session,id,true)", "propertyDetail(session,id)"]] : [];
+    for (const [before, after] of vendorDisplayEdits) {
+      assert.equal(source.split(before).length, 2);
+      source = source.replace(before, after);
+    }
     assert.equal(withoutMgt172HostEdits(file,source),execFileSync("git",["show",`${MGT172_HOST_BASE}:${file}`],{encoding:"utf8"}));
   }
   for(const roomId of [undefined,"room"]){
