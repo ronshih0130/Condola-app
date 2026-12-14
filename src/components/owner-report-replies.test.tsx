@@ -111,15 +111,16 @@ function harness(action: Action = async input => recorded(input)) {
   };
 }
 
-test("OWN-03 / J7.6: confirm acknowledges the recorded version before requesting a refresh", async t => {
+test("OWN-03 / J7.6: one confirm action acknowledges immediately and reads back from props without a refresh", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   for (const version of [initial, { ...initial, latestVersionId: null, displayedVersionId: null, latestVersionNo: 1 }]) {
     let finish!: () => void;
-    const h = harness(async input => {
+    const action = t.mock.fn(async (input: RecordReportReplyInput) => {
       assert.equal(input.versionId, version.latestVersionId);
       await new Promise<void>(resolve => { finish = resolve; });
       return recorded(input);
     });
+    const h = harness(action);
     h.render(version);
     const job = h.submit("確認此版本");
     assert.match(h.render(), /尚未確認目前版本/);
@@ -129,8 +130,13 @@ test("OWN-03 / J7.6: confirm acknowledges the recorded version before requesting
     const html = h.render();
     assert.ok(html.includes(`data-testid="owner-report-confirm-state">已確認目前版本（第 ${version.latestVersionNo} 版）。`));
     assert.doesNotMatch(html, />確認此版本<|>重試同一筆</);
-    assert.deepEqual(h.refreshes, [html]);
-    h.render(null);
+    assert.match(html, /role="status">已送出。/);
+    assert.match(h.render({ ...version, confirmedCurrent: true }), /已確認目前版本/);
+    t.mock.timers.tick(10_000);
+    assert.doesNotMatch(h.render(), /目前無法完成/);
+    assert.match(h.render(version), /尚未確認目前版本/);
+    assert.equal(action.mock.callCount(), 1);
+    assert.deepEqual(h.refreshes, []);
   }
 });
 
@@ -168,12 +174,12 @@ test("OWN-03 / J7.6: unavailable and thrown actions show the existing alert with
   }
 });
 
-test("OWN-03 / J7.6: unresolved refresh reports failure after 10 seconds and clears on readback", async t => {
+test("OWN-03 / J7.6: missing readback reports failure after 10 seconds and clears on readback", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const h = harness();
   await h.submit("確認此版本");
   h.render();
-  assert.equal(h.refreshes.length, 1);
+  assert.equal(h.refreshes.length, 0);
   t.mock.timers.tick(9_999);
   assert.doesNotMatch(h.render({ ...initial }), /目前無法完成/);
   t.mock.timers.tick(1);
@@ -184,13 +190,14 @@ test("OWN-03 / J7.6: unresolved refresh reports failure after 10 seconds and cle
   assert.match(h.render(initial), /尚未確認目前版本/);
 });
 
-test("OWN-03 / J7.6: recorded question appears in history immediately and clears the input", async t => {
+test("OWN-03 / J7.6: one dispute action acknowledges immediately and dedupes from props without a refresh", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  const h = harness(async input => {
+  const action = t.mock.fn(async (input: RecordReportReplyInput) => {
     assert.equal(input.body, question);
     assert.equal(input.kind, "dispute");
     return recorded(input);
   });
+  const h = harness(action);
   h.enterQuestion();
   await h.submit("提出疑問");
   const html = h.render();
@@ -205,4 +212,7 @@ test("OWN-03 / J7.6: recorded question appears in history immediately and clears
   assert.match(fresh, /2026-12-14/);
   t.mock.timers.tick(10_000);
   assert.doesNotMatch(h.render(), /目前無法完成/);
+  assert.ok(!h.render(initial).includes(question));
+  assert.equal(action.mock.callCount(), 1);
+  assert.deepEqual(h.refreshes, []);
 });

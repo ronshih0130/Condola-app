@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
 import { reportRepliesCopy } from '@/i18n/owner-finance-replies';
 import { recordReportReplyAction } from '@/server/owner-finance-replies-actions';
 
@@ -17,7 +16,7 @@ type ReplyAcknowledgement = RecordedReply & { body: string | null; refreshDeadli
 const REFRESH_TIMEOUT_MS = 10_000;
 
 export function OwnerReportReplies({ view, locale }: { view: RepliesPanelView; locale: string }) {
-  const t = reportRepliesCopy(locale), router = useRouter();
+  const t = reportRepliesCopy(locale);
   const [body, setBody] = useState(''), [requestId, setRequestId] = useState<{ id: string; kind: 'confirm' | 'dispute' } | null>(null);
   const [error, setError] = useState(''), [pending, start] = useTransition();
   const [acknowledgements, setAcknowledgements] = useState<ReplyAcknowledgement[]>([]);
@@ -35,11 +34,6 @@ export function OwnerReportReplies({ view, locale }: { view: RepliesPanelView; l
   const deadline = awaitingReadback.at(-1)?.refreshDeadline;
   const refreshFailed = deadline !== undefined && failedDeadline === deadline;
   const sent = r && lastRecorded?.statementId === view.statementId && lastRecorded.versionId === r.latestVersionId;
-
-  useEffect(() => {
-    // Commit the acknowledgement to the UI before requesting a fresh server tree.
-    if (lastRecorded) router.refresh();
-  }, [lastRecorded, router]);
 
   useEffect(() => {
     if (deadline === undefined) return;
