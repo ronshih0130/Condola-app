@@ -27,3 +27,4 @@ src/server/b074-tenant-overview-mounted.test.tsx
 src/server/b074-global-search-mounted.test.tsx
 src/server/row-links-chromium.test.ts
 src/components/v3/kit/image-field.test.tsx
+src/server/owner-report-replies-mounted.test.tsx
