@@ -16,6 +16,7 @@ src/server/line/one-liff-ui.test.tsx
 src/server/b086-ui.test.tsx
 src/server/brand-v3-kit.test.tsx
 src/server/mgt169-reject-mounted.test.tsx
+src/server/b057-s4.test.tsx
 src/server/b074-quick-actions.test.tsx
 src/server/b074-record-money-form.test.tsx
 src/server/b074-photo-repair-form.test.tsx
