@@ -7,10 +7,13 @@ import React, { useEffect, useState } from "react";
  * role="status" and polite; it leaves after 4 seconds, paused while hovered or focused. The one-shot ?done=rejected
  * flag is dropped from the address on mount, so a reload does not repeat the toast.
  */
-export function RejectedToast({ message, ms = 4000, param = "done", testId = "reject-toast" }: { message: string; ms?: number; param?: "done" | "proxyDone"; testId?: string }) {
+export function RejectedToast({ message, ms = 4000, param = "done", testId = "reject-toast", consumeFlag = true }: {
+  message: string; ms?: number; param?: "done" | "proxyDone"; testId?: string; consumeFlag?: boolean;
+}) {
   const [shown, setShown] = useState(true);
   const [paused, setPaused] = useState(false);
   useEffect(() => {
+    if (!consumeFlag) return;
     try {
       const url = new URL(window.location.href);
       if ((param === "done" ? url.searchParams.get(param) === "rejected" : url.searchParams.has(param))) {
@@ -18,7 +21,7 @@ export function RejectedToast({ message, ms = 4000, param = "done", testId = "re
         window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
       }
     } catch { /* the address stays as it is */ }
-  }, [param]);
+  }, [param, consumeFlag]);
   useEffect(() => {
     if (!shown || paused) return;
     const timer = window.setTimeout(() => setShown(false), ms);

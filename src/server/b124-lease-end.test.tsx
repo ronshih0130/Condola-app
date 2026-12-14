@@ -1,5 +1,6 @@
 // F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
 import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
+import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
@@ -197,6 +198,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
   // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  "./reject-feedback": { MoneyRejectFeedback },
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
@@ -357,7 +359,8 @@ test("lease-end.css is wholly v3-scoped and loaded only with the flag", async ()
   css.walkRules(rule => { rules += 1; for (const s of rule.selectors) assert.ok(s.startsWith('html[data-brand="v2"][data-brand-v3]'), s); });
   css.walkDecls(d => assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/i, d.toString()));
   assert.ok(rules > 5);
-  assert.match(read("src/components/v3/m/money/page.tsx"), /return leaseEnd \? <><link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/>\{page\}<\/> : page;/);
+  // One top-level shape either way (J3.9 rework: no remount/duplicate toast); the stylesheet still loads only with the flag.
+  assert.match(read("src/components/v3/m/money/page.tsx"), /return <>\{leaseEnd \? <link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/> : null\}\{page\}<\/>;/);
 });
 
 // Codex code r1 BLOCKING 1 / r2 / PR-059 (a): the request key lives until a definite outcome for that key, and an
