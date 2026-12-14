@@ -11,7 +11,7 @@ import { leaseEndUi, billName } from "../components/v3/m/money/lease-end";
 import { parseRecordHistoryAfter } from "./b076-record-history";
 import { BillHistoryLink, BillHistoryPanel } from "../components/v3/m/money/bill-history";
 import assert from "node:assert/strict";
-import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
+import { MoneyRejectFeedback, MoneyRejectReadResult } from "../components/v3/m/money/reject-feedback";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -65,9 +65,9 @@ const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (name: string) => name },
   "../../../ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <p>{error}</p> : null },
   "../../role-avatar": { RoleAvatar }, "../../completion-check": { CompletionCheck }, "../wide-status": { WideStatus },
-  // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  // MGT-169-AC3: the 來源 line and read recovery are flag-gated.
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
-  "./reject-feedback": { MoneyRejectFeedback },
+  "./reject-feedback": { MoneyRejectReadResult },
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 function bill(status: MoneyMonthBill["status"], leaseId: string = status): MoneyMonthBill {
@@ -653,6 +653,7 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   let leaseEndOn = false;
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
+    "./reject-feedback": { MoneyRejectFeedback },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },
     "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
     "../../../../server/manual-reminders": { manualRemindersEnabled: async () => false }, "../../../../server/repair-rules": {},

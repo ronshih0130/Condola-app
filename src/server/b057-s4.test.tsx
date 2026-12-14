@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { PAY_CONFIRM_SQL, type PayConfirmPanel } from "./b057-pay-confirm";
 import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
+import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
 import { dictionary } from "../i18n";
 import { formatDate } from "./format";
 import type { Session } from "./types";
@@ -87,45 +88,57 @@ function compile(source: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
-test("money month page flag OFF: exactly main's page (same reads and MoneyPage props); ON: skeleton, panel only for ?confirm=", async () => {
+async function renderMonth(source: string, flag: boolean, params: { confirm?: string; tab?: string; cursor?: string; done?: string }) {
   const { FlowError } = await import("./errors");
-  const run = async (source: string, flag: boolean, confirm: string | undefined) => {
-    const trace: unknown[] = [];
-    const data = { month: "2026-11", tab: "yours", bills: { state: "ready", rows: [] }, reports: { state: "ready" }, cursor: undefined };
-    const mod = compile(source, {
-      "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
-      "./screenshot": { ConfirmScreenshot: () => null },
-      "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
-        moneyHref: (m: string, t: string, c?: string) => `/m/payments?month=${m}&tab=${t}${c ? `&cursor=${c}` : ""}` },
-      "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => { trace.push("leaseEnd"); return false; }, canReadStops: () => false, canStopBills: () => false, stopHistory: async () => assert.fail() },
-      "../../../../server/manual-reminders": { manualRemindersEnabled: async () => assert.fail("only with lease-end rows") },
-      "./lease-end": { leaseEndUi: {} },
-      "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
-      "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
-      "./money": { MoneyPage: (props: Record<string, unknown>) => { trace.push(["page", Object.keys(props).sort()]); return <main>{props.panel as React.ReactNode}</main>; } },
-      "../../../../server/actions": { actionConfirmPayment: "/confirm" },
-      "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("no visible leases or proxy toast") },
-      "../../../../server/b057-pay-confirm": { brandPayConfirm: async (_s: Session, p: string) => { trace.push(["panel", p]); return { state: "not_found" }; } },
-      "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { trace.push("flag"); return flag; } },
-      "../../../../server/errors": { FlowError },
-      "../../../../server/repair-rules": { isUuid: () => true },
-      "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
-      "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
-      // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
-      "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
-      "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    });
-    const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", confirm } });
-    return { element, trace };
-  };
+  const trace: unknown[] = [];
+  const data = { month: "2026-11", tab: "yours", bills: { state: "ready", rows: [] }, reports: { state: "ready" }, cursor: undefined };
+  const mod = compile(source, {
+    "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
+    "./screenshot": { ConfirmScreenshot: () => null },
+    "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
+      moneyHref: (m: string, t: string, c?: string) => `/m/payments?month=${m}&tab=${t}${c ? `&cursor=${c}` : ""}` },
+    "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => { trace.push("leaseEnd"); return false; }, canReadStops: () => false, canStopBills: () => false, stopHistory: async () => assert.fail() },
+    "../../../../server/manual-reminders": { manualRemindersEnabled: async () => assert.fail("only with lease-end rows") },
+    "./lease-end": { leaseEndUi: {} },
+    "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
+    "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
+    "./money": { MoneyPage: (props: Record<string, unknown>) => { trace.push(["page", Object.keys(props).sort()]); return <main>{props.panel as React.ReactNode}</main>; } },
+    "../../../../server/actions": { actionConfirmPayment: "/confirm" },
+    "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("no visible leases or proxy toast") },
+    "../../../../server/b057-pay-confirm": { brandPayConfirm: async (_s: Session, p: string) => { trace.push(["panel", p]); return { state: "not_found" }; } },
+    "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { trace.push("flag"); return flag; } },
+    "../../../../server/errors": { FlowError },
+    "../../../../server/repair-rules": { isUuid: () => true },
+    "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
+    "./reject-feedback": { MoneyRejectFeedback },
+    "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
+    // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
+    "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
+    "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
+  });
+  const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", ...params } });
+  return { element, trace };
+}
+
+function findMoneySuspense(node: React.ReactNode): React.ReactElement<{ children: React.ReactElement }> | undefined {
+  if (!React.isValidElement<{ children?: React.ReactNode; fallback?: React.ReactNode }>(node)) return;
+  if (node.type === React.Suspense && !node.props.fallback) return;
+  if (node.type === React.Suspense) return node as React.ReactElement<{ children: React.ReactElement }>;
+  let suspense: ReturnType<typeof findMoneySuspense>;
+  React.Children.forEach(node.props.children, child => { suspense ??= findMoneySuspense(child); });
+  return suspense;
+}
+
+test("money month page flag OFF: exactly main's page (same reads and MoneyPage props); ON: skeleton, panel only for ?confirm=", async () => {
   for (const confirm of [undefined, id(7)]) {
-    const base = await run(onMain("src/components/v3/m/money/page.tsx"), false, confirm);
-    const off = await run(read("src/components/v3/m/money/page.tsx"), false, confirm);
+    const params = { confirm };
+    const base = await renderMonth(onMain("src/components/v3/m/money/page.tsx"), false, params);
+    const off = await renderMonth(read("src/components/v3/m/money/page.tsx"), false, params);
     assert.equal(renderToStaticMarkup(off.element), renderToStaticMarkup(base.element), "OFF: main's markup");
     assert.deepEqual(off.trace, ["flag", ...base.trace], "OFF: main's reads and MoneyPage props, after one flag read");
-    const on = await run(read("src/components/v3/m/money/page.tsx"), true, confirm);
+    const on = await renderMonth(read("src/components/v3/m/money/page.tsx"), true, params);
     // ON: the body streams inside Suspense (skeleton fallback); render it directly to check the panel wiring.
-    const suspense = (on.element.props as { children: React.ReactElement[] }).children.find(c => (c?.props as { fallback?: unknown })?.fallback);
+    const suspense = findMoneySuspense(on.element);
     assert.ok(suspense, "a Suspense with the skeleton fallback");
     const inner = (suspense!.props as { children: React.ReactElement }).children;
     const html = renderToStaticMarkup(await (inner.type as (p: unknown) => Promise<React.ReactElement>)(inner.props));
@@ -133,6 +146,27 @@ test("money month page flag OFF: exactly main's page (same reads and MoneyPage p
     if (confirm) assert.match(html, /data-return="\/m\/payments\?month=2026-11&amp;tab=yours"/);
     const page = on.trace.find(x => Array.isArray(x) && x[0] === "page") as [string, string[]];
     assert.ok(page[1].includes("payConfirm") && page[1].includes("emptyMonth"));
+  }
+});
+
+test("MGT-114-AC1/AC5 and MGT-169-AC3: confirm navigations reset the money skeleton on the All tab", async t => {
+  const source = read("src/components/v3/m/money/page.tsx");
+  for (const cursor of [undefined, "page-2+/="]) {
+    const list = { tab: "all", cursor };
+    const drawer = { ...list, confirm: id(7) };
+    const done = { ...list, done: "rejected" };
+    const key = async (params: Parameters<typeof renderMonth>[2]) => {
+      const { element } = await renderMonth(source, true, params);
+      const suspense = findMoneySuspense(element);
+      assert.ok(suspense);
+      return suspense.key;
+    };
+    const [listKey, drawerKey, doneKey] = await Promise.all([key(list), key(drawer), key(done)]);
+    const page = cursor === undefined ? "first page" : "cursor page";
+    await t.test(`${page}: open`, () => assert.notEqual(listKey, drawerKey));
+    await t.test(`${page}: close or cancel`, () => assert.notEqual(drawerKey, listKey));
+    await t.test(`${page}: reject done`, () => assert.notEqual(drawerKey, doneKey));
+    assert.equal(doneKey, listKey, "consuming done keeps the list boundary");
   }
 });
 test("money page flag OFF keeps the direct form; ON links to the panel and shows the empty month line (MGT-126-AC6)", async () => {

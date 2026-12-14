@@ -25,7 +25,7 @@ import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import type { ProxyMoneyAudit } from "../../../../server/b010-f1-audit";
 import { RejectedToast } from "./rejected-toast";
-import { MoneyRejectFeedback } from "./reject-feedback";
+import { MoneyRejectReadResult } from "./reject-feedback";
 import { ConfirmScreenshot } from "./screenshot";
 import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
@@ -181,8 +181,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       })}
     </form>}
     {notice("bills", bills.state)}{reports.state !== "forbidden" && notice("reports", reports.state)}
-    <MoneyRejectFeedback locale={locale} panel={panel} rejectedToast={payConfirm && rejectedToast}
-      retryHref={rejectReadFailed ? rejectedRetryHref ?? moneyHref(month, tab, cursor) : undefined}>
+    {payConfirm && <MoneyRejectReadResult locale={locale} rejectedToast={rejectedToast}
+      retryHref={rejectReadFailed ? rejectedRetryHref ?? moneyHref(month, tab, cursor) : undefined} />}
     <ResponsiveList as="section" className="card v3-money-card" enabled={wide}
       before={<nav className="v3-money-tabs" aria-label={copy.status}>{tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key =>
         <Link key={key} href={moneyHref(month, key)} aria-current={key === tab ? "page" : undefined} data-testid={`money-tab-${key}`}>
@@ -246,8 +246,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       </table>
     </ResponsiveList>
     {billHistory?.panel}
-    </MoneyRejectFeedback>
-    {payConfirm && (rejectedToast || (changes?.rejected && Object.keys(changes.rejected).length > 0) || (changes?.rejectedLog?.length ?? 0) > 0) ? <>
+    {panel}
+    {payConfirm && ((changes?.rejected && Object.keys(changes.rejected).length > 0) || (changes?.rejectedLog?.length ?? 0) > 0) ? <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       <link rel="stylesheet" href="/brand/v3/mgt169.css" /></> : null}
   </div>;
