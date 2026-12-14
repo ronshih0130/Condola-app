@@ -38,7 +38,6 @@ function elements(node: React.ReactNode): Element[] {
 function harness(action: Action = async input => recorded(input)) {
   const state: unknown[] = [];
   const effects: { deps: unknown[]; cleanup?: () => void }[] = [];
-  const jobs: Promise<void>[] = [];
   const refreshes: string[] = [];
   let stateIndex = 0, effectIndex = 0, updated = false;
   let afterRender: Array<() => void> = [];
@@ -55,7 +54,11 @@ function harness(action: Action = async input => recorded(input)) {
           updated = true;
         }];
       },
-      useTransition: () => [false, (run: () => Promise<void>) => jobs.push(run())],
+      useRef(initialValue: unknown) {
+        const index = stateIndex++;
+        if (!(index in state)) state[index] = { current: initialValue };
+        return state[index];
+      },
       useEffect(run: () => (() => void) | undefined, deps: unknown[]) {
         const index = effectIndex++;
         const prior = effects[index];
@@ -101,8 +104,7 @@ function harness(action: Action = async input => recorded(input)) {
   return {
     render,
     submit(label: string) {
-      (control("button", label).props.onClick as () => void)();
-      return jobs.at(-1)!;
+      return (control("button", label).props.onClick as () => Promise<void>)();
     },
     enterQuestion() {
       (control("textarea").props.onChange as (e: { target: { value: string } }) => void)({ target: { value: question } });
@@ -215,4 +217,38 @@ test("OWN-03 / J7.6: one dispute action acknowledges immediately and dedupes fro
   assert.ok(!h.render(initial).includes(question));
   assert.equal(action.mock.callCount(), 1);
   assert.deepEqual(h.refreshes, []);
+});
+
+test("OWN-03 / J7.6: a failed dispute unlocks retry with the same ID and frozen body", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  for (const failure of [async () => unavailable, async () => { throw Error("action failed"); }]) {
+    const action = t.mock.fn<Action>(async input => recorded(input));
+    action.mock.mockImplementationOnce(failure);
+    const h = harness(action);
+    h.enterQuestion();
+    await h.submit("提出疑問");
+    const failed = h.render();
+    assert.doesNotMatch(failed, /處理中…/);
+    assert.match(failed, /<textarea[^>]*disabled[^>]*>這筆維修費有單據嗎？<\/textarea>/);
+    assert.match(failed, /<button type="button" class="btn">重試同一筆<\/button>/);
+    await h.submit("重試同一筆");
+    assert.equal(action.mock.callCount(), 2);
+    assert.deepEqual(action.mock.calls[1].arguments[0], action.mock.calls[0].arguments[0]);
+    assert.match(h.render(), /role="status">已送出。/);
+  }
+});
+
+test("OWN-03 / J7.6: a failed confirm cannot lend its request ID to a new displayed version", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const action = t.mock.fn<Action>(async input => input.versionId === versionId ? unavailable : recorded(input));
+  const h = harness(action);
+  await h.submit("確認此版本");
+  assert.match(h.render(), />重試同一筆</);
+  assert.doesNotMatch(h.render(newVersion), />重試同一筆</);
+  await h.submit("確認此版本");
+  assert.equal(action.mock.callCount(), 2);
+  const [first, second] = action.mock.calls.map(call => call.arguments[0]);
+  assert.equal(second.versionId, newVersion.displayedVersionId);
+  assert.notEqual(second.requestId, first.requestId);
+  assert.match(h.render(), /已確認目前版本（第 3 版）/);
 });
