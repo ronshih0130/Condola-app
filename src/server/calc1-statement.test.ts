@@ -101,6 +101,7 @@ test("B-014: an add-on consumes 30 before the last 20 reach utility",async()=>{
   assert.deepEqual(calc.payments[1].allocations[0].attributed,
     {rent:BigInt(200),utility:BigInt(20),deposit:BigInt(0),other:BigInt(30)});
   assert.equal(calc.other,BigInt(50));
+  assert.deepEqual([calc.companyUtility,calc.companyOther],[BigInt(20),BigInt(30)]);
 });
 
 test("B-014: same-day confirmation order wins over payment ID and result order",async()=>{
@@ -237,8 +238,13 @@ test("CALC-1b / MGT-60-AC2/AC3: mixed owner-direct allocations cannot increase p
   assert.equal(withOther.directRent,BigInt(10000));
   assert.equal(withOther.propertyAmounts[0].other,BigInt(0));
   assert.equal(withOther.payments.find(p=>p.id==="direct")?.allocations[0].attributed.other,BigInt(250));
-  // S3 is unchanged: company receipts still contribute their existing utility/other income.
+  assert.deepEqual([withOther.companyUtility,withOther.companyOther],[BigInt(0),BigInt(0)]);
+  const directOnly = await calculateStatement(fixture({directCharges:nonRent.slice(1)}),"org","owner","2095-12");
+  assert.deepEqual([directOnly.directRent,directOnly.companyUtility,directOnly.companyOther,directOnly.closing],
+    [BigInt(0),BigInt(0),BigInt(0),baseline.closing]);
+  // S3 pools only the company-received utility portion.
   const company=await calculateStatement(fixture({directCharges:nonRent,directCollector:"company"}),"org","owner","2095-12");
+  assert.deepEqual([company.companyUtility,company.companyOther],[BigInt(500),BigInt(250)]);
   assert.equal(company.other,BigInt(750));
   assert.equal(BigInt(company.closing)-BigInt(baseline.closing),BigInt(10750));
 });

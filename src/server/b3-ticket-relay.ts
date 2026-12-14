@@ -18,7 +18,7 @@ export type TicketRelay =
 
 type PublicFacts = { tenant: string | null; vendor: string | null };
 type EstimateRead = PublicFacts & { status: RepairStatus; pendingCost: boolean; owner: string | null;
-  currentJobCreatedAt?: string | null; anyJob?: boolean; latestRevoked?: boolean; jobReported?: boolean; jobConfirmed?: boolean };
+  currentJobId?: string | null; currentJobCreatedAt?: string | null; anyJob?: boolean; latestRevoked?: boolean; jobReported?: boolean; jobConfirmed?: boolean };
 type Deps = {
   turns?: (session: Session, options: { ticketId: string }) => Promise<StaffRepairTurns>;
   approvals?: (session: Session, input: { ticketId: string }) => Promise<ManagerApprovalRow[]>;
@@ -57,7 +57,7 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", () =>
     maybe<EstimateRead>(client, `SELECT t.status::text AS status, vc.display_name AS vendor,
          rc.display_name AS tenant,
-         to_jsonb(j.created_at) #>> '{}' AS "currentJobCreatedAt",
+         j.id AS "currentJobId", to_jsonb(j.created_at) #>> '{}' AS "currentJobCreatedAt",
          lj.id IS NOT NULL AS "anyJob",
          coalesce(NOT lj.active OR lj.revoked_at IS NOT NULL, false) AS "latestRevoked",
          coalesce(lj.reported_at IS NOT NULL, false) AS "jobReported",
@@ -121,8 +121,12 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
       current?.decision && current.decided_by && isUuid(current.decided_by) ? current.decided_by : null);
     if (!facts) return { state: "forbidden" };
     if (!STATUSES.includes(facts.status)) return { state: "unavailable" };
+    // Re-dispatch can commit between the staff snapshot and this name lookup.
+    if (detail.jobDeclined && (!detail.declinedJobId || detail.declinedJobId !== facts.currentJobId))
+      return { state: "unavailable" };
     return { state: "ready", view: "estimate", relay: estimateRelay({
-      turn: { rule: detail.rule, holder: detail.holder, step: detail.step, sinceExact: detail.sinceExact, viewerCanAct: detail.viewerCanAct },
+      turn: { rule: detail.rule, holder: detail.holder, step: detail.step, sinceExact: detail.sinceExact,
+        viewerCanAct: detail.viewerCanAct, jobDeclined: detail.jobDeclined },
       status: facts.status,
       current: current ? { requiresOwner: current.requires_owner_decision === true, decision: (current.decision as Decision | null) ?? null,
         emergency: current.emergency_category !== null && current.emergency_category !== undefined,

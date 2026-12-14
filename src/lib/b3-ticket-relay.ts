@@ -31,7 +31,7 @@ export type RelayHidden =
 export type Decision = "approved" | "rejected" | "more_information";
 
 export type EstimateFacts = {
-  turn: Pick<RepairTurn, "rule" | "holder" | "step" | "sinceExact"> & { viewerCanAct: boolean };
+  turn: Pick<RepairTurn, "rule" | "holder" | "step" | "sinceExact"> & { viewerCanAct: boolean; jobDeclined?: true };
   status: RepairStatus;
   /** Current estimate head from the existing manager approval view; null when approvals are OFF or no estimate exists. */
   current: { requiresOwner: boolean; decision: Decision | null; emergency: boolean;
@@ -82,6 +82,7 @@ function consistent(f: EstimateFacts): boolean {
 function blockedKind(f: EstimateFacts, jobs: NonNullable<EstimateFacts["jobs"]>): "declined" | "link" | null {
   if (f.turn.rule === "R6") return "declined";
   if (f.turn.rule !== "R8-blocked" || f.turn.step !== "dispatch") return null;
+  if (f.turn.jobDeclined === true) return "declined";
   if (jobs.currentCreatedAt) {
     const at = f.current?.eventAt ? Date.parse(f.current.eventAt) : NaN;
     return f.current?.eventKind === "vendor_rejected" && at >= Date.parse(jobs.currentCreatedAt) ? "declined" : "link";

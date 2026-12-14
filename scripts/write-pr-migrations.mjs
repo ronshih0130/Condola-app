@@ -14,6 +14,22 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": {
+    addOnly: false,
+    reason: "STMT-V1b-1 / MGT-27, OWN-02: immutable private RLS detail, scoped reader and B086 owner source binding. New corrections require matching detail at commit. Deploy with the new writer. No historical backfill, flag or delivery change.",
+  },
+  "supabase/migrations/20261231120000_b3_staff_proxy_decline.sql": {
+    addOnly: false,
+    reason: "MGT-150 / MGT-149 Q-M2: replaces the staff repair turn reader to recognize a current proxy decline before counting and paging. Existing service-only ACLs and business writes are unchanged.",
+  },
+  "supabase/migrations/20261231100000_calc_s1_statement_offsets.sql": {
+    addOnly: false,
+    reason: "CALC-S1 / MGT-62-AC1…5: private append-only RLS history with new constraints and an authenticated staff-only current-version reader. No existing grants, closing checks, flags or historical amounts changed.",
+  },
+  "supabase/migrations/20261231110000_calc_s1_payment_allocations_invoice_idx.sql": {
+    addOnly: true,
+    reason: "CALC-S1 / #523: one non-unique index on payment_allocations (org_id, invoice_id) for prior invoice consumption. No constraints, data or privilege changes.",
+  },
   "supabase/migrations/20261231090000_rm_reopen.sql": {
     addOnly: false,
     reason: "Spec-Change: CoS 2026-12-11 RM-REOPEN bell and expired-link rulings (a) and (b). MGT-146-AC3/4/5, VEN-29-AC2/5 and PLT-55-AC5. MD5-pinned B097, B120/F1 and B064 changes use the existing center and delivery paths for the initial reopen. A private deferred dispatch trigger admits a bell-only event for a same-contact post-reopen job and preserves one immutable event per completion. The staff reader reports link availability and the vendor reader returns the latest eligible reopen with the property timezone. Keeps the shared B-062 source hook, the tenant visit logic and existing function ACLs. No backfill, flag activation or new outbound sender.",

@@ -2,12 +2,13 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { makeT } from "@/i18n";
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { PageHeader } from "@/components/ui";
 import { PreviewGenerateForm } from "@/components/dialogs";
 import { statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { can } from "@/server/perms";
-import { statementSignedMoney } from "@/server/statement-format";
+import { s3StatementRows, statementSignedMoney } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { statementPreview } from "@/server/statement-preview";
 
@@ -25,11 +26,18 @@ export default async function StatementPreviewPage({
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : "";
   const owner = params.owner ?? "";
   if (!month || !/^[0-9a-f-]{36}$/i.test(owner)) redirect("/m/statements");
-  const roster = await statementRoster(session, month);
-  const row = roster.find((item) => item.owner_id === owner && item.period_start.slice(0, 7) === month);
+  const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
+  const roster = await statementRoster(session, month).catch(() => null);
+  if (!roster) return failure;
+  const matches = roster.filter(item => item.owner_id === owner && item.period_start.slice(0, 7) === month);
+  // An issued row for a different currency must not steal the pending preview.
+  // The calculator still enforces a single eligible property currency.
+  const row = matches.find(item => !item.id) ?? matches[0];
   if (!row) redirect("/m/statements");
   if (row.id) redirect(`/m/statements/${row.id}`);
-  const preview = await statementPreview(session, owner, month);
+  if (row.unavailable) return failure;
+  const preview = await statementPreview(session, owner, month).catch(() => undefined);
+  if (preview === undefined) return failure;
   const copy = billingPreviewCopy(session.locale);
   const exceptions = billingPreviewExceptions(session.locale);
   return (
@@ -47,7 +55,13 @@ export default async function StatementPreviewPage({
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <div data-testid="statement-amount-preview">
             <p>{copy.period}{session.locale === "zh-TW" ? "：" : ": "}{preview.start} – {preview.end} · {preview.currency}</p>
-            <dl>{([[copy.opening,preview.opening],[copy.rent,preview.rent],...(preview.directRent !== BigInt(0) ? [[t("i_stmt_direct_rent"),preview.directRent] as const] : []),[copy.other,preview.other],[copy.fee,preview.fee],[copy.expenses,preview.expenseTotal],...(preview.payouts !== BigInt(0) ? [[t("i_payouts"),preview.payouts] as const] : []),[copy.closing,preview.closing]] as const).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{statementSignedMoney(value,preview.currency,session.locale)}</dd></div>)}</dl>
+            <dl>{s3StatementRows({
+              ...preview, expenses: preview.expenseTotal, prepayDraws: preview.netInput.prepayDraws,
+            }, session.locale).map(line => (
+              <div key={line.key} className={line.affectsBalance ? undefined : "muted"}>
+                <dt>{line.label}</dt><dd>{line.amount}</dd>
+              </div>
+            ))}</dl>
             <h3>{copy.property}</h3><ul>{preview.propertyAmounts.map((p) => <li key={p.propertyId}>{p.name}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(p.rent+p.utility+p.other,preview.currency,session.locale)}</li>)}</ul>
             <p>{exceptions.deposit}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.allocations.reduce((subtotal,a) => subtotal+a.attributed.deposit,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>
             <p>{exceptions.residual}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.unallocated+p.allocations.reduce((subtotal,a) => subtotal+a.residual,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>

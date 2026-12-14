@@ -45,6 +45,7 @@ import { depositAmountMinor, depositMonthsOnHalfStep, twdRentIsWhole } from "@/l
 import { claimIdempotentSubmit, idempotencyLockKey, stableStringify } from "@/idempotency";
 import { typedAddressDisplay } from "@/property-address";
 import { calculateStatement } from "./statement-calculation";
+import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "./move-in-invoice";
 import { billingPreviewsEnabled } from "./billing-preview-rules";
 import { authorizeOwnerPaymentConfirm, emitPaymentResult, emitQuietPaymentRejection, lockOwnerPaymentResultContext, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
@@ -2771,7 +2772,7 @@ export async function generateStatement(session: Session, input: { ownerContactI
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
     }
-    const { rent, other, expenses, fee, expenseTotal, opening, closing } = calculation;
+    const { rent, other, fee, expenseTotal, opening, closing } = calculation;
     const rule = calculation.rule ? {
       kind: calculation.rule.kind, hybrid_mode: calculation.rule.hybrid_mode,
       percent_bp: calculation.rule.percent_bp, fixed_amount_minor: calculation.rule.fixed_amount_minor,
@@ -2800,50 +2801,13 @@ export async function generateStatement(session: Session, input: { ownerContactI
         expenseTotal.toString(),
         calculation.payouts.toString(),
         closing,
-        JSON.stringify(rule ?? { name: null }),
+        JSON.stringify({ ...(rule ?? { name: null }), calculation_policy: calculation.calculationPolicy }),
         session.locale,
         session.userId,
         calculation.directRent.toString(),
       ],
     );
-    for (const bucket of calculation.propertyAmounts) {
-      const propertyId = bucket.propertyId;
-      if (bucket.rent) {
-        await client.query(
-          `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
-           VALUES ($1,$2,$3,'rent',$4,$5)`,
-          [session.orgId, statement.id, propertyId, bucket.name, bucket.rent.toString()],
-        );
-      }
-      if (bucket.utility) {
-        await client.query(
-          `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
-           VALUES ($1,$2,$3,'other_income',$4,$5)`,
-          [session.orgId, statement.id, propertyId, "電費", bucket.utility.toString()],
-        );
-      }
-      if (bucket.other) {
-        await client.query(
-          `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor)
-           VALUES ($1,$2,$3,'other_income',$4,$5)`,
-          [session.orgId, statement.id, propertyId, bucket.name, bucket.other.toString()],
-        );
-      }
-    }
-    if (fee) {
-      await client.query(
-        `INSERT INTO owner_statement_lines (org_id, statement_id, line_type, description, amount_minor)
-         VALUES ($1,$2,'management_fee',$3,$4)`,
-        [session.orgId, statement.id, rule?.name ?? "fee", fee.toString()],
-      );
-    }
-    for (const expense of expenses) {
-      await client.query(
-        `INSERT INTO owner_statement_lines (org_id, statement_id, property_id, line_type, description, amount_minor, expense_id)
-         VALUES ($1,$2,$3,'expense',$4,$5,$6)`,
-        [session.orgId, statement.id, expense.property_id, expense.description?.trim() || expense.category, expense.amount_minor, expense.id],
-      );
-    }
+    await appendStatementDetail(client, statement.id, null, calculation, buildStatementDetail(statement.id, calculation));
     await linkStatementInvoices(client, session.orgId, propertyIds);
     return { id: statement.id, earned: rent + other > BigInt(0) };
   }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined).catch((error: unknown) => {

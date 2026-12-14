@@ -293,7 +293,9 @@ test("the server action applies consent first and delegates to the flag-first ga
 const REVIEWED: Record<string, [number, string]> = {
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
-  "src/server/queries.ts": [6, "dashboard 'billed' keeps written_off (it was billed; OQ-9); utility runs and owner_statements status"],
+  "src/server/queries.ts": [4, "dashboard 'billed' keeps written_off (it was billed, OQ-9), two utility runs and one owner_statements roster check"],
+  "src/server/statement-current.ts": [1, "MGT-27: current projection filters owner_statements.status only, no invoice balance"],
+  "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": [1, "MGT-27: app.statement_document filters owner_statements.status only, no invoice balance"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
   "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
   "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],
@@ -315,6 +317,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261031100213_b001_zero_first_invoice.sql": [1, "move-in existence at activation"],
   "supabase/migrations/20261031100216_b001_invoices_index_concurrently.sql": [2, "move-in existence index"],
   "supabase/migrations/20261115170100_b3_staff_repair_turns.sql": [1, "expenses"],
+  "supabase/migrations/20261231120000_b3_staff_proxy_decline.sql": [1, "expenses (unchanged M2 predicate)"],
   "supabase/migrations/20261115170200_b3_vendor_repair_turn.sql": [1, "expenses"],
   "supabase/migrations/20261117110000_b092_owner_units.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],

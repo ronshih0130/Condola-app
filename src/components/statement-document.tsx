@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
-import { moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
+import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 
 export function StatementDocument({
   t,
@@ -18,9 +18,14 @@ export function StatementDocument({
   lines?: { line_type: string; description: string | null; amount: string }[];
   row: {
     currency: string;
+    versionId?: string | null;
+    versionNo?: number;
+    deposit?: string | null;
     opening: string;
     rent: string;
     directRent?: string | null;
+    calculationPolicy?: string | null;
+    prepayDraws?: string;
     other: string;
     fee: string;
     expenses: string;
@@ -32,78 +37,98 @@ export function StatementDocument({
   rentSource?: ReactNode;
   rentLabel?: string;
 }) {
-  const figures = ownerSettlementBig({
-    opening: row.opening,
-    rent: row.rent,
-    other: row.other,
-    fee: row.fee,
-    expenses: row.expenses,
-    payouts: row.payouts,
-    closing: row.closing,
-  });
-  const money = (minor: bigint) => moneyLabel(minor, row.currency, locale);
   const signed = (minor: bigint) => statementSignedMoney(minor, row.currency, locale);
   const amount = (value: string) => v2 && value.startsWith("\u2212") ? <span className="amount-neg">{value}</span> : value;
-  const periodNet = statementPeriodNetBig(figures);
-  const negative = periodNet < 0;
-  const directRent = BigInt(row.directRent ?? 0);
-  const summary = [
-    ["i_stmt_opening", signed(figures.opening), "statement-opening"],
-    ["i_rent_received", money(figures.rent), "statement-rent"],
-    ...(directRent !== BigInt(0) ? [["i_stmt_direct_rent", signed(directRent), "statement-direct-rent"]] as const : []),
-    ["i_other_income", money(figures.other), ""],
-    ["i_fee", money(figures.fee), "statement-fee"],
-    ["i_expenses", signed(figures.expenses), ""],
-  ] as const;
-  return (
-    <div className="card" style={{ maxWidth: 640 }} data-testid="statement-document">
-      <BrandImage variant="horizontal" alt={t("i_brand")} className="statement-logo" {...(v2 ? { v2: true, locale } : {})} />
-      <table className="t">
-        <tbody>
-          {summary.map(([key, value, testid]) => (
-            <tr key={key}>
-              <td>{key === "i_rent_received" && rentLabel ? rentLabel : t(key)}{key === "i_rent_received" && rentSource}</td>
-              <td className="num" data-testid={testid || undefined}>
-                {amount(value)}
+  function legacySummary() {
+    const figures = ownerSettlementBig(row);
+    const money = (minor: bigint) => moneyLabel(minor, row.currency, locale);
+    const periodNet = statementPeriodNetBig(figures);
+    const negative = periodNet < 0;
+    const directRent = BigInt(row.directRent ?? 0);
+    const summary = [
+      ["i_stmt_opening", signed(figures.opening), "statement-opening"],
+      ["i_rent_received", money(figures.rent), "statement-rent"],
+      ...(directRent !== BigInt(0) ? [["i_stmt_direct_rent", signed(directRent), "statement-direct-rent"]] as const : []),
+      ["i_other_income", money(figures.other), ""],
+      ["i_fee", money(figures.fee), "statement-fee"],
+      ["i_expenses", signed(figures.expenses), ""],
+    ] as const;
+    return (
+      <>
+        <table className="t">
+          <tbody>
+            {summary.map(([key, value, testid]) => (
+              <tr key={key}>
+                <td>{key === "i_rent_received" && rentLabel ? rentLabel : t(key)}{key === "i_rent_received" && rentSource}</td>
+                <td className="num" data-testid={testid || undefined}>
+                  {amount(value)}
+                </td>
+              </tr>
+            ))}
+            {figures.payouts !== BigInt(0) ? (
+              <tr>
+                <td>{t("i_payouts")}</td>
+                <td className="num" data-testid="statement-payouts">
+                  {amount(signed(figures.payouts))}
+                </td>
+              </tr>
+            ) : null}
+            <tr data-testid={negative ? "owner-owes" : undefined}>
+              <td>{negative ? t("owner_owes") : t("i_net_owner")}</td>
+              <td className="num" data-testid="statement-net">
+                {negative ? <span className="chip warn">{amount(signed(periodNet))}</span> : money(periodNet)}
               </td>
             </tr>
-          ))}
-          {figures.payouts !== BigInt(0) ? (
             <tr>
-              <td>{t("i_payouts")}</td>
-              <td className="num" data-testid="statement-payouts">
-                {amount(signed(figures.payouts))}
+              <td>{t("i_stmt_closing")}</td>
+              <td className="num" data-testid="statement-closing">
+                {amount(signed(figures.closing))}
               </td>
             </tr>
-          ) : null}
-          <tr data-testid={negative ? "owner-owes" : undefined}>
-            <td>{negative ? t("owner_owes") : t("i_net_owner")}</td>
-            <td className="num" data-testid="statement-net">
-              {negative ? <span className="chip warn">{amount(signed(periodNet))}</span> : money(periodNet)}
-            </td>
-          </tr>
-          <tr>
-            <td>{t("i_stmt_closing")}</td>
-            <td className="num" data-testid="statement-closing">
-              {amount(signed(figures.closing))}
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p className="small" data-testid="statement-formula">
-        {t("i_stmt_formula", {
-          opening: signed(figures.opening),
-          net: signed(periodNet),
-          closing: signed(figures.closing),
-        })}
-      </p>
-      {negative ? (
-        <div className="bd">
-          <div className="alert warn small" data-testid="owner-owes-reason">
-            ⚠ {t("i_stmt_negative", { amount: signed(periodNet) })}
+          </tbody>
+        </table>
+        <p className="small" data-testid="statement-formula">
+          {t("i_stmt_formula", {
+            opening: signed(figures.opening),
+            net: signed(periodNet),
+            closing: signed(figures.closing),
+          })}
+        </p>
+        {negative ? (
+          <div className="bd">
+            <div className="alert warn small" data-testid="owner-owes-reason">
+              ⚠ {t("i_stmt_negative", { amount: signed(periodNet) })}
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </>
+    );
+  }
+
+  const testIds = {
+    opening: "statement-opening", company_rent: "statement-rent", other_income: "statement-collected-charges",
+    direct_rent: "statement-direct-rent", management_fee: "statement-fee", expenses: "statement-expenses",
+    prepay_draws: "statement-prepay-draws", payouts: "statement-payouts", closing: "statement-closing",
+  };
+  return (
+    <div className="card" style={{ maxWidth: 640 }} data-testid="statement-document"
+      data-version-id={row.versionId ?? (row.versionNo === 1 ? "base" : undefined)} data-version-no={row.versionNo}>
+      <BrandImage variant="horizontal" alt={t("i_brand")} className="statement-logo" {...(v2 ? { v2: true, locale } : {})} />
+      {isS3Statement(row.calculationPolicy) ? (
+        <table className="t">
+          <tbody>
+            {s3StatementRows(row, locale).map(line => (
+              <tr key={line.key} className={line.affectsBalance ? undefined : "muted"}>
+                <td>{line.label}{line.key === "company_rent" && rentSource}</td>
+                <td className="num" data-testid={testIds[line.key]}>{amount(line.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : legacySummary()}
+      {row.deposit && BigInt(row.deposit) !== BigInt(0) ? <p className="small">
+        {t("i_deposit_separate", { amount: signed(BigInt(row.deposit)) })}
+      </p> : null}
       {lines && lines.length > 0 ? (
         <table className="t">
           <tbody>

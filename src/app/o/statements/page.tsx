@@ -1,3 +1,4 @@
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { Suspense } from "react";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { OwnerReportPage, OwnerReportLoading } from "@/components/v3/o/report/page";
@@ -5,7 +6,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { makeT } from "@/i18n";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
-import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/statement-format";
+import { isS3Statement, moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/statement-format";
 import { listStatements } from "@/server/queries";
 import { getSession } from "@/server/session";
 
@@ -22,7 +23,8 @@ export default async function OwnerStatementsPage({ searchParams }: { searchPara
   }
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
-  const rows = await listStatements(session);
+  const rows = await listStatements(session).catch(() => null);
+  if (!rows) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   return (
     <div>
       <h2>{t("i_owner_nav_stmt")}</h2>
@@ -30,6 +32,11 @@ export default async function OwnerStatementsPage({ searchParams }: { searchPara
         <p>{t("i_statement_empty")}</p>
       ) : (
         rows.map((row) => {
+          if (row.unavailable) return (
+            <p key={row.id}>
+              {row.period_start.slice(0, 7)} · {row.currency} · <span role="alert">{brandV3OwnerStateCopy(session.locale).error}</span>
+            </p>
+          );
           const figures = ownerSettlementBig({
             opening: row.opening,
             rent: row.rent,
@@ -39,15 +46,15 @@ export default async function OwnerStatementsPage({ searchParams }: { searchPara
             payouts: row.payouts,
             closing: row.closing,
           });
-          const periodNet = statementPeriodNetBig(figures);
-          const amount = periodNet < 0
-            ? signedMoney(periodNet, row.currency, session.locale, v2)
-            : moneyLabel(periodNet, row.currency, session.locale);
+          const payable = isS3Statement(row.calculationPolicy) ? figures.closing : statementPeriodNetBig(figures);
+          const amount = payable < 0
+            ? signedMoney(payable, row.currency, session.locale, v2)
+            : moneyLabel(payable, row.currency, session.locale);
           return (
             <p key={row.id}>
               <Link href={`/o/statements/${row.id}`}>
                 {row.period_start.slice(0, 7)} ·{" "}
-                {periodNet < 0 ? (
+                {payable < 0 ? (
                   <span className="chip warn" data-testid="owner-owes">
                     {t("owner_owes")} {v2 ? <span className="amount-neg">{amount}</span> : amount}
                   </span>

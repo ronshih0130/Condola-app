@@ -172,3 +172,12 @@ test("relayForPage: the relay is drawn only when its snapshot's 回報完工 rea
   assert.equal(relayForPage({ kind: "confirm_cost", reportReady: true }, false), null);
   assert.equal(relayForPage(null, true), null);
 });
+
+test("PLT-52-AC6 owner relay keeps the vendor role-only on a named proxy decline fixture", () => {
+  const state = { kind: "pending" as const, vendor_name: "PrivateVendor150", decline_reason: "PrivateReason150" };
+  const nodes = ownerEstimateRelay(state, "安居物業");
+  assert.deepEqual(nodes.find(n => n.party === "v")?.subs, [{ kind: "vendor" }]);
+  const html = renderToStaticMarkup(<OwnerEstimateRelay state={state} firm="安居物業" locale="zh-TW" />);
+  assert.match(html, /aria-label="報修進度/);
+  assert.doesNotMatch(JSON.stringify(nodes) + html, /PrivateVendor150|PrivateReason150|decline_reason|vendor_name/);
+});

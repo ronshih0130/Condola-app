@@ -28,7 +28,7 @@ export const snapshotAmountKeys = ["opening_minor", "company_rent_minor", "direc
   "management_fee_minor", "expenses_minor", "payouts_minor", "prepay_draws_minor", "closing_minor"] as const;
 export type OwnerNetSnapshot = Record<typeof snapshotAmountKeys[number], string> & {
   currency: string; period_start: string; period_end: string; statement_id: string;
-  schema: "b014-v1"; reserved_prepay: true; deposits_excluded: true; fingerprint: string;
+  schema: "b014-v1"; calculation_policy?: string; reserved_prepay: true; deposits_excluded: true; fingerprint: string;
 };
 
 export function reconcileSnapshot(snapshot: unknown): boolean {
@@ -43,7 +43,7 @@ export function reconcileSnapshot(snapshot: unknown): boolean {
 }
 
 export function buildSnapshot(input: OwnerNetInput, context: {
-  currency: string; periodStart: string; periodEnd: string; statementId: string; calculationFingerprint: string;
+  currency: string; periodStart: string; periodEnd: string; statementId: string; calculationFingerprint: string; calculationPolicy?: string;
 }): OwnerNetSnapshot {
   const numeric = {
     opening_minor: input.opening.toString(), company_rent_minor: input.companyRent.toString(),
@@ -53,9 +53,10 @@ export function buildSnapshot(input: OwnerNetInput, context: {
     closing_minor: computeOwnerNet(input).closing.toString(),
   };
   if (!reconcileSnapshot(numeric)) throw new Error("Report identity mismatch");
-  return { ...numeric, currency: context.currency, period_start: context.periodStart, period_end: context.periodEnd,
+  const policy = context.calculationPolicy ? { calculation_policy: context.calculationPolicy } : {};
+  return { ...numeric, ...policy, currency: context.currency, period_start: context.periodStart, period_end: context.periodEnd,
     statement_id: context.statementId, schema: "b014-v1", reserved_prepay: true, deposits_excluded: true,
-    fingerprint: createHash("sha256").update(stableStringify({ ...numeric, calculationFingerprint: context.calculationFingerprint })).digest("hex") };
+    fingerprint: createHash("sha256").update(stableStringify({ ...numeric, ...policy, calculationFingerprint: context.calculationFingerprint })).digest("hex") };
 }
 
 // ---- BigInt ports of the statement attribution rules (src/server/money.ts) ----
