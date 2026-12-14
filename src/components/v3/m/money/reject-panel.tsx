@@ -9,6 +9,9 @@ import { rejectReportAction } from "../../../../server/b169-actions";
 import { REJECT_REASON_MAX, reasonLength } from "../../../../server/b169-paths";
 import type { RejectReportResult } from "../../../../server/b169-reject";
 
+// Back/Forward can remount a stale drawer in this document after a successful save.
+const rejectedInDocument = new Set<string>();
+
 /**
  * MGT-169-AC1…AC4 inside the MGT-114 confirm panel (R35-REJ-ENTRY, R35-REJ-REASON, R35-REJ-ERR). Confirm mode is the
  * approved panel plus the text button 「不通過」 at the bottom left; 「確認已繳款」 stays the only solid button and still
@@ -35,30 +38,46 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
   const [error, setError] = useState<string | null>(null);
   const [failure, setFailure] = useState<"failed" | "changed" | null>(null);
   const [saving, setSaving] = useState(false);
+  const [completedId, setCompletedId] = useState<string | null>(null);
+  const done = completedId === paymentId || rejectedInDocument.has(paymentId);
   const field = useRef<HTMLTextAreaElement>(null), opener = useRef<HTMLButtonElement>(null), switched = useRef(false);
+  const doneButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!switched.current) return;
-    if (mode === "reject") field.current?.focus(); else opener.current?.focus();
-  }, [mode]);
+    if (done) doneButton.current?.focus();
+    else if (switched.current) (mode === "reject" ? field.current : opener.current)?.focus();
+  }, [done, mode]);
   const toReject = () => { switched.current = true; setMode("reject"); };
   const back = () => { if (saving) return; switched.current = true; setError(null); setFailure(null); setMode("confirm"); };
   const refuse = (message: string) => { setError(message); field.current?.focus(); };
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || rejectedInDocument.has(paymentId)) return;
     const text = reason.trim();
     if (!text) return refuse(c.reasonEmpty);
     if (reasonLength(text) > REJECT_REASON_MAX) return refuse(c.reasonTooLong);
     setError(null); setSaving(true);
     let result: RejectReportResult;
     try { result = await submit({ paymentId, reason }); } catch { result = { ok: false, reason: "failed" }; }
-    if (result.ok) { router.replace(doneHref, { scroll: false }); return; }
     setSaving(false);
+    if (result.ok) {
+      rejectedInDocument.add(paymentId);
+      setCompletedId(paymentId);
+      router.replace(doneHref, { scroll: false });
+      return;
+    }
     if (result.reason === "required") return refuse(c.reasonEmpty);
     if (result.reason === "too_long") return refuse(c.reasonTooLong);
     setFailure(result.reason === "changed" ? "changed" : "failed");
   }
+
+  if (done) return <>
+    <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{c.rejectedTag}</h2></div>
+    <div className="v3-ops-drawer-foot">
+      <button ref={doneButton} type="button" className="btn pri" data-ops-close=""
+        onClick={() => window.location.replace(doneHref)}>{c.toMoney}</button>
+    </div>
+  </>;
 
   if (mode === "confirm") return <>
     <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{title}</h2></div>
