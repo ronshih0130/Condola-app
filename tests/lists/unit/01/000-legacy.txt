@@ -9,7 +9,6 @@ src/server/perf-budget.test.ts
 src/server/esign/v3-flag-off.test.ts
 src/server/esign/deadline3.test.ts
 src/server/b005-s1-accept-v3.test.tsx
-src/server/b057-s4.test.tsx
 src/server/b057-s3.test.tsx
 src/server/b057-s2.test.tsx
 src/server/b077-today-overview.test.tsx

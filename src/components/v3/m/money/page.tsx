@@ -21,7 +21,13 @@ import { quietRejectAvailable } from "../../../../server/b169-reject";
 import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
 import { MoneyRejectFeedback } from "./reject-feedback";
 
-type Params = MoneyParams & { log?: string; confirm?: string; done?: string; rlog?: string; proxyDone?: string };
+export const MONEY_SUSPENSE_KEY_PARAMS = [
+  "month", "tab", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "via", "nk", "nt", "nz",
+] as const;
+// One-shot toasts remove these flags in place, so the list must keep its current boundary.
+export const MONEY_SUSPENSE_KEY_EXCLUDED_PARAMS = ["done", "proxyDone"] as const;
+
+type Params = MoneyParams & Partial<Record<(typeof MONEY_SUSPENSE_KEY_PARAMS | typeof MONEY_SUSPENSE_KEY_EXCLUDED_PARAMS)[number], string>>;
 
 /** B-057 S4: a 403 from the panel reader is its no-permission state; anything else its read error. */
 function settle(read: Promise<PayConfirmPanel>): Promise<PayConfirmPanel> {
@@ -31,12 +37,20 @@ function settle(read: Promise<PayConfirmPanel>): Promise<PayConfirmPanel> {
 /** The brand_v3 money month page. With daily_ops_pay_confirm OFF (or a failed lookup) it is exactly today's page. */
 export async function MoneyMonthPage({ session, params }: { session: Session; params: Params }) {
   if (!(await dailyOpsPayConfirmEnabledForOrg(session.orgId))) return MoneyMonthBody({ session, params, payConfirm: false });
+  // Next can supply arrays for repeated parameters. Use the same first value for the key and the body.
+  const bodyParams = { ...params };
+  for (const name of MONEY_SUSPENSE_KEY_PARAMS) {
+    const value = params[name];
+    if (Array.isArray(value)) bodyParams[name] = value[0];
+  }
+  // A missing value (null) and an empty one ("") render differently (e.g. cursor="" shows 第一頁), so they key differently.
+  const key = JSON.stringify(MONEY_SUSPENSE_KEY_PARAMS.map(name => bodyParams[name] ?? null));
   // B-057 S4 (MGT-112-AC7 / MGT-114-AC7): the skeleton while the month loads, then the panel-enabled page.
   // eslint-disable-next-line @next/next/no-css-tags
   return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><link rel="stylesheet" href="/brand/v3/ops-drawer.css" />
     <MoneyRejectFeedback locale={session.locale}>
-      <Suspense key={`${params.month ?? ""}:${params.tab ?? ""}:${params.cursor ?? ""}:${params.confirm ?? ""}`} fallback={<MoneyLoading label={payConfirmCopy(session.locale).title} />}>
-        <MoneyMonthBody session={session} params={params} payConfirm />
+      <Suspense key={key} fallback={<MoneyLoading label={payConfirmCopy(session.locale).title} />}>
+        <MoneyMonthBody session={session} params={bodyParams} payConfirm />
       </Suspense>
     </MoneyRejectFeedback></>;
 }
