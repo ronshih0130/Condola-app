@@ -1,5 +1,6 @@
 // F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
 import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
+import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
@@ -197,6 +198,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
   // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  "./reject-feedback": { MoneyRejectFeedback },
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;

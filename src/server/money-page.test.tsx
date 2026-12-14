@@ -11,6 +11,7 @@ import { leaseEndUi, billName } from "../components/v3/m/money/lease-end";
 import { parseRecordHistoryAfter } from "./b076-record-history";
 import { BillHistoryLink, BillHistoryPanel } from "../components/v3/m/money/bill-history";
 import assert from "node:assert/strict";
+import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -66,6 +67,7 @@ const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "../../role-avatar": { RoleAvatar }, "../../completion-check": { CompletionCheck }, "../wide-status": { WideStatus },
   // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
+  "./reject-feedback": { MoneyRejectFeedback },
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 function bill(status: MoneyMonthBill["status"], leaseId: string = status): MoneyMonthBill {

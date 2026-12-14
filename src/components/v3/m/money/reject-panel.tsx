@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useContext, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { Locale } from "../../../../i18n";
@@ -8,6 +8,8 @@ import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { rejectReportAction } from "../../../../server/b169-actions";
 import { REJECT_REASON_MAX, reasonLength } from "../../../../server/b169-paths";
 import type { RejectReportResult } from "../../../../server/b169-reject";
+import { OpsDrawer } from "../ops-drawer";
+import { MoneyRejectSaved } from "./reject-feedback";
 
 // Back/Forward can remount a stale drawer in this document after a successful save.
 const rejectedInDocument = new Set<string>();
@@ -19,7 +21,7 @@ const rejectedInDocument = new Set<string>();
  * stay, a required 「原因」 with the hint 「租客會看到這段原因。」, the only solid 「確認不通過」, and 「取消」 back to
  * confirm mode without writing anything. An empty or too-long reason is refused before sending, with focus on the
  * field (components spec §4). A failed save keeps the reason and shows 「沒有存成功，請再試一次。」 with 「再試一次」; a
- * report the tenant just changed shows the approved Q39 line. Success leaves for the month page with the toast flag.
+ * report the tenant just changed shows the approved Q39 line. Success closes the drawer before the month page refresh.
  */
 export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, closeHref, doneHref, raceLine, confirmLabel, cancelLabel,
   confirmAction, proxy = false, proxyOwnerContactId, submit = rejectReportAction }: {
@@ -32,6 +34,7 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
   submit?: (input: unknown) => Promise<RejectReportResult>;
 }) {
   const c = mgt169Copy(locale), router = useRouter();
+  const notifySaved = useContext(MoneyRejectSaved);
   const fieldId = useId(), hintId = useId();
   const [mode, setMode] = useState<"confirm" | "reject">("confirm");
   const [reason, setReason] = useState("");
@@ -41,11 +44,9 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
   const [completedId, setCompletedId] = useState<string | null>(null);
   const done = completedId === paymentId || rejectedInDocument.has(paymentId);
   const field = useRef<HTMLTextAreaElement>(null), opener = useRef<HTMLButtonElement>(null), switched = useRef(false);
-  const doneButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (done) doneButton.current?.focus();
-    else if (switched.current) (mode === "reject" ? field.current : opener.current)?.focus();
-  }, [done, mode]);
+    if (switched.current) (mode === "reject" ? field.current : opener.current)?.focus();
+  }, [mode]);
   const toReject = () => { switched.current = true; setMode("reject"); };
   const back = () => { if (saving) return; switched.current = true; setError(null); setFailure(null); setMode("confirm"); };
   const refuse = (message: string) => { setError(message); field.current?.focus(); };
@@ -63,7 +64,7 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
     if (result.ok) {
       rejectedInDocument.add(paymentId);
       setCompletedId(paymentId);
-      router.replace(doneHref, { scroll: false });
+      notifySaved(closeHref, () => router.replace(doneHref, { scroll: false }));
       return;
     }
     if (result.reason === "required") return refuse(c.reasonEmpty);
@@ -71,15 +72,9 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
     setFailure(result.reason === "changed" ? "changed" : "failed");
   }
 
-  if (done) return <>
-    <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{c.rejectedTag}</h2></div>
-    <div className="v3-ops-drawer-foot">
-      <button ref={doneButton} type="button" className="btn pri" data-ops-close=""
-        onClick={() => window.location.replace(doneHref)}>{c.toMoney}</button>
-    </div>
-  </>;
+  if (done) return null;
 
-  if (mode === "confirm") return <>
+  const contents = mode === "confirm" ? <>
     <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{title}</h2></div>
     {details}
     <form action={confirmAction} className="v3-ops-drawer-foot v3-r169-foot">
@@ -94,8 +89,7 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
         <button type="submit" className="btn pri" data-testid="confirm-payment">{confirmLabel}</button>
       </span>
     </form>
-  </>;
-  return <>
+  </> : <>
     <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{c.rejectTitle}</h2></div>
     {details}
     <form className="v3-ops-form v3-r169-form" onSubmit={save} noValidate data-testid="reject-form">
@@ -116,4 +110,5 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
       </div>
     </form>
   </>;
+  return <OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">{contents}</OpsDrawer>;
 }

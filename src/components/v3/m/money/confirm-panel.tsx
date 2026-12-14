@@ -45,7 +45,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
   const heading = proxy ? proxyCopy.proxyTitle : c.title;
   const title = panel.state === "ready" && panel.tenant ? `${heading}．${displaySampleName(panel.tenant)}` : heading;
   // eslint-disable-next-line @next/next/no-css-tags
-  if (reject && panel.state === "ready" && panel.status === "submitted") return <><link rel="stylesheet" href="/brand/v3/mgt169.css" /><OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
+  if (reject && panel.state === "ready" && panel.status === "submitted") return <><link rel="stylesheet" href="/brand/v3/mgt169.css" />
     <PayConfirmChoice locale={locale} title={title} paymentId={panel.id} returnTo={returnTo} closeHref={closeHref} doneHref={reject.doneHref}
       raceLine={makeT(locale)("i_pay_changed_by_tenant")} proxy={proxy} proxyOwnerContactId={panel.proxyOwnerContactId} confirmLabel={label} cancelLabel={c.cancel} confirmAction={action}
       details={<>{refusal}{error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}{proxy && <p className="v3-ops-note v3-proxy-note">{proxyCopy.proxyNote}</p>}<p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
@@ -57,7 +57,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
           <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
           <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
         </dl>{failed && <p className="v3-ops-fail" role="alert">{mgt169Copy(locale).saveFailed}</p>}</>} />
-  </OpsDrawer></>;
+  </>;
   return <OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
     <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{title}</h2>
       {panel.state !== "ready" && <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>}</div>

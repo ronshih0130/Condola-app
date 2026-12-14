@@ -1,7 +1,7 @@
 import { openScreenshot, screenshotsEnabledForOrg } from "../../../../server/b086-screenshots";
 import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
-import { readMoneyPage, moneyHref, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
+import { readMoneyPage, moneyHref, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
@@ -60,7 +60,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
   let bannerError = moneyConfirmBannerError(session, undefined, params.error);
-  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean;
+  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean; rejectedRetryHref?: string;
     rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
@@ -85,6 +85,8 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     const proxyAudit = leases.length || proxyDone ? await proxyMoneyAudit(session, leases, data.month, proxyDone) : undefined;
     ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "rejected",
+      // An unavailable reports read can fall back to the all tab. Retry the requested view instead.
+      ...(params.done === "rejected" ? { rejectedRetryHref: moneyHref(data.month, moneyTab(params.tab), params.cursor) } : {}),
       // MGT-169-AC3: the 看紀錄 of a row's reports that were not accepted, read only for ?rlog=<leaseId>.
       rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog, data.month) } : null };
   }

@@ -6,32 +6,42 @@ import { launchMountedBrowser } from "./mounted-browser";
 // MGT-169-AC1…AC4 mounted: the real OpsDrawer + PayConfirmChoice (React state, focus, Escape) in a local headless
 // browser; only the server action and the Next router are stubbed. R35-REJ-ENTRY → R35-REJ-REASON → R35-REJ-ERR:
 // validation and focus, 取消 writes nothing, a failed save keeps the reason with 再試一次, the Q39 race line, one send
-// while saving, and success leaves for the toast URL. Then the R35-REJ-DONE toast: polite, one-shot, gone after its time.
+// while saving, and local success before the toast URL commits. Then the R35-REJ-DONE toast and GS-02 read recovery.
 const PAYMENT = "00000000-0000-4000-8000-000000000007";
 const MONTH = "/m/payments?month=2026-11&tab=all";
 const DONE = `${MONTH}&done=rejected`;
+const CURSOR_MONTH = `${MONTH}&cursor=${encodeURIComponent("page-2+/=")}`;
+const TOAST = "此筆回報未通過，租客會在 App 看到原因。";
+const READ_FAILED = "目前無法載入，請再試一次。";
 const source = `
   import React from "react";
   import { createRoot } from "react-dom/client";
-  import { OpsDrawer } from "./src/components/v3/m/ops-drawer";
   import { PayConfirmChoice } from "./src/components/v3/m/money/reject-panel";
+  import { MoneyRejectFeedback } from "./src/components/v3/m/money/reject-feedback";
   import { RejectedToast } from "./src/components/v3/m/money/rejected-toast";
   window.calls = []; window.replaced = []; window.confirmed = 0;
   window.submit = input => new Promise((resolve, reject) => window.calls.push({ input, resolve, reject }));
   window.mount = (closeHref = "${MONTH}") => {
     const root = createRoot(document.getElementById("root"));
     window.unmount = () => root.unmount();
-    root.render(<OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
-      <PayConfirmChoice locale="zh-TW" title="確認已繳款．王小明" paymentId="${PAYMENT}" returnTo="${MONTH}"
+    const render = ({ done = false, failed = false } = {}) => root.render(<MoneyRejectFeedback locale="zh-TW" rejectedToast={done}
+      retryHref={failed ? closeHref : undefined} panel={done ? null : <PayConfirmChoice locale="zh-TW" title="確認已繳款．王小明" paymentId="${PAYMENT}" returnTo="${MONTH}"
         closeHref={closeHref} doneHref={closeHref + "&done=rejected"} raceLine="租客已修改此筆回報，請重新整理後查看。"
         confirmLabel="確認已繳款" cancelLabel="取消" confirmAction={() => { window.confirmed += 1; }}
-        details={<dl data-testid="pay-confirm-rows"><dt>金額</dt><dd>NT$10,000</dd></dl>} submit={input => window.submit(input)} />
-    </OpsDrawer>);
+        details={<dl data-testid="pay-confirm-rows"><dt>金額</dt><dd>NT$10,000</dd></dl>} submit={input => window.submit(input)} />}>
+      <div data-testid="money-list">{done && !failed ? <span data-testid="money-rejected">回報未通過</span> : null}</div>
+    </MoneyRejectFeedback>);
+    window.commit = failed => {
+      history.replaceState(null, "", window.replaced.at(-1));
+      render({ done: true, failed });
+    };
+    render();
   };
   window.toast = ms => createRoot(document.getElementById("root")).render(<RejectedToast message="此筆回報未通過，租客會在 App 看到原因。" ms={ms} />);
 `;
 type Call = { input: { paymentId: string; reason: string }; resolve: (v: unknown) => void; reject: (e: unknown) => void };
-type W = { calls: Call[]; replaced: string[]; confirmed: number; mount: (closeHref?: string) => void; unmount: () => void; toast: (ms: number) => void };
+type W = { calls: Call[]; replaced: string[]; confirmed: number; mount: (closeHref?: string) => void; unmount: () => void;
+  commit: (failed?: boolean) => void; toast: (ms: number) => void };
 
 test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure keeps the reason, race line, one send, success; toast", { timeout: 180000 }, async t => {
   const { build } = await import("esbuild");
@@ -116,6 +126,7 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
   assert.deepEqual((await w()).calls[0], { paymentId: "00000000-0000-4000-8000-000000000007", reason });
   await page.evaluate(() => (window as unknown as W).calls[0].reject(new TypeError("Failed to fetch")));
   await page.waitForFunction(() => document.querySelector('[data-testid="reject-failed"]')?.textContent === "沒有存成功，請再試一次。");
+  await expect(page.getByTestId("ops-pay-confirm")).toBeVisible();
   assert.equal(await page.inputValue('[data-testid="reject-reason"]'), reason);
   assert.equal(await page.textContent('[data-testid="confirm-reject"]'), "再試一次");
 
@@ -127,12 +138,14 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
   await page.waitForFunction(() => document.querySelector('[data-testid="reject-failed"]')?.textContent === "租客已修改此筆回報，請重新整理後查看。");
   assert.equal(await page.inputValue('[data-testid="reject-reason"]'), reason);
 
-  // Success leaves for the month page with the one-shot toast flag.
+  // Success closes locally while the replacement is still pending.
   await page.click('[data-testid="confirm-reject"]');
   await page.waitForFunction(() => (window as unknown as W).calls.length === 3);
   await page.evaluate(() => (window as unknown as W).calls[2].resolve({ ok: true }));
   await page.waitForFunction(() => (window as unknown as W).replaced.length === 1);
   assert.deepEqual((await w()).replaced, [DONE]);
+  await expect(page.getByTestId("ops-pay-confirm")).toHaveCount(0, { timeout: 2000 });
+  await expect(page.getByTestId("reject-toast")).toHaveText(TOAST);
   assert.equal((await w()).confirmed, 0, "確認已繳款 was never posted");
   await page.close();
 
@@ -146,54 +159,79 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
   await toastPage.waitForFunction(() => document.querySelector('[data-testid="reject-toast"]')?.textContent === "");
   await toastPage.close();
 
-  await t.test("MGT-169-AC3: cursor-page success is terminal when soft navigation never commits", async () => {
-    const closeHref = `${MONTH}&cursor=${encodeURIComponent("page-2+/=")}`;
-    const confirmHref = `${closeHref}&confirm=${PAYMENT}`;
-    const doneHref = `${closeHref}&done=rejected`;
-    const cursorPage = await open(`http://127.0.0.1${closeHref}`);
+  const confirmHref = `${CURSOR_MONTH}&confirm=${PAYMENT}`;
+  const doneHref = `${CURSOR_MONTH}&done=rejected`;
+  async function saveOnCursorPage(cursorPage: typeof page) {
+    await cursorPage.evaluate(({ confirmHref, closeHref }) => {
+      history.pushState(null, "", confirmHref);
+      (window as unknown as W).mount(closeHref);
+    }, { confirmHref, closeHref: CURSOR_MONTH });
+    await cursorPage.getByTestId("reject-report").click();
+    await cursorPage.getByTestId("reject-reason").fill(reason);
+    await cursorPage.getByTestId("confirm-reject").click();
+    await cursorPage.waitForFunction(() => (window as unknown as W).calls.length === 1);
+    await expect(cursorPage.getByTestId("confirm-reject")).toHaveAttribute("aria-busy", "true");
+    await cursorPage.evaluate(() => (window as unknown as W).calls[0].resolve({ ok: true }));
+    await cursorPage.waitForFunction(() => (window as unknown as W).replaced.length === 1);
+  }
+
+  await t.test("MGT-169-AC3: cursor-page success closes and toasts before commit, then survives a stale remount", async () => {
+    const cursorPage = await open(`http://127.0.0.1${CURSOR_MONTH}`);
     try {
-      await cursorPage.evaluate(({ confirmHref, closeHref }) => {
-        history.pushState(null, "", confirmHref);
-        (window as unknown as W).mount(closeHref);
-      }, { confirmHref, closeHref });
-      await cursorPage.getByTestId("reject-report").click();
-      await cursorPage.getByTestId("reject-reason").fill(reason);
-      await cursorPage.getByTestId("confirm-reject").click();
-      await cursorPage.waitForFunction(() => (window as unknown as W).calls.length === 1);
-      const drawer = cursorPage.getByTestId("ops-pay-confirm");
-      const busy = drawer.locator('[aria-busy="true"]');
-      const submits = drawer.locator('button[type="submit"]');
-      await expect(busy).toHaveCount(1);
-      await cursorPage.evaluate(() => (window as unknown as W).calls[0].resolve({ ok: true }));
-      await cursorPage.waitForFunction(() => (window as unknown as W).replaced.length === 1);
+      await cursorPage.clock.install();
+      await saveOnCursorPage(cursorPage);
       assert.deepEqual(await cursorPage.evaluate(() => (window as unknown as W).replaced), [doneHref]);
       assert.equal(new URL(cursorPage.url()).search, new URL(confirmHref, cursorPage.url()).search, "stubbed navigation never commits");
-      await expect(busy).toHaveCount(0, { timeout: 2000 });
-      await expect(submits).toHaveCount(0);
-      await expect(drawer.getByRole("heading", { name: "未通過", exact: true })).toBeVisible();
+      const drawer = cursorPage.getByTestId("ops-pay-confirm");
+      await expect(drawer).toHaveCount(0, { timeout: 2000 });
+      await expect(cursorPage.getByTestId("reject-toast")).toHaveText(TOAST);
+
+      await cursorPage.clock.fastForward(4500);
+      await expect(cursorPage.getByTestId("reject-toast")).toHaveText("");
+      await cursorPage.evaluate(() => (window as unknown as W).commit());
+      await expect(cursorPage.getByTestId("money-rejected")).toBeVisible();
+      await expect(cursorPage).toHaveURL(`http://127.0.0.1${CURSOR_MONTH}`);
+      await expect(cursorPage.getByTestId("reject-toast")).toHaveText("");
+      await cursorPage.clock.fastForward(20_000);
+      await expect(cursorPage.getByTestId("money-reject-read-failed")).toHaveCount(0);
 
       // Simulate Back and Forward restoring an older drawer payload in the same browser document.
       await cursorPage.evaluate(() => (window as unknown as W).unmount());
+      await cursorPage.evaluate(href => history.pushState(null, "", href), confirmHref);
       await cursorPage.goBack();
       await cursorPage.goForward();
-      await cursorPage.evaluate(href => (window as unknown as W).mount(href), closeHref);
-      await expect(drawer.getByRole("heading", { name: "未通過", exact: true })).toBeVisible();
-      await expect(submits).toHaveCount(0);
-      await expect(drawer.getByTestId("reject-report")).toHaveCount(0);
-      assert.equal(await cursorPage.evaluate(() => (window as unknown as W).calls.length), 1);
-
-      // The only action on the done screen reloads the month, without adding another review history entry.
-      await Promise.all([
-        cursorPage.waitForURL(`http://127.0.0.1${doneHref}`, { timeout: 5000 }),
-        drawer.getByRole("button", { name: "前往收款" }).click({ timeout: 5000 }),
-      ]);
+      await cursorPage.evaluate(href => (window as unknown as W).mount(href), CURSOR_MONTH);
+      // The fixture list is empty before a commit, so it has no box; assert it mounted.
+      await expect(cursorPage.getByTestId("money-list")).toBeAttached();
       await expect(drawer).toHaveCount(0);
-      await cursorPage.addScriptTag({ content: bundle.outputFiles[0].text });
-      await cursorPage.evaluate(() => (window as unknown as W).toast(4000));
-      await expect(cursorPage.getByTestId("reject-toast")).toContainText("此筆回報未通過");
-      await expect(cursorPage).toHaveURL(`http://127.0.0.1${closeHref}`);
-      await cursorPage.goBack();
-      assert.equal(cursorPage.url(), `http://127.0.0.1${closeHref}`);
+      await expect(cursorPage.getByTestId("reject-report")).toHaveCount(0);
+      assert.equal(await cursorPage.evaluate(() => (window as unknown as W).calls.length), 1);
+    } finally {
+      await cursorPage.close();
+    }
+  });
+
+  for (const stalled of [true, false]) await t.test(`GS-02: a ${stalled ? "stalled" : "failed"} refresh offers the same cursor page`, async () => {
+    const cursorPage = await open(`http://127.0.0.1${CURSOR_MONTH}`);
+    try {
+      await cursorPage.clock.install();
+      await saveOnCursorPage(cursorPage);
+      await expect(cursorPage.getByTestId("ops-pay-confirm")).toHaveCount(0, { timeout: 2000 });
+      await expect(cursorPage.getByTestId("reject-toast")).toHaveText(TOAST);
+      const error = cursorPage.getByTestId("money-reject-read-failed");
+      if (stalled) {
+        await cursorPage.clock.fastForward(8000);
+        await expect(error).toHaveCount(0);
+        await cursorPage.clock.fastForward(8000);
+        await expect(cursorPage).toHaveURL(`http://127.0.0.1${confirmHref}`);
+      } else {
+        await cursorPage.evaluate(() => (window as unknown as W).commit(true));
+      }
+      await expect(error.locator("p")).toHaveText(READ_FAILED);
+      const retry = error.getByRole("link", { name: "再試一次", exact: true });
+      await expect(retry).toHaveAttribute("href", CURSOR_MONTH);
+      await retry.click();
+      await expect(cursorPage).toHaveURL(`http://127.0.0.1${CURSOR_MONTH}`);
     } finally {
       await cursorPage.close();
     }
