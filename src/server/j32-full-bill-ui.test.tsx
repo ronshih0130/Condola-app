@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import type { Client } from "pg";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FullBillsPage, breakdownLines, fullBillFailureMessage, md, submitFullBillView } from "../components/v3/m/money/full-bills";
 import { j32Copy } from "../i18n/lanes/brand-v3-j32";
+import { readBillPreview } from "./b169-bills";
 import { fullBillCell, fullBillEnabledForOrg, fullBillView, parseFullBillRow, readFullBillPreview } from "./j32-full-bill-preview";
 import type { Session } from "./types";
 import { applyFullBillResult, type FullBillActionResult, type FullBillRequest, type FullBillView } from "./j32-full-bill-view";
@@ -184,6 +186,51 @@ test("read: roles without stmt.generate are forbidden before any query; disabled
   const ok = await readFullBillPreview(staff("admin"), "2030-12", { transaction: answer({ status: "ready", rows: FRAME }) });
   assert.equal(ok.state, "ready");
   assert.equal(ok.state === "ready" && ok.rows.length, 5);
+});
+
+test("MGT-169-AC6 A2: full bill sets 15s first in the read-only snapshot and uses the same gateway SQL", async () => {
+  const gatewaySql = "SELECT app.j32_full_bill_preview($1, $2, $3, $4, $5::date) AS r";
+  const queries: string[] = [];
+  const transactionOptions: unknown[] = [];
+  const result = await readFullBillPreview(staff("admin"), "2030-12", {
+    transaction: async (_userId, run, options) => {
+      transactionOptions.push(options);
+      const query = async (sql: string) => {
+        queries.push(sql);
+        return { rows: sql === gatewaySql ? [{ r: { status: "ready", rows: [] } }] : [] };
+      };
+      return run({ query } as Client);
+    },
+  });
+  assert.equal(queries[0], "SET LOCAL statement_timeout = '15s'");
+  assert.deepEqual(transactionOptions, [{ isolation: "repeatable read", readOnly: true }]);
+  assert.ok(queries.includes(gatewaySql));
+  assert.deepEqual(result, { state: "ready", month: "2030-12", rows: [] });
+});
+
+test("MGT-169-AC6 A2: the rent-only preview still sets a 3s statement timeout", async () => {
+  const queries: string[] = [];
+  await readBillPreview(staff("admin"), "2030-12", {
+    transaction: async (_userId, run) => {
+      const query = async (sql: string) => {
+        queries.push(sql);
+        return { rows: [] };
+      };
+      return run({ query } as Client);
+    },
+  });
+  assert.equal(queries[0], "SET LOCAL statement_timeout = '3s'");
+});
+
+test("MGT-169-AC6 A2: no additional 15s statement timeouts outside the full-bill preview", () => {
+  const timeout = /\bstatement_timeout\s*(?:=|['"]\s*,)\s*['"](?:15s|\$\{FULL_BILL_PREVIEW_STATEMENT_TIMEOUT\})['"]/gi;
+  const matches = readdirSync("src/server", { recursive: true, encoding: "utf8" }).flatMap(file => {
+    if (!/\.[cm]?[jt]sx?$/.test(file) || /\.(?:test|spec)\./.test(file) || file === "j32-full-bill-preview.ts") return [];
+    const source = readFileSync(`src/server/${file}`, "utf8");
+    return Array.from(source.matchAll(timeout), () => file);
+  });
+  // These two 15s settings are already present on the base commit.
+  assert.deepEqual(matches.sort(), ["j32-full-bill-generate.ts", "paper-contract-v3.ts"]);
 });
 
 test("Gemini r1 #7: holdover end date is read in the same snapshot; tenant, sandbox and mismatched pins are refused; month defaults to the org's", async () => {
