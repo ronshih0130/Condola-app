@@ -80,6 +80,9 @@ export function parseFullBillRow(raw: unknown): FullBillRow {
 
 const MONTH_SQL = "SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM') AS month FROM public.organizations WHERE id = $1";
 const GATEWAY_SQL = "SELECT app.j32_full_bill_preview($1, $2, $3, $4, $5::date) AS r";
+// The gateway plans each candidate lease in turn (~13 ms per lease, ~5 s for 374 leases on staging 2026-12-14).
+// 15 s gives the read-only snapshot a bounded margin. A1: set-based j32 planner (migration, after Gate A).
+export const FULL_BILL_PREVIEW_STATEMENT_TIMEOUT = "15s";
 /** $1 org, $2 lease ids: the contractual end date of the holdover rows only (same snapshot as the gateway). */
 const END_SQL = "SELECT id::text AS id, end_date::text AS end FROM public.leases WHERE org_id = $1 AND id = ANY($2::uuid[])";
 type Deps = { transaction?: typeof svc };
@@ -100,7 +103,7 @@ export async function readFullBillPreview(input: Session, month: string | undefi
   try {
     const s = await requireFullBillSession(input);
     const read = await (deps.transaction ?? svc)(s.userId, async client => {
-      await client.query("SET LOCAL statement_timeout = '5s'");
+      await client.query(`SET LOCAL statement_timeout = '${FULL_BILL_PREVIEW_STATEMENT_TIMEOUT}'`);
       await client.query("SELECT set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)", [s.orgId, s.environment]);
       const selected = validBillMonth(month) ? month : (await client.query<{ month: string }>(MONTH_SQL, [s.orgId])).rows[0]?.month;
       if (!validBillMonth(selected)) return null;
