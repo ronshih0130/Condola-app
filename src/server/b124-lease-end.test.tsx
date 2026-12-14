@@ -359,7 +359,8 @@ test("lease-end.css is wholly v3-scoped and loaded only with the flag", async ()
   css.walkRules(rule => { rules += 1; for (const s of rule.selectors) assert.ok(s.startsWith('html[data-brand="v2"][data-brand-v3]'), s); });
   css.walkDecls(d => assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/i, d.toString()));
   assert.ok(rules > 5);
-  assert.match(read("src/components/v3/m/money/page.tsx"), /return leaseEnd \? <><link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/>\{page\}<\/> : page;/);
+  // One top-level shape either way (J3.9 rework: no remount/duplicate toast); the stylesheet still loads only with the flag.
+  assert.match(read("src/components/v3/m/money/page.tsx"), /return <>\{leaseEnd \? <link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/> : null\}\{page\}<\/>;/);
 });
 
 // Codex code r1 BLOCKING 1 / r2 / PR-059 (a): the request key lives until a definite outcome for that key, and an

@@ -124,6 +124,8 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const page = ops
     ? <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
     : <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+  // One top-level shape whether or not lease-end rows are present, so a refresh that changes the bills
+  // read does not remount the page (and repeat the MGT-169-AC3 toast).
   // eslint-disable-next-line @next/next/no-css-tags
-  return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;
+  return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;
 }
