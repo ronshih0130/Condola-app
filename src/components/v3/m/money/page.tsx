@@ -19,6 +19,7 @@ import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "./confi
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import { quietRejectAvailable } from "../../../../server/b169-reject";
 import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
+import { MoneyRejectFeedback } from "./reject-feedback";
 
 type Params = MoneyParams & { log?: string; confirm?: string; done?: string; rlog?: string; proxyDone?: string };
 
@@ -33,8 +34,11 @@ export async function MoneyMonthPage({ session, params }: { session: Session; pa
   // B-057 S4 (MGT-112-AC7 / MGT-114-AC7): the skeleton while the month loads, then the panel-enabled page.
   // eslint-disable-next-line @next/next/no-css-tags
   return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><link rel="stylesheet" href="/brand/v3/ops-drawer.css" />
-    <Suspense key={`${params.month ?? ""}:${params.tab ?? ""}:${params.cursor ?? ""}`} fallback={<MoneyLoading label={payConfirmCopy(session.locale).title} />}>
-      <MoneyMonthBody session={session} params={params} payConfirm /></Suspense></>;
+    <MoneyRejectFeedback locale={session.locale}>
+      <Suspense key={`${params.month ?? ""}:${params.tab ?? ""}:${params.cursor ?? ""}:${params.confirm ?? ""}`} fallback={<MoneyLoading label={payConfirmCopy(session.locale).title} />}>
+        <MoneyMonthBody session={session} params={params} payConfirm />
+      </Suspense>
+    </MoneyRejectFeedback></>;
 }
 
 async function MoneyMonthBody({ session, params, payConfirm }: { session: Session; params: Params; payConfirm: boolean }) {
@@ -124,8 +128,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const page = ops
     ? <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
     : <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
-  // One top-level shape whether or not lease-end rows are present, so a refresh that changes the bills
-  // read does not remount the page (and repeat the MGT-169-AC3 toast).
+  // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
   return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;
 }

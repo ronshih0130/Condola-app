@@ -1,6 +1,6 @@
 // F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
 import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
-import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
+import { MoneyRejectFeedback, MoneyRejectReadResult } from "../components/v3/m/money/reject-feedback";
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
@@ -197,8 +197,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
-  // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
-  "./reject-feedback": { MoneyRejectFeedback },
+  "./reject-feedback": { MoneyRejectReadResult },
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
@@ -569,6 +568,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "../../../../server/b124-lease-end": { ...b124, leaseEndEnabledForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
     "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
+    "./reject-feedback": { MoneyRejectFeedback },
     "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
     "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
     // B-057 S4 imports (daily_ops_pay_confirm OFF here: the page is exactly the body above).
