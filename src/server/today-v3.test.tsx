@@ -148,6 +148,16 @@ test("T-FAIL: any unavailable source removes all turn counts and rows; monthly f
   assert.equal((nameless.match(/待辦暫時讀不到。/g) ?? []).length, 1); assert.doesNotMatch(nameless, />早。|fixture@/);
 });
 
+test("T-FAIL: accountant still sees the confirmed bills amount when overdue turns are unavailable", async () => {
+  const accountant = { ...session, role: "accountant" as const };
+  const result = await readers().readTodayTurns(accountant, {
+    ...readDeps(), overdue: async () => ({ state: "unavailable" }),
+  });
+  const html = render({ session: accountant, turns: result, monthly });
+  assert.match(html, /<h2>待辦暫時讀不到。<\/h2>/);
+  assert.match(html, /<h2>11 月帳單，已確認繳款<\/h2><p class="v3-today-amount">NT\$1,030,000<\/p>/);
+});
+
 test("forbidden/off contributes nothing; unexpected rejection becomes unavailable; no reader mutation", async () => {
   const api = readers();
   assert.deepEqual(await api.readTodayTurn(async () => { throw new FlowError("errors.forbidden"); }), off);
