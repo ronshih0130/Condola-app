@@ -141,7 +141,8 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
     <div className="mgt172-room-grid mgt172-room-header" role="row" data-money={data.money} data-manage={data.manage}>
       <span role="columnheader">{c.room}</span><span role="columnheader">{c.status}</span><span role="columnheader">{c.tenant}</span>
       {data.money&&<><span role="columnheader" className="mgt172-rent">{c.rent}</span><span role="columnheader" className="mgt172-month-status">{fill(mgt172Copy(locale).rentMonth,{month:Number(data.month.slice(5))})}</span></>}
-      {data.manage&&<><span role="columnheader"/><span role="columnheader"/></>}
+      {/* The two places have no visible label (frame lists-3); screen readers get the existing action names. */}
+      {data.manage&&<><span role="columnheader"><span className="sr-only">{t("s_f426ede")}</span></span><span role="columnheader"><span className="sr-only">{staffInviteCopy(locale).text("invite")}</span></span></>}
     </div>
     {rows.map(r=>{
       const bill=r.room?.rent?.status,actions=roomActions(r,locale,data.manage,"wide");
@@ -151,7 +152,7 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
         <span className="mgt172-room-person" role="cell">{r.room?mgt172RoomPerson(r.room,locale):"—"}</span>
         {data.money&&<><span className="mgt172-rent num" role="cell">{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>
           <span className="mgt172-month-status" role="cell" data-tone={mgt172RentTone(bill)}>{bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
-        {actions.length>0&&<div className="mgt175-room-actions v3-wide-action">{actions.map((action,i)=><div className="mgt172-room-place" role="cell" key={i}>{action}</div>)}</div>}
+        {data.manage&&<div className="mgt175-room-actions v3-wide-action">{[0,1].map(i=><div className="mgt172-room-place" role="cell" key={i}>{actions[i]}</div>)}</div>}
       </div>;
     })}
   </div>:null;

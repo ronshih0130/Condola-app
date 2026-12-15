@@ -1,6 +1,7 @@
 import type { Session } from "./types";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { requireOrgScope } from "./org-guard";
+import { FlowError } from "./errors";
 import { tx } from "./db";
 import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
 import { can } from "./perms";
@@ -102,10 +103,20 @@ export const PROPERTY_LEASE_RENTS_SQL = `SELECT s.space, l.rent_amount_minor::te
   JOIN leases l ON l.org_id=$1 AND l.id=s.lease_id::uuid
   WHERE l.rent_amount_minor IS NOT NULL`;
 export async function readPropertyLeaseRents(session: Session, propertyId: string): Promise<Record<string, {amount: string; currency: string}>> {
-  if (!mgt172MoneyAllowed(session)) return {};
-  session = await guardEffectiveSession(session, "props.view");
-  const rows = await tx(session.userId, c => withEffectiveReadAuthority(c, session, "props.view", async () =>
-    (await c.query<{space: string; rent: string; currency: string}>(PROPERTY_LEASE_RENTS_SQL, [session.orgId, propertyId])).rows),
-  requireOrgScope(session), {readOnly: true});
-  return Object.fromEntries(rows.map(row => [row.space, {amount: row.rent, currency: row.currency}]));
+  // B-017: decide money on the LIVE authority (never the session's saved snapshot), then keep both
+  // props.view and stmt.view inside the read transaction, exactly as readMgt172RoomRows / rentRoll do.
+  if (session.kind !== "staff") return {};
+  try {
+    const current = await guardEffectiveSession(session, "props.view");
+    if (!mgt172MoneyAllowed(current)) return {};
+    const admitted = await guardEffectiveSession(current, "stmt.view");
+    const rows = await tx(admitted.userId, c => withEffectiveReadAuthority(c, admitted, "props.view", () =>
+      withEffectiveReadAuthority(c, admitted, "stmt.view", async () =>
+        (await c.query<{space: string; rent: string; currency: string}>(PROPERTY_LEASE_RENTS_SQL, [admitted.orgId, propertyId])).rows)),
+    requireOrgScope(admitted), {readOnly: true});
+    return Object.fromEntries(rows.map(row => [row.space, {amount: row.rent, currency: row.currency}]));
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") return {};
+    throw error;
+  }
 }

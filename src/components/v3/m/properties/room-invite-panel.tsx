@@ -61,11 +61,11 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
           <label className="f" htmlFor={`mgt172-email-${targetId}${instance}`}>Email{locale === "en" ? " " : ""}{t("i_owner_email_opt")}</label>
           <input id={`mgt172-email-${targetId}${instance}`} type="email" className="inp" name="tenantEmail" data-testid="mgt172-room-email"/>
           {error && <p role="alert" data-testid="mgt172-room-error">{error}</p>}
-          {/* R40-INVITE: solid 「送出邀請」 and an outline 取消, with the app's existing button classes
+          {/* R40-INVITE: solid 「送出邀請」 first, then an outline 取消 (both frames), with the app's existing button classes
               (theme.css keeps .btn.pri solid inside a dialog); the kit stylesheet is not on these pages. */}
           <div className="v3-invite-dialog-actions">
-            <button type="button" className="btn" disabled={pending} onClick={close} data-testid="mgt172-room-cancel">{t("s_d94a8ea")}</button>
             <button type="submit" className="btn pri" disabled={pending} aria-busy={pending || undefined} data-testid="mgt172-room-send">{c.sendInvite}</button>
+            <button type="button" className="btn" disabled={pending} onClick={close} data-testid="mgt172-room-cancel">{t("s_d94a8ea")}</button>
           </div>
         </form>
       </>}
