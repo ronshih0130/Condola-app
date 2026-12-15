@@ -357,13 +357,15 @@ async function ensureOwner(client: Client, orgId: string, propertyId: string, ow
   );
 }
 
-/** Space and property edits resubmit the owner select (audit R-2). An owner
- * already linked to this property (even one archived since) is kept with no
- * new link; any other value must pass ensureOwner's firm/active-owner check. */
+/** Space and property edits resubmit the owner select (audit R-2). The
+ * property's current primary owner (even one archived since) is kept with no
+ * write; any other value, co-owners included, must pass ensureOwner's
+ * firm/active-owner check. */
 async function keepOrEnsureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
   const linked = await maybe<{ id: string }>(
     client,
-    `SELECT id::text FROM property_owners WHERE org_id = $1 AND property_id = $2 AND owner_contact_id = $3`,
+    `SELECT id::text FROM property_owners
+      WHERE org_id = $1 AND property_id = $2 AND owner_contact_id = $3 AND is_primary`,
     [orgId, propertyId, ownerContactId],
   );
   if (linked) return;

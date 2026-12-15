@@ -145,3 +145,52 @@ test("R2 choosing a new active owner still links it (space adds a link; property
     .sort((a, b) => (a.owner < b.owner ? -1 : 1));
   assert.deepEqual(await links(prop), expectProperty, "R2_NEW_OWNER_PROPERTY_PRIMARY_MISSING");
 });
+
+test("R2 the archived exemption covers only the current primary owner, never an archived co-owner", async () => {
+  const tag = randomUUID().slice(0, 8);
+  const coLink = (prop: string, contact: string) => db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,is_primary)
+    VALUES($1,$2,$3,false)`, [ORG_ID, prop, contact]);
+  const spaceInput = (prop: string, ownerContactId: string): SpaceInput => ({ propertyId: prop, ownerContactId, kind: "whole_unit",
+    floor: "W1", roomLabel: "", roomType: "", area: null, rentMajor: 100, electricityMethod: "shared", ratePerKwh: null,
+    rateCapReason: "", taipowerKwh: null, taipowerAmountMajor: null, notes: "" });
+  const propertyInput = (name: string, ownerContactId: string) => ({ name, city: "", district: "", street: "R2 street", ownerContactId,
+    electricity: { serial: "", split: "", bill: "", usage: "", rate: "" } });
+  const sorted = (rows: { owner: string; primary: boolean }[]) => rows.sort((a, b) => (a.owner < b.owner ? -1 : 1));
+
+  // Archived primary plus an archived co-owner: only the primary is listed and kept.
+  const prop = await property(ORG_ID, `R2 coowner ${tag}`);
+  const primary = await owner(ORG_ID, `R2 primary ${tag}`);
+  const archivedCo = await owner(ORG_ID, `R2 archived co-owner ${tag}`);
+  await link(ORG_ID, prop, primary);
+  await coLink(prop, archivedCo);
+  const whole = await id(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'W1','whole_unit') RETURNING id::text`, [ORG_ID, prop]);
+  await db.query(`UPDATE contacts SET archived_at=clock_timestamp() WHERE id=ANY($1::uuid[])`, [[primary, archivedCo]]);
+  const before = await links(prop);
+  assert.deepEqual(before, sorted([{ owner: primary, primary: true }, { owner: archivedCo, primary: false }]));
+  const options = await listOwners(session, prop);
+  assert.ok(options.some((option) => option.id === primary), "R2_ARCHIVED_PRIMARY_NOT_LISTED");
+  assert.ok(!options.some((option) => option.id === archivedCo), "R2_ARCHIVED_COOWNER_LISTED");
+  await assert.doesNotReject(() => updateSpace(session, "whole_unit", whole, spaceInput(prop, primary)), "R2_ARCHIVED_PRIMARY_SPACE_REJECTED");
+  await assert.doesNotReject(() => updateProperty(session, prop, propertyInput(`R2 coowner ${tag}`, primary)), "R2_ARCHIVED_PRIMARY_PROPERTY_REJECTED");
+  assert.deepEqual(await links(prop), before, "R2_ARCHIVED_PRIMARY_SAVE_CHANGED");
+  await assert.rejects(() => updateSpace(session, "whole_unit", whole, spaceInput(prop, archivedCo)),
+    (error) => error instanceof FlowError && error.key === "errors.required", "R2_ARCHIVED_COOWNER_SPACE_ACCEPTED");
+  assert.deepEqual(await links(prop), before, "R2_ARCHIVED_COOWNER_SPACE_WRITE");
+  await assert.rejects(() => updateProperty(session, prop, propertyInput(`R2 coowner ${tag}`, archivedCo)),
+    (error) => error instanceof FlowError && error.key === "errors.required", "R2_ARCHIVED_COOWNER_PROPERTY_ACCEPTED");
+  assert.deepEqual(await links(prop), before, "R2_ARCHIVED_COOWNER_PROPERTY_WRITE");
+
+  // An already-linked active co-owner is allowed as on base and can be promoted to primary.
+  const prop2 = await property(ORG_ID, `R2 promote ${tag}`);
+  const first = await owner(ORG_ID, `R2 promote first ${tag}`);
+  const activeCo = await owner(ORG_ID, `R2 active co-owner ${tag}`);
+  await link(ORG_ID, prop2, first);
+  await coLink(prop2, activeCo);
+  const whole2 = await id(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'W1','whole_unit') RETURNING id::text`, [ORG_ID, prop2]);
+  const before2 = await links(prop2);
+  await assert.doesNotReject(() => updateSpace(session, "whole_unit", whole2, spaceInput(prop2, activeCo)), "R2_ACTIVE_COOWNER_SPACE_REJECTED");
+  assert.deepEqual(await links(prop2), before2, "R2_ACTIVE_COOWNER_SPACE_WRITE");
+  await updateProperty(session, prop2, propertyInput(`R2 promote ${tag}`, activeCo));
+  assert.deepEqual(await links(prop2), sorted([{ owner: first, primary: false }, { owner: activeCo, primary: true }]),
+    "R2_ACTIVE_COOWNER_NOT_PROMOTED");
+});

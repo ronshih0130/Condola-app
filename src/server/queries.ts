@@ -408,8 +408,8 @@ export async function propertyDetail(session: Session, id: string, brandV3 = fal
 }
 
 /** Active 屋主 contacts in the signed-in firm. With `propertyId`, the
- * property's own linked owners are kept even when archived, so an edit form
- * can show (and resubmit unchanged) the current owner (audit R-2). */
+ * property's current primary owner is kept even when archived, so an edit form
+ * can show (and resubmit unchanged) the owner it preselects (audit R-2). */
 export async function listOwners(session: Session, propertyId?: string) {
   session = await guardEffectiveSession(session, "props.view");
   await admitCustomRead(session, "props.view");
@@ -421,7 +421,7 @@ export async function listOwners(session: Session, propertyId?: string) {
           AND (c.archived_at IS NULL
             OR ($2::uuid IS NOT NULL AND EXISTS (
               SELECT 1 FROM property_owners po
-               WHERE po.org_id = $1 AND po.property_id = $2::uuid AND po.owner_contact_id = c.id)))
+               WHERE po.org_id = $1 AND po.property_id = $2::uuid AND po.owner_contact_id = c.id AND po.is_primary)))
         ORDER BY c.display_name`,
       [session.orgId, propertyId ?? null],
     ), true), requireOrgScope(session), effectiveReadOptions(session),
