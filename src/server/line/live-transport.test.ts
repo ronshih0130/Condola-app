@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createLiveLineTransport, selectLineTransport } from "./live-transport";
+import { createLiveLineTransport, liveLineTransportReady, selectLineTransport } from "./live-transport";
 import { resolveLineAccessToken } from "./secrets";
 import type { LineMessage, LineTransport, PushRequest } from "./transport";
 
@@ -11,7 +11,7 @@ const messages: readonly LineMessage[] = [{ type: "text", text: "fake-private-me
 const retryKey = "test-retry-key";
 const replyToken = "test-reply-token";
 const push: PushRequest = { channelId, to, messages, headers: { "X-Line-Retry-Key": retryKey } };
-const enabled = { LINE_LIVE_TRANSPORT: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
+const enabled = { LINE_LIVE_TRANSPORT: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
 
 async function both(transport: LineTransport) {
   return [await transport.push(push), await transport.reply(replyToken, messages)];
@@ -19,6 +19,7 @@ async function both(transport: LineTransport) {
 
 function live(fetchImpl: typeof fetch, extra: Partial<Parameters<typeof createLiveLineTransport>[0]> = {}) {
   return createLiveLineTransport({
+    env: enabled,
     fetchImpl,
     resolveAccessToken: id => {
       assert.equal(id, channelId);
@@ -40,6 +41,7 @@ test("B-137: selector gates every combination and exact switch values; off means
           LINE_LIVE_TRANSPORT: String(live),
           LINE_PLATFORM_ENABLED: String(platform),
           LINE_PUSH_QUOTA_GUARD: String(guard),
+          LINE_PUSH_MONTHLY_LIMIT: "50",
         }, { fetchImpl, resolveAccessToken, replyChannelId: channelId });
         if (live && platform && guard) continue;
         assert.deepEqual(await both(transport), [{ status: "failed" }, { status: "failed" }]);
@@ -64,6 +66,45 @@ test("B-137: selector gates every combination and exact switch values; off means
     assert.deepEqual(await both(transport), [{ status: "accepted" }, { status: "accepted" }]);
   }
   assert.equal(fetchImpl.mock.callCount(), 4);
+  assert.equal(globalFetch.mock.callCount(), 0);
+});
+
+test("B137_TRANSPORT_REFUSES_WITHOUT_GUARD: the live adapter itself makes zero token lookups and zero fetch calls unless the guard is ready", async t => {
+  const globalFetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected global fetch"); });
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  const resolveAccessToken = t.mock.fn(() => token);
+  const closed: Record<string, string | undefined>[] = [
+    {},
+    { ...enabled, LINE_PUSH_QUOTA_GUARD: undefined },
+    { ...enabled, LINE_PUSH_QUOTA_GUARD: "false" },
+    { ...enabled, LINE_PUSH_QUOTA_GUARD: "" },
+    // The config's implicit 180 default is not a configured quota.
+    { ...enabled, LINE_PUSH_MONTHLY_LIMIT: undefined },
+    ...["0", "181", "-1", "5O", " 50", ""].map(limit => ({ ...enabled, LINE_PUSH_MONTHLY_LIMIT: limit })),
+    { ...enabled, LINE_PLATFORM_ENABLED: "false" },
+    { ...enabled, LINE_PLATFORM_ENABLED: undefined },
+    { ...enabled, LINE_LIVE_TRANSPORT: "false" },
+    { ...enabled, LINE_LIVE_TRANSPORT: undefined },
+  ];
+  for (const env of closed) {
+    assert.equal(liveLineTransportReady(env), false, JSON.stringify(env));
+    // Built directly, bypassing selectLineTransport: the adapter must still refuse.
+    const transport = createLiveLineTransport({ env, fetchImpl, resolveAccessToken, replyChannelId: channelId });
+    assert.deepEqual(await both(transport), [{ status: "failed" }, { status: "failed" }]);
+  }
+  // The gate is read at call time: closing it after construction also refuses.
+  const env: Record<string, string | undefined> = { ...enabled };
+  const transport = createLiveLineTransport({ env, fetchImpl, resolveAccessToken, replyChannelId: channelId });
+  env.LINE_PUSH_QUOTA_GUARD = "false";
+  assert.deepEqual(await both(transport), [{ status: "failed" }, { status: "failed" }]);
+  assert.equal(fetchImpl.mock.callCount(), 0, "B137_TRANSPORT_REFUSES_WITHOUT_GUARD zero injected fetch");
+  assert.equal(globalFetch.mock.callCount(), 0, "B137_TRANSPORT_REFUSES_WITHOUT_GUARD zero global fetch");
+  assert.equal(resolveAccessToken.mock.callCount(), 0, "B137_TRANSPORT_REFUSES_WITHOUT_GUARD zero token lookups");
+  // Positive control: the same adapter sends once the guard is ready again.
+  env.LINE_PUSH_QUOTA_GUARD = "true";
+  assert.equal(liveLineTransportReady(env), true);
+  assert.deepEqual(await both(transport), [{ status: "accepted" }, { status: "accepted" }]);
+  assert.equal(fetchImpl.mock.callCount(), 2);
   assert.equal(globalFetch.mock.callCount(), 0);
 });
 

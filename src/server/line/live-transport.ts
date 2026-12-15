@@ -6,7 +6,22 @@ import { createCapturedLineTransport, type LineTransport } from "./transport";
 /** Printable ASCII without spaces: valid in an HTTP header as-is. */
 const HEADER_SAFE = /^[\x21-\x7e]+$/;
 
+/** B-137: the live adapter performs HTTP only while every process-level switch is on:
+ * LINE_LIVE_TRANSPORT exactly "true", the LINE platform enabled, and a ready quota guard
+ * (LINE_PUSH_QUOTA_GUARD on AND an explicitly configured, valid LINE_PUSH_MONTHLY_LIMIT;
+ * the config's implicit 180 default is not enough here). Per-push flag gates (line_push,
+ * notification_delivery_v2 and the lane flag) are rechecked by dispatchLinePush in its
+ * decision transaction before the reservation, which is the only path that reaches push().
+ */
+export function liveLineTransportReady(env: LineEnv): boolean {
+  const config = readLineConfig(env);
+  return env.LINE_LIVE_TRANSPORT === "true" && config.platformEnabled && config.guardReady
+    && env.LINE_PUSH_MONTHLY_LIMIT !== undefined && config.monthlyLimit !== null;
+}
+
 type Dependencies = {
+  /** Read at every call; a closed gate returns "failed" before any token lookup or fetch. */
+  env: LineEnv;
   fetchImpl: typeof fetch;
   resolveAccessToken: LineAccessTokenResolver;
   timeoutMs?: number;
@@ -24,6 +39,8 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
     ? Math.min(requestedTimeout, LINE_TRANSPORT_TIMEOUT_MS) : LINE_TRANSPORT_TIMEOUT_MS;
 
   async function post(channelId: string, endpoint: "push" | "reply", body: object, retryKey?: string): Promise<number | "failed" | "timeout"> {
+    // B137_TRANSPORT_REFUSES_WITHOUT_GUARD: no token lookup and no HTTP unless every switch is on.
+    if (!liveLineTransportReady(deps.env)) return "failed";
     if (!channelId) return "failed";
     // A blank or non-header-safe retry key would make fetch throw locally (misread as uncertain).
     if (endpoint === "push" && !HEADER_SAFE.test(retryKey ?? "")) return "failed";
@@ -95,12 +112,10 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
  * Unwired in slice A; the future runner must also gate its own side effects.
  */
 export function selectLineTransport(env: LineEnv = process.env, deps: Partial<Dependencies> = {}): LineTransport {
-  const config = readLineConfig(env);
-  if (env.LINE_LIVE_TRANSPORT !== "true" || !config.platformEnabled || !config.guardReady) {
-    return createCapturedLineTransport({ mode: "failed" });
-  }
+  if (!liveLineTransportReady(env)) return createCapturedLineTransport({ mode: "failed" });
   return createLiveLineTransport({
     ...deps,
+    env,
     fetchImpl: deps.fetchImpl ?? globalThis.fetch.bind(globalThis),
     resolveAccessToken: deps.resolveAccessToken ?? (channelId => resolveLineAccessToken(channelId, { env })),
   });
