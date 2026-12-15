@@ -14,7 +14,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261231140000_b042b_room_type_unspecified.sql": {
+  "supabase/migrations/20261231190000_b042b_room_type_unspecified.sql": {
     addOnly: true,
     reason: "B-042b / MGT-80-AC3, OQ-B042-08: one new room_type enum value 'unspecified' for rooms created without a 房型. No default, backfill, constraint, grant or flag change; nothing in the file uses the value.",
   },
