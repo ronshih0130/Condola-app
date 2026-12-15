@@ -1,7 +1,8 @@
 "use client";
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { ownerNetLedgerCopy, ownerNetLedgerLabels } from '@/i18n/owner-net-ledger';
+import { makeT } from '@/i18n';
+import { ownerNetLedgerCopy } from '@/i18n/owner-net-ledger';
 import { correctAndRedeliverAction, recordReportDeliveryAction, recordStatementVersionAction } from '@/server/owner-net-ledger-actions';
 import type { LedgerPanelView } from '@/server/owner-net-ledger-presentation';
 
@@ -11,7 +12,8 @@ type CorrectionAttempt = DeliveryAttempt & { combined: boolean };
 
 export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: LedgerPanelView | RecoveryView; locale: string; negativeLabel: string }) {
   const t = ownerNetLedgerCopy(locale), router = useRouter();
-  const copy = ownerNetLedgerLabels[locale === 'zh-TW' ? 'zh-TW' : 'en'];
+  // TODO(NEEDS-DESIGN): English translations for the approved statement copy.
+  const copy = makeT(locale === 'zh-TW' ? 'zh-TW' : 'en');
   const [reason, setReason] = useState('');
   const [correctionAttempt, setCorrectionAttempt] = useState<CorrectionAttempt | null>(null);
   const [deliveryAttempt, setDeliveryAttempt] = useState<DeliveryAttempt | null>(null);
@@ -47,10 +49,10 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
           router.refresh();
         } else if (r.state === 'preview_changed' || r.state === 'invalid') {
           setCorrectionAttempt(null);
-          setError(r.state === 'invalid' ? t.invalid : copy.i_stmt_preview_changed);
+          setError(r.state === 'invalid' ? t.invalid : copy('i_stmt_preview_changed'));
           if (r.state === 'preview_changed') router.refresh();
-        } else setError(attempt.combined ? copy.i_stmt_unavailable : t.unavailable);
-      } catch { setError(attempt.combined ? copy.i_stmt_unavailable : t.unavailable); }
+        } else setError(attempt.combined ? copy('i_stmt_unavailable') : t.unavailable);
+      } catch { setError(attempt.combined ? copy('i_stmt_unavailable') : t.unavailable); }
     });
   }
   function deliver() {
@@ -115,7 +117,7 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
           </button>}
           {canCorrectAndRedeliver && <button type="submit" value="redeliver" className={canCorrect ? 'btn' : 'btn pri'} disabled={pending || !!deliveryAttempt}
             data-testid="stmt-correct-redeliver" lang={correctionAttempt ? undefined : 'zh-TW'}>
-            {correctionAttempt ? t.retry : copy.i_stmt_correct_redeliver}
+            {correctionAttempt ? t.retry : copy('i_stmt_correct_redeliver')}
           </button>}
         </form>
       )}

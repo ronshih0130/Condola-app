@@ -12,7 +12,7 @@ import ts from "typescript";
 import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as billingPreview from "../i18n/billing-preview";
-import * as ledgerCopy from "../i18n/owner-net-ledger";
+import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { buildStatementPdf } from "./pdf-docs";
 import { buildSnapshot } from "./owner-net-ledger-rules";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
@@ -29,7 +29,6 @@ import type { Session } from "./types";
 import type { OwnerReportData } from "./owner-report-v3";
 
 const BASE = "1c8b89a37fa297966ede8e461b4df6a2d12e88d5";
-const { ownerNetLedgerCopy } = ledgerCopy;
 const source = (path: string) => readFileSync(path, "utf8");
 const old = (path: string) => execFileSync("git", ["show", `${BASE}:${path}`], { encoding: "utf8" });
 const requireHere = createRequire(import.meta.url);
@@ -563,7 +562,7 @@ for (const locale of ["zh-TW", "en"] as const) {
       currency:"TWD",minorUnit:2,canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null}},
     {statementId:row.id,locale});
     const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
-      "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":ledgerCopy, "@/server/owner-net-ledger-actions":{},
+      "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":{ownerNetLedgerCopy}, "@/server/owner-net-ledger-actions":{}, "@/i18n": i18n,
     });
     const panel = renderToStaticMarkup(<OwnerNetLedgerPanel view={view} locale={locale} negativeLabel={t("owner_owes")} />);
     assert.deepEqual(tableRows(panel),expected);
@@ -863,8 +862,8 @@ test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot 
 
 test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correction form", async () => {
   const panel = compile(source("src/components/owner-net-ledger-panel.tsx"), {
-    "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": ledgerCopy,
-    "@/server/owner-net-ledger-actions": {},
+    "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
+    "@/server/owner-net-ledger-actions": {}, "@/i18n": i18n,
   });
   for (const role of ["admin", "accountant", "manager", "maintenance", null] as const) {
     const session = { ...actor, role, kind: role ? "staff" : "owner" };
@@ -907,7 +906,7 @@ test("STMT-V1b-2: the roster keeps the opening warning separate from the version
 
 test("STMT-V1b-2: successful delivery replaces the primary; failed delivery retries the same version", () => {
   const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
-    "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": ledgerCopy,
+    "next/navigation": { useRouter: () => ({}) }, "@/i18n": i18n, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
     "@/server/owner-net-ledger-actions": {},
   });
   const baseView = { statementId: row.id, latestVersionId: null, latest: null, canRecord: true, versions: [], deliveries: [] };
@@ -942,7 +941,7 @@ test("STMT-V1b-2: successful delivery replaces the primary; failed delivery retr
   assert.doesNotMatch(ledgerOnly, /stmt-deliver|stmt-correct-redeliver/);
 });
 
-test("STMT-V1b-2: a paired receipt hit or miss restores authenticated role before the correction returns", async () => {
+test("STMT-V1b-2: a paired receipt hit or miss reads only through the gated B014 readers", async () => {
   const staff: Session = { ...actor, kind: "staff", role: "admin" };
   const input = { statementId: "statement", requestId: "request", reason: "Correct figures" };
   const versionId = "version";
@@ -954,10 +953,12 @@ test("STMT-V1b-2: a paired receipt hit or miss restores authenticated role befor
       assert.deepEqual(args, [input.statementId, input.requestId]);
       return { rows: [{ id: versionId, statement_id: input.statementId, reason: input.reason, actor_user_id: staff.userId }] };
     }
-    if (sql.includes("FROM app.b014_report_delivery_events e")) {
-      assert.deepEqual(args, [staff.orgId, input.statementId, input.requestId, versionId]);
-      assert.match(sql, /v\.request_id=e\.request_id AND v\.actor_user_id=e\.actor_user_id AND v\.created_at=e\.created_at/);
-      assert.match(sql, /app\.has_role\(e\.org_id,'\{admin,accountant\}'::public\.org_role\[\]\) AND e\.actor_user_id=auth\.uid\(\)/);
+    if (sql.includes("FROM app.b014_delivery_events_for($1) e")) {
+      assert.deepEqual(args, [input.statementId, versionId]);
+      assert.match(sql, /JOIN app\.b014_statement_versions_for\(\$1\) v/);
+      assert.match(sql, /v\.id=e\.version_id AND v\.actor_user_id=e\.actor_user_id AND v\.created_at=e\.created_at/);
+      assert.match(sql, /e\.version_id=\$2 AND e\.actor_user_id=auth\.uid\(\)/);
+      assert.doesNotMatch(sql, /b014_report_delivery_events|ROLE/);
       trace.push("receipt");
       return { rows: receipts };
     }
@@ -978,7 +979,7 @@ test("STMT-V1b-2: a paired receipt hit or miss restores authenticated role befor
   });
   const replay = () => recordStatementVersion(staff, input, { expectedVersionId: null });
   assert.deepEqual(await replay(), { state: "recorded", versionId, eventId: "event", result: "accepted" });
-  const expected = ["SET LOCAL ROLE NONE", "receipt", "SET LOCAL ROLE authenticated"];
+  const expected = ["receipt"];
   assert.deepEqual(trace.splice(0), expected);
   receipts = [];
   assert.deepEqual(await replay(), { state: "unavailable" });

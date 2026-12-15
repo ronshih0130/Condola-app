@@ -92,9 +92,6 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   // opening SELECT and its mocked role-restoration assertions only; no LINE capability.
   "src/server/statement-opening.ts": "6b349e2e0d79d23e298efb6942a63dd9c56d36fc954a6f720c764c8bb1609242",
   "src/server/stmt-v1a-opening.test.ts": "068e474b87d0bde6a571452f37d92a949f64c8545183e56602e974ece01a0d33",
-  // STMT-V1b-2: exact role pair for the private B014 receipt SELECT and its mocked assertions.
-  "src/server/owner-net-ledger.ts": "9492786ff92dcb275485b728f5437e3790a400899e2966dcf21de06220da0ec2",
-  "src/server/owner-report-v3.test.tsx": "9492786ff92dcb275485b728f5437e3790a400899e2966dcf21de06220da0ec2",
   // MGT-176: disposable DB access and denial fixtures only. Spec-Change (CoS 12/09): adds one SET LOCAL ROLE
   // authenticated before the SECURITY DEFINER attribution probe, which must still fail to change the permanent log.
   "src/server/mgt176-payee.integration.test.ts": "3e4d46af1086f82c5b76a1669f482b888ca33a7642176c87ce62e61846d79a4a",

@@ -108,24 +108,19 @@ async function deliverOn(client: Client, input: ReportDeliveryInput) {
 }
 
 /** Only the admitted correction transaction can request this exact receipt.
- * The staff delivery reader omits the delivery request ID and the version
- * lookup exposes only the version's request ID. A read-only exact match needs
- * this local role switch until a gated receipt lookup exists. The matching
- * transaction timestamp excludes a later standalone send using the same key. */
-async function pairedReceiptOn(client: Client, session: Session, input: RecordStatementVersionInput, versionId: string) {
-  await client.query("SET LOCAL ROLE NONE");
+ * Reads through the gated B014 readers only (no role switch): the delivery
+ * event must name this version, be recorded by the current actor, and share
+ * the version's transaction timestamp, so a later standalone send of the same
+ * version (a different transaction) never matches. */
+async function pairedReceiptOn(client: Client, input: RecordStatementVersionInput, versionId: string) {
   const { rows } = await client.query<{eventId: string; result: ReportDeliveryResult}>(
     `SELECT e.id::text AS "eventId", e.result
-       FROM app.b014_report_delivery_events e
-       JOIN app.b014_statement_versions v
-         ON v.org_id=e.org_id AND v.statement_id=e.statement_id AND v.id=e.version_id
-        AND v.request_id=e.request_id AND v.actor_user_id=e.actor_user_id AND v.created_at=e.created_at
-      WHERE e.org_id=$1 AND e.statement_id=$2 AND e.request_id=$3 AND e.version_id=$4
-        AND e.org_id::text=current_setting('app.active_org_id',true)
-        AND app.has_role(e.org_id,'{admin,accountant}'::public.org_role[]) AND e.actor_user_id=auth.uid()`,
-    [session.orgId, input.statementId, input.requestId, versionId],
+       FROM app.b014_delivery_events_for($1) e
+       JOIN app.b014_statement_versions_for($1) v
+         ON v.id=e.version_id AND v.actor_user_id=e.actor_user_id AND v.created_at=e.created_at
+      WHERE e.version_id=$2 AND e.actor_user_id=auth.uid()`,
+    [input.statementId, versionId],
   );
-  await client.query("SET LOCAL ROLE authenticated");
   return rows[0];
 }
 
@@ -166,7 +161,7 @@ async function recordVersionUnderPeriodLock(session: Session, input: RecordState
         if (prior) {
           if (prior.statement_id !== statement.id || prior.reason !== input.reason || prior.actor_user_id !== session.userId) return unavailable;
           if (!redeliver) return { state: "recorded" as const, versionId: prior.id };
-          const receipt = await pairedReceiptOn(client, session, input, prior.id);
+          const receipt = await pairedReceiptOn(client, input, prior.id);
           return receipt ? { state: "recorded" as const, versionId: prior.id, ...receipt } : unavailable;
         }
         if (redeliver) {
