@@ -5,8 +5,9 @@ import { B042B_MAX_ROOMS, B042B_WHOLE_LABEL } from "./b042b-property-new-rules";
 /** MGT-178-AC4's 房型 options (the app's existing 3.0 words): 套房, 雅房, 獨立套房, 其他. Blank stores 'unspecified'. */
 export const MGT179_ROOM_TYPES = ["suite", "shared_bath", "studio", "other"] as const;
 export type Mgt179RoomType = (typeof MGT179_ROOM_TYPES)[number];
-/** One active 分房 戶 of the property, with its active room names (R41's rows). */
-export type Mgt179Unit = { id: string; label: string; rooms: readonly string[] };
+/** One active 分房 戶 of the property: its active room names (R41's rows; they count toward 30) and its archived room
+ * names (they count toward nothing, but their names stay taken by the unique (unit_id, label) key). */
+export type Mgt179Unit = { id: string; label: string; rooms: readonly string[]; archived: readonly string[] };
 /** What R41 needs to offer 「新增房間」; present only for admin/manager on a property with a 分房 戶. */
 export type Mgt179AddRoom = { propertyId: string; propertyName: string; units: readonly Mgt179Unit[] };
 /** roomType null: a value that is not one of the options (refused by the writer, never stored). */
@@ -25,8 +26,19 @@ export function mgt179UnitName(label: string, propertyName: string) {
   return !value || value === propertyName.trim() ? B042B_WHOLE_LABEL : value;
 }
 
-/** MGT-179-AC2: the next letter when every room name of the 戶 is a single letter A–Z (A, B, C…); otherwise blank.
- * A 戶 with no room starts at A; after Z there is no next letter. */
+/** Every name this 戶 has used, archived rooms included: the set the writer's uniqueness check reads. */
+export function mgt179TakenNames(unit: Pick<Mgt179Unit, "rooms" | "archived">): string[] {
+  return [...unit.rooms, ...unit.archived].map(name => name.trim());
+}
+
+/** MGT-179-AC2 prefill for a 戶: the series rule applied to every taken name, so it never suggests a name the server
+ * refuses. Changing the series (e.g. 「房間 A」 → 「房間 B」) is a change to mgt179NextRoomLabel only. */
+export function mgt179PrefillLabel(unit: Pick<Mgt179Unit, "rooms" | "archived">) {
+  return mgt179NextRoomLabel(mgt179TakenNames(unit));
+}
+
+/** The series rule. MGT-179-AC2: the next letter when every name is a single letter A–Z (A, B, C…); otherwise blank.
+ * No name starts at A; after Z there is no next letter. */
 export function mgt179NextRoomLabel(rooms: readonly string[]) {
   const names = rooms.map(room => room.trim());
   if (!names.every(name => /^[A-Z]$/.test(name))) return "";
@@ -34,12 +46,12 @@ export function mgt179NextRoomLabel(rooms: readonly string[]) {
   return last < 90 ? String.fromCharCode(last + 1) : "";
 }
 
-/** MGT-179-AC2 (as MGT-178-AC4): 房號 empty →「請輸入房號。」; already a room of this 戶 →「此房號已在使用。」. The server
- * also counts archived rooms (the unique (unit_id, label) key), which the dialog cannot see. */
-export function mgt179LabelError(label: string, rooms: readonly string[] = []): Mgt179LabelError | null {
+/** MGT-179-AC2 (as MGT-178-AC4): 房號 empty →「請輸入房號。」; one of the 戶's taken names (mgt179TakenNames, archived
+ * included) →「此房號已在使用。」. The writer re-checks under the 戶 lock. */
+export function mgt179LabelError(label: string, taken: readonly string[] = []): Mgt179LabelError | null {
   const value = label.trim();
   if (!value) return "required";
-  return rooms.some(room => room.trim() === value) ? "taken" : null;
+  return taken.some(name => name.trim() === value) ? "taken" : null;
 }
 
 const text = (value: unknown, max: number) => typeof value === "string" ? value.slice(0, max) : "";

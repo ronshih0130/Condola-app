@@ -12,7 +12,7 @@ import ts from "typescript";
 import { can } from "./perms";
 import type { Session } from "./types";
 import { mgt179Copy } from "../i18n/lanes/brand-v3-mgt179";
-import { mgt179InputFrom, mgt179LabelError, mgt179NextRoomLabel, mgt179OpenUnits, mgt179UnitName, type Mgt179AddRoom } from "./mgt179-room-new-rules";
+import { mgt179InputFrom, mgt179LabelError, mgt179NextRoomLabel, mgt179OpenUnits, mgt179PrefillLabel, mgt179UnitName, type Mgt179AddRoom } from "./mgt179-room-new-rules";
 import { Mgt172RoomRows, type Mgt172Rooms } from "../components/v3/m/properties/room-rows";
 
 const requireHere = createRequire(import.meta.url);
@@ -40,7 +40,7 @@ test("MGT179_PREFILL rules: next letter only when every room name is one letter;
   assert.equal(mgt179UnitName("", "永和公寓"), "整戶", "MGT179_UNIT_WHOLE blank 單位號碼 reads 整戶");
   assert.equal(mgt179UnitName("永和公寓", "永和公寓"), "整戶", "MGT179_UNIT_WHOLE B-042b's blank (the property name) reads 整戶");
   assert.equal(mgt179UnitName(" 3F ", "永和公寓"), "3F");
-  const open = mgt179OpenUnits([{ id: "full", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]) }, { id: "u", label: "3F", rooms: ["A"] }]);
+  const open = mgt179OpenUnits([{ id: "full", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]), archived: [] }, { id: "u", label: "3F", rooms: ["A"], archived: [] }]);
   assert.deepEqual(open.map(u => u.id), ["u"], "MGT179_CAP_30 a 戶 with 30 rooms takes no more");
   assert.equal(mgt179LabelError(" "), "required", "MGT179_ERRORS 請輸入房號");
   assert.equal(mgt179LabelError("B", ["A", "B"]), "taken", "MGT179_ERRORS 此房號已在使用");
@@ -64,7 +64,9 @@ function readRows(mocks: Record<string, unknown> = {}) {
   return compile("src/server/mgt172-room-rows.ts", {
     "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s, withEffectiveReadAuthority: async (_c: unknown, _s: unknown, _k: unknown, fn: () => unknown) => fn() },
     "./org-guard": { requireOrgScope: () => ({}) },
-    "./db": { tx: async (_id: unknown, fn: (c: unknown) => unknown) => fn({ query: async () => ({ rows: [] }) }) },
+    // The archived-name read (MGT-179 prefill) answers with two archived rooms; every other read is empty.
+    "./db": { tx: async (_id: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => ({ rows: /r\.archived_at IS NOT NULL/.test(sql)
+      ? [{ unit_id: "u1", label: "D" }, { unit_id: "u3", label: "Z9" }] : [] }) }) },
     "./property-occupancy": { propertyTargetsSql: () => "", propertyLeaseStatusSql: () => "" },
     "./perms": { can }, "./room-invite": { roomInviteEnabledForOrg: async () => true, readRoomInviteState: async () => [] },
     "./org-country": { loadOrgCountry: async () => ({ callingCode: "+886" }) }, "./b3-lease-panel": { brandLeasePanel: async () => null },
@@ -84,8 +86,8 @@ test("MGT179_ENTRY_ROLE: R41 offers 「新增房間」 only to admin/manager, on
   for (const role of ["admin", "manager"] as const) {
     const out = await read({ ...session, role }, property, detail, true);
     assert.deepEqual(out?.addRoom, { propertyId: "p1", propertyName: "永和公寓", units: [
-      { id: "u1", label: "永和公寓", rooms: ["A", "B"] }, { id: "u2", label: "5F", rooms: ["101"] }, { id: "u3", label: "6F", rooms: [] },
-    ] }, `MGT179_ENTRY_ROLE ${role} gets only the 分房 戶 with their active room names`);
+      { id: "u1", label: "永和公寓", rooms: ["A", "B"], archived: ["D"] }, { id: "u2", label: "5F", rooms: ["101"], archived: [] }, { id: "u3", label: "6F", rooms: [], archived: ["Z9"] },
+    ] }, `MGT179_ENTRY_ROLE ${role} gets only the 分房 戶 with their active and archived room names`);
   }
   for (const role of ["accountant", "maintenance"] as const) {
     const out = await read({ ...session, role }, property, detail, true);
@@ -100,9 +102,9 @@ test("MGT179_ENTRY_ROLE: R41 offers 「新增房間」 only to admin/manager, on
 });
 
 test("MGT179_ENTRY_HIDDEN_FULL: the entry is a text button on the 房間 card header and is hidden when every 分房 戶 has 30 rooms", () => {
-  const open = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"] }]) }));
+  const open = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"], archived: [] }]) }));
   assert.match(open, /<div class="mgt179-card-head"><h2>房間<\/h2>.*data-testid="mgt179-add-room"[^>]*>新增房間<\/button>/, "MGT179_ENTRY_HIDDEN_FULL header entry");
-  const full = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]) }]) }));
+  const full = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]), archived: [] }]) }));
   assert.doesNotMatch(full, /mgt179-add-room|新增房間/, "MGT179_ENTRY_HIDDEN_FULL all 戶 full");
   assert.match(full, /<h2>房間<\/h2>/);
   const none = renderRows(rows());
@@ -111,7 +113,7 @@ test("MGT179_ENTRY_HIDDEN_FULL: the entry is a text button on the 房間 card he
 
 // ---------- AC2/AC3: the dialog ----------
 test("MGT179_DIALOG_RENDER: title 「新增房間・{物件}」, 房號 prefilled, 房型（選填） with 「—」, solid 新增房間 + text 取消; 單位 only with 2+ 分房 戶", () => {
-  const one = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"] }]) }));
+  const one = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"], archived: [] }]) }));
   assert.match(one, /<h2 id="mgt179-dialog-title">新增房間・永和公寓<\/h2>/, "MGT179_DIALOG_RENDER title");
   assert.match(one, /data-testid="mgt179-label"[^>]*value="D"|value="D"[^>]*data-testid="mgt179-label"/, "MGT179_DIALOG_RENDER 房號 prefilled D");
   assert.ok(one.includes(">房號<"), "MGT179_DIALOG_RENDER 房號 label");
@@ -123,7 +125,7 @@ test("MGT179_DIALOG_RENDER: title 「新增房間・{物件}」, 房號 prefille
   assert.match(one, /v3k-btn-text[^>]*data-testid="mgt179-cancel"[^>]*>取消/, "MGT179_DIALOG_RENDER text 取消");
   assert.doesNotMatch(one, /月租|坪數|電費|備註/, "MGT179_DIALOG_RENDER asks only 房號 and 房型");
   const two = renderRows(rows({ addRoom: addRoom([
-    { id: "u1", label: "永和公寓", rooms: ["A"] }, { id: "full", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]) }, { id: "u2", label: "5F", rooms: ["101"] },
+    { id: "u1", label: "永和公寓", rooms: ["A"], archived: [] }, { id: "full", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]), archived: [] }, { id: "u2", label: "5F", rooms: ["101"], archived: [] },
   ]) }));
   assert.match(two, />單位</, "MGT179_DIALOG_RENDER 單位 with two or more 分房 戶");
   assert.match(two, /<option value="u1"[^>]*>整戶<\/option><option value="u2"[^>]*>5F<\/option><\/select>/, "MGT179_DIALOG_RENDER 分房 戶 only, 整戶 for blank, full 戶 left out");
@@ -158,7 +160,7 @@ function dialogHarness(data: Mgt179AddRoom, create: (input: unknown) => Promise<
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test("MGT179_PREFILL_RECOMPUTE: 房號 is recomputed when 單位 changes, and blank when that 戶's names are not all single letters", () => {
-  const h = dialogHarness(addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"] }, { id: "u2", label: "5F", rooms: ["A"] }, { id: "u3", label: "6F", rooms: ["101", "102"] }]), async () => ({ state: "failed" }));
+  const h = dialogHarness(addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"], archived: [] }, { id: "u2", label: "5F", rooms: ["A"], archived: [] }, { id: "u3", label: "6F", rooms: ["101", "102"], archived: [] }]), async () => ({ state: "failed" }));
   (h.byTestId("mgt179-add-room")!.props.onClick as () => void)();
   assert.equal(h.field("mgt179-label")?.input?.value, "D", "MGT179_PREFILL_RECOMPUTE first 戶");
   const change = (value: string) => (h.field("mgt179-unit")!.select!.onChange as (e: unknown) => void)({ currentTarget: { value } });
@@ -169,10 +171,35 @@ test("MGT179_PREFILL_RECOMPUTE: 房號 is recomputed when 單位 changes, and bl
   assert.equal(h.field("mgt179-label")?.input?.value, "", "MGT179_PREFILL_RECOMPUTE numbered rooms → blank");
 });
 
+test("MGT179_PREFILL_SKIPS_ARCHIVED: the prefill and the dialog's check use every taken name of the 戶, archived rooms included", async () => {
+  // Rules: the same name set as the writer's unique (unit_id, label) check.
+  assert.equal(mgt179PrefillLabel({ rooms: ["A", "B", "C"], archived: ["D"] }), "E", "MGT179_PREFILL_SKIPS_ARCHIVED archived D → E");
+  assert.equal(mgt179PrefillLabel({ rooms: [], archived: ["A"] }), "B", "MGT179_PREFILL_SKIPS_ARCHIVED only archived rooms left");
+  assert.equal(mgt179PrefillLabel({ rooms: ["A"], archived: ["101"] }), "", "MGT179_PREFILL_SKIPS_ARCHIVED an archived non-letter name blanks the prefill");
+  // Reader: each 戶 carries its own archived names, and a failed archived-name read leaves the entry out.
+  const out = await readRows()(session, property, detail, true);
+  assert.deepEqual(out?.addRoom?.units.map(u => [u.id, u.archived]), [["u1", ["D"]], ["u2", []], ["u3", ["Z9"]]], "MGT179_PREFILL_SKIPS_ARCHIVED reader");
+  let reads = 0;
+  const failing = readRows({ "./db": { tx: async (_id: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
+    if (/r\.archived_at IS NOT NULL/.test(sql)) { reads++; throw new Error("read failed"); } return { rows: [] }; } }) } });
+  assert.equal((await failing(session, property, detail, true))?.addRoom, undefined, "MGT179_PREFILL_SKIPS_ARCHIVED failed read hides the entry");
+  assert.equal(reads, 1);
+  // Dialog: prefill E, and an archived name is refused before any request.
+  const sent: unknown[] = [];
+  const h = dialogHarness(addRoom([{ id: "u1", label: "3F", rooms: ["A", "B", "C"], archived: ["D"] }]), async input => { sent.push(input); return { state: "failed" }; });
+  (h.byTestId("mgt179-add-room")!.props.onClick as () => void)();
+  assert.equal(h.field("mgt179-label")?.input?.value, "E", "MGT179_PREFILL_SKIPS_ARCHIVED dialog prefill");
+  (h.field("mgt179-label")!.input!.onChange as (e: unknown) => void)({ currentTarget: { value: "D" } });
+  (h.byTestId("mgt179-form")!.props.onSubmit as (e: unknown) => void)({ preventDefault() {} });
+  await tick();
+  assert.equal(h.field("mgt179-label")?.error, "此房號已在使用。", "MGT179_PREFILL_SKIPS_ARCHIVED archived name refused in the dialog");
+  assert.equal(sent.length, 0, "MGT179_PREFILL_SKIPS_ARCHIVED no request");
+});
+
 test("MGT179_SUBMIT: sends the chosen 戶, 房號, 房型 and one token; success closes with 「已建立 {房間}」 and a refresh; errors as MGT-178-AC4", async () => {
   const sent: Record<string, unknown>[] = [];
   let next: unknown = { state: "invalid", errors: { label: "taken" } };
-  const h = dialogHarness(addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"] }]), async input => { sent.push(input as Record<string, unknown>); return next; });
+  const h = dialogHarness(addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"], archived: [] }]), async input => { sent.push(input as Record<string, unknown>); return next; });
   (h.byTestId("mgt179-add-room")!.props.onClick as () => void)();
   const submit = async () => { (h.byTestId("mgt179-form")!.props.onSubmit as (e: unknown) => void)({ preventDefault() {} }); await tick(); };
   // 房號 empty: 「請輸入房號。」 and 「還有欄位要修正。」, no request.
@@ -213,7 +240,7 @@ test("MGT179_TOAST: R41's toast reads 「已建立 {房間}」 after a create", 
     react: { ...React, useState: () => [toast, (value: unknown) => { toast = value; }] },
     "./room-new": { Mgt179AddRoomEntry: Entry }, "./room-invite-panel": { RoomInvitePanel: () => null },
   }) as typeof import("../components/v3/m/properties/room-rows");
-  const tree = Rows({ data: rows({ addRoom: addRoom([{ id: "u1", label: "3F", rooms: [] }]) }), locale: "zh-TW" });
+  const tree = Rows({ data: rows({ addRoom: addRoom([{ id: "u1", label: "3F", rooms: [], archived: [] }]) }), locale: "zh-TW" });
   const entry = (function find(node: React.ReactNode): React.ReactElement<Record<string, unknown>> | undefined {
     if (Array.isArray(node)) { for (const child of node) { const hit = find(child); if (hit) return hit; } return; }
     if (!React.isValidElement<Record<string, unknown>>(node)) return;

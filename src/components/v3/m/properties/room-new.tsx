@@ -8,7 +8,7 @@ import { displaySampleName } from "../../../../sample-name";
 import { Button } from "../../kit/button";
 import { Field } from "../../kit/field";
 import { actionCreateRoomV3, type Mgt179ActionResult } from "../../../../server/mgt179-actions";
-import { MGT179_ROOM_TYPES, mgt179LabelError, mgt179NextRoomLabel, mgt179OpenUnits, mgt179UnitName, type Mgt179AddRoom, type Mgt179LabelError,
+import { MGT179_ROOM_TYPES, mgt179LabelError, mgt179OpenUnits, mgt179PrefillLabel, mgt179TakenNames, mgt179UnitName, type Mgt179AddRoom, type Mgt179LabelError,
   type Mgt179Unit } from "../../../../server/mgt179-room-new-rules";
 
 const newToken = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -26,7 +26,7 @@ export function Mgt179AddRoomEntry({ data, locale, onCreated, create = actionCre
   const busy = useRef(false);
   const units = mgt179OpenUnits(data.units);
   const [unitId, setUnitId] = useState(units[0]?.id ?? "");
-  const [label, setLabel] = useState(units[0] ? mgt179NextRoomLabel(units[0].rooms) : "");
+  const [label, setLabel] = useState(units[0] ? mgt179PrefillLabel(units[0]) : "");
   const [roomType, setRoomType] = useState("");
   const [token, setToken] = useState("");
   const [error, setError] = useState<Mgt179LabelError | null>(null);
@@ -36,7 +36,7 @@ export function Mgt179AddRoomEntry({ data, locale, onCreated, create = actionCre
   const unit: Mgt179Unit = units.find(u => u.id === unitId) ?? units[0];
   function pick(next: Mgt179Unit) {
     // AC2: 房號 is recomputed for the chosen 戶.
-    setUnitId(next.id); setLabel(mgt179NextRoomLabel(next.rooms)); setError(null);
+    setUnitId(next.id); setLabel(mgt179PrefillLabel(next)); setError(null);
   }
   function open() {
     pick(units[0]); setRoomType(""); setFailed(false); setToken(newToken());
@@ -48,7 +48,7 @@ export function Mgt179AddRoomEntry({ data, locale, onCreated, create = actionCre
   }
   async function submit() {
     if (busy.current) return;
-    const local = mgt179LabelError(label, unit.rooms);
+    const local = mgt179LabelError(label, mgt179TakenNames(unit));
     setError(local); setFailed(false);
     if (local) return;
     busy.current = true; setPending(true);

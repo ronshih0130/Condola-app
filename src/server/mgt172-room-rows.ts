@@ -85,8 +85,21 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
   // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer
   // re-checks all of it. The room page (no overview facts) never offers it.
-  const addRoom = includeOverviewFacts && session.kind==="staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"props.edit") && detail.byRoomUnits.length
+  // Archived room names are read too: they stay taken (the writer's unique check), so the prefill skips them. If that
+  // read fails, the entry is left out rather than offering names the server would refuse.
+  const addRoomAllowed = includeOverviewFacts && session.kind==="staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"props.edit") && detail.byRoomUnits.length>0;
+  let archivedNames: {unit_id:string;label:string}[] | null = null;
+  if (addRoomAllowed) {
+    try {
+      archivedNames = await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>(await c.query<{unit_id:string;label:string}>(
+        `SELECT r.unit_id::text AS unit_id, r.label FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id
+          WHERE r.org_id=$1 AND u.property_id=$2::uuid AND u.rental_mode='by_room' AND u.archived_at IS NULL AND r.archived_at IS NOT NULL`,
+        [session.orgId,data.id])).rows),requireOrgScope(session),{readOnly:true});
+    } catch { archivedNames = null; }
+  }
+  const addRoom = addRoomAllowed && archivedNames
     ? {propertyId:data.id,propertyName:data.name,units:detail.byRoomUnits.map(unit=>({id:unit.id,label:unit.label,
-      rooms:data.rows.filter(row=>row.kind==="room" && row.unitId===unit.id).map(row=>row.label)}))} : undefined;
+      rooms:data.rows.filter(row=>row.kind==="room" && row.unitId===unit.id).map(row=>row.label),
+      archived:archivedNames!.filter(row=>row.unit_id===unit.id).map(row=>row.label)}))} : undefined;
   return {rows,manage,money,month,...(addRoom ? {addRoom} : {})};
 }
