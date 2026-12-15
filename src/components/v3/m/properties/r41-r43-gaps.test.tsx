@@ -58,7 +58,7 @@ test("U-1 / U-2 (R43-ULIST, MGT-175-AC5): units use the MGT-172 room row, unlabe
   assert.equal((html.match(/class="mgt172-room-grid mgt175-unit-row" role="row"/g) ?? []).length, 2, "U1_UNIT_ROW_GRID");
   assert.doesNotMatch(html, /<table/, "U1_UNIT_ROW_GRID: not the 960px table/card switch");
   assert.match(html, /role="table" aria-label="單位與房間"/, "U1_TABLE_SEMANTICS");
-  assert.match(html, /<div class="mgt172-room-grid mgt172-room-header" role="row" data-money="true" data-manage="true"><span role="columnheader">房間<\/span><span role="columnheader">狀態<\/span><span role="columnheader">租客<\/span><span role="columnheader" class="mgt172-rent">月租<\/span><span role="columnheader" class="mgt172-month-status">12 月租金<\/span><span role="columnheader"><span class="sr-only">建立租約<\/span><\/span><span role="columnheader"><span class="sr-only">邀請租客<\/span><\/span><\/div>/, "U1_HEADER");
+  assert.match(html, /<div class="mgt172-room-grid mgt172-room-header" role="row" data-money="true" data-manage="true"><span role="columnheader">房間<\/span><span role="columnheader">狀態<\/span><span role="columnheader">租客<\/span><span role="columnheader" class="mgt172-rent">月租<\/span><span role="columnheader" class="mgt172-month-status">12 月租金<\/span><span role="columnheader"><span class="sr-only">租約<\/span><\/span><span role="columnheader"><span class="sr-only">租客<\/span><\/span><\/div>/, "U1_HEADER");
   for (const row of html.split('role="row"').slice(1)) assert.equal((row.match(/role="(?:cell|columnheader)"/g) ?? []).length, 7, "U1_CELL_COUNT");
   assert.ok(html.includes("<strong>3A</strong><small>信義路公寓</small>"), "U1_PROPERTY_SUBTITLE");
   assert.ok(html.includes('href="/m/units/room/x"'), "U1_ROW_OPENS_ROOM");

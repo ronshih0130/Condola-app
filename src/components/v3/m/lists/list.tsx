@@ -141,8 +141,8 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
     <div className="mgt172-room-grid mgt172-room-header" role="row" data-money={data.money} data-manage={data.manage}>
       <span role="columnheader">{c.room}</span><span role="columnheader">{c.status}</span><span role="columnheader">{c.tenant}</span>
       {data.money&&<><span role="columnheader" className="mgt172-rent">{c.rent}</span><span role="columnheader" className="mgt172-month-status">{fill(mgt172Copy(locale).rentMonth,{month:Number(data.month.slice(5))})}</span></>}
-      {/* The two places have no visible label (frame lists-3); screen readers get the existing action names. */}
-      {data.manage&&<><span role="columnheader"><span className="sr-only">{t("s_f426ede")}</span></span><span role="columnheader"><span className="sr-only">{staffInviteCopy(locale).text("invite")}</span></span></>}
+      {/* The two places have no visible label (frame lists-3); screen readers get the existing column names 租約／租客 (the action texts would read as actions). */}
+      {data.manage&&<><span role="columnheader"><span className="sr-only">{t("i_nav_leases")}</span></span><span role="columnheader"><span className="sr-only">{t("s_74f19b0")}</span></span></>}
     </div>
     {rows.map(r=>{
       const bill=r.room?.rent?.status,actions=roomActions(r,locale,data.manage,"wide");

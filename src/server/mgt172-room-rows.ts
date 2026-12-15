@@ -1,7 +1,6 @@
 import type { Session } from "./types";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { requireOrgScope } from "./org-guard";
-import { FlowError } from "./errors";
 import { tx } from "./db";
 import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
 import { can } from "./perms";
@@ -116,7 +115,8 @@ export async function readPropertyLeaseRents(session: Session, propertyId: strin
     requireOrgScope(admitted), {readOnly: true});
     return Object.fromEntries(rows.map(row => [row.space, {amount: row.rent, currency: row.currency}]));
   } catch (error) {
-    if (error instanceof FlowError && error.key === "errors.forbidden") return {};
+    // FlowError("errors.forbidden") from the B-017 guards: no money authority now, so no amounts.
+    if ((error as {key?: unknown} | null)?.key === "errors.forbidden") return {};
     throw error;
   }
 }
