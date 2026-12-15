@@ -15,6 +15,7 @@ import type { Session } from "./types";
 import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport } from "./line/transport";
 import { claimRentPushes, dispatchRentPush } from "./line/rent-pushes";
+import { confirmPayment } from "./domain";
 import { noRecipientResolver, runLinePushes, type LinePushRun } from "./line/push-runner";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 
@@ -171,33 +172,81 @@ test("B137_RUNNER_GUARD_NOT_READY: every flag on but the guard not ready: claims
   assert.deepEqual(await openClaims(at()), pending);
 });
 
-test("B137_RUNNER_V3_UNTOUCHED: v3 LINE admission remains available; existing independent Email is untouched", async () => {
-  await link();
+/** A 3.0 (brand_v3) org like staging Org1, with a planned LINE rent admission and pending B-120 handoff work. */
+async function v3Org() {
   await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
-  await db.query("UPDATE contacts SET email=$2 WHERE id=$1", [rent.contact,"synthetic@example.invalid"]);
-  const event = await schedule(-3);
-  const pending = async () => (await db.query("SELECT * FROM app.b136_pending_line($1,$2,100)", [ORG_ID,at(-3).toISOString()])).rows;
-  const admissions = await pending();
-  assert.ok(admissions.length > 0);
-  // A published handover creates B-120 pending work in the v3 organization.
+  await db.query("UPDATE contacts SET email=$2,locale='zh-TW' WHERE id=$1", [rent.contact,"synthetic@example.invalid"]);
   await db.query("SELECT set_config('app.b120_env_v2','true',false)");
+}
+/** A published handover: B-120 pending work for the rent tenant that is NOT the 「確認收款」 event. */
+async function handover() {
   const lease = (await db.query("SELECT lease_id FROM invoices WHERE id=$1", [rent.invoice])).rows[0].lease_id;
   await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO NOTHING", [ORG_ID,lease]);
   const record = (await db.query("SELECT id FROM app.handover_records WHERE org_id=$1 AND lease_id=$2 AND phase='move_in'", [ORG_ID,lease])).rows[0].id;
   await db.query("INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by) SELECT $1,$2,$3,coalesce(max(revision),0)+1,'',$4 FROM app.handover_versions WHERE record_id=$3", [ORG_ID,lease,record,USERS.admin]);
+}
+async function v3Setup() {
+  const target = await link();
+  await v3Org();
+  const event = await schedule(-3);
+  const pending = async () => (await db.query("SELECT * FROM app.b136_pending_line($1,$2,100)", [ORG_ID,at(-3).toISOString()])).rows;
+  const admissions = await pending();
+  assert.ok(admissions.length > 0);
+  await handover();
   const handoffs = async () => (await db.query("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID])).rows;
   const pendingHandoffs = await handoffs();
   assert.ok(pendingHandoffs.length > 0);
   assert.ok((await db.query("SELECT id FROM app.b136_rent_admissions WHERE event_id=$1 AND line_planned", [event])).rowCount);
-  const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
-  const result = await runLinePushes({ env: { ...ready, BRAND_V2: "true" }, transport, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }), origin, now: at(-3) });
-  // B-120 owns v3 orgs: the legacy lane gates are off, v3 rent and handoff are out of scope.
-  assert.deepEqual(result.runners.map(r => "skipped" in r ? r.skipped : "ran"),
-    ["flag_off", "not_in_scope", "flag_off", "flag_off", "not_in_scope"]);
+  return { target, event, pending, admissions, handoffs, pendingHandoffs };
+}
+const v3Env = { ...ready, BRAND_V2: "true" };
+const v3Tables = ["public.email_log", "app.b028_recipient_claims", "app.b028_delivery_attempts", "app.b028_delivery_attempt_events",
+  "app.b033_push_fallbacks", "app.b120_handoff_events", "app.b120_handoff_recipients", "app.b120_handoff_deliveries"];
+
+test("B137_RUNNER_V3_UNTOUCHED: on a 3.0 org only v3 rent runs; without a recipient nothing is sent and handoff and Email are untouched", async () => {
+  const v3 = await v3Setup();
+  const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: v3Env, transport, resolver: noRecipientResolver, origin, now: at(-3) });
+  // B-120 owns 3.0 orgs: the legacy lane gates are off. Handoff reads the handover row and rolls it back.
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran"]);
   assert.equal(transport.calls.length, 0);
-  assert.deepEqual(await snapshot(), before);
-  assert.deepEqual(await pending(), admissions);
-  assert.deepEqual(await handoffs(), pendingHandoffs);
+  assert.ok(result.noRecipient > 0);
+  const after = await snapshot();
+  for (const table of [...v3Tables, "app.b033_push_reservations", "public.deliveries"]) assert.equal(after[table], before[table], table);
+  assert.equal(await emailDeliveries(), emailBefore);
+  assert.deepEqual((await v3.pending()).map(r => r.admission_id), v3.admissions.map(r => r.admission_id), "admission stays pending");
+  assert.deepEqual(await v3.handoffs(), v3.pendingHandoffs);
+});
+
+test("B137_P01_V3_RENT_SENDS: a 3.0 org with flags on and an allowlisted bound tenant makes exactly one rent push", async () => {
+  const v3 = await v3Setup();
+  const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, v3.target]])), origin, now: at(-3) });
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran"]);
+  assert.equal(transport.calls.length, 1, "B137_P01_V3_RENT_SENDS exactly one transport call");
+  const call = transport.calls[0];
+  assert.ok(call.method === "push" && call.request.to === v3.target.to, "B137_P01_V3_RENT_SENDS to the bound tenant");
+  const claim = (await db.query("SELECT claim_id::text id FROM app.b037_rent_push_claims WHERE org_id=$1 AND event_id=$2", [ORG_ID, v3.event])).rows;
+  assert.ok(call.method === "push" && claim.some(r => r.id === call.request.headers["X-Line-Retry-Key"]), "B137_P01_V3_RENT_SENDS this event's claim");
+  assert.equal(result.sent, 1);
+  const after = await snapshot();
+  for (const table of v3Tables) assert.equal(after[table], before[table], `B137_P01_V3_RENT_SENDS no Email/handoff: ${table}`);
+  assert.deepEqual(await v3.handoffs(), v3.pendingHandoffs);
+});
+
+test("B137_P01_V3_RENT_NOT_ALLOWLISTED: a bound tenant outside allowed_contact_ids gets nothing and no fallback", async () => {
+  const v3 = await v3Setup();
+  await allowContacts([randomUUID()]);
+  const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, v3.target]])), origin, now: at(-3) });
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran"]);
+  assert.equal(transport.calls.length, 0, "B137_P01_V3_RENT_NOT_ALLOWLISTED zero sends");
+  assert.ok(result.noRecipient > 0);
+  const after = await snapshot();
+  for (const table of [...v3Tables, "app.b033_push_reservations", "public.deliveries"])
+    assert.equal(after[table], before[table], `B137_P01_V3_RENT_NOT_ALLOWLISTED no fallback: ${table}`);
+  assert.equal(await emailDeliveries(), emailBefore);
+  assert.deepEqual((await v3.pending()).map(r => r.admission_id), v3.admissions.map(r => r.admission_id), "admission stays pending");
 });
 
 for (const revoked of ["line_rent_push", "rent_reminders_v2"]) {
@@ -270,7 +319,7 @@ test("B137_RUNNER_ALL_FLAGS_OFF: absent or disabled push flags mean zero sends, 
     const result = await runLinePushes({ env: ready, transport, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }), origin, now: at() });
     // An absent line_push row also removes its required allowlist, which refuses the run first.
     assert.deepEqual(ran(result), mode === "absent" ? Array(5).fill("allowlist_required")
-      : ["flag_off", "not_in_scope", "flag_off", "flag_off", "not_in_scope"], `B137_RUNNER_ALL_FLAGS_OFF ${mode}`);
+      : ["flag_off", "flag_off", "flag_off", "flag_off", "flag_off"], `B137_RUNNER_ALL_FLAGS_OFF ${mode}`);
     assert.equal(transport.calls.length, 0, `B137_RUNNER_ALL_FLAGS_OFF zero sends (${mode})`);
     assert.deepEqual(await snapshot(), before, `B137_RUNNER_ALL_FLAGS_OFF zero writes (${mode})`);
   }
@@ -291,7 +340,7 @@ for (const lane of Object.keys(LANE_FLAGS) as (keyof typeof LANE_FLAGS)[]) {
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
     assert.deepEqual(ran(result), (["legacyRent", "v3Rent", "repair", "dispatch", "handoff"] as const).map(name =>
-      name === lane ? "ran" : name === "v3Rent" || name === "handoff" ? "not_in_scope" : "flag_off"), `B137_RUNNER_ONLY_ITS_KIND ${lane}`);
+      name === lane ? "ran" : "flag_off"), `B137_RUNNER_ONLY_ITS_KIND ${lane}`);
     const after = await snapshot();
     for (const [other, list] of Object.entries(laneTables)) if (other !== lane) for (const table of list)
       assert.equal(after[table], before[table], `B137_RUNNER_ONLY_ITS_KIND ${lane} leaves ${table}`);
@@ -330,7 +379,7 @@ test("B137_RUNNER_MISSING_RECIPIENT: bound but unresolvable recipients are skipp
     const before = await snapshot(), emailBefore = await emailDeliveries();
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: ready, transport: resolver ? transport : undefined, resolver, origin, now: at() });
-    assert.deepEqual(ran(result), ["ran", "not_in_scope", "ran", "ran", "not_in_scope"]);
+    assert.deepEqual(ran(result), ["ran", "flag_off", "ran", "ran", "flag_off"]);
     assert.equal(result.sent, 0);
     assert.ok(result.noRecipient > 0, "B137_RUNNER_MISSING_RECIPIENT counted as skipped");
     assert.equal(transport.calls.length, 0, "B137_RUNNER_MISSING_RECIPIENT zero sends");
@@ -410,7 +459,7 @@ test("B137_B038_SKIPPED_NO_RECIPIENT: a repair row without a recipient closes as
   const before = await snapshot(), emailBefore = await emailDeliveries();
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: ready, transport, resolver: noRecipientResolver, origin, now: at() });
-  assert.deepEqual(ran(result), ["flag_off", "not_in_scope", "ran", "flag_off", "not_in_scope"]);
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "ran", "flag_off", "flag_off"]);
   assert.equal(transport.calls.length, 0);
   assert.equal(result.noRecipient, queued.length, "B137_B038_SKIPPED_NO_RECIPIENT app status is skipped_no_recipient for every row");
   const rows = (await db.query("SELECT notification_id,state,outcome,reason FROM app.b038_repair_pushes WHERE org_id=$1 AND notification_id=ANY($2::uuid[]) ORDER BY 1",
@@ -432,11 +481,83 @@ test("B137_STAGING_B038_OFF: with line_repair_push off, B-037 and B-039 run and 
   const before = await snapshot();
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
-  assert.deepEqual(ran(result), ["ran", "not_in_scope", "flag_off", "ran", "not_in_scope"], "B137_STAGING_B038_OFF lanes");
+  assert.deepEqual(ran(result), ["ran", "flag_off", "flag_off", "ran", "flag_off"], "B137_STAGING_B038_OFF lanes");
   const after = await snapshot();
   for (const table of laneTables.repair) assert.equal(after[table], before[table], `B137_STAGING_B038_OFF leaves ${table}`);
   for (const table of fallbackTables) assert.equal(after[table], before[table], `B137_STAGING_B038_OFF no fallback ${table}`);
   assert.ok(result.sent > 0, "B137_STAGING_B038_OFF rent sends");
   const rentClaims = new Set((await db.query("SELECT claim_id::text id FROM app.b037_rent_push_claims WHERE org_id=$1", [ORG_ID])).rows.map(r => r.id));
   assert.ok(transport.calls.every(c => c.method === "push" && rentClaims.has(c.request.headers["X-Line-Retry-Key"])));
+});
+
+// ---- B-137 P0.1: B-120 「確認收款」 (payment_confirmed) handoff, LINE only. ----
+/** Staff confirms a tenant-reported payment (the same path as 代屋主確認收款): B-120 admits payment_confirmed for the payer. */
+async function confirmedPayment() {
+  await flag("notification_events_v2");
+  const inv = (await db.query("SELECT lease_id::text lease, property_id::text property FROM invoices WHERE id=$1", [rent.invoice])).rows[0];
+  const payment = (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+    VALUES($1,$2,$3,$4,'TWD',1000,current_date,'bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`, [ORG_ID,inv.property,inv.lease,rent.contact,rent.user])).rows[0].id as string;
+  const manager: Session = { userId: USERS.manager, sessionId: await insertTestAuthSession(db, USERS.manager),
+    email: "synthetic@example.invalid", name: "Local", kind: "staff", role: "manager",
+    orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+  const previous = process.env.BRAND_V2;
+  try { process.env.BRAND_V2 = "true"; await confirmPayment(manager, payment); }
+  finally { if (previous === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = previous; }
+  assert.equal((await db.query("SELECT 1 FROM app.b120_handoff_events WHERE kind='payment_confirmed' AND source_id=$1", [payment])).rowCount, 1);
+  return payment;
+}
+async function handoffRows(kind: string) {
+  return (await db.query(`SELECT d.*, e.kind FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id WHERE d.org_id=$1 AND e.kind=$2 ORDER BY d.claim_id`, [ORG_ID, kind])).rows;
+}
+const handoffFallbacks = [...fallbackTables, "public.deliveries"];
+
+test("B137_P01_HANDOFF_OWNER_SENDS: the 「確認收款」 result reaches the bound, allowlisted payer once; the handover row is untouched", async () => {
+  const target = await link();
+  await v3Org(); await handover(); await confirmedPayment();
+  const otherBefore = await handoffRows("handover_published");
+  assert.ok(otherBefore.length > 0 && otherBefore.every(r => r.status === "pending"));
+  const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, target]])), origin });
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran"]);
+  assert.equal(transport.calls.length, 1, "B137_P01_HANDOFF_OWNER_SENDS exactly one transport call");
+  const call = transport.calls[0];
+  assert.ok(call.method === "push" && call.request.to === target.to, "B137_P01_HANDOFF_OWNER_SENDS to the payer");
+  assert.equal(result.sent, 1);
+  assert.deepEqual((await handoffRows("payment_confirmed")).map(r => r.status), ["sent"]);
+  assert.deepEqual(await handoffRows("handover_published"), otherBefore, "other B-120 events untouched");
+  const after = await snapshot();
+  for (const table of fallbackTables) assert.equal(after[table], before[table], `B137_P01_HANDOFF_OWNER_SENDS no Email: ${table}`);
+  assert.equal(await emailDeliveries(), emailBefore, "B137_P01_HANDOFF_OWNER_SENDS no Email delivery (the LINE delivery row is expected)");
+});
+
+test("B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL: an unbound or unlisted payer gets no LINE, no B-120 Email and no fallback", async () => {
+  const target = await link();
+  await v3Org(); await confirmedPayment();
+  for (const [label, resolver, allow] of [["unbound", noRecipientResolver, true], ["not allowlisted", mapResolver(new Map([[rent.contact, target]])), false]] as const) {
+    if (!allow) await allowContacts([randomUUID()]);
+    const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
+    const result = await runLinePushes({ env: v3Env, transport, resolver, origin });
+    assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran"], label);
+    assert.equal(transport.calls.length, 0, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL zero sends (${label})`);
+    assert.equal(result.noRecipient, 1, label);
+    assert.deepEqual((await handoffRows("payment_confirmed")).map(r => r.status), ["pending"], `stays pending (${label})`);
+    const after = await snapshot();
+    for (const table of [...handoffFallbacks, "app.b033_push_reservations", "public.line_push_usage"])
+      assert.equal(after[table], before[table], `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL no Email/fallback: ${table} (${label})`);
+    assert.equal(await emailDeliveries(), emailBefore);
+  }
+});
+
+test("B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED: a sendable handover event is neither sent, withheld, emailed nor re-timed", async () => {
+  const target = await link();
+  await v3Org(); await handover();
+  const otherBefore = await handoffRows("handover_published");
+  assert.ok(otherBefore.length > 0);
+  const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, target]])), origin });
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran"]);
+  assert.equal(transport.calls.length, 0, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero sends");
+  assert.deepEqual(await handoffRows("handover_published"), otherBefore, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED delivery rows");
+  assert.deepEqual(await snapshot(), before, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero writes");
 });

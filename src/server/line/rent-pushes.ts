@@ -193,7 +193,7 @@ export async function runLineRentPushes(at: ReminderClock, transport: Pick<LineT
  * attempt; no legacy B037 discovery, provider credentials or Email fallback.
  * Transport is explicitly injected; hosted wiring remains a separate gate. */
 export async function runV3RentPushes(orgId: string, at: ReminderClock, transport: Pick<LineTransport, "push">,
- resolveRecipient: LineRecipientResolver, env: LineEnv = process.env, options: { timeoutMs?: number; limit?: number } = {}) {
+ resolveRecipient: LineRecipientResolver, env: LineEnv = process.env, options: { timeoutMs?: number; limit?: number; skipWithoutRecipient?: boolean } = {}) {
  if (!readLineConfig(env).platformEnabled) return [] as RentPushResult[];
  const now = clockOrNull(at);
  if (!now) return [] as RentPushResult[];
@@ -206,7 +206,8 @@ export async function runV3RentPushes(orgId: string, at: ReminderClock, transpor
   try {
    claimId = await transaction(null, async c => (await c.query<{ id: string | null }>(
     "SELECT app.b136_claim_line($1,$2,$3)::text AS id", [orgId, row.admission_id, now().toISOString()])).rows[0]?.id ?? null);
-   if (claimId) results.push(await dispatchRentPushCore(orgId, claimId, now, transport, resolveRecipient, env, options, true));
+   if (claimId) results.push(await dispatchRentPushCore(orgId, claimId, now, transport, resolveRecipient, env,
+    { timeoutMs: options.timeoutMs, skipWithoutRecipient: options.skipWithoutRecipient }, true));
   } catch {
    console.error("b136_line_retry_pending");
    if (claimId) results.push({ claimId, outcome: "retry" });

@@ -31,10 +31,61 @@ export function handoffLiffUrl(liffId: string, orgId: string, path: string, pers
  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona, next: path });
  return `https://liff.line.me/${encodeURIComponent(liffId)}?${new URLSearchParams({ org: orgId, next: path })}`;
 }
-/** PLT-55. Explicit mockable transport; Email workers run independently of LINE configuration. */
-export async function runHandoffPushes(orgId: string, deps: {
+/** B-137 P0.1 (CoS 12/15): the only B-120 event the LINE-only runner sends (the payment-confirmed result). */
+export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed"]);
+
+/**
+ * B-137 P0.1 LINE-only mode. Only `kinds` are touched: any other pending row is read inside a savepoint
+ * that is rolled back, so its delivery, withhold state and attempt time stay exactly as they were.
+ * A row with no LINE recipient is left pending: no B-120 Email, no reservation, no LINE call.
+ * No expiry run. A provider failure after dispatch still uses the dispatcher's B-120 fallback.
+ */
+async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: ReadonlySet<string>) {
+ const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
+ const results: { claimId: string; status: string }[] = [];
+ if (!readLineConfig(env).platformEnabled) return results;
+ // Discovery reads the maximum page: out-of-scope rows are rolled back and keep their place in the queue.
+ const rows = await transaction(null, async c => (await c.query<{ claim_id: string; recipient_id: string }>(
+  "SELECT * FROM app.b120_pending($1,$2,100)", [orgId, envV2])).rows);
+ const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
+ for (const row of rows) {
+  if (results.filter(r => r.status !== "not_in_scope").length >= limit) break;
+  try {
+   const ctx = await transaction(null, async c => {
+    await c.query("SAVEPOINT b137_p01");
+    const found = await enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
+     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2);
+    if (found && kinds.has(found.kind) && handoffContent(found)) return found;
+    await c.query("ROLLBACK TO SAVEPOINT b137_p01");
+    return null;
+   });
+   const content = ctx && handoffContent(ctx);
+   if (!ctx || !content) { results.push({ claimId: row.claim_id, status: "not_in_scope" }); continue; }
+   const { persona, channelId, linkId, liffId, contactId } = ctx;
+   const target = persona === "staff" || !channelId || !linkId || !liffId || !contactId ? null
+    : await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
+   if (persona === "staff" || !target?.to || !channelId || !liffId) { results.push({ claimId: row.claim_id, status: "no_recipient" }); continue; }
+   const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
+    channelId, persona, entry: { liffId, mode: ctx.liffMode ?? "legacy" }, to: target.to, identityPepper: target.identityPepper,
+    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode)}` }] },
+   deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c =>
+    (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off" });
+   if (outcome.status === "accepted") await transaction(null, c => c.query("SELECT app.b120_sent($1,$2)", [orgId, ctx.claimId]));
+   results.push({ claimId: row.claim_id, status: outcome.status });
+  } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
+ }
+ return results;
+}
+
+type HandoffDeps = {
  transport: Pick<LineTransport, "push">; resolveRecipient: LineRecipientResolver; env?: LineEnv; limit?: number; timeoutMs?: number; origin?: string;
-}) {
+ /** B-137 P0.1: LINE only, for these event kinds only (see runLineOnlyHandoffs). */
+ lineOnlyKinds?: ReadonlySet<string>;
+};
+
+/** PLT-55. Explicit mockable transport; Email workers run independently of LINE configuration. */
+export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
+ if (deps.lineOnlyKinds) return runLineOnlyHandoffs(orgId, deps, deps.lineOnlyKinds);
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
  const rows = await transaction(null, async c => (await c.query<{ claim_id: string; recipient_id: string }>(
   "SELECT * FROM app.b120_pending($1,$2,$3)", [orgId, envV2, deps.limit ?? 25])).rows);
