@@ -65,6 +65,11 @@ test("consents enforce RLS, append-only evidence, retention after user deletion 
       await client.query("ROLLBACK TO SAVEPOINT historical_migration");
       await client.query("RELEASE SAVEPOINT historical_migration");
       await client.query(backfill);
+      const fixtureConsents = () => client.query("SELECT 1 FROM public.consents WHERE user_id = ANY($1::uuid[])", [ids]);
+      const beforeRerun = await fixtureConsents();
+      assert.equal(beforeRerun.rowCount, 2);
+      await client.query(backfill);
+      assert.equal((await fixtureConsents()).rowCount, beforeRerun.rowCount, "backfill rerun must insert no fixture rows");
       async function asRole<T>(role: "authenticated" | "anon" | "service_role", id: string, run: (db: Client) => Promise<T>) {
         await client.query("SAVEPOINT role_check");
         try {

@@ -1,4 +1,5 @@
 -- Privacy F: retain the consent event and remove its subject on auth-user deletion.
+-- Apply during low traffic with lock_timeout = '5s'. FK replacement briefly takes an ACCESS EXCLUSIVE lock on auth.users.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
@@ -16,6 +17,7 @@ LANGUAGE plpgsql SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $function$
 BEGIN
+  -- A later-sorting BEFORE UPDATE trigger can change NEW after this guard. Only the table owner can add one.
   -- The FK's nested update runs after the parent has been deleted.
   IF TG_OP = 'UPDATE' AND pg_trigger_depth() > 1 THEN
     IF OLD.user_id IS NOT NULL AND NEW.user_id IS NULL

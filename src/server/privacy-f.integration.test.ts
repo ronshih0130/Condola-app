@@ -139,6 +139,8 @@ test("Privacy F retains consent events after auth-user deletion", async (t) => {
     await db.query("DELETE FROM auth.users WHERE id = $1", [user]);
     await rejectsMutation(db, "UPDATE public.consents SET terms_version = 'forged' WHERE id = $1", [id]);
     await rejectsMutation(db, "UPDATE public.consents SET user_id = $2 WHERE id = $1", [id, other]);
+    await rejectsMutation(db, "DELETE FROM public.consents WHERE id = $1 AND user_id IS NULL", [id]);
+    await rejectsMutation(db, "TRUNCATE public.consents");
     assert.deepEqual(await eventsById(db, [id]), before.map((event) => ({ ...event, user_id: null })));
   }));
 
