@@ -561,7 +561,7 @@ for (const locale of ["zh-TW", "en"] as const) {
       currency:"TWD",minorUnit:2,canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null}},
     {statementId:row.id,locale});
     const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
-      "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":{ownerNetLedgerCopy}, "@/server/owner-net-ledger-actions":{},
+      "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":{ownerNetLedgerCopy}, "@/server/owner-net-ledger-actions":{}, "@/i18n": i18n,
     });
     const panel = renderToStaticMarkup(<OwnerNetLedgerPanel view={view} locale={locale} negativeLabel={t("owner_owes")} />);
     assert.deepEqual(tableRows(panel),expected);
@@ -667,6 +667,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   const current = { ...row, versionId, versionNo: 2, calculationPolicy: "calc-s3-v1", rent: "1200", closing: "1200",
     opening: "0", other: "0", fee: "0", payouts: "0", expenses: "0" };
   let mismatch = "";
+  const opening = { state: undefined as "changed" | undefined };
   const { default: Page } = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(
     source("src/app/m/statements/[id]/page.tsx"), {
       "next/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
@@ -680,7 +681,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
       "@/server/queries": { statementDetail: async () => {
         if (mismatch === "read") throw new Error("unavailable");
-        return { statement: current, lines: [{ line_type: "rent", amount: current.rent, description: "Corrected rent" }] };
+        return { statement: current, openingState: opening.state, lines: [{ line_type: "rent", amount: current.rent, description: "Corrected rent" }] };
       } },
       "@/server/owner-net-ledger": { canRecoverStatement: async () => false, ownerNetLedgerView: async () => ({
         latest: mismatch === "ledger" ? null : { id: versionId, version_no: 2 }, versions: [],
@@ -699,6 +700,10 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   assert.match(html, /Corrected rent/);
   assert.match(html, /data-version-no="2"/);
   assert.match(html, /<h1>Owner <span class="chip info"[^>]*>已變更<\/span><\/h1>/);
+  opening.state = "changed";
+  const warned = await render();
+  assert.match(warned, /data-testid="stmt-opening-changed">期初已變動/);
+  assert.match(warned, /data-testid="stmt-opening-lead">10 月月報的期初已變動，請更正並重新交付。/);
   for (mismatch of ["ledger", "replies", "read"]) {
     const failed = await render();
     assert.ok(failed.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
@@ -757,6 +762,7 @@ type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
+    "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
     "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
@@ -848,12 +854,15 @@ test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot 
   const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
   assert.match(html, /statement-amount-preview/);
   assert.match(html, /data-testid="issue"/);
+  const stale = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ owner, month: "2026-10", changed: "1" }) }));
+  assert.match(stale, /狀態已變更，請重新整理。/);
+  assert.doesNotMatch(stale, /資料已變更，請重新檢視試算後再產生。/);
 });
 
 test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correction form", async () => {
   const panel = compile(source("src/components/owner-net-ledger-panel.tsx"), {
     "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
-    "@/server/owner-net-ledger-actions": {},
+    "@/server/owner-net-ledger-actions": {}, "@/i18n": i18n,
   });
   for (const role of ["admin", "accountant", "manager", "maintenance", null] as const) {
     const session = { ...actor, role, kind: role ? "staff" : "owner" };
@@ -878,4 +887,68 @@ test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correctio
     assert.doesNotMatch(html, /已變更/);
     assert.doesNotMatch(html, /statement-document|api\/pdf|replies|\$|<table/);
   }
+});
+
+test("STMT-V1b-2: the roster keeps the opening warning separate from the version badge and links to detail", async () => {
+  const html = await renderManagerRoster([{ ...row, generated: true, versionNo: 2, openingState: "changed", deliveryResult: "accepted" }], "en");
+  assert.match(html, /data-testid="stmt-opening-changed">期初已變動/);
+  assert.match(html, /已變更/);
+  assert.match(html, /Accepted/);
+  assert.match(html, /href="\/m\/statements\/s1"/);
+  assert.doesNotMatch(html, /<form/);
+});
+
+test("STMT-V1b-2: successful delivery replaces the primary; failed delivery retries the same version", () => {
+  const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
+    "next/navigation": { useRouter: () => ({}) }, "@/i18n": i18n, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
+    "@/server/owner-net-ledger-actions": {},
+  });
+  const baseView = { statementId: row.id, latestVersionId: null, latest: null, canRecord: true, versions: [], deliveries: [] };
+  const render = (view: Record<string, unknown>) => renderToStaticMarkup(
+    <OwnerNetLedgerPanel view={{ ...baseView, ...view }} locale="zh-TW" negativeLabel="屋主應付" />
+  );
+  const initial = render({});
+  assert.match(initial, /data-testid="stmt-deliver">記錄寄送（模擬）/);
+  assert.doesNotMatch(initial, /stmt-correct-redeliver|stmt-delivery-result/);
+  const delivered = render({ currentDeliveryResult: "accepted" });
+  assert.match(delivered, /data-testid="stmt-correct-redeliver"[^>]*>更正並重新交付/);
+  assert.match(delivered, /data-testid="stmt-delivery-result">已送出/);
+  assert.doesNotMatch(delivered, /data-testid="stmt-deliver"/);
+  assert.match(delivered, /目前只在本機模擬，不會實際寄出。/);
+  const failed = render({ latestVersionId: "v2", currentDeliveryResult: "bounced" });
+  assert.match(failed, /data-testid="stmt-deliver">重試同一筆/);
+  assert.match(failed, /data-testid="stmt-delivery-result">退回/);
+  assert.doesNotMatch(failed, /stmt-correct-redeliver/);
+  const changed = render({ openingState: "changed" });
+  assert.match(changed, /data-testid="stmt-correct-redeliver"[^>]*>更正並重新交付/);
+  const ledgerOnly = render({ deliveries: null });
+  assert.match(ledgerOnly, /產生新版本/);
+  assert.doesNotMatch(ledgerOnly, /stmt-deliver|stmt-correct-redeliver/);
+});
+
+test("STMT-V1b-2: month close renders a link for each blocked opening and disables submission", async () => {
+  let checks = new Map([["changed", "changed"], ["incomplete", "unavailable"], ["valid", "clear"]]);
+  const Page = compile<StatementPage>(source("src/app/m/close/page.tsx"), {
+    ...listMocks,
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "accountant" }) },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (session: Session) => session },
+    "@/server/auth-actions": { actionCloseMonth: async () => {} },
+    "@/server/money": {}, "@/server/db": { tx: async (_id: string, run: (client: object) => unknown) => run({}), maybe: async () => null },
+    "@/server/org-guard": { requireOrgScope: () => ({ orgId: actor.orgId }) },
+    "@/server/utility-reconciliation": { utilityReconciliation: async () => null },
+    "@/i18n/billing-preview": billingPreview, "@/server/format": format,
+    "@/server/statement-opening-change": { canInspectStatementOpenings: () => true, openingChecksOn: async (_client: unknown, _session: unknown, scope: unknown) => {
+      assert.deepEqual(scope, { month: "2026-10" });
+      return checks;
+    } },
+  }).default;
+  const render = async () => renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ month: "2026-10" }) }));
+  const html = await render();
+  assert.match(html, /data-testid="close-stmt-opening-changed"[^>]*>10 月月報的期初已變動，請更正並重新交付。/);
+  assert.match(html, /href="\/m\/statements\/changed">去更正/);
+  assert.match(html, /data-testid="close-stmt-opening-incomplete"[^>]*>目前無法載入，請再試一次。/);
+  assert.doesNotMatch(html, /close-stmt-opening-valid/);
+  assert.match(html, /data-testid="close-month-submit" disabled/);
+  checks = new Map([["valid", "clear"]]);
+  assert.doesNotMatch(await render(), /close-stmt-opening|data-testid="close-month-submit" disabled/);
 });

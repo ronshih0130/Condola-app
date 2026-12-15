@@ -1,24 +1,30 @@
-import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
+import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import type { Client } from "pg";
 import { tx } from "./db";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
-import { monetarySnapshot, resolveStatements, statementHistory, type StatementLine } from "./statement-current";
+import { checkStatement, monetarySnapshot, resolveStatements, statementHistory, type Figures, type StatementLine } from "./statement-current";
 import { calculateStatement } from "./statement-calculation";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
-import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
+import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
 import { MockReportDeliveryAdapter, type ReportDeliveryInput, type ReportDeliveryResult } from "./report-delivery-adapter";
 import type { Session } from "./types";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
+import { statementDeliveryEnabledOn, type DeliveryView } from "./statement-delivery";
 
 export { ownerNetLedgerEnabled, type OwnerNetFlag } from "./owner-net-ledger-flags";
+export type { DeliveryView } from "./statement-delivery";
 
 type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; issued_at: string | null; issued_by: string | null; issued_by_name: string | null };
 export type VersionView = { id: string; version_no: number; reason: string; actor_user_id: string; actor_name: string | null; created_at: string; snapshot: OwnerNetSnapshot; lines?: StatementLine[]; deposit?: string | null };
-export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
 export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string };
+type RecordVersionResult =
+  | { state: "unavailable" | "invalid" | "preview_changed" }
+  | ({ state: "recorded"; versionId: string } & (
+    { eventId: string; result: ReportDeliveryResult } | { eventId?: never; result?: never }
+  ));
 const unavailable = { state: "unavailable" as const };
 function validSession(s: Session) { return !s.needsSandbox && [s.userId,s.orgId].every(isUuid) && ["live","sandbox"].includes(s.environment); }
 function writer(s: Session) { return validSession(s) && s.kind === "staff" && can(s,"stmt.generate"); }
@@ -61,7 +67,8 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
       const canRecord = statement.status === "issued" && writer(session) && await currentOwnerTransferStaff(client,session);
       const staff = session.kind === "staff" && (await client.query<{ member: boolean }>(`SELECT app.is_member($1) AS member`,[session.orgId])).rows[0].member;
       const deliveries = staff && await ownerNetLedgerEnabled(client,session.orgId,"monthly_report_delivery")
-        ? (await client.query<DeliveryView>(`SELECT id::text,version_id::text,channel,result,adapter,actor_user_id::text,created_at::text FROM app.b014_delivery_events_for($1)`,[statement.id])).rows : null;
+        ? (await client.query<DeliveryView>(`SELECT id::text,version_id::text,channel,result,adapter,actor_user_id::text,created_at::text
+            FROM app.b014_delivery_events_for($1) e ORDER BY e.created_at DESC,e.id`,[statement.id])).rows : null;
       return { latest: versions[0] ?? null, versions, canRecord, deliveries, currency: statement.currency, minorUnit: statement.minor_unit,
         original, staff };
     }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read",readOnly:true});
@@ -91,15 +98,61 @@ async function calculateSnapshot(client: Client, session: Session, statement: St
   return { detail: buildStatementDetail(statement.id, calc), calc };
 }
 
-export async function recordStatementVersion(session: Session, input: RecordStatementVersionInput) {
+async function deliverOn(client: Client, input: ReportDeliveryInput) {
+  const result = await new MockReportDeliveryAdapter().deliver(input);
+  const event = await client.query<{id: string}>(`SELECT app.b014_record_delivery_event($1,$2,$3,$4)::text AS id`,
+    [input.statementId, input.versionId, input.requestId, result]);
+  const eventId = event.rows[0]?.id;
+  if (!isUuid(eventId)) throw new Error("Missing statement delivery receipt");
+  return { state: "recorded" as const, result, eventId };
+}
+
+/** Only the admitted correction transaction can request this exact receipt.
+ * B014's public reader omits the request key. The identical transaction
+ * timestamp distinguishes a paired write from a subsequent standalone send. */
+async function pairedReceiptOn(client: Client, session: Session, input: RecordStatementVersionInput, versionId: string) {
+  await client.query("SET LOCAL ROLE NONE");
+  const { rows } = await client.query<{eventId: string; result: ReportDeliveryResult}>(
+    `SELECT e.id::text AS "eventId", e.result
+       FROM app.b014_report_delivery_events e
+       JOIN app.b014_statement_versions v
+         ON v.org_id=e.org_id AND v.statement_id=e.statement_id AND v.id=e.version_id
+        AND v.request_id=e.request_id AND v.actor_user_id=e.actor_user_id AND v.created_at=e.created_at
+      WHERE e.org_id=$1 AND e.statement_id=$2 AND e.request_id=$3 AND e.version_id=$4
+        AND e.org_id::text=current_setting('app.active_org_id',true)
+        AND app.has_role(e.org_id,'{admin,accountant}'::public.org_role[]) AND e.actor_user_id=auth.uid()`,
+    [session.orgId, input.statementId, input.requestId, versionId],
+  );
+  await client.query("SET LOCAL ROLE authenticated");
+  return rows[0];
+}
+
+export async function recordStatementVersion(session: Session, input: RecordStatementVersionInput,
+  redeliver?: { expectedVersionId: string | null }): Promise<RecordVersionResult> {
   session = await guardEffectiveSession(session, "stmt.generate");
   if (!writer(session) || !input || !isUuid(input.statementId) || !isUuid(input.requestId)) return unavailable;
+  if (session.role !== "admin" && session.role !== "accountant") return unavailable;
+  if (redeliver && (!can(session, "stmt.view") || (redeliver.expectedVersionId !== null && !isUuid(redeliver.expectedVersionId)))) return unavailable;
+  try {
+    return await tx(session.userId, async lockClient => {
+      await lockOwnerTransferPeriod(lockClient, session.orgId);
+      // The transaction pooler supports transaction locks. Establish the
+      // accounting snapshot on a separate transaction after the lock wait.
+      return recordVersionUnderPeriodLock(session, input, redeliver);
+    }, { orgId: session.orgId, environment: session.environment }, { readOnly: true });
+  } catch { return unavailable; }
+}
+
+async function recordVersionUnderPeriodLock(session: Session, input: RecordStatementVersionInput,
+  redeliver?: { expectedVersionId: string | null }): Promise<RecordVersionResult> {
   // An advisory-lock wait does not refresh a repeatable-read snapshot. Retry
   // the whole calculation after a competing version commits, never just INSERT.
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await tx(session.userId,async client => withEffectiveAuthority(client, session, "stmt.generate", async () => {
-        if (!await ownerNetLedgerEnabled(client,session.orgId) || !await currentOwnerTransferStaff(client,session)) return unavailable;
+        const enabled = redeliver ? await statementDeliveryEnabledOn(client, session.orgId) : await ownerNetLedgerEnabled(client, session.orgId);
+        if (!enabled || !await currentOwnerTransferStaff(client,session)) return unavailable;
+        if (redeliver) await assertCustomAuthorityOn(client, session, "stmt.view");
         if (typeof input.reason !== "string" || input.reason !== input.reason.trim() || input.reason.length < 1 || input.reason.length > 500) return {state:"invalid" as const};
         const statement = await statementFor(client,session,input.statementId);
         if (!statement || statement.status !== "issued") return unavailable;
@@ -108,8 +161,19 @@ export async function recordStatementVersion(session: Session, input: RecordStat
         const prior = (await client.query<{id:string;statement_id:string;reason:string;actor_user_id:string}>(
           `SELECT id::text,statement_id::text,reason,actor_user_id::text FROM app.b014_version_for_request($1,$2)`,
           [statement.id,input.requestId])).rows[0];
-        if (prior) return prior.statement_id === statement.id && prior.reason === input.reason && prior.actor_user_id === session.userId
-          ? {state:"recorded" as const,versionId:prior.id} : unavailable;
+        if (prior) {
+          if (prior.statement_id !== statement.id || prior.reason !== input.reason || prior.actor_user_id !== session.userId) return unavailable;
+          if (!redeliver) return { state: "recorded" as const, versionId: prior.id };
+          const receipt = await pairedReceiptOn(client, session, input, prior.id);
+          return receipt ? { state: "recorded" as const, versionId: prior.id, ...receipt } : unavailable;
+        }
+        if (redeliver) {
+          const { rows } = await client.query<{ doc: Figures }>(
+            `SELECT app.statement_document($1,'staff',$2,'list') AS doc`, [statement.id, session.sessionId],
+          );
+          const current = checkStatement(rows[0]?.doc, false, session);
+          if (current.versionId !== (redeliver.expectedVersionId?.toLowerCase() ?? null)) return { state: "preview_changed" as const };
+        }
         const { detail, calc } = await calculateSnapshot(client,session,statement);
         // MGT-27 / RD-02: a recategorized expense can change the offset base
         // after issue. Check any pending preview before admitting a new version.
@@ -118,9 +182,13 @@ export async function recordStatementVersion(session: Session, input: RecordStat
         }
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
           [statement.id,input.requestId,input.reason,JSON.stringify(detail.snapshot)]);
-        await appendStatementDetail(client, statement.id, result.rows[0].id, calc, detail);
-        await produceNotificationEvent(client,session.orgId,"statement_version",result.rows[0].id);
-        return {state:"recorded" as const,versionId:result.rows[0].id};
+        const versionId = result.rows[0]?.id;
+        if (!isUuid(versionId)) throw new Error("Missing correction version");
+        await appendStatementDetail(client, statement.id, versionId, calc, detail);
+        await produceNotificationEvent(client,session.orgId,"statement_version",versionId);
+        if (!redeliver) return { state: "recorded" as const, versionId };
+        const delivered = await deliverOn(client, { statementId: statement.id, versionId, requestId: input.requestId });
+        return { ...delivered, versionId };
       }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read"});
     } catch (error) {
       const cause = error instanceof Error ? error.cause as {code?:string;constraint?:string} | undefined : undefined;
@@ -139,16 +207,13 @@ export async function recordReportDelivery(session: Session, input: ReportDelive
   if (!writer(session) || !input || !isUuid(input.statementId) || !isUuid(input.requestId) || (input.versionId !== null && !isUuid(input.versionId))) return unavailable;
   try {
     return await tx(session.userId,async client => withEffectiveAuthority(client, session, "stmt.generate", async () => {
-      if (!await ownerNetLedgerEnabled(client,session.orgId) || !await ownerNetLedgerEnabled(client,session.orgId,"monthly_report_delivery") ||
+      if (!await statementDeliveryEnabledOn(client, session.orgId) ||
           !await currentOwnerTransferStaff(client,session)) return unavailable;
       const statement = await statementFor(client,session,input.statementId);
       if (!statement || statement.status !== "issued") return unavailable;
       const versionId = input.versionId?.toLowerCase() ?? null;
       if (versionId !== null && !(await versionsFor(client,statement.id)).some(v=>v.id===versionId)) return unavailable;
-      const result = await new MockReportDeliveryAdapter().deliver(input);
-      const event = await client.query<{id:string}>(`SELECT app.b014_record_delivery_event($1,$2,$3,$4)::text AS id`,
-        [statement.id,input.versionId,input.requestId,result]);
-      return {state:"recorded" as const,result,eventId:event.rows[0].id};
+      return deliverOn(client, { ...input, statementId: statement.id, versionId });
     }),{orgId:session.orgId,environment:session.environment});
   } catch { return unavailable; }
 }

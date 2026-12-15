@@ -52,7 +52,7 @@ export default async function StatementPreviewPage({
           <p>
             {t("i_fee_rule")}：{row.fee_rule || "—"}
           </p>
-          {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
+          {params.changed === "1" ? <p className="alert" role="alert" lang="zh-TW">{t("i_stmt_preview_changed")}</p> : null}
           {preview ? <div data-testid="statement-amount-preview">
             <p>{copy.period}{session.locale === "zh-TW" ? "：" : ": "}{preview.start} – {preview.end} · {preview.currency}</p>
             <dl>{s3StatementRows({

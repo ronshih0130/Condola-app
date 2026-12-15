@@ -2,12 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formatLedgerMinor, ledgerPanelView } from "./owner-net-ledger-presentation";
 import { buildSnapshot } from "./owner-net-ledger-rules";
+import { currentDelivery, type DeliveryView } from "./statement-delivery";
 
 test("formatLedgerMinor keeps integer minor units exact beyond 2^53", () => {
   assert.equal(formatLedgerMinor(BigInt("900719925474099312"), "USD", 2, "en"), "USD 9,007,199,254,740,993.12");
   assert.equal(formatLedgerMinor(BigInt(-150000), "TWD", 2, "zh-TW"), "−NT$1,500");
   assert.equal(formatLedgerMinor(BigInt(5), "JPY", 0, "en"), "JPY 5");
   assert.throws(() => formatLedgerMinor(BigInt(1), "USD", 7, "en"));
+});
+
+test("MGT-27: delivery is determined by the latest outcome for the exact version, including implicit v1", () => {
+  const event = (id: string, version_id: string | null, result: DeliveryView["result"]): DeliveryView => ({
+    id, version_id, result, created_at: id, actor_user_id: "staff", channel: "email", adapter: "mock",
+  });
+  const events = [
+    event("4", null, "accepted"),
+    event("3", "v2", "failed"),
+    event("2", "v2", "accepted"),
+    event("1", null, "failed"),
+  ];
+  assert.equal(currentDelivery(events, "v2")?.result, "failed");
+  assert.equal(currentDelivery(events, null)?.result, "accepted");
+  assert.equal(currentDelivery(events, "v3"), undefined);
 });
 
 test("ledgerPanelView marks negative net, direct rent and keeps version 1 first", () => {

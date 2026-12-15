@@ -876,5 +876,13 @@
   "src/server/b062-owner-payment-context.ts#lockOwnerDecision": {
     "reason": "Internal: authenticated exact-collector transaction authorization helper only; request callers guard first and remain scanned through this body.",
     "sha256": "5f485b5590f0ddae25dd2ce233550221fb10da2d1aad68e8542b0069a83911db"
+  },
+  "src/server/statement-delivery.ts#statementDeliveryEnabledForOrg": {
+    "reason": "Read-only B014 dual-flag lookup before business admission. Reads only the organization and its flag settings, fails closed, and grants no permission.",
+    "sha256": "d8f7e7279614def2443c52c391c630ecebef76231abfe03b9fc6568418567554"
+  },
+  "src/server/statement-opening-change.ts#openingChecksOn": {
+    "reason": "Internal: D9 caller-owned staff transaction. The caller guards statement viewing or month close. Reads issued statements in the pinned organization through the session-scoped accounting document and returns per-statement opening states.",
+    "sha256": "c288a69ad3fce855a2bd9e35ea1cb9ced1d0b93652ce5a66395051af84bb1e76"
   }
 }

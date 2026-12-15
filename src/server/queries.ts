@@ -1,6 +1,9 @@
 import { propertyOccupancySql } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
 import { resolveStatements } from "./statement-current";
+import { canInspectStatementOpenings, openingChecksOn, type OpeningState } from "./statement-opening-change";
+import { rosterDeliveryOn } from "./statement-delivery";
+import type { ReportDeliveryResult } from "./report-delivery-adapter";
 import { ownerRentAttribution } from "./owner-rent-payments";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import { customRolesAdmitted, customRolesEnabledOn, customAuthorityAllowsOn, requireEffectivePerm, maskContactFields, resolveCustomRoleSession } from "./b017-custom-role-governance";
@@ -902,7 +905,7 @@ export async function listStatements(session: Session) {
     () => resolveStatements(client, session, "list")), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-export type RosterRow = import("./statement-current").UnavailableStatement | {
+export type RosterRow = (import("./statement-current").UnavailableStatement | {
   unavailable?: false;
   versionId?: string | null;
   versionNo?: number;
@@ -921,6 +924,10 @@ export type RosterRow = import("./statement-current").UnavailableStatement | {
   payouts: string | null;
   closing: string | null;
   generated: boolean;
+}) & {
+  status?: string;
+  openingState?: OpeningState;
+  deliveryResult?: ReportDeliveryResult | null;
 };
 
 export async function statementRoster(session: Session, month: string): Promise<RosterRow[]> {
@@ -928,8 +935,17 @@ export async function statementRoster(session: Session, month: string): Promise<
   await admitCustomRead(session, "stmt.view");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     if (session.kind !== "staff" || !can(session, "stmt.view")) throw new FlowError("errors.forbidden");
-    const issued = (await resolveStatements(client, session, "roster", null, month))
-      .map(row => row.unavailable ? row : { ...row, fee_rule: row.feeRule, generated: true });
+    const statements = await resolveStatements(client, session, "roster", null, month);
+    const issued = statements.filter(row => row.status === "issued");
+    const openingChecks = canInspectStatementOpenings(session)
+      ? await openingChecksOn(client, session, { ids: issued.map(row => row.id) })
+      : undefined;
+    const deliveries = await rosterDeliveryOn(client, session.orgId, issued.flatMap(row =>
+      row.unavailable ? [] : [{ id: row.id, versionId: row.versionId }]));
+    const saved = statements.map(row => row.unavailable ? row : {
+      ...row, fee_rule: row.feeRule, generated: true, openingState: openingChecks?.get(row.id),
+      deliveryResult: deliveries.get(row.id),
+    });
     const pending = await many<RosterRow>(
       client,
       `SELECT NULL::text AS id, c.id::text AS owner_id, c.display_name AS owner_name,
@@ -962,7 +978,7 @@ export async function statementRoster(session: Session, month: string): Promise<
         ORDER BY c.display_name, scope.currency`,
       [session.orgId, `${month}-01`],
     );
-    return [...issued, ...pending];
+    return [...saved, ...pending];
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
@@ -1041,6 +1057,10 @@ export async function statementDetail(session: Session, id: string) {
     if (!doc) return null;
     if (doc.unavailable) throw new FlowError("Statement unavailable");
     const { lines, addresses, properties, ...statement } = doc;
+    if (statement.status === "issued" && canInspectStatementOpenings(session)) {
+      const openingState = (await openingChecksOn(client, session, { ids: [id] })).get(id) ?? "unavailable";
+      return { statement, lines, addresses, properties, openingState };
+    }
     return { statement, lines, addresses, properties };
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }

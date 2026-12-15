@@ -53,6 +53,50 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
   return exports;
 }
 
+test("STMT-V1b-2 correction and delivery registry: either flag OFF or unreadable refuses before input and business data", async () => {
+  const entries = ["correctAndRedeliverAction"];
+  const actionSource = read("src/server/owner-net-ledger-actions.ts");
+  const file = ts.createSourceFile("actions.ts", actionSource, ts.ScriptTarget.Latest);
+  const exported = file.statements
+    .filter(ts.isFunctionDeclaration)
+    .filter(fn => fn.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
+      && fn.body?.getText(file).includes("statementDeliveryEnabledForOrg"))
+    .map(fn => fn.name?.text);
+  assert.deepEqual(exported, entries);
+  for (const denied of ["owner_net_ledger", "monthly_report_delivery"]) {
+    for (const mode of ["off", "error"]) {
+      const calls: string[] = [];
+      const flags = compile(read("src/server/owner-net-ledger-flags.ts"), {});
+      const delivery = compile(read("src/server/statement-delivery.ts"), {
+        "./owner-net-ledger-flags": flags,
+        "./db": { tx: async (_user: string, run: (client: unknown) => Promise<unknown>, scope: unknown, options: unknown) => {
+          assert.deepEqual(scope, { orgId: ORG, environment: "live" });
+          assert.deepEqual(options, { readOnly: true });
+          return run({ query: async (sql: string, args: string[]) => {
+            assert.match(sql, /^SELECT \(SELECT value FROM public.platform_settings/);
+            const [org, key] = args;
+            assert.equal(org, ORG);
+            calls.push(key);
+            if (key === denied && mode === "error") throw new Error("lookup");
+            return { rows: [{ value: { enabled: key !== denied, allowed_org_ids: [ORG] }, feature_flags: { [key]: true } }] };
+          } });
+        } },
+      });
+      const actions = compile(actionSource, {
+        "next/navigation": { notFound: () => { throw new Error("404"); } },
+        "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+        "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG, userId: UNIT, environment: "live" }; } },
+        "@/server/b017-custom-role-governance": { guardEffectiveSession: () => assert.fail("authority after flags") },
+        "./owner-net-ledger": { recordStatementVersion: () => assert.fail("writer while OFF") },
+        "./statement-delivery": delivery,
+      });
+      const unread = new Proxy({}, { get: () => assert.fail("input read while OFF") });
+      for (const name of entries) await assert.rejects((actions[name] as (input: unknown) => Promise<unknown>)(unread), /^Error: 404$/);
+      assert.deepEqual(calls, ["consent", "session", "owner_net_ledger", ...(denied === "monthly_report_delivery" ? [denied] : [])]);
+    }
+  }
+});
+
 const cases = [
   { path: "src/app/api/m/global-search/route.ts", input: { q: "陳家" } },
   { path: "src/app/api/owner-view/route.ts", input: { field: "showPhone", value: true } },
