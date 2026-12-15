@@ -208,3 +208,43 @@ test("OWN-03 / B022-DEDUP: a fresh request is refused after ownership ends even 
   }
   assert.deepEqual(await storedReplies(statementId, "confirm"), [{ id: receipt.replyId, version_id: null }]);
 });
+
+test("OWN-03 / B022-DEDUP: the reply writer rejects repeatable read", async () => {
+  const { owner, statementId } = await statementFixture();
+  await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+  try {
+    await setReplyActor(db, owner);
+    await assert.rejects(() => confirmReply(db, statementId, null, randomUUID()), { code: "40001", message: "Report unavailable" });
+  } finally {
+    await db.query("ROLLBACK");
+  }
+});
+
+test("OWN-03 / B022-DEDUP: replaying the deduplicated request ID rechecks admission", async () => {
+  const { owner, statementId } = await statementFixture();
+  const firstRequest = { statementId, versionId: null, kind: "confirm", body: null, requestId: randomUUID() } as const;
+  const secondRequest = { ...firstRequest, requestId: randomUUID() };
+  const original = await recordReportReply(owner, firstRequest);
+  assert.equal(original.state, "recorded");
+  assert.deepEqual(await recordReportReply(owner, secondRequest), original);
+  assert.deepEqual(await recordReportReply(owner, secondRequest), original);
+
+  await correctStatement(statementId);
+  assert.deepEqual(await recordReportReply(owner, secondRequest), { state: "unavailable" });
+  assert.deepEqual(await storedReplies(statementId, "confirm"), [{ id: original.replyId, version_id: null }]);
+});
+
+test("OWN-03 / B022-DEDUP: a confirmation after a dispute reuses the original confirmation", async () => {
+  const { owner, statementId } = await statementFixture();
+  const confirm = { statementId, versionId: null, kind: "confirm", body: null } as const;
+  const original = await recordReportReply(owner, { ...confirm, requestId: randomUUID() });
+  assert.equal(original.state, "recorded");
+  const dispute = await recordReportReply(owner, {
+    ...confirm, requestId: randomUUID(), kind: "dispute", body: "Please check the rent amount",
+  });
+  assert.equal(dispute.state, "recorded");
+
+  assert.deepEqual(await recordReportReply(owner, { ...confirm, requestId: randomUUID() }), original);
+  assert.deepEqual(await storedReplies(statementId, "confirm"), [{ id: original.replyId, version_id: null }]);
+  assert.deepEqual(await storedReplies(statementId, "dispute"), [{ id: dispute.replyId, version_id: null }]);
+});

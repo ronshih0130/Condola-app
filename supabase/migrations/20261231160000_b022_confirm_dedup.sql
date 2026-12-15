@@ -14,6 +14,12 @@ DECLARE
   locked_links uuid[];
   v_id uuid;
 BEGIN
+  -- Dedup needs a READ COMMITTED statement snapshot taken after the version
+  -- advisory lock. Otherwise a waiting writer could miss the prior commit.
+  -- Fail with 40001 so a retry must start a new READ COMMITTED transaction.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'Report unavailable' USING ERRCODE='40001';
+  END IF;
   s:=app.b022_reply_statement(p_statement,true);
   IF p_request IS NULL THEN RAISE EXCEPTION 'Report unavailable' USING ERRCODE='42501'; END IF;
   IF p_kind IS NULL OR p_kind NOT IN ('confirm','dispute') OR (p_kind='confirm' AND p_body IS NOT NULL)
@@ -59,8 +65,9 @@ BEGIN
   -- Re-read scope after any lock wait, including mutable legacy lines.
   -- Admission can rely only on ownership links we actually locked. Use one
   -- snapshot for admission, the receipt lookup and the conditional insert.
-  -- At READ COMMITTED this statement takes its snapshot after the version
-  -- advisory lock, so a waiting confirmation sees the first one's commit.
+  -- A dedup hit leaves p_request unrecorded. Replaying that ID runs the full
+  -- admission path again and returns the same receipt while the caller remains
+  -- admitted and the version is still current. Otherwise it fails closed.
   WITH admitted AS MATERIALIZED (
     SELECT s.org_id AS org_id,s.owner_contact_id AS owner_contact_id
     FROM app.statement_document_scope(s,v_latest) scope
