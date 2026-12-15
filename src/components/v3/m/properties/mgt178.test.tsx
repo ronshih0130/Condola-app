@@ -39,35 +39,35 @@ function model(over: Partial<Mgt178Model> = {}, space: Partial<Mgt178Model["spac
 const view = (m: Mgt178Model, props: Partial<React.ComponentProps<typeof Mgt178RoomView>> = {}) =>
   render(<Mgt178RoomView model={m} locale="zh-TW" archiveEntry={<button data-testid="archive">封存</button>} auditHistory={<div data-testid="audit"/>} canAudit {...props} />);
 
-test("MGT178_LINE1: MGT-174-AC1 states for this room, the two room-only states and the fallbacks", () => {
+test("MGT178_ROW1: MGT-174-AC1 states for this room, the two room-only states and the fallbacks", () => {
   const line = (l: Mgt178Lease | null, invite?: Mgt172Room["invite"], kind: "room" | "whole_unit" = "room", place = "3G") =>
     roomLine1({ kind, place, lease: l, invite, today, locale: "zh-TW" });
-  assert.equal(line(lease), "鄭雅婷住 3G，租約到 2027-09-30。", "MGT178_LINE1_ACTIVE");
-  assert.equal(line({ ...lease, status: "pending_signature", startDate: "2027-01-01" }), "鄭雅婷將住 3G，2027-01-01 起租。", "MGT178_LINE1_FUTURE");
-  assert.equal(line({ ...lease, status: "active", startDate: "2027-01-01" }), "鄭雅婷將住 3G，2027-01-01 起租。", "MGT178_LINE1_ACTIVE_NOT_STARTED");
-  assert.equal(line({ ...lease, status: "draft", startDate: "2027-01-01" }), "鄭雅婷將住 3G，2027-01-01 起租。", "MGT178_LINE1_DRAFT");
-  assert.equal(line(null, { state: "joined", contactId: "c", name: "陳怡如" }, "room", "3C"), "陳怡如已加入 3C，尚未建立租約。", "MGT178_LINE1_JOINED");
+  assert.equal(line(lease), "鄭雅婷住 3G，租約到 2027-09-30。", "MGT178_ROW1_ACTIVE");
+  assert.equal(line({ ...lease, status: "pending_signature", startDate: "2027-01-01" }), "鄭雅婷將住 3G，2027-01-01 起租。", "MGT178_ROW1_FUTURE");
+  assert.equal(line({ ...lease, status: "active", startDate: "2027-01-01" }), "鄭雅婷將住 3G，2027-01-01 起租。", "MGT178_ROW1_ACTIVE_NOT_STARTED");
+  assert.equal(line({ ...lease, status: "draft", startDate: "2027-01-01" }), "鄭雅婷將住 3G，2027-01-01 起租。", "MGT178_ROW1_DRAFT");
+  assert.equal(line(null, { state: "joined", contactId: "c", name: "陳怡如" }, "room", "3C"), "陳怡如已加入 3C，尚未建立租約。", "MGT178_ROW1_JOINED");
   assert.equal(line(null, { state: "pending", inviteId: "i", contactId: "c", name: "陳怡如", invitedAt: "", maskedEmail: "" }, "room", "3C"),
-    "陳怡如已受邀加入 3C，尚未建立租約。", "MGT178_LINE1_INVITED");
-  assert.equal(line(null), "此房間待出租。", "MGT178_LINE1_VACANT_ROOM");
-  assert.equal(line(null, undefined, "whole_unit", "5F"), "此單位待出租。", "MGT178_LINE1_VACANT_UNIT");
-  assert.equal(line({ ...lease, tenant: null }), "此房間的租約尚未指定租客。", "MGT178_LINE1_NO_TENANT");
-  assert.equal(line({ ...lease, tenant: null }, undefined, "whole_unit", "5F"), "此單位的租約尚未指定租客。", "MGT178_LINE1_NO_TENANT_UNIT");
-  assert.equal(line({ ...lease, endDate: null }), undefined, "MGT178_LINE1_FALLBACK");
-  assert.equal(line(lease, undefined, "room", "雅房一"), "鄭雅婷住雅房一，租約到 2027-09-30。", "MGT178_LINE1_CJK_NO_SPACE");
+    "陳怡如已受邀加入 3C，尚未建立租約。", "MGT178_ROW1_INVITED");
+  assert.equal(line(null), "此房間待出租。", "MGT178_ROW1_VACANT_ROOM");
+  assert.equal(line(null, undefined, "whole_unit", "5F"), "此單位待出租。", "MGT178_ROW1_VACANT_UNIT");
+  assert.equal(line({ ...lease, tenant: null }), "此房間的租約尚未指定租客。", "MGT178_ROW1_NO_TENANT");
+  assert.equal(line({ ...lease, tenant: null }, undefined, "whole_unit", "5F"), "此單位的租約尚未指定租客。", "MGT178_ROW1_NO_TENANT_UNIT");
+  assert.equal(line({ ...lease, endDate: null }), undefined, "MGT178_ROW1_FALLBACK");
+  assert.equal(line(lease, undefined, "room", "雅房一"), "鄭雅婷住雅房一，租約到 2027-09-30。", "MGT178_ROW1_CJK_NO_SPACE");
   assert.equal(placeIn("住", "整戶", "，"), "住整戶，");
 });
 
-test("MGT178_LINE2: MGT-173 items 1, 2, 3 and 5 only; item 3 without a lease opens the tenant page's invite card", () => {
+test("MGT178_ROW2: MGT-173 items 1, 2, 3 and 5 only; item 3 without a lease opens the tenant page's invite card", () => {
   const failed = { kind: "inviteFailed" as const, roomId: "r3g", label: "3G", tone: "danger" as const };
-  assert.equal(roomLine2({ kind: "joined", roomId: "r3g", label: "3G", tone: "warn" }, own), undefined, "MGT178_LINE2_JOINED");
-  assert.equal(roomLine2({ kind: "missing", count: 2, href: "#property-missing", tone: "warn" }, own), undefined, "MGT178_LINE2_MISSING");
-  assert.equal(roomLine2(failed, { ...own, leaseId: null, leaseStatus: null })?.href, "/m/tenants/t1#tenant-invite", "MGT178_LINE2_INVITE_TENANT");
-  assert.equal(roomLine2({ ...failed, href: "/m/leases/lease-3g#tenant-invite" }, own)?.href, "/m/leases/lease-3g#tenant-invite", "MGT178_LINE2_INVITE_LEASE");
+  assert.equal(roomLine2({ kind: "joined", roomId: "r3g", label: "3G", tone: "warn" }, own), undefined, "MGT178_ROW2_JOINED");
+  assert.equal(roomLine2({ kind: "missing", count: 2, href: "#property-missing", tone: "warn" }, own), undefined, "MGT178_ROW2_MISSING");
+  assert.equal(roomLine2(failed, { ...own, leaseId: null, leaseStatus: null })?.href, "/m/tenants/t1#tenant-invite", "MGT178_ROW2_INVITE_TENANT");
+  assert.equal(roomLine2({ ...failed, href: "/m/leases/lease-3g#tenant-invite" }, own)?.href, "/m/leases/lease-3g#tenant-invite", "MGT178_ROW2_INVITE_LEASE");
   for (const kind of ["overdue", "reported", "renewal"] as const)
-    assert.equal(roomLine2({ kind, roomId: "r3g", label: "3G", tone: "warn", href: "/x" }, own)?.kind, kind, `MGT178_LINE2_KEEP ${kind}`);
+    assert.equal(roomLine2({ kind, roomId: "r3g", label: "3G", tone: "warn", href: "/x" }, own)?.kind, kind, `MGT178_ROW2_KEEP ${kind}`);
   const html = view(model());
-  assert.match(html, /data-tone="danger"><a href="\/m\/leases\/lease-3g">3G<\/a> 的 12 月租金逾期未繳。/, "MGT178_LINE2_RENDER");
+  assert.match(html, /data-tone="danger"><a href="\/m\/leases\/lease-3g">3G<\/a> 的 12 月租金逾期未繳。/, "MGT178_ROW2_RENDER");
 });
 
 test("MGT178_HEADER: title, crumb, property link (with 戶 when ≥2), 更多 outline; 整戶 for a blank 整層 unit", () => {
@@ -77,7 +77,7 @@ test("MGT178_HEADER: title, crumb, property link (with 戶 when ≥2), 更多 ou
   assert.match(html, /data-testid="mgt178-property"><a href="\/m\/properties\/p1">信義路公寓<\/a>/, "MGT178_HEADER_PROPERTY");
   assert.match(view(model({ units: 2 })), /<a href="\/m\/properties\/p1">信義路公寓・3F<\/a>/, "MGT178_HEADER_UNIT");
   assert.match(html, /<summary class="btn">更多<\/summary>/, "MGT178_HEADER_MORE");
-  assert.match(html, /鄭雅婷住 3G，租約到 2027-09-30。/, "MGT178_HEADER_LINE1");
+  assert.match(html, /鄭雅婷住 3G，租約到 2027-09-30。/, "MGT178_HEADER_ROW1");
   const whole = view(model({ lease: null, urgency: undefined }, { kind: "whole_unit", id: "w5", label: "", unitLabel: "", roomType: null },
     { rows: [{ ...own, id: "w5", label: "", leaseId: null, leaseStatus: null }] }));
   assert.match(whole, /<h1 data-testid="mgt178-title">整戶<\/h1>/, "MGT178_HEADER_WHOLE");
