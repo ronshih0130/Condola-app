@@ -197,3 +197,14 @@ test("B042B_EDIT_LEGACY_STILL_REQUIRED: a room with a 房型, or a property with
   assert.deepEqual([after.room_type, after.base_rent_minor], ["shared_bath", room.base_rent_minor], "B042B_EDIT_LEGACY_STILL_REQUIRED nothing written");
   assert.deepEqual(await owners(made.propertyId), [{ id: ownerId, is_primary: true }]);
 });
+
+test("B042B_REPICK_ENDED_OWNER_ONE_PRIMARY: re-picking the owner whose own link ended leaves exactly one primary row, the current one", async () => {
+  const ownerId = await ownerContact(ORG_ID);
+  const made = await createPropertyV3(admin, input({ owner: { mode: "existing", id: ownerId } }));
+  await db.query(`UPDATE property_owners SET effective_from=current_date-10, effective_to=current_date-1 WHERE property_id=$1`, [made.propertyId]);
+  await createPropertyV3(admin, input({ name: "", existingPropertyId: made.propertyId, owner: { mode: "existing", id: ownerId } }));
+  const primaries = (await db.query<{ id: string; current: boolean }>(
+    `SELECT owner_contact_id::text AS id, (effective_from<=current_date AND (effective_to IS NULL OR effective_to>=current_date)) AS current
+       FROM property_owners WHERE property_id=$1 AND is_primary`, [made.propertyId])).rows;
+  assert.deepEqual(primaries, [{ id: ownerId, current: true }], "B042B_REPICK_ENDED_OWNER_ONE_PRIMARY");
+});

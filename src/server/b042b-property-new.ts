@@ -159,12 +159,13 @@ async function applyOwner(client: Client, session: Session, propertyId: string, 
 }
 
 /** Step 2 runs only while the property has no current owner (currentOwner), so any primary link left is archived or
- * ended: the choice becomes the one current primary owner and 「補屋主」 clears. Legacy ensureOwner is unchanged. */
+ * ended (the chosen owner's own ended link included): every primary is cleared, then the choice becomes the one
+ * current primary owner and 「補屋主」 clears. Legacy ensureOwner is unchanged. */
 async function makePrimaryOwner(client: Client, orgId: string, propertyId: string, ownerId: string) {
   await client.query(
     `UPDATE property_owners SET is_primary = false
-      WHERE org_id = $1 AND property_id = $2 AND is_primary AND owner_contact_id <> $3`,
-    [orgId, propertyId, ownerId],
+      WHERE org_id = $1 AND property_id = $2 AND is_primary`,
+    [orgId, propertyId],
   );
   const current = await client.query(
     `UPDATE property_owners SET is_primary = true
