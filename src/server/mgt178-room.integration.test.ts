@@ -9,6 +9,8 @@ import { Client } from "pg";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { readMgt178Lease, readMgt178Space, saveMgt178Space } from "./mgt178-room";
+import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
+import { can } from "./perms";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
@@ -152,4 +154,33 @@ test("MGT178_NULL_ROOMTYPE_SAVE: 房型 「—」 keeps the stored value and sav
   assert.deepEqual(await saveMgt178Space(sessions.admin, "room", room, values({ roomType: "castle", electricity: "solar" })),
     { state: "invalid", errors: { roomType: "invalid", electricity: "invalid" } }, "MGT178_NULL_ROOMTYPE_FIELD_ERROR");
   assert.equal((await roomRow(room)).notes, "只改備註");
+});
+
+// Last in this file: it turns custom roles on for the firm, then restores the manager's native role and the flag.
+test("MGT178_RENT_SERVER_GATE: a props.edit role without stmt.view never writes 月租, even on a vacant room", async () => {
+  const flag = async (on: boolean) => {
+    await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text,$3::text)))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [on, ORG_ID, ORG2_ID]);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('custom_roles',$1::boolean) WHERE id=ANY($2::uuid[])`, [on, [ORG_ID, ORG2_ID]]);
+  };
+  const member = (await db.query(`SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2`, [ORG_ID, sessions.manager.userId])).rows[0].id as string;
+  await flag(true);
+  try {
+    const created = await governCustomRole(sessions.admin, { operation: "create", grants: ["props.view", "props.edit"], requestId: randomUUID() });
+    assert.ok(created.roleId);
+    await governCustomRole(sessions.admin, { operation: "assign", roleId: created.roleId, memberId: member, requestId: randomUUID() });
+    const editor = await resolveCustomRoleSession(sessions.manager);
+    assert.deepEqual([can(editor, "props.edit"), can(editor, "stmt.view")], [true, false], "MGT178_RENT_SERVER_GATE fixture");
+    const { room } = await fixture();
+    // The stale snapshot (native manager) is what the action passes; the writer resolves the live custom role.
+    assert.deepEqual(await saveMgt178Space(sessions.manager, "room", room, values({ rent: "1", notes: "改備註" })), { state: "saved" });
+    const saved = await roomRow(room);
+    assert.deepEqual([saved.base_rent_minor, saved.notes], ["1200000", "改備註"], "MGT178_RENT_SERVER_GATE");
+    // An empty 月租 (the field is not on the page) does not clear it either.
+    await saveMgt178Space(sessions.manager, "room", room, values({ rent: "" }));
+    assert.equal((await roomRow(room)).base_rent_minor, "1200000", "MGT178_RENT_SERVER_GATE empty");
+  } finally {
+    await governCustomRole(sessions.admin, { operation: "unassign", memberId: member, requestId: randomUUID() }).catch(() => undefined);
+    await flag(false);
+  }
 });

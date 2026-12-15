@@ -313,10 +313,14 @@ test("MGT178_RENDERS_WITHOUT_ROOM_INVITE: brand_v3 alone shows the page; room_in
   assert.match(html, /data-testid="mgt178-fact-rent"|data-testid="mgt178-facts"/, "MGT178_RENDERS_WITHOUT_ROOM_INVITE facts");
   assert.doesNotMatch(html, /mgt172-room-row/, "MGT178_RENDERS_WITHOUT_ROOM_INVITE no rows until R41");
   // With the R41 rows (B-040 link instead of the room invite) the room's own row is shown.
-  const rows: Mgt172Rooms = { manage: true, money: false, rows: [{ ...own, rent: undefined }] };
-  const withRows = await body(await host({ "../../../../server/mgt172-room-rows": { readMgt172RoomRows: async () => rows } }).mod.mgt178RoomPage(S(), "room", "r3g"));
-  assert.equal(withRows.match(/data-testid="mgt172-room-row"/g)?.length, 1, "MGT178_RENDERS_WITHOUT_ROOM_INVITE row");
-  assert.doesNotMatch(withRows, /mgt178-fact-rent|name="rent"/, "MGT178_RENT_MONEY_GATE rows.money");
+  // A vacant row, so only the money gate can hide 月租 (an active lease would hide it anyway).
+  const vacantRows = (money: boolean): Mgt172Rooms => ({ manage: true, money, rows: [{ ...own, leaseId: null, leaseStatus: null, rent: undefined }] });
+  const withRows = async (money: boolean) => body(await host({ "../../../../server/mgt172-room-rows": { readMgt172RoomRows: async () => vacantRows(money) },
+    "../../../../server/mgt178-room": { readMgt178Lease: async () => null } }).mod.mgt178RoomPage(S(), "room", "r3g"));
+  const hidden = await withRows(false);
+  assert.equal(hidden.match(/data-testid="mgt172-room-row"/g)?.length, 1, "MGT178_RENDERS_WITHOUT_ROOM_INVITE row");
+  assert.doesNotMatch(hidden, /mgt178-fact-rent|name="rent"/, "MGT178_RENT_MONEY_GATE rows.money");
+  assert.match(await withRows(true), /data-testid="mgt178-fact-rent"[\s\S]*name="rent"/, "MGT178_RENT_MONEY_GATE rows.money control");
   for (const file of ["src/components/v3/m/properties/room-host.tsx", "src/server/mgt178-actions.ts"])
     assert.doesNotMatch(readFileSync(file, "utf8"), /room-invite|roomInviteEnabledForOrg/, `MGT178_RENDERS_WITHOUT_ROOM_INVITE ${file}`);
   // Without rows the money gate is the rows' own rule with the live role.
@@ -331,4 +335,7 @@ test("MGT178_AUDIT_READER: 看紀錄 follows loadAuditHistory (audit-read.ts:773
   assert.equal(mod.mgt178CanAudit(S({ role: "admin", customRole: { audit: false } } as unknown as Partial<Session>)), false, "MGT178_AUDIT_READER custom");
   assert.match(readFileSync("src/server/audit-read.ts", "utf8"), /if \(session\.role !== "admin" \|\| \(session\.customRole && !session\.customRole\.audit\)/, "MGT178_AUDIT_READER source");
   assert.match(await body(await mod.mgt178RoomPage(S(), "room", "r3g")), /<summary>看紀錄<\/summary>/, "MGT178_AUDIT_READER admin page");
+  // A live custom role without the audit grant: the rendered page has no 看紀錄.
+  const custom = host({ "../../../../server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => ({ ...s, role: "admin", customRole: { audit: false } }) } });
+  assert.doesNotMatch(await body(await custom.mod.mgt178RoomPage(S(), "room", "r3g")), /看紀錄/, "MGT178_AUDIT_READER custom page");
 });
