@@ -187,6 +187,8 @@ test("room and whole-unit repair histories show the assigned contact or dash onl
     for (const [v3, assigned] of [[false, "Assigned contact"], [true, "Assigned contact"], [true, null]] as const) {
       const route = loadSource<typeof import("../app/m/units/room/[id]/page")>(`src/app/m/units/${kind}/[id]/page.tsx`, {
         "@/server/room-invite": { roomInviteEnabledForOrg: async () => false },
+        // MGT-178: with the room-invite flag OFF the room page keeps this host body.
+        "@/components/v3/m/properties/room-host": { mgt178RoomPage: async () => null },
         "@/server/b3-property": {}, "@/server/mgt172-room-rows": {}, "@/components/v3/m/properties/room-rows": {},
         "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
         "@/components/v3/m/archive/controls": { ArchiveEntryV3: omit },

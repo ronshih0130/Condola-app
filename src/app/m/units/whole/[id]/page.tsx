@@ -1,3 +1,4 @@
+import { mgt178RoomPage } from "@/components/v3/m/properties/room-host";
 import { roomInviteEnabledForOrg } from "@/server/room-invite";
 import { brandProperty } from "@/server/b3-property";
 import { propertyDetail } from "@/server/queries";
@@ -37,6 +38,7 @@ export default async function EditWholeUnitPage({
   const archivedView = await archiveView(session,{kind:"unit",id});
   if (archivedView.state !== "ready") notFound();
   if (archivedView.observed.archivedAtUtc || archivedView.observed.inherited.length) redirect(`/m/archive/unit/${id}`);
+  if (v3) { const room = await mgt178RoomPage(session, "whole_unit", id, query); if (room) return room; }
   const [space, properties, repairs] = await Promise.all([
     spaceEditor(session, "whole_unit", id),
     listProperties(session),

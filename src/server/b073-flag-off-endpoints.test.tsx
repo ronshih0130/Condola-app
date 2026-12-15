@@ -3275,3 +3275,24 @@ test("B062 O-PAY actions: OFF and lookup failure refuse before input or any busi
     }
   }
 });
+
+// MGT-178-AC4 (Round 49): the room page's 房間資料 save joins the flag-OFF inventory. brand_v3 or room invite OFF, or a
+// failed lookup, is 404 after consent and session, before any form field, writer or audit.
+test("MGT178_ACTION_FLAG_OFF: actionMgt178SaveRoom is 404 with either flag OFF or failing", async () => {
+  for (const [v3, room] of [[false, true], [true, false], ["throw", true], [true, "throw"]] as const) {
+    const calls: string[] = [];
+    const flag = (value: boolean | "throw", name: string) => async () => { calls.push(name); if (value === "throw") throw new Error("lookup"); return value; };
+    const mod = compile(read("src/server/mgt178-actions.ts"), {
+      "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", role: "admin", orgId: ORG }; } },
+      "./brand-v3": { brandV3EnabledForOrg: flag(v3, "v3") },
+      "./room-invite": { roomInviteEnabledForOrg: flag(room, "room") },
+      "./errors": { FlowError: class extends Error {}, logServerError: () => assert.fail("MGT178_ACTION_FLAG_OFF: logged") },
+      "./mgt178-room": { saveMgt178Space: () => assert.fail("MGT178_ACTION_FLAG_OFF: writer reached") },
+    }) as typeof import("./mgt178-actions");
+    const input = new Proxy(new FormData(), { get() { assert.fail("MGT178_ACTION_FLAG_OFF: form read"); } });
+    await assert.rejects(() => mod.actionMgt178SaveRoom(input), /NEXT_NOT_FOUND/, "MGT178_ACTION_FLAG_OFF");
+    assert.deepEqual(calls.slice(0, 2), ["consent", "session"], "MGT178_ACTION_FLAG_OFF order");
+  }
+});

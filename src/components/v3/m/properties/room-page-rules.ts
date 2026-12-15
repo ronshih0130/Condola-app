@@ -1,0 +1,83 @@
+import { mgt174Copy } from "../../../../i18n/lanes/brand-v3-mgt174";
+import { tenantOneCopy } from "../../../../i18n/lanes/brand-v3-tenant-one";
+import { mgt178Copy } from "../../../../i18n/lanes/brand-v3-mgt178";
+import type { Locale } from "../../../../i18n";
+import type { Urgency } from "./overview-rules";
+import type { Mgt172Room } from "./room-rows";
+
+export type Mgt178Kind = "room" | "whole_unit";
+/** The row's current lease (the MGT-172 row rule: current until it ends, then the next one). */
+export type Mgt178Lease = { status: "active" | "pending_signature" | "draft"; startDate: string | null; endDate: string | null; tenant: string | null };
+
+/** MGT-178-AC1: CJK text next to a Latin/digit room name gets one space, as in the frames (「住 3G，」). */
+export function placeIn(before: string, place: string, after: string) {
+  const cjk = /[㐀-鿿]/;
+  const lead = before && cjk.test(before.slice(-1)) && /^[A-Za-z0-9]/.test(place) ? " " : "";
+  const tail = after && cjk.test(after[0]) && /[A-Za-z0-9]$/.test(place) ? " " : "";
+  return `${before}${lead}${place}${tail}${after}`;
+}
+function fill(pattern: string, name: string, place: string, date = "") {
+  const at = pattern.indexOf("{單位}");
+  const named = (text: string) => text.replace("{姓名}", name).replace("{date}", date);
+  return at < 0 ? named(pattern) : placeIn(named(pattern.slice(0, at)), place, named(pattern.slice(at + "{單位}".length)));
+}
+
+/** MGT-178-AC1 line 1: MGT-174-AC1's states, sentences and fallbacks for this room, plus the two room-only states. */
+export function roomLine1({ kind, place, lease, invite, today, locale }: {
+  kind: Mgt178Kind; place: string; lease: Mgt178Lease | null; invite?: Mgt172Room["invite"]; today: string; locale: Locale;
+}): string | undefined {
+  const c = mgt178Copy(locale);
+  if (lease) {
+    if (!lease.tenant) return c.noTenant;
+    const notStarted = lease.status !== "active" || (!!lease.startDate && lease.startDate > today);
+    // MGT-174-AC1 「將住」 needs the start date; 「住…租約到」 needs the end date. Otherwise no line 1 (its fallback).
+    if (notStarted) return lease.startDate ? fill(mgt174Copy.future, lease.tenant, place, lease.startDate) : undefined;
+    if (!lease.endDate) return undefined;
+    const active = tenantOneCopy(locale).lead;
+    return locale === "zh-TW" ? fill(active.replace("{name}", "{姓名}").replace("{unit}", "{單位}"), lease.tenant, place, lease.endDate)
+      : active.replace("{name}", lease.tenant).replace("{unit}", place).replace("{date}", lease.endDate);
+  }
+  if (invite) return fill(invite.state === "joined" ? mgt174Copy.joined : mgt174Copy.invited, invite.name, place);
+  return kind === "whole_unit" ? c.vacantUnit : c.vacantRoom;
+}
+
+/** MGT-178-AC1 line 2: MGT-173 items 1, 2, 3 and 5 only. Item 4 (joined) is line 1's job here. Item 3 links to the
+ * lease page's invite card when there is a lease, otherwise to the tenant page's invite card (MGT-174-AC1). */
+export function roomLine2(urgency: Urgency | undefined, row: Mgt172Room | undefined): Urgency | undefined {
+  if (!urgency || urgency.kind === "missing" || urgency.kind === "joined") return undefined;
+  if (urgency.kind === "inviteFailed" && !urgency.href && row?.tenantHref && !row.leaseId)
+    return { ...urgency, href: `${row.tenantHref.split("#")[0]}#tenant-invite` };
+  return urgency;
+}
+
+/** MGT-178-AC3/AC4 boundary (MGT-172-AC1): the list price shows only while the room has no lease that has not ended. */
+export function showsListPrice(leaseStatus: string | null) {
+  return leaseStatus === null;
+}
+
+export const MGT178_ROOM_TYPES = ["suite", "shared_bath", "studio", "other"] as const;
+export const MGT178_ELECTRICITY = ["submeter", "by_reading", "shared", "tenant_direct"] as const;
+
+export type Mgt178Values = {
+  label: string; roomType: string; area: string; rent: string; electricity: string; notes: string;
+  rate: string; rateReason: string;
+};
+export type Mgt178FieldError = { label?: "required" | "taken"; area?: "positive"; rent?: "positive"; rate?: "invalid" };
+
+/** MGT-178-AC4 field rules, shared by the dialog and the server. Empty optional values clear. */
+export function validateRoomValues(kind: Mgt178Kind, values: Mgt178Values, rentShown: boolean): Mgt178FieldError {
+  const errors: Mgt178FieldError = {};
+  if (kind === "room" && !values.label.trim()) errors.label = "required";
+  const area = values.area.trim();
+  if (area && !(Number.isFinite(Number(area)) && Number(area) > 0)) errors.area = "positive";
+  const rent = values.rent.trim().replace(/,/g, "");
+  if (rentShown && rent && !(/^\d+$/.test(rent) && Number(rent) > 0)) errors.rent = "positive";
+  const rate = values.rate.trim();
+  if (rate && !(Number.isFinite(Number(rate)) && Number(rate) >= 0)) errors.rate = "invalid";
+  return errors;
+}
+
+/** MGT-178-AC8: the property page's rows open the room page (/m/units/room/{id} or /m/units/whole/{id}). */
+export function mgt178RoomHrefs(rows: { id: string; kind: Mgt178Kind }[]) {
+  return Object.fromEntries(rows.map(row => [row.id, `/m/units/${row.kind === "room" ? "room" : "whole"}/${encodeURIComponent(row.id)}`]));
+}

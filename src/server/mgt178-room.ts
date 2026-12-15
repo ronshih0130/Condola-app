@@ -1,0 +1,114 @@
+import type { Client } from "pg";
+import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { tx } from "./db";
+import { FlowError } from "./errors";
+import { requireOrgScope } from "./org-guard";
+import { assertPerm, can } from "./perms";
+import { isUuid } from "./repair-rules";
+import { admitActiveArchiveAncestry } from "./record-archive-admission";
+import { assertCurrentArchiveCaller } from "./record-archive-caller";
+import type { Session } from "./types";
+import {
+  MGT178_ELECTRICITY, MGT178_ROOM_TYPES, validateRoomValues,
+  type Mgt178FieldError, type Mgt178Kind, type Mgt178Lease, type Mgt178Values,
+} from "../components/v3/m/properties/room-page-rules";
+
+/** MGT-178: one room (or 整層出租 unit) as stored. Read under props.view with the live role (custom roles included). */
+export type Mgt178Space = {
+  kind: Mgt178Kind; id: string; propertyId: string; propertyName: string; currency: string;
+  unitId: string; unitLabel: string; label: string; floor: string | null; roomType: string | null;
+  area: string | null; rentMinor: string | null; electricity: string | null; notes: string | null;
+  rate: string | null; rateReason: string | null; country: string;
+};
+
+const ROOM_SQL = `SELECT 'room'::text AS kind, r.id::text, u.property_id::text AS "propertyId", p.name AS "propertyName", p.currency,
+  u.id::text AS "unitId", u.label AS "unitLabel", r.label, u.floor, r.room_type::text AS "roomType",
+  r.area_value::text AS area, r.base_rent_minor::text AS "rentMinor", r.electricity_method AS electricity, r.notes,
+  r.rate_per_kwh::text AS rate, r.rate_cap_reason AS "rateReason", p.country_code AS country
+ FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
+ WHERE r.id=$1::uuid AND r.org_id=$2 AND r.archived_at IS NULL AND u.archived_at IS NULL AND p.archived_at IS NULL AND u.rental_mode='by_room'`;
+const UNIT_SQL = `SELECT 'whole_unit'::text AS kind, u.id::text, u.property_id::text AS "propertyId", p.name AS "propertyName", p.currency,
+  u.id::text AS "unitId", u.label AS "unitLabel", u.label, u.floor, NULL::text AS "roomType",
+  u.area_value::text AS area, u.base_rent_minor::text AS "rentMinor", u.electricity_method AS electricity, u.notes,
+  u.rate_per_kwh::text AS rate, u.rate_cap_reason AS "rateReason", p.country_code AS country
+ FROM units u JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
+ WHERE u.id=$1::uuid AND u.org_id=$2 AND u.archived_at IS NULL AND p.archived_at IS NULL AND u.rental_mode='whole_unit'`;
+/** The row's lease (MGT-172 precedence is applied by the caller's leaseId) with its primary tenant (MGT-178-AC1). */
+const LEASE_SQL = `SELECT l.status::text AS status, l.start_date::text AS "startDate", l.end_date::text AS "endDate",
+  (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
+    WHERE lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary' ORDER BY lp.id LIMIT 1) AS tenant
+ FROM leases l WHERE l.org_id=$1 AND l.id=$2::uuid AND l.status IN ('draft','pending_signature','active')`;
+
+async function readAs<T>(session: Session, read: (client: Client, session: Session) => Promise<T>) {
+  const admitted = await guardEffectiveSession(session, "props.view");
+  assertPerm(admitted, "props.view");
+  if (admitted.needsSandbox) throw new FlowError("errors.forbidden");
+  return tx(admitted.userId, client => withEffectiveReadAuthority(client, admitted, "props.view", () => read(client, admitted)),
+    requireOrgScope(admitted), { readOnly: true });
+}
+
+export async function readMgt178Space(session: Session, kind: Mgt178Kind, id: string): Promise<Mgt178Space | null> {
+  if (!isUuid(id)) return null;
+  return readAs(session, async (client, admitted) =>
+    (await client.query<Mgt178Space>(kind === "room" ? ROOM_SQL : UNIT_SQL, [id, admitted.orgId])).rows[0] ?? null);
+}
+
+export async function readMgt178Lease(session: Session, leaseId: string): Promise<Mgt178Lease | null> {
+  if (!isUuid(leaseId)) return null;
+  return readAs(session, async (client, admitted) =>
+    (await client.query<Mgt178Lease>(LEASE_SQL, [admitted.orgId, leaseId])).rows[0] ?? null);
+}
+
+/** MGT-178-AC4/AC7: only P-ADM and P-MGR edit, with the live role (never the session snapshot). */
+export function mgt178CanEdit(session: Session) {
+  return session.kind === "staff" && session.role !== "accountant" && can(session, "props.edit");
+}
+
+export type Mgt178SaveResult = { state: "saved" } | { state: "invalid"; errors: Mgt178FieldError };
+
+/** MGT-178-AC4. Writes only the dialog's fields. The owner, 樓層, 總度數 and 台電帳單金額 are never written here
+ * (AC5: they live elsewhere or stay as imported), so a save can never change the property's primary owner (audit R-2). */
+export async function saveMgt178Space(session: Session, kind: Mgt178Kind, id: string, values: Mgt178Values): Promise<Mgt178SaveResult> {
+  session = await guardEffectiveSession(session, "props.edit");
+  assertPerm(session, "props.edit");
+  if (!mgt178CanEdit(session) || session.needsSandbox) throw new FlowError("errors.forbidden");
+  if (!isUuid(id)) throw new FlowError("errors.notFound");
+  return tx(session.userId, client => withEffectiveAuthority(client, session, "props.edit", async () => {
+    await admitActiveArchiveAncestry(client, session.orgId, { kind: kind === "room" ? "room" : "unit", id });
+    await assertCurrentArchiveCaller(client, session);
+    const current = (await client.query<Mgt178Space>(`${kind === "room" ? ROOM_SQL : UNIT_SQL} FOR UPDATE OF ${kind === "room" ? "r" : "u"}`, [id, session.orgId])).rows[0];
+    if (!current) throw new FlowError("errors.notFound");
+    const leased = (await client.query(`SELECT 1 FROM leases WHERE org_id=$1 AND status IN ('draft','pending_signature','active')
+      AND ${kind === "room" ? "target_room_id" : "target_unit_id"}=$2::uuid LIMIT 1`, [session.orgId, id])).rowCount !== 0;
+    const errors = validateRoomValues(kind, values, !leased);
+    const label = values.label.trim();
+    if (!errors.label && label !== current.label) {
+      // 「此房號已在使用。」: the same 戶 (a whole unit: the same property), archived rooms included.
+      const taken = kind === "room"
+        ? await client.query(`SELECT 1 FROM rooms WHERE org_id=$1 AND unit_id=$2::uuid AND label=$3 AND id<>$4::uuid`, [session.orgId, current.unitId, label, id])
+        : await client.query(`SELECT 1 FROM units WHERE org_id=$1 AND property_id=$2::uuid AND label=$3 AND id<>$4::uuid`, [session.orgId, current.propertyId, label, id]);
+      if (taken.rowCount) errors.label = "taken";
+    }
+    if (Object.keys(errors).length) return { state: "invalid" as const, errors };
+    const roomType = kind === "room"
+      ? ((MGT178_ROOM_TYPES as readonly string[]).includes(values.roomType) || values.roomType === current.roomType ? values.roomType : null) : null;
+    // room_type is NOT NULL: 「—」 is only offered when nothing is stored, so an unknown value is refused, never defaulted.
+    if (kind === "room" && !roomType) throw new FlowError("errors.required");
+    const electricity = values.electricity === "" ? null
+      : (MGT178_ELECTRICITY as readonly string[]).includes(values.electricity) || values.electricity === current.electricity ? values.electricity : undefined;
+    if (electricity === undefined) throw new FlowError("errors.required");
+    const area = values.area.trim() ? Number(values.area.trim()) : null;
+    const rent = values.rent.trim().replace(/,/g, "");
+    const rentMinor = leased ? current.rentMinor : rent ? String(BigInt(rent) * BigInt(100)) : null;
+    const rate = values.rate.trim() ? values.rate.trim() : null;
+    // The legacy create/edit unit rule: 坪 in Taiwan, otherwise sq ft. A stored unit is kept.
+    const areaUnit = current.country === "TW" ? "ping" : "sqft";
+    const common = [id, session.orgId, label, area, rentMinor, electricity, values.notes.trim() || null, rate, values.rateReason.trim() || null, areaUnit];
+    const set = `label=$3, area_value=$4::numeric, area_unit=CASE WHEN $4::numeric IS NULL THEN area_unit ELSE coalesce(area_unit,$10) END,
+        base_rent_minor=$5::bigint, electricity_method=$6, notes=$7, rate_per_kwh=$8::numeric, rate_cap_reason=$9, updated_at=now()`;
+    if (kind === "room") await client.query(`UPDATE rooms SET ${set}, room_type=$11::room_type WHERE id=$1::uuid AND org_id=$2`, [...common, roomType]);
+    else await client.query(`UPDATE units SET ${set} WHERE id=$1::uuid AND org_id=$2 AND rental_mode='whole_unit'`, common);
+    await assertCurrentArchiveCaller(client, session);
+    return { state: "saved" as const };
+  }), requireOrgScope(session));
+}
