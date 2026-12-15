@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+  },
   "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": {
     addOnly: false,
     reason: "STMT-V1b-1 / MGT-27, OWN-02: immutable private RLS detail, scoped reader and B086 owner source binding. New corrections require matching detail at commit. Deploy with the new writer. No historical backfill, flag or delivery change.",
