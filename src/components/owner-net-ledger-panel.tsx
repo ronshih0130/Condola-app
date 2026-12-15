@@ -1,8 +1,7 @@
 "use client";
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { makeT } from '@/i18n';
-import { ownerNetLedgerCopy } from '@/i18n/owner-net-ledger';
+import { ownerNetLedgerCopy, ownerNetLedgerLabels } from '@/i18n/owner-net-ledger';
 import { correctAndRedeliverAction, recordReportDeliveryAction, recordStatementVersionAction } from '@/server/owner-net-ledger-actions';
 import type { LedgerPanelView } from '@/server/owner-net-ledger-presentation';
 
@@ -12,8 +11,7 @@ type CorrectionAttempt = DeliveryAttempt & { combined: boolean };
 
 export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: LedgerPanelView | RecoveryView; locale: string; negativeLabel: string }) {
   const t = ownerNetLedgerCopy(locale), router = useRouter();
-  // TODO(NEEDS-DESIGN): English translations for the approved statement copy.
-  const copy = makeT(locale === 'zh-TW' ? 'zh-TW' : 'en');
+  const copy = ownerNetLedgerLabels[locale === 'zh-TW' ? 'zh-TW' : 'en'];
   const [reason, setReason] = useState('');
   const [correctionAttempt, setCorrectionAttempt] = useState<CorrectionAttempt | null>(null);
   const [deliveryAttempt, setDeliveryAttempt] = useState<DeliveryAttempt | null>(null);
@@ -22,14 +20,19 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
   const latest = ledger?.latest;
   const outcome = ledger?.currentDeliveryResult;
   const delivered = outcome === 'accepted' || outcome === 'delivered';
-  const combined = correctionAttempt?.combined ?? Boolean(ledger?.deliveries && (delivered || ledger.openingState === 'changed'));
-  const canCorrect = view.canRecord && (combined || !ledger?.deliveries || correctionAttempt !== null);
+  const combined = Boolean(ledger?.deliveries && (delivered || ledger.openingState === 'changed'));
+  const canCorrect = correctionAttempt ? !correctionAttempt.combined : !delivered;
+  const canCorrectAndRedeliver = correctionAttempt ? correctionAttempt.combined : combined;
   const canDeliver = view.canRecord && Boolean(ledger?.deliveries &&
     (deliveryAttempt || !combined || (outcome && !delivered)));
   function record(e: React.FormEvent) {
     e.preventDefault();
     if (!reason || reason.length > 500 || reason !== reason.trim()) { setError(t.invalid); return; }
-    const attempt = correctionAttempt ?? { requestId: crypto.randomUUID(), versionId: ledger?.latestVersionId ?? null, combined };
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const attempt = correctionAttempt ?? {
+      requestId: crypto.randomUUID(), versionId: ledger?.latestVersionId ?? null,
+      combined: submitter instanceof HTMLButtonElement ? submitter.value === 'redeliver' : !canCorrect,
+    };
     setCorrectionAttempt(attempt); setError(''); setNotice('');
     start(async () => {
       try {
@@ -44,10 +47,10 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
           router.refresh();
         } else if (r.state === 'preview_changed' || r.state === 'invalid') {
           setCorrectionAttempt(null);
-          setError(r.state === 'invalid' ? t.invalid : copy('i_stmt_preview_changed'));
+          setError(r.state === 'invalid' ? t.invalid : copy.i_stmt_preview_changed);
           if (r.state === 'preview_changed') router.refresh();
-        } else setError(attempt.combined ? copy('i_stmt_unavailable') : t.unavailable);
-      } catch { setError(attempt.combined ? copy('i_stmt_unavailable') : t.unavailable); }
+        } else setError(attempt.combined ? copy.i_stmt_unavailable : t.unavailable);
+      } catch { setError(attempt.combined ? copy.i_stmt_unavailable : t.unavailable); }
     });
   }
   function deliver() {
@@ -104,13 +107,16 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
           </tbody>
         </table>
       </>}
-      {canCorrect && (
-        <form onSubmit={record}>
+      {view.canRecord && (canCorrect || canCorrectAndRedeliver) && (
+        <form id="statement-correction" onSubmit={record}>
           <label>{t.reason}<input className="inp" value={reason} maxLength={500} disabled={pending || !!correctionAttempt} onChange={(e) => setReason(e.target.value)} required /></label>
-          <button className="btn pri" disabled={pending || !!deliveryAttempt} data-testid={combined ? 'stmt-correct-redeliver' : undefined}
-            lang={combined && !correctionAttempt ? 'zh-TW' : undefined}>
-            {correctionAttempt ? t.retry : combined ? copy('i_stmt_correct_redeliver') : t.record}
-          </button>
+          {canCorrect && <button type="submit" className="btn pri" disabled={pending || !!deliveryAttempt}>
+            {correctionAttempt ? t.retry : t.record}
+          </button>}
+          {canCorrectAndRedeliver && <button type="submit" value="redeliver" className={canCorrect ? 'btn' : 'btn pri'} disabled={pending || !!deliveryAttempt}
+            data-testid="stmt-correct-redeliver" lang={correctionAttempt ? undefined : 'zh-TW'}>
+            {correctionAttempt ? t.retry : copy.i_stmt_correct_redeliver}
+          </button>}
         </form>
       )}
       {ledger?.deliveries && (

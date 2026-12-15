@@ -17,7 +17,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
-import { openingChecksOn } from "./statement-opening-change";
+import { blocksMonthClose, openingChecksOn } from "./statement-opening-change";
+import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -3115,7 +3116,9 @@ export async function closeMonth(session: Session, month: string, note: string) 
     }
     const openings = [...(await openingChecksOn(client, session, { month })).values()];
     if (openings.includes("unavailable")) throw new FlowError("errors.closeStatementOpeningUnavailable");
-    if (openings.includes("changed")) throw new FlowError("errors.closeStatementOpeningChanged");
+    if (openings.includes("changed") && blocksMonthClose("changed", await ownerNetLedgerEnabled(client, session.orgId))) {
+      throw new FlowError("errors.closeStatementOpeningChanged");
+    }
     await client.query(
       `INSERT INTO month_closes (org_id, period_month, closed_by, note) VALUES ($1, $2::date, $3, $4)`,
       [session.orgId, `${month}-01`, session.userId, note.trim() || null],

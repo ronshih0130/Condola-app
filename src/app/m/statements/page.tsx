@@ -178,8 +178,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                           {row.deliveryResult === null ? deliveryCopy.noDeliveries : deliveryCopy.result[row.deliveryResult]}
                         </span>
                       ) : (
-                        <span className={`chip ${row.generated && row.status !== "draft" ? "ok" : ""}`}>
-                          {row.generated && row.status !== "draft" ? t("i_generated") : t("i_not_generated")}
+                        <span className={`chip ${row.generated ? "ok" : ""}`}>
+                          {row.generated ? t("i_generated") : t("i_not_generated")}
                         </span>
                       )}
                       <StatementChangedChip row={row} t={t} />
@@ -188,9 +188,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                     </Cell>
                     <Cell action>
                       <Link className="btn" href={row.id ? `/m/statements/${row.id}` : `/m/statements/preview?owner=${row.owner_id}&month=${period}`}>
-                        {row.openingState === "changed" && canGenerate
-                          ? <span lang="zh-TW">{t("i_stmt_go_correct")}</span>
-                          : t(row.status === "issued" ? "i_view" : "i_preview")}
+                        {t(row.status === "issued" ? "i_view" : "i_preview")}
                       </Link>
                       {row.status !== "issued" && (canGenerate ? (
                         <form action={actionStatement}>

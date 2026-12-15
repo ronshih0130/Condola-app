@@ -1,6 +1,7 @@
 import type { Client } from "pg";
 import { one } from "./db";
 import { FlowError } from "./errors";
+import type { Figures } from "./statement-current";
 
 export type PreviousStatementClosing = {
   id: string;
@@ -36,13 +37,7 @@ export async function selectStatementOpening(client: Client, orgId: string, owne
 
 type Collector = "owner_direct" | "company";
 
-/** CALC-1: read the collector of only the selected confirmed receipts, in the
- * same constrained accounting read as the opening. The B014 collector RPC is
- * gated by its UI flag and excludes manager previews, so cannot be the basis.
- * Precedence is identical to the current B014 RPC: immutable attribution,
- * confirmation receipt, then legacy lease collector for confirmed payments.
- */
-export async function selectStatementAccountingFacts(client: Client, orgId: string, ownerContactId: string, currency: string, periodStart: string, paymentIds: string[]) {
+async function withStatementOpeningRole<T>(client: Client, orgId: string, read: (authenticated: boolean) => Promise<T>) {
   const authority = await one<{ authenticated: boolean; owner: boolean; admitted: boolean }>(client,
     `SELECT current_user='authenticated' AS authenticated,current_user=session_user AS owner,
        CASE WHEN current_user='authenticated' THEN ${STAFF_SCOPE} ELSE false END AS admitted`,
@@ -51,7 +46,7 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
 
   // tx() pins org/env and enters authenticated; callers enforce stmt.view or
   // stmt.generate, including custom authority. Only an admitted native staff
-  // role may temporarily use the connection owner for this fixed SELECT.
+  // role may temporarily use the connection owner for the fixed opening SELECTs.
   // The already-privileged connection-owner path also supports internal DB
   // calculation fixtures. A savepoint prevents a role change outside a tx.
   if (authority.authenticated) {
@@ -61,7 +56,25 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
   }
   let usable = false;
   try {
-    const row = await one<{ admitted: boolean; bypass: boolean; previous: PreviousStatementClosing | null; collectors: Record<string, Collector> }>(client,
+    const result = await read(authority.authenticated);
+    usable = true;
+    return result;
+  } finally {
+    // An SQL error aborts the transaction; its enclosing rollback restores
+    // SET LOCAL ROLE. Never fall back to base on a failed history read.
+    if (usable && authority.authenticated) await client.query("SET LOCAL ROLE authenticated");
+  }
+}
+
+/** CALC-1: read the collector of only the selected confirmed receipts, in the
+ * same constrained accounting read as the opening. The B014 collector RPC is
+ * gated by its UI flag and excludes manager previews, so cannot be the basis.
+ * Precedence is identical to the current B014 RPC: immutable attribution,
+ * confirmation receipt, then legacy lease collector for confirmed payments.
+ */
+export async function selectStatementAccountingFacts(client: Client, orgId: string, ownerContactId: string, currency: string, periodStart: string, paymentIds: string[]) {
+  const row = await withStatementOpeningRole(client, orgId, authenticated =>
+    one<{ admitted: boolean; bypass: boolean; previous: PreviousStatementClosing | null; collectors: Record<string, Collector> }>(client,
       `SELECT guard.admitted, guard.bypass, to_jsonb(prior) AS previous,
                 coalesce(receipts.collectors,'{}'::jsonb) AS collectors
          FROM (SELECT CASE WHEN $5::boolean THEN ${STAFF_SCOPE} ELSE true END AS admitted,
@@ -106,25 +119,45 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
                 WHERE po.org_id=p.org_id AND po.owner_contact_id=$2 AND po.property_id=l.property_id
                   AND (po.effective_to IS NULL OR po.effective_to >= $4::date))
          ) receipts ON true`,
-      [orgId,ownerContactId,currency,periodStart,authority.authenticated,paymentIds]);
-    usable = true;
-    // A changed admission is a refusal, never a spurious first-period zero.
-    if (!row.admitted) throw new FlowError("errors.forbidden");
-    // A login that RLS still filters would read no prior statement (a false
-    // zero) or no correction (a false base fallback, D8). Refuse instead.
-    if (!row.bypass) throw new FlowError("errors.generic");
-    // D8: keep the chosen predecessor even if its correction lacks detail.
-    // Filtering it out in SQL would silently select an older month or zero.
-    if (row.previous && row.previous.closing_balance_minor == null) throw new FlowError("errors.statementPreviewChanged");
-    // No silent company default if a previously selected receipt is no longer
-    // visible in this snapshot (legacy READ COMMITTED or an unexpected read).
-    if (paymentIds.some(id => row.collectors[id] !== "company" && row.collectors[id] !== "owner_direct")) {
-      throw new FlowError("errors.statementPreviewChanged");
-    }
-    return { previous: row.previous, collectors: row.collectors };
-  } finally {
-    // An SQL error aborts the transaction; its enclosing rollback restores
-    // SET LOCAL ROLE. Never fall back to base on a failed history read.
-    if (usable && authority.authenticated) await client.query("SET LOCAL ROLE authenticated");
+      [orgId,ownerContactId,currency,periodStart,authenticated,paymentIds]));
+  // A changed admission is a refusal, never a spurious first-period zero.
+  if (!row.admitted) throw new FlowError("errors.forbidden");
+  // A login that RLS still filters would read no prior statement (a false
+  // zero) or no correction (a false base fallback, D8). Refuse instead.
+  if (!row.bypass) throw new FlowError("errors.generic");
+  // D8: keep the chosen predecessor even if its correction lacks detail.
+  // Filtering it out in SQL would silently select an older month or zero.
+  if (row.previous && row.previous.closing_balance_minor == null) throw new FlowError("errors.statementPreviewChanged");
+  // No silent company default if a previously selected receipt is no longer
+  // visible in this snapshot (legacy READ COMMITTED or an unexpected read).
+  if (paymentIds.some(id => row.collectors[id] !== "company" && row.collectors[id] !== "owner_direct")) {
+    throw new FlowError("errors.statementPreviewChanged");
   }
+  return { previous: row.previous, collectors: row.collectors };
+}
+
+/** Both the subject and the immediate predecessor must come from a complete
+ * statement scan. The document reader separately checks its own source tables. */
+export async function statementOpeningComparisonRows(client: Client, orgId: string, sessionId: string, ids: string[] | null, periodStart: string | null) {
+  return withStatementOpeningRole(client, orgId, () => client.query<{
+    admitted: boolean; bypass: boolean; id: string | null; prior_id: string | null; subject_doc: Figures | null; prior_doc: Figures | null;
+  }>(
+    `SELECT guard.admitted, guard.bypass, s.id::text, p.id::text AS prior_id,
+            CASE WHEN s.id IS NOT NULL THEN app.statement_document(s.id, 'staff', $2, 'list') END AS subject_doc,
+            CASE WHEN p.id IS NOT NULL THEN app.statement_document(p.id, 'staff', $2, 'list') END AS prior_doc
+       FROM (SELECT coalesce(current_setting('app.active_org_id',true)=$1::uuid::text
+                              AND app.has_role($1::uuid,'{admin,accountant}'::public.org_role[]),false) AS admitted,
+                    NOT row_security_active('public.owner_statements'::regclass) AS bypass) guard
+       LEFT JOIN public.owner_statements s ON guard.admitted AND guard.bypass AND s.org_id=$1 AND s.status='issued'
+        AND ($3::uuid[] IS NULL OR s.id=ANY($3::uuid[]))
+        AND ($4::date IS NULL OR s.period_start=$4::date)
+       LEFT JOIN LATERAL (
+         SELECT p.id FROM public.owner_statements p
+          WHERE p.org_id=s.org_id AND p.owner_contact_id=s.owner_contact_id AND p.currency=s.currency
+            AND p.status='issued' AND p.period_end<s.period_start
+          ORDER BY p.period_end DESC, p.id DESC LIMIT 1
+       ) p ON true
+      ORDER BY s.id`,
+    [orgId, sessionId, ids, periodStart],
+  ));
 }

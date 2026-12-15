@@ -279,6 +279,7 @@ test("MGT-27 / D9: correct November, then December individually, with exact open
   try {
     assert.equal((await monthRow(december, decId))?.openingState, "changed");
     assert.equal((await monthRow(december, decId))?.deliveryResult, undefined);
+    await flag("owner_net_ledger", true);
     await assert.rejects(closeMonth(admin, december, "Direct close submission"), { key: "errors.closeStatementOpeningChanged" });
     assert.equal((await db.query("SELECT 1 FROM month_closes WHERE org_id=$1 AND period_month=$2::date", [ORG_ID, december + "-01"])).rowCount, 0);
   } finally { await flag("owner_net_ledger", true); }
@@ -287,6 +288,26 @@ test("MGT-27 / D9: correct November, then December individually, with exact open
   assert.deepEqual(await statementBase(decId), oldDecember);
   await closeMonth(admin, december, "Correction verified");
   assert.equal((await db.query("SELECT 1 FROM month_closes WHERE org_id=$1 AND period_month=$2::date", [ORG_ID, december + "-01"])).rowCount, 1);
+});
+
+test("MGT-27 / D9: with the ledger off, late November issue marks December changed and permits close", async () => {
+  const f = await fixture(), november = "2098-11", december = "2098-12";
+  await flag("owner_net_ledger", false);
+  try {
+    const decId = await issue(f, december);
+    assert.equal((await statementDetail(admin, decId))?.openingState, "clear");
+    await rent(f, november, "16000");
+    const novId = await issue(f, november);
+    const prior = await statementDetail(admin, novId);
+    const next = await statementDetail(admin, decId);
+    assert.ok(prior && next);
+    assert.notEqual(prior.statement.closing, next.statement.opening);
+    assert.equal(next.openingState, "changed");
+    assert.equal((await statementRoster(admin, december)).find(row => row.id === decId)?.openingState, "changed");
+    await closeMonth(admin, december, "Closing with informational opening notice");
+    assert.equal((await db.query("SELECT 1 FROM month_closes WHERE org_id=$1 AND period_month=$2::date",
+      [ORG_ID, december + "-01"])).rowCount, 1);
+  } finally { await flag("owner_net_ledger", true); }
 });
 
 test("MGT-27 / D8–D9: one incomplete predecessor blocks only its successor, and can be repaired by ledger-only append", async () => {

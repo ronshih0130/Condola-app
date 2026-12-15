@@ -1,8 +1,24 @@
-import { makeT } from "./index";
+export const ownerNetLedgerLabels = {
+  "zh-TW": {
+    i_stmt_correct_redeliver: "更正並重新交付",
+    i_stmt_unavailable: "目前無法載入，請再試一次。",
+    i_stmt_preview_changed: "狀態已變更，請重新整理。",
+    i_stmt_direct_rent: "屋主直收",
+    i_payouts: "公司已匯給屋主",
+  },
+  en: {
+    // TODO(NEEDS-DESIGN): English translations for the approved statement copy.
+    i_stmt_correct_redeliver: "更正並重新交付",
+    i_stmt_unavailable: "目前無法載入，請再試一次。",
+    i_stmt_preview_changed: "狀態已變更，請重新整理。",
+    i_stmt_direct_rent: "Rent paid directly to the owner (shown only)",
+    i_payouts: "Recorded company-to-owner transfers",
+  },
+};
 
 export type OwnerNetLedgerCopy = ReturnType<typeof ownerNetLedgerCopy>;
 export function ownerNetLedgerCopy(locale: string) {
-  const label = makeT(locale === 'zh-TW' ? 'zh-TW' : 'en');
+  const labels = ownerNetLedgerLabels[locale === 'zh-TW' ? 'zh-TW' : 'en'];
   return locale === 'zh-TW' ? {
     title: '淨額帳與報表版本',
     latest: '目前版本',
@@ -14,12 +30,12 @@ export function ownerNetLedgerCopy(locale: string) {
     lines: {
       opening: '期初餘額',
       company_rent: '經管理公司繳款的租金',
-      direct_rent: label("i_stmt_direct_rent"),
+      direct_rent: labels.i_stmt_direct_rent,
       other_income: '水電與其他費用',
       management_fee: '管理費',
       expenses: '代墊與支出',
       prepay_draws: '預付抵用（預留，尚未啟用）',
-      payouts: label("i_payouts"),
+      payouts: labels.i_payouts,
       closing: '期末餘額',
     } as Record<string, string>,
     net: '本期淨額',
@@ -55,12 +71,12 @@ export function ownerNetLedgerCopy(locale: string) {
     lines: {
       opening: 'Opening balance',
       company_rent: 'Rent paid through the management company',
-      direct_rent: label("i_stmt_direct_rent"),
+      direct_rent: labels.i_stmt_direct_rent,
       other_income: 'Utilities and other charges',
       management_fee: 'Management fee',
       expenses: 'Advances and expenses',
       prepay_draws: 'Prepayment used (reserved, not active)',
-      payouts: label("i_payouts"),
+      payouts: labels.i_payouts,
       closing: 'Closing balance',
     } as Record<string, string>,
     net: 'Net for the period',

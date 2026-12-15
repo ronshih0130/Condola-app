@@ -12,7 +12,7 @@ import ts from "typescript";
 import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as billingPreview from "../i18n/billing-preview";
-import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
+import * as ledgerCopy from "../i18n/owner-net-ledger";
 import { buildStatementPdf } from "./pdf-docs";
 import { buildSnapshot } from "./owner-net-ledger-rules";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
@@ -24,10 +24,12 @@ import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
 import * as privacy from "./privacy";
 import { resolveStatements } from "./statement-current";
+import { blocksMonthClose } from "./statement-opening-change";
 import type { Session } from "./types";
 import type { OwnerReportData } from "./owner-report-v3";
 
 const BASE = "1c8b89a37fa297966ede8e461b4df6a2d12e88d5";
+const { ownerNetLedgerCopy } = ledgerCopy;
 const source = (path: string) => readFileSync(path, "utf8");
 const old = (path: string) => execFileSync("git", ["show", `${BASE}:${path}`], { encoding: "utf8" });
 const requireHere = createRequire(import.meta.url);
@@ -561,7 +563,7 @@ for (const locale of ["zh-TW", "en"] as const) {
       currency:"TWD",minorUnit:2,canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null}},
     {statementId:row.id,locale});
     const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
-      "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":{ownerNetLedgerCopy}, "@/server/owner-net-ledger-actions":{}, "@/i18n": i18n,
+      "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":ledgerCopy, "@/server/owner-net-ledger-actions":{},
     });
     const panel = renderToStaticMarkup(<OwnerNetLedgerPanel view={view} locale={locale} negativeLabel={t("owner_owes")} />);
     assert.deepEqual(tableRows(panel),expected);
@@ -861,8 +863,8 @@ test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot 
 
 test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correction form", async () => {
   const panel = compile(source("src/components/owner-net-ledger-panel.tsx"), {
-    "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
-    "@/server/owner-net-ledger-actions": {}, "@/i18n": i18n,
+    "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": ledgerCopy,
+    "@/server/owner-net-ledger-actions": {},
   });
   for (const role of ["admin", "accountant", "manager", "maintenance", null] as const) {
     const session = { ...actor, role, kind: role ? "staff" : "owner" };
@@ -896,11 +898,16 @@ test("STMT-V1b-2: the roster keeps the opening warning separate from the version
   assert.match(html, /Accepted/);
   assert.match(html, /href="\/m\/statements\/s1"/);
   assert.doesNotMatch(html, /<form/);
+  assert.match(html, /href="\/m\/statements\/s1">View/);
+  assert.doesNotMatch(html, /去更正/);
+  const draft = await renderManagerRoster([{ ...row, status: "draft", generated: true }], "en");
+  assert.match(draft, /class="chip ok">Generated/);
+  assert.match(draft, /href="\/m\/statements\/s1">Preview/);
 });
 
 test("STMT-V1b-2: successful delivery replaces the primary; failed delivery retries the same version", () => {
   const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
-    "next/navigation": { useRouter: () => ({}) }, "@/i18n": i18n, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
+    "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": ledgerCopy,
     "@/server/owner-net-ledger-actions": {},
   });
   const baseView = { statementId: row.id, latestVersionId: null, latest: null, canRecord: true, versions: [], deliveries: [] };
@@ -910,24 +917,77 @@ test("STMT-V1b-2: successful delivery replaces the primary; failed delivery retr
   const initial = render({});
   assert.match(initial, /data-testid="stmt-deliver">記錄寄送（模擬）/);
   assert.doesNotMatch(initial, /stmt-correct-redeliver|stmt-delivery-result/);
+  assert.match(initial, /<form[^>]*>.*產生新版本.*<\/form>/);
   const delivered = render({ currentDeliveryResult: "accepted" });
   assert.match(delivered, /data-testid="stmt-correct-redeliver"[^>]*>更正並重新交付/);
+  assert.match(delivered, /class="btn pri" data-testid="stmt-correct-redeliver"/);
   assert.match(delivered, /data-testid="stmt-delivery-result">已送出/);
   assert.doesNotMatch(delivered, /data-testid="stmt-deliver"/);
   assert.match(delivered, /目前只在本機模擬，不會實際寄出。/);
+  assert.doesNotMatch(delivered, /產生新版本/);
   const failed = render({ latestVersionId: "v2", currentDeliveryResult: "bounced" });
   assert.match(failed, /data-testid="stmt-deliver">重試同一筆/);
   assert.match(failed, /data-testid="stmt-delivery-result">退回/);
   assert.doesNotMatch(failed, /stmt-correct-redeliver/);
+  for (const result of ["failed", "bounced"]) {
+    const unsuccessful = render({ latestVersionId: "v2", currentDeliveryResult: result });
+    assert.match(unsuccessful, /<form[^>]*>.*產生新版本.*<\/form>/);
+    assert.match(unsuccessful, /data-testid="stmt-deliver">重試同一筆/);
+  }
   const changed = render({ openingState: "changed" });
   assert.match(changed, /data-testid="stmt-correct-redeliver"[^>]*>更正並重新交付/);
+  assert.match(changed, /產生新版本/);
   const ledgerOnly = render({ deliveries: null });
   assert.match(ledgerOnly, /產生新版本/);
   assert.doesNotMatch(ledgerOnly, /stmt-deliver|stmt-correct-redeliver/);
 });
 
+test("STMT-V1b-2: a paired receipt hit or miss restores authenticated role before the correction returns", async () => {
+  const staff: Session = { ...actor, kind: "staff", role: "admin" };
+  const input = { statementId: "statement", requestId: "request", reason: "Correct figures" };
+  const versionId = "version";
+  const trace: string[] = [];
+  let receipts = [{ eventId: "event", result: "accepted" }];
+  const client = { query: async (sql: string, args?: unknown[]) => {
+    if (sql.includes("FROM public.owner_statements")) return { rows: [{ id: input.statementId, status: "issued" }] };
+    if (sql.includes("app.b014_version_for_request")) {
+      assert.deepEqual(args, [input.statementId, input.requestId]);
+      return { rows: [{ id: versionId, statement_id: input.statementId, reason: input.reason, actor_user_id: staff.userId }] };
+    }
+    if (sql.includes("FROM app.b014_report_delivery_events e")) {
+      assert.deepEqual(args, [staff.orgId, input.statementId, input.requestId, versionId]);
+      assert.match(sql, /v\.request_id=e\.request_id AND v\.actor_user_id=e\.actor_user_id AND v\.created_at=e\.created_at/);
+      assert.match(sql, /app\.has_role\(e\.org_id,'\{admin,accountant\}'::public\.org_role\[\]\) AND e\.actor_user_id=auth\.uid\(\)/);
+      trace.push("receipt");
+      return { rows: receipts };
+    }
+    trace.push(sql);
+    return { rows: [] };
+  } };
+  const { recordStatementVersion } = compile<typeof import("./owner-net-ledger")>(source("src/server/owner-net-ledger.ts"), {
+    "@/server/b017-custom-role-governance": {
+      guardEffectiveSession: async () => staff, assertCustomAuthorityOn: async () => {},
+      withEffectiveAuthority: async (_client: unknown, _session: unknown, _key: string, run: () => Promise<unknown>) => run(),
+    },
+    "./db": { tx: async (_id: string, run: (db: typeof client) => Promise<unknown>) => run(client) },
+    "./perms": { can: () => true }, "./repair-rules": { isUuid: () => true },
+    "./statement-current": {}, "./statement-calculation": {}, "./statement-version-detail": {},
+    "./owner-transfer-period-lock": { lockOwnerTransferPeriod: async () => {}, currentOwnerTransferStaff: async () => true },
+    "./notification-event-producers": {}, "./report-delivery-adapter": {}, "./owner-net-ledger-flags": {},
+    "./statement-delivery": { statementDeliveryEnabledOn: async () => true },
+  });
+  const replay = () => recordStatementVersion(staff, input, { expectedVersionId: null });
+  assert.deepEqual(await replay(), { state: "recorded", versionId, eventId: "event", result: "accepted" });
+  const expected = ["SET LOCAL ROLE NONE", "receipt", "SET LOCAL ROLE authenticated"];
+  assert.deepEqual(trace.splice(0), expected);
+  receipts = [];
+  assert.deepEqual(await replay(), { state: "unavailable" });
+  assert.deepEqual(trace, expected);
+});
+
 test("STMT-V1b-2: month close renders a link for each blocked opening and disables submission", async () => {
   let checks = new Map([["changed", "changed"], ["incomplete", "unavailable"], ["valid", "clear"]]);
+  let ledgerEnabled = true;
   const Page = compile<StatementPage>(source("src/app/m/close/page.tsx"), {
     ...listMocks,
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "accountant" }) },
@@ -937,7 +997,8 @@ test("STMT-V1b-2: month close renders a link for each blocked opening and disabl
     "@/server/org-guard": { requireOrgScope: () => ({ orgId: actor.orgId }) },
     "@/server/utility-reconciliation": { utilityReconciliation: async () => null },
     "@/i18n/billing-preview": billingPreview, "@/server/format": format,
-    "@/server/statement-opening-change": { canInspectStatementOpenings: () => true, openingChecksOn: async (_client: unknown, _session: unknown, scope: unknown) => {
+    "@/server/owner-net-ledger-flags": { ownerNetLedgerEnabled: async () => ledgerEnabled },
+    "@/server/statement-opening-change": { blocksMonthClose, canInspectStatementOpenings: () => true, openingChecksOn: async (_client: unknown, _session: unknown, scope: unknown) => {
       assert.deepEqual(scope, { month: "2026-10" });
       return checks;
     } },
@@ -951,4 +1012,10 @@ test("STMT-V1b-2: month close renders a link for each blocked opening and disabl
   assert.match(html, /data-testid="close-month-submit" disabled/);
   checks = new Map([["valid", "clear"]]);
   assert.doesNotMatch(await render(), /close-stmt-opening|data-testid="close-month-submit" disabled/);
+  checks = new Map([["changed", "changed"]]);
+  assert.match(await render(), /data-testid="close-month-submit" disabled/);
+  ledgerEnabled = false;
+  const informational = await render();
+  assert.match(informational, /data-testid="close-stmt-opening-changed"[^>]*>10 月月報的期初已變動，請更正並重新交付。/);
+  assert.doesNotMatch(informational, /data-testid="close-month-submit" disabled/);
 });

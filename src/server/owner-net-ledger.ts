@@ -108,8 +108,10 @@ async function deliverOn(client: Client, input: ReportDeliveryInput) {
 }
 
 /** Only the admitted correction transaction can request this exact receipt.
- * B014's public reader omits the request key. The identical transaction
- * timestamp distinguishes a paired write from a subsequent standalone send. */
+ * The staff delivery reader omits the delivery request ID and the version
+ * lookup exposes only the version's request ID. A read-only exact match needs
+ * this local role switch until a gated receipt lookup exists. The matching
+ * transaction timestamp excludes a later standalone send using the same key. */
 async function pairedReceiptOn(client: Client, session: Session, input: RecordStatementVersionInput, versionId: string) {
   await client.query("SET LOCAL ROLE NONE");
   const { rows } = await client.query<{eventId: string; result: ReportDeliveryResult}>(

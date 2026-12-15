@@ -65,6 +65,7 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
       </p>
       {detail.openingState === "changed" && <p role="alert" lang="zh-TW" data-testid="stmt-opening-lead">
         {t("i_stmt_opening_lead", { month: Number(row.period_start.slice(5, 7)) })}
+        {ledger?.canRecord && <> <Link className="btn" href="#statement-correction">{t("i_stmt_go_correct")}</Link></>}
       </p>}
       {detail.openingState === "unavailable" && <p role="alert" lang="zh-TW">{t("i_stmt_unavailable")}</p>}
       <StatementDocument

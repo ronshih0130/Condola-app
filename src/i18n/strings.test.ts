@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { dictionary } from "./index";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -13,9 +14,7 @@ function read(path: string) {
 }
 
 function catalog(kind: "app" | "prototype", locale: (typeof locales)[number]) {
-  const path =
-    kind === "app" ? join(root, "src/i18n", `${locale}.json`) : join(root, "design/strings", `${locale}.json`);
-  return JSON.parse(read(path)) as Record<string, string>;
+  return kind === "app" ? dictionary(locale) : JSON.parse(read(join(root, "design/strings", `${locale}.json`))) as Record<string, string>;
 }
 
 const SKIP_DIRS = new Set([

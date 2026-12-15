@@ -1,12 +1,13 @@
 import en from "./en.json";
 import zh from "./zh-TW.json";
+import { ownerNetLedgerLabels } from "./owner-net-ledger";
 
 export type Locale = "zh-TW" | "en";
 export type Dict = Record<string, string>;
 
 const dictionaries: Record<Locale, Dict> = {
-  "zh-TW": zh,
-  en,
+  "zh-TW": { ...zh, ...ownerNetLedgerLabels["zh-TW"] },
+  en: { ...en, ...ownerNetLedgerLabels.en },
 };
 
 export function isLocale(value: string | undefined | null): value is Locale {

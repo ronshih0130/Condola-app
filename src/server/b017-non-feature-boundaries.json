@@ -882,7 +882,7 @@
     "sha256": "d8f7e7279614def2443c52c391c630ecebef76231abfe03b9fc6568418567554"
   },
   "src/server/statement-opening-change.ts#openingChecksOn": {
-    "reason": "Internal: D9 caller-owned staff transaction. The caller guards statement viewing or month close. Reads issued statements in the pinned organization through the session-scoped accounting document and returns per-statement opening states.",
-    "sha256": "c288a69ad3fce855a2bd9e35ea1cb9ced1d0b93652ce5a66395051af84bb1e76"
+    "reason": "Internal: D9 caller-owned staff transaction. The caller guards statement viewing or month close. An admitted, RLS-checked scan finds issued statements and predecessors in the pinned organization. The session-scoped accounting document supplies their figures.",
+    "sha256": "b6c895ad69c8f7560fdff5d58396f5af7335a64a650c7d29f9fdae331b05556d"
   }
 }

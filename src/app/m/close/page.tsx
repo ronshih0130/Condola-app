@@ -11,7 +11,8 @@ import { requireOrgScope } from "@/server/org-guard";
 import { utilityReconciliation } from "@/server/utility-reconciliation";
 import { billingPreviewCopy } from "@/i18n/billing-preview";
 import { statementSignedMoney } from "@/server/format";
-import { canInspectStatementOpenings, openingChecksOn } from "@/server/statement-opening-change";
+import { blocksMonthClose, canInspectStatementOpenings, openingChecksOn } from "@/server/statement-opening-change";
+import { ownerNetLedgerEnabled } from "@/server/owner-net-ledger-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -29,8 +30,9 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
       `SELECT max(period_month)::text AS period_month FROM month_closes WHERE org_id = $1`,
       [session.orgId],
     );
-    const openings = await openingChecksOn(client, session, { month });
-    return { closed, blocked: [...openings].filter(([, state]) => state !== "clear") };
+    const openings = [...await openingChecksOn(client, session, { month })].filter(([, state]) => state !== "clear");
+    const ledgerEnabled = openings.some(([, state]) => state === "changed") && await ownerNetLedgerEnabled(client, session.orgId);
+    return { closed, openings, blocked: openings.some(([, state]) => blocksMonthClose(state, ledgerEnabled)) };
   },
     requireOrgScope(session),
     { isolation: "repeatable read", readOnly: true },
@@ -48,10 +50,10 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
         <p className="small">{copy.billCaveat}</p>
         {utility.length === 0 ? <p>{copy.empty}</p> : <ul>{utility.map((row) => <li key={row.id}><strong>{row.property} · {row.unit}</strong> ({row.start} – {row.end}, {row.status}) {row.reconciliation ? <dl>{([[copy.storedBill,row.reconciliation.bill],[copy.tenant,row.reconciliation.tenant],[copy.owner,row.reconciliation.owner],[copy.publicPower,row.reconciliation.publicAmount],[copy.gap,row.reconciliation.gap],[copy.remainder,row.reconciliation.remainder],[copy.discrepancy,row.reconciliation.difference]] as const).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{statementSignedMoney(value,row.currency,session.locale)}</dd></div>)}</dl> : <p role="alert">{copy.unknown}</p>}</li>)}</ul>}
       </section> : monthPicker}
-      {(!closeState || (!inspectOpenings && closeState.blocked.length > 0)) && <p role="alert" lang="zh-TW">{t("i_stmt_unavailable")}</p>}
-      {inspectOpenings && closeState && closeState.blocked.length > 0 && (
+      {(!closeState || (!inspectOpenings && closeState.blocked)) && <p role="alert" lang="zh-TW">{t("i_stmt_unavailable")}</p>}
+      {inspectOpenings && closeState && closeState.openings.length > 0 && (
         <ul>
-          {closeState.blocked.map(([id, state]) => <li key={id} data-testid={`close-stmt-opening-${id}`} lang="zh-TW">
+          {closeState.openings.map(([id, state]) => <li key={id} data-testid={`close-stmt-opening-${id}`} lang="zh-TW">
             {state === "changed" ? t("i_stmt_opening_lead", { month: Number(month.slice(5)) }) : t("i_stmt_unavailable")}{" "}
             <Link className="btn" href={`/m/statements/${id}`}>{t("i_stmt_go_correct")}</Link>
           </li>)}
@@ -69,7 +71,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
           <label className="f">{t("i_note")}</label>
           <input className="inp" name="note" />
         </div>
-        <button className="btn pri" type="submit" data-testid="close-month-submit" disabled={!closeState || closeState.blocked.length > 0}>
+        <button className="btn pri" type="submit" data-testid="close-month-submit" disabled={!closeState || closeState.blocked}>
           {t("i_close_month")}
         </button>
       </form>
