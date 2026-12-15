@@ -159,7 +159,7 @@ function sections(html:string) {
 function textParts(html:string) {
   return html.split(/<[^>]*>/).map(text=>text.replace(/\s+/g," ").trim()).filter(Boolean);
 }
-// Spec-Change: MGT-173 — room_invite OFF restores the complete pre-MGT-173 parity assertions.
+// Spec-Change: MGT-173 — an absent room projection (archived; before R41 also room_invite OFF) restores the complete pre-MGT-173 parity assertions.
 test("v3 replaces archive entries while preserving real audit, forms and section inventory for every role",async()=>{
   for(const locale of ["zh-TW","en"] as const)for(const role of ["admin","manager","accountant"] as const)for(const archived of [false,true]){
     const s={...session,role,locale};

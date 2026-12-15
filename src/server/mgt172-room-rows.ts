@@ -33,13 +33,12 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   const manage = session.kind === "staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"leases.edit") && data.canInvite;
   const roomInviteOn = manage && await roomInviteEnabledForOrg(session.orgId);
   // R41 B-040 fallback: with room_invite_v1 OFF, the invite place keeps the legacy table's
-  // existing unit_line_invite links, behind the same readers and permission check.
+  // existing unit_line_invite links on every row (leased rows too), behind the same readers and permission check.
   const b040Invites = new Map<string,string>();
   if (manage && !roomInviteOn && await staffInviteVisible(session)) {
-    const open = data.rows.filter(row=>!row.leaseStatus);
-    const wholes = open.filter(row=>row.kind==="whole_unit");
+    const wholes = data.rows.filter(row=>row.kind==="whole_unit");
     if (wholes.length) for (const entry of await staffInviteEntries(session,wholes)) b040Invites.set(entry.rowId,staffInvitePath(entry.unitId));
-    const rooms = open.filter(row=>row.kind==="room");
+    const rooms = data.rows.filter(row=>row.kind==="room");
     if (rooms.length) for (const entry of await staffRoomInviteEntries(session,rooms)) b040Invites.set(entry.rowId,staffRoomInvitePath(entry.roomId));
   }
   const tenantPageReady=manage && session.locale==="zh-TW" && await tenantOverviewEnabledForOrg(session.orgId);

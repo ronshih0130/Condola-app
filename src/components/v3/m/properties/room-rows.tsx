@@ -37,6 +37,8 @@ export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Loc
       const {status,canonical}=mgt172RoomStatus(row,locale);
       const bill=row.rent?.status;
       const tone=bill==="paid"?"ok":bill==="reported"?"warn":bill==="overdue"?"danger":"info";
+      // R41: room_invite_v1 OFF only. Leased rows keep their tenant entry and add the B-040 link after it.
+      const b040=(className?:string)=>row.b040InviteHref ? <a className={className} href={row.b040InviteHref} data-testid="mgt172-b040-invite" aria-label={`${row.place} ${p.invite}`}>{p.invite}</a> : null;
       return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id !== groups[data.rows[index-1]?.id]?.id && <p className="v3-property-group">{groups[row.id].label}</p>}<div className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>
         <strong data-testid="mgt172-room-label">{row.label}</strong>
         <div className="mgt172-room-state" data-testid="mgt172-room-status">
@@ -56,7 +58,8 @@ export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Loc
             {row.tenantHref ? <Link href={row.tenantHref} data-testid="mgt172-tenant-link">{t("s_74f19b0")}</Link>
               : row.invite?.state === "pending" || row.leaseStatus ? <span>{t("s_74f19b0")}</span>
               : row.inviteAvailable ? <RoomInvitePanel targetId={row.id} place={row.place} locale={locale} callingCode={row.callingCode} onQueued={maskedEmail => setToast({id: Date.now(), text: c.inviteSent.replace("{email}", maskedEmail)})}/>
-              : row.b040InviteHref ? <a className="btn" href={row.b040InviteHref} data-testid="mgt172-b040-invite" aria-label={`${row.place} ${p.invite}`}>{p.invite}</a> : <span>—</span>}
+              : b040("btn") ?? <span>—</span>}
+            {row.b040InviteHref && (row.tenantHref || row.invite?.state === "pending" || row.leaseStatus) ? <> {b040()}</> : null}
           </div>
         </>}
       </div></React.Fragment>;
