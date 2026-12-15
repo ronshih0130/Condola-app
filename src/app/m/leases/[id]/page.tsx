@@ -103,6 +103,8 @@ export default async function LeasePage({
     else if(outcome==="link" && link) createInviteBanner={state:"link",contactId:link.contactId};
     else if(outcome==="notified") createInviteBanner={state:"notified"};
   }
+  // Audit LP-4 and PLT-58-AC7, Brand 3.0 only: no signing gate on a signed lease; an absent phone is 「—」.
+  const v3Gaps = await brandV3EnabledForOrg(session.orgId).catch(() => false);
   const reviewer = canReviewId(session);
   const idCheck = reviewer ? await loadLeaseIdCheck(session, id) : null;
   if (idCheck?.uploadedAt) idCheck.uploadedAt = taipeiStamp(new Date(idCheck.uploadedAt));
@@ -226,7 +228,7 @@ export default async function LeasePage({
           </div>
           <div className="card pad">
             <h3>{displaySampleName(lease.tenant)}</h3>
-            <p data-testid="tenant-phone">{lease.phone || "•••"}</p>
+            <p data-testid="tenant-phone">{lease.phone || (v3Gaps ? "—" : "•••")}</p>
             <p className="small muted">{lease.email}</p>
             {showDemoLineCopy(session.environment) && lease.line_user_id ? <p data-testid="tenant-line-id">{lease.line_user_id}</p> : null}
             {canInvite && tenantCards ? (
@@ -266,7 +268,7 @@ export default async function LeasePage({
               </p>
             ) : null}
           </div>
-          {reviewer && idCheck ? <IdvCard check={idCheck} toast={idvToast} /> : null}
+          {reviewer && idCheck ? <IdvCard check={idCheck} toast={idvToast} signingClosed={v3Gaps && lease.status !== "draft" && lease.status !== "pending_signature"} /> : null}
           {!reviewer ? (
             <div className="card pad" id="idvNoAccess" data-testid="idv-no-access">
               <h3>{t("idv_mgr_h")}</h3>

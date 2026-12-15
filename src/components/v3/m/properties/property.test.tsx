@@ -97,7 +97,7 @@ async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query
   const AuditHistory=auditComponent(s,query);
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
-    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
+    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined,readPropertyLeaseRents:async()=>undefined},
     "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
     "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>ready},
@@ -284,7 +284,7 @@ test("v3 wrapper wires the existing reader/actions and preserves action error qu
   const query={error:"forbidden",created:"1",audit:"previous cursor"};
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
-    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
+    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined,readPropertyLeaseRents:async()=>undefined},
     "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
     "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>data},

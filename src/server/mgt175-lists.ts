@@ -34,6 +34,7 @@ import { tenantOverviewEnabledForOrg } from "./b3-tenant-one";
 import { missingPropertyItems } from "../components/v3/m/properties/overview-rules";
 import { propertyListTurn, leaseListTurn, roomListTurn, tenantListTurn, type Turn } from "../components/v3/m/lists/rules";
 import type { Mgt172Room } from "../components/v3/m/properties/room-rows";
+import { mgt172ListPrice, mgt172RoomPlace } from "../components/v3/m/properties/room-row-rules";
 import type { Session } from "./types";
 
 // AC7: one bounded organisation snapshot, not a record-page reader loop. The
@@ -116,9 +117,12 @@ function roomModel(f:RoomFact,o:Options,callingCode:string|undefined,tenantReady
   const people=f.people??[];
   const tenantHref=people.length>1 ? `/m/leases/${f.leaseId}#tenant-invite` : people[0] ? `/m/tenants/${people[0].id}`
     : invite && (invite.state==="joined"||tenantReady) ? `/m/tenants/${invite.contactId}`:undefined;
-  return {id:f.id,label:f.label||f.unitLabel,place:[f.propertyName,f.unitLabel,f.label].filter(Boolean).join(" "),leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,
+  // PLT-58-AC7: without a lease the amount is the list price; an unpriced (0) room shows 「—」.
+  const rent=f.leaseId ? f.rent : mgt172ListPrice(f.rent) ?? null;
+  return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,
+    ...(f.leaseId && f.endDate ? {endDate:f.endDate}:{}),
     ...(callingCode?{callingCode}:{}),tenantHref,personName:people[0]?.name,invite,inviteAvailable:o.invites && !f.leaseStatus && !f.invites?.length,
-    ...(o.money && f.rent!==null ? {rent:{amount:f.rent,currency:f.currency,status:f.leaseStatus==="active"?billStatus(f.bill,o.reports):null,dueDate:f.bill?.dueDate}}:{})};
+    ...(o.money && rent!==null ? {rent:{amount:rent,currency:f.currency,status:f.leaseStatus==="active"?billStatus(f.bill,o.reports):null,dueDate:f.bill?.dueDate}}:{})};
 }
 function projectRooms(facts:RoomFact[],o:Options,kind:ListKind,callingCode:string|undefined,tenantReady:boolean):ListRow[] {
   if (kind==="units") return facts.filter(f=>f.id).map(f=>{
@@ -133,7 +137,8 @@ function projectRooms(facts:RoomFact[],o:Options,kind:ListKind,callingCode:strin
       ...(f.failed?[{kind:"inviteFailed" as const,roomId:f.id}]:[]),
       ...(renewalNeedsIntent(f.renewal)?[{kind:"renewal" as const,roomId:f.id,date:f.endDate??undefined}]:[]),
     ]);
-    const missing=missingPropertyItems(rows,id,head.moneyMissing,!head.owner,head.propertyAddressReady===true).length;
+    // Same facts as the property page: the shown owner and the shown address (MGT-173-AC3, audit P-4).
+    const missing=missingPropertyItems(rows,id,head.moneyMissing,!head.owner,head.address!=="").length;
     const status=propertyListTurn(rows,projection,extra,missing);
     return {id,name:head.propertyName,place:head.address,owner:head.owner,occupied:rows.filter(r=>r.leaseStatus==="active").length,rooms:rows.length,turn:status.turn,status:status.urgency?.kind??(status.vacant?"vacant":status.turn==="waiting"?(projection.rows.some(r=>r.invite?.state==="pending")?"invited":"pending_signature"):"occupied")};
   });

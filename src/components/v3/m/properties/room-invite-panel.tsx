@@ -6,7 +6,6 @@ import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { staffInviteCopy } from "../../../../i18n/staff-invite";
 import { errorText } from "../../../../i18n/errors";
 import { PhoneField } from "../../../phone-field";
-import { Button } from "../../kit/button";
 import { actionMgt172RoomInvite } from "../../../../server/mgt172-actions";
 import { startPortalCopy } from "../../../../lib/portal-copy";
 import { inviteQrSvg } from "../../../../lib/staff-invite-qr";
@@ -31,11 +30,11 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
       {result ? <>
         <h2 data-testid="mgt172-invite-created">{c.inviteCreated}</h2>
         <p>{c.linkSentence.replace("{name}", result.name)}</p>
-        <Button variant="outline" data-testid="mgt172-room-copy" onClick={() => void startPortalCopy(Promise.resolve(result.url), navigator.clipboard ?? {}).then(outcome => {setCopied(outcome.ok);setCopyFailed(!outcome.ok);})}>{copied ? c.copied : invite.text("copy")}</Button>
+        <button type="button" className="btn" data-testid="mgt172-room-copy" onClick={() => void startPortalCopy(Promise.resolve(result.url), navigator.clipboard ?? {}).then(outcome => {setCopied(outcome.ok);setCopyFailed(!outcome.ok);})}>{copied ? c.copied : invite.text("copy")}</button>
         {copyFailed && <input className="inp" readOnly value={result.url} aria-label={invite.text("copy")} onFocus={event=>event.currentTarget.select()} data-testid="mgt172-room-copy-fallback"/>}
-        <Button variant="text" data-testid="mgt172-room-qr" onClick={() => setQr(!qr)}>{c.qrCode}</Button>
+        <button type="button" className="btn" data-testid="mgt172-room-qr" onClick={() => setQr(!qr)}>{c.qrCode}</button>
         {qr && <div className="v3-invite-qr" data-testid="mgt172-room-qr-image" dangerouslySetInnerHTML={{__html:inviteQrSvg(result.url)}} />}
-        <Button data-testid="mgt172-room-done" onClick={close}>{t("s_7ec846c")}</Button>
+        <button type="button" className="btn pri" data-testid="mgt172-room-done" onClick={close}>{t("s_7ec846c")}</button>
       </> : <>
         <h2>{invite.text("title", {place})}</h2>
         <form data-testid="mgt172-room-invite-form" onSubmit={async event => {
@@ -61,8 +60,12 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
           <label className="f" htmlFor={`mgt172-email-${targetId}${instance}`}>Email</label>
           <input id={`mgt172-email-${targetId}${instance}`} type="email" className="inp" name="tenantEmail" data-testid="mgt172-room-email"/>
           {error && <p role="alert" data-testid="mgt172-room-error">{error}</p>}
-          <Button type="submit" busy={pending} block data-testid="mgt172-room-send">{c.sendInvite}</Button>
-          <Button variant="text" disabled={pending} onClick={close} data-testid="mgt172-room-cancel">{t("s_d94a8ea")}</Button>
+          {/* R40-INVITE: solid 「送出邀請」 and an outline 取消, with the app's existing button classes
+              (theme.css keeps .btn.pri solid inside a dialog); the kit stylesheet is not on these pages. */}
+          <div className="v3-invite-dialog-actions">
+            <button type="button" className="btn" disabled={pending} onClick={close} data-testid="mgt172-room-cancel">{t("s_d94a8ea")}</button>
+            <button type="submit" className="btn pri" disabled={pending} aria-busy={pending || undefined} data-testid="mgt172-room-send">{c.sendInvite}</button>
+          </div>
         </form>
       </>}
     </dialog>

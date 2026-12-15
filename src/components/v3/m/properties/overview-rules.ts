@@ -50,15 +50,18 @@ export function propertyUrgency(rows: PropertyRoom[], projection: Mgt172Rooms | 
 }
 
 export type MissingItem = { key: "roomType" | "address" | "owner" | "money"; href: string };
+// MGT-173-AC3 「only what is not done」, judged on what the page shows (audit P-4, principle 6):
+// 補屋主 only when 物件資料 has no owner; 補地址／樓層 only when the shown address is empty or a
+// 戶 has no 樓層. Without the floor fact (older callers) a row's combined address check stands.
 export function missingPropertyItems(rows: PropertyRoom[], id: string, moneyMissing: boolean, ownerMissing: boolean, propertyAddressPresent: boolean): MissingItem[] {
   const edit = `/m/properties/${encodeURIComponent(id)}/edit`;
   const space = (row: PropertyRoom) => `/m/units/${row.kind === "room" ? "room" : "whole"}/${encodeURIComponent(row.id)}`;
   const room = rows.find(row => row.pending.includes("roomType"));
-  const address = rows.find(row => row.pending.includes("address"));
+  const floor = rows.find(row => row.floorReady === false || (row.floorReady === undefined && row.pending.includes("address")));
   return [
     ...(room ? [{key:"roomType" as const, href:space(room)}] : []),
-    ...(address || !propertyAddressPresent ? [{key:"address" as const, href:address && (address.propertyAddressReady ?? propertyAddressPresent) ? space(address) : edit}] : []),
-    ...(ownerMissing || rows.some(row => row.pending.includes("owner")) ? [{key:"owner" as const,href:edit}] : []),
+    ...(floor || !propertyAddressPresent ? [{key:"address" as const, href:floor && propertyAddressPresent && (floor.floorReady === false || (floor.propertyAddressReady ?? true)) ? space(floor) : edit}] : []),
+    ...(ownerMissing ? [{key:"owner" as const,href:edit}] : []),
     ...(moneyMissing ? [{key:"money" as const,href:`/m/properties/${encodeURIComponent(id)}/financial`}] : []),
   ];
 }

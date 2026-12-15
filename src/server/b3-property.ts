@@ -35,6 +35,7 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
  (nullif(btrim(p.address->>'city'),'') IS NOT NULL
    AND coalesce(nullif(btrim(p.address->>'street'),''),nullif(btrim(p.address->>'line'),''),nullif(btrim(p.address->>'house_number'),'')) IS NOT NULL
    AND nullif(btrim(t.floor),'') IS NOT NULL) AS "addressReady",
+ nullif(btrim(t.floor),'') IS NOT NULL AS "floorReady",
  EXISTS (SELECT 1 FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
    WHERE po.org_id=$1 AND po.property_id=p.id AND po.is_primary AND c.archived_at IS NULL
    AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date)) AS "ownerReady",

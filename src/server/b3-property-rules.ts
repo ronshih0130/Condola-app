@@ -9,6 +9,8 @@ export type PropertyRoomFacts = {
   leaseStatus: "active" | "pending_signature" | "draft" | null;
   // MGT-173: read-only metadata for the existing target, never a new lease selection.
   leaseId?: string | null; endDate?: string | null; renewalStatus?: string | null; propertyAddressReady?: boolean;
+  /** The target's 樓層 alone (addressReady also needs the structured property address). */
+  floorReady?: boolean;
 };
 export function propertyRoomState(facts: PropertyRoomFacts) {
   const tasks: { key: PropertyTask; ready: boolean | null }[] = [
