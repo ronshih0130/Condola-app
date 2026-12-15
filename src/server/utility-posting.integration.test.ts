@@ -11,6 +11,7 @@ import type { Session } from "./types";
 import { allocateUtilityMinor, meterUsageKwh, spreadCommonMilli, utilityLineDescription } from "./utility-post";
 import { BILL_GAP_DESCRIPTION, PUBLIC_ELECTRICITY_DESCRIPTION, VACANT_ELECTRICITY_DESCRIPTION } from "./utility-expense";
 import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtilityRun, utilityRunDetail, voidUtilityRun } from "./utility-posting";
+import { cloneTestDatabase } from "./test-database-clone";
 import { insertTestAuthSession } from "./test-auth-session";
 
 const admin: Session = {
@@ -80,9 +81,8 @@ function form(fields: Record<string, string>) {
 test("a confirmed 電費 run posts, reposts, voids, and stays inside the firm", async () => {
   const stamp = Date.now().toString(36);
   const period = currentUtilityPeriod();
-  const propertyIds: string[] = [];
-  const userIds: string[] = [];
-  let importId: string | null = null;
+  // Issued CALC-S1 history is immutable. Dispose the clone with its original rows.
+  const clone = await cloneTestDatabase();
   try {
     const created = await createProperty(admin, {
       name: `電費物件 ${stamp}`,
@@ -103,7 +103,6 @@ test("a confirmed 電費 run posts, reposts, voids, and stays inside the firm", 
         { label: "B", roomType: "suite", baseRentMajor: 8000 },
       ],
     });
-    propertyIds.push(created.propertyId);
     assert.equal(created.roomIds.length, 2);
     const [roomA, roomB] = created.roomIds;
 
@@ -131,7 +130,6 @@ test("a confirmed 電費 run posts, reposts, voids, and stays inside the firm", 
       admin,
       form({ ...leaseFields, roomId: roomB, tenantName: "乙租客", tenantEmail: `b.util.${stamp}@example.com`, rent: "8000" }),
     );
-    userIds.push(leaseA.tenantUserId, leaseB.tenantUserId);
     await activateLease(leaseA.leaseId);
     await activateLease(leaseB.leaseId);
 
@@ -675,15 +673,14 @@ test("a confirmed 電費 run posts, reposts, voids, and stays inside the firm", 
     assert.equal(Number(linked.rows[0]?.n) >= 1, true);
 
     const csv = `date,amount,last5,memo\n${taipeiToday()},10002,24680,電費${stamp}`;
-    const imported = await importBankCsv(admin, csv);
-    importId = imported.importId;
+    await importBankCsv(admin, csv);
     const match = await query<{ n: string }>(
       `SELECT count(*)::text AS n FROM bank_match_suggestions WHERE payment_id = $1`,
       [paid.paymentId],
     );
     assert.equal(Number(match.rows[0].n) >= 1, true);
   } finally {
-    await cleanupFixture({ propertyIds, userIds, importId, stamp });
+    await clone.cleanup();
   }
 });
 
@@ -1213,8 +1210,8 @@ test("a void run with a blank reason fails a validated check and passes after ba
 test("vacant rooms are an owner expense, and the board lists them without a signed lease", async () => {
   const stamp = `vac${Date.now().toString(36)}`;
   const period = currentUtilityPeriod();
-  const propertyIds: string[] = [];
-  const userIds: string[] = [];
+  // Issued CALC-S1 history is immutable. Dispose the clone with its original rows.
+  const clone = await cloneTestDatabase();
   try {
     const created = await createProperty(admin, {
       name: `空房電費 ${stamp}`,
@@ -1232,11 +1229,10 @@ test("vacant rooms are an owner expense, and the board lists them without a sign
       rentalMode: "by_room",
       rooms: ["A", "B", "C", "D", "E", "F", "G", "H"].map((label) => ({ label, roomType: "suite", baseRentMajor: 8000 })),
     });
-    propertyIds.push(created.propertyId);
     assert.equal(created.roomIds.length, 8);
     for (let index = 0; index < 6; index += 1) {
       const label = "ABCDEF"[index];
-      const lease = await createLeaseFromForm(
+      await createLeaseFromForm(
         admin,
         form({
           tenantName: `租客${label}`,
@@ -1257,7 +1253,6 @@ test("vacant rooms are an owner expense, and the board lists them without a sign
           roomId: created.roomIds[index],
         }),
       );
-      userIds.push(lease.tenantUserId);
     }
     const leaseStatus = await query<{ status: string }>(
       `SELECT status::text FROM leases WHERE property_id = $1`,
@@ -1314,7 +1309,11 @@ test("vacant rooms are an owner expense, and the board lists them without a sign
     );
     assert.equal(statementLine.rows.length, 1);
     assert.equal(statementLine.rows[0]?.description, VACANT_ELECTRICITY_DESCRIPTION);
-    assert.equal(statementLine.rows[0]?.amount, "200000");
+    // Spec-Change: CALC-S1. Without rent the full vacant charge remains open.
+    assert.equal(statementLine.rows[0]?.amount, "0");
+    const vacant = await query(`SELECT assessed_minor, applied_minor, open_minor FROM app.owner_statement_offsets
+      WHERE org_id=$1 AND statement_id=$2 AND expense_id IS NOT NULL`,[ORG_ID,statement.statementId]);
+    assert.deepEqual(vacant.rows,[{assessed_minor:"200000",applied_minor:"0",open_minor:"200000"}]);
 
     const meters = await createProperty(admin, {
       name: `度數電費 ${stamp}`,
@@ -1335,9 +1334,8 @@ test("vacant rooms are an owner expense, and the board lists them without a sign
         { label: "B", roomType: "suite", baseRentMajor: 8000 },
       ],
     });
-    propertyIds.push(meters.propertyId);
     const [roomA, roomB] = meters.roomIds;
-    const occupied = await createLeaseFromForm(
+    await createLeaseFromForm(
       admin,
       form({
         tenantName: "度數租客",
@@ -1358,7 +1356,6 @@ test("vacant rooms are an owner expense, and the board lists them without a sign
         roomId: roomA,
       }),
     );
-    userIds.push(occupied.tenantUserId);
     await query(`UPDATE rooms SET electricity_method = 'by_reading', rate_per_kwh = 4 WHERE id = ANY($1::uuid[])`, [[roomA, roomB]]);
     const unitId = (await query<{ id: string }>(`SELECT unit_id::text AS id FROM rooms WHERE id = $1`, [roomA])).rows[0].id;
     const earlier = monthBounds(addDays(period.start, -1).slice(0, 7));
@@ -1437,15 +1434,15 @@ test("vacant rooms are an owner expense, and the board lists them without a sign
     );
     assert.equal(voided.rows[0]?.n, "0");
   } finally {
-    await cleanupFixture({ propertyIds, userIds, importId: null, stamp });
+    await clone.cleanup();
   }
 });
 
 test("公共用電 and 電費（帳單差額） are separate owner lines, including a negative gap", async () => {
   const stamp = Date.now().toString(36);
   const period = currentUtilityPeriod();
-  const propertyIds: string[] = [];
-  const userIds: string[] = [];
+  // Issued CALC-S1 history is immutable. Dispose the clone with its original rows.
+  const clone = await cloneTestDatabase();
   try {
     const created = await createProperty(admin, {
       name: `公共電費 ${stamp}`,
@@ -1466,9 +1463,8 @@ test("公共用電 and 電費（帳單差額） are separate owner lines, includ
         { label: "B", roomType: "suite", baseRentMajor: 8000 },
       ],
     });
-    propertyIds.push(created.propertyId);
     const [roomA, roomB] = created.roomIds;
-    const lease = await createLeaseFromForm(
+    await createLeaseFromForm(
       admin,
       form({
         tenantName: "公共租客",
@@ -1489,7 +1485,6 @@ test("公共用電 and 電費（帳單差額） are separate owner lines, includ
         roomId: roomA,
       }),
     );
-    userIds.push(lease.tenantUserId);
     await query(`UPDATE rooms SET electricity_method = 'submeter', rate_per_kwh = 5 WHERE id = ANY($1::uuid[])`, [[roomA, roomB]]);
     const unitId = (await query<{ id: string }>(`SELECT unit_id::text AS id FROM rooms WHERE id = $1`, [roomA])).rows[0].id;
     const input = {
@@ -1515,9 +1510,9 @@ test("公共用電 and 電費（帳單差額） are separate owner lines, includ
     assert.equal(detail?.lines.find((line) => line.room_id === roomA)?.bearer, "owner");
     assert.equal(detail?.lines.find((line) => line.room_id === roomA)?.amount, "50000");
     await confirmUtilityRun(admin, prepared.runId);
-    const expenses = await query<{ description: string; amount: string }>(
-      `SELECT description, amount_minor::text AS amount
-         FROM expenses WHERE property_id = $1 AND status <> 'void'`,
+    const expenses = await query<{ id: string; description: string; amount: string }>(
+      `SELECT id::text, description, amount_minor::text AS amount
+         FROM expenses WHERE property_id = $1 AND status <> 'void' ORDER BY incurred_on, id`,
       [created.propertyId],
     );
     const expenseByDescription = Object.fromEntries(expenses.rows.map((row) => [row.description, row.amount]));
@@ -1537,11 +1532,27 @@ test("公共用電 and 電費（帳單差額） are separate owner lines, includ
     );
     const lineByDescription = Object.fromEntries(lines.rows.map((row) => [row.description, row.amount]));
     assert.equal(lines.rows.length, 3);
-    assert.equal(lineByDescription[PUBLIC_ELECTRICITY_DESCRIPTION], "5000");
-    assert.equal(lineByDescription[VACANT_ELECTRICITY_DESCRIPTION], "75000");
+    // Spec-Change: CALC-S1 (d). The gap covers the first positive source, then
+    // the next. Same-day expense UUIDs can put either charge first.
+    const publicFirst = expenses.rows.find(row => BigInt(row.amount) > BigInt(0))?.description === PUBLIC_ELECTRICITY_DESCRIPTION;
+    const publicApplied = publicFirst ? "5000" : "0";
+    const vacantApplied = publicFirst ? "25000" : "30000";
+    assert.equal(lineByDescription[PUBLIC_ELECTRICITY_DESCRIPTION], publicApplied);
+    assert.equal(lineByDescription[VACANT_ELECTRICITY_DESCRIPTION], vacantApplied);
     assert.equal(lineByDescription[BILL_GAP_DESCRIPTION], "-30000");
+    const totals = await query(`SELECT expenses_minor, closing_balance_minor FROM owner_statements
+      WHERE org_id=$1 AND id=$2`, [ORG_ID, statement.statementId]);
+    assert.deepEqual(totals.rows, [{ expenses_minor: "0", closing_balance_minor: "0" }]);
+    const ids = Object.fromEntries(expenses.rows.map(row => [row.description, row.id]));
+    const offsets = await query(`SELECT expense_id, assessed_minor, applied_minor, open_minor FROM app.owner_statement_offsets
+      WHERE org_id=$1 AND statement_id=$2 AND expense_id IS NOT NULL ORDER BY assessed_minor`, [ORG_ID, statement.statementId]);
+    assert.deepEqual(offsets.rows, [
+      { expense_id: ids[BILL_GAP_DESCRIPTION], assessed_minor: "-30000", applied_minor: "-30000", open_minor: "0" },
+      { expense_id: ids[PUBLIC_ELECTRICITY_DESCRIPTION], assessed_minor: "5000", applied_minor: publicApplied, open_minor: publicFirst ? "0" : "5000" },
+      { expense_id: ids[VACANT_ELECTRICITY_DESCRIPTION], assessed_minor: "75000", applied_minor: vacantApplied, open_minor: publicFirst ? "50000" : "45000" },
+    ]);
   } finally {
-    await cleanupFixture({ propertyIds, userIds, importId: null, stamp });
+    await clone.cleanup();
   }
 });
 

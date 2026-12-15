@@ -1,3 +1,4 @@
+import { insertTestStatementVersion } from "./test-statement-version";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -72,8 +73,7 @@ async function issue(owner: { contact: string }, properties: string[], org = ORG
 }
 async function version(statement: string, no = 2, org = ORG_ID) {
   const actor = (await db.query<{ id: string }>("SELECT user_id::text id FROM public.org_members WHERE org_id=$1 AND status='active' ORDER BY id LIMIT 1", [org])).rows[0].id;
-  return (await db.query<{ id: string }>(`INSERT INTO app.b014_statement_versions(org_id,statement_id,version_no,request_id,reason,actor_user_id,snapshot,closing_minor,fingerprint)
-    VALUES($1,$2,$3,gen_random_uuid(),'Synthetic correction',$4,'{}'::jsonb,0,'fp') RETURNING id::text`, [org, statement, no, actor])).rows[0].id;
+  return insertTestStatementVersion(db, org, statement, actor, no);
 }
 async function events(statement: string) {
   return (await db.query<{ id: string; source_table: string; kind: string }>(

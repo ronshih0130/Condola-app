@@ -327,8 +327,10 @@ test("a reply waiting on B-014 version creation rejects the now-obsolete version
   try{
     await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('b014_version:'||$1::text,0))`,[id]);
     waiting=reply(id,v2);await waitForBlocked();
-    await db.query(`INSERT INTO app.b014_statement_versions(org_id,statement_id,version_no,request_id,reason,actor_user_id,snapshot,closing_minor,fingerprint)
-      SELECT org_id,statement_id,3,$2,'Concurrent update',actor_user_id,snapshot,closing_minor,fingerprint FROM app.b014_statement_versions WHERE id=$1`,[v2,randomUUID()]);
+    const concurrent = await db.query(`INSERT INTO app.b014_statement_versions(org_id,statement_id,version_no,request_id,reason,actor_user_id,snapshot,closing_minor,fingerprint)
+      SELECT org_id,statement_id,3,$2,'Concurrent update',actor_user_id,snapshot,closing_minor,fingerprint FROM app.b014_statement_versions WHERE id=$1 RETURNING id`,[v2,randomUUID()]);
+    await db.query(`INSERT INTO app.owner_statement_details(org_id,statement_id,version_id,detail)
+      SELECT org_id,statement_id,$2,detail FROM app.owner_statement_details WHERE version_id=$1`,[v2,concurrent.rows[0].id]);
     await db.query("COMMIT");assert.equal((await waiting).state,"unavailable");
   } finally {await db.query("ROLLBACK");await waiting;}
   const view=await reportRepliesView(owner,id);assert.equal(view?.latestVersionNo,3);assert.equal(view?.confirmedCurrent,false);assert.deepEqual(view?.replies,[]);

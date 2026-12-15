@@ -1,3 +1,4 @@
+import { checkedVendorBytes, readVendorAttachment, readVendorPdfBytes, stageVendorBytes, vendorJsonRows } from "./vendor-document-bytes";
 import { admitVendorDocumentsOrgOn } from "./vendor-document-admission";
 import { tradeLineItems, type TradeLineInput } from "./vendor-document-trade-rules";
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
@@ -340,9 +341,7 @@ async function issueInput(
 
 async function fontOn(ctx: VendorDocumentContext) {
   if (ctx.fontBytes) return ctx.fontBytes;
-  const origin = process.env.APP_URL;
-  if (!origin) throw new Error("vendor_pdf_font_origin_required");
-  return loadVendorPdfFont(origin);
+  return loadVendorPdfFont();
 }
 
 export async function vendorProfileSealOn(client: Client, access: Access) {
@@ -355,9 +354,8 @@ export async function vendorProfileSealOn(client: Client, access: Access) {
     `SELECT snapshot FROM vendor_profile_versions WHERE org_id=$1 AND vendor_profile_id=$2 AND version=$3`,
     [access.orgId, access.profile.id, access.profile.current_version]);
   if (version?.snapshot.seal) {
-    const stored = await one<{ bytes: Buffer; mime_type: string; sha256: string }>(client,
-      "SELECT * FROM app.b025_read_profile_seal($1,$2,$3,$4)",
-      [access.orgId, access.grantId, access.profile.id, access.profile.current_version]);
+    const stored = await readVendorAttachment(client, access.orgId, access.grantId,
+      { profileId: access.profile.id, version: access.profile.current_version });
     const bytes = new Uint8Array(stored.bytes);
     const checked = validateSealImageHeader(bytes);
     if (!checked.ok || checked.mimeType !== stored.mime_type || await sha256(bytes) !== stored.sha256
@@ -421,7 +419,7 @@ interface Persisted {
 }
 
 async function persistedOn(client: Client, id: string) {
-  const row = await maybe<Persisted>(
+  const [row] = await vendorJsonRows<Persisted>(
     client,
     `SELECT d.org_id::text, d.ticket_id::text, d.vendor_profile_id::text,
             d.status, d.voided_at::text, d.void_reason, d.reissued_from::text,
@@ -734,56 +732,44 @@ export async function issueVendorDocumentOn(
     `SELECT 1 AS one FROM vendor_profile_versions WHERE org_id=$1 AND vendor_profile_id=$2 LIMIT 1`,
     [access.orgId, access.profile.id])) notFound();
   const version = { id: current?.id ?? null };
+  const snapshot = await checkedVendorBytes(client, Buffer.from(JSON.stringify({
+    document,
+    documentDate: ctx.documentDate,
+    issuedAt: allocation.issued_at,
+    issuer: {
+      display_name: access.profile.display_name,
+      business_name: access.profile.business_name,
+      representative_name: access.profile.representative_name,
+      tax_id: access.profile.tax_id,
+      phone_e164: access.profile.phone_e164,
+      address: access.profile.address,
+    },
+    sealFileId: access.profile.seal_file_id,
+    profileVersionId: version.id,
+    workAddress: access.ticket.work_address,
+    ticketNumber: access.ticket.ticket_number,
+  })));
+  // Derive both copies from the same frozen JSON. Binding items separately
+  // would still overflow for a long trade document.
+  const frozen = `convert_from((${snapshot}), 'UTF8')::jsonb`;
   await client.query(
     `INSERT INTO vendor_documents
        (id,org_id,vendor_profile_id,vendor_profile_version_id,ticket_id,
         kind,seq,doc_no,buyer,items,total_minor,issued_at,pdf_sha256,
         reissued_from,idempotency_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15)`,
-    [
-      id,
-      access.orgId,
-      access.profile.id,
-      version.id,
-      ctx.ticketId,
-      document.kind,
-      document.seq,
-      document.doc_no,
-      JSON.stringify(document.buyer),
-      JSON.stringify(document.items),
-      document.total_minor,
-      allocation.issued_at,
-      pdf.sha256,
-      sourceId ?? null,
-      key,
-    ],
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,doc->'buyer',doc->'items',$9,$10,$11,$12,$13
+       FROM (SELECT ${frozen}->'document' AS doc) snapshot`,
+    [id, access.orgId, access.profile.id, version.id, ctx.ticketId, document.kind, document.seq,
+      document.doc_no, document.total_minor, allocation.issued_at, pdf.sha256, sourceId ?? null, key],
   );
-  await client.query(
-    `INSERT INTO vendor_document_pdf_bytes (document_id,org_id,bytes,snapshot)
-     VALUES ($1,$2,$3,$4::jsonb)`,
-    [
-      id,
-      access.orgId,
-      Buffer.from(pdf.bytes),
-      JSON.stringify({
-        document,
-        documentDate: ctx.documentDate,
-        issuedAt: allocation.issued_at,
-        issuer: {
-          display_name: access.profile.display_name,
-          business_name: access.profile.business_name,
-          representative_name: access.profile.representative_name,
-          tax_id: access.profile.tax_id,
-          phone_e164: access.profile.phone_e164,
-          address: access.profile.address,
-        },
-        sealFileId: access.profile.seal_file_id,
-        profileVersionId: version.id,
-        workAddress: access.ticket.work_address,
-        ticketNumber: access.ticket.ticket_number,
-      }),
-    ],
+  const stagedPdf = await stageVendorBytes(client, pdf.bytes);
+  const inserted = await one<{ ok: boolean }>(client,
+    `INSERT INTO public.vendor_document_pdf_bytes (document_id,org_id,bytes,snapshot)
+     SELECT $1,$2,bytes,${frozen} FROM (${stagedPdf}) staged
+     RETURNING octet_length(bytes) = $3::int AND sha256(bytes) = decode($4, 'hex') AS ok`,
+    [id, access.orgId, pdf.bytes.length, pdf.sha256],
   );
+  if (!inserted.ok) throw new Error("vendor_document_integrity_failure");
   await writeAudit(
     access.orgId,
     access.userId,
@@ -862,15 +848,10 @@ export async function readVendorDocumentPdf(actor: VendorDocumentActor, id: stri
 export async function readVendorDocumentPdfOn(client: Client, actor: VendorDocumentActor, id: string) {
   const initial = await persistedOn(client, id);
   const access = await authorizeDocument(client, actor, initial);
-  const row = await one<{ bytes: Buffer }>(
-    client,
-    `SELECT bytes FROM vendor_document_pdf_bytes
-      WHERE document_id = $1 AND org_id = $2`,
-    [id, access.orgId],
-  );
+  const bytes = await readVendorPdfBytes(client, id, access.orgId);
   const stored = resultOf(await persistedOn(client, id));
-  if ((await sha256(row.bytes)) !== stored.sha256) {
+  if ((await sha256(bytes)) !== stored.sha256) {
     throw new Error("vendor_document_integrity_failure");
   }
-  return { ...stored, bytes: new Uint8Array(row.bytes) };
+  return { ...stored, bytes: new Uint8Array(bytes) };
 }

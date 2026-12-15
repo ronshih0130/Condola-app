@@ -25,12 +25,13 @@ import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import type { ProxyMoneyAudit } from "../../../../server/b010-f1-audit";
 import { RejectedToast } from "./rejected-toast";
+import { MoneyRejectReadResult } from "./reject-feedback";
 import { ConfirmScreenshot } from "./screenshot";
 import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false, rejectedHistory = null, billHistory, proxyAudit }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit }: {
   proxyAudit?: ProxyMoneyAudit;
   billHistory?: { links: Record<string, React.ReactNode>; panel?: React.ReactNode };
   session: Session; month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; error?: string; cursor?: string;
@@ -48,6 +49,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   emptyMonth?: string | null;
   /** MGT-169-AC3 (R35-REJ-DONE, set with payConfirm): the one-shot 「此筆回報未通過，租客會在 App 看到原因。」. */
   rejectedToast?: boolean;
+  rejectedRetryHref?: string;
   /** MGT-169-AC3 (set with payConfirm): the open row's 看紀錄 of reports that were not accepted (?rlog=<leaseId>). */
   rejectedHistory?: { leaseId: string; data: RejectedHistory } | null;
 }) {
@@ -58,6 +60,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const text = (key: keyof typeof copy, vars: Record<string, string | number>) => translate(copy, key, vars);
   const date = (value: string) => formatDate(value, locale, session.calendar, dictionary(locale));
   const returnTo = moneyHref(month, tab);
+  const rejectReadFailed = payConfirm && rejectedToast && (bills.state === "unavailable" || reports.state === "unavailable");
   // B-117: 「租客撤回了回報／租客修改了回報・{日期} {時間}」 in the organization calendar, like 「租客回報 {日期}」.
   const zone = bills.state === "ready" ? bills.timezone : reports.state === "ready" ? reports.timezone : null;
   const when = (key: "withdrawnLine" | "editedLine", at: string) => {
@@ -123,7 +126,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     ...(bills.state === "ready" ? bills.outstanding.currencies.filter(value => BigInt(value.amountMinor) > BigInt(0)).map(value =>
       `${t("i_open_balance")} ${moneyLabel(value.amountMinor, value.currency, locale)}・${t("i_tenant_count", { count: value.leaseCount })}`) : []),
   ].filter(Boolean).join("・");
-  const notice = (kind: "bills" | "reports", state: MoneyBills["state"]) => state === "ready" ? null :
+  const notice = (kind: "bills" | "reports", state: MoneyBills["state"]) => state === "ready" || (state === "unavailable" && rejectReadFailed) ? null :
     <p className="v3-money-notice" role="status" data-testid={`money-${kind}-${state}`}>
       {kind === "bills" ? copy.due : copy.turn}・{state === "forbidden" ? t("i_forbidden") : centerCopy(locale).unknown}
       {state !== "forbidden" && <>・<Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link></>}
@@ -178,6 +181,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       })}
     </form>}
     {notice("bills", bills.state)}{reports.state !== "forbidden" && notice("reports", reports.state)}
+    {payConfirm && <MoneyRejectReadResult locale={locale} rejectedToast={rejectedToast}
+      retryHref={rejectReadFailed ? rejectedRetryHref ?? moneyHref(month, tab, cursor) : undefined} />}
     <ResponsiveList as="section" className="card v3-money-card" enabled={wide}
       before={<nav className="v3-money-tabs" aria-label={copy.status}>{tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key =>
         <Link key={key} href={moneyHref(month, key)} aria-current={key === tab ? "page" : undefined} data-testid={`money-tab-${key}`}>
@@ -242,8 +247,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     </ResponsiveList>
     {billHistory?.panel}
     {panel}
-    {payConfirm && (rejectedToast || (changes?.rejected && Object.keys(changes.rejected).length > 0) || (changes?.rejectedLog?.length ?? 0) > 0) ? <>
+    {payConfirm && ((changes?.rejected && Object.keys(changes.rejected).length > 0) || (changes?.rejectedLog?.length ?? 0) > 0) ? <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
-      <link rel="stylesheet" href="/brand/v3/mgt169.css" />{rejectedToast ? <RejectedToast message={mgt169Copy(locale).rejectedToast} /> : null}</> : null}
+      <link rel="stylesheet" href="/brand/v3/mgt169.css" /></> : null}
   </div>;
 }

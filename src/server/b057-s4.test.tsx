@@ -8,8 +8,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { PAY_CONFIRM_SQL, type PayConfirmPanel } from "./b057-pay-confirm";
 import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
+import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
 import { dictionary } from "../i18n";
 import { formatDate } from "./format";
+import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 import type { Session } from "./types";
 
 // B-057 S4 (MGT-114-AC1/AC2/AC4/AC5/AC7, MGT-126-AC6; Round 10 Q14, batch 4 Q54/Q55; design note D2 = A, D3 = A).
@@ -87,45 +89,58 @@ function compile(source: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
-test("money month page flag OFF: exactly main's page (same reads and MoneyPage props); ON: skeleton, panel only for ?confirm=", async () => {
+async function renderMonth(source: string, flag: boolean, params: Record<string, string | string[] | undefined>, mocks: Record<string, unknown> = {}) {
   const { FlowError } = await import("./errors");
-  const run = async (source: string, flag: boolean, confirm: string | undefined) => {
-    const trace: unknown[] = [];
-    const data = { month: "2026-11", tab: "yours", bills: { state: "ready", rows: [] }, reports: { state: "ready" }, cursor: undefined };
-    const mod = compile(source, {
-      "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
-      "./screenshot": { ConfirmScreenshot: () => null },
-      "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
-        moneyHref: (m: string, t: string, c?: string) => `/m/payments?month=${m}&tab=${t}${c ? `&cursor=${c}` : ""}` },
-      "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => { trace.push("leaseEnd"); return false; }, canReadStops: () => false, canStopBills: () => false, stopHistory: async () => assert.fail() },
-      "../../../../server/manual-reminders": { manualRemindersEnabled: async () => assert.fail("only with lease-end rows") },
-      "./lease-end": { leaseEndUi: {} },
-      "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
-      "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
-      "./money": { MoneyPage: (props: Record<string, unknown>) => { trace.push(["page", Object.keys(props).sort()]); return <main>{props.panel as React.ReactNode}</main>; } },
-      "../../../../server/actions": { actionConfirmPayment: "/confirm" },
-      "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("no visible leases or proxy toast") },
-      "../../../../server/b057-pay-confirm": { brandPayConfirm: async (_s: Session, p: string) => { trace.push(["panel", p]); return { state: "not_found" }; } },
-      "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { trace.push("flag"); return flag; } },
-      "../../../../server/errors": { FlowError },
-      "../../../../server/repair-rules": { isUuid: () => true },
-      "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
-      "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
-      // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
-      "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
-      "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    });
-    const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", confirm } });
-    return { element, trace };
-  };
+  const trace: unknown[] = [];
+  const data = { month: "2026-11", tab: "yours", bills: { state: "ready", rows: [] }, reports: { state: "ready" }, cursor: undefined };
+  const mod = compile(source, {
+    "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
+    "./screenshot": { ConfirmScreenshot: () => null },
+    "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
+      moneyHref: (m: string, t: string, c?: string) => `/m/payments?month=${m}&tab=${t}${c ? `&cursor=${c}` : ""}` },
+    "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => { trace.push("leaseEnd"); return false; }, canReadStops: () => false, canStopBills: () => false, stopHistory: async () => assert.fail() },
+    "../../../../server/manual-reminders": { manualRemindersEnabled: async () => assert.fail("only with lease-end rows") },
+    "./lease-end": { leaseEndUi: {} },
+    "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
+    "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
+    "./money": { MoneyPage: (props: Record<string, unknown>) => { trace.push(["page", Object.keys(props).sort()]); return <main>{props.panel as React.ReactNode}</main>; } },
+    "../../../../server/actions": { actionConfirmPayment: "/confirm" },
+    "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("no visible leases or proxy toast") },
+    "../../../../server/b057-pay-confirm": { brandPayConfirm: async (_s: Session, p: string) => { trace.push(["panel", p]); return { state: "not_found" }; } },
+    "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { trace.push("flag"); return flag; } },
+    "../../../../server/errors": { FlowError },
+    "../../../../server/repair-rules": { isUuid: () => true },
+    "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
+    "./reject-feedback": { MoneyRejectFeedback },
+    "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
+    // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
+    "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
+    "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
+    ...mocks,
+  });
+  const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", ...params } });
+  return { element, trace };
+}
+
+function findMoneySuspense(node: React.ReactNode): React.ReactElement<{ children: React.ReactElement }> | undefined {
+  if (!React.isValidElement<{ children?: React.ReactNode; fallback?: React.ReactNode }>(node)) return;
+  if (node.type === React.Suspense && !node.props.fallback) return;
+  if (node.type === React.Suspense) return node as React.ReactElement<{ children: React.ReactElement }>;
+  let suspense: ReturnType<typeof findMoneySuspense>;
+  React.Children.forEach(node.props.children, child => { suspense ??= findMoneySuspense(child); });
+  return suspense;
+}
+
+test("money month page flag OFF: exactly main's page (same reads and MoneyPage props); ON: skeleton, panel only for ?confirm=", async () => {
   for (const confirm of [undefined, id(7)]) {
-    const base = await run(onMain("src/components/v3/m/money/page.tsx"), false, confirm);
-    const off = await run(read("src/components/v3/m/money/page.tsx"), false, confirm);
+    const params = { confirm };
+    const base = await renderMonth(onMain("src/components/v3/m/money/page.tsx"), false, params);
+    const off = await renderMonth(read("src/components/v3/m/money/page.tsx"), false, params);
     assert.equal(renderToStaticMarkup(off.element), renderToStaticMarkup(base.element), "OFF: main's markup");
     assert.deepEqual(off.trace, ["flag", ...base.trace], "OFF: main's reads and MoneyPage props, after one flag read");
-    const on = await run(read("src/components/v3/m/money/page.tsx"), true, confirm);
+    const on = await renderMonth(read("src/components/v3/m/money/page.tsx"), true, params);
     // ON: the body streams inside Suspense (skeleton fallback); render it directly to check the panel wiring.
-    const suspense = (on.element.props as { children: React.ReactElement[] }).children.find(c => (c?.props as { fallback?: unknown })?.fallback);
+    const suspense = findMoneySuspense(on.element);
     assert.ok(suspense, "a Suspense with the skeleton fallback");
     const inner = (suspense!.props as { children: React.ReactElement }).children;
     const html = renderToStaticMarkup(await (inner.type as (p: unknown) => Promise<React.ReactElement>)(inner.props));
@@ -135,6 +150,173 @@ test("money month page flag OFF: exactly main's page (same reads and MoneyPage p
     assert.ok(page[1].includes("payConfirm") && page[1].includes("emptyMonth"));
   }
 });
+
+test("MGT-114-AC1/AC5 and MGT-169-AC3: confirm navigations reset the money skeleton on the All tab", async t => {
+  const source = read("src/components/v3/m/money/page.tsx");
+  for (const cursor of [undefined, "page-2+/="]) {
+    const list = { tab: "all", cursor };
+    const drawer = { ...list, confirm: id(7) };
+    const done = { ...list, done: "rejected" };
+    const key = async (params: Parameters<typeof renderMonth>[2]) => {
+      const { element } = await renderMonth(source, true, params);
+      const suspense = findMoneySuspense(element);
+      assert.ok(suspense);
+      return suspense.key;
+    };
+    const [listKey, drawerKey, doneKey] = await Promise.all([key(list), key(drawer), key(done)]);
+    const page = cursor === undefined ? "first page" : "cursor page";
+    await t.test(`${page}: open`, () => assert.notEqual(listKey, drawerKey));
+    await t.test(`${page}: close or cancel`, () => assert.notEqual(drawerKey, listKey));
+    await t.test(`${page}: reject done`, () => assert.notEqual(drawerKey, doneKey));
+    assert.equal(doneKey, listKey, "consuming done keeps the list boundary");
+  }
+});
+test("money Suspense identity covers each body query parameter", async t => {
+  const source = read("src/components/v3/m/money/page.tsx");
+  const list = { month: "2026-11", tab: "all" };
+  const key = async (params: Parameters<typeof renderMonth>[2]) => {
+    const { element } = await renderMonth(source, true, params);
+    const suspense = findMoneySuspense(element);
+    assert.ok(suspense);
+    return suspense.key;
+  };
+  const listKey = await key(list);
+  for (const [param, value] of Object.entries({
+    month: "2026-12", tab: "yours", cursor: "page-2+/=", confirm: id(7), error: "errors.generic",
+    rlog: id(8), log: id(8), billLog: id(9), billAfter: "123", bill: id(8),
+    via: "n", nk: "rent_due", nt: "2026-11-12T02:00:00Z", nz: "Asia/Taipei",
+  })) {
+    await t.test(`changing ${param} resets the key`, async () => {
+      assert.notEqual(await key({ ...list, [param]: value }), listKey);
+    });
+  }
+
+  await t.test("failed confirm on page one keeps confirm and adds error", async () => {
+    const drawer = { ...list, confirm: id(7) };
+    assert.notEqual(await key(drawer), await key({ ...drawer, error: "errors.proxySaveFailed" }));
+  });
+  await t.test("done alone keeps the key", async () => {
+    assert.equal(await key({ ...list, done: "rejected" }), listKey);
+  });
+  await t.test("proxyDone alone keeps the key", async () => {
+    assert.equal(await key({ ...list, proxyDone: id(7) }), listKey);
+  });
+  await t.test("shared colons across adjacent params cannot collide", async () => {
+    assert.notEqual(await key({ ...list, cursor: "a:b", confirm: "c" }),
+      await key({ ...list, cursor: "a", confirm: "b:c" }));
+  });
+  await t.test("an empty value keys apart from a missing one; an empty array reads as missing", async () => {
+    assert.notEqual(await key({ ...list, cursor: "" }), listKey);
+    assert.equal(await key({ ...list, cursor: [] }), listKey);
+  });
+  await t.test("the key and body both use the first repeated value", async () => {
+    const params = { ...list, rlog: [id(8), id(9)] };
+    assert.equal(await key(params), await key({ ...list, rlog: id(8) }));
+    assert.notEqual(await key(params), await key({ ...list, rlog: id(9) }));
+    const { element } = await renderMonth(source, true, params);
+    const body = findMoneySuspense(element)?.props.children as React.ReactElement<{ params: typeof params }>;
+    assert.equal(body.props.params.rlog, id(8));
+  });
+});
+
+test("MGT-169-AC3: rejected history links and toast flags render on the money month", async t => {
+  const source = read("src/components/v3/m/money/page.tsx");
+  const { MoneyPage } = await import("../components/v3/m/money/money");
+  const lease = id(8);
+  const reason = "金額不符，請補繳差額。";
+  const reads: string[][] = [];
+  const mocks = {
+    "./money": { MoneyPage },
+    "../../../../server/money-page": {
+      moneyHref: () => "/m/payments?month=2026-11&tab=all",
+      moneyTab: () => "all",
+      readMoneyPage: async () => ({ month: "2026-11", tab: "all", reports: { state: "forbidden" },
+        bills: { state: "ready", timezone: "Asia/Taipei", counts: { all: 1, overdue: 1 }, outstanding: { currencies: [] }, nextCursor: null,
+          rows: [{ leaseId: lease, month: "2026-11", place: "Road 1 3F", tenantName: "Synthetic A", currency: "TWD",
+            status: "overdue", dueDate: "2026-11-10", propertyToday: "2026-11-15", totalMinor: "1200000", confirmedMinor: "0", remainingMinor: "1200000" }] },
+        changes: { withdrawn: {}, edited: {}, rejectedLog: [lease] } }),
+    },
+    "../../../../server/b169-history": { rejectedReportHistory: async (_s: Session, leaseId: string, month: string) => {
+      reads.push([leaseId, month]);
+      return { state: "ready", lines: [{ id: id(7), tenant: "Synthetic A", currency: "TWD", amountMinor: "1000000", at: "2026-11-13T02:05:00Z", reason }] };
+    } },
+    "../../../../server/b010-f1-audit": { proxyMoneyAudit: async (_s: Session, _leases: string[], _month: string, payment?: string) =>
+      payment === id(7) ? { byLease: {}, doneOwner: "Synthetic Owner" } : undefined },
+  };
+  const payload = async (params: Record<string, string> = {}) => {
+    const { element } = await renderMonth(source, true, { tab: "all", ...params }, mocks);
+    const suspense = findMoneySuspense(element);
+    assert.ok(suspense);
+    const body = suspense.props.children;
+    const html = renderToStaticMarkup(await (body.type as (p: unknown) => Promise<React.ReactNode>)(body.props));
+    return { key: suspense.key, html };
+  };
+  const list = await payload();
+  assert.deepEqual(reads, []);
+  assert.match(list.html, new RegExp(`rlog=${lease}#bill-${lease}`));
+  assert.doesNotMatch(list.html, /data-testid="money-rejected-history"|data-testid="(?:reject|proxy)-toast"/);
+  const history = await payload({ rlog: lease });
+  assert.deepEqual(reads, [[lease, "2026-11"]]);
+  assert.match(history.html, /data-testid="money-rejected-history"/);
+  assert.ok(history.html.includes(reason));
+
+  const rejected = await payload({ done: "rejected" });
+  assert.equal(rejected.key, list.key);
+  assert.equal(rejected.html.match(/data-testid="reject-toast"/g)?.length, 1);
+  const proxy = await payload({ proxyDone: id(7) });
+  assert.equal(proxy.key, list.key);
+  assert.equal(proxy.html.match(/data-testid="proxy-toast"/g)?.length, 1);
+
+  await t.test("mounted: 看紀錄 shows the money skeleton, then the rejected history", { timeout: 90_000 }, async t => {
+    if (!(await mountedBrowserAvailable())) return t.skip("No local Chromium or Chrome for the mounted money history test");
+    const { build } = await import("esbuild");
+    const { expect } = await import("@playwright/test");
+    const bundle = await build({ bundle: true, write: false, platform: "browser", jsx: "automatic",
+      stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+        import React from "react";
+        import { createRoot } from "react-dom/client";
+        window.mountHistory = (list, historyPage) => {
+          const root = createRoot(document.getElementById("root"));
+          function Body({ html, pending }) {
+            if (pending) React.use(pending);
+            return <div dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
+              const link = event.target.closest('[data-testid="money-rejected-history-link"]');
+              if (!link) return;
+              event.preventDefault();
+              history.pushState(null, "", link.href);
+              const pending = new Promise(resolve => { window.finishHistory = resolve; });
+              React.startTransition(() => render(historyPage, pending));
+            }} />;
+          }
+          function render(page, pending) {
+            root.render(<React.Suspense key={page.key} fallback={<div data-testid="money-skeleton" />}>
+              <Body html={page.html} pending={pending} />
+            </React.Suspense>);
+          }
+          render(list);
+        };
+      ` },
+    });
+    const browser = await launchMountedBrowser();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.request().isNavigationRequest()
+      ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+    await page.goto("http://127.0.0.1/m/payments?month=2026-11&tab=all");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    type MountedHistory = { mountHistory: (listPage: typeof list, historyPage: typeof history) => void; finishHistory: () => void };
+    await page.evaluate(({ list, history }) => {
+      (window as unknown as MountedHistory).mountHistory(list, history);
+    }, { list, history });
+    await page.getByRole("link", { name: "看紀錄", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`rlog=${lease}#bill-${lease}$`));
+    await expect(page.getByTestId("money-skeleton")).toBeAttached();
+    await page.evaluate(() => (window as unknown as MountedHistory).finishHistory());
+    await expect(page.getByTestId("money-rejected-reason")).toHaveText(reason);
+    await expect(page.getByTestId("money-skeleton")).toHaveCount(0);
+  });
+});
+
 test("money page flag OFF keeps the direct form; ON links to the panel and shows the empty month line (MGT-126-AC6)", async () => {
   const { MoneyPage } = await import("../components/v3/m/money/money");
   const bills = { state: "ready", month: "2026-11", today: "2026-11-21", timezone: "Asia/Taipei", rows: [], counts: { all: 0, yours: 0, overdue: 0, future: 0, paid: 0 },

@@ -16,6 +16,7 @@ src/server/line/one-liff-ui.test.tsx
 src/server/b086-ui.test.tsx
 src/server/brand-v3-kit.test.tsx
 src/server/mgt169-reject-mounted.test.tsx
+src/server/b057-s4.test.tsx
 src/server/b074-quick-actions.test.tsx
 src/server/b074-record-money-form.test.tsx
 src/server/b074-photo-repair-form.test.tsx
@@ -26,3 +27,4 @@ src/server/b074-tenant-overview-mounted.test.tsx
 src/server/b074-global-search-mounted.test.tsx
 src/server/row-links-chromium.test.ts
 src/components/v3/kit/image-field.test.tsx
+src/server/owner-report-replies-mounted.test.tsx

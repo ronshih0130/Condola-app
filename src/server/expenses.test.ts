@@ -38,7 +38,11 @@ test("owner statements include only approved and posted expenses billed to the o
 
 test("the statement query uses the shared status predicate", () => {
   const domain = readFileSync(new URL("./domain.ts", import.meta.url), "utf8");
-  assert.match(domain, /\$\{STATEMENT_EXPENSE_SQL\}/);
+  // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
+  const calculator = readFileSync(new URL("./statement-calculation.ts", import.meta.url), "utf8");
+  assert.match(calculator, /FROM expenses WHERE [^`]*\$\{STATEMENT_EXPENSE_SQL\}/);
+  assert.match(domain, /await calculateStatement\(client, session\.orgId, input\.ownerContactId, input\.month\)/);
+  assert.doesNotMatch(calculator, /status IN \('approved','posted'\)/);
   assert.doesNotMatch(domain, /status IN \('approved','posted'\)/);
   const migration = readFileSync(new URL("../../supabase/migrations/20261023160000_expense_statement_index.sql", import.meta.url), "utf8");
   assert.match(migration, /-- Version 20261023160000\./);

@@ -26,6 +26,12 @@
 //   - anything else (e.g. a direct push that no PR merged): an error. The PR
 //     rules (R2 Spec-Change, R4 Verification) need a PR body.
 //
+// For push and default-branch dispatch, an empty commit-to-PR association is
+// retried with up to 580s of backoff, then falls back to searching up to three
+// pages of recently updated closed PRs targeting the default branch.
+// CI_PR_CONTEXT_RETRY_DELAYS_MS overrides the backoff with comma-separated
+// milliseconds (e.g. "0" for CLI tests).
+//
 // API reads use $GH_API_TOKEN when set (the workflow's read-only token) and
 // retry without it on 401/403 (the repository was public; it is private since 2026-11-23). Nothing is written
 // to the API; the token is never printed.
@@ -37,10 +43,21 @@ import { pathToFileURL } from 'node:url';
 
 export class ContextError extends Error {}
 
+export const RETRY_DELAYS_MS = Object.freeze([10000, 20000, 40000, 60000, 90000, 120000, 120000, 120000]);
+export const FALLBACK_MAX_PAGES = 3;
+
+export function parseRetryDelaysEnv(value) {
+  if (typeof value !== 'string') return null;
+  const items = value.split(',').map(item => item.trim());
+  if (items.some(item => item === '')) return null;
+  const delays = items.map(Number);
+  return delays.every(delay => Number.isFinite(delay) && delay >= 0) ? delays : null;
+}
+
 const pick = (pr, base, how) => ({ number: pr.number, title: pr.title || '', body: pr.body || '', base, how });
 
 // Pure resolution, with every input injected (tests stub them).
-// io: { eventName, event, headSha, firstParent, parentCount, branch, repo, getJson(urlPath) }
+// io: { eventName, event, headSha, firstParent, parentCount, branch, repo, getJson(urlPath), sleep?(ms), retryDelaysMs? }
 export async function resolveContext(io) {
   const { eventName, event } = io;
   const needParent = () => { if (!io.firstParent) throw new ContextError('HEAD has no first parent (checkout needs fetch-depth: 0)'); return io.firstParent; };
@@ -54,8 +71,9 @@ export async function resolveContext(io) {
   if (eventName !== 'push' && eventName !== 'workflow_dispatch') {
     throw new ContextError(`unsupported event ${eventName}`);
   }
-  const list = await io.getJson(`/repos/${io.repo}/commits/${io.headSha}/pulls`);
-  const prs = Array.isArray(list) ? list.filter(Boolean) : [];
+  const assocPath = `/repos/${io.repo}/commits/${io.headSha}/pulls`;
+  let list = await io.getJson(assocPath);
+  let prs = Array.isArray(list) ? list.filter(Boolean) : [];
   const defaultBranch = (event && event.repository && event.repository.default_branch) || 'main';
   const sha = io.headSha.slice(0, 12);
   if (eventName === 'workflow_dispatch' && io.branch && io.branch !== defaultBranch) {
@@ -69,6 +87,39 @@ export async function resolveContext(io) {
     if (!pr.base || !pr.base.ref) throw new ContextError(`PR #${pr.number} has no base branch`);
     return pick(pr, `origin/${pr.base.ref}`, `PR for branch ${io.branch}`);
   }
+
+  // GitHub can return HTTP 200 with an empty association list for several
+  // minutes after a merge. Retry only an actually empty list, not a non-empty
+  // list without a matching PR or an HTTP error from getJson.
+  const isEmptyList = value => Array.isArray(value) && value.length === 0;
+  if (isEmptyList(list)) {
+    const sleep = io.sleep ?? (ms => new Promise(r => setTimeout(r, ms)));
+    for (const delay of io.retryDelaysMs ?? RETRY_DELAYS_MS) {
+      await sleep(delay);
+      list = await io.getJson(assocPath);
+      if (!isEmptyList(list)) break;
+    }
+    prs = Array.isArray(list) ? list.filter(Boolean) : [];
+
+    // If the association is still empty, look for PRs merged as HEAD in
+    // recently updated closed PRs targeting the default branch.
+    if (isEmptyList(list)) {
+      const matches = [];
+      try {
+        for (let page = 1; page <= FALLBACK_MAX_PAGES; page++) {
+          const closed = await io.getJson(`/repos/${io.repo}/pulls?state=closed&base=${encodeURIComponent(defaultBranch)}&sort=updated&direction=desc&per_page=100&page=${page}`);
+          if (!Array.isArray(closed)) break;
+          matches.push(...closed.filter(pr => pr && pr.merged_at && pr.merge_commit_sha === io.headSha));
+          if (closed.length < 100) break;
+        }
+        prs = matches;
+      } catch {
+        // An unavailable fallback must not replace the original context error.
+        prs = [];
+      }
+    }
+  }
+
   const merged = prs.filter(pr => pr.merged_at && pr.merge_commit_sha === io.headSha);
   if (merged.length !== 1) {
     throw new ContextError(`${eventName} of ${sha}: expected one PR merged as this commit, found ${merged.length}; the PR rules need a PR body`);
@@ -127,6 +178,7 @@ async function main() {
     branch: process.env.GITHUB_REF_NAME || '',
     repo: process.env.GITHUB_REPOSITORY || '',
     getJson: makeGetJson({ token: process.env.GH_API_TOKEN || '', apiUrl: process.env.GITHUB_API_URL || 'https://api.github.com' }),
+    retryDelaysMs: parseRetryDelaysEnv(process.env.CI_PR_CONTEXT_RETRY_DELAYS_MS) ?? RETRY_DELAYS_MS,
   };
   try {
     const ctx = await resolveContext(io);

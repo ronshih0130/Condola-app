@@ -90,9 +90,10 @@ export async function recordReportReply(session: Session, input: RecordReportRep
       if (!await ownerFinanceRepliesEnabled(client,session.orgId,"owner_report_replies") || !await currentSession(client,session)) return unavailable;
       if ((input.kind !== "confirm" && input.kind !== "dispute") ||
           (input.kind === "confirm" ? input.body !== null : typeof input.body !== "string")) return unavailable;
+      const { statementId, versionId, requestId, kind, body } = input;
       const result = await client.query<{id:string}>(`SELECT app.b022_record_report_reply($1,$2,$3,$4,$5)::text AS id`,
-        [input.statementId,input.versionId,input.requestId,input.kind,input.body]);
-      return {state:"recorded" as const,replyId:result.rows[0].id};
+        [statementId,versionId,requestId,kind,body]);
+      return {state:"recorded" as const,replyId:result.rows[0].id,statementId,versionId,kind};
     }),{orgId:session.orgId,environment:session.environment});
   } catch { return unavailable; }
 }

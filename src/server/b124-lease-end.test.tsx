@@ -1,5 +1,6 @@
 // F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
 import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
+import { MoneyRejectFeedback, MoneyRejectReadResult } from "../components/v3/m/money/reject-feedback";
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
@@ -196,7 +197,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
-  // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  "./reject-feedback": { MoneyRejectReadResult },
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
@@ -293,7 +294,9 @@ test("the server action applies consent first and delegates to the flag-first ga
 const REVIEWED: Record<string, [number, string]> = {
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
-  "src/server/queries.ts": [6, "dashboard 'billed' keeps written_off (it was billed; OQ-9); utility runs and owner_statements status"],
+  "src/server/queries.ts": [4, "dashboard 'billed' keeps written_off (it was billed, OQ-9), two utility runs and one owner_statements roster check"],
+  "src/server/statement-current.ts": [1, "MGT-27: current projection filters owner_statements.status only, no invoice balance"],
+  "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": [1, "MGT-27: app.statement_document filters owner_statements.status only, no invoice balance"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
   "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
   "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],
@@ -315,6 +318,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261031100213_b001_zero_first_invoice.sql": [1, "move-in existence at activation"],
   "supabase/migrations/20261031100216_b001_invoices_index_concurrently.sql": [2, "move-in existence index"],
   "supabase/migrations/20261115170100_b3_staff_repair_turns.sql": [1, "expenses"],
+  "supabase/migrations/20261231120000_b3_staff_proxy_decline.sql": [1, "expenses (unchanged M2 predicate)"],
   "supabase/migrations/20261115170200_b3_vendor_repair_turn.sql": [1, "expenses"],
   "supabase/migrations/20261117110000_b092_owner_units.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
@@ -354,7 +358,8 @@ test("lease-end.css is wholly v3-scoped and loaded only with the flag", async ()
   css.walkRules(rule => { rules += 1; for (const s of rule.selectors) assert.ok(s.startsWith('html[data-brand="v2"][data-brand-v3]'), s); });
   css.walkDecls(d => assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/i, d.toString()));
   assert.ok(rules > 5);
-  assert.match(read("src/components/v3/m/money/page.tsx"), /return leaseEnd \? <><link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/>\{page\}<\/> : page;/);
+  // One top-level shape either way (J3.9 rework: no remount/duplicate toast); the stylesheet still loads only with the flag.
+  assert.match(read("src/components/v3/m/money/page.tsx"), /return <>\{leaseEnd \? <link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/> : null\}\{page\}<\/>;/);
 });
 
 // Codex code r1 BLOCKING 1 / r2 / PR-059 (a): the request key lives until a definite outcome for that key, and an
@@ -563,6 +568,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "../../../../server/b124-lease-end": { ...b124, leaseEndEnabledForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
     "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
+    "./reject-feedback": { MoneyRejectFeedback },
     "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
     "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
     // B-057 S4 imports (daily_ops_pay_confirm OFF here: the page is exactly the body above).

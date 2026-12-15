@@ -43,9 +43,14 @@ async function fixture(name: string) {
   let n = 0;
   const ticket = async (status: string, assignee: string | null = null) => (await db.query(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,unit_id,title,status,assigned_member_id)
     VALUES($1,$2,$3,$4,$5,$6::ticket_status,$7) RETURNING id::text`, [org, ++n, property, unit, `Synthetic ${n}`, status, assignee])).rows[0].id as string;
-  const vendorJob = async (ticketId: string, expired = false) => db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_at)
-    VALUES($1,$2,'Synthetic vendor','+886912000111','Mon',$3,CASE WHEN $4 THEN now()-interval '1 day' ELSE now()+interval '7 days' END,
-      CASE WHEN $4 THEN now()-interval '30 days' ELSE now() END)`, [org, ticketId, randomBytes(32).toString("hex"), expired]);
+  const vendorJob = async (ticketId: string, expired = false) => {
+    const contactId = randomUUID();
+    await db.query("INSERT INTO contacts(id,org_id,is_vendor,display_name) VALUES($1,$2,true,'Synthetic vendor')", [contactId, org]);
+    await db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$3 WHERE org_id=$1 AND id=$2", [org, ticketId, contactId]);
+    await db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_at,vendor_contact_id)
+      VALUES($1,$2,'Stale job name','+886912000111','Mon',$3,CASE WHEN $4 THEN now()-interval '1 day' ELSE now()+interval '7 days' END,
+        CASE WHEN $4 THEN now()-interval '30 days' ELSE now() END,$5)`, [org, ticketId, randomBytes(32).toString("hex"), expired, contactId]);
+  };
   /** A current B-013 estimate version above its threshold with no decision: owner approval pending. */
   const pendingEstimate = async (ticketId: string) => {
     const version = randomUUID();

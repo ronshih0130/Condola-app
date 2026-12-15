@@ -5,12 +5,15 @@ import { ownerNetLedgerCopy } from '@/i18n/owner-net-ledger';
 import { recordReportDeliveryAction, recordStatementVersionAction } from '@/server/owner-net-ledger-actions';
 import type { LedgerPanelView } from '@/server/owner-net-ledger-presentation';
 
-export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: LedgerPanelView; locale: string; negativeLabel: string }) {
+type RecoveryView = { statementId: string; canRecord: true; recoveryOnly: true };
+
+export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: LedgerPanelView | RecoveryView; locale: string; negativeLabel: string }) {
   const t = ownerNetLedgerCopy(locale), router = useRouter();
   const [reason, setReason] = useState(''), [requestId, setRequestId] = useState<string | null>(null);
   const [deliveryId, setDeliveryId] = useState<string | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [pending, start] = useTransition();
-  const latest = view.latest;
+  const ledger = "recoveryOnly" in view ? null : view;
+  const latest = ledger?.latest;
   function record(e: React.FormEvent) {
     e.preventDefault();
     if (!reason || reason.length > 500 || reason !== reason.trim()) { setError(t.invalid); return; }
@@ -24,10 +27,11 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
     });
   }
   function deliver() {
+    if (!ledger?.deliveries) return;
     const id = deliveryId ?? crypto.randomUUID(); setDeliveryId(id); setError(''); setNotice('');
     start(async () => {
       try {
-        const r = await recordReportDeliveryAction({ statementId: view.statementId, versionId: view.latestVersionId, requestId: id });
+        const r = await recordReportDeliveryAction({ statementId: view.statementId, versionId: ledger.latestVersionId, requestId: id });
         if (r.state === 'recorded') { setDeliveryId(null); router.refresh(); } else setError(t.unavailable);
       } catch { setError(t.unavailable); }
     });
@@ -35,18 +39,18 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
   return (
     <section className="card pad" data-testid="owner-net-ledger">
       <h2>{t.title}</h2>
-      {latest ? (
+      {ledger && (latest ? (
         <>
           <h3>{t.latest}{locale === "zh-TW" ? "：" : ": "}{t.version(latest.versionNo)}</h3>
           <table className="tbl">
             <tbody>
               {latest.lines.map((line) => (
                 <tr key={line.key} className={line.affectsBalance ? undefined : 'muted'}>
-                  <td>{t.lines[line.key] ?? line.key}</td>
+                  <td>{line.label ?? t.lines[line.key] ?? line.key}</td>
                   <td className="num">{line.amount}</td>
                 </tr>
               ))}
-              <tr><td>{latest.negative ? negativeLabel : t.net}</td><td className="num">{latest.net}</td></tr>
+              {latest.net !== null && <tr><td>{latest.negative ? negativeLabel : t.net}</td><td className="num">{latest.net}</td></tr>}
             </tbody>
           </table>
           {latest.negative && <p className="small" data-testid="owner-net-negative-note">{t.negativeNote}</p>}
@@ -54,35 +58,39 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
           <p className="small muted">{t.transferNote} {t.depositNote}</p>
           {latest.reconciles && <p className="small muted">{t.reconciles}</p>}
         </>
-      ) : <p>{t.none}</p>}
-      <h3>{t.history}</h3>
-      <table className="tbl">
-        <thead><tr><th>{t.versionLabel}</th><th>{t.at}</th><th>{t.actor}</th><th>{t.reason}</th></tr></thead>
-        <tbody>
-          {view.versions.map((v) => (
-            <tr key={v.versionNo}>
-              <td>{v.versionNo === 1 ? t.original : t.version(v.versionNo)}</td><td>{v.createdAt}</td><td>{v.actor ?? t.staffActor}</td>
-              <td>{v.reason ?? '—'}{v.breakdown && (
-                <details><summary>{t.breakdown}</summary>
-                  <ul>{v.breakdown.lines.map((line) => <li key={line.key}>{t.lines[line.key] ?? line.key}{locale === "zh-TW" ? "：" : ": "}{line.amount}</li>)}
-                    <li>{v.breakdown.negative ? negativeLabel : t.net}{locale === "zh-TW" ? "：" : ": "}{v.breakdown.net}</li></ul>
-                </details>)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      ) : <p>{t.none}</p>)}
+      {ledger && <>
+        <h3>{t.history}</h3>
+        <table className="tbl">
+          <thead><tr><th>{t.versionLabel}</th><th>{t.at}</th><th>{t.actor}</th><th>{t.reason}</th></tr></thead>
+          <tbody>
+            {ledger.versions.map((v) => (
+              <tr key={v.versionNo}>
+                <td>{v.versionNo === 1 ? t.original : t.version(v.versionNo)}</td><td>{v.createdAt}</td><td>{v.actor ?? t.staffActor}</td>
+                <td>{v.reason ?? '—'}{v.breakdown && (
+                  <details><summary>{t.breakdown}</summary>
+                    <ul>{v.breakdown.lines.map((line) => <li key={line.key}>{line.label ?? t.lines[line.key] ?? line.key}{locale === "zh-TW" ? "：" : ": "}{line.amount}</li>)}
+                      {v.deposit && <li>{v.deposit}</li>}
+                      {v.items?.map((item, index) => <li key={index}>{item.label}{locale === "zh-TW" ? "：" : ": "}{item.amount}</li>)}
+                      {v.breakdown.net !== null && <li>{v.breakdown.negative ? negativeLabel : t.net}{locale === "zh-TW" ? "：" : ": "}{v.breakdown.net}</li>}</ul>
+                  </details>)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </>}
       {view.canRecord && (
         <form onSubmit={record}>
           <label>{t.reason}<input className="inp" value={reason} maxLength={500} disabled={pending || !!requestId} onChange={(e) => setReason(e.target.value)} required /></label>
           <button className="btn pri" disabled={pending}>{requestId ? t.retry : t.record}</button>
         </form>
       )}
-      {view.deliveries && (
+      {ledger?.deliveries && (
         <>
           <h3>{t.deliveries}</h3>
           <p className="small muted">{t.deliveryNote}</p>
-          {view.deliveries.length === 0 ? <p>{t.noDeliveries}</p> : (
-            <ul>{view.deliveries.map((d) => <li key={d.id}>{d.versionNo === 1 ? t.original : t.version(d.versionNo)} · {t.result[d.result] ?? d.result} · {d.createdAt}</li>)}</ul>
+          {ledger.deliveries.length === 0 ? <p>{t.noDeliveries}</p> : (
+            <ul>{ledger.deliveries.map((d) => <li key={d.id}>{d.versionNo === 1 ? t.original : t.version(d.versionNo)} · {t.result[d.result] ?? d.result} · {d.createdAt}</li>)}</ul>
           )}
           {view.canRecord && <button type="button" className="btn" disabled={pending} onClick={deliver}>{deliveryId ? t.retry : t.deliver}</button>}
         </>

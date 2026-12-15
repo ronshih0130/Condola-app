@@ -104,7 +104,8 @@ test.before(async () => {
   for (const session of [admin, manager, foreign, ...nonAdmins]) {
     if (cookies.has(session.userId)) continue;
     const raw = randomUUID(); cookies.set(session.userId, raw);
-    await query(`INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')`, [session.userId, sessionTokenHash(raw)]);
+    session.sessionId = (await query<{ id: string }>(`INSERT INTO auth_sessions(user_id,token_hash,expires_at)
+      VALUES($1,$2,now()+interval '1 hour') RETURNING id`, [session.userId, sessionTokenHash(raw)])).rows[0].id;
   }
   const lease = (await query<{ id: string; property_id: string; contact_id: string }>(
     `SELECT l.id,l.property_id,lp.contact_id FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id

@@ -1,3 +1,4 @@
+import { vendorJsonRows } from "./vendor-document-bytes";
 import { admitVendorDocumentsOrgOn } from "./vendor-document-admission";
 export { vendorDocumentsEnabled } from "./vendor-document-admission";
 import { attachVendorPaperScanOn, readVendorPaperScanOn, updateVendorFixedDataOn, vendorDocumentHistoryOn, type FixedDataUpdate } from "./vendor-document-integrity";
@@ -55,7 +56,7 @@ async function contextOn(client: Client, access: Access) {
   const totalMinor = (BigInt(cents) / BigInt(100)).toString();
   // Existing tickets have a final cost and persisted pricing. Use the work-order
   // title as the default single service row; issued snapshots retain their rows.
-  const prior = await maybe<{ items: (JobTypeLineItem | TradeLineItem)[] }>(client,
+  const [prior] = await vendorJsonRows<{ items: (JobTypeLineItem | TradeLineItem)[] }>(client,
     `SELECT items FROM vendor_documents WHERE org_id=$1 AND ticket_id=$2 AND vendor_profile_id=$3
       ORDER BY issued_at DESC,id DESC LIMIT 1`, [access.orgId, access.ticket.id, access.profile.id]);
   const total = Number(totalMinor);

@@ -130,6 +130,48 @@ test("G-ERR: a failing reader or an unknown status gives the error state, never 
   });
 });
 
+test("VEN-29-AC2/AC5: the reopen line gives way to the new agreed time without exposing the reason", async () => {
+  const pending = { ...deps({ detail: detail(ID.open, "in_progress") }),
+    reopenPending: async (_s: Session, leaseId: string, id: string) => {
+      assert.equal(leaseId, "lease"); assert.equal(id, ID.open); return true;
+    },
+    visitFlag: async () => true,
+    visits: async () => [{ticketId: ID.open, choice: "home" as const, slots: ["weekend" as const], currentSlots: ["weekend" as const],
+      chosenAt: null, state: "question" as const, appointmentId: ID.closed, start: "2026-12-12T00:00:00Z", end: null, timezone: "Asia/Taipei"}],
+  };
+  const result = await tenantRepairView(session, "lease", ID.open, pending);
+  assert.ok(result.state === "progress");
+  assert.equal(result.repair.reopened, true);
+  assert.equal(result.repair.stage, "working");
+  assert.equal(result.repair.visit?.state, "question");
+  assert.equal(result.repair.visit?.appointmentId, ID.closed);
+  assert.equal(result.repair.steps.find(step => step.id === "done")?.state, "todo");
+  assert.doesNotMatch(JSON.stringify(result), /reopenReason|reopen_reason|reopenedAt/);
+  const rendered = renderToStaticMarkup(<TenantRepairProgressV3 repair={result.repair} locale="zh-TW" calendar="gregorian"
+    company="安居物業" notices={null} category={{label:"",value:""}} cancel={null} thread={null}
+    controls={{sheet:null,requestId:ID.open,respond:async()=>{},withdraw:async()=>{}}} />);
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
+  assert.match(rendered,/安居物業已重開本案，將再安排處理。/);
+  assert.match(rendered,/師傅想 .* 到，可以嗎？/);
+  assert.match(rendered,/data-testid="tenant-visit-yes"/);
+  const agreed = { ...pending, reopenPending: async () => false,
+    visits: async () => (await pending.visits()).map(v => ({ ...v, state: "agreed" as const })) };
+  const rescheduled = await tenantRepairView(session, "lease", ID.open, agreed);
+  assert.ok(rescheduled.state === "progress");
+  assert.equal(rescheduled.repair.reopened, undefined);
+  // Spec-Change: CoS 2026-12-11 VEN-29-AC2/AC5
+  assert.equal(rescheduled.repair.visit?.state, "agreed");
+  const rescheduledHtml = progressHtml(rescheduled.repair);
+  assert.match(rescheduledHtml, /師傅將於 12\/12（六） 08:00 到場。/);
+  assert.doesNotMatch(rescheduledHtml, /已重開本案/);
+  const justAgreed = await tenantRepairView(session, "lease", ID.open, { ...agreed, reopenPending: pending.reopenPending });
+  assert.deepEqual(justAgreed, rescheduled, "an agreement between reads also clears the reopen line");
+
+  const firstCycle = await tenantRepairView(session, "lease", ID.open, { ...agreed, reopenPending: async () => null });
+  assert.ok(firstCycle.state === "progress");
+  assert.equal(firstCycle.repair.visit?.state, "none");
+});
+
 test("TEN-56-AC4 (PR-042): the progress lead says whose turn / what is next, per stage (verbatim zh-TW)", () => {
   const lead = (status: string) => repairLead(repairStage(status)!, "zh-TW", "安居物業");
   assert.equal(lead("open"), "已回報，等安居物業派師傅。");
@@ -630,4 +672,13 @@ test("TEN-58-AC1/AC2 DS-2: single terminated lease without selected injection ke
   assert.equal((result.html.match(/<a /g) ?? []).length, 1);
   assert.doesNotMatch(result.html, /tenant-lease-terms|idv-gate|b089-intent|<button/);
   assert.deepEqual(result.calls, ["consent", "session", "flag", "lease(session)", "closed-handover"]);
+});
+
+test("TEN-56-AC4 proxy decline exposes neither vendor nor private reason in progress or aria", async () => {
+  const named = detail(ID.assigned, "assigned", { vendor_name: "PrivateVendor150", decline_reason: "PrivateReason150" });
+  const view = await tenantRepairView(session, "lease", ID.assigned, deps({ detail: named }));
+  assert.ok(view.state === "progress" && view.repair.id === ID.assigned);
+  const html = progressHtml(view.repair);
+  assert.match(html, /data-testid="tenant-repair-steps"/);
+  assert.doesNotMatch(JSON.stringify(view) + html, /PrivateVendor150|PrivateReason150|decline_reason|vendor_name/);
 });

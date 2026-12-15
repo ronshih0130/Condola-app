@@ -14,13 +14,49 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261224090000_b137_line_recipient.sql": {
+  "supabase/migrations/20261231140000_b137_line_recipient.sql": {
     addOnly: false,
     reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
+  },
+  "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": {
+    addOnly: false,
+    reason: "STMT-V1b-1 / MGT-27, OWN-02: immutable private RLS detail, scoped reader and B086 owner source binding. New corrections require matching detail at commit. Deploy with the new writer. No historical backfill, flag or delivery change.",
+  },
+  "supabase/migrations/20261231120000_b3_staff_proxy_decline.sql": {
+    addOnly: false,
+    reason: "MGT-150 / MGT-149 Q-M2: replaces the staff repair turn reader to recognize a current proxy decline before counting and paging. Existing service-only ACLs and business writes are unchanged.",
+  },
+  "supabase/migrations/20261231100000_calc_s1_statement_offsets.sql": {
+    addOnly: false,
+    reason: "CALC-S1 / MGT-62-AC1…5: private append-only RLS history with new constraints and an authenticated staff-only current-version reader. No existing grants, closing checks, flags or historical amounts changed.",
+  },
+  "supabase/migrations/20261231110000_calc_s1_payment_allocations_invoice_idx.sql": {
+    addOnly: true,
+    reason: "CALC-S1 / #523: one non-unique index on payment_allocations (org_id, invoice_id) for prior invoice consumption. No constraints, data or privilege changes.",
+  },
+  "supabase/migrations/20261231090000_rm_reopen.sql": {
+    addOnly: false,
+    reason: "Spec-Change: CoS 2026-12-11 RM-REOPEN bell and expired-link rulings (a) and (b). MGT-146-AC3/4/5, VEN-29-AC2/5 and PLT-55-AC5. MD5-pinned B097, B120/F1 and B064 changes use the existing center and delivery paths for the initial reopen. A private deferred dispatch trigger admits a bell-only event for a same-contact post-reopen job and preserves one immutable event per completion. The staff reader reports link availability and the vendor reader returns the latest eligible reopen with the property timezone. Keeps the shared B-062 source hook, the tenant visit logic and existing function ACLs. No backfill, flag activation or new outbound sender.",
+  },
+  "supabase/migrations/20261229090000_b120_f1_bell_center.sql": {
+    addOnly: false,
+    reason: "B120-F1 / PLT-55-AC5, OWN-29 and J7.5 (Design 2026-12-09): replace hash-pinned private b120_bell_emit to remove outbound flag from center admission; VEN-16 late B026 claim: hash-pinned b120_recipient_current allows an originally NULL-principal dispatch bell only through the current B064-authorized same job/account, never for outbound; after B026 rebind the replacement must claim and receive explicit job-link correction. Preserve brand, source, actor and job checks, private ACL, payment bell ownership, delivery-row/epoch gates and immutable snapshots. No backfill, flag activation or outbound admission/eligibility change.",
+  },
+  "supabase/migrations/20261229120000_calc1_owner_direct_rent.sql": {
+    addOnly: false,
+    reason: "CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2): one nullable bigint column owner_statements.direct_rent_minor with a new CHECK (>= 0), so not add-only by the header rule; every existing row is NULL and passes it holding a newly issued original's informational 屋主直收 rent; NULL for historical rows (unknown, never backfilled); not part of the closing CHECK; no grants, functions or data changes.",
+  },
+  "supabase/migrations/20261230090000_b062_owner_payments.sql": {
+    addOnly: false,
+    reason: "B-062 O-PAY S1 / OWN-38-AC1…AC9 (MGT-176-AC3, MGT-169-AC1…AC4): replaces app.b010_emit_quiet_rejection(uuid,uuid) for the selected collecting owner and immutable rejection actor capture, and app.b120_source_hook() to skip handoff for the admitted quiet owner confirmation (AC6); ALTER TABLE app.b010_payment_contexts adds the payment-specific quiet marker. New scoped gateways, private RLS actor table and owner_proxy_confirm flag seeded OFF. No backfill, flag activation or outbound.",
   },
   "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
     addOnly: false,
     reason: "MGT-169 / TEN-53-AC7, CoS 2026-12-09: narrow authenticated quiet-rejection result emitter (existing source metadata, same transaction/actor/org/lease requirement) and B-037 discovery/claim exclude the in-app-only marker. No table, data, flag activation or outbound change; current non-quiet gateway untouched.",
+  },
+  "supabase/migrations/20261227090000_mgt176_payee_s1.sql": {
+    addOnly: false,
+    reason: "MGT-176 Round 46: private immutable selection history and current lease account changes, default-OFF org flag, lease inheritance, service-only gateway and private immutable confirmed-payment attribution with B-010/B-014 readers; current-account lookup for awaiting payments. No activation or outbound.",
   },
   "supabase/migrations/20261219090000_b094_owner_renewal_r2.sql": {
     addOnly: false,

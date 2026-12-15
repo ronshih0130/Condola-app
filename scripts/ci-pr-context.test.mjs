@@ -7,29 +7,48 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ContextError, makeGetJson, resolveContext } from "./ci-pr-context.mjs";
+import { ContextError, FALLBACK_MAX_PAGES, RETRY_DELAYS_MS, makeGetJson, parseRetryDelaysEnv, resolveContext } from "./ci-pr-context.mjs";
 
 const HEAD = "a".repeat(40), PARENT = "b".repeat(40), REPO = "ronshih0130/Condola-app";
 const assoc = `/repos/${REPO}/commits/${HEAD}/pulls`;
+const fallback = (page, branch = "main") => `/repos/${REPO}/pulls?state=closed&base=${encodeURIComponent(branch)}&sort=updated&direction=desc&per_page=100&page=${page}`;
 const pr = (n, over = {}) => ({ number: n, state: "open", title: `PR ${n}`, body: `## Verification\nbody ${n}`, merged_at: null,
   merge_commit_sha: null, head: { ref: `feat/${n}`, sha: HEAD }, base: { ref: "main" }, ...over });
 const mergedAs = (n, sha = HEAD, over = {}) => pr(n, { state: "closed", merged_at: "2026-11-20T00:00:00Z", merge_commit_sha: sha, ...over });
 function io(over = {}) {
   const calls = [];
+  const sleeps = [];
   const api = over.api ?? {};
   return {
     calls,
+    sleeps,
     eventName: "push", event: { repository: { default_branch: "main" } }, headSha: HEAD, firstParent: PARENT, branch: "main", repo: REPO,
-    getJson: async p => { calls.push(p); if (!(p in api)) throw new ContextError(`GitHub API ${p}: HTTP 404`); return api[p]; },
+    sleep: async ms => { sleeps.push(ms); },
+    getJson: async p => {
+      calls.push(p);
+      if (!(p in api)) throw new ContextError(`GitHub API ${p}: HTTP 404`);
+      return typeof api[p] === "function" ? api[p]() : api[p];
+    },
     ...over,
   };
 }
+
+test("parseRetryDelaysEnv: accepts finite non-negative delays and rejects the entire invalid override", () => {
+  assert.deepEqual(parseRetryDelaysEnv("0"), [0]);
+  assert.deepEqual(parseRetryDelaysEnv("0,5"), [0, 5]);
+  assert.deepEqual(parseRetryDelaysEnv(" 1 , 2 "), [1, 2]);
+  for (const value of [undefined, "", " ", "abc", "10s", "-1", "1,,2", "1, ,2", "1,", ",1", "NaN", "Infinity", "1e309", "0,abc"]) {
+    assert.equal(parseRetryDelaysEnv(value), null, String(value));
+    assert.equal(parseRetryDelaysEnv(value) ?? RETRY_DELAYS_MS, RETRY_DELAYS_MS);
+  }
+});
 
 test("pull_request: the PR is re-read from the API, so a re-run after a body fix sees the current body (Codex 6-W r1 BLOCKING 3)", async () => {
   const x = io({ eventName: "pull_request", event: { pull_request: { number: 7, title: "old", body: "stale body without Verification" } },
     api: { [`/repos/${REPO}/pulls/7`]: pr(7, { title: "fix(x): y", body: "## Verification\nfixed" }) } });
   assert.deepEqual(await resolveContext(x), { number: 7, title: "fix(x): y", body: "## Verification\nfixed", base: PARENT, how: "pull_request event, current PR text" });
   assert.deepEqual(x.calls, [`/repos/${REPO}/pulls/7`]);
+  assert.deepEqual(x.sleeps, []);
   // a null body is an empty body (R4 then fails in gate:pr, as it should)
   assert.equal((await resolveContext(io({ eventName: "pull_request", event: { pull_request: { number: 8 } }, api: { [`/repos/${REPO}/pulls/8`]: pr(8, { body: null }) } }))).body, "");
   await assert.rejects(() => resolveContext(io({ eventName: "pull_request", event: {} })), /without pull_request data/);
@@ -54,6 +73,252 @@ test("push: the PR merged as HEAD, for merge, squash, rebase and custom subjects
   await assert.rejects(() => resolveContext(io({ eventName: "schedule" })), /unsupported event schedule/);
 });
 
+test("push: an initially empty commit-to-PR association clears after two retries", async () => {
+  const BEFORE = "c".repeat(40);
+  let n = 0;
+  const x = io({
+    event: { before: BEFORE, repository: { default_branch: "main" } },
+    api: { [assoc]: () => (++n <= 2 ? [] : [mergedAs(410)]) },
+  });
+  assert.deepEqual(await resolveContext(x), {
+    number: 410, title: "PR 410", body: "## Verification\nbody 410",
+    base: BEFORE, how: "PR #410 merged as HEAD; base = push before",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS.slice(0, 2));
+  assert.deepEqual(x.calls, [assoc, assoc, assoc]);
+});
+
+test("push: exhausted association retries fall back to recently updated closed PRs", async () => {
+  const BEFORE = "c".repeat(40);
+  const x = io({
+    event: { before: BEFORE, repository: { default_branch: "main" } },
+    api: {
+      [assoc]: [],
+      [fallback(1)]: [pr(1), mergedAs(410), mergedAs(409, "d".repeat(40))],
+    },
+  });
+  assert.deepEqual(await resolveContext(x), {
+    number: 410, title: "PR 410", body: "## Verification\nbody 410",
+    base: BEFORE, how: "PR #410 merged as HEAD; base = push before",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS);
+  assert.equal(x.sleeps.length, RETRY_DELAYS_MS.length);
+  assert.ok(x.sleeps.reduce((sum, ms) => sum + ms, 0) <= 600000);
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    `/repos/${REPO}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1`,
+  ]);
+});
+
+test("push: fallback searches a second page after a full first page", async () => {
+  const BEFORE = "c".repeat(40);
+  const fullPage = Array.from({ length: 100 }, (_, i) => mergedAs(i + 1, "d".repeat(40)));
+  const x = io({
+    event: { before: BEFORE },
+    api: {
+      [assoc]: [],
+      [fallback(1)]: fullPage,
+      [fallback(2)]: [mergedAs(410)],
+    },
+  });
+  assert.equal((await resolveContext(x)).number, 410);
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS);
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1), fallback(2),
+  ]);
+});
+
+test("push: fallback searches at most three pages, even if page four contains a match", async () => {
+  const BEFORE = "c".repeat(40);
+  const fullPage = start => Array.from({ length: 100 }, (_, i) => mergedAs(start + i, "d".repeat(40)));
+  const x = io({
+    event: { before: BEFORE },
+    api: {
+      [assoc]: [],
+      [fallback(1)]: fullPage(1),
+      [fallback(2)]: fullPage(101),
+      [fallback(3)]: fullPage(201),
+      [fallback(4)]: [mergedAs(410)],
+    },
+  });
+  assert.equal(FALLBACK_MAX_PAGES, 3);
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 0; the PR rules need a PR body",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS);
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1), fallback(2), fallback(3),
+  ]);
+});
+
+test("push: an empty fallback preserves the exact original context error and stops paging", async () => {
+  const x = io({
+    event: { before: "c".repeat(40) },
+    api: { [assoc]: [], [fallback(1)]: [] },
+  });
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 0; the PR rules need a PR body",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS);
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1),
+  ]);
+});
+
+test("push: fallback with two matching PRs preserves the strict exactly-one requirement", async () => {
+  const x = io({
+    event: { before: "c".repeat(40) },
+    api: { [assoc]: [], [fallback(1)]: [mergedAs(410), mergedAs(411)] },
+  });
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 2; the PR rules need a PR body",
+  });
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1),
+  ]);
+});
+
+test("push: fallback checks subsequent pages for additional matches before accepting a PR", async () => {
+  const fullPage = [
+    mergedAs(410),
+    ...Array.from({ length: 99 }, (_, i) => mergedAs(i + 1, "d".repeat(40))),
+  ];
+  const x = io({
+    event: { before: "c".repeat(40) },
+    api: {
+      [assoc]: [],
+      [fallback(1)]: fullPage,
+      [fallback(2)]: [mergedAs(411)],
+    },
+  });
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 2; the PR rules need a PR body",
+  });
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1), fallback(2),
+  ]);
+});
+
+test("push: fallback API errors are swallowed and preserve the original found-0 error", async () => {
+  const x = io({
+    event: { before: "c".repeat(40) },
+    api: {
+      [assoc]: [],
+      [fallback(1)]: () => { throw new ContextError("GitHub API /pulls: HTTP 503"); },
+    },
+  });
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 0; the PR rules need a PR body",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS);
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1),
+  ]);
+});
+
+test("push: a fallback failure on a later page discards partial matches", async () => {
+  const fullPage = [
+    mergedAs(410),
+    ...Array.from({ length: 99 }, (_, i) => mergedAs(i + 1, "d".repeat(40))),
+  ];
+  const x = io({
+    event: { before: "c".repeat(40) },
+    api: { [assoc]: [], [fallback(1)]: fullPage },
+  });
+  // Page two is unavailable: the io helper throws a ContextError 404.
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 0; the PR rules need a PR body",
+  });
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1), fallback(2),
+  ]);
+});
+
+test("push: an initially non-empty association without a matching merge is not retried", async () => {
+  for (const list of [[pr(410)], [mergedAs(410, "d".repeat(40))], [null]]) {
+    const x = io({
+      event: { before: "c".repeat(40) },
+      api: { [assoc]: list, [fallback(1)]: [mergedAs(411)] },
+    });
+    await assert.rejects(() => resolveContext(x), {
+      name: "Error",
+      message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 0; the PR rules need a PR body",
+    });
+    assert.deepEqual(x.sleeps, []);
+    assert.deepEqual(x.calls, [assoc]);
+  }
+});
+
+test("push: retries stop at the first non-empty association even if it has no matching merge", async () => {
+  let n = 0;
+  const x = io({
+    event: { before: "c".repeat(40) },
+    api: {
+      [assoc]: () => (++n === 1 ? [] : [pr(410)]),
+      [fallback(1)]: [mergedAs(411)],
+    },
+  });
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "push of aaaaaaaaaaaa: expected one PR merged as this commit, found 0; the PR rules need a PR body",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS.slice(0, 1));
+  assert.deepEqual(x.calls, [assoc, assoc]);
+});
+
+test("push: association HTTP errors propagate without extra retries or fallback", async () => {
+  const error = new ContextError(`GitHub API ${assoc}: HTTP 503`);
+  const x = io({
+    api: {
+      [assoc]: () => { throw error; },
+      [fallback(1)]: [mergedAs(410)],
+    },
+  });
+  await assert.rejects(() => resolveContext(x), e => e === error);
+  assert.deepEqual(x.sleeps, []);
+  assert.deepEqual(x.calls, [assoc]);
+
+  // HTTP errors during an empty-list retry must propagate too.
+  let n = 0;
+  const y = io({
+    api: {
+      [assoc]: () => {
+        if (++n === 1) return [];
+        throw error;
+      },
+      [fallback(1)]: [mergedAs(410)],
+    },
+  });
+  await assert.rejects(() => resolveContext(y), e => e === error);
+  assert.deepEqual(y.sleeps, RETRY_DELAYS_MS.slice(0, 1));
+  assert.deepEqual(y.calls, [assoc, assoc]);
+});
+
+test("push: the retry schedule can be overridden through io", async () => {
+  const retryDelaysMs = [0, 5];
+  const x = io({
+    retryDelaysMs,
+    event: { before: "c".repeat(40) },
+    api: { [assoc]: [], [fallback(1)]: [mergedAs(410)] },
+  });
+  assert.equal((await resolveContext(x)).number, 410);
+  assert.deepEqual(x.sleeps, retryDelaysMs);
+  assert.deepEqual(x.calls, [assoc, assoc, assoc, fallback(1)]);
+});
+
 test("dispatch on the default branch: only a two-parent merge commit (base HEAD^1); a squash or rebase commit fails with a message", async () => {
   const x = io({ eventName: "workflow_dispatch", parentCount: 2, api: { [assoc]: [mergedAs(305)] } });
   assert.deepEqual(await resolveContext(x), { number: 305, title: "PR 305", body: "## Verification\nbody 305", base: PARENT, how: "PR #305 merged as HEAD (merge commit)" });
@@ -64,6 +329,58 @@ test("dispatch on the default branch: only a two-parent merge commit (base HEAD^
   // the default branch is read from the event
   const dev = io({ eventName: "workflow_dispatch", parentCount: 2, branch: "dev", event: { repository: { default_branch: "dev" } }, api: { [assoc]: [mergedAs(306)] } });
   assert.equal((await resolveContext(dev)).number, 306);
+});
+
+test("dispatch on the default branch: retries an empty association and retains the original context shape", async () => {
+  let n = 0;
+  const x = io({
+    eventName: "workflow_dispatch",
+    parentCount: 2,
+    api: { [assoc]: () => (++n === 1 ? [] : [mergedAs(410)]) },
+  });
+  assert.deepEqual(await resolveContext(x), {
+    number: 410, title: "PR 410", body: "## Verification\nbody 410",
+    base: PARENT, how: "PR #410 merged as HEAD (merge commit)",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS.slice(0, 1));
+  assert.deepEqual(x.calls, [assoc, assoc]);
+});
+
+test("dispatch on the default branch: fallback uses the repository's configured default branch", async () => {
+  const x = io({
+    eventName: "workflow_dispatch",
+    parentCount: 2,
+    branch: "dev",
+    event: { repository: { default_branch: "dev" } },
+    api: { [assoc]: [], [fallback(1, "dev")]: [mergedAs(410)] },
+  });
+  assert.deepEqual(await resolveContext(x), {
+    number: 410, title: "PR 410", body: "## Verification\nbody 410",
+    base: PARENT, how: "PR #410 merged as HEAD (merge commit)",
+  });
+  assert.deepEqual(x.sleeps, RETRY_DELAYS_MS);
+  assert.deepEqual(x.calls, [
+    ...Array(RETRY_DELAYS_MS.length + 1).fill(assoc),
+    fallback(1, "dev"),
+  ]);
+});
+
+test("dispatch on the default branch: fallback does not bypass the two-parent requirement", async () => {
+  const x = io({
+    eventName: "workflow_dispatch",
+    parentCount: 1,
+    api: { [assoc]: [], [fallback(1)]: [mergedAs(410)] },
+  });
+  await assert.rejects(() => resolveContext(x),
+    /HEAD is not a two-parent merge commit \(PR #410 was squash- or rebase-merged\)/);
+});
+
+test("push: fallback does not bypass the usable-before requirement", async () => {
+  const x = io({
+    event: { before: "0".repeat(40) },
+    api: { [assoc]: [], [fallback(1)]: [mergedAs(410)] },
+  });
+  await assert.rejects(() => resolveContext(x), /no usable "before" commit/);
 });
 
 // Codex 6-W r2 BLOCKING: a two-commit rebase merge O -> A' (assertion change) -> B' (code). The push's before (O)
@@ -115,6 +432,23 @@ test("dispatch on a branch: that branch's own PR, even when HEAD merged another 
   await assert.rejects(() => resolveContext(io({ eventName: "push", branch: "feat/p", api: { [assoc]: [p] } })), /expected one PR merged as this commit/);
 });
 
+test("dispatch on another branch: an empty association does not trigger retries or fallback", async () => {
+  const x = io({
+    eventName: "workflow_dispatch",
+    branch: "feat/p",
+    api: {
+      [assoc]: [],
+      [fallback(1)]: [mergedAs(410)],
+    },
+  });
+  await assert.rejects(() => resolveContext(x), {
+    name: "Error",
+    message: "expected one PR with head branch feat/p containing aaaaaaaaaaaa, found 0",
+  });
+  assert.deepEqual(x.sleeps, []);
+  assert.deepEqual(x.calls, [assoc]);
+});
+
 test("API reads send the token when set, retry without it on 401/403, and fail on other errors", async () => {
   const seen = [];
   const fetchImpl = async (url, init) => {
@@ -136,20 +470,27 @@ test("API reads send the token when set, retry without it on 401/403, and fail o
   assert.equal(n, 1);
 });
 
-test("the CLI writes body, title and base from the API, sends the token only as a header, prints no token, and writes nothing on failure", async () => {
+test("the CLI writes body, title and base from the API, sends the token only as a header, prints no token, and writes nothing on failure", async t => {
   const dir = mkdtempSync(join(tmpdir(), "ci-pr-context-"));
   const eventFile = join(dir, "event.json");
   writeFileSync(eventFile, JSON.stringify({ pull_request: { number: 9, title: "stale", body: "stale" } }));
   const seen = [];
+  let emptyAssocPath = null;
   const server = createServer((req, res) => {
     seen.push([req.url, req.headers.authorization ?? null]);
     if (req.url === `/repos/${REPO}/pulls/9`) { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(pr(9, { title: "docs: t", body: "## Verification\n$ npm run gate:pr\nok" }))); return; }
+    if (emptyAssocPath && (req.url === emptyAssocPath || req.url === fallback(1))) {
+      res.statusCode = 200;
+      res.setHeader("content-type", "application/json");
+      res.end("[]");
+      return;
+    }
     res.statusCode = 404; res.end("{}");
   });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
   const apiUrl = `http://127.0.0.1:${server.address().port}`;
-  const run = (args, env) => new Promise(resolve => {
-    const child = spawn("node", ["scripts/ci-pr-context.mjs", ...args], { env });
+  const run = (args, env, timeout = 0) => new Promise(resolve => {
+    const child = spawn("node", ["scripts/ci-pr-context.mjs", ...args], { env, timeout });
     let out = "", err = "";
     child.stdout.on("data", c => { out += c; });
     child.stderr.on("data", c => { err += c; });
@@ -172,6 +513,34 @@ test("the CLI writes body, title and base from the API, sends the token only as 
     assert.match(r.err, /ci-pr-context: GitHub API \/repos\/ronshih0130\/Condola-app\/commits\/[0-9a-f]{40}\/pulls: HTTP 404/);
     assert.equal(existsSync(out2), false);
     assert.equal((await run([], env)).status, 2);
+
+    await t.test("the CLI retries an empty push association twice with zero delays, then fails after an empty fallback", async () => {
+      const head = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
+      assert.equal(head.status, 0, head.stderr);
+      const headSha = head.stdout.trim();
+      assert.match(headSha, /^[0-9a-f]{40}$/);
+      emptyAssocPath = `/repos/${REPO}/commits/${headSha}/pulls`;
+      const pushEventFile = join(dir, "push-event.json");
+      writeFileSync(pushEventFile, JSON.stringify({ before: PARENT, repository: { default_branch: "main" } }));
+      const out3 = join(dir, "ctx3");
+      const start = seen.length;
+      const result = await run([out3], {
+        ...env,
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_EVENT_PATH: pushEventFile,
+        CI_PR_CONTEXT_RETRY_DELAYS_MS: "0,0",
+      }, 1500);
+      assert.equal(result.status, 1, result.out + result.err);
+      assert.match(result.err, /expected one PR merged as this commit, found 0/);
+      assert.equal(existsSync(out3), false);
+      assert.ok(!(result.out + result.err).includes("secret-token-value"));
+      assert.deepEqual(seen.slice(start), [
+        [emptyAssocPath, "Bearer secret-token-value"],
+        [emptyAssocPath, "Bearer secret-token-value"],
+        [emptyAssocPath, "Bearer secret-token-value"],
+        [fallback(1), "Bearer secret-token-value"],
+      ]);
+    });
   } finally {
     server.close();
   }

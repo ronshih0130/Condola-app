@@ -1,0 +1,2 @@
+node --import tsx --test --test-concurrency=1 --test-force-exit
+src/server/b117-tenant-pay-layout.test.ts

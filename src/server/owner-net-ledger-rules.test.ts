@@ -36,3 +36,13 @@ test("snapshot validation rejects altered identity, reserved draws, invalid stri
   assert.equal(reconcileSnapshot({...snapshot,opening_minor:"9223372036854775807",closing_minor:"9223372036854776257"}),false);
   for (const value of [null,undefined,[],"snapshot"]) assert.equal(reconcileSnapshot(value),false);
 });
+
+test("MGT-27: S3 policy is version-specific and binds the B014 fingerprint", () => {
+  const legacy = buildSnapshot(input, context);
+  const s3 = buildSnapshot(input, { ...context, calculationPolicy: "calc-s3-v1" });
+  assert.equal(legacy.calculation_policy, undefined);
+  assert.equal(s3.calculation_policy, "calc-s3-v1");
+  assert.equal(s3.closing_minor, legacy.closing_minor);
+  assert.notEqual(s3.fingerprint, legacy.fingerprint);
+  assert.ok(reconcileSnapshot(s3));
+});

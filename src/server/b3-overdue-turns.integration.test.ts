@@ -207,7 +207,9 @@ test("R5 P2 wins over overdue on every currency and ended leases; submitted supp
   const confirmed = await lease(o); await invoice(confirmed); await pay(confirmed, "confirmed", "tenant_portal", o.staff.admin.userId);
   const manual = await lease(o); await invoice(manual); await pay(manual, "submitted", "manager_entry");
   const reversed = await lease(o); await invoice(reversed); await pay(reversed, "reversed", "tenant_portal", o.staff.admin.userId);
-  assert.deepEqual(ids(await ready(o.staff.accountant)).sort(), [confirmed.id, manual.id, reversed.id].sort());
+  const overdue = await ready(o.staff.accountant);
+  assert.equal(overdue.count, 3);
+  assert.deepEqual(ids(overdue).sort(), [confirmed.id, manual.id, reversed.id].sort());
   const turns = await staffPaymentTurns(o.staff.accountant, { v3: ON.v3 });
   assert.equal(turns.state, "ready");
   if (turns.state !== "ready") throw new Error("payment reader not ready");

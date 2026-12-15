@@ -1,13 +1,15 @@
+import { makeT } from "@/i18n";
+import { isS3Statement, s3StatementRows } from "./statement-format";
 import { computeOwnerNet, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { ownerNetLedgerView } from "./owner-net-ledger";
 
 type Ledger = NonNullable<Awaited<ReturnType<typeof ownerNetLedgerView>>>;
-export type LedgerPanelLine = { key: string; amount: string; affectsBalance: boolean };
-export type LedgerBreakdown = { lines: LedgerPanelLine[]; net: string; negative: boolean; reconciles: boolean; hasDirectRent: boolean };
+export type LedgerPanelLine = { key: string; label?: string; amount: string; affectsBalance: boolean };
+export type LedgerBreakdown = { lines: LedgerPanelLine[]; net: string | null; negative: boolean; reconciles: boolean; hasDirectRent: boolean };
 export type LedgerPanelView = {
   statementId: string;
   latest: (LedgerBreakdown & { versionNo: number }) | null;
-  versions: Array<{ id: string | null; versionNo: number; createdAt: string; actor: string | null; reason: string | null; breakdown: LedgerBreakdown | null }>;
+  versions: Array<{ id: string | null; versionNo: number; createdAt: string; actor: string | null; reason: string | null; breakdown: LedgerBreakdown | null; deposit?: string; items?: { label: string; amount: string }[] }>;
   latestVersionId: string | null;
   canRecord: boolean;
   deliveries: Array<{ id: string; versionNo: number; result: string; createdAt: string }> | null;
@@ -32,6 +34,15 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
   const breakdown = (snapshot: unknown): LedgerBreakdown | null => {
     if (!reconcileSnapshot(snapshot)) return null;
     const s = snapshot as Record<string, string>, n = (k: string) => BigInt(s[k]);
+    // Each correction selects its own layout, independently of the base issue.
+    if (isS3Statement(s.calculation_policy)) {
+      const lines = s3StatementRows({
+        currency: ledger.currency, opening: s.opening_minor, rent: s.company_rent_minor, other: s.other_income_minor,
+        directRent: s.direct_rent_minor, fee: s.management_fee_minor, expenses: s.expenses_minor,
+        prepayDraws: s.prepay_draws_minor, payouts: s.payouts_minor, closing: s.closing_minor,
+      }, input.locale === "zh-TW" ? "zh-TW" : "en");
+      return { lines, net: null, negative: false, reconciles: true, hasDirectRent: n("direct_rent_minor") !== BigInt(0) };
+    }
     const result = computeOwnerNet({
       opening: n("opening_minor"), companyRent: n("company_rent_minor"), directRent: n("direct_rent_minor"),
       otherIncome: n("other_income_minor"), managementFee: n("management_fee_minor"), expenses: n("expenses_minor"),
@@ -46,6 +57,12 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
   };
   // Display names only; a missing name falls back to the panel's 「管理方」 label, never a UUID.
   const actorLabel = (name: string | null) => name;
+  const items = (lines: Ledger["original"]["lines"]) => lines?.map(line => ({
+    label: line.description ?? "—", amount: fmt(BigInt(line.amount)),
+  }));
+  const deposit = (value?: string | null) => value && BigInt(value) !== BigInt(0)
+    ? makeT(input.locale === "zh-TW" ? "zh-TW" : "en")("i_deposit_separate", { amount: fmt(BigInt(value)) })
+    : undefined;
   const latestBreakdown = ledger.latest ? breakdown(ledger.latest.snapshot) : null;
   const byId = new Map(ledger.versions.map((v) => [v.id, v.version_no]));
   return {
@@ -53,9 +70,9 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
     latest: ledger.latest && latestBreakdown ? { ...latestBreakdown, versionNo: ledger.latest.version_no } : null,
     latestVersionId: ledger.latest?.id ?? null,
     versions: [
-      { id: null, versionNo: 1, createdAt: original.issuedAt ?? "—", actor: original.issuedBy, reason: null, breakdown: null },
+      { id: null, versionNo: 1, createdAt: original.issuedAt ?? "—", actor: original.issuedBy, reason: null, breakdown: breakdown(original.snapshot), items: items(original.lines), deposit: deposit(original.deposit) },
       ...[...ledger.versions].sort((a, b) => a.version_no - b.version_no).map((v) => ({
-        id: v.id, versionNo: v.version_no, createdAt: v.created_at, actor: actorLabel(v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot),
+        id: v.id, versionNo: v.version_no, createdAt: v.created_at, actor: actorLabel(v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot), items: items(v.lines), deposit: deposit(v.deposit),
       })),
     ],
     canRecord: ledger.canRecord,

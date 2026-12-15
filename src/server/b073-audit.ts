@@ -240,7 +240,8 @@ export type AuditV3Entry = {
   legacy: AuditV3Legacy | null;
   /** MGT-136-AC6: an event with its own approved sentence (the vendor relinked the same LINE account).
    * MGT-152-AC5 (B-119): 師傅已接（代記錄） with the recorder, the source and the protected file link, if any. */
-  event?: { kind: "line_relink"; vendor: string }
+  event?: { kind: "m176_payee_change"; line: string }
+    | { kind: "line_relink"; vendor: string }
     | { kind: "proxy_accept"; vendor: string; source: string | null; fileHref: string | null } | null;
 };
 
@@ -272,6 +273,8 @@ export function presentAuditV3(row: RawAuditV3, hit: RecordHit | null, session: 
   const recordText = view.recordText ? displaySampleName(view.recordText) : "";
   const item = itemLabel(session.locale, itemOfTable(row.table_name) ?? row.table_name, hit);
   const base = { key: view.cursor, who, item, when: auditV3When(view.when, now), reason: view.reason };
+  if (row.event_type === "m176_payee_change" && row.table_name === "bank_accounts")
+    return {...base,reason:"",plain:null,legacy:null,event:{kind:"m176_payee_change",line:row.reason ?? ""}};
   // MGT-136-AC6 (OQ-119 = A): written by app.b101_match on the vendor's contact row. {師傅} is that record's (masked)
   // name; the first-ever link ('vendor_line_first_binding') keeps today's labels.
   if (row.event_type === "vendor_line_relink" && row.table_name === "contacts")

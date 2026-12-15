@@ -8,7 +8,7 @@ export const FOOTER_ADDRESS = "403 台中市西區府後街38號";
 export const MAIL_FOOTER = `租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜${FOOTER_ADDRESS}｜${SERVICE_EMAIL}｜0975-317-990`;
 
 const LEASE_ADMIN_SUBJECT = "【租約到期提醒】{物件名稱} {戶別房間} 將於 {到期日} 到期";
-const LEASE_ADMIN_BODY = `{管理員姓名} 您好：
+const LEASE_ADMIN_BODY = `{管理員姓名} 你好：
 
 以下租約將於 {剩餘天數} 天後到期：
 
@@ -26,10 +26,10 @@ const LEASE_ADMIN_BODY = `{管理員姓名} 您好：
 
 ${MAIL_FOOTER}`;
 
-const LEASE_TENANT_SUBJECT = "您的租約將於 {到期日} 到期";
-const LEASE_TENANT_BODY = `{租客姓名} 您好：
+const LEASE_TENANT_SUBJECT = "你的租約將於 {到期日} 到期";
+const LEASE_TENANT_BODY = `{租客姓名} 你好：
 
-您承租的 {物件地址} {戶別房間}，租約將於 {到期日} 到期。
+你承租的 {物件地址} {戶別房間}，租約將於 {到期日} 到期。
 
 {聯絡說明}
 
@@ -40,7 +40,7 @@ const LEASE_TENANT_BODY = `{租客姓名} 您好：
 ${MAIL_FOOTER}`;
 
 const OVERDUE_ADMIN_SUBJECT = "【繳款提醒】{物件名稱} {戶別房間} 本期租金尚未繳清";
-const OVERDUE_ADMIN_BODY = `{管理員姓名} 您好：
+const OVERDUE_ADMIN_BODY = `{管理員姓名} 你好：
 
 以下帳單已過繳費日，系統尚未有繳款紀錄：
 
@@ -59,13 +59,13 @@ const OVERDUE_ADMIN_BODY = `{管理員姓名} 您好：
 ${MAIL_FOOTER}`;
 
 const OVERDUE_TENANT_SUBJECT = "{帳單月份} 租金繳費提醒";
-const OVERDUE_TENANT_BODY = `{租客姓名} 您好：
+const OVERDUE_TENANT_BODY = `{租客姓名} 你好：
 
-您 {物件地址} {戶別房間} 的 {帳單月份} 帳單，繳費日為 {繳費日}，目前尚未有繳款紀錄：
+你 {物件地址} {戶別房間} 的 {帳單月份} 帳單，繳費日為 {繳費日}，目前尚未有繳款紀錄：
 
 - 應繳金額：NT\${應繳金額}
 
-如果您已經付款，請忽略此信，或在租客頁「回報已付款」，方便管理公司核對。
+如果你已經付款，請忽略此信，或在租客頁「回報已付款」，方便管理公司核對。
 {聯絡說明}
 
 [查看帳單]({租客帳單連結})
@@ -77,27 +77,27 @@ ${MAIL_FOOTER}`;
 /** Shared by signup confirmation and password reset. */
 export const MAIL_DISCLAIMER = "租多啦 Condola 只提供管理軟體，不經手任何款項。";
 
-const SIGNUP_SUBJECT = "請確認您的租多啦 Condola 帳號";
-const SIGNUP_BODY = `您好：
+const SIGNUP_SUBJECT = "請確認你的租多啦 Condola 帳號";
+const SIGNUP_BODY = `你好：
 
-請在 60 分鐘內點下方按鈕確認您的電子郵件，完成租多啦帳號註冊。
+請在 60 分鐘內點下方按鈕確認你的電子郵件，完成租多啦帳號註冊。
 
 [確認電子郵件]({確認連結})
 
-如果不是您本人註冊，請忽略這封信。
+如果不是你本人註冊，請忽略這封信。
 
 ${MAIL_DISCLAIMER}
 
 ${MAIL_FOOTER}`;
 
-const RESET_SUBJECT = "重設您的租多啦密碼";
-const RESET_BODY = `您好：
+const RESET_SUBJECT = "重設你的租多啦密碼";
+const RESET_BODY = `你好：
 
 我們收到重設租多啦帳號密碼的申請。請在 60 分鐘內點下方連結設定新密碼：
 
 [設定新密碼]({重設連結})
 
-如果不是您本人申請，請忽略此信，您的密碼不會改變。
+如果不是你本人申請，請忽略此信，你的密碼不會改變。
 
 ${MAIL_DISCLAIMER}
 
