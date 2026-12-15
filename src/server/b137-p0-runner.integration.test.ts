@@ -333,7 +333,8 @@ test("B137_RUNNER_MISSING_RECIPIENT: bound but unresolvable recipients are skipp
     assert.deepEqual((await db.query(`SELECT notification_id FROM app.b038_repair_pushes WHERE org_id=$1 AND state='done'
       AND outcome='fallback' AND reason='line_no_recipient' ORDER BY 1`, [ORG_ID])).rows, queued, "B137_RUNNER_MISSING_RECIPIENT repair rows closed without Email");
   }
-  // Past the B-038 SLA: a later run must still produce no Email or fallback for those rows.
+  // The closed rows are not re-claimed: a later run past the B-038 SLA writes no Email or fallback for them.
+  // (A requeue instead would reach b038_repair_claim's SLA close, which queues Email; see the red run in the commit.)
   await db.query("UPDATE app.b038_repair_pushes SET created_at=created_at-interval '10 minutes' WHERE org_id=$1", [ORG_ID]);
   const before = await snapshot(), emailBefore = await emailDeliveries();
   await runLinePushes({ env: ready, transport: createCapturedLineTransport({ mode: "accepted" }), resolver: noRecipientResolver, origin, now: at() });
