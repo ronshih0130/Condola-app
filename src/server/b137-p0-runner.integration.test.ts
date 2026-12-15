@@ -33,8 +33,14 @@ const originalFetch = globalThis.fetch;
 let fetchCalls = 0;
 
 async function flag(key: string, on = true) {
-  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, on, ORG_ID]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value
+    || CASE WHEN platform_settings.value ? 'allowed_contact_ids' THEN jsonb_build_object('allowed_contact_ids',platform_settings.value->'allowed_contact_ids') ELSE '{}'::jsonb END`, [key, on, ORG_ID]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID,key,on]);
+}
+/** CoS 12/15: runLinePushes requires line_push allowed_contact_ids. Raw JSON so malformed values can be tested. */
+async function allowContacts(value: unknown) {
+  await db.query("UPDATE platform_settings SET value=CASE WHEN $1::jsonb IS NULL THEN value-'allowed_contact_ids' ELSE jsonb_set(value,'{allowed_contact_ids}',$1::jsonb) END WHERE key='line_push'",
+    [value === undefined ? null : JSON.stringify(value)]);
 }
 async function linkContact(contact: string, user: string, persona: "tenant" | "owner" | "vendor") {
   const to = "U" + randomBytes(16).toString("hex"), identityPepper = randomBytes(32).toString("hex");
@@ -121,6 +127,8 @@ test.beforeEach(async () => {
   }
   await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1", [ORG_ID]);
   for (const f of flags) await flag(f);
+  // Every org contact is allowed by default; the allowlist tests narrow or break it.
+  await allowContacts((await db.query("SELECT id::text FROM contacts WHERE org_id=$1", [ORG_ID])).rows.map(r => r.id));
   const ch = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
   channel = ch.id; provider = ch.line_provider_id;
   await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
@@ -253,14 +261,16 @@ test("B137_RUNNER_ALL_FLAGS_OFF: absent or disabled push flags mean zero sends, 
   assert.ok(await claimRentPushes(at(), env));
   await populate();
   const keys = ["line_push", "notification_delivery_v2", ...Object.values(LANE_FLAGS)];
-  for (const mode of ["absent", "disabled"] as const) {
+  for (const mode of ["disabled", "absent"] as const) {
     for (const key of keys) {
       if (mode === "absent") await db.query("DELETE FROM platform_settings WHERE key=$1", [key]);
       else await flag(key, false);
     }
     const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: ready, transport, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }), origin, now: at() });
-    assert.deepEqual(ran(result), ["flag_off", "not_in_scope", "flag_off", "flag_off", "not_in_scope"], `B137_RUNNER_ALL_FLAGS_OFF ${mode}`);
+    // An absent line_push row also removes its required allowlist, which refuses the run first.
+    assert.deepEqual(ran(result), mode === "absent" ? Array(5).fill("allowlist_required")
+      : ["flag_off", "not_in_scope", "flag_off", "flag_off", "not_in_scope"], `B137_RUNNER_ALL_FLAGS_OFF ${mode}`);
     assert.equal(transport.calls.length, 0, `B137_RUNNER_ALL_FLAGS_OFF zero sends (${mode})`);
     assert.deepEqual(await snapshot(), before, `B137_RUNNER_ALL_FLAGS_OFF zero writes (${mode})`);
   }
@@ -331,7 +341,7 @@ test("B137_RUNNER_MISSING_RECIPIENT: bound but unresolvable recipients are skipp
     assert.deepEqual((await openClaims(at())).map(r => r.claim_id).sort(), pending.map(r => r.claim_id).sort(), "rent claims stay open");
     // Repair rows close as a plain state write: a requeue would age into b038_repair_claim's 5-minute SLA Email.
     assert.deepEqual((await db.query(`SELECT notification_id FROM app.b038_repair_pushes WHERE org_id=$1 AND state='done'
-      AND outcome='fallback' AND reason='line_no_recipient' ORDER BY 1`, [ORG_ID])).rows, queued, "B137_RUNNER_MISSING_RECIPIENT repair rows closed without Email");
+      AND reason='skipped_no_recipient' ORDER BY 1`, [ORG_ID])).rows, queued, "B137_RUNNER_MISSING_RECIPIENT repair rows closed without Email");
   }
   // The closed rows are not re-claimed: a later run past the B-038 SLA writes no Email or fallback for them.
   // (A requeue instead would reach b038_repair_claim's SLA close, which queues Email; see the red run in the commit.)
@@ -362,25 +372,71 @@ test("B137_RUNNER_UNBOUND_TENANT: a rent claim whose tenant has no LINE binding 
   assert.deepEqual((await openClaims(at())).map(r => r.claim_id).sort(), pending.map(r => r.claim_id).sort(), "B137_RUNNER_UNBOUND_TENANT claim stays open");
 });
 
-test("B137_RUNNER_CONTACT_ALLOWLIST: line_push allowed_contact_ids limits recipients; malformed denies all", async () => {
+test("B137_CONTACT_ALLOWLIST_REQUIRED: unset, empty or malformed allowed_contact_ids refuses the run; only listed contacts are sent", async () => {
   const targets = new Map([[rent.contact, await link()]]);
   await schedule();
   assert.ok(await claimRentPushes(at(), env));
-  const setting = async (value: unknown) => db.query(
-    "UPDATE platform_settings SET value=jsonb_set(value,'{allowed_contact_ids}',$1::jsonb) WHERE key='line_push'", [JSON.stringify(value)]);
-  for (const value of [[randomUUID()], "all", { [rent.contact]: true }, [], null]) {
-    await setting(value);
+  for (const value of [undefined, [], "all", { [rent.contact]: true }, [rent.contact, "not-a-uuid"], [123], [null], null]) {
+    await allowContacts(value);
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const before = await snapshot();
     const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
-    assert.equal(transport.calls.length, 0, `B137_RUNNER_CONTACT_ALLOWLIST denies ${JSON.stringify(value)}`);
-    assert.ok(result.noRecipient > 0);
-    for (const table of [...fallbackTables, "app.b033_push_reservations"]) assert.equal((await snapshot())[table], before[table], table);
+    assert.deepEqual(ran(result), Array(5).fill("allowlist_required"), `B137_CONTACT_ALLOWLIST_REQUIRED refuses ${JSON.stringify(value)}`);
+    assert.equal(transport.calls.length, 0, `B137_CONTACT_ALLOWLIST_REQUIRED zero sends ${JSON.stringify(value)}`);
+    assert.deepEqual(await snapshot(), before, `B137_CONTACT_ALLOWLIST_REQUIRED zero writes ${JSON.stringify(value)}`);
   }
-  await setting([rent.contact]);
-  const transport = createCapturedLineTransport({ mode: "accepted" });
-  const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
-  assert.equal(transport.calls.length, 1, "B137_RUNNER_CONTACT_ALLOWLIST listed contact is sent");
+  // A valid list without this contact: the run proceeds and the contact is skipped as no recipient.
+  await allowContacts([randomUUID()]);
+  let transport = createCapturedLineTransport({ mode: "accepted" });
+  const before = await snapshot();
+  let result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
+  assert.equal(transport.calls.length, 0, "B137_CONTACT_ALLOWLIST_REQUIRED unlisted contact not sent");
+  assert.ok(result.noRecipient > 0);
+  for (const table of [...fallbackTables, "app.b033_push_reservations"]) assert.equal((await snapshot())[table], before[table], table);
+  await allowContacts([rent.contact.toUpperCase()]);
+  transport = createCapturedLineTransport({ mode: "accepted" });
+  result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
+  assert.equal(transport.calls.length, 1, "B137_CONTACT_ALLOWLIST_REQUIRED listed contact is sent");
   assert.equal(result.sent, 1);
   assert.equal(transport.calls[0].method === "push" && transport.calls[0].request.to, targets.get(rent.contact)!.to);
+  assert.equal(fetchCalls, 0);
+});
+
+test("B137_B038_SKIPPED_NO_RECIPIENT: a repair row without a recipient closes as skipped_no_recipient with no Email or fallback", async () => {
+  await populate();
+  for (const key of ["line_rent_push", "line_dispatch_push"]) await flag(key, false);
+  const queued = (await db.query("SELECT notification_id FROM app.b038_repair_pushes WHERE org_id=$1 AND state='queued' ORDER BY 1", [ORG_ID])).rows;
+  assert.ok(queued.length > 0);
+  const before = await snapshot(), emailBefore = await emailDeliveries();
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: ready, transport, resolver: noRecipientResolver, origin, now: at() });
+  assert.deepEqual(ran(result), ["flag_off", "not_in_scope", "ran", "flag_off", "not_in_scope"]);
+  assert.equal(transport.calls.length, 0);
+  assert.equal(result.noRecipient, queued.length, "B137_B038_SKIPPED_NO_RECIPIENT app status is skipped_no_recipient for every row");
+  const rows = (await db.query("SELECT notification_id,state,outcome,reason FROM app.b038_repair_pushes WHERE org_id=$1 AND notification_id=ANY($2::uuid[]) ORDER BY 1",
+    [ORG_ID, queued.map(r => r.notification_id)])).rows;
+  // The only closer without SQL changes is b038_repair_complete (accepted|fallback|requeue); the reason carries the truth.
+  assert.ok(rows.every(r => r.state === "done" && r.reason === "skipped_no_recipient"), "B137_B038_SKIPPED_NO_RECIPIENT closed with reason");
+  const after = await snapshot();
+  for (const table of [...fallbackTables, "public.deliveries", "app.b033_push_reservations"])
+    assert.equal(after[table], before[table], `B137_B038_SKIPPED_NO_RECIPIENT no Email/fallback: ${table}`);
+  assert.equal(await emailDeliveries(), emailBefore);
+});
+
+test("B137_STAGING_B038_OFF: with line_repair_push off, B-037 and B-039 run and B-038 is untouched", async () => {
+  await populate();
+  const targets = await linkRecipients();
+  await schedule();
+  assert.ok(await claimRentPushes(at(), env));
+  await flag("line_repair_push", false);
+  const before = await snapshot();
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
+  assert.deepEqual(ran(result), ["ran", "not_in_scope", "flag_off", "ran", "not_in_scope"], "B137_STAGING_B038_OFF lanes");
+  const after = await snapshot();
+  for (const table of laneTables.repair) assert.equal(after[table], before[table], `B137_STAGING_B038_OFF leaves ${table}`);
+  for (const table of fallbackTables) assert.equal(after[table], before[table], `B137_STAGING_B038_OFF no fallback ${table}`);
+  assert.ok(result.sent > 0, "B137_STAGING_B038_OFF rent sends");
+  const rentClaims = new Set((await db.query("SELECT claim_id::text id FROM app.b037_rent_push_claims WHERE org_id=$1", [ORG_ID])).rows.map(r => r.id));
+  assert.ok(transport.calls.every(c => c.method === "push" && rentClaims.has(c.request.headers["X-Line-Retry-Key"])));
 });

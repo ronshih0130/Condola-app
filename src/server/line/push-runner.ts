@@ -23,7 +23,7 @@ export const linePushRunners = {
 };
 
 type RunnerName = keyof typeof linePushRunners;
-type SkipReason = "platform_off" | "guard_not_ready" | "flag_off" | "not_in_scope" | "origin_unset" | "budget_exhausted";
+type SkipReason = "platform_off" | "guard_not_ready" | "allowlist_required" | "flag_off" | "not_in_scope" | "origin_unset" | "budget_exhausted";
 type RunnerResult =
   | { runner: RunnerName; skipped: SkipReason }
   | { runner: RunnerName; orgs: number; processed: number; sent: number; noRecipient: number };
@@ -67,23 +67,30 @@ async function enabledOrgs(env: LineEnv): Promise<Record<Lane, string[]>> {
   return { legacyRent: pick("legacyRent"), repair: pick("repair"), dispatch: pick("dispatch") };
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
- * Optional recipient allowlist (CoS 12/15, staging test scope): platform_settings `line_push`
- * `allowed_contact_ids`. Absent: no extra restriction (the org allowlists still apply). Present: the
- * recipient contact must be listed; a malformed value denies everyone. A denied recipient is "no recipient".
- * Adapts the B-137 resolver to the repair (no link id) and dispatch (no contact id) lane shapes.
+ * Required recipient allowlist (CoS 12/15): platform_settings `line_push` `allowed_contact_ids` must be a
+ * non-empty array of contact UUIDs. Unset, empty or malformed (any non-UUID element) returns null, and
+ * runLinePushes then refuses the whole run. Read only.
  */
-function laneResolvers(env: LineEnv, base: LineRecipientResolver) {
+async function contactAllowlist(env: LineEnv): Promise<Set<string> | null> {
+  const raw = await handoffTransaction(env)(null, async c => (await c.query<{ ids: unknown }>(
+    "SELECT f.value->'allowed_contact_ids' AS ids FROM public.platform_settings f WHERE f.key='line_push'")).rows[0]?.ids);
+  if (!Array.isArray(raw) || raw.length === 0 || !raw.every(id => typeof id === "string" && UUID.test(id))) return null;
+  return new Set(raw.map(id => (id as string).toLowerCase()));
+}
+
+/**
+ * Adapts the B-137 resolver to the repair (no link id) and dispatch (no contact id) lane shapes and
+ * applies the contact allowlist. A contact that is not listed resolves to "no recipient".
+ */
+function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<string>) {
   async function lookup(orgId: string, sql: string, args: unknown[]) {
-    return handoffTransaction(env)(null, async c => (await c.query<{ link_id: string | null; contact_id: string | null; allowed: boolean | null }>(
-      `WITH l AS (${sql})
-       SELECT l.link_id::text, l.contact_id::text,
-         (NOT (f.value ? 'allowed_contact_ids') OR ((jsonb_typeof(f.value->'allowed_contact_ids')='array') IS TRUE
-           AND (f.value->'allowed_contact_ids' @> jsonb_build_array(l.contact_id::text)) IS TRUE)) AS allowed
-       FROM l JOIN public.platform_settings f ON f.key='line_push'`, [orgId, ...args])).rows[0]);
+    return handoffTransaction(env)(null, async c => (await c.query<{ link_id: string | null; contact_id: string | null }>(
+      `SELECT l.link_id::text, l.contact_id::text FROM (${sql}) l`, [orgId, ...args])).rows[0]);
   }
   async function resolve(orgId: string, channelId: string, row: Awaited<ReturnType<typeof lookup>> | undefined) {
-    if (!row?.allowed || !row.link_id || !row.contact_id) return null;
+    if (!row?.link_id || !row.contact_id || !allowed.has(row.contact_id.toLowerCase())) return null;
     return base({ orgId, channelId, linkId: row.link_id, contactId: row.contact_id });
   }
   const rent: LineRecipientResolver = async input => resolve(input.orgId, input.channelId, await lookup(input.orgId,
@@ -100,7 +107,7 @@ function laneResolvers(env: LineEnv, base: LineRecipientResolver) {
 
 const counted = (statuses: string[], processed = statuses.length) => ({
   processed, sent: statuses.filter(s => s === "sent" || s === "accepted").length,
-  noRecipient: statuses.filter(s => s === "no_recipient").length,
+  noRecipient: statuses.filter(s => s === "no_recipient" || s === "skipped_no_recipient").length,
 });
 
 /**
@@ -108,9 +115,10 @@ const counted = (statuses: string[], processed = statuses.length) => ({
  * Gates, in order, before any DB access or HTTP:
  *   1. LINE_PLATFORM_ENABLED, else nothing (zero DB).
  *   2. liveLineTransportReady: LINE_LIVE_TRANSPORT, quota guard and an explicit LINE_PUSH_MONTHLY_LIMIT, else nothing.
- *   3. Per org and lane, the lane's SQL gate (line_push + notification_delivery_v2 + lane flag + allowlists).
+ *   3. line_push `allowed_contact_ids` must be a non-empty list of contact UUIDs (read only), else nothing.
+ *   4. Per org and lane, the lane's SQL gate (line_push + notification_delivery_v2 + lane flag + allowlists).
  * Each runner rechecks its gates again inside the dispatcher's decision transaction. A recipient that
- * cannot be resolved (or is not on the optional allowlist) is skipped: no reservation, LINE call or fallback.
+ * cannot be resolved (or is not on the allowlist) is skipped: no reservation, LINE call or fallback.
  * B-136 v3 rent and B-120 handoff stay out of scope. No cron trigger calls this; see the route.
  */
 export async function runLinePushes(options: LinePushRunOptions): Promise<LinePushRun> {
@@ -119,9 +127,11 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
   const all = (skipped: SkipReason): LinePushRun => ({ claimed: 0, processed: 0, sent: 0, noRecipient: 0, runners: names.map(runner => ({ runner, skipped })) });
   if (!readLineConfig(env).platformEnabled) return all("platform_off");
   if (!liveLineTransportReady(env)) return all("guard_not_ready");
+  const allowed = await contactAllowlist(env);
+  if (!allowed) return all("allowlist_required");
 
   const transport = options.transport ?? selectLineTransport(env);
-  const resolvers = laneResolvers(env, options.resolver ?? createLineRecipientResolver(env));
+  const resolvers = laneResolvers(env, options.resolver ?? createLineRecipientResolver(env), allowed);
   const now = reminderClock(options.now ?? (() => new Date()));
   const limit = Math.max(1, Math.min(options.limits?.maxClaimsPerRunner ?? 25, 100));
   const deadline = Date.now() + Math.max(1, Math.min(options.limits?.wallClockMs ?? 20_000, 25_000));

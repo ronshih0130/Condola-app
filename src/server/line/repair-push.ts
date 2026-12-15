@@ -112,9 +112,12 @@ export async function runLineRepairPushes(orgId: string, options: {
         status: ctx.status_to, versionNo: ctx.version_no === null ? null : Number(ctx.version_no),
         link: repairLiffLink(ctx.liff_id ?? "", orgId, claim.persona, ctx.liffMode) });
       if (!target && options.skipWithoutRecipient) {
-        // A requeue would age the row into b038_repair_claim's 5-minute SLA close, which queues Email.
-        // Close it here as a plain state write (no b038_fallback, no B-028 Email, no deliveries row).
-        await finish(orgId, claim, "fallback", "line_no_recipient"); push("no_recipient"); continue;
+        // CoS 12/15 (a): close as skipped_no_recipient. A requeue would age the row into b038_repair_claim's
+        // 5-minute SLA close, which queues Email. b038_repair_complete accepts only accepted|fallback|requeue
+        // (no migration allowed), so the row's outcome column reads 'fallback' while its reason is
+        // 'skipped_no_recipient'; no b038_fallback, B-028 Email or deliveries row is written. The app-side
+        // status is skipped_no_recipient, never "fallback".
+        await finish(orgId, claim, "fallback", "skipped_no_recipient"); push("skipped_no_recipient"); continue;
       }
       if (options.beforeDispatch) await options.beforeDispatch(claim.notification_id);
       // A missing/mismatched target fails the B-033 identity guard: no push, line_guard Email fallback.
