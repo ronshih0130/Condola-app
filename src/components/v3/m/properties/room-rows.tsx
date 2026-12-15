@@ -12,19 +12,25 @@ import type { RoomInviteRow } from "../../../../server/room-invite";
 import type { MoneyMonthRowStatus } from "../../../../server/b3-money-month";
 import { ManagerStatusTag } from "../status-tag";
 import { RoomInvitePanel } from "./room-invite-panel";
+import { Mgt179AddRoomEntry } from "./room-new";
+import { mgt179Copy } from "../../../../i18n/lanes/brand-v3-mgt179";
+import type { Mgt179AddRoom } from "../../../../server/mgt179-room-new-rules";
 
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
   rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
 };
-export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string };
+export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string;
+  /** MGT-179-AC1: R41 only, for admin/manager on a property with a 分房 戶. */ addRoom?: Mgt179AddRoom };
 
 export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Locale;groups?:Record<string,{id:string;label:string}>}) {
   const c=mgt172Copy(locale), t=makeT(locale), m=moneyPageCopy(locale), p=propertyCopy(locale);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   return <div className="v3-property-card mgt172-rooms" data-testid="mgt172-room-rows">
-    <h2>{t("i_room")}</h2>
+    {data.addRoom ? <div className="mgt179-card-head"><h2>{t("i_room")}</h2>
+      <Mgt179AddRoomEntry data={data.addRoom} locale={locale} onCreated={label => setToast({id: Date.now(), text: mgt179Copy.created.replace("{房間}", label)})}/>
+    </div> : <h2>{t("i_room")}</h2>}
     <ToastRegion toast={toast} onDone={()=>setToast(null)} />
     <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
       <span>{t("i_room")}</span><span>{p.status}</span><span>{t("s_74f19b0")}</span>

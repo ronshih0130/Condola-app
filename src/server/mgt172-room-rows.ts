@@ -82,5 +82,11 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
       leaseId,leaseStatus:row.leaseStatus,callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
       ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
-  return {rows,manage,money,month};
+  // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
+  // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer
+  // re-checks all of it. The room page (no overview facts) never offers it.
+  const addRoom = includeOverviewFacts && session.kind==="staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"props.edit") && detail.byRoomUnits.length
+    ? {propertyId:data.id,propertyName:data.name,units:detail.byRoomUnits.map(unit=>({id:unit.id,label:unit.label,
+      rooms:data.rows.filter(row=>row.kind==="room" && row.unitId===unit.id).map(row=>row.label)}))} : undefined;
+  return {rows,manage,money,month,...(addRoom ? {addRoom} : {})};
 }

@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/mgt179-room-new.test.tsx
