@@ -5,12 +5,20 @@ SET LOCAL lock_timeout = '5s';
 
 CREATE FUNCTION app.j32_full_bill_plans(p_org uuid, p_leases uuid[], p_month date, p_today date)
 RETURNS TABLE(lease_id uuid, plan jsonb)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF p_org IS NULL OR p_month IS NULL OR p_today IS NULL OR NOT pg_catalog.isfinite(p_month) OR extract(day FROM p_month) <> 1 THEN
+    RAISE EXCEPTION 'invalid plan input' USING ERRCODE = '22023';
+  END IF;
+  RETURN QUERY
 WITH month AS MATERIALIZED (
   SELECT (p_month + interval '1 month')::date - 1 AS last_day,
          daterange(p_month, (p_month + interval '1 month')::date, '[)') AS period
 ), candidates AS MATERIALIZED (
-  SELECT l.*, o.environment::text AS environment, pr.currency AS property_currency,
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.status,
+         l.start_date, l.end_date, l.moved_out_on, l.terminated_on, l.currency, l.rent_frequency,
+         l.rent_amount_minor, l.prorate_first_period, l.first_period_basis, l.due_day, l.deposit_amount_minor, l.deposit_months,
+         o.environment::text AS environment, pr.currency AS property_currency,
          pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place,
          coalesce(r.electricity_method, u.electricity_method) AS elec_method,
          m.last_day, m.period AS month_period
@@ -23,17 +31,27 @@ WITH month AS MATERIALIZED (
   CROSS JOIN month m
   WHERE pr.archived_at IS NULL AND l.status IN ('active', 'ended', 'terminated') AND l.start_date <= m.last_day
 ), notices AS (
-  SELECT l.*,
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.status,
+         l.start_date, l.end_date, l.moved_out_on, l.terminated_on, l.currency, l.rent_frequency,
+         l.rent_amount_minor, l.prorate_first_period, l.first_period_basis, l.due_day, l.deposit_amount_minor, l.deposit_months,
+         l.environment, l.property_currency, l.place, l.elec_method, l.last_day, l.month_period,
          CASE WHEN h.lease_id IS NOT NULL THEN CASE WHEN v.status = 'active' THEN v.planned_move_out_on END
               WHEN l.moved_out_on > p_today THEN l.moved_out_on END AS planned
   FROM candidates l
   LEFT JOIN app.lease_move_out_notices h ON h.org_id = l.org_id AND h.lease_id = l.id
   LEFT JOIN app.lease_move_out_notice_versions v ON v.org_id = h.org_id AND v.lease_id = h.lease_id AND v.revision = h.current_revision
 ), end_evidence AS (
-  SELECT l.*, coalesce(l.moved_out_on, l.terminated_on, l.planned, CASE WHEN l.status = 'ended' THEN l.end_date END) AS effective_end
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.status,
+         l.start_date, l.end_date, l.moved_out_on, l.terminated_on, l.currency, l.rent_frequency,
+         l.rent_amount_minor, l.prorate_first_period, l.first_period_basis, l.due_day, l.deposit_amount_minor, l.deposit_months,
+         l.environment, l.property_currency, l.place, l.elec_method, l.last_day, l.month_period,
+         coalesce(l.moved_out_on, l.terminated_on, l.planned, CASE WHEN l.status = 'ended' THEN l.end_date END) AS effective_end
   FROM notices l
 ), occupancy AS MATERIALIZED (
-  SELECT l.*,
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.start_date,
+         l.currency, l.rent_frequency, l.rent_amount_minor, l.prorate_first_period, l.first_period_basis, l.due_day,
+         l.deposit_amount_minor, l.deposit_months, l.environment, l.property_currency, l.place, l.elec_method,
+         l.last_day, l.month_period, l.effective_end,
          CASE WHEN l.status IN ('ended', 'terminated') AND l.effective_end IS NULL THEN 'end_unknown'
               WHEN l.effective_end < l.start_date THEN 'date_conflict' END AS end_reason,
          coalesce(l.effective_end >= l.start_date AND l.effective_end < p_month, false) AS late,
@@ -54,7 +72,10 @@ WITH month AS MATERIALIZED (
   LEFT JOIN public.contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
   GROUP BY l.org_id, l.id
 ), monthly_leases AS MATERIALIZED (
-  SELECT l.*, p.tenant, p.payer,
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.start_date,
+         l.currency, l.rent_frequency, l.rent_amount_minor, l.prorate_first_period, l.first_period_basis, l.due_day,
+         l.deposit_amount_minor, l.deposit_months, l.environment, l.property_currency, l.place, l.elec_method,
+         l.last_day, l.month_period, l.occupied_start, l.occupied_end, l.move_out, l.move_in, l.past_end, p.tenant, p.payer,
          coalesce(l.end_reason, CASE WHEN p.payer_count IS NULL THEN 'payer_missing'
               WHEN p.payer_count <> 1 THEN 'payer_ambiguous'
               WHEN p.usable IS NOT TRUE THEN 'payer_unusable' END) AS initial_reason
@@ -96,7 +117,11 @@ WITH month AS MATERIALIZED (
   JOIN app.b008_monthly_rent_occurrences o ON o.org_id = l.org_id AND o.lease_id = l.id
   GROUP BY l.org_id, l.id
 ), monthly_facts AS (
-  SELECT l.*, f.lease_id IS NULL AND o.lease_id IS NULL AS first_bill,
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.start_date,
+         l.currency, l.rent_frequency, l.rent_amount_minor, l.prorate_first_period, l.first_period_basis,
+         l.deposit_amount_minor, l.deposit_months, l.environment, l.property_currency, l.place, l.elec_method,
+         l.last_day, l.occupied_start, l.occupied_end, l.move_out, l.move_in, l.past_end, l.tenant, l.payer, l.month_period,
+         f.lease_id IS NULL AND o.lease_id IS NULL AS first_bill,
          f.terminal_history, f.nonterminal_history, f.unknown_history, f.coverage_conflict,
          rc.dead_month, rc.invoices, rc.live_cover AND NOT rc.currency_mismatch AS live_cover,
          coalesce(l.initial_reason, CASE WHEN rc.live_cover AND rc.currency_mismatch THEN 'currency_mismatch' END) AS history_reason,
@@ -109,7 +134,10 @@ WITH month AS MATERIALIZED (
   LEFT JOIN rent_coverage rc ON rc.org_id = l.org_id AND rc.lease_id = l.id
   LEFT JOIN occurrences o ON o.org_id = l.org_id AND o.lease_id = l.id
 ), monthly_resolution AS MATERIALIZED (
-  SELECT l.*,
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.start_date,
+         l.currency, l.rent_amount_minor, l.prorate_first_period, l.deposit_amount_minor, l.deposit_months,
+         l.environment, l.place, l.elec_method, l.last_day, l.occupied_start, l.occupied_end, l.move_out, l.move_in, l.past_end,
+         l.tenant, l.payer, l.month_period, l.first_bill, l.terminal_history, l.nonterminal_history, l.invoices, l.due,
          (l.live_cover AND btrim(l.currency) = 'TWD' AND NOT l.stopped AND NOT l.dead_month
            AND cardinality(l.invoices) = 1 AND l.history_reason IS DISTINCT FROM 'date_conflict') IS TRUE AS generated,
          coalesce(l.history_reason, CASE
@@ -132,12 +160,17 @@ WITH month AS MATERIALIZED (
   FROM monthly_facts l
   LEFT JOIN public.currencies cc ON cc.code = l.currency AND cc.minor_unit = 2 AND cc.display_decimals = 0
 ), ready AS MATERIALIZED (
-  SELECT l.*, l.occupied_end - l.occupied_start + 1 AS days,
+  SELECT l.org_id, l.id, l.property_id, l.unit_id, l.target_unit_id, l.target_room_id, l.start_date,
+         l.currency, l.rent_amount_minor, l.deposit_amount_minor, l.deposit_months, l.environment, l.place, l.elec_method,
+         l.last_day, l.occupied_start, l.occupied_end, l.move_out, l.move_in, l.past_end, l.tenant, l.payer, l.month_period,
+         l.first_bill, l.terminal_history, l.nonterminal_history, l.due, l.occupied_end - l.occupied_start + 1 AS days,
          CASE WHEN l.occupied_start = p_month AND l.occupied_end = l.last_day THEN 'full_month'
               WHEN l.occupied_end = l.last_day AND NOT l.prorate_first_period THEN 'first_period_full' ELSE 'prorated' END AS rent_basis
   FROM monthly_resolution l WHERE NOT l.generated AND l.reason IS NULL
 ), generated AS MATERIALIZED (
-  SELECT l.*, i.currency AS bill_currency, i.bill_to_contact_id AS bill_payer, i.due_date AS bill_due, i.source AS bill_source
+  SELECT l.org_id, l.id, l.property_id, l.place, l.tenant, l.occupied_start, l.occupied_end, l.move_out, l.move_in,
+         l.past_end, l.environment, l.invoices, l.elec_method,
+         i.currency AS bill_currency, i.bill_to_contact_id AS bill_payer, i.due_date AS bill_due, i.source AS bill_source
   FROM monthly_resolution l
   JOIN public.invoices i ON i.org_id = l.org_id AND i.lease_id = l.id AND i.id = l.invoices[1]
   WHERE l.generated
@@ -148,11 +181,11 @@ WITH month AS MATERIALIZED (
   FROM generated l JOIN public.invoice_lines il ON il.org_id = l.org_id AND il.invoice_id = l.invoices[1]
   GROUP BY 1, 2, 3, 4
 ), generated_parts AS (
-  SELECT org_id, lease_id, ord, amount,
+  SELECT a.org_id, a.lease_id, ord, amount,
          jsonb_build_object('kind', (ARRAY['rent','electricity','deposit','other'])[ord], 'state', 'already_issued',
            'amountMinor', amount::text, 'sourceId', invoice_id, 'periodStart', NULL, 'periodEnd', NULL,
            'reasonCode', NULL, 'calculation', NULL) AS part
-  FROM stored_amounts
+  FROM stored_amounts a
   UNION ALL
   SELECT l.org_id, l.id, k.ord + 4, NULL,
          jsonb_build_object('kind', k.kind, 'state', CASE WHEN k.ord = 2 AND l.move_in IS NULL
@@ -164,8 +197,8 @@ WITH month AS MATERIALIZED (
   LEFT JOIN stored_amounts a ON a.org_id = l.org_id AND a.lease_id = l.id AND a.ord = k.ord
   WHERE a.ord IS NULL
 ), generated_totals AS (
-  SELECT org_id, lease_id, coalesce(sum(amount), 0) AS total, jsonb_agg(part ORDER BY ord) AS parts
-  FROM generated_parts GROUP BY org_id, lease_id
+  SELECT g.org_id, g.lease_id, coalesce(sum(amount), 0) AS total, jsonb_agg(part ORDER BY ord) AS parts
+  FROM generated_parts g GROUP BY g.org_id, g.lease_id
 ),
 registration_leases AS (
   SELECT org_id, id AS lease_id, currency, unit_id, target_room_id, target_unit_id, start_date,
@@ -197,7 +230,7 @@ registration_leases AS (
          old.unit_id, old.target_unit_id, old.target_room_id
   FROM app.deposit_settlement_lines x
   JOIN app.deposit_settlement_records h ON h.org_id = x.org_id AND h.id = x.settlement_id
-      AND h.sent_version = x.version_no AND NOT (h.status = 'void')
+      AND h.sent_version = x.version_no AND h.status <> 'void'
   JOIN app.j32_electricity_registrations g ON g.org_id = x.org_id AND g.id = x.source_electricity_registration_id
   LEFT JOIN public.leases old ON old.org_id = g.org_id AND old.id = g.lease_id
   WHERE x.org_id = p_org AND x.removed_at IS NULL AND EXISTS (SELECT 1 FROM registrations r WHERE r.org_id = x.org_id)
@@ -321,7 +354,8 @@ registration_leases AS (
                      AND (ch.frequency = 'one_time' OR il.service_period && l.month_period))
 ),
 rent_amounts AS (
-  SELECT l.*, CASE WHEN l.rent_basis = 'prorated'
+  SELECT l.org_id, l.id, l.occupied_start, l.occupied_end, l.rent_basis, l.rent_amount_minor, l.days,
+         CASE WHEN l.rent_basis = 'prorated'
          THEN (div(l.rent_amount_minor::numeric * l.days + 1500, 3000) * 100)::bigint ELSE l.rent_amount_minor END AS amount
   FROM ready l
 ), parts AS (
@@ -373,8 +407,8 @@ rent_amounts AS (
   FROM ready l
   WHERE NOT EXISTS (SELECT 1 FROM charge_facts c WHERE c.org_id = l.org_id AND c.lease_id = l.id)
 ), ready_totals AS (
-  SELECT org_id, lease_id, sum(amount::numeric) AS total, jsonb_agg(part ORDER BY ord, sort_date, sort_id) AS parts
-  FROM parts GROUP BY org_id, lease_id
+  SELECT p.org_id, p.lease_id, sum(amount::numeric) AS total, jsonb_agg(part ORDER BY ord, sort_date, sort_id) AS parts
+  FROM parts p GROUP BY p.org_id, p.lease_id
 ), resolved AS (
   SELECT l.org_id, l.id, l.property_id, l.place, p.tenant,
          'unsupported' AS state,
@@ -411,8 +445,8 @@ rent_amounts AS (
       l.move_in, l.environment) AS plan
   FROM resolved l
 )
-SELECT p.id, p.plan FROM plans p
-$$;
+SELECT p.id, p.plan FROM plans p;
+END $$;
 
 -- The scalar planner and preview were created by the migration role in S1.
 ALTER FUNCTION app.j32_full_bill_plans(uuid, uuid[], date, date) OWNER TO CURRENT_USER;

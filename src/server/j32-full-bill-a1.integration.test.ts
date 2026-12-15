@@ -17,7 +17,8 @@ const BATCH = "app.j32_full_bill_plans(uuid,uuid[],date,date)";
 const args = "$1,$2,$3,$4,$5";
 type PreviewRow = {
   leaseId: string; state: string; reason: string | null; digest: string | null; totalMinor: string | null;
-  parts: { kind: string; state: string; amountMinor: string | null; reasonCode: string | null }[];
+  parts: { kind: string; state: string; amountMinor: string | null; reasonCode: string | null;
+    sourceId: string | null; calculation: Record<string, unknown> | null }[];
 };
 type Preview = { status: string; today?: string; rows?: PreviewRow[] };
 type Fixture = { org: string; property: string; unit: string; lease: string; payer: string; room: string | null };
@@ -119,6 +120,19 @@ async function updateLease(f: Fixture, set: string) {
   await h.db.query(`UPDATE leases SET ${set} WHERE org_id=$1 AND id=$2`, [f.org, f.lease]);
 }
 
+async function seedLegacyLease(f: Fixture, trigger: "trg_lease_close_end_date" | "trg_lease_deposit_check", set: string) {
+  await h.db.query("BEGIN");
+  try {
+    await h.db.query(`ALTER TABLE public.leases DISABLE TRIGGER ${trigger}`);
+    await updateLease(f, set);
+    await h.db.query(`ALTER TABLE public.leases ENABLE TRIGGER ${trigger}`);
+    await h.db.query("COMMIT");
+  } catch (error) {
+    await h.db.query("ROLLBACK");
+    throw error;
+  }
+}
+
 async function notice(f: Fixture, planned: string) {
   await h.db.query("BEGIN");
   try {
@@ -151,12 +165,35 @@ async function invoice(f: Fixture, options: {
   return { id, line };
 }
 
-async function charge(f: Fixture, frequency = "monthly", kind = "fixed") {
-  const rule = (await h.db.query(`INSERT INTO fee_rules(org_id,name,purpose,kind,currency,fixed_amount_minor,percent_bp)
-    VALUES($1,'Synthetic rule','add_on',$2,'TWD',$3,$4) RETURNING id`,
-  [f.org, kind, kind === "fixed" ? 150000 : null, kind === "percent" ? 100 : null])).rows[0].id as string;
-  return (await h.db.query(`INSERT INTO lease_charges(org_id,lease_id,charge_type,fee_rule_id,frequency,start_date)
-    VALUES($1,$2,'add_on',$3,$4,'2032-01-01') RETURNING id`, [f.org, f.lease, rule, frequency])).rows[0].id as string;
+async function rentOccurrence(f: Fixture, month: string, bill: Awaited<ReturnType<typeof invoice>>) {
+  const ledgerTransactionId = randomUUID();
+  const planVersion = "monthly-rent-operation-v1";
+  const planDigest = "a".repeat(64);
+  const snap = {
+    version: "b008-monthly-issuance-v1", orgId: f.org, leaseId: f.lease, monthStart: month,
+    amountMinor: "3000000", currency: "TWD", planVersion, planDigest, issuerUserId: USERS.admin, invoiceId: bill.id,
+    rentLineId: bill.line, ledgerTransactionId, source: { leaseId: f.lease }, invoice: { id: bill.id },
+    rentLine: { id: bill.line }, ledgerTransaction: { id: ledgerTransactionId },
+    ledgerEntries: [{ amountMinor: "3000000" }, { amountMinor: "-3000000" }],
+  };
+  await h.db.query(`INSERT INTO app.b008_monthly_rent_occurrences(id,org_id,lease_id,month_start,kind,amount_minor,currency,plan_version,
+      plan_digest,original_issuer_user_id,original_invoice_id,original_rent_line_id,original_ledger_transaction_id,issuance_snapshot)
+    VALUES(gen_random_uuid(),$1,$2,$3,'rent',3000000,'TWD',$4,$5,$6,$7,$8,$9,$10)`, [
+    f.org, f.lease, month, planVersion, planDigest, USERS.admin, bill.id, bill.line, ledgerTransactionId, snap,
+  ]);
+}
+
+async function charge(f: Fixture, frequency = "monthly", kind = "fixed", options: {
+  currency?: string; ends?: string; archived?: boolean; minimum?: number; maximum?: number;
+} = {}) {
+  const rule = (await h.db.query(`INSERT INTO fee_rules(org_id,name,purpose,kind,currency,fixed_amount_minor,percent_bp,
+      archived_at,minimum_minor,maximum_minor)
+    VALUES($1,'Synthetic rule','add_on',$2,$3,$4,$5,CASE WHEN $6 THEN now() END,$7,$8) RETURNING id`, [
+    f.org, kind, options.currency ?? "TWD", kind === "fixed" ? 150000 : null, kind === "percent" ? 100 : null,
+    options.archived ?? false, options.minimum ?? null, options.maximum ?? null,
+  ])).rows[0].id as string;
+  return (await h.db.query(`INSERT INTO lease_charges(org_id,lease_id,charge_type,fee_rule_id,frequency,start_date,end_date)
+    VALUES($1,$2,'add_on',$3,$4,'2032-01-01',$5) RETURNING id`, [f.org, f.lease, rule, frequency, options.ends ?? null])).rows[0].id as string;
 }
 
 async function receipt(f: Fixture, amount: number, correction?: "receipt" | "void", currency = "TWD") {
@@ -206,6 +243,26 @@ async function command(name: string, values: unknown[], who: Who = "admin") {
   } finally { await h.close(client); }
 }
 
+async function sendElectricityDeduction(f: Fixture, registrationId: string, amount: string) {
+  const opened = await command("b011_open", [randomUUID(), f.lease, null]);
+  assert.equal(opened.status, "saved");
+  const added = await command("b011_edit_draft", [randomUUID(), f.lease, opened.settlementId, opened.revision,
+    "add_electricity", registrationId, null, null, null, null, null]);
+  assert.equal(added.status, "saved");
+  const sent = await command("b011_send", [randomUUID(), f.lease, opened.settlementId, added.revision, "0", amount, 1, "0"]);
+  assert.equal(sent.status, "saved");
+  return { opened, sent };
+}
+
+async function withdrawalMarker(f: Fixture, id: string) {
+  // Synthetic history for the read path. The current writer also deletes the registration.
+  const result = await h.db.query(`INSERT INTO app.j32_electricity_withdrawals(org_id,registration_id,lease_id,run_id,
+      allocation_line_id,registration,reason,withdrawn_by)
+    SELECT g.org_id,g.id,g.lease_id,g.run_id,g.allocation_line_id,to_jsonb(g),'released',$3
+    FROM app.j32_electricity_registrations g WHERE g.org_id=$1 AND g.id=$2`, [f.org, id, USERS.admin]);
+  assert.equal(result.rowCount, 1);
+}
+
 function row(preview: Preview, f: Fixture) {
   const result = preview.rows?.find(r => r.leaseId === f.lease);
   assert.ok(result, "the named lease should be visible");
@@ -218,7 +275,22 @@ function part(r: PreviewRow, kind: string) {
   return result;
 }
 
+test("A1 batch validates dates before planning, including for an empty candidate set", async () => {
+  const f = await fixture();
+  const sql = "SELECT * FROM app.j32_full_bill_plans($1,$2,$3,$4)";
+  for (const ids of [[], [f.lease]]) {
+    for (const [month, today] of [[null, MONTH], ["infinity", MONTH], ["-infinity", MONTH],
+      ["2032-02-02", MONTH], [MONTH, null]]) {
+      await assert.rejects(h.db.query(sql, [f.org, ids, month, today]), { code: "22023", message: "invalid plan input" });
+    }
+  }
+  await assert.rejects(h.db.query(sql, [null, [], MONTH, MONTH]), { code: "22023", message: "invalid plan input" });
+  assert.deepEqual((await h.db.query(sql, [f.org, [], MONTH, MONTH])).rows, []);
+});
+
 test("A1 private ACL and old/new admission, including revoked and paused sessions before the flags", async () => {
+  // CURRENT_USER checks ownership by the disposable DB's migration role.
+  // scripts/check-function-privileges.sh checks that postgres owns it in deployed environments.
   const { rows } = await h.db.query(`SELECT n.prosecdef, n.provolatile, n.proconfig, n.proowner=o.proowner AS same_owner,
     pg_get_userbyid(n.proowner)=CURRENT_USER AS migration_role_owner,
     NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(n.proacl,acldefault('f',n.proowner))) acl WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') AS private
@@ -353,21 +425,7 @@ test("A1 byte equivalence across occupancy, billing history, receipts, and charg
   const voidFirst = await fixture({ deposit: "6000000" });
   const oldMonth = "2032-01-01";
   const old = await invoice(voidFirst, { status: "void", begin: oldMonth, end: "2032-01-31" });
-  const ledgerTransactionId = randomUUID();
-  const planVersion = "monthly-rent-operation-v1";
-  const planDigest = "a".repeat(64);
-  const snap = {
-    version: "b008-monthly-issuance-v1", orgId: voidFirst.org, leaseId: voidFirst.lease, monthStart: oldMonth,
-    amountMinor: "3000000", currency: "TWD", planVersion, planDigest, issuerUserId: USERS.admin, invoiceId: old.id,
-    rentLineId: old.line, ledgerTransactionId, source: { leaseId: voidFirst.lease }, invoice: { id: old.id },
-    rentLine: { id: old.line }, ledgerTransaction: { id: ledgerTransactionId },
-    ledgerEntries: [{ amountMinor: "3000000" }, { amountMinor: "-3000000" }],
-  };
-  await h.db.query(`INSERT INTO app.b008_monthly_rent_occurrences(id,org_id,lease_id,month_start,kind,amount_minor,currency,plan_version,
-      plan_digest,original_issuer_user_id,original_invoice_id,original_rent_line_id,original_ledger_transaction_id,issuance_snapshot)
-    VALUES(gen_random_uuid(),$1,$2,$3,'rent',3000000,'TWD',$4,$5,$6,$7,$8,$9,$10)`, [
-    voidFirst.org, voidFirst.lease, oldMonth, planVersion, planDigest, USERS.admin, old.id, old.line, ledgerTransactionId, snap,
-  ]);
+  await rentOccurrence(voidFirst, oldMonth, old);
   const charges = await fixture();
   await charge(charges);
   await charge(charges, "one_time");
@@ -398,6 +456,12 @@ test("A1 byte equivalence across occupancy, billing history, receipts, and charg
   assert.equal(part(row(p, fullReceipt), "deposit").reasonCode, "deposit_received");
   for (const f of [partialReceipt, voidReceipt, foreignReceipt])
     assert.equal(part(row(p, f), "deposit").reasonCode, "deposit_receipts_exist");
+  const voidPart = part(row(p, voidReceipt), "deposit");
+  assert.equal(voidPart.state, "pending_confirmation");
+  assert.equal(voidPart.amountMinor, null);
+  assert.deepEqual(voidPart.calculation, { receiptRevision: 2 });
+  const voidTotal = await h.db.query("SELECT amount::text FROM app.b011_receipt_total($1,$2)", [voidReceipt.org, voidReceipt.lease]);
+  assert.deepEqual(voidTotal.rows, [{ amount: "0" }], "a void-only head contributes zero to received deposits");
   assert.equal(part(row(p, voidFirst), "deposit").reasonCode, "first_bill_voided");
   assert.deepEqual(row(p, charges).parts.filter(x => x.kind === "other").map(x => x.state).sort(),
     ["pending_confirmation", "pending_confirmation", "pending_confirmation", "ready", "ready"]);
@@ -413,6 +477,78 @@ test("A1 byte equivalence across occupancy, billing history, receipts, and charg
   } finally {
     await h.db.query("UPDATE currencies SET display_decimals=$1 WHERE code='TWD'", [config]);
   }
+});
+
+test("A1 byte equivalence for generated precedence, same-month occurrences and draft coverage", async () => {
+  const noEnd = await fixture({ status: "terminated" });
+  // The current close trigger fills end_date. Exercise a legacy row where it is genuinely absent.
+  await seedLegacyLease(noEnd, "trg_lease_close_end_date", "end_date=NULL");
+  const noPayer = await fixture();
+  await h.db.query("DELETE FROM lease_parties WHERE org_id=$1 AND lease_id=$2", [noPayer.org, noPayer.lease]);
+  const twoPayers = await fixture();
+  const extra = await fixture();
+  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",
+    [twoPayers.org, twoPayers.lease, extra.payer]);
+  const badEnd = await fixture({ status: "terminated" });
+  await updateLease(badEnd, "terminated_on='2031-12-31'");
+  for (const f of [noEnd, noPayer, twoPayers, badEnd]) await invoice(f);
+
+  const stored = await fixture();
+  const bill = await invoice(stored);
+  await h.db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+    VALUES($1,$2,2,'utility','Synthetic',861,861), ($1,$2,3,'deposit','Synthetic',3000000,3000000),
+          ($1,$2,4,'add_on','Synthetic',150000,150000)`, [stored.org, bill.id]);
+
+  const occurred = await fixture();
+  const prior = await invoice(occurred, { begin: "2032-01-01", end: "2032-01-31" });
+  // Only the February occurrence can block February. The live rent line covers January.
+  await rentOccurrence(occurred, MONTH, prior);
+  const draftCoverage = await fixture();
+  await invoice(draftCoverage, { status: "draft" });
+
+  const p = await compare(MONTH, "admin", ORG_ID, { planIds: [] });
+  for (const f of [noEnd, noPayer, twoPayers, stored]) assert.equal(row(p, f).state, "generated");
+  assert.equal(row(p, badEnd).state, "unsupported");
+  assert.equal(row(p, badEnd).reason, "date_conflict");
+  assert.equal(row(p, occurred).reason, "voided_month");
+  assert.equal(row(p, draftCoverage).reason, "coverage_conflict");
+  assert.deepEqual(row(p, stored).parts.map(x => [x.kind, x.state, x.amountMinor, x.sourceId]), [
+    ["rent", "already_issued", "3000000", bill.id], ["electricity", "already_issued", "861", bill.id],
+    ["deposit", "already_issued", "3000000", bill.id], ["other", "already_issued", "150000", bill.id],
+  ]);
+  assert.equal(row(p, stored).totalMinor, "6150861");
+});
+
+test("A1 byte equivalence for unverified add-ons and fractional or inconsistent deposit months", async () => {
+  const prorated = await fixture({ start: "2032-02-15" });
+  const proratedCharge = await charge(prorated);
+  const fullMonth = await fixture({ deposit: "4500000" });
+  await updateLease(fullMonth, "deposit_months=1.5");
+  const mismatched = await fixture({ deposit: "3000000" });
+  // The current deposit trigger rejects the mismatch at write time. The preview can still read legacy terms.
+  await seedLegacyLease(mismatched, "trg_lease_deposit_check", "deposit_months=2");
+  const fullMonthCharges = [
+    await charge(fullMonth, "monthly", "fixed", { ends: "2032-02-15" }),
+    await charge(fullMonth, "monthly", "fixed", { archived: true }),
+    await charge(fullMonth, "monthly", "fixed", { currency: "USD" }),
+    await charge(fullMonth, "monthly", "fixed", { minimum: 100000, maximum: 200000 }),
+  ];
+
+  const p = await compare(MONTH, "admin", ORG_ID, { planIds: [] });
+  assert.equal(part(row(p, prorated), "rent").calculation?.basis, "prorated");
+  for (const [f, ids] of [[prorated, [proratedCharge]], [fullMonth, fullMonthCharges]] as const) {
+    const others = row(p, f).parts.filter(x => x.kind === "other");
+    assert.deepEqual(others.map(x => x.sourceId).sort(), [...ids].sort());
+    for (const other of others) {
+      assert.equal(other.state, "pending_confirmation");
+      assert.equal(other.reasonCode, "charge_unverified");
+      assert.equal(other.amountMinor, null);
+    }
+  }
+  assert.deepEqual(part(row(p, fullMonth), "deposit").calculation,
+    { agreedMinor: "4500000", months: null, receiptRevision: 0 });
+  assert.deepEqual(part(row(p, mismatched), "deposit").calculation,
+    { agreedMinor: "3000000", months: null, receiptRevision: 0 });
 });
 
 test("A1 electricity ordering, eligibility, post-lease visibility and equivalent deductions", async () => {
@@ -447,13 +583,7 @@ test("A1 electricity ordering, eligibility, post-lease visibility and equivalent
   await invoice(succeeding, { kind: "utility", source: "utility", allocation: billed.line, amount: 861 });
   const old = await fixture({ status: "ended", end: "2032-01-15", byRoom: true });
   const deduct = await registration(old, 861);
-  const opened = await command("b011_open", [randomUUID(), old.lease, null]);
-  assert.equal(opened.status, "saved");
-  const added = await command("b011_edit_draft", [randomUUID(), old.lease, opened.settlementId, opened.revision,
-    "add_electricity", deduct.id, null, null, null, null, null]);
-  assert.equal(added.status, "saved");
-  const sent = await command("b011_send", [randomUUID(), old.lease, opened.settlementId, added.revision, "0", "861", 1, "0"]);
-  assert.equal(sent.status, "saved");
+  const { opened, sent } = await sendElectricityDeduction(old, deduct.id, "861");
   const successor = await fixture({ target: old, sameRoom: true, start: "2032-01-16" });
   await registration(successor, 861, "2032-01-01", "2032-01-31", deduct.run);
   const separate = await fixture({ target: old, byRoom: true, start: "2032-01-16" });
@@ -489,6 +619,67 @@ test("A1 electricity ordering, eligibility, post-lease visibility and equivalent
     throw error;
   }
   assert.equal(part(row(await compare(MONTH, "admin", ORG_ID, { planIds: [] }), successor), "electricity").state, "ready");
+});
+
+test("A1 byte equivalence for late registration visibility and successor boundaries", async () => {
+  const unconfirmed = await fixture({ status: "ended", start: "2031-01-01", end: "2032-01-15" });
+  const deducted = await registration(unconfirmed, 861);
+  await sendElectricityDeduction(unconfirmed, deducted.id, "861");
+  // Keep the sent settlement as history while the lease has only a planned move-out.
+  await updateLease(unconfirmed, "status='active'");
+  await notice(unconfirmed, "2032-01-15");
+  const withdrawn = await registration(unconfirmed, 400, "2031-11-01", "2031-11-30");
+  await withdrawalMarker(unconfirmed, withdrawn.id);
+  const voided = await registration(unconfirmed, 500, "2031-12-01", "2031-12-31");
+  await invoice(unconfirmed, { kind: "utility", source: "utility", allocation: voided.line, status: "void",
+    begin: "2031-12-01", end: "2031-12-31", amount: 500 });
+
+  const billedOnly = await fixture({ status: "ended", end: "2032-01-15" });
+  const billed = await registration(billedOnly, 861);
+  await invoice(billedOnly, { kind: "utility", source: "utility", allocation: billed.line, amount: 861 });
+  const withdrawnOnly = await fixture({ status: "ended", end: "2032-01-15" });
+  await withdrawalMarker(withdrawnOnly, (await registration(withdrawnOnly, 861)).id);
+
+  const pending = await fixture({ status: "ended", end: "2032-01-15" });
+  await registration(pending, 861);
+  await fixture({ target: pending, start: "2032-01-16", status: "pending_signature" });
+  const earlier = await fixture({ status: "ended", start: "2032-01-10", end: "2032-01-15" });
+  await registration(earlier, 861);
+  await fixture({ target: earlier, start: "2032-01-05" });
+  const later = await fixture({ status: "ended", end: "2032-01-15" });
+  await registration(later, 861);
+  await fixture({ target: later, start: MONTH });
+
+  const p = await compare(MONTH, "admin", ORG_ID, { planIds: [] });
+  const unresolved = row(p, unconfirmed);
+  assert.equal(unresolved.reason, "move_out_unconfirmed");
+  assert.deepEqual(unresolved.parts.map(x => [x.kind, x.sourceId, x.state, x.reasonCode]), [
+    ["electricity", withdrawn.id, "pending_confirmation", "move_out_unconfirmed"],
+    ["electricity", deducted.id, "deducted_from_deposit", "deducted_from_deposit"],
+  ]);
+  for (const f of [billedOnly, withdrawnOnly]) assert.ok(!p.rows?.some(r => r.leaseId === f.lease));
+  assert.equal(row(p, pending).reason, "electricity_changed");
+  for (const f of [earlier, later]) assert.equal(row(p, f).reason, "electricity_after_lease_end");
+});
+
+test("A1 byte equivalence for placeholder electricity with mixed and neighboring meters", async () => {
+  const mixed = await fixture({ byRoom: true });
+  const ownerOnly = await fixture({ byRoom: true });
+  const neighbor = await fixture({ byRoom: true, target: ownerOnly });
+  for (const [f, meterRoom] of [[mixed, mixed.room], [ownerOnly, neighbor.room]] as const) {
+    await h.db.query(`INSERT INTO meters(org_id,property_id,unit_id,room_id,utility,payer,split_method,rate_source,rate_minor_per_unit)
+      VALUES($1,$2,$3,NULL,'electricity','owner','none','fixed_rate',1),
+            ($1,$2,$3,$4,'electricity','tenant','none','fixed_rate',1)`, [f.org, f.property, f.unit, meterRoom]);
+  }
+
+  const p = await compare(MONTH, "admin", ORG_ID, { planIds: [] });
+  const mixedPart = part(row(p, mixed), "electricity");
+  assert.equal(mixedPart.state, "deferred");
+  assert.equal(mixedPart.reasonCode, "not_registered");
+  const ownerPart = part(row(p, ownerOnly), "electricity");
+  assert.equal(ownerPart.state, "not_applicable");
+  assert.equal(ownerPart.reasonCode, "not_tenant_metered");
+  assert.equal(part(row(p, neighbor), "electricity").state, "deferred");
 });
 
 test("A1 new-preview digest is accepted by the scalar issuer and a changed digest fails closed", async () => {

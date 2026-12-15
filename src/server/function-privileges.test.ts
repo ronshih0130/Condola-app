@@ -1223,7 +1223,8 @@ test("J3.2 A1: the batch planner is private and only the preview planning query 
   const signature = "app.j32_full_bill_plans(uuid,uuid[],date,date)";
   assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => m[1]),
     ["j32_full_bill_plans", "j32_full_bill_preview"]);
-  assert.match(sql, /RETURNS TABLE\(lease_id uuid, plan jsonb\)\s+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp/);
+  // A1 validates direct calls before running the single set-based query (docs/j32/A1-design.md).
+  assert.match(sql, /RETURNS TABLE\(lease_id uuid, plan jsonb\)\s+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp/);
   assert.match(sql, /SET LOCAL lock_timeout = '5s'/);
   assert.match(sql, /ALTER FUNCTION app\.j32_full_bill_plans\(uuid, uuid\[\], date, date\) OWNER TO CURRENT_USER;/);
   assert.ok(sql.replace(/\s+/g, "").includes(`REVOKEEXECUTEONFUNCTION${signature}FROMPUBLIC,anon,authenticated,service_role;`));
