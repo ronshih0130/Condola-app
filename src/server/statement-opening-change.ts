@@ -9,7 +9,7 @@ import type { Session } from "./types";
 export type OpeningState = "clear" | "changed" | "unavailable";
 
 export function blocksMonthClose(state: OpeningState, ledgerEnabled: boolean) {
-  // PENDING RON: close-gate behaviour when owner_net_ledger is OFF
+  // Ron 2026-12-14 「只提示、不擋」: with owner_net_ledger OFF a changed opening is information only and does not block close.
   return state === "unavailable" || (state === "changed" && ledgerEnabled);
 }
 

@@ -111,7 +111,9 @@ async function deliverOn(client: Client, input: ReportDeliveryInput) {
  * Reads through the gated B014 readers only (no role switch): the delivery
  * event must name this version, be recorded by the current actor, and share
  * the version's transaction timestamp, so a later standalone send of the same
- * version (a different transaction) never matches. */
+ * version (a different transaction) never matches. request_id is not compared
+ * because the gated delivery reader does not expose it; the version was already
+ * resolved by this request id through b014_version_for_request. */
 async function pairedReceiptOn(client: Client, input: RecordStatementVersionInput, versionId: string) {
   const { rows } = await client.query<{eventId: string; result: ReportDeliveryResult}>(
     `SELECT e.id::text AS "eventId", e.result
