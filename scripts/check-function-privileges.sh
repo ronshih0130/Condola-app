@@ -158,6 +158,7 @@ END $stmt_v1b$;
 SQL
 
 # OWN-03 / B-022: only the original gateways can execute as authenticated.
+# The existing writer entry also checks the replacement in 20261231160000.
 psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
 DO $b022_property_scope$
 DECLARE

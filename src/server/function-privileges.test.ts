@@ -59,6 +59,22 @@ test("OWN-03: B-022 property scope preserves gateway signatures and keeps shared
   assert.match(sql, /SET LOCAL lock_timeout = '5s'/);
 });
 
+test("OWN-03: B-022 confirmation dedup preserves the existing writer and ACL probe", () => {
+  const sql = read("supabase/migrations/20261231160000_b022_confirm_dedup.sql");
+  const previous = read("supabase/migrations/20261231150000_b022_reply_property_scope.sql");
+  const writerHeader = /^CREATE OR REPLACE FUNCTION app\.b022_record_report_reply\([^\n]+\n[^\n]+ AS \$\$$/m;
+  const header = sql.match(writerHeader);
+  assert.ok(header);
+  assert.equal(header[0], previous.match(writerHeader)?.[0]);
+  assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(match => match[1]),
+    ["b022_record_report_reply"]);
+  assert.doesNotMatch(sql, /\b(?:GRANT|REVOKE|OWNER TO|DROP FUNCTION)\b/i);
+  assert.match(sql, /SET LOCAL lock_timeout = '5s'/);
+  assert.match(sql, /SET LOCAL statement_timeout = '60s'/);
+  assert.ok(read("scripts/check-function-privileges.sh").includes(
+    "('app.b022_record_report_reply(uuid,uuid,uuid,text,text)', true, 'v', 'pg_catalog, public, app', true)"));
+});
+
 test("CALC-S1 / MGT-62: private history has just one staff-scoped, current-version reader", () => {
   const sql = read("supabase/migrations/20261231100000_calc_s1_statement_offsets.sql");
   assert.match(sql, /ALTER TABLE app\.owner_statement_offsets ENABLE ROW LEVEL SECURITY/);
