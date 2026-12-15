@@ -1,7 +1,7 @@
 import { openScreenshot, screenshotsEnabledForOrg } from "../../../../server/b086-screenshots";
 import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
-import { readMoneyPage, moneyHref, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
+import { readMoneyPage, moneyHref, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
@@ -19,8 +19,15 @@ import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "./confi
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import { quietRejectAvailable } from "../../../../server/b169-reject";
 import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
+import { MoneyRejectFeedback } from "./reject-feedback";
 
-type Params = MoneyParams & { log?: string; confirm?: string; done?: string; rlog?: string; proxyDone?: string };
+export const MONEY_SUSPENSE_KEY_PARAMS = [
+  "month", "tab", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "via", "nk", "nt", "nz",
+] as const;
+// One-shot toasts remove these flags in place, so the list must keep its current boundary.
+export const MONEY_SUSPENSE_KEY_EXCLUDED_PARAMS = ["done", "proxyDone"] as const;
+
+type Params = MoneyParams & Partial<Record<(typeof MONEY_SUSPENSE_KEY_PARAMS | typeof MONEY_SUSPENSE_KEY_EXCLUDED_PARAMS)[number], string>>;
 
 /** B-057 S4: a 403 from the panel reader is its no-permission state; anything else its read error. */
 function settle(read: Promise<PayConfirmPanel>): Promise<PayConfirmPanel> {
@@ -30,11 +37,22 @@ function settle(read: Promise<PayConfirmPanel>): Promise<PayConfirmPanel> {
 /** The brand_v3 money month page. With daily_ops_pay_confirm OFF (or a failed lookup) it is exactly today's page. */
 export async function MoneyMonthPage({ session, params }: { session: Session; params: Params }) {
   if (!(await dailyOpsPayConfirmEnabledForOrg(session.orgId))) return MoneyMonthBody({ session, params, payConfirm: false });
+  // Next can supply arrays for repeated parameters. Use the same first value for the key and the body.
+  const bodyParams = { ...params };
+  for (const name of MONEY_SUSPENSE_KEY_PARAMS) {
+    const value = params[name];
+    if (Array.isArray(value)) bodyParams[name] = value[0];
+  }
+  // A missing value (null) and an empty one ("") render differently (e.g. cursor="" shows 第一頁), so they key differently.
+  const key = JSON.stringify(MONEY_SUSPENSE_KEY_PARAMS.map(name => bodyParams[name] ?? null));
   // B-057 S4 (MGT-112-AC7 / MGT-114-AC7): the skeleton while the month loads, then the panel-enabled page.
   // eslint-disable-next-line @next/next/no-css-tags
   return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><link rel="stylesheet" href="/brand/v3/ops-drawer.css" />
-    <Suspense key={`${params.month ?? ""}:${params.tab ?? ""}:${params.cursor ?? ""}`} fallback={<MoneyLoading label={payConfirmCopy(session.locale).title} />}>
-      <MoneyMonthBody session={session} params={params} payConfirm /></Suspense></>;
+    <MoneyRejectFeedback locale={session.locale}>
+      <Suspense key={key} fallback={<MoneyLoading label={payConfirmCopy(session.locale).title} />}>
+        <MoneyMonthBody session={session} params={bodyParams} payConfirm />
+      </Suspense>
+    </MoneyRejectFeedback></>;
 }
 
 async function MoneyMonthBody({ session, params, payConfirm }: { session: Session; params: Params; payConfirm: boolean }) {
@@ -60,7 +78,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
   let bannerError = moneyConfirmBannerError(session, undefined, params.error);
-  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean;
+  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean; rejectedRetryHref?: string;
     rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
@@ -85,6 +103,8 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     const proxyAudit = leases.length || proxyDone ? await proxyMoneyAudit(session, leases, data.month, proxyDone) : undefined;
     ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "rejected",
+      // An unavailable reports read can fall back to the all tab. Retry the requested view instead.
+      ...(params.done === "rejected" ? { rejectedRetryHref: moneyHref(data.month, moneyTab(params.tab), params.cursor) } : {}),
       // MGT-169-AC3: the 看紀錄 of a row's reports that were not accepted, read only for ?rlog=<leaseId>.
       rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog, data.month) } : null };
   }
@@ -122,6 +142,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const page = ops
     ? <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
     : <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+  // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
-  return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;
+  return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;
 }

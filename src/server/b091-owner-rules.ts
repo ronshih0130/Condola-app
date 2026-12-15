@@ -4,6 +4,7 @@ import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { assertPerm } from "./perms";
+import { readOwnerSnapshot } from "./read-retry";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 
@@ -68,7 +69,7 @@ export function parseOwnerRule(value: unknown): OwnerRule | null {
 
 /** OWN-34-AC3: the owner's own renewal rule (the default when never set). */
 export async function ownerRuleView(input: Session, deps: Deps = {}): Promise<OwnerRuleView> {
-  try {
+  return readOwnerSnapshot<OwnerRuleView>("b091_owner_rule_view", async options => {
     const session = await admitOwner(input, deps);
     if ("state" in session) return session;
     const view = await (deps.transaction ?? svc)(session.userId, async client => {
@@ -79,13 +80,9 @@ export async function ownerRuleView(input: Session, deps: Deps = {}): Promise<Ow
         [session.orgId, session.liveOrgId, session.environment, session.sessionId])).rows[0];
       if (!row) throw new Error("Missing owner rule snapshot");
       return parseOwnerRule(row.result);
-    }, { isolation: "repeatable read" });
+    }, options);
     return view ? { state: "ready", ...view } : { state: "off" };
-  } catch (error) {
-    if (denied(error)) return { state: "forbidden" };
-    logServerError("b091_owner_rule_view", error);
-    return { state: "unavailable" };
-  }
+  });
 }
 
 /** One raw form value, typed, so that values JSON would merge (NaN/null, -0/0, 1/"1", undefined/null) stay distinct. */

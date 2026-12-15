@@ -636,6 +636,7 @@ test("PDF download follows RLS, records an audit row, and stays inside the firm"
     );
     return saved;
   });
+  const sessionIds: string[] = [];
   let contactIds: string[] = [];
   try {
   contactIds = await svc(USERS.admin, async (client) => {
@@ -716,13 +717,18 @@ test("PDF download follows RLS, records an audit row, and stays inside the firm"
   );
   const statementId = statement.rows[0]?.id;
   assert.ok(statementId);
+  const owner = pdfSession(USERS.owner, "owner", null, ORG_ID);
+  const otherOwner = pdfSession(USERS.owner2, "owner", null, ORG_ID);
+  for (const who of [owner,otherOwner,manager,coast,maintenance]) {
+    who.sessionId = await withClient(client => insertTestAuthSession(client,who.userId));
+    sessionIds.push(who.sessionId);
+  }
   const statementBefore = await pdfAuditCount("owner_statements", statementId);
   assert.equal(await statementPdfForSession(tenant, statementId), null);
   assert.equal(await statementPdfForSession(coast, statementId), null);
   assert.equal(await statementPdfForSession(maintenance, statementId), null);
   assert.equal(await pdfAuditCount("owner_statements", statementId), statementBefore);
 
-  const owner = pdfSession(USERS.owner, "owner", null, ORG_ID);
   const ownerDoc = await statementPdfForSession(owner, statementId);
   const ownerText = JSON.stringify(ownerDoc);
   assert.match(ownerText, /本期淨額為負/);
@@ -732,7 +738,6 @@ test("PDF download follows RLS, records an audit row, and stays inside the firm"
   const managerStatement = await statementPdfForSession(manager, statementId);
   assert.ok(managerStatement);
   assert.equal(await pdfAuditCount("owner_statements", statementId), statementBefore + 2);
-  const otherOwner = pdfSession(USERS.owner2, "owner", null, ORG_ID);
   assert.equal(await statementPdfForSession(otherOwner, statementId), null);
   assert.equal(await pdfAuditCount("owner_statements", statementId), statementBefore + 2);
   const coastRead = await tx(USERS.coastAdmin, (client) =>
@@ -740,6 +745,7 @@ test("PDF download follows RLS, records an audit row, and stays inside the firm"
   );
   assert.equal(coastRead.rows.length, 0);
   } finally {
+    await query("DELETE FROM auth_sessions WHERE id=ANY($1::uuid[])",[sessionIds]);
     await svc(USERS.admin, async (client) => {
       await client.query(`UPDATE properties SET address = $2::jsonb, address_display = $3 WHERE id = $1`, [
         property.id,

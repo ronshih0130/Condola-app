@@ -182,3 +182,22 @@ test("a glyph missing from the font rejects the PDF", async () => {
     return true;
   });
 });
+
+test("MGT-60-AC1 / RD-03: S3 PDF renders gross collections, non-cash use and signed transfers in order", async () => {
+  const font = readFileSync(new URL("../../public/fonts/DroidSansFallback-subset.ttf", import.meta.url));
+  for (const locale of ["zh-TW", "en"] as const) {
+    const t = makeT(locale);
+    // Draws are still reserved in storage. Exercise the layout with a nonzero fixture.
+    const doc = buildStatementPdf({
+      id:"s", orgId:"org", ownerName:"Owner", periodStart:"2095-01-01", periodEnd:"2095-01-31",
+      calculationPolicy:"calc-s3-v1", currency:"TWD", opening:200, rent:0, other:50000, directRent:300,
+      fee:0, expenses:50000, prepayDraws:400, payouts:-100, closing:300, lines:[], addresses:[], audience:"owner",
+    },locale,"gregorian",t);
+    const bytes = await renderPdf(doc,font);
+    const text = execFileSync("pdftotext",["-layout","-","-"],{input:bytes,encoding:"utf8"}).replace(/\s+/g,"");
+    const keys = ["i_opening","i_charge_rent","i_stmt_collected_charges","i_stmt_direct_rent","i_fee",
+      "i_stmt_advances","i_stmt_prepay_draws","i_payouts","i_stmt_payable_closing"];
+    const values = ["NT$2","NT$0","NT$500","NT$3","NT$0","NT$500","NT$4","-NT$1","NT$3"];
+    assert.ok(text.includes(keys.map((key,i)=>t(key).replace(/\s+/g,"")+values[i]).join("")),text);
+  }
+});

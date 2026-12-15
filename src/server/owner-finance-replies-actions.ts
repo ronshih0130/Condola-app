@@ -1,5 +1,6 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "./consent-gate";
 import { getSession } from "./session";
@@ -11,5 +12,11 @@ export async function saveReceiptTitleAction(input: SaveReceiptTitleInput) {
 }
 export async function recordReportReplyAction(input: RecordReportReplyInput) {
   await requireCurrentConsent();
-  return recordReportReply(await guardEffectiveSession(await getSession(), null),input);
+  const result = await recordReportReply(await guardEffectiveSession(await getSession(), null),input);
+  if (result.state === "recorded") {
+    revalidatePath("/o/statements");
+    revalidatePath("/o/statements/[id]", "page");
+    revalidatePath("/m/statements/[id]", "page");
+  }
+  return result;
 }

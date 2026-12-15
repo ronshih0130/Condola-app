@@ -1,3 +1,4 @@
+import {coownedMissing} from "../../../../server/mgt176-copy";
 import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
@@ -19,10 +20,10 @@ import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgenc
 
 import { UrgentLine } from "./urgent-line";
 
-export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,rooms,repairHistoryAllowed}:{
+export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,rooms,repairHistoryAllowed}:{
   data:PropertyReady;locale:Locale;id:string;legacy:LegacyPropertyControls;query:PropertyQuery;
   auditHistory?:React.ReactNode;settingsLinks:{href:string;label:string}[];roomRows?:Mgt172Rooms;
-  urgencyFacts:RoomUrgency[];moneyMissing:boolean;rooms:React.ReactNode;repairHistoryAllowed?:boolean;
+  urgencyFacts:RoomUrgency[];moneyMissing:boolean;payeeMissing?:boolean;rooms:React.ReactNode;repairHistoryAllowed?:boolean;
 }) {
   const t=makeT(locale), c=propertyCopy(locale), m=moneyPageCopy(locale), copy=mgt173Copy(locale);
   const {session,detail}=legacy;
@@ -32,8 +33,9 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
   const canArchive = editable && !!legacy.archiveEntry;
   const base=`/m/properties/${encodeURIComponent(id)}`;
   const missing=missingPropertyItems(data.rows,id,moneyMissing,!detail.owner,!!detail.property.address_display);
+  const missingCount=missing.length+Number(payeeMissing);
   const summary=propertySummary(data.rows,roomRows);
-  const urgency=propertyUrgency(data.rows,roomRows,urgencyFacts,missing.length);
+  const urgency=propertyUrgency(data.rows,roomRows,urgencyFacts,missingCount);
   const month=roomRows?.month ?? "";
   const occupancy=c.occupancy.replace("{occupied}",String(summary.occupied)).replace("{rooms}",String(summary.total));
   const [prefix,countPattern]=copy.rentSummary.replace("{月}",month).split("{狀態}");
@@ -64,9 +66,10 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
     <ErrorBanner t={t} error={query.error}/>
     {rooms}
     {detail.byRoomUnits.filter(unit=>!data.rows.some(row=>row.unitId===unit.id)).map(unit=><p className="v3-property-group" key={unit.id} data-testid="by-room-unit">{displaySampleName(unit.label)}</p>)}
-    <div className="v3-property-overview-cards" data-three={missing.length>0 && settingsLinks.length>0} data-one={missing.length===0 && settingsLinks.length===0}>
-      {missing.length>0 && <section className="v3-property-card v3-property-overview-card" id="property-missing">
-        <h2>{leasesCopy(locale).gap} <span className="v3-property-missing-count">{missing.length}</span></h2>
+    <div className="v3-property-overview-cards" data-three={missingCount>0 && settingsLinks.length>0} data-one={missingCount===0 && settingsLinks.length===0}>
+      {missingCount>0 && <section className="v3-property-card v3-property-overview-card" id="property-missing">
+        <h2>{leasesCopy(locale).gap} <span className="v3-property-missing-count">{missingCount}</span></h2>
+        {payeeMissing && <div className="v3-property-overview-row"><Link href={base+"/financial"}>{coownedMissing}</Link></div>}
         {missing.map(item=><div className="v3-property-overview-row" key={item.key}>{editable || item.key==="money" ? <Link href={item.href}>{c.tasks[item.key]}</Link> : c.tasks[item.key]}</div>)}
       </section>}
       <section className="v3-property-card v3-property-overview-card">

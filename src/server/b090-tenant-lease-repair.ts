@@ -1,3 +1,4 @@
+import { loadTenantReopenPending } from "./b097-vendor-close";
 import { logServerError } from "./errors";
 import { timeLeadApplies, visitWhen, type SlotKind, type TimeState, type TenantVisit, type VisitChoice } from "./b088-visit-rules";
 import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
@@ -16,7 +17,8 @@ import type { Session } from "./types";
  * tenantSignedLeasePdfs, identityRequiredForSigningFor) under the tenant's own RLS, unchanged and with the same
  * arguments. B-088 (only with its tenant_visit item flag ON as well, PR-008) adds one read: the visit choice and the time
  * state (app.b088_tenant_visits, service-only gateway that repeats the admission and both flags). With tenant_visit OFF
- * the view is exactly the B-090 read part. The renewal question (B-089) has no data yet and is not modelled here.
+ * the visit view is exactly the B-090 read part. RM-REOPEN reads a scoped pending signal for an own working ticket.
+ * The renewal question (B-089) has no data yet and is not modelled here.
  */
 
 // ---------- RT-REPAIR ----------
@@ -73,6 +75,8 @@ export type TenantRepairVisit = {
 export type TenantRepairProgress = {
   id: string; number: string; title: string; description: string | null; category: string; status: string;
   stage: RepairStage; steps: RepairStep[]; visit?: TenantRepairVisit;
+  /** RM-REOPEN: a tenant-safe B097 signal, never the staff reason. */
+  reopened?: true;
 };
 export type TenantRepairView =
   | { state: "error" }
@@ -82,11 +86,11 @@ export type TenantRepairView =
       uploadRecovery: Awaited<ReturnType<typeof ticketPhotoRecovery>> };
 
 export type RepairDeps = { repairs?: typeof tenantRepairs; detail?: typeof ticketDetail; recovery?: typeof ticketPhotoRecovery;
-  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
+  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg; reopenPending?: typeof loadTenantReopenPending };
 
-/** The page's visit view: time leads only before work starts; the proposal id only where the tenant may answer. */
-export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en"): TenantRepairVisit {
-  const state: TimeState = visit && timeLeadApplies(status) ? visit.state : "none";
+/** Time leads before work starts or during a reopened turn; proposal id only where the tenant may answer. */
+export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en", reopened = false): TenantRepairVisit {
+  const state: TimeState = visit && (timeLeadApplies(status) || reopened) ? visit.state : "none";
   return {
     choice: visit?.choice ?? null, currentSlots: visit?.currentSlots ?? [], state,
     appointmentId: state === "question" || state === "agreed" ? visit?.appointmentId ?? null : null,
@@ -115,11 +119,18 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       const t = own.ticket;
       const stage = repairStage(t.status);
       if (!stage) return { state: "error" };
-      const visit = visitsOn ? repairVisit((await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id), t.status, session.locale) : undefined;
+      const reopenPending = stage === "working" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
+      const currentVisit = visitsOn ? (await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id) : undefined;
+      const reopenedTurn = reopenPending !== null;
+      const visit = visitsOn ? repairVisit(currentVisit, t.status, session.locale, reopenedTurn) : undefined;
+      // If the time changed between reads, use the same filtered visit for both the lead and the time.
+      const reopened = reopenedTurn && (currentVisit
+        ? currentVisit.state !== "agreed" && currentVisit.state !== "informed"
+        : reopenPending === true);
       return {
         state: "progress",
         repair: { id: t.id, number: t.number, title: t.title, description: t.description, category: t.category, status: t.status, stage,
-          steps: repairSteps(stage, t.completed_on, visit?.state), ...(visit ? { visit } : {}) },
+          steps: repairSteps(stage, t.completed_on, reopened ? undefined : visit?.state), ...(visit ? { visit } : {}), ...(reopened ? { reopened: true as const } : {}) },
         comments: own.comments.filter(c => !c.internal),
         photos: own.photos.filter(p => !p.internal),
         uploadRecovery: await readRecovery(session, t.id),

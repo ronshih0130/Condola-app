@@ -65,3 +65,22 @@ test("time: sharing delay, emergency-before-approval, interruptions, DST/propert
   assert.equal(turnDayNumber({ since: "2026-11-01T06:30:00Z", sinceExact: true, timezone: "America/Los_Angeles" }, new Date("2026-11-02T08:30:00Z")), 3);
   assert.equal(turnDayNumber({ since: date, sinceExact: false, timezone: "America/Los_Angeles" }), null);
 });
+
+test("MGT-150 proxy decline uses the supersession clock without changing rule priority or authorization", () => {
+  const proxyDeclinedAt = "2026-11-03T10:00:00Z";
+  const i = { ...base, currentJob: true, capability: true, proxyDeclinedAt };
+  const dispatch = { holder: "manager", step: "dispatch", since: proxyDeclinedAt, sinceExact: false };
+  assert.deepEqual(repairTurn({ ...i, approvals: false }), { ...dispatch, rule: "R6" });
+  assert.deepEqual(repairTurn(i), { ...dispatch, rule: "R8-blocked" });
+  const later = "2026-11-04T10:00:00Z";
+  assert.equal(repairTurn({ ...i, fallbackAt: later }).since, later);
+  assert.equal(repairTurn({ ...i, dispatchAllowed: true, event: "vendor_completion_submitted" }).rule, "R6");
+  assert.equal(repairTurn({ ...i, status: "closed" }).rule, "R1");
+  assert.equal(repairTurn({ ...i, reported: true }).rule, "R2");
+  assert.equal(repairTurn({ ...i, requiresOwner: true }).rule, "R3");
+  assert.equal(repairTurn({ ...i, decision: "rejected" }).rule, "R5");
+  assert.equal(repairTurn({ ...i, approvals: false, retainedEstimate: true }).rule, "R8-blocked");
+  for (const overrides of [{ dispatch: false }, { currentJob: false }, { reported: true, retainedEstimate: true }, { confirmed: true }]) {
+    assert.deepEqual(repairTurn({ ...i, ...overrides }), repairTurn({ ...i, ...overrides, proxyDeclinedAt: null }));
+  }
+});

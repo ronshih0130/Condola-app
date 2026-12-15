@@ -107,3 +107,13 @@ test("SQL reuses exact P1/P2, is read-only, counts before cap, orders by due/lea
   assert.match(LISTS_SQL_FOR_TEST, /ORDER BY oldest_due_date, lease_id, currency LIMIT \$4/);
   assert.match(LISTS_SQL_FOR_TEST, /ORDER BY m.oldest_due_date, m.lease_id, m.currency$/);
 });
+
+test("overdue count and list materialize matter leases once per statement", () => {
+  for (const sql of [COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST]) {
+    assert.match(sql, /\bmatter_leases\s+AS\s+MATERIALIZED\s*\(/i);
+    const overdueInvoices = sql.match(/overdue_invoices AS \(([\s\S]*?)\), overdue AS \(/)?.[1];
+    assert.ok(overdueInvoices);
+    assert.match(overdueInvoices, /NOT EXISTS\s*\(\s*SELECT 1 FROM matter_leases ml WHERE ml\.lease_id = i\.lease_id\s*\)/i);
+    assert.doesNotMatch(overdueInvoices, /NOT EXISTS\s*\(\s*SELECT 1 FROM matters m\s+JOIN payments\b/i);
+  }
+});

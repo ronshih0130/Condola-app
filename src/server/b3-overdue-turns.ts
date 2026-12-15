@@ -50,8 +50,11 @@ async function overdueGates(session: Session): Promise<{ enabled: boolean }> {
  * Reuse the payment reader's complete P1/P2 population verbatim, in this snapshot:
  * no copied predicate that can drift, and no change to existing payment consumers.
  * No active/archive restriction: collectible ended-lease debt remains eligible.
+ * Materialize matter leases to avoid re-evaluating the RLS-filtered payment join per invoice.
  */
-const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, overdue_invoices AS (
+const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, matter_leases AS MATERIALIZED (
+  SELECT DISTINCT p.lease_id FROM matters m JOIN payments p ON p.id = m.id AND p.org_id = $1
+), overdue_invoices AS (
   SELECT i.id, i.lease_id, i.currency, i.balance_minor, i.due_date, i.period_start,
          ($2::timestamptz AT TIME ZONE pr.timezone)::date AS today
     FROM invoices i
@@ -61,9 +64,7 @@ const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, overdue_invoices AS (
     LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1
    WHERE i.org_id = $1 AND i.status IN ('open','partially_paid') AND i.balance_minor > 0
      AND i.due_date < ($2::timestamptz AT TIME ZONE pr.timezone)::date
-     AND NOT EXISTS (
-       SELECT 1 FROM matters m JOIN payments p ON p.id = m.id AND p.org_id = $1
-        WHERE p.lease_id = i.lease_id)
+     AND NOT EXISTS (SELECT 1 FROM matter_leases ml WHERE ml.lease_id = i.lease_id)
      AND ($3::text = 'sandbox' OR NOT EXISTS (
        SELECT 1 FROM sample_marks sm WHERE sm.org_id = $1
          AND ((sm.entity_table = 'invoices' AND sm.entity_id = i.id)

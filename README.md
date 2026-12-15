@@ -38,25 +38,28 @@ Playwright covers the three try-out tasks in zh-TW and English, plus the phone-w
 
 ## Adding a test
 
-Do not edit the shared `package.json` unit/RLS commands. Add a uniquely named
-`*.txt` manifest (e.g. `pr-123-topic.txt`) under `tests/lists/` with the existing
-chunk's exact command prefix on its first line and one repo-relative test path
-per subsequent line. Manifest names sort lexically; paths retain their listed
-order. Leave legacy manifests alone unless deliberately changing their tests.
+Every test under `src/` or `scripts/` must be auto-collected or explicitly
+listed. Auto-collected tests are appended in path order after explicit entries.
 
-- Unit: `unit/01`–`03` use `tsx --test --test-force-exit`; `unit/04` uses
-  `node --import tsx --test --test-force-exit`. Browser-launching files belong
-  only in `unit/05` with `node --import tsx --test --test-concurrency=1 --test-force-exit`.
-  Choose the existing non-browser chunk whose setup your test matches.
-- RLS: each manifest is a separate invocation. Normally add a unique
-  `rls/after-base/<name>.txt` with prefix `tsx --test --test-concurrency=1`
-  (use `node --import tsx --test --test-concurrency=1` where required).
-  Use `rls/before-base` or `rls/b021-base` only for an explicit setup/order
-  dependency; keep the base's ordering intact. Coordinate ordering-sensitive
-  changes with the team. Both shard planners consume these same manifests.
-- Special-purpose scripts (worker, WebKit, preflight) retain their existing
-  registrations. Every source/script test must be registered; duplicate or
-  missing manifest paths, unregistered tests, and invalid prefixes fail early.
+- `src/**/*.integration.test.{ts,tsx}` runs as one serial RLS batch after the
+  explicit `after-base` batches. Both shard planners include it.
+- Other `src/**/*.test.tsx` files run in unit chunk `05`.
+- Other `src/**/*.test.{ts,mjs}` and `scripts/**/*.test.{ts,mjs}` files run in
+  unit chunk `01`. An `.integration.test.*` name outside the RLS pattern is an error.
+
+Browser-launching tests belong only in `unit/05`, which runs one file at a time.
+List a browser test named `.test.ts` explicitly in `unit/05`.
+
+Add a list entry only to override the default phase, chunk, prefix, or order.
+Use a uniquely named `*.txt` under `tests/lists/` with the target's existing
+command prefix on the first line and one repo-relative test path per line after
+that. Manifest names sort lexically and paths retain their listed order.
+CI runs only `src/server/id-worker.integration.test.ts` through `test:worker`.
+Keep that file out of the unit and RLS manifests. Record existing tests outside
+CI by exact path in `tests/lists/not-in-ci.txt` with a `#` comment for each reason.
+Other paths mentioned in `package.json` scripts follow the default collection
+rules. Duplicate list entries, missing files, symlinks under `src/` or `scripts/`,
+invalid prefixes, and unsupported `.test.*` paths fail early.
 
 Inspect without running tests: `npm run -s test:unit -- --list`,
 `npm run -s test:rls -- --list`, and `npm run -s test:rls:b021-base -- --list`.

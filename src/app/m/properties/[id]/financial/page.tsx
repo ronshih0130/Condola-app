@@ -1,3 +1,5 @@
+import { m176Call, m176Enabled, type M176StaffView } from "@/server/mgt176-payee";
+import { StaffPayeeSettings } from "@/components/v3/payee/settings";
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -23,15 +25,31 @@ export default async function PropertyFinancialPage({ params }: { params: Promis
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   if (!(await brandV3EnabledForOrg(session.orgId))) notFound();
-  if (!(await custodianSettingsEnabled(session))) notFound();
+  const custody = await custodianSettingsEnabled(session);
+  const payee = await m176Enabled(session);
+  if (!custody && !payee) notFound();
   const { id } = await params;
   if (!isUuid(id)) notFound();
-  return <Suspense key={id} fallback={<PropertyCustodianLoading locale={session.locale} />}><Body session={session} id={id} /></Suspense>;
+  return <Suspense key={id} fallback={<PropertyCustodianLoading locale={session.locale} />}><Body session={session} id={id} custody={custody} payee={payee} /></Suspense>;
 }
 
-async function Body({ session, id }: { session: Session; id: string }) {
+async function Body({ session, id, custody, payee }: {session: Session; id: string; custody:boolean; payee:boolean}) {
+  if (payee) {
+    const r = await m176Call(session, "read", "property", id);
+    if (r.status === "forbidden") redirect("/m/noperm?need=props.view");
+    if (r.status === "unavailable") return <CustodianLoadError locale={session.locale} retryHref={"/m/properties/"+id+"/financial"} />;
+    if (r.status !== "ok") notFound();
+    const v = r as unknown as M176StaffView;
+    return <><CustodianHead template={brandV3CustodianCopy(session.locale).propertyCrumb} name={displaySampleName(v.name)} href={"/m/properties/"+id} />
+      <h1>{displaySampleName(v.name)}・金流設定</h1>
+      <StaffPayeeSettings locale={session.locale} kind="property" target={id} view={v} />
+      {custody ? <LegacyBody session={session} id={id} head={false} /> : null}</>;
+  }
+  return LegacyBody({session,id,head:true});
+}
+async function LegacyBody({session,id,head}:{session:Session;id:string;head:boolean}) {
   const r = await readCustodian(session, "property", id);
-  if (r.status === "ok") return <><CustodianHead template={brandV3CustodianCopy(session.locale).propertyCrumb} name={displaySampleName(String(r.name ?? ""))} href={`/m/properties/${id}`} /><PropertyCustodianPanel locale={session.locale} propertyId={id} view={r as unknown as PropertyCustodianView} /></>;
+  if (r.status === "ok") return <>{head && <CustodianHead template={brandV3CustodianCopy(session.locale).propertyCrumb} name={displaySampleName(String(r.name ?? ""))} href={`/m/properties/${id}`} />}<PropertyCustodianPanel locale={session.locale} propertyId={id} view={r as unknown as PropertyCustodianView} /></>;
   if (r.status === "forbidden") redirect("/m/noperm?need=props.view");
   if (r.status === "unavailable") return <CustodianLoadError locale={session.locale} retryHref={`/m/properties/${id}/financial`} />;
   notFound();

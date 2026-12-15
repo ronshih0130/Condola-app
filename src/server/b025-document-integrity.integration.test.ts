@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -7,7 +7,11 @@ import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { createVendorDocumentInvite, issueVendorDocument, previewVendorDocument, resolveVendorDocumentToken, vendorProfileSealOn, type StoredVendorDocument } from "./vendor-receipt";
+import {
+  createVendorDocumentInvite, issueVendorDocument, issueVendorDocumentOn, previewVendorDocument,
+  readVendorDocumentPdfOn, resolveVendorDocumentToken, vendorProfileSealOn, voidVendorDocumentOn,
+  type StoredVendorDocument,
+} from "./vendor-receipt";
 import { recordReceived, receivedSummary, vendorDocumentHistory, vendorDocumentAction } from "./vendor-documents-gate";
 import { svcOn } from "./db";
 import { PHOTO_BUCKET } from "./repair-rules";
@@ -435,4 +439,97 @@ test("BLK-MAC-15: a versioned profile renders from its current snapshot, not the
   const snapshot = (await db.query("SELECT snapshot FROM vendor_document_pdf_bytes WHERE document_id=$1", [stored.document.id])).rows[0].snapshot;
   assert.equal(snapshot.issuer.business_name, "Business");
   assert.notEqual(snapshot.profileVersionId, null);
+});
+
+const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+// J5.11 / VEN-21, VEN-23, VEN-24. Exercise payment, allocation and the actual
+// immutable insert as service_role, including an error after the document insert.
+test("J5.11 interrupted PDF staging rolls back, then retry, replay and replacement keep exact bytes", async t => {
+  await flag(true);
+  const f = await fixture();
+  const fields = { idempotencyKey: randomUUID(), received: { requestId: randomUUID(), amountMinor: "1200" } };
+  const next = async () => Number((await db.query("SELECT next_seq FROM vendor_issuers WHERE tax_id='04595257'")).rows[0].next_seq);
+  const number = await next();
+  const before = await domainState();
+  const query = Client.prototype.query;
+  let inserted = false, interrupted = false;
+  const inject = t.mock.method(Client.prototype, "query", async function (this: Client, sql: string, params?: unknown[]) {
+    if (inserted && sql.startsWith("INSERT INTO pg_temp.b025_parts_") && params?.[0] === 4) {
+      interrupted = true;
+      throw new Error("injected PDF staging failure");
+    }
+    const result = await Reflect.apply(query, this, [sql, params]);
+    if (sql.includes("INSERT INTO vendor_documents")) inserted = true;
+    return result;
+  });
+  try {
+    assert.equal((await issue(f.token, fields)).status, 400);
+    assert.ok(interrupted, "failed during the fifth PDF slice");
+  } finally { inject.mock.restore(); }
+  assert.equal(await next(), number);
+  assert.equal((await db.query("SELECT count(*)::int n FROM vendor_documents WHERE ticket_id=$1", [f.ticket])).rows[0].n, 0);
+  assert.deepEqual(await domainState(), before, "no payment, issuer, document, snapshot or audit change");
+
+  async function download(stored: StoredVendorDocument) {
+    const response = await PDF(request({ token: f.token, documentId: stored.document.id }, true));
+    assert.equal(response.status, 200);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.ok(bytes.length > 3_000_000 && bytes.subarray(0, 5).toString() === "%PDF-");
+    assert.equal(digest(bytes), stored.sha256);
+    const result = await db.query(`SELECT octet_length(bytes) AS n, encode(sha256(bytes),'hex') AS hash
+      FROM public.vendor_document_pdf_bytes WHERE document_id=$1 AND org_id=$2`, [stored.document.id, ORG_ID]);
+    assert.deepEqual(result.rows, [{ n: bytes.length, hash: stored.sha256 }]);
+    return bytes;
+  }
+  const issued = await issue(f.token, fields);
+  assert.equal(issued.status, 200);
+  const first: StoredVendorDocument = await issued.json();
+  assert.equal(first.document.seq, number);
+  const original = await download(first);
+  const replay = await issue(f.token, { ...fields, received: { ...fields.received, requestId: randomUUID() } });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), first);
+  assert.equal(await next(), number + 1);
+  assert.equal((await receivedSummary(f.token)).marks.length, 1);
+
+  assert.equal((await POST(request({ token: f.token, action: "void", documentId: first.document.id, reason: "Revision" }))).status, 200);
+  const reissued = await issue(f.token, { action: "reissue", documentId: first.document.id });
+  assert.equal(reissued.status, 200);
+  const second: StoredVendorDocument = await reissued.json();
+  assert.equal(second.document.reissued_from, first.document.id);
+  assert.equal(second.document.seq, number + 1);
+  assert.notEqual(second.sha256, first.sha256);
+  const replacement = await download(second);
+  assert.ok(original.equals(await download(first)));
+  const scan = { token: f.token, action: "attach_scan", documentId: second.document.id, requestId: randomUUID(),
+    mimeType: "application/pdf", base64: replacement.toString("base64") };
+  const attached = await POST(request(scan));
+  assert.equal(attached.status, 200);
+  const { id } = await attached.json();
+  assert.equal((await (await POST(request(scan))).json()).id, id);
+  const sibling = await SCAN(request({ token: f.token, scanId: id }));
+  assert.equal(sibling.status, 200);
+  assert.equal(digest(new Uint8Array(await sibling.arrayBuffer())), second.sha256);
+});
+
+test("J5.11 issue and reissue in one transaction isolate both staged PDFs and snapshots", async () => {
+  await flag(true);
+  const f = await fixture();
+  await recordReceived(f.token, { requestId: randomUUID(), amountMinor: "1200" });
+  const ctx = { actor: f.token, ticketId: f.ticket, vendorProfileId: f.profile, kind: "receipt" as const,
+    items: [], tradeItems: [{ ...trades[0], category: "labor" as const }], totalMinor: 1200,
+    documentDate: "2026-01-01", fontBytes: font };
+  await svcOn(db, null, async client => {
+    const first = await issueVendorDocumentOn(client, ctx, randomUUID());
+    await voidVendorDocumentOn(client, f.token, first.document.id, "Revision");
+    const second = await issueVendorDocumentOn(client, ctx, randomUUID(), first.document.id);
+    assert.equal(second.document.seq, first.document.seq + 1);
+    assert.notEqual(first.sha256, second.sha256);
+    for (const doc of [first, second]) {
+      const pdf = await readVendorDocumentPdfOn(client, f.token, doc.document.id);
+      assert.equal(digest(pdf.bytes), doc.sha256);
+      assert.equal(pdf.document.id, doc.document.id);
+    }
+  });
 });

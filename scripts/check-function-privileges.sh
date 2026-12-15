@@ -106,6 +106,57 @@ SQL
   done
 } | psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q
 
+# CALC-S1: history is private. Only the current-version reader is executable.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $calc_s1$
+DECLARE
+  t regclass := 'app.owner_statement_offsets'::regclass;
+  f regprocedure := 'app.current_owner_statement_offsets(uuid)'::regprocedure;
+  r text;
+BEGIN
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t) THEN
+    RAISE EXCEPTION 'CALC-S1 RLS off';
+  END IF;
+  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_table_privilege(r,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(r,t,'SELECT,INSERT,UPDATE,REFERENCES')
+       OR has_function_privilege(r,f,'EXECUTE') IS DISTINCT FROM (r='authenticated') THEN
+      RAISE EXCEPTION 'CALC-S1 unexpected grants for %',r;
+    END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid=f AND prosecdef AND provolatile='s'
+                   AND prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
+                   AND proconfig @> ARRAY['search_path=pg_catalog, pg_temp']) THEN
+    RAISE EXCEPTION 'CALC-S1 reader configuration';
+  END IF;
+END $calc_s1$;
+
+DO $stmt_v1b$
+DECLARE
+  t regclass := 'app.owner_statement_details'::regclass;
+  reader regprocedure := 'app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure;
+  f regprocedure;
+  r text;
+BEGIN
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t) THEN RAISE EXCEPTION 'STMT-V1b RLS off'; END IF;
+  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_table_privilege(r,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(r,t,'SELECT,INSERT,UPDATE,REFERENCES') THEN
+      RAISE EXCEPTION 'STMT-V1b table grant for %',r;
+    END IF;
+    FOREACH f IN ARRAY ARRAY[reader,'app.check_statement_detail()'::regprocedure,'app.require_statement_detail()'::regprocedure] LOOP
+      IF has_function_privilege(r,f,'EXECUTE') IS DISTINCT FROM (r='authenticated' AND f=reader)
+         OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid=f AND prosecdef
+           AND proconfig @> ARRAY['search_path=pg_catalog, pg_temp'] AND (f<>reader OR provolatile='s'))
+         OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+           WHERE p.oid=f AND a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+        RAISE EXCEPTION 'STMT-V1b function ACL/config: % %',r,f;
+      END IF;
+    END LOOP;
+  END LOOP;
+END $stmt_v1b$;
+SQL
+
 # MGT-172: only scoped, service-only join projections; no public or portal execution.
 psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
 DO $mgt172$
@@ -317,6 +368,23 @@ DO $b135b$ DECLARE t text; f record; BEGIN
   THEN RAISE EXCEPTION 'B135b function privilege: %',f.proname; END IF;
  END LOOP;
 END $b135b$;
+-- MGT-176 / Round 46: private history and change timestamp; narrow gateway and read-only flag/policy functions.
+DO $m176$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['m176_selections','m176_lease_changes','m176_payment_attributions'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'M176 private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'm176\_%' LOOP
+  IF NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='m176_bank_row_allowed')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('m176_enabled','m176_gateway'))
+  THEN RAISE EXCEPTION 'M176 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $m176$;
 -- B-074 A3 MGT-143-AC3: photo-repair request receipts are private; the two receipt functions run only inside the
 -- staff createTicket transaction (authenticated and service_role), owned by postgres, SECURITY DEFINER, pinned search_path.
 DO $b074photo$ DECLARE f record; n int := 0; BEGIN

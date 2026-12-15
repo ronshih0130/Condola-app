@@ -193,3 +193,12 @@ test("RO-UNIT route: OFF and vacant are 404 before anything renders; forbidden a
   assert.match(failed.html, new RegExp(`data-testid="owner-unit-error".*href="/o/units/${U}\\?room=${R}"`));
   assert.doesNotMatch(route.replace(/^\s*\*.*$/gm, ""), /Suspense|Loading|fallback=/);
 });
+
+test("OWN-33-AC2 proxy decline fields are rejected by the unit parser and absent from rendered repairs", () => {
+  const named = { ...unit.repairs[0], vendor_name: "PrivateVendor150", decline_reason: "PrivateReason150" };
+  const input = { ...unit, repairs: [named] };
+  assert.throws(() => parseOwnerUnit(input), /Invalid owner unit/);
+  const html = renderToStaticMarkup(<OwnerUnitView locale="zh-TW" calendar="gregorian" unit={input} />);
+  assert.ok(html.includes(named.title));
+  assert.doesNotMatch(html, /PrivateVendor150|PrivateReason150|decline_reason|vendor_name/);
+});

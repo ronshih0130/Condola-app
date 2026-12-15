@@ -1,0 +1,92 @@
+name: Merge report
+run-name: "condola/merge-check · PR #${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}"
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+  # The PR event normally precedes the required job's conclusion.
+  workflow_run:
+    workflows: ["CI shadow (self-hosted)"]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+  actions: read
+
+jobs:
+  report:
+    name: condola/merge-check
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       github.event.comment.user.id > 0 &&
+       github.event.comment.user.id == github.event.repository.owner.id) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.pull_requests[0].base.ref == 'main')
+    concurrency:
+      group: merge-check-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    continue-on-error: true
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+    steps:
+      # Use trusted code even on comment and workflow_run events. No PR
+      # checkout, install, cache restore, downloaded artifacts or PR commands.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read PR objects and build receipt
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          # Also handles fork heads. Supply credentials only to this fetch.
+          cat > "$RUNNER_TEMP/merge-askpass" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            Username*) echo x-access-token ;;
+            Password*) printf '%s\n' "$GITHUB_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          ASKPASS
+          chmod 700 "$RUNNER_TEMP/merge-askpass"
+          GIT_ASKPASS="$RUNNER_TEMP/merge-askpass" GIT_TERMINAL_PROMPT=0 \
+            git fetch --no-tags origin "+refs/pull/$PR_NUMBER/head:refs/remotes/origin/merge-check-head" "+refs/heads/main:refs/remotes/origin/main"
+          export MERGE_CHECK_HEAD
+          MERGE_CHECK_HEAD=$(git rev-parse --verify 'refs/remotes/origin/merge-check-head^{commit}')
+          [[ "$MERGE_CHECK_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          printf 'MERGE_CHECK_HEAD=%s\n' "$MERGE_CHECK_HEAD" >> "$GITHUB_ENV"
+          # The trusted main script may not yet be installed or could fail at import.
+          if ! node scripts/merge-check.mjs --github "$RUNNER_TEMP/merge-check.md"; then
+            printf '## condola/merge-check · PR #%s (report only)\n\nHead `%s`\n\n**WARN** Reporter unavailable.\n' "$PR_NUMBER" "$MERGE_CHECK_HEAD" > "$RUNNER_TEMP/merge-check.md"
+          fi
+      - name: Publish informational summary
+        if: always()
+        shell: bash
+        run: |
+          file="$RUNNER_TEMP/merge-check.md"
+          if [[ ! -s "$file" ]]; then
+            printf '## condola/merge-check · PR #%s (report only)\n\n**WARN** Report unavailable. Check current refs, main installation and API access.\n' "$PR_NUMBER" > "$file"
+          fi
+          cat "$file" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/merge-report"
+          cp "$file" "$RUNNER_TEMP/merge-report/merge-check-${MERGE_CHECK_HEAD:-unknown}.md"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merge-check-pr-${{ env.PR_NUMBER }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/merge-report/
+          if-no-files-found: warn

@@ -12,9 +12,9 @@ import { createHash } from "node:crypto";
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
 export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "esign_document_checked"] as const;
 export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
-export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded"] as const;
+export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded", "vendor_case_reopened"] as const;
 export type B120CenterKind = (typeof B120_CENTER_KINDS)[number];
-export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | EsignCenterKind | B120CenterKind;
+export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | "m176_payee_changed" | EsignCenterKind | B120CenterKind;
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
 export type CenterAdmission = "enabled" | "disabled" | "busy" | "denied";
 export class CenterBusyError extends Error { constructor(){super("Notification temporarily unavailable");} }
@@ -113,7 +113,7 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
 export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null; title?: string };
 export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
 export type CenterDestination = {
-  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant" | "report"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant" | "report" | "payee"; ref: string; lease: string | null; unit: string | null; room: string | null;
   property: string | null; month: string | null;
 };
 export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };

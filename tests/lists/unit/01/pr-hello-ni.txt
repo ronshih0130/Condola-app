@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/i18n/hello-ni.test.ts

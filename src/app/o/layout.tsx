@@ -1,3 +1,4 @@
+import { m176Enabled } from "@/server/mgt176-payee";
 import { readLineSwitchForShell } from "@/server/line/shell-switch";
 import { OwnerShellV3 } from "@/components/v3/shell/owner-shell";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
@@ -27,6 +28,7 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
   await requireCurrentConsent(session, "page", path || "/o");
   // B-062 (B-071 S2 precedent): static 總覽 route identity before any layout data read; OFF → the page alone (its 404).
   if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;
+  if ((path === "/o/payee" || path === "/o/payee/") && (!(await brandV3EnabledForOrg(session.orgId)) || !(await m176Enabled(session)))) return children;
   const properties = await ownerPropertyNames(session);
   const repairPolicyIds = await ownerRepairPolicyEntryIds(session, properties.map(property => property.id));
   if (await brandV3EnabledForOrg(session.orgId)) {
@@ -41,7 +43,7 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
     const overview = await ownerHomeV1EnabledForOrg(session.orgId);
     return <OwnerShellV3 {...await readLineSwitchForShell(session.orgId, "owner")} locale={session.locale} name={session.name} firm={firm.name}
       canSwitchToTenant={Boolean(session.portals?.owner && session.portals.tenant)}
-      navigation={ownerNavigationV3(session, properties, repairPolicyIds, admission, Boolean(receiptTitle), decided, rules, overview)}>{children}</OwnerShellV3>;
+      navigation={ownerNavigationV3(session, properties, repairPolicyIds, admission, Boolean(receiptTitle), decided, rules, overview, await m176Enabled(session))}>{children}</OwnerShellV3>;
   }
   return <OwnerNav properties={properties} repairPolicyIds={repairPolicyIds} {...(v2 ? { v2: true } : {})}>{children}</OwnerNav>;
 }

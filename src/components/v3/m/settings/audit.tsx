@@ -35,6 +35,7 @@ export function AuditError({ locale, retryHref = AUDIT_V3_HREF }: { locale: Loca
 export function entryText(locale: Locale, entry: AuditV3Entry) {
   const c = brandV3AuditCopy(locale);
   let text: string;
+  if (entry.event?.kind === "m176_payee_change") return entry.event.line;
   if (entry.event?.kind === "line_relink") {
     text = fillAudit(locale, c.lineRelink, { vendor: entry.event.vendor });
   } else if (entry.event?.kind === "proxy_accept") {

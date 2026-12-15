@@ -21,30 +21,42 @@ export function selectReportMonth<T extends { id: string; period_start: string; 
       .sort((a, b) => compare(a.properties ?? "", b.properties ?? "") || compare(a.currency, b.currency) || compare(a.id, b.id)) };
 }
 
+type UnavailableReport = {
+  id: string; currency: string; unavailable: true;
+  row?: never; lines?: never; source?: never; rentPayments: [];
+};
+
 /** Same detail readers, privacy masking and presentation as /o/statements/[id]. */
 export async function loadOwnerReport(session: Session, requested: unknown) {
   const selected = selectReportMonth(await listStatements(session), requested);
-  if (!selected.month) return { ...selected, reports: [] };
-  const properties = new Map((await ownerStatementPropertyNames(session, selected.rows.map(row => row.id)))
-    .map(row => [row.id, row.properties ?? ""]));
-  const named = selectReportMonth(selected.rows.map(row => ({ ...row, properties: properties.get(row.id) ?? "" })), selected.month);
+  const { month, previous, next } = selected;
+  if (!month) return { month, previous, next, reports: [] };
+  const readableIds = selected.rows.filter(row => !row.unavailable).map(row => row.id);
+  const properties = new Map((await ownerStatementPropertyNames(session, readableIds))
+    .map(row => [row.id, row]));
+  const named = selectReportMonth(selected.rows.map(row => ({ ...row, properties: properties.get(row.id)?.properties ?? "" })), selected.month);
   const t = makeT(session.locale);
   const privacy = await ownerPrivacy(session.orgId);
   const names = privacy.showName ? [] : await tenantDisplayNames(session.orgId);
   const screenshots = await screenshotsEnabledForOrg(session.orgId).catch(() => false);
-  const reports = await Promise.all(named.rows.map(async listed => {
+  const results = await Promise.allSettled(named.rows.map(async listed => {
+    if (listed.unavailable || !properties.has(listed.id)) return null;
     const detail = await statementDetail(session, listed.id);
     // Authorization may have changed since listing: disclose no partial report.
     if (!detail || detail.statement.status !== "issued") throw new Error("Report unavailable");
+    const { versionId, versionNo } = detail.statement;
+    if (listed.versionId !== versionId || properties.get(listed.id)?.versionId !== versionId) throw new Error("Report unavailable");
     const lines = detail.lines.map(line => ({ ...line,
       description: line.description && !privacy.showName ? maskTenantNames(line.description, names, t("i_tenant_hidden")) : line.description,
     }));
     const ledger = await ownerNetLedgerView(session, listed.id);
     const [transfers, replies] = await Promise.all([ownerTransferHistory(session, listed.id), reportRepliesView(session, listed.id)]);
+    if (ledger && ((ledger.latest?.id ?? null) !== versionId || (ledger.latest?.version_no ?? 1) !== versionNo)) throw new Error("Report unavailable");
+    if (replies && replies.latestVersionId !== versionId) throw new Error("Report unavailable");
     const versionNumbers = new Map((ledger?.versions ?? []).map(v => [v.id, v.version_no]));
     // Optional provenance must never make an otherwise readable report unavailable.
-    const source = await ownerStatementRentSource(session, listed.id).catch(() => null);
-    const payments = source ? await ownerStatementRentPayments(session, listed.id).catch(() => null) : null;
+    const source = await ownerStatementRentSource(session, listed.id, versionId).catch(() => null);
+    const payments = source ? await ownerStatementRentPayments(session, listed.id, versionId).catch(() => null) : null;
     let lookups = 0;
     let capped = false;
     const rentPayments = [];
@@ -63,8 +75,17 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
     }
     return { id: listed.id, rentPayments, properties: listed.properties ?? "", row: detail.statement, lines, source,
       ledger: ledger ? ledgerPanelView(ledger, { statementId: listed.id, locale: session.locale }) : null,
-      replies: transfers || replies ? repliesPanelView({ statementId: listed.id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: ledger ? ledger.latest?.id ?? null : undefined }) : null };
+      replies: transfers || replies ? repliesPanelView({ statementId: listed.id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: versionId }) : null };
   }));
-  return { ...selected, rows: named.rows, reports };
+  // Late refusals (including a version change since listing) must discard
+  // the whole affected report. Never expose its earlier list figures.
+  if (results.every(result => result.status === "rejected")) throw new Error("Report unavailable");
+  const reports = results.map((result, index) => {
+    if (result.status === "fulfilled" && result.value) return result.value;
+    const { id, currency } = named.rows[index];
+    const refused: UnavailableReport = { id, currency, unavailable: true, rentPayments: [] };
+    return refused;
+  });
+  return { month, previous, next, reports };
 }
 export type OwnerReportData = Awaited<ReturnType<typeof loadOwnerReport>>;

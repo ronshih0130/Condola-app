@@ -21,7 +21,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { listSuite } from './run-test-lists.mjs';
+import { listSuite, SHARED_CONDOLA_DEPENDENCY_KEY } from './run-test-lists.mjs';
 
 const root = new URL('../', import.meta.url);
 const RESERVED_PORTS = [5432, 55432];
@@ -30,17 +30,17 @@ const LIBPQ_OVERRIDES = new Set(['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGSERVICE', 
 /** Convert invocation batches into dependency-aware shard units. */
 export function listUnits(batches = listSuite('rls')) {
   let index = 0;
-  return batches.flatMap(({ prefix, files }, batch) =>
-    files.map(file => ({ file, prefix, batch, index: index++ })));
+  return batches.flatMap(({ prefix, files, dependencyKey }, batch) =>
+    files.map(file => ({ file, prefix, batch, index: index++, ...(dependencyKey ? { dependencyKey } : {}) })));
 }
 
 // A clone helper call or an explicitly created database fixture is evidence
 // of private setup, not just an import of the helper. Unknown files are kept
 // with shared-state files until their setup is understood.
 export function dependencyKey(file, source) {
-  if (file === 'src/server/statement-preview.integration.test.ts') return 'shared-condola';
+  if (file === 'src/server/statement-preview.integration.test.ts') return SHARED_CONDOLA_DEPENDENCY_KEY;
   if (/\bawait\s+cloneTestDatabase\s*\(/.test(source) || /\bawait\b[^;\n]*\bCREATE DATABASE\b/i.test(source)) return file;
-  return 'shared-condola';
+  return SHARED_CONDOLA_DEPENDENCY_KEY;
 }
 
 export function countShards(raw = '1') {
@@ -56,7 +56,7 @@ export function assignShards(units, n, { durations, key = unit => unit.file } = 
   const median = known.length ? (known[Math.floor((known.length - 1) / 2)] + known[Math.floor(known.length / 2)]) / 2 : 1;
   const groups = new Map();
   for (const unit of units) {
-    const groupKey = key(unit);
+    const groupKey = unit.dependencyKey ?? key(unit);
     if (!groups.has(groupKey)) groups.set(groupKey, { units: [], seconds: 0 });
     const group = groups.get(groupKey);
     group.units.push(unit);
@@ -240,8 +240,10 @@ async function main() {
   try { durations = JSON.parse(readFileSync(new URL('scripts/rls-durations.json', root), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const keys = new Map();
-  for (const { file } of units) {
-    if (!keys.has(file)) keys.set(file, dependencyKey(file, readFileSync(new URL(file, root), 'utf8')));
+  for (const unit of units) {
+    if (!unit.dependencyKey && !keys.has(unit.file)) {
+      keys.set(unit.file, dependencyKey(unit.file, readFileSync(new URL(unit.file, root), 'utf8')));
+    }
   }
   const shards = assignShards(units, n, { durations, key: unit => keys.get(unit.file) });
   if (args[0] === '--list') {

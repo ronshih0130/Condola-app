@@ -92,6 +92,7 @@ export const INCOME_REPORT_WATERFALL_SQL = `allocation_ranges AS (
       WHEN 'adjustment' THEN 8 WHEN 'credit' THEN 9 ELSE 0 END, line_no
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS line_start
   FROM line_inputs il
+  WHERE il.charge_type <> 'deposit_refund'
 ), portions AS (
   SELECT a.*, il.line_id, il.charge_type, il.item,
     greatest(0, least(a.allocation_start + a.allocated_amount, il.line_start + greatest(il.line_amount, 0))
