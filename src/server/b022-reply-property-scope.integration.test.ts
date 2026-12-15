@@ -87,6 +87,14 @@ async function replyKinds(statementId: string) {
   return rows.map(row => row.kind);
 }
 
+// Set the caller on the test-owned transaction so it stays open across RPC calls.
+async function setReplyActor(session: Session) {
+  await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+    set_config('app.active_org_id',$2,true), set_config('app.env',$3,true)`,
+    [session.userId, session.orgId, session.environment]);
+  await db.query("SET LOCAL ROLE authenticated");
+}
+
 test("B022-SCOPE: report and reply eligibility require ownership of every statement property", async t => {
   await t.test("current owner can confirm and dispute", async () => {
     const { owner, statementId } = await statementFixture(2);
@@ -124,6 +132,76 @@ test("B022-SCOPE: report and reply eligibility require ownership of every statem
       assert.deepEqual({ write, stored }, { write: write === "recorded" ? "refused" : write, stored: [] },
         `B022-SCOPE: writer accepted a reply after ${name}`);
     });
+  }
+});
+
+test("OWN-03: another owner contact of the same user can cover a statement property", async () => {
+  const { owner, contactId, statementId, propertyIds } = await statementFixture(2);
+  await db.query("BEGIN");
+  try {
+    // Exercise the defensive ownership path with two active owner contacts in
+    // the disposable clone. Roll back the fixture and index change together.
+    await db.query("DROP INDEX public.contacts_org_user_owner_uniq");
+    const { rows: [witness] } = await db.query<{ id: string }>(`INSERT INTO contacts(org_id,is_owner,user_id,display_name)
+      VALUES($1,true,$2,'Second fixture owner contact') RETURNING id`, [ORG_ID, owner.userId]);
+    // The recipient still covers the first property. Only the second contact
+    // covers the second property, exercising the property branch of the lock query.
+    const moved = await db.query(`UPDATE property_owners SET owner_contact_id=$4
+      WHERE org_id=$1 AND owner_contact_id=$2 AND property_id=$3`, [ORG_ID, contactId, propertyIds[1], witness.id]);
+    assert.equal(moved.rowCount, 1);
+    await setReplyActor(owner);
+    const { rows: [projection] } = await db.query<{ line_count: number }>(`SELECT
+      jsonb_array_length(app.statement_document($1,'owner',$2,'detail')->'lines') AS line_count`, [statementId, owner.sessionId]);
+    assert.equal(projection.line_count, 2);
+    const { rows: [context] } = await db.query<{ can_reply: boolean }>(`SELECT can_reply FROM app.b022_report_reply_context($1)`, [statementId]);
+    assert.equal(context.can_reply, true);
+    const { rows: [reply] } = await db.query<{ recorded: boolean }>(`SELECT
+      app.b022_record_report_reply($1,NULL,$2,'confirm',NULL) IS NOT NULL AS recorded`, [statementId, randomUUID()]);
+    assert.equal(reply.recorded, true);
+  } finally {
+    await db.query("ROLLBACK");
+  }
+});
+
+test("OWN-03: another user's ownership link cannot cover a statement property", async () => {
+  const { owner, contactId, statementId, propertyIds } = await statementFixture(2);
+  const other = await statementFixture(1);
+  const moved = await db.query(`UPDATE property_owners SET owner_contact_id=$4
+    WHERE org_id=$1 AND owner_contact_id=$2 AND property_id=$3`, [ORG_ID, contactId, propertyIds[1], other.contactId]);
+  assert.equal(moved.rowCount, 1);
+  assert.equal(await statementDetail(owner, statementId), null);
+  assert.equal((await reportRepliesView(owner, statementId))?.canReply, false);
+  assert.deepEqual(await recordReportReply(owner, { statementId, versionId: null, requestId: randomUUID(), kind: "confirm", body: null }),
+    { state: "unavailable" });
+  assert.deepEqual(await replyKinds(statementId), []);
+});
+
+test("OWN-03: future ownership cannot cover a statement property", async () => {
+  const { owner, contactId, statementId, propertyIds } = await statementFixture(2);
+  const delayed = await db.query(`UPDATE property_owners SET effective_from=current_date+1
+    WHERE org_id=$1 AND owner_contact_id=$2 AND property_id=$3`, [ORG_ID, contactId, propertyIds[1]]);
+  assert.equal(delayed.rowCount, 1);
+  assert.equal(await statementDetail(owner, statementId), null);
+  assert.equal((await reportRepliesView(owner, statementId))?.canReply, false);
+  assert.deepEqual(await recordReportReply(owner, { statementId, versionId: null, requestId: randomUUID(), kind: "confirm", body: null }),
+    { state: "unavailable" });
+  assert.deepEqual(await replyKinds(statementId), []);
+});
+
+test("OWN-03: staff bound to the recipient contact cannot reply", async () => {
+  const { owner, statementId } = await statementFixture(1);
+  assert.equal((await reportRepliesView(owner, statementId))?.canReply, true);
+  await db.query("BEGIN");
+  try {
+    await db.query(`INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')`, [ORG_ID, owner.userId]);
+    await setReplyActor(owner);
+    // Test the RPC itself so the server-side session kind cannot supply the denial.
+    const { rows: [context] } = await db.query<{ can_reply: boolean }>(`SELECT can_reply FROM app.b022_report_reply_context($1)`, [statementId]);
+    assert.equal(context.can_reply, false);
+    await assert.rejects(() => db.query(`SELECT app.b022_record_report_reply($1,NULL,$2,'confirm',NULL)`,
+      [statementId, randomUUID()]), { code: "42501" });
+  } finally {
+    await db.query("ROLLBACK");
   }
 });
 
@@ -210,4 +288,43 @@ test("OWN-03: a reply waiting on a concurrent ownership end is refused", async (
     await pending;
   }
   assert.deepEqual(await replyKinds(statementId), []);
+});
+
+test("OWN-03: a reply blocks a later ownership update until it commits", async () => {
+  const { owner, contactId, statementId, propertyIds } = await statementFixture(1);
+  const updater = new Client({ connectionString: clone.url, statement_timeout: 10000 });
+  let pending: Promise<number | null> | undefined;
+  try {
+    await updater.connect();
+    const { rows: [backend] } = await updater.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    await db.query("BEGIN");
+    await setReplyActor(owner);
+    const { rows: [reply] } = await db.query<{ recorded: boolean }>(`SELECT
+      app.b022_record_report_reply($1,NULL,$2,'confirm',NULL) IS NOT NULL AS recorded`, [statementId, randomUUID()]);
+    assert.equal(reply.recorded, true);
+
+    pending = updater.query(`UPDATE property_owners SET effective_to=current_date
+      WHERE org_id=$1 AND owner_contact_id=$2 AND property_id=$3`, [ORG_ID, contactId, propertyIds[0]])
+      .then(result => result.rowCount);
+    void pending.catch(() => {}); // It may reject while the other connection is polling.
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const { rows: [lock] } = await db.query<{ blocked: boolean }>(
+        "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked", [backend.pid]);
+      if (lock.blocked) break;
+      assert.ok(Date.now() < deadline, "Expected the ownership UPDATE to wait on the reply transaction");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await db.query("COMMIT");
+    assert.equal(await pending, 1);
+  } finally {
+    try {
+      await db.query("ROLLBACK");
+      await pending?.catch(() => {});
+    } finally {
+      await updater.end();
+    }
+  }
+  assert.deepEqual(await replyKinds(statementId), ["confirm"]);
+  assert.equal((await reportRepliesView(owner, statementId))?.canReply, false);
 });

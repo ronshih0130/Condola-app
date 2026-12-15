@@ -231,7 +231,8 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b062_owner_admitted(p_org uuid, p_env text, p_session uuid, p_live uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "087408b7dd4e2ca5b943fc526d6549a2" },
   "app.b027_any_org_member(p_org uuid)": { cls: "staff_exclusion", active: 0, guarded: 0, fp: "7eabce663c1e5e9c5cb48b0d50482198" },
   "app.b022_my_owner_contact(p_org uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "a037e8213823a396d83e942ab4843345" },
-  "app.b022_reply_statement(p_statement uuid, p_owner_only boolean)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "e40bdcc5d4b261f03bff267b02f3fc90" },
+  // Spec-Change: 20-build/specs/B-022.md, shared reply actor check excludes active staff.
+  "app.statement_reply_actor_matches(p_org uuid, p_owner uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "455f8fbc7a5f9377b3fdda20a249e019" },
   // B001-S3a: keeps staff (active admin/manager) out of 3.0 tenant/owner signing and the lazy bind (the lock.ts rule); a paused
   // member must stay excluded, so no predicate.
   "app.b001s3a_staff_member(p_org uuid, p_user uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "5e8abcbddc8bbf28df5bfe90ab4aeb49" },
