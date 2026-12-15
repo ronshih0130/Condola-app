@@ -9,7 +9,7 @@ import { B042B_MAX_ROOMS } from "./b042b-property-new-rules";
 import { maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
 import { claimIdempotentSubmit, idempotencyLockKey, stableStringify } from "@/idempotency";
-import { mgt179InputFrom, mgt179LabelError, type Mgt179LabelError } from "./mgt179-room-new-rules";
+import { mgt179InputFrom, mgt179LabelError, type Mgt179Input, type Mgt179LabelError } from "./mgt179-room-new-rules";
 import { requireOrgScope } from "./org-guard";
 import { admitActiveArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -37,6 +37,18 @@ export async function createRoomV3(session: Session, raw: unknown): Promise<Mgt1
   // finds the room it already wrote instead of adding a second one.
   const roomId = derivedId("mgt179-room", session.orgId, session.userId, input.submitToken, hash);
 
+  try {
+    return await createInTx(session, input, label, roomType, hash, roomId);
+  } catch (error) {
+    // The 戶 lock serializes this writer, so a duplicate name is normally answered above. Any other writer racing on the
+    // unique (unit_id, label) key still reads 「此房號已在使用。」, never GS-02.
+    const pg = error as { code?: string; constraint?: string };
+    if (pg?.code === "23505" && pg.constraint === "rooms_unit_id_label_key") return { state: "invalid", errors: { label: "taken" } };
+    throw error;
+  }
+}
+
+async function createInTx(session: Session, input: Mgt179Input, label: string, roomType: string | null, hash: string, roomId: string): Promise<Mgt179Result> {
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async (): Promise<Mgt179Result> => {
     await assertCustomAuthorityOn(client, session, "props.edit");
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [idempotencyLockKey("mgt179-room", session.orgId, session.userId, input.submitToken)]);

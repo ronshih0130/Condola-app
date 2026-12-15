@@ -86,20 +86,25 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer
   // re-checks all of it. The room page (no overview facts) never offers it.
   // Archived room names are read too: they stay taken (the writer's unique check), so the prefill skips them. If that
-  // read fails, the entry is left out rather than offering names the server would refuse.
-  const addRoomAllowed = includeOverviewFacts && session.kind==="staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"props.edit") && detail.byRoomUnits.length>0;
+  // read fails, the entry is left out rather than offering names the server would refuse. An archived property (also
+  // refused above, and by the writer's archive admission) and a property whose 分房 戶 are all full get no entry.
+  // 30 is B042B_MAX_ROOMS (MGT-80-AC2), kept literal: tests compile this reader with only its current imports resolvable.
+  const roomsOf = (unitId:string) => data.rows.filter(row=>row.kind==="room" && row.unitId===unitId).map(row=>row.label);
+  const addRoomAllowed = includeOverviewFacts && !data.archived && session.kind==="staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"props.edit")
+    && detail.byRoomUnits.some(unit=>roomsOf(unit.id).length<30);
   let archivedNames: {unit_id:string;label:string}[] | null = null;
   if (addRoomAllowed) {
     try {
       archivedNames = await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>(await c.query<{unit_id:string;label:string}>(
         `SELECT r.unit_id::text AS unit_id, r.label FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id
-          WHERE r.org_id=$1 AND u.property_id=$2::uuid AND u.rental_mode='by_room' AND u.archived_at IS NULL AND r.archived_at IS NOT NULL`,
+          JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
+          WHERE r.org_id=$1 AND u.property_id=$2::uuid AND u.rental_mode='by_room' AND u.archived_at IS NULL AND p.archived_at IS NULL
+            AND r.archived_at IS NOT NULL`,
         [session.orgId,data.id])).rows),requireOrgScope(session),{readOnly:true});
     } catch { archivedNames = null; }
   }
   const addRoom = addRoomAllowed && archivedNames
-    ? {propertyId:data.id,propertyName:data.name,units:detail.byRoomUnits.map(unit=>({id:unit.id,label:unit.label,
-      rooms:data.rows.filter(row=>row.kind==="room" && row.unitId===unit.id).map(row=>row.label),
+    ? {propertyId:data.id,propertyName:data.name,units:detail.byRoomUnits.map(unit=>({id:unit.id,label:unit.label,rooms:roomsOf(unit.id),
       archived:archivedNames!.filter(row=>row.unit_id===unit.id).map(row=>row.label)}))} : undefined;
   return {rows,manage,money,month,...(addRoom ? {addRoom} : {})};
 }

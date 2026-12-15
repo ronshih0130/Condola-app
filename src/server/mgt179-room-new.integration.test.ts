@@ -131,3 +131,35 @@ test("MGT179_DB_REPLAY: the same submit (token and payload) returns the first ro
   const other = await add(manager, made, body);
   assert.deepEqual(other, { state: "invalid", errors: { label: "taken" } }, "MGT179_DB_REPLAY per user");
 });
+
+test("MGT179_DB_RACE: concurrent creates are serialized by the 戶 lock: one takes the 30th place, one name wins, the loser reads 「此房號已在使用。」", async () => {
+  const settle = (p: Promise<unknown>) => p.then(value => ({ value }), (error: Error) => ({ error: error.message }));
+  // Two different names at 29 rooms: exactly one is created, the other is refused by the 30-room cap.
+  const nearlyFull = await property({ rooms: Array.from({ length: 29 }, (_, i) => `R${i + 1}`) });
+  const cap = await Promise.all([settle(add(admin, nearlyFull, { label: "X1" })), settle(add(manager, nearlyFull, { label: "X2" }))]);
+  assert.equal(cap.filter(r => "value" in r && (r.value as { state: string }).state === "created").length, 1, "MGT179_DB_RACE one created at 29");
+  assert.deepEqual(cap.filter(r => "error" in r).map(r => (r as { error: string }).error), ["errors.generic"], "MGT179_DB_RACE the other is the cap refusal");
+  assert.equal((await roomsOf(nearlyFull.unitId)).length, 30, "MGT179_DB_RACE exactly 30 rooms");
+  // Two submits of the same name (different users and tokens): one created, the other 「此房號已在使用。」, never GS-02.
+  const made = await property();
+  const same = await Promise.all([settle(add(admin, made, { label: "D" })), settle(add(manager, made, { label: "D" }))]);
+  assert.ok(same.every(r => "value" in r), `MGT179_DB_RACE same name never fails: ${JSON.stringify(same)}`);
+  assert.deepEqual(same.map(r => (r as { value: { state: string } }).value.state).sort(), ["created", "invalid"], "MGT179_DB_RACE one name wins");
+  assert.deepEqual(same.map(r => (r as { value: { state: string; errors?: unknown } }).value).find(v => v.state === "invalid"), { state: "invalid", errors: { label: "taken" } }, "MGT179_DB_RACE loser reads 此房號已在使用");
+  assert.equal((await roomsOf(made.unitId)).filter(r => r.label === "D").length, 1, "MGT179_DB_RACE one room D");
+});
+
+test("MGT179_DB_RACE outside writer: a name inserted by another transaction while this one waits reads 「此房號已在使用。」", async () => {
+  const made = await property();
+  // A writer outside createRoomV3: its uncommitted D holds the 戶 row's key-share lock, so createRoomV3 waits at its
+  // FOR UPDATE, then sees the committed D. (The 23505 → taken mapping itself is unit-tested: MGT179_UNIQUE_FALLBACK.)
+  const other = new Client({ connectionString: clone.url }); await other.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query(`INSERT INTO rooms (org_id, unit_id, label, room_type, area_unit) VALUES ($1,$2,'D','unspecified','ping')`, [ORG_ID, made.unitId]);
+    const pending = add(admin, made, { label: "D" });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await other.query("COMMIT");
+    assert.deepEqual(await pending, { state: "invalid", errors: { label: "taken" } }, "MGT179_DB_RACE outside writer");
+  } finally { await other.end(); }
+});

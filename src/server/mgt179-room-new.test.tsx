@@ -101,13 +101,29 @@ test("MGT179_ENTRY_ROLE: R41 offers 「新增房間」 only to admin/manager, on
   assert.equal((await demoted(session, property, detail, true))?.addRoom, undefined, "MGT179_ENTRY_ROLE live role via the guard");
 });
 
-test("MGT179_ENTRY_HIDDEN_FULL: the entry is a text button on the 房間 card header and is hidden when every 分房 戶 has 30 rooms", () => {
+test("MGT179_ENTRY_ARCHIVED: an archived property offers no 「新增房間」 and reads no archived names", async () => {
+  let reads = 0;
+  const read = readRows({ "./db": { tx: async (_id: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
+    if (/r\.archived_at IS NOT NULL/.test(sql)) reads++; return { rows: [] }; } }) } });
+  const archived = { ...property, archived: true } as typeof property;
+  assert.equal((await read(session, archived, detail, true))?.addRoom, undefined, "MGT179_ENTRY_ARCHIVED no entry");
+  assert.equal(reads, 0, "MGT179_ENTRY_ARCHIVED no read");
+  assert.match(readFileSync("src/server/mgt172-room-rows.ts", "utf8"), /includeOverviewFacts && !data\.archived &&/, "MGT179_ENTRY_ARCHIVED explicit gate");
+});
+
+test("MGT179_ENTRY_HIDDEN_FULL: the entry is a text button on the 房間 card header and is hidden when every 分房 戶 has 30 rooms", async () => {
   const open = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"], archived: [] }]) }));
   assert.match(open, /<div class="mgt179-card-head"><h2>房間<\/h2>.*data-testid="mgt179-add-room"[^>]*>新增房間<\/button>/, "MGT179_ENTRY_HIDDEN_FULL header entry");
   const full = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]), archived: [] }]) }));
-  assert.doesNotMatch(full, /mgt179-add-room|新增房間/, "MGT179_ENTRY_HIDDEN_FULL all 戶 full");
+  assert.doesNotMatch(full, /mgt179|新增房間/, "MGT179_ENTRY_HIDDEN_FULL all 戶 full: no entry and no empty header wrapper");
   assert.match(full, /<h2>房間<\/h2>/);
   const none = renderRows(rows());
+  // The reader omits the entry when every 分房 戶 has 30 rooms (its literal 30 is B042B_MAX_ROOMS), and keeps it at 29.
+  const read = readRows();
+  const sized = (n: number) => ({ ...property, rows: Array.from({ length: n }, (_, i) => room(`r${i}`, "u1", `R${i}`)) }) as typeof property;
+  const oneUnit = { ...detail, byRoomUnits: [{ id: "u1", label: "永和公寓" }] } as typeof detail;
+  assert.equal((await read(session, sized(30), oneUnit, true))?.addRoom, undefined, "MGT179_ENTRY_HIDDEN_FULL reader omits a full property");
+  assert.ok((await read(session, sized(29), oneUnit, true))?.addRoom, "MGT179_ENTRY_HIDDEN_FULL reader keeps 29");
   assert.doesNotMatch(none, /mgt179|新增房間/, "MGT179_ENTRY_HIDDEN_FULL no data, no entry");
 });
 
@@ -115,6 +131,9 @@ test("MGT179_ENTRY_HIDDEN_FULL: the entry is a text button on the 房間 card he
 test("MGT179_DIALOG_RENDER: title 「新增房間・{物件}」, 房號 prefilled, 房型（選填） with 「—」, solid 新增房間 + text 取消; 單位 only with 2+ 分房 戶", () => {
   const one = renderRows(rows({ addRoom: addRoom([{ id: "u1", label: "永和公寓", rooms: ["A", "B", "C"], archived: [] }]) }));
   assert.match(one, /<h2 id="mgt179-dialog-title">新增房間・永和公寓<\/h2>/, "MGT179_DIALOG_RENDER title");
+  assert.match(one, /maxLength="80"|maxlength="80"/, "MGT179_DIALOG_RENDER 房號 max 80, as the server");
+  const dollars = renderRows(rows({ addRoom: { ...addRoom([{ id: "u1", label: "3F", rooms: [], archived: [] }]), propertyName: "A$&B$'" } }));
+  assert.ok(dollars.includes("新增房間・A$&amp;B$&#x27;</h2>"), "MGT179_DIALOG_RENDER a name with $ patterns is shown as typed");
   assert.match(one, /data-testid="mgt179-label"[^>]*value="D"|value="D"[^>]*data-testid="mgt179-label"/, "MGT179_DIALOG_RENDER 房號 prefilled D");
   assert.ok(one.includes(">房號<"), "MGT179_DIALOG_RENDER 房號 label");
   assert.match(one, />房型<span class="v3k-field-mark">（選填）<\/span>/, "MGT179_DIALOG_RENDER 房型（選填）");
@@ -248,6 +267,8 @@ test("MGT179_TOAST: R41's toast reads 「已建立 {房間}」 after a create", 
   })(tree);
   (entry!.props.onCreated as (label: string) => void)("D");
   assert.equal((toast as { text: string }).text, "已建立 D", "MGT179_TOAST");
+  (entry!.props.onCreated as (label: string) => void)("$&");
+  assert.equal((toast as { text: string }).text, "已建立 $&", "MGT179_TOAST a $ pattern stays literal");
 });
 
 // ---------- the action and the writer's refusals ----------
@@ -317,6 +338,19 @@ test("MGT179_WRITER_INPUT: blank 房號, a bad 戶 id or an unknown 房型 never
   await assert.rejects(writer()(session, { ...body, propertyId: "../x" }), /errors\.notFound/, "MGT179_WRITER_INPUT property id");
   await assert.rejects(writer()(session, { ...body, roomType: "whole_home" }), /errors\.required/, "MGT179_WRITER_INPUT 房型 option");
   await assert.rejects(writer()(session, { ...body, submitToken: "" }), /errors\.generic/, "MGT179_WRITER_INPUT token");
+});
+
+test("MGT179_UNIQUE_FALLBACK: a 23505 on rooms (unit_id, label) reads 「此房號已在使用。」; any other database error stays a failure", async () => {
+  const failing = (error: unknown) => compile("src/server/mgt179-room-new.ts", {
+    "./b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s, assertCustomAuthorityOn: async () => {}, withEffectiveAuthority: async () => {} },
+    "./db": { tx: async () => { throw error; } },
+    "./b042b-property-new": { derivedId: () => "id", insertB042bRoom: async () => {} },
+    "@/idempotency": requireHere("../idempotency"), "./org-guard": { requireOrgScope: () => ({}) },
+    "./record-archive-admission": {}, "./record-archive-caller": {},
+  }).createRoomV3 as typeof import("./mgt179-room-new").createRoomV3;
+  assert.deepEqual(await failing({ code: "23505", constraint: "rooms_unit_id_label_key" })(session, body), { state: "invalid", errors: { label: "taken" } }, "MGT179_UNIQUE_FALLBACK");
+  await assert.rejects(failing(Object.assign(new Error("pk"), { code: "23505", constraint: "rooms_pkey" }))(session, body), /pk/, "MGT179_UNIQUE_FALLBACK other key");
+  await assert.rejects(failing(new Error("db down"))(session, body), /db down/, "MGT179_UNIQUE_FALLBACK other error");
 });
 
 test("MGT179_SAME_RECORD: the writer creates through B-042b's room insert, which stores a blank 房型 as 'unspecified'", () => {

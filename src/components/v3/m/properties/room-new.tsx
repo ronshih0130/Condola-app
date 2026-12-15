@@ -75,7 +75,7 @@ export function Mgt179AddRoomEntry({ data, locale, onCreated, create = actionCre
     <button ref={trigger} type="button" className="mgt179-add" data-testid="mgt179-add-room" onClick={open}>{t("s_5035250")}</button>
     <dialog ref={dialog} className="v3-invite-dialog mgt179-dialog" aria-labelledby="mgt179-dialog-title" data-testid="mgt179-dialog"
       onCancel={event => { event.preventDefault(); close(); }}>
-      <h2 id="mgt179-dialog-title">{c.title.replace("{物件}", displaySampleName(data.propertyName))}</h2>
+      <h2 id="mgt179-dialog-title">{c.title.replace("{物件}", () => displaySampleName(data.propertyName))}</h2>
       <form noValidate data-testid="mgt179-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
         <fieldset disabled={pending} className="mgt179-fields">
           {units.length > 1 && <Field id="mgt179-unit" label={t("i_unit_label")}
@@ -83,7 +83,7 @@ export function Mgt179AddRoomEntry({ data, locale, onCreated, create = actionCre
               onChange: event => pick(units.find(u => u.id === event.currentTarget.value) ?? units[0]),
               children: units.map(option => <option key={option.id} value={option.id}>{displaySampleName(mgt179UnitName(option.label, data.propertyName))}</option>) } as React.SelectHTMLAttributes<HTMLSelectElement>} />}
           <Field id="mgt179-label" label={t("i_room_no")} error={labelError}
-            input={{ name: "label", value: label, autoComplete: "off", "data-testid": "mgt179-label",
+            input={{ name: "label", value: label, maxLength: 80, autoComplete: "off", "data-testid": "mgt179-label",
               onChange: event => setLabel(event.currentTarget.value) } as React.InputHTMLAttributes<HTMLInputElement>} />
           <Field id="mgt179-roomType" label={t("i_room_type")} mark={c.optional}
             select={{ name: "roomType", value: roomType, "data-testid": "mgt179-roomType", onChange: event => setRoomType(event.currentTarget.value),

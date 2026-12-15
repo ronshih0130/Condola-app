@@ -14,7 +14,7 @@ import { ManagerStatusTag } from "../status-tag";
 import { RoomInvitePanel } from "./room-invite-panel";
 import { Mgt179AddRoomEntry } from "./room-new";
 import { mgt179Copy } from "../../../../i18n/lanes/brand-v3-mgt179";
-import type { Mgt179AddRoom } from "../../../../server/mgt179-room-new-rules";
+import { mgt179OpenUnits, type Mgt179AddRoom } from "../../../../server/mgt179-room-new-rules";
 
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
@@ -28,8 +28,8 @@ export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Loc
   const c=mgt172Copy(locale), t=makeT(locale), m=moneyPageCopy(locale), p=propertyCopy(locale);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   return <div className="v3-property-card mgt172-rooms" data-testid="mgt172-room-rows">
-    {data.addRoom ? <div className="mgt179-card-head"><h2>{t("i_room")}</h2>
-      <Mgt179AddRoomEntry data={data.addRoom} locale={locale} onCreated={label => setToast({id: Date.now(), text: mgt179Copy.created.replace("{房間}", label)})}/>
+    {data.addRoom && mgt179OpenUnits(data.addRoom.units).length > 0 ? <div className="mgt179-card-head"><h2>{t("i_room")}</h2>
+      <Mgt179AddRoomEntry data={data.addRoom} locale={locale} onCreated={label => setToast({id: Date.now(), text: mgt179Copy.created.replace("{房間}", () => label)})}/>
     </div> : <h2>{t("i_room")}</h2>}
     <ToastRegion toast={toast} onDone={()=>setToast(null)} />
     <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
