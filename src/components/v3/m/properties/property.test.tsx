@@ -404,6 +404,8 @@ test("MGT-173 AC1: rent date stays paired with the first bill status",async()=>{
     "./property-occupancy":{propertyTargetsSql:()=>"",propertyLeaseStatusSql:()=>""},
     "./perms":{can},"./room-invite":{roomInviteEnabledForOrg:async()=>true},
     "./org-country":{},"./b3-lease-panel":{},
+    // R41: the B-040 fallback reader is manager-only; accountant never reaches it.
+    "./b040-staff-ui":{staffInviteVisible:async()=>{throw new Error("not for accountant")}},
     "./queries":{rentRoll:async()=>["a","b"].map(id=>({property_id:"p",space_id:id,lease_id:"lease-"+id,rent:1000,currency:"TWD"}))},
     "./b3-money-month":{},
     // MGT-174: tenant-page readiness is read only for managers; accountant never reaches it.

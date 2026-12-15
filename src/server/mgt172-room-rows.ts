@@ -5,6 +5,7 @@ import { tx } from "./db";
 import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
 import { can } from "./perms";
 import { roomInviteEnabledForOrg, readRoomInviteState } from "./room-invite";
+import { staffInviteVisible, staffInviteEntries, staffInvitePath, staffRoomInviteEntries, staffRoomInvitePath } from "./b040-staff-ui";
 import { loadOrgCountry } from "./org-country";
 import { rentRoll, leaseDetail, type propertyDetail } from "./queries";
 import { moneyMonthBills, type MoneyMonthRowStatus } from "./b3-money-month";
@@ -26,9 +27,21 @@ export function mgt172TenantHref(leaseId: string | null, lease: Awaited<ReturnTy
     : (invite?.state==="joined" || (invite && tenantPageReady)) ? `/m/tenants/${invite.contactId}` : undefined;
 }
 export async function readMgt172RoomRows(session: Session, data: PropertyReady, detail: NonNullable<Awaited<ReturnType<typeof propertyDetail>>>, includeOverviewFacts = false): Promise<Mgt172Rooms | undefined> {
-  if (data.archived || !await roomInviteEnabledForOrg(session.orgId)) return undefined;
+  // R41: brand_v3 alone shows these rows; room_invite_v1 gates only the room invite inside them.
+  if (data.archived) return undefined;
   session=await guardEffectiveSession(session,"props.view");
   const manage = session.kind === "staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"leases.edit") && data.canInvite;
+  const roomInviteOn = manage && await roomInviteEnabledForOrg(session.orgId);
+  // R41 B-040 fallback: with room_invite_v1 OFF, the invite place keeps the legacy table's
+  // existing unit_line_invite links, behind the same readers and permission check.
+  const b040Invites = new Map<string,string>();
+  if (manage && !roomInviteOn && await staffInviteVisible(session)) {
+    const open = data.rows.filter(row=>!row.leaseStatus);
+    const wholes = open.filter(row=>row.kind==="whole_unit");
+    if (wholes.length) for (const entry of await staffInviteEntries(session,wholes)) b040Invites.set(entry.rowId,staffInvitePath(entry.unitId));
+    const rooms = open.filter(row=>row.kind==="room");
+    if (rooms.length) for (const entry of await staffRoomInviteEntries(session,rooms)) b040Invites.set(entry.rowId,staffRoomInvitePath(entry.roomId));
+  }
   const tenantPageReady=manage && session.locale==="zh-TW" && await tenantOverviewEnabledForOrg(session.orgId);
   const country=manage ? await loadOrgCountry(session.orgId) : undefined;
   // Reuse the property's exact lease precedence independently of money permission.
@@ -69,7 +82,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const authorityLeaseId=leaseIdsByRoom.get(row.id);
     const roll = moneyRows.find(r=>r.space_id===row.id && (authorityLeaseId===undefined || r.lease_id===authorityLeaseId));
     const leaseId=leaseIdsByRoom.has(row.id) ? authorityLeaseId ?? null : roll?.lease_id ?? detail.rooms.find(r=>r.id===row.id)?.lease_id ?? null;
-    const people=manage && !row.leaseStatus ? await readRoomInviteState(session,row.id,includeOverviewFacts) : null;
+    const people=roomInviteOn && !row.leaseStatus ? await readRoomInviteState(session,row.id,includeOverviewFacts) : null;
     const invite=people?.length===1 ? people[0] : undefined;
     const inviteAvailable = people?.length===0;
     const lease=manage && leaseId ? await brandLeasePanel(session,leaseId) : null;
@@ -80,6 +93,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const tenantHref = mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
     return {id:row.id,label:row.label || row.unitLabel,place:[data.name,row.unitLabel,row.label].filter(Boolean).join(" "),
       leaseId,leaseStatus:row.leaseStatus,callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
+      ...(b040Invites.has(row.id) ? {b040InviteHref:b040Invites.get(row.id)} : {}),
       ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
   return {rows,manage,money,month};

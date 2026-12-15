@@ -109,7 +109,8 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
   }
 });
 
-test("MGT-172 read adapter OFF omits the entire projection before property or money reads",async()=>{
+// Spec-Change: R41 — room_invite_v1 OFF no longer omits the projection; it proceeds to the authority read.
+test("MGT-172 read adapter OFF no longer omits the projection (R41: brand_v3 alone)",async()=>{
   const {readMgt172RoomRows}=compile("src/server/mgt172-room-rows.ts",{
     "./room-invite":{roomInviteEnabledForOrg:async()=>false},
     "./b017-custom-role-governance":{guardEffectiveSession:()=>assert.fail("OFF authority read")},
@@ -118,7 +119,7 @@ test("MGT-172 read adapter OFF omits the entire projection before property or mo
     "./db":{tx:()=>assert.fail("OFF property read")},
   }) as typeof import("./mgt172-room-rows");
   const data={archived:false} as Parameters<typeof readMgt172RoomRows>[1];
-  assert.equal(await readMgt172RoomRows(session,data,{} as Parameters<typeof readMgt172RoomRows>[2]),undefined);
+  await assert.rejects(readMgt172RoomRows(session,data,{} as Parameters<typeof readMgt172RoomRows>[2]),/OFF authority read/);
 });
 
 test("MGT-172 AC6 approved step-8 selection (not mounted until create has reviewed signing input)",async()=>{
