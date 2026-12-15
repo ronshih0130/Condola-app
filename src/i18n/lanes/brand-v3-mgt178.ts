@@ -4,13 +4,13 @@ import type { Locale } from "../index";
 // Copy card APPROVED, Ron 12/14 ~23:30 PT 「照這樣核准 (Recommended)」: vacant (room / unit), noTenant, title, saved,
 // labelRequired, labelTaken, areaPositive. The others are earlier approved strings this story cites:
 // amountPositive and fixFields (R30-MO), saveFailed + retry (GS-02), saving (「儲存中…」), optional 「（選填）」,
-// unitNumber 「單位號碼」 (MGT-79-AC7); noTenantLease 「此租約尚未指定租客。」 (stories.md lease page line 1 item 6, the
-// room page's sentence with 租約 as the subject; used for a 整層 unit, which is not a 房間). English pending Design.
+// unitNumber 「單位號碼」 (MGT-79-AC7); noTenantUnit 「此單位的租約尚未指定租客。」 (Ron 2026-12-15 「可以」 via CoS; mirrors
+// the room page's 「此房間的租約尚未指定租客。」 for a 整層 unit, which is not a 房間). English pending Design.
 const zh = {
   vacantRoom: "此房間待出租。",
   vacantUnit: "此單位待出租。",
   noTenant: "此房間的租約尚未指定租客。",
-  noTenantLease: "此租約尚未指定租客。",
+  noTenantUnit: "此單位的租約尚未指定租客。",
   title: "房間資料",
   saved: "房間資料已儲存",
   labelRequired: "請輸入房號。",
@@ -28,7 +28,7 @@ const en: typeof zh = {
   vacantRoom: "This room is available.",
   vacantUnit: "This unit is available.",
   noTenant: "This room's lease has no tenant yet.",
-  noTenantLease: "This lease has no tenant yet.",
+  noTenantUnit: "This unit's lease has no tenant yet.",
   title: "Room details",
   saved: "Room details saved",
   labelRequired: "Enter a room number.",

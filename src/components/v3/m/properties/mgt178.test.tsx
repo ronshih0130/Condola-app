@@ -52,7 +52,7 @@ test("MGT178_LINE1: MGT-174-AC1 states for this room, the two room-only states a
   assert.equal(line(null), "此房間待出租。", "MGT178_LINE1_VACANT_ROOM");
   assert.equal(line(null, undefined, "whole_unit", "5F"), "此單位待出租。", "MGT178_LINE1_VACANT_UNIT");
   assert.equal(line({ ...lease, tenant: null }), "此房間的租約尚未指定租客。", "MGT178_LINE1_NO_TENANT");
-  assert.equal(line({ ...lease, tenant: null }, undefined, "whole_unit", "5F"), "此租約尚未指定租客。", "MGT178_LINE1_NO_TENANT_UNIT");
+  assert.equal(line({ ...lease, tenant: null }, undefined, "whole_unit", "5F"), "此單位的租約尚未指定租客。", "MGT178_LINE1_NO_TENANT_UNIT");
   assert.equal(line({ ...lease, endDate: null }), undefined, "MGT178_LINE1_FALLBACK");
   assert.equal(line(lease, undefined, "room", "雅房一"), "鄭雅婷住雅房一，租約到 2027-09-30。", "MGT178_LINE1_CJK_NO_SPACE");
   assert.equal(placeIn("住", "整戶", "，"), "住整戶，");

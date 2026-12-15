@@ -28,7 +28,7 @@ export function roomLine1({ kind, place, lease, invite, today, locale }: {
 }): string | undefined {
   const c = mgt178Copy(locale);
   if (lease) {
-    if (!lease.tenant) return kind === "room" ? c.noTenant : c.noTenantLease;
+    if (!lease.tenant) return kind === "room" ? c.noTenant : c.noTenantUnit;
     const notStarted = lease.status !== "active" || (!!lease.startDate && lease.startDate > today);
     // MGT-174-AC1 「將住」 needs the start date; 「住…租約到」 needs the end date. Otherwise no line 1 (its fallback).
     if (notStarted) return lease.startDate ? fill(mgt174Copy.future, lease.tenant, place, lease.startDate) : undefined;
