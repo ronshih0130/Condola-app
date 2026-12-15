@@ -241,19 +241,25 @@ test("VGAP_ISOLATION_VENDOR_READS_OWNER: a vendor session cannot read that perso
   const rows = await asSession(token, USERS.owner, async c => (await c.query(OWNER_READS)).rows[0]);
   assert.ok(zero(rows), `VGAP_ISOLATION_VENDOR_READS_OWNER: vendor-context session reads ${JSON.stringify(rows)}`);
 });
+// Only the loader's own refusal (app.b026_account_actor: errors.forbidden / 42501) satisfies the invariant;
+// connection, SQL or programming errors must fail the test.
+function refused(error: unknown) {
+  const e = error as { code?: string; message?: string };
+  return e?.code === "42501" && e.message === "errors.forbidden";
+}
 // S-a2 hook (loader): app.b026_account_actor (used by the /vendor-account loader app.b026_vendor_account_history, claim and
 // sync) must require the bearer's session_contexts row to be active_role='vendor' (b041_bearer_projection → b041_session_context).
 test("VGAP_ISOLATION_TENANT_READS_VENDOR: a tenant session cannot read that person's vendor side", pending, async () => {
   const token = await personaSession(USERS.tenant, "tenant", ORG_ID);
   let view: unknown = "refused";
-  try { view = await vendorAccountHistory(token); } catch { /* refusal satisfies the invariant */ }
+  try { view = await vendorAccountHistory(token); } catch (error) { if (!refused(error)) throw error; }
   const leaked = typeof view === "object" && view !== null && ((view as { settings: unknown[] }).settings.length > 0 || (view as { jobs: unknown[] }).jobs.length > 0);
   assert.ok(!leaked, `VGAP_ISOLATION_TENANT_READS_VENDOR: tenant-context session opens the vendor account loader: ${JSON.stringify(view)}`);
 });
 test("VGAP_ISOLATION_OWNER_READS_VENDOR: an owner session cannot read that person's vendor side", pending, async () => {
   const token = await personaSession(USERS.owner, "owner", ORG_ID);
   let view: unknown = "refused";
-  try { view = await vendorAccountHistory(token); } catch { /* refusal satisfies the invariant */ }
+  try { view = await vendorAccountHistory(token); } catch (error) { if (!refused(error)) throw error; }
   const leaked = typeof view === "object" && view !== null && ((view as { settings: unknown[] }).settings.length > 0 || (view as { jobs: unknown[] }).jobs.length > 0);
   assert.ok(!leaked, `VGAP_ISOLATION_OWNER_READS_VENDOR: owner-context session opens the vendor account loader: ${JSON.stringify(view)}`);
 });
