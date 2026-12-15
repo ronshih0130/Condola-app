@@ -23,7 +23,7 @@ export function PropertyLoading({locale}:{locale:Locale}) {
     <p role="status">{c.loading}</p><div className="v3-property-skeleton" aria-hidden="true" />
   </section>;
 }
-export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows,urgencyFacts=[],moneyMissing=false,payeeMissing=false,repairHistoryAllowed,leaseRents}:{
+export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows,urgencyFacts=[],moneyMissing=false,payeeMissing=false,repairHistoryAllowed,leaseRents,advancedMeter=false}:{
   data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];
   archiveEntries?:Record<string,React.ReactNode>;legacy?:LegacyPropertyControls;query?:PropertyQuery;auditHistory?:React.ReactNode;
   /** R2-PROP 物件設定 rows that exist today (B-135(b): 金流設定 behind its flag). */
@@ -31,6 +31,8 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
   /** Audit P-6: lease rents by room, from the page's admitted rent-roll read. When supplied, a let room shows its
    * lease rent and an unpriced room 「—」 (PLT-58-AC7); without it the row keeps the saved list price. */
   leaseRents?:Record<string,{amount:string;currency:string}>;
+  /** MGT-173-AC5/AC6: the shared-meter page is open to this viewer; R41 links to it instead of the inline form. */
+  advancedMeter?:boolean;
 }) {
   const c=propertyCopy(locale);
   const t=makeT(locale);
@@ -73,7 +75,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       </table></div></>;
   // MGT-173: the live property host always supplies detail. Keep the archived
   // presentation and the old standalone projection for existing callers.
-  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing,rooms,repairHistoryAllowed}} />;
+  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing,rooms,repairHistoryAllowed,advancedMeter}} />;
   const values={name:displaySampleName(data.name),n:data.rooms,k:data.pending,occupied:data.occupied,rooms:data.rooms};
   const format=(text:string)=>text.replace(/\{(name|n|k|occupied|rooms)\}/g,(_,key:keyof typeof values)=>String(values[key]));
   return <section className="v3-property" data-testid="v3-property">

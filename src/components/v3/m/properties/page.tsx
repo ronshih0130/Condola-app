@@ -1,6 +1,8 @@
 import {m176Call,m176Enabled,type M176StaffView} from "../../../../server/mgt176-payee";
 import {readMgt172RoomRows} from "../../../../server/mgt172-room-rows";
 import {readPropertyLeaseRents} from "../../../../server/mgt172-room-rows";
+import {sharedMeterEntryVisible} from "../../../../server/b109-shared-meter";
+import {brandV3EnabledForOrg} from "../../../../server/brand-v3";
 import { dailyOpsPanelEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
 import {can,noPermHref} from "../../../../server/perms";
 import {ArchiveEntryV3} from '../archive/controls';
@@ -58,6 +60,9 @@ export async function PropertyV3Page({session,id,query}:{session:Session;id:stri
   const custodyOn=data.state==="ready" && session.kind==="staff" && ["admin","manager","accountant"].includes(session.role ?? "") && await custodianSettingsEnabled(session);
   const settingsLinks=(custodyOn || payeeOn)
     ? [{href:`/m/properties/${encodeURIComponent(id)}/financial`,label:cc.financialEntry}] : [];
+  // MGT-173-AC5/AC6 (audit P-2): 進階設定 › 公用電表 on R41, behind the shared-meter page's own gate (its route's
+  // brand_v3 page flag + sharedMeterView's admission), so the link never leads to a 404 or a no-permission page.
+  const advancedMeter=data.state==="ready" && !data.archived && !!roomRows && await brandV3EnabledForOrg(session.orgId).catch(()=>false) && await sharedMeterEntryVisible(session);
   const overview=data.state==="ready" && !data.archived && roomRows
     ? await readPropertyOverview(session,data,roomRows,custodyOn) : undefined;
   // Legacy tickets are readable by native accountants; the daily-ops lane
@@ -67,6 +72,7 @@ export async function PropertyV3Page({session,id,query}:{session:Session;id:stri
     : undefined;
   return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} urgencyFacts={overview?.urgencyFacts} moneyMissing={overview?.moneyMissing} payeeMissing={payeeMissing} repairHistoryAllowed={repairHistoryAllowed || false} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}
     leaseRents={leaseRents}
+    advancedMeter={advancedMeter}
     auditHistory={<AuditHistory table="properties" rowId={id} cursor={query.audit} path={`/m/properties/${id}`} preserve={{ error: query.error }} />}
     archiveEntries={detail ? Object.fromEntries(detail.byRoomUnits.map(unit=>[unit.id,<ArchiveEntryV3 key={unit.id} refValue={{kind:'unit',id:unit.id}} scope={archiveScope(session)} locale={session.locale} role={can(session,"props.edit")?session.role:null} archived={data.state==='ready'&&data.archived}/>])) : undefined}
     legacy={detail ? {session,detail,actionSetMeter,actionPhoneVisibility,archiveEntry:<ArchiveEntryV3 refValue={{kind:'property',id}} scope={archiveScope(session)} locale={session.locale} role={can(session,"props.edit")?session.role:null} archived={detail.property.archiveState==='archived'}/>} : undefined} />;

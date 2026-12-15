@@ -73,6 +73,8 @@ html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog form {display:grid;ga
 /* The dialog sits inside a centred row place; its form reads left-aligned (audit P-7). */
 html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog {text-align:start;}
 html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog .v3-invite-dialog-actions {margin-top:8px;}
+/* MGT-173-AC5: a settings row's second line (「進階設定」 › 「公用電表」). */
+html[data-brand="v2"][data-brand-v3] .v3-property-sub {display:block;color:var(--c-text-2);font-size:.875rem;font-weight:400;}
 
 /* MGT-173 R41: record header, rare actions and property cards.
    MGT-172 row grid and its responsive rules above are unchanged. */
