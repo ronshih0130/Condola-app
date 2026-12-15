@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231160000_b022_confirm_dedup.sql": {
+    addOnly: false,
+    reason: "OWN-03 / B-022: replace app.b022_record_report_reply to reuse an admitted confirmation receipt per statement version and owner contact. Preserves the writer's signature, owner and grants.",
+  },
   "supabase/migrations/20261231150000_b022_reply_property_scope.sql": {
     addOnly: false,
     reason: "OWN-03 / B-022: share statement property provenance and current ownership admission with the reader, and lock the ownership witnesses before appending a reply. Adds a nullable admission marker for future exact replays. No backfill, flag change or new grants.",
