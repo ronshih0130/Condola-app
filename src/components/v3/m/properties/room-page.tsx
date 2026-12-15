@@ -18,8 +18,10 @@ import {
 import type { Mgt178Space } from "../../../../server/mgt178-room";
 
 export type Mgt178Model = {
-  space: Mgt178Space; rows: Mgt172Rooms; lease: Mgt178Lease | null; urgency?: Urgency; units: number; today: string;
-  editable: boolean; repairsHref?: string;
+  /** The MGT-172 projection of this room only; absent when the row reader returns none (see room-host.tsx). */
+  space: Mgt178Space; rows?: Mgt172Rooms; lease: Mgt178Lease | null; urgency?: Urgency; units: number; today: string;
+  /** The room rows' money gate (rows.money, else mgt178MoneyAllowed with the live role). */
+  money: boolean; editable: boolean; repairsHref?: string;
 };
 export type Mgt178Query = Record<string, string | undefined>;
 
@@ -40,10 +42,11 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
   const title = mgt178Title(space, locale);
   const property = displaySampleName(space.propertyName);
   const unit = displaySampleName(space.unitLabel.trim()) || p.whole;
-  const row = rows.rows.find(item => item.id === space.id);
+  const row = rows?.rows.find(item => item.id === space.id);
   const line1 = roomLine1({ kind: space.kind, place: title, lease, invite: row?.invite, today: model.today, locale });
   const line2 = roomLine2(model.urgency, row);
-  const showRent = showsListPrice(row ? row.leaseStatus : lease?.status ?? null);
+  // MGT-178-AC3: 月租 (list price) only without a lease that has not ended, and only with the rows' money gate.
+  const showRent = model.money && showsListPrice(row ? row.leaseStatus : lease?.status ?? null);
   const twoUnits = model.units >= 2;
   const propertyHref = `/m/properties/${encodeURIComponent(space.propertyId)}`;
   const ping = t("s_dc646cb");
@@ -59,7 +62,7 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
   ];
   const values: Mgt178Values = {
     label: space.label, roomType: space.roomType ?? "", area: space.area ? String(Number(space.area)) : "",
-    rent: space.rentMinor ? String(BigInt(space.rentMinor) / BigInt(100)) : "", electricity: space.electricity ?? "",
+    rent: showRent && space.rentMinor ? String(BigInt(space.rentMinor) / BigInt(100)) : "", electricity: space.electricity ?? "",
     notes: space.notes ?? "", rate: space.rate ? String(Number(space.rate)) : "", rateReason: space.rateReason ?? "",
   };
   const roomTypes: Mgt178Option[] = [...MGT178_ROOM_TYPES, ...(space.roomType && !(MGT178_ROOM_TYPES as readonly string[]).includes(space.roomType) ? [space.roomType] : [])]
@@ -83,10 +86,10 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
       </details>}
       <p className="muted v3-property-address" data-testid="mgt178-property"><Link href={propertyHref}>{twoUnits ? `${property}・${unit}` : property}</Link></p>
       {line1 && <p className="mgt178-line1" data-testid="mgt178-line1">{line1}</p>}
-      {line2 && <UrgentLine item={line2} month={rows.month ?? ""} locale={locale} />}
+      {line2 && <UrgentLine item={line2} month={rows?.month ?? ""} locale={locale} />}
     </header>
     {/* MGT-178-AC2: the room's own MGT-172 row, unchanged, with no card heading and no row click. */}
-    <Mgt172RoomRows data={{ ...rows, rows: row ? [row] : [] }} locale={locale} heading={false} />
+    {rows && row && <Mgt172RoomRows data={{ ...rows, rows: [row] }} locale={locale} heading={false} />}
     <Mgt178RoomFacts locale={locale} kind={space.kind} id={space.id} facts={facts} values={values} showRent={showRent}
       editable={editable} roomTypes={roomTypes} electricity={electricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />
   </section>;

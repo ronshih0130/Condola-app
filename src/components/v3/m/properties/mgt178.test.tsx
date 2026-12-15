@@ -8,7 +8,9 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import * as roomPage from "./room-page";
 import { Mgt178RoomView, type Mgt178Model } from "./room-page";
+import * as overviewRules from "./overview-rules";
 import { roomLine1, roomLine2, validateRoomValues, mgt178RoomHrefs, placeIn, type Mgt178Lease } from "./room-page-rules";
 import { missingPropertyItems } from "./overview-rules";
 import { propertyRoomState } from "../../../../server/b3-property-rules";
@@ -30,7 +32,7 @@ function model(over: Partial<Mgt178Model> = {}, space: Partial<Mgt178Model["spac
     space: { kind: "room", id: "r3g", propertyId: "p1", propertyName: "信義路公寓", currency: "TWD", unitId: "u3", unitLabel: "3F", label: "3G",
       floor: "3 樓", roomType: "suite", area: "8.00", rentMinor: "1200000", electricity: "submeter", notes: null, rate: null, rateReason: null, country: "TW", ...space },
     rows: { manage: true, money: true, month: "12", rows: [own, neighbour], ...rows },
-    lease, units: 1, today, editable: true,
+    lease, units: 1, today, money: true, editable: true,
     urgency: { kind: "overdue", roomId: "r3g", date: "2026-12-05", href: "/m/leases/lease-3g", label: "3G", tone: "danger" }, ...over,
   };
 }
@@ -50,6 +52,7 @@ test("MGT178_LINE1: MGT-174-AC1 states for this room, the two room-only states a
   assert.equal(line(null), "此房間待出租。", "MGT178_LINE1_VACANT_ROOM");
   assert.equal(line(null, undefined, "whole_unit", "5F"), "此單位待出租。", "MGT178_LINE1_VACANT_UNIT");
   assert.equal(line({ ...lease, tenant: null }), "此房間的租約尚未指定租客。", "MGT178_LINE1_NO_TENANT");
+  assert.equal(line({ ...lease, tenant: null }, undefined, "whole_unit", "5F"), "此租約尚未指定租客。", "MGT178_LINE1_NO_TENANT_UNIT");
   assert.equal(line({ ...lease, endDate: null }), undefined, "MGT178_LINE1_FALLBACK");
   assert.equal(line(lease, undefined, "room", "雅房一"), "鄭雅婷住雅房一，租約到 2027-09-30。", "MGT178_LINE1_CJK_NO_SPACE");
   assert.equal(placeIn("住", "整戶", "，"), "住整戶，");
@@ -232,4 +235,100 @@ test("MGT178_FLAG_OFF_PARITY: OFF renders today's page byte for byte; the owner 
       assert.match(now, /&quot;ownerContactId&quot;:&quot;owner-archived&quot;/, `MGT178_OWNER_PRESELECT ${kind}`);
     }
   }
+});
+
+test("MGT178_RENT_MONEY_GATE: 月租 needs the rows' money gate too; hidden means no fact, no field and no prefill", () => {
+  const vacant = (money: boolean, rows?: Partial<Mgt172Rooms>) => view(model({ lease: null, urgency: undefined, money }, {},
+    { rows: [{ ...own, leaseId: null, leaseStatus: null, rent: undefined }], ...rows }));
+  assert.match(vacant(true), /data-testid="mgt178-fact-rent"/, "MGT178_RENT_MONEY_GATE shown");
+  const hidden = vacant(false, { money: false });
+  for (const marker of ["mgt178-fact-rent", 'name="rent"', "12000", "12,000"]) assert.ok(!hidden.includes(marker), `MGT178_RENT_MONEY_GATE ${marker}`);
+});
+
+// The host, compiled with its imports mocked: the live role, the forbidden path, room_invite and 看紀錄.
+const S = (over: Partial<Session> = {}) => ({ kind: "staff", role: "manager", orgId: "o", userId: "u", locale: "zh-TW", ...over } as unknown as Session);
+const space = model().space;
+class FlowError extends Error { constructor(public key: string) { super(key); } }
+function host(over: Record<string, Record<string, unknown>> = {}) {
+  const calls: string[] = [];
+  const mocks: Record<string, unknown> = {
+    react: React, "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); }, redirect: (url: string) => { throw new Error(`NEXT_REDIRECT ${url}`); } },
+    "../../../../server/b3-property": { brandProperty: async () => ({ state: "ready", id: "p1", name: "信義路公寓", archived: false, canInvite: true,
+      rows: [{ id: "r3g", unitId: "u3", kind: "room", label: "3G", unitLabel: "3F", leaseId: "lease-3g" }, { id: "r3h", unitId: "u3", kind: "room", label: "3H", unitLabel: "3F" }] }) },
+    "../../../../server/queries": { propertyDetail: async () => ({ byRoomUnits: [{ id: "u3" }] }), spaceRepairs: async () => [] },
+    "../../../../server/mgt172-room-rows": { mgt172MoneyAllowed: (s: Session) => s.role !== "maintenance", readMgt172RoomRows: async () => undefined },
+    "../../../../server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => { calls.push("live"); return { ...s, role: "admin" }; } },
+    "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => false },
+    "../../../../server/perms": { can: () => true, noPermHref: () => null },
+    "../../../../server/errors": { FlowError, logServerError: () => calls.push("logged") },
+    "../../../../server/record-archive": { archiveScope: () => ({}) },
+    "../../../../server/mgt178-room": { mgt178CanEdit: () => true, readMgt178Lease: async () => lease,
+      readMgt178Space: async (s: Session) => { calls.push(`space:${s.role}`); return space; } },
+    "../../../audit-log": { AuditHistory: () => <div data-testid="audit" /> },
+    "../archive/controls": { ArchiveEntryV3: () => <button data-testid="archive">封存</button> },
+    "./overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [], moneyMissing: false }) },
+    "./overview-rules": overviewRules, "./room-page": roomPage,
+  };
+  for (const [name, value] of Object.entries(over)) mocks[name] = { ...(mocks[name] as object), ...value };
+  return { calls, mod: compile<typeof import("./room-host")>(readFileSync("src/components/v3/m/properties/room-host.tsx", "utf8"), mocks) };
+}
+/** The streamed body: find the async RoomBody element under the Suspense boundary and run it. */
+async function body(element: React.ReactNode): Promise<string> {
+  const find = (node: React.ReactNode): React.ReactElement | undefined => {
+    if (!React.isValidElement(node)) return Array.isArray(node) ? node.map(find).find(Boolean) : undefined;
+    const props = node.props as { live?: unknown; children?: React.ReactNode };
+    return props.live ? node : find(props.children);
+  };
+  const room = find(element);
+  assert.ok(room, "RoomBody element");
+  return render(await (room.type as (p: unknown) => Promise<React.ReactElement>)(room.props));
+}
+
+test("MGT178_LIVE_ROLE_FORBIDDEN: a live role that lost access goes to the route's noperm page, never a 200 error card", async () => {
+  const lost = { guardEffectiveSession: async () => { throw new FlowError("errors.forbidden"); } };
+  const denied = host({ "../../../../server/b017-custom-role-governance": lost });
+  await assert.rejects(() => denied.mod.mgt178RoomPage(S({ role: "admin" }), "room", "r3g"), /NEXT_REDIRECT \/m\/noperm\?need=props\.edit/, "MGT178_LIVE_ROLE_FORBIDDEN guard");
+  assert.ok(!denied.calls.includes("logged"), "MGT178_LIVE_ROLE_FORBIDDEN logged");
+  const read = host({ "../../../../server/mgt178-room": { readMgt178Space: async () => { throw new FlowError("errors.forbidden"); } } });
+  await assert.rejects(() => read.mod.mgt178RoomPage(S(), "room", "r3g"), /NEXT_REDIRECT \/m\/noperm/, "MGT178_LIVE_ROLE_FORBIDDEN read");
+  // In the streamed body too (a role changed between the two reads).
+  const late = host({ "../../../../server/b3-property": { brandProperty: async () => { throw new FlowError("errors.forbidden"); } } });
+  await assert.rejects(async () => body(await late.mod.mgt178RoomPage(S(), "room", "r3g")), /NEXT_REDIRECT \/m\/noperm/, "MGT178_LIVE_ROLE_FORBIDDEN body");
+  // Anything else is the G-ERR card, logged.
+  const broken = host({ "../../../../server/mgt178-room": { readMgt178Space: async () => { throw new Error("db"); } } });
+  assert.match(render(await broken.mod.mgt178RoomPage(S(), "room", "r3g") as React.ReactElement), /再試一次/, "MGT178_ERROR_CARD");
+  assert.ok(broken.calls.includes("logged"));
+  // The space is read once, with the live session (the snapshot said manager, the live role is admin).
+  const once = host();
+  await body(await once.mod.mgt178RoomPage(S(), "room", "r3g"));
+  assert.deepEqual(once.calls.filter(call => call.startsWith("space") || call === "live"), ["live", "space:admin"], "MGT178_SINGLE_READ");
+});
+
+test("MGT178_RENDERS_WITHOUT_ROOM_INVITE: brand_v3 alone shows the page; room_invite_v1 is never read by the page or its save", async () => {
+  // compile() fails on any import without a mock, and no room-invite mock is given.
+  const { mod } = host();
+  const html = await body(await mod.mgt178RoomPage(S(), "room", "r3g"));
+  assert.match(html, /<h1 data-testid="mgt178-title">3G<\/h1>/, "MGT178_RENDERS_WITHOUT_ROOM_INVITE page");
+  assert.match(html, /鄭雅婷住 3G，租約到 2027-09-30。/, "MGT178_RENDERS_WITHOUT_ROOM_INVITE line 1");
+  assert.match(html, /data-testid="mgt178-fact-rent"|data-testid="mgt178-facts"/, "MGT178_RENDERS_WITHOUT_ROOM_INVITE facts");
+  assert.doesNotMatch(html, /mgt172-room-row/, "MGT178_RENDERS_WITHOUT_ROOM_INVITE no rows until R41");
+  // With the R41 rows (B-040 link instead of the room invite) the room's own row is shown.
+  const rows: Mgt172Rooms = { manage: true, money: false, rows: [{ ...own, rent: undefined }] };
+  const withRows = await body(await host({ "../../../../server/mgt172-room-rows": { readMgt172RoomRows: async () => rows } }).mod.mgt178RoomPage(S(), "room", "r3g"));
+  assert.equal(withRows.match(/data-testid="mgt172-room-row"/g)?.length, 1, "MGT178_RENDERS_WITHOUT_ROOM_INVITE row");
+  assert.doesNotMatch(withRows, /mgt178-fact-rent|name="rent"/, "MGT178_RENT_MONEY_GATE rows.money");
+  for (const file of ["src/components/v3/m/properties/room-host.tsx", "src/server/mgt178-actions.ts"])
+    assert.doesNotMatch(readFileSync(file, "utf8"), /room-invite|roomInviteEnabledForOrg/, `MGT178_RENDERS_WITHOUT_ROOM_INVITE ${file}`);
+  // Without rows the money gate is the rows' own rule with the live role.
+  const noMoney = await body(await host({ "../../../../server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => ({ ...s, role: "maintenance" }) },
+    "../../../../server/mgt178-room": { readMgt178Lease: async () => null } }).mod.mgt178RoomPage(S(), "room", "r3g"));
+  assert.doesNotMatch(noMoney, /mgt178-fact-rent/, "MGT178_RENT_MONEY_GATE live role");
+});
+
+test("MGT178_AUDIT_READER: 看紀錄 follows loadAuditHistory (audit-read.ts:773): admin, custom roles only with the audit grant", async () => {
+  const { mod } = host();
+  assert.deepEqual(["admin", "manager", "accountant"].map(role => mod.mgt178CanAudit(S({ role } as Partial<Session>))), [true, false, false], "MGT178_AUDIT_READER roles");
+  assert.equal(mod.mgt178CanAudit(S({ role: "admin", customRole: { audit: false } } as unknown as Partial<Session>)), false, "MGT178_AUDIT_READER custom");
+  assert.match(readFileSync("src/server/audit-read.ts", "utf8"), /if \(session\.role !== "admin" \|\| \(session\.customRole && !session\.customRole\.audit\)/, "MGT178_AUDIT_READER source");
+  assert.match(await body(await mod.mgt178RoomPage(S(), "room", "r3g")), /<summary>看紀錄<\/summary>/, "MGT178_AUDIT_READER admin page");
 });

@@ -28,7 +28,7 @@ export function roomLine1({ kind, place, lease, invite, today, locale }: {
 }): string | undefined {
   const c = mgt178Copy(locale);
   if (lease) {
-    if (!lease.tenant) return c.noTenant;
+    if (!lease.tenant) return kind === "room" ? c.noTenant : c.noTenantLease;
     const notStarted = lease.status !== "active" || (!!lease.startDate && lease.startDate > today);
     // MGT-174-AC1 「將住」 needs the start date; 「住…租約到」 needs the end date. Otherwise no line 1 (its fallback).
     if (notStarted) return lease.startDate ? fill(mgt174Copy.future, lease.tenant, place, lease.startDate) : undefined;
@@ -62,7 +62,11 @@ export type Mgt178Values = {
   label: string; roomType: string; area: string; rent: string; electricity: string; notes: string;
   rate: string; rateReason: string;
 };
-export type Mgt178FieldError = { label?: "required" | "taken"; area?: "positive"; rent?: "positive"; rate?: "invalid" };
+export type Mgt178FieldError = {
+  label?: "required" | "taken"; area?: "positive"; rent?: "positive"; rate?: "invalid";
+  /** Server only: a value outside the options (a tampered form). 「—」 keeps the stored value, never an error. */
+  roomType?: "invalid"; electricity?: "invalid";
+};
 
 /** MGT-178-AC4 field rules, shared by the dialog and the server. Empty optional values clear. */
 export function validateRoomValues(kind: Mgt178Kind, values: Mgt178Values, rentShown: boolean): Mgt178FieldError {

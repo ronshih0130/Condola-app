@@ -133,3 +133,23 @@ test("MGT178_WHOLE_UNIT: 單位號碼 is optional (blank shows 整戶), unique p
   await assert.rejects(() => saveMgt178Space(sessions.admin, "room", room, values()), FlowError, "MGT178_ARCHIVED_WRITE");
   assert.equal(await readMgt178Space(sessions.admin, "room", room), null, "MGT178_ARCHIVED_READ");
 });
+
+test("MGT178_RATE: 每度電價 and its reason save, and clear when emptied (AC5 keeps them on this page)", async () => {
+  const { room } = await fixture();
+  const rate = async () => (await db.query(`SELECT rate_per_kwh::text AS rate, rate_cap_reason AS reason FROM rooms WHERE id=$1`, [room])).rows[0];
+  assert.deepEqual(await saveMgt178Space(sessions.manager, "room", room, values({ rate: "6.5", rateReason: "台電夏月費率" })), { state: "saved" });
+  assert.deepEqual(await rate(), { rate: "6.5000", reason: "台電夏月費率" }, "MGT178_RATE_SAVE");
+  assert.deepEqual(await saveMgt178Space(sessions.manager, "room", room, values({ rate: "", rateReason: " " })), { state: "saved" });
+  assert.deepEqual(await rate(), { rate: null, reason: null }, "MGT178_RATE_CLEAR");
+  assert.deepEqual(await saveMgt178Space(sessions.manager, "room", room, values({ rate: "-1" })), { state: "invalid", errors: { rate: "invalid" } }, "MGT178_RATE_INVALID");
+});
+
+test("MGT178_NULL_ROOMTYPE_SAVE: 房型 「—」 keeps the stored value and saves the other fields; a value outside the options is a field error", async () => {
+  const { room } = await fixture();
+  assert.deepEqual(await saveMgt178Space(sessions.admin, "room", room, values({ roomType: "", notes: "只改備註" })), { state: "saved" }, "MGT178_NULL_ROOMTYPE_SAVE");
+  const saved = await roomRow(room);
+  assert.deepEqual([saved.room_type, saved.notes], ["suite", "只改備註"], "MGT178_NULL_ROOMTYPE_KEPT");
+  assert.deepEqual(await saveMgt178Space(sessions.admin, "room", room, values({ roomType: "castle", electricity: "solar" })),
+    { state: "invalid", errors: { roomType: "invalid", electricity: "invalid" } }, "MGT178_NULL_ROOMTYPE_FIELD_ERROR");
+  assert.equal((await roomRow(room)).notes, "只改備註");
+});

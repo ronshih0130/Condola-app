@@ -59,6 +59,12 @@ export async function readMgt178Lease(session: Session, leaseId: string): Promis
     (await client.query<Mgt178Lease>(LEASE_SQL, [admitted.orgId, leaseId])).rows[0] ?? null);
 }
 
+/** The room rows' money gate (mgt172MoneyAllowed in mgt172-room-rows.ts): 月租 is shown, prefilled and written only
+ * with it (MGT-178-AC3/AC4). Repeated here so the writer does not load the row projection's readers. */
+export function mgt178MoneyAllowed(session: Session) {
+  return session.kind === "staff" && can(session, "stmt.view");
+}
+
 /** MGT-178-AC4/AC7: only P-ADM and P-MGR edit, with the live role (never the session snapshot). */
 export function mgt178CanEdit(session: Session) {
   return session.kind === "staff" && session.role !== "accountant" && can(session, "props.edit");
@@ -80,7 +86,8 @@ export async function saveMgt178Space(session: Session, kind: Mgt178Kind, id: st
     if (!current) throw new FlowError("errors.notFound");
     const leased = (await client.query(`SELECT 1 FROM leases WHERE org_id=$1 AND status IN ('draft','pending_signature','active')
       AND ${kind === "room" ? "target_room_id" : "target_unit_id"}=$2::uuid LIMIT 1`, [session.orgId, id])).rowCount !== 0;
-    const errors = validateRoomValues(kind, values, !leased);
+    const rentShown = !leased && mgt178MoneyAllowed(session);
+    const errors = validateRoomValues(kind, values, rentShown);
     const label = values.label.trim();
     if (!errors.label && label !== current.label) {
       // 「此房號已在使用。」: the same 戶 (a whole unit: the same property), archived rooms included.
@@ -89,24 +96,24 @@ export async function saveMgt178Space(session: Session, kind: Mgt178Kind, id: st
         : await client.query(`SELECT 1 FROM units WHERE org_id=$1 AND property_id=$2::uuid AND label=$3 AND id<>$4::uuid`, [session.orgId, current.propertyId, label, id]);
       if (taken.rowCount) errors.label = "taken";
     }
+    // 房型 「—」 (offered only when nothing is stored) keeps the stored value, as B-042b's edit keeps stored empties;
+    // room_type is NOT NULL, so it is never cleared. A picked value must be an option or the stored one.
+    const roomType = kind !== "room" || values.roomType === "" ? null : values.roomType;
+    if (roomType !== null && !(MGT178_ROOM_TYPES as readonly string[]).includes(roomType) && roomType !== current.roomType) errors.roomType = "invalid";
+    const electricity = values.electricity === "" ? null : values.electricity;
+    if (electricity !== null && !(MGT178_ELECTRICITY as readonly string[]).includes(electricity) && electricity !== current.electricity) errors.electricity = "invalid";
     if (Object.keys(errors).length) return { state: "invalid" as const, errors };
-    const roomType = kind === "room"
-      ? ((MGT178_ROOM_TYPES as readonly string[]).includes(values.roomType) || values.roomType === current.roomType ? values.roomType : null) : null;
-    // room_type is NOT NULL: 「—」 is only offered when nothing is stored, so an unknown value is refused, never defaulted.
-    if (kind === "room" && !roomType) throw new FlowError("errors.required");
-    const electricity = values.electricity === "" ? null
-      : (MGT178_ELECTRICITY as readonly string[]).includes(values.electricity) || values.electricity === current.electricity ? values.electricity : undefined;
-    if (electricity === undefined) throw new FlowError("errors.required");
     const area = values.area.trim() ? Number(values.area.trim()) : null;
     const rent = values.rent.trim().replace(/,/g, "");
-    const rentMinor = leased ? current.rentMinor : rent ? String(BigInt(rent) * BigInt(100)) : null;
+    // 月租 hidden (a lease that has not ended, or no money permission): the stored list price is kept.
+    const rentMinor = !rentShown ? current.rentMinor : rent ? String(BigInt(rent) * BigInt(100)) : null;
     const rate = values.rate.trim() ? values.rate.trim() : null;
     // The legacy create/edit unit rule: 坪 in Taiwan, otherwise sq ft. A stored unit is kept.
     const areaUnit = current.country === "TW" ? "ping" : "sqft";
     const common = [id, session.orgId, label, area, rentMinor, electricity, values.notes.trim() || null, rate, values.rateReason.trim() || null, areaUnit];
     const set = `label=$3, area_value=$4::numeric, area_unit=CASE WHEN $4::numeric IS NULL THEN area_unit ELSE coalesce(area_unit,$10) END,
         base_rent_minor=$5::bigint, electricity_method=$6, notes=$7, rate_per_kwh=$8::numeric, rate_cap_reason=$9, updated_at=now()`;
-    if (kind === "room") await client.query(`UPDATE rooms SET ${set}, room_type=$11::room_type WHERE id=$1::uuid AND org_id=$2`, [...common, roomType]);
+    if (kind === "room") await client.query(`UPDATE rooms SET ${set}, room_type=coalesce($11::room_type, room_type) WHERE id=$1::uuid AND org_id=$2`, [...common, roomType]);
     else await client.query(`UPDATE units SET ${set} WHERE id=$1::uuid AND org_id=$2 AND rental_mode='whole_unit'`, common);
     await assertCurrentArchiveCaller(client, session);
     return { state: "saved" as const };
