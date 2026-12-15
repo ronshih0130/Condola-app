@@ -32,7 +32,9 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
   const canSeeAudit = session.role==="admin" && !!auditHistory;
   const canArchive = editable && !!legacy.archiveEntry;
   const base=`/m/properties/${encodeURIComponent(id)}`;
-  const missing=missingPropertyItems(data.rows,id,moneyMissing,!detail.owner,!!detail.property.address_display);
+  // Audit P-4: 物件資料 shows the CURRENT owner (PROPERTY_SQL), the same fact as 補屋主 and the /m/properties list.
+  const owner=data.ownerContactId && data.ownerName ? {contact_id:data.ownerContactId,name:data.ownerName} : null;
+  const missing=missingPropertyItems(data.rows,id,moneyMissing,!owner,!!detail.property.address_display);
   const missingCount=missing.length+Number(payeeMissing);
   const summary=propertySummary(data.rows,roomRows);
   const urgency=propertyUrgency(data.rows,roomRows,urgencyFacts,missingCount);
@@ -75,7 +77,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
       <section className="v3-property-card v3-property-overview-card">
         <h2>{t("i_sec_property")}{editable && <Link href={`${base}/edit`} data-testid="edit-property">{t("s_ab26193")}</Link>}</h2>
         <dl>
-          <div className="v3-property-overview-row"><dt>{t("i_owner")}</dt><dd>{detail.owner ? editable ? <Link href={`/m/owners/${detail.owner.contact_id}`}>{displaySampleName(detail.owner.name)}</Link> : displaySampleName(detail.owner.name) : "—"}</dd></div>
+          <div className="v3-property-overview-row"><dt>{t("i_owner")}</dt><dd>{owner ? editable ? <Link href={`/m/owners/${owner.contact_id}`}>{displaySampleName(owner.name)}</Link> : displaySampleName(owner.name) : "—"}</dd></div>
           <div className="v3-property-overview-row"><dt>{t("i_address")}</dt><dd>{address}</dd></div>
           <div className="v3-property-overview-row"><dt>{t("s_d2c40b1")}</dt><dd>{t(detail.property.rental_mode==="whole_unit"?"i_whole_unit":"i_by_room")}</dd></div>
         </dl>

@@ -57,7 +57,8 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
           <input id={`mgt172-name-${targetId}${instance}`} className="inp" name="tenantName" required data-testid="mgt172-room-name"/>
           <label className="f">{t("s_522cf12")}</label>
           <PhoneField name="tenantPhone" testId="mgt172-room-phone" callingCode={code} onCallingCode={setCode} />
-          <label className="f" htmlFor={`mgt172-email-${targetId}${instance}`}>Email</label>
+          {/* MGT-177-AC2: Email is optional (audit P-7); existing key i_owner_email_opt 「（選填）」. */}
+          <label className="f" htmlFor={`mgt172-email-${targetId}${instance}`}>Email{locale === "en" ? " " : ""}{t("i_owner_email_opt")}</label>
           <input id={`mgt172-email-${targetId}${instance}`} type="email" className="inp" name="tenantEmail" data-testid="mgt172-room-email"/>
           {error && <p role="alert" data-testid="mgt172-room-error">{error}</p>}
           {/* R40-INVITE: solid 「送出邀請」 and an outline 取消, with the app's existing button classes

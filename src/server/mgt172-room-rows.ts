@@ -93,11 +93,19 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   return {rows,manage,money,month};
 }
 
-/** Audit P-6 (Brand 3.0 property page while room_invite_v1 is OFF): a let room's 月租 is its lease rent,
- * read through the same stmt.view rent roll as the MGT-172 rows. No money authority: no amounts. */
+/** Audit P-6 (Brand 3.0 property page while room_invite_v1 is OFF): a let room's 月租 is the rent of the SAME
+ * lease the MGT-172 rows and 單位與房間 select (propertyLeaseStatusSql: active, else pending_signature, else draft —
+ * one lease per room, so a renewal never competes). Same money gate; without it, no amounts. */
+export const PROPERTY_LEASE_RENTS_SQL = `SELECT s.space, l.rent_amount_minor::text AS rent, l.currency::text AS currency
+  FROM (SELECT t.id::text AS space, ${propertyLeaseStatusSql("$1","$2::uuid","id")} AS lease_id
+    FROM (${propertyTargetsSql("$1","$2::uuid")}) t) s
+  JOIN leases l ON l.org_id=$1 AND l.id=s.lease_id::uuid
+  WHERE l.rent_amount_minor IS NOT NULL`;
 export async function readPropertyLeaseRents(session: Session, propertyId: string): Promise<Record<string, {amount: string; currency: string}>> {
   if (!mgt172MoneyAllowed(session)) return {};
-  return Object.fromEntries((await rentRoll(session))
-    .filter(row => row.property_id === propertyId && row.lease_id && row.rent !== null)
-    .map(row => [row.space_id, {amount: row.rent as string, currency: row.currency}]));
+  session = await guardEffectiveSession(session, "props.view");
+  const rows = await tx(session.userId, c => withEffectiveReadAuthority(c, session, "props.view", async () =>
+    (await c.query<{space: string; rent: string; currency: string}>(PROPERTY_LEASE_RENTS_SQL, [session.orgId, propertyId])).rows),
+  requireOrgScope(session), {readOnly: true});
+  return Object.fromEntries(rows.map(row => [row.space, {amount: row.rent, currency: row.currency}]));
 }

@@ -136,21 +136,22 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
   const create=canCreate && data.rows.length>0 && (!q||searched.length>0) && (kind==="properties"||kind==="leases")?<Link className={kind==="leases"?"btn o":"btn pri"} href={`/m/${kind}/new`}>{kind==="properties"?<PropertyEntryStatus label={p.list.create} working={t("i_portal_working")}/>:l.create}</Link>:null;
   // R43-ULIST / MGT-175-AC5: the approved MGT-172 room row (its own desktop grid and phone card, as on the
   // property page), with the property as a second line; the two fixed places are unlabelled.
-  const unitRows=kind==="units"?<div className="mgt175-card mgt175-unit-rows" data-testid="mgt175-unit-rows">
-    <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage}>
-      <span>{c.room}</span><span>{c.status}</span><span>{c.tenant}</span>
-      {data.money&&<><span className="mgt172-rent">{c.rent}</span><span className="mgt172-month-status">{fill(mgt172Copy(locale).rentMonth,{month:Number(data.month.slice(5))})}</span></>}
-      {data.manage&&<><span/><span/></>}
+  // Table semantics stay on the grid (ARIA table roles; the header row is hidden on the phone card).
+  const unitRows=kind==="units"?<div className="mgt175-card mgt175-unit-rows" role="table" aria-label={title} data-testid="mgt175-unit-rows">
+    <div className="mgt172-room-grid mgt172-room-header" role="row" data-money={data.money} data-manage={data.manage}>
+      <span role="columnheader">{c.room}</span><span role="columnheader">{c.status}</span><span role="columnheader">{c.tenant}</span>
+      {data.money&&<><span role="columnheader" className="mgt172-rent">{c.rent}</span><span role="columnheader" className="mgt172-month-status">{fill(mgt172Copy(locale).rentMonth,{month:Number(data.month.slice(5))})}</span></>}
+      {data.manage&&<><span role="columnheader"/><span role="columnheader"/></>}
     </div>
     {rows.map(r=>{
       const bill=r.room?.rent?.status,actions=roomActions(r,locale,data.manage,"wide");
-      return <div key={r.id} className="mgt172-room-grid mgt175-unit-row" data-testid="mgt175-row" data-turn={r.turn} data-money={data.money} data-manage={data.manage}>
-        <div className="mgt175-unit-name">{namelink(r,name(r))}</div>
-        <div className="mgt172-room-state"><Pill row={r} locale={locale}/></div>
-        <span className="mgt172-room-person">{r.room?mgt172RoomPerson(r.room,locale):"—"}</span>
-        {data.money&&<><span className="mgt172-rent num">{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>
-          <span className="mgt172-month-status" data-tone={mgt172RentTone(bill)}>{bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
-        {actions.length>0&&<div className="mgt175-room-actions v3-wide-action">{actions.map((action,i)=><div className="mgt172-room-place" key={i}>{action}</div>)}</div>}
+      return <div key={r.id} className="mgt172-room-grid mgt175-unit-row" role="row" data-testid="mgt175-row" data-turn={r.turn} data-money={data.money} data-manage={data.manage}>
+        <div className="mgt175-unit-name" role="cell">{namelink(r,name(r))}</div>
+        <div className="mgt172-room-state" role="cell"><Pill row={r} locale={locale}/></div>
+        <span className="mgt172-room-person" role="cell">{r.room?mgt172RoomPerson(r.room,locale):"—"}</span>
+        {data.money&&<><span className="mgt172-rent num" role="cell">{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>
+          <span className="mgt172-month-status" role="cell" data-tone={mgt172RentTone(bill)}>{bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
+        {actions.length>0&&<div className="mgt175-room-actions v3-wide-action">{actions.map((action,i)=><div className="mgt172-room-place" role="cell" key={i}>{action}</div>)}</div>}
       </div>;
     })}
   </div>:null;

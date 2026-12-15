@@ -33,7 +33,9 @@ const detail:LegacyPropertyControls["detail"]={
 };
 const actions={actionSetMeter:async()=>{},actionPhoneVisibility:async()=>{}} as Pick<LegacyPropertyControls,"actionSetMeter"|"actionPhoneVisibility">;
 const render=(source:typeof rows, roomRows:Mgt172Rooms, more:Partial<React.ComponentProps<typeof PropertyView>>={}, legacy:Partial<LegacyPropertyControls>={})=>
-  renderToStaticMarkup(<PropertyView locale="zh-TW" id="p" data={{state:"ready",id:"p",name:detail.property.name,archived:false,canInvite:true,rows:source,...propertyTotals(source)}} roomRows={roomRows}
+  renderToStaticMarkup(<PropertyView locale="zh-TW" id="p" data={{state:"ready",id:"p",name:detail.property.name,archived:false,canInvite:true,rows:source,...propertyTotals(source),
+    // Audit P-4: the reader now carries the CURRENT owner; these fixtures treat the legacy owner as current.
+    ownerContactId:(legacy.detail??detail).owner?.contact_id,ownerName:(legacy.detail??detail).owner?.name}} roomRows={roomRows}
     legacy={{session,detail,...actions,archiveEntry:<button>封存</button>,...legacy}} settingsLinks={[{href:"/m/properties/p/financial",label:"金流設定"}]} auditHistory={<div data-testid="audit-history"/>} {...more}/>);
 test("MGT-173 AC1: exact row status counts, order, omission, pending signature not let; whole unit is one target",()=>{
   for(const [source,proj,expected] of [
@@ -81,8 +83,7 @@ test("MGT-174 AC1: manager joined-room destination",()=>{
 });
 test("MGT-173 AC3: unique undone property items and fill destinations",()=>{
   const incomplete=row("A",{roomType:null,addressReady:false,propertyAddressReady:true,ownerReady:false});
-  // Spec-Change: audit 2026-12-14 P-4 — 補屋主 follows the owner 物件資料 shows (ownerMissing), not a row fact.
-  assert.deepEqual(missingPropertyItems([incomplete,{...incomplete,id:"B"}],"p",true,true,true),[
+  assert.deepEqual(missingPropertyItems([incomplete,{...incomplete,id:"B"}],"p",true,false,true),[
     {key:"roomType",href:"/m/units/room/A"},{key:"address",href:"/m/units/room/A"},{key:"owner",href:"/m/properties/p/edit"},{key:"money",href:"/m/properties/p/financial"},
   ]);
   assert.deepEqual(missingPropertyItems(rows,"p",false,false,true),[]);
