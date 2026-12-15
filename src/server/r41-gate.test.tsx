@@ -48,10 +48,10 @@ const detail:LegacyPropertyControls["detail"]={
 const actions:Pick<LegacyPropertyControls,"actionSetMeter"|"actionPhoneVisibility">={actionSetMeter:async()=>{assert.fail("no submit");},actionPhoneVisibility:async()=>{assert.fail("no submit");}};
 
 type Flags={roomInvite:boolean;unitLine:boolean};
-function reader(flags:Flags,s:Session=session) {
+function reader(flags:Flags,s:Session=session,live:(s:Session)=>Session=x=>x) {
   const calls={inviteState:0,flagProbe:0,visible:0,wholes:[] as string[][],rooms:[] as string[][]};
   const {readMgt172RoomRows}=compile("src/server/mgt172-room-rows.ts",{
-    "./b017-custom-role-governance":{guardEffectiveSession:async(s:Session)=>s,withEffectiveReadAuthority:async(_c:unknown,_s:unknown,_k:unknown,fn:()=>unknown)=>fn()},
+    "./b017-custom-role-governance":{guardEffectiveSession:async(x:Session)=>live(x),withEffectiveReadAuthority:async(_c:unknown,_s:unknown,_k:unknown,fn:()=>unknown)=>fn()},
     "./org-guard":{requireOrgScope:()=>({})},
     "./db":{tx:async(_id:unknown,fn:(c:unknown)=>unknown)=>fn({query:async()=>({rows:[{id:"r",lease_id:null},{id:"l",lease_id:"lease-l"},{id:"w",lease_id:null}]})})},
     "./property-occupancy":{propertyTargetsSql:()=>"",propertyLeaseStatusSql:()=>""},
@@ -189,5 +189,20 @@ test("R41_NONMANAGER_NO_B040: accountant and maintenance see no B-040 link or te
     assert.doesNotMatch(html,/mgt172-b040-invite|mgt172-tenant-place|mgt172-room-invite-|\/invite"/,`R41_NONMANAGER_NO_B040: ${role} invite entry`);
     assert.doesNotMatch(html,/Tenant/,`R41_NONMANAGER_NO_B040: ${role} tenant name`);
     assert.equal(html.includes('data-testid="mgt172-room-rent"'),role==="accountant",`R41_NONMANAGER_NO_B040: ${role} rent`);
+  }
+});
+
+test("R41_LIVE_ROLE_NO_B040: manage comes from the guarded live role, not the stored session role",async()=>{
+  for(const role of ["maintenance","accountant"] as const){
+    const {read,calls}=reader({roomInvite:false,unitLine:true},{...session,role:"manager"},x=>({...x,role}));
+    const projection=await read();
+    assert.ok(projection,`R41_LIVE_ROLE_NO_B040: ${role} projection omitted`);
+    assert.equal(projection.manage,false,`R41_LIVE_ROLE_NO_B040: stored manager, live ${role} still manages`);
+    assert.deepEqual([calls.visible,calls.wholes,calls.rooms,calls.inviteState],[0,[],[],0],`R41_LIVE_ROLE_NO_B040: ${role} B-040 reads`);
+    assert.ok(projection.rows.every(r=>!("b040InviteHref" in r) && !r.personName && !r.tenantHref),`R41_LIVE_ROLE_NO_B040: ${role} row fields`);
+    const html=renderToStaticMarkup(<PropertyView data={{...data,canInvite:false}} locale="zh-TW" id="p" roomRows={projection}/>);
+    assert.doesNotMatch(html,/mgt172-b040-invite|mgt172-tenant-place|\/invite"/,`R41_LIVE_ROLE_NO_B040: ${role} invite entry`);
+    assert.doesNotMatch(html,/Tenant/,`R41_LIVE_ROLE_NO_B040: ${role} tenant name`);
+    assert.equal(html.includes('data-testid="mgt172-room-rent"'),role==="accountant",`R41_LIVE_ROLE_NO_B040: ${role} rent`);
   }
 });
