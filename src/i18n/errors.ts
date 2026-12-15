@@ -26,6 +26,8 @@ export const ERRORS: Record<string, string> = {
   "errors.depositStep": "i_deposit_half_step",
   "errors.expenseAmount": "i_expense_amount",
   "errors.monthClosed": "i_month_locked",
+  "errors.closeStatementOpeningUnavailable": "i_stmt_unavailable",
+  "errors.closeStatementOpeningChanged": "i_stmt_preview_changed",
   "errors.expenseVoid": "i_expense_void_done",
   "errors.expenseLocked": "i_expense_locked",
   "errors.expenseState": "i_expense_state",

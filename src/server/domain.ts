@@ -17,6 +17,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
+import { blocksMonthClose, openingChecksOn } from "./statement-opening-change";
+import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -3098,7 +3100,7 @@ export async function reversePayment(session: Session, paymentId: string, reason
 export async function closeMonth(session: Session, month: string, note: string) {
   session = await guardEffectiveSession(session, "month.close");
   assertPerm(session, "month.close");
-  if (!/^\d{4}-\d{2}$/.test(month)) throw new FlowError("errors.required");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "month.close", async () => {
     await assertCustomAuthorityOn(client, session, "month.close");
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
@@ -3111,6 +3113,11 @@ export async function closeMonth(session: Session, month: string, note: string) 
     if (existing) {
       if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
       throw new FlowError("errors.paymentState");
+    }
+    const openings = [...(await openingChecksOn(client, session, { month })).values()];
+    if (openings.includes("unavailable")) throw new FlowError("errors.closeStatementOpeningUnavailable");
+    if (openings.includes("changed") && blocksMonthClose("changed", await ownerNetLedgerEnabled(client, session.orgId))) {
+      throw new FlowError("errors.closeStatementOpeningChanged");
     }
     await client.query(
       `INSERT INTO month_closes (org_id, period_month, closed_by, note) VALUES ($1, $2::date, $3, $4)`,

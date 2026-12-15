@@ -5,6 +5,7 @@ import { ownerTransferCopy } from "@/i18n/owner-transfer";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { makeT } from "@/i18n";
+import { ownerNetLedgerCopy } from "@/i18n/owner-net-ledger";
 import { StatementForm } from "@/components/dialogs";
 import { StatementChangedChip } from "@/components/statement-changed-chip";
 import { Cell, RfTable } from "@/components/rf";
@@ -25,6 +26,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
+  const deliveryCopy = ownerNetLedgerCopy(session.locale);
   const params = await searchParams;
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
   const data = await Promise.all([
@@ -50,6 +52,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
       .join(t("i_list_sep")),
   });
   const dash = "—";
+  // TODO(NEEDS-DESIGN): delivery status labels and roster filters.
   return (
     <>
       <PageHeader title={t("s_423eca6")} />
@@ -170,14 +173,24 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                       )}
                     </Cell>
                     <Cell label={t("i_status")}>
-                      <span className={`chip ${row.generated ? "ok" : ""}`}>{row.generated ? t("i_generated") : t("i_not_generated")}</span>
+                      {row.deliveryResult !== undefined ? (
+                        <span className={`chip ${row.deliveryResult === null ? "" : ["accepted", "delivered"].includes(row.deliveryResult) ? "ok" : "warn"}`}>
+                          {row.deliveryResult === null ? deliveryCopy.noDeliveries : deliveryCopy.result[row.deliveryResult]}
+                        </span>
+                      ) : (
+                        <span className={`chip ${row.generated ? "ok" : ""}`}>
+                          {row.generated ? t("i_generated") : t("i_not_generated")}
+                        </span>
+                      )}
                       <StatementChangedChip row={row} t={t} />
+                      {row.openingState === "changed" && <> <span className="chip warn" lang="zh-TW" data-testid="stmt-opening-changed">{t("i_stmt_opening_changed")}</span></>}
+                      {row.openingState === "unavailable" && <p role="alert" lang="zh-TW">{t("i_stmt_unavailable")}</p>}
                     </Cell>
                     <Cell action>
                       <Link className="btn" href={row.id ? `/m/statements/${row.id}` : `/m/statements/preview?owner=${row.owner_id}&month=${period}`}>
-                        {t("i_preview")}
+                        {t(row.status === "issued" ? "i_view" : "i_preview")}
                       </Link>
-                      {canGenerate ? (
+                      {row.status !== "issued" && (canGenerate ? (
                         <form action={actionStatement}>
                           <input type="hidden" name="ownerContactId" value={row.owner_id} />
                           <input type="hidden" name="month" value={period} />
@@ -189,7 +202,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                         <button className="btn" type="button" disabled title={denied} aria-disabled="true">
                           {row.generated ? t("s_1bd133f") : t("s_705a524")}
                         </button>
-                      )}
+                      ))}
                     </Cell>
                   </tr>
                 );

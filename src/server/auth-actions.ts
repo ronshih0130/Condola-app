@@ -768,11 +768,15 @@ export async function actionReversePayment(formData: FormData) {
 
 export async function actionCloseMonth(formData: FormData) {
   await requireCurrentConsent();
+  const query = new URLSearchParams();
   try {
     const session = await guardEffectiveSession(await getSession(), "month.close");
-    await closeMonth(session, text(formData.get("month")), text(formData.get("note")));
-    redirect("/m/close?saved=1");
+    const month = text(formData.get("month"));
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) query.set("month", month);
+    await closeMonth(session, month, text(formData.get("note")));
+    query.set("saved", "1");
+    redirect(`/m/close?${query}`);
   } catch (error) {
-    bounce("/m/close", error);
+    bounce(`/m/close?${query}`, error);
   }
 }

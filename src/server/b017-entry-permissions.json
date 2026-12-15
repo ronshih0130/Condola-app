@@ -257,6 +257,7 @@
   "src/server/owner-finance-replies.ts#recordReportReply": "stmt.view",
   "src/server/owner-net-ledger-actions.ts#recordStatementVersionAction": "stmt.generate",
   "src/server/owner-net-ledger-actions.ts#recordReportDeliveryAction": "stmt.generate",
+  "src/server/owner-net-ledger-actions.ts#correctAndRedeliverAction": "stmt.generate",
   "src/server/owner-net-ledger.ts#ownerNetLedgerView": "stmt.view",
   "src/server/owner-net-ledger.ts#recordStatementVersion": "stmt.generate",
   "src/server/owner-net-ledger.ts#recordReportDelivery": "stmt.generate",

@@ -2,6 +2,9 @@ import { makeT } from "@/i18n";
 import { isS3Statement, s3StatementRows } from "./statement-format";
 import { computeOwnerNet, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { ownerNetLedgerView } from "./owner-net-ledger";
+import { currentDelivery } from "./statement-delivery";
+import type { OpeningState } from "./statement-opening-change";
+import type { ReportDeliveryResult } from "./report-delivery-adapter";
 
 type Ledger = NonNullable<Awaited<ReturnType<typeof ownerNetLedgerView>>>;
 export type LedgerPanelLine = { key: string; label?: string; amount: string; affectsBalance: boolean };
@@ -12,6 +15,8 @@ export type LedgerPanelView = {
   versions: Array<{ id: string | null; versionNo: number; createdAt: string; actor: string | null; reason: string | null; breakdown: LedgerBreakdown | null; deposit?: string; items?: { label: string; amount: string }[] }>;
   latestVersionId: string | null;
   canRecord: boolean;
+  openingState?: OpeningState;
+  currentDeliveryResult?: ReportDeliveryResult;
   deliveries: Array<{ id: string; versionNo: number; result: string; createdAt: string }> | null;
 };
 
@@ -28,7 +33,7 @@ export function formatLedgerMinor(value: bigint, currency: string, minorUnit: nu
 }
 
 /** Original statement row = version 1; later versions come from the B-014 history. */
-export function ledgerPanelView(ledger: Ledger, input: { statementId: string; locale: string }): LedgerPanelView {
+export function ledgerPanelView(ledger: Ledger, input: { statementId: string; locale: string; openingState?: OpeningState }): LedgerPanelView {
   const fmt = (v: bigint) => formatLedgerMinor(v, ledger.currency, ledger.minorUnit, input.locale);
   const original = ledger.original;
   const breakdown = (snapshot: unknown): LedgerBreakdown | null => {
@@ -65,10 +70,11 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
     : undefined;
   const latestBreakdown = ledger.latest ? breakdown(ledger.latest.snapshot) : null;
   const byId = new Map(ledger.versions.map((v) => [v.id, v.version_no]));
+  const latestVersionId = ledger.latest?.id ?? null;
   return {
     statementId: input.statementId,
     latest: ledger.latest && latestBreakdown ? { ...latestBreakdown, versionNo: ledger.latest.version_no } : null,
-    latestVersionId: ledger.latest?.id ?? null,
+    latestVersionId,
     versions: [
       { id: null, versionNo: 1, createdAt: original.issuedAt ?? "—", actor: original.issuedBy, reason: null, breakdown: breakdown(original.snapshot), items: items(original.lines), deposit: deposit(original.deposit) },
       ...[...ledger.versions].sort((a, b) => a.version_no - b.version_no).map((v) => ({
@@ -76,6 +82,8 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
       })),
     ],
     canRecord: ledger.canRecord,
+    openingState: input.openingState,
+    currentDeliveryResult: ledger.deliveries ? currentDelivery(ledger.deliveries, latestVersionId)?.result : undefined,
     deliveries: ledger.deliveries?.map((d) => ({ id: d.id, versionNo: d.version_id ? byId.get(d.version_id) ?? 0 : 1, result: d.result, createdAt: d.created_at })) ?? null,
   };
 }

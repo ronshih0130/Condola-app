@@ -46,7 +46,9 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
   return (
     <>
       <PageHeader
-        title={<>{row.owner_name}<StatementChangedChip row={row} t={t} /></>}
+        title={<>{row.owner_name}<StatementChangedChip row={row} t={t} />
+          {detail.openingState === "changed" && <> <span className="chip warn" lang="zh-TW" data-testid="stmt-opening-changed">{t("i_stmt_opening_changed")}</span></>}
+        </>}
         crumb={<Link href="/m/statements">{t("i_nav_stmt")}</Link>}
         actions={
           <PdfDownloadButton
@@ -61,6 +63,11 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
       <p className="muted">
         {row.period_start} – {row.period_end}
       </p>
+      {detail.openingState === "changed" && <p role="alert" lang="zh-TW" data-testid="stmt-opening-lead">
+        {t("i_stmt_opening_lead", { month: Number(row.period_start.slice(5, 7)) })}
+        {ledger?.canRecord && <> <Link className="btn" href="#statement-correction">{t("i_stmt_go_correct")}</Link></>}
+      </p>}
+      {detail.openingState === "unavailable" && <p role="alert" lang="zh-TW">{t("i_stmt_unavailable")}</p>}
       <StatementDocument
         {...(v2 ? { v2: true } : {})}
         t={t}
@@ -74,7 +81,7 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
           </>
         }
       />
-      {ledger && <OwnerNetLedgerPanel view={ledgerPanelView(ledger, { statementId: id, locale: session.locale })} locale={session.locale} negativeLabel={t("owner_owes")} />}
+      {ledger && <OwnerNetLedgerPanel view={ledgerPanelView(ledger, { statementId: id, locale: session.locale, openingState: detail.openingState })} locale={session.locale} negativeLabel={t("owner_owes")} />}
       {(transfers || replies) && <OwnerReportReplies view={repliesPanelView({ statementId: id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: row.versionId })} locale={session.locale} />}
     </>
   );

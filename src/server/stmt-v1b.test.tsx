@@ -9,6 +9,7 @@ import { makeT } from "@/i18n";
 import { StatementDocument } from "@/components/statement-document";
 import { buildStatementPdf } from "./pdf-docs";
 import { checkStatement, resolveStatements, statementHistory, type Figures } from "./statement-current";
+import { openingChecksOn } from "./statement-opening-change";
 import type { StatementCalculation } from "./statement-calculation";
 import { appendStatementOffsets } from "./statement-offset-history";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
@@ -20,6 +21,38 @@ const figures: Figures = {
   versionId, versionNo: 2, opening: "0", rent: "0", directRent: "0", other: "0", fee: "0",
   expenses: "0", prepayDraws: "0", payouts: "0", closing: "0", deposit: "0", calculationPolicy: "calc-s3-v1",
 };
+
+test("MGT-27 / D9: one authorized batch keeps good rows, denies missing predecessors, and compares exact minor units", async () => {
+  const staff: Session = { ...session, role: "accountant", kind: "staff", orgId: versionId, sessionId: versionId };
+  const balance = (amount: string) => ({ ...figures, opening: amount, closing: amount });
+  const high = balance("9007199254740993"), lower = balance("9007199254740992");
+  const ids = ["changed", "clear", "first", "denied", "bad", "incomplete"];
+  const rows = [
+    { id: "changed", prior_id: "p", subject_doc: high, prior_doc: lower },
+    { id: "clear", prior_id: "p", subject_doc: high, prior_doc: high },
+    { id: "first", prior_id: null, subject_doc: high, prior_doc: null },
+    { id: "denied", prior_id: "p", subject_doc: high, prior_doc: null },
+    { id: "bad", prior_id: "p", subject_doc: high, prior_doc: { ...high, closing: 0 } },
+    { id: "incomplete", prior_id: "p", subject_doc: high, prior_doc: { unavailable: true } },
+  ];
+  let calls = 0;
+  const client = { query: async (sql: string, params: unknown[]) => {
+    if (sql.includes("current_user=session_user")) return { rows: [{ authenticated: true, admitted: true }] };
+    if (/^(?:SAVEPOINT|RELEASE SAVEPOINT|SET LOCAL)/.test(sql)) return { rows: [] };
+    calls++;
+    assert.match(sql, /LEFT JOIN LATERAL[\s\S]+p\.org_id=s\.org_id AND p\.owner_contact_id=s\.owner_contact_id AND p\.currency=s\.currency/);
+    assert.match(sql, /p\.status='issued' AND p\.period_end<s\.period_start\s+ORDER BY p\.period_end DESC, p\.id DESC LIMIT 1/);
+    assert.match(sql, /statement_document\(p\.id, 'staff', \$2, 'list'\)/);
+    assert.deepEqual(params, [staff.orgId, staff.sessionId, ids, null]);
+    return { rows: rows.map(row => ({ ...row, admitted: true, bypass: true })) };
+  } } as unknown as Client;
+  assert.deepEqual([...await openingChecksOn(client, staff, { ids })], [
+    ["changed", "changed"], ["clear", "clear"], ["first", "clear"], ["denied", "unavailable"],
+    ["bad", "unavailable"], ["incomplete", "unavailable"],
+  ]);
+  await assert.rejects(openingChecksOn(client, { ...staff, role: "manager" }, { ids }), { key: "errors.forbidden" });
+  assert.equal(calls, 1);
+});
 
 test("MGT-27 / B017: revoked stmt.view stops both current and history reads in their snapshot", async () => {
   const staff: Session = { ...session, kind: "staff", role: "manager", liveOrgId: "org", userId: "staff",
@@ -33,6 +66,18 @@ test("MGT-27 / B017: revoked stmt.view stops both current and history reads in t
   } } as unknown as Client;
   await assert.rejects(resolveStatements(client, staff, "list"), { key: "errors.forbidden" });
   await assert.rejects(statementHistory(client, staff, "s", [versionId]), { key: "errors.forbidden" });
+});
+
+test("MGT-27 / D9: RLS that can hide a predecessor makes the opening unavailable", async () => {
+  const staff: Session = { ...session, role: "accountant", kind: "staff", orgId: versionId, sessionId: versionId };
+  const client = { query: async (sql: string) => {
+    if (sql.includes("current_user=session_user")) return { rows: [{ authenticated: true, admitted: true }] };
+    if (/^(?:SAVEPOINT|RELEASE SAVEPOINT|SET LOCAL)/.test(sql)) return { rows: [] };
+    assert.match(sql, /NOT row_security_active\('public\.owner_statements'::regclass\)/);
+    return { rows: [{ admitted: true, bypass: false, id: null, prior_id: null, subject_doc: null, prior_doc: null }] };
+  } } as unknown as Client;
+  assert.deepEqual([...await openingChecksOn(client, staff, { ids: [versionId] })], [[versionId, "unavailable"]]);
+  await assert.rejects(openingChecksOn(client, staff, { month: "2095-12" }), { key: "errors.closeStatementOpeningUnavailable" });
 });
 
 test("MGT-27: issue and correction write detail inside the admitted offset operation and restore on short writes", async () => {
