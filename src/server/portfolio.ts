@@ -357,6 +357,19 @@ async function ensureOwner(client: Client, orgId: string, propertyId: string, ow
   );
 }
 
+/** Space edits resubmit the owner select. An owner already linked to this
+ * property (even one archived since) is kept as-is with no write; any other
+ * value must pass ensureOwner's firm/active-owner check. */
+async function keepOrEnsureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
+  const linked = await maybe<{ id: string }>(
+    client,
+    `SELECT id::text FROM property_owners WHERE org_id = $1 AND property_id = $2 AND owner_contact_id = $3`,
+    [orgId, propertyId, ownerContactId],
+  );
+  if (linked) return;
+  await ensureOwner(client, orgId, propertyId, ownerContactId);
+}
+
 async function syncOwnerProperties(client: Client, orgId: string, ownerId: string, propertyIds: string[]) {
   const unique = [...new Set(propertyIds.filter(Boolean))];
   for (const propertyId of unique) {
@@ -819,7 +832,7 @@ export async function updateSpace(session: Session, kind: SpaceKind, spaceId: st
         [spaceId, session.orgId],
       );
       if (!unit) throw new FlowError("errors.notFound");
-      await ensureOwner(client, session.orgId, unit.property_id, input.ownerContactId);
+      await keepOrEnsureOwner(client, session.orgId, unit.property_id, input.ownerContactId);
       const country = await propertyCountry(client, session.orgId, unit.property_id);
       await client.query(
         `UPDATE units
@@ -853,7 +866,7 @@ export async function updateSpace(session: Session, kind: SpaceKind, spaceId: st
       [spaceId, session.orgId],
     );
     if (!room) throw new FlowError("errors.notFound");
-    await ensureOwner(client, session.orgId, room.property_id, input.ownerContactId);
+    await keepOrEnsureOwner(client, session.orgId, room.property_id, input.ownerContactId);
     const unit = await unitForFloor(client, session.orgId, room.property_id, write.floor, "room", moveTarget);
     await assertCurrentArchiveCaller(client,session);
     const clash = await maybe<{ id: string }>(
