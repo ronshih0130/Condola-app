@@ -59,7 +59,7 @@ test("U-1 / U-2 (R43-ULIST, MGT-175-AC5): units use the MGT-172 room row, unlabe
   assert.doesNotMatch(html, /<table/, "U1_UNIT_ROW_GRID: not the 960px table/card switch");
   assert.match(html, /role="table" aria-label="單位與房間"/, "U1_TABLE_SEMANTICS");
   assert.match(html, /<div class="mgt172-room-grid mgt172-room-header" role="row" data-money="true" data-manage="true"><span role="columnheader">房間<\/span><span role="columnheader">狀態<\/span><span role="columnheader">租客<\/span><span role="columnheader" class="mgt172-rent">月租<\/span><span role="columnheader" class="mgt172-month-status">12 月租金<\/span><span role="columnheader"><\/span><span role="columnheader"><\/span><\/div>/, "U1_HEADER");
-  assert.ok(html.includes("<strong>3A</strong><small>信義路公寓</small>"), "U1_PROPERTY_SECOND_LINE");
+  assert.ok(html.includes("<strong>3A</strong><small>信義路公寓</small>"), "U1_PROPERTY_SUBTITLE");
   assert.ok(html.includes('href="/m/units/room/x"'), "U1_ROW_OPENS_ROOM");
   assert.ok(html.includes("鄭雅婷・到期 2027/9/30"), "U1_DUE_DATE");
   assert.match(html, /data-tone="danger">逾期未繳</, "U1_MONTH_STATUS");
