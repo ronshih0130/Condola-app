@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/b041-access-inventory.test.ts
