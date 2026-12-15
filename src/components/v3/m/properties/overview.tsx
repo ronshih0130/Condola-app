@@ -1,5 +1,6 @@
 import {coownedMissing} from "../../../../server/mgt176-copy";
 import React from "react";
+import { PropertyCreatedToast } from "./created-toast";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt173Copy } from "../../../../i18n/lanes/brand-v3-mgt173";
@@ -63,6 +64,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
       {urgency && <UrgentLine item={urgency} month={month} locale={locale}/>}
     </header>
     {query.created==="1" && <p className="alert ok" data-testid="property-created">{t("i_created_prop")}</p>}
+    {query.created==="v3" && <PropertyCreatedToast name={displaySampleName(data.name)}/>}
     <ErrorBanner t={t} error={query.error}/>
     {rooms}
     {detail.byRoomUnits.filter(unit=>!data.rows.some(row=>row.unitId===unit.id)).map(unit=><p className="v3-property-group" key={unit.id} data-testid="by-room-unit">{displaySampleName(unit.label)}</p>)}

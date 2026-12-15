@@ -336,7 +336,7 @@ function cleanRoomType(value: string): PortfolioRoomType {
   throw new FlowError("errors.required");
 }
 
-async function ensureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
+export async function ensureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
   const owner = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts

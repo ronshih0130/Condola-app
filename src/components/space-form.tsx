@@ -71,7 +71,8 @@ export function SpaceForm({
   const [kind, setKind] = useState(initial.kind);
   const [propertyId, setPropertyId] = useState(initial.propertyId);
   const [ownerId, setOwnerId] = useState(initial.ownerContactId);
-  const [roomType, setRoomType] = useState(initial.roomType);
+  // B-042b (OQ-B042-08): a room created without a 房型 stores "unspecified"; the select shows 「請選擇」 for it.
+  const [roomType, setRoomType] = useState(initial.roomType === "unspecified" ? "" : initial.roomType);
   const [electricity, setElectricity] = useState(initial.electricityMethod);
 
   return (

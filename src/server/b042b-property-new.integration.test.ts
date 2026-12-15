@@ -1,0 +1,137 @@
+// B-042b 新增物件: the brand_v3 create path against a disposable database (package r2 §2–§3; MGT-79-AC7, MGT-80-AC1…AC3,
+// MGT-81-AC1/AC3/AC4, MGT-82-AC9; OQ-B042-07, OQ-B042-08). Each test names a unique failure token.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { createPropertyV3, type B042bInput } from "./b042b-property-new";
+import type { Session } from "./types";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
+const admin: Session = { userId: USERS.admin, sessionId: randomUUID(), orgId: ORG_ID, liveOrgId: ORG_ID,
+  environment: "live", kind: "staff", role: "admin", locale: "zh-TW", calendar: "gregorian", leaseId: null,
+  email: "synthetic@example.test", name: "Synthetic" };
+
+test.before(async () => {
+  clone = await cloneTestDatabase(); db = new Client({ connectionString: clone.url }); await db.connect();
+  await db.query(`INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 day')`, [admin.sessionId, admin.userId, randomUUID()]);
+});
+test.after(async () => { await db?.end(); await clone?.cleanup(); });
+
+const input = (over: Partial<B042bInput> = {}): B042bInput => ({ name: `B042B ${randomUUID()}`, existingPropertyId: null, unitLabel: "",
+  rentalMode: "whole_unit", rooms: [], owner: { mode: "skip" }, submitToken: randomUUID(), ...over });
+const owners = async (propertyId: string) => (await db.query<{ id: string; is_primary: boolean }>(
+  `SELECT owner_contact_id::text AS id, is_primary FROM property_owners WHERE property_id=$1 ORDER BY created_at`, [propertyId])).rows;
+const units = async (propertyId: string) => (await db.query<{ id: string; label: string; rental_mode: string; floor: string | null }>(
+  `SELECT id::text, label, rental_mode::text, floor FROM units WHERE property_id=$1 ORDER BY created_at, label`, [propertyId])).rows;
+const ownerContact = async (orgId: string, archived = false) => (await db.query<{ id: string }>(
+  `INSERT INTO contacts(org_id,is_owner,display_name,archived_at) VALUES($1,true,$2,$3) RETURNING id::text`,
+  [orgId, `B042B owner ${randomUUID().slice(0, 8)}`, archived ? new Date() : null])).rows[0].id;
+const count = async (sql: string, args: unknown[]) => Number((await db.query<{ n: string }>(sql, args)).rows[0].n);
+
+test("B042B_ROOM_TYPE_UNSPECIFIED: 分房 creates N rooms with the chip labels and room_type 'unspecified', no address or floor", async () => {
+  const made = await createPropertyV3(admin, input({ rentalMode: "by_room", unitLabel: "3F", rooms: ["房間 A", "房間 B", "房間 C"] }));
+  const [unit] = await units(made.propertyId);
+  assert.equal(unit.label, "3F", "B042B_ROOM_TYPE_UNSPECIFIED unit label");
+  assert.equal(unit.rental_mode, "by_room");
+  assert.equal(unit.floor, null, "B042B_ROOM_TYPE_UNSPECIFIED floor is not asked");
+  const rooms = (await db.query<{ label: string; room_type: string }>(`SELECT label, room_type::text FROM rooms WHERE unit_id=$1 ORDER BY label`, [unit.id])).rows;
+  assert.deepEqual(rooms, [{ label: "房間 A", room_type: "unspecified" }, { label: "房間 B", room_type: "unspecified" }, { label: "房間 C", room_type: "unspecified" }],
+    "B042B_ROOM_TYPE_UNSPECIFIED");
+  const property = (await db.query<{ address: Record<string, unknown>; address_display: string | null }>(`SELECT address, address_display FROM properties WHERE id=$1`, [made.propertyId])).rows[0];
+  assert.equal(property.address_display, null, "B042B_ROOM_TYPE_UNSPECIFIED no address at create (MGT-90-AC1)");
+  assert.equal(property.address.street, undefined);
+});
+
+test("B042B_OWNER_SKIP: 先跳過 creates the property with no owner link", async () => {
+  const made = await createPropertyV3(admin, input({ owner: { mode: "skip" } }));
+  assert.deepEqual(await owners(made.propertyId), [], "B042B_OWNER_SKIP");
+  assert.equal((await units(made.propertyId)).length, 1, "B042B_OWNER_SKIP unit still created");
+});
+
+test("B042B_EXISTING_OWNER_LINKED: 選現有屋主 links that owner as primary", async () => {
+  const ownerId = await ownerContact(ORG_ID);
+  const made = await createPropertyV3(admin, input({ owner: { mode: "existing", id: ownerId } }));
+  assert.deepEqual(await owners(made.propertyId), [{ id: ownerId, is_primary: true }], "B042B_EXISTING_OWNER_LINKED");
+});
+
+test("B042B_NEW_OWNER_NAME_ONLY: 新增屋主 with only a name creates an owner contact and links it", async () => {
+  const name = `B042B new ${randomUUID().slice(0, 8)}`;
+  const made = await createPropertyV3(admin, input({ owner: { mode: "new", name, phone: "", email: "" } }));
+  const linked = await owners(made.propertyId);
+  assert.equal(linked.length, 1, "B042B_NEW_OWNER_NAME_ONLY");
+  const contact = (await db.query<{ display_name: string; is_owner: boolean; org_id: string }>(`SELECT display_name, is_owner, org_id::text FROM contacts WHERE id=$1`, [linked[0].id])).rows[0];
+  assert.deepEqual(contact, { display_name: name, is_owner: true, org_id: ORG_ID }, "B042B_NEW_OWNER_NAME_ONLY");
+});
+
+test("B042B_FOREIGN_OWNER_REJECTED: another org's owner or an archived owner is refused and nothing is written", async () => {
+  for (const ownerId of [await ownerContact(ORG2_ID), await ownerContact(ORG_ID, true)]) {
+    const name = `B042B foreign ${randomUUID()}`;
+    const before = await count(`SELECT count(*) AS n FROM units WHERE org_id=$1`, [ORG_ID]);
+    await assert.rejects(createPropertyV3(admin, input({ name, rentalMode: "by_room", rooms: ["房間 A"], owner: { mode: "existing", id: ownerId } })),
+      /errors\./, "B042B_FOREIGN_OWNER_REJECTED");
+    assert.equal(await count(`SELECT count(*) AS n FROM properties WHERE org_id=$1 AND name=$2`, [ORG_ID, name]), 0, "B042B_FOREIGN_OWNER_REJECTED property");
+    assert.equal(await count(`SELECT count(*) AS n FROM units WHERE org_id=$1`, [ORG_ID]), before, "B042B_FOREIGN_OWNER_REJECTED unit");
+    assert.equal(await count(`SELECT count(*) AS n FROM property_owners WHERE owner_contact_id=$1`, [ownerId]), 0, "B042B_FOREIGN_OWNER_REJECTED link");
+  }
+});
+
+test("B042B_INHERIT_OWNER: a 戶 added to a property with an owner inherits it and ignores the step-2 payload", async () => {
+  const ownerId = await ownerContact(ORG_ID);
+  const first = await createPropertyV3(admin, input({ owner: { mode: "existing", id: ownerId } }));
+  const other = await ownerContact(ORG_ID);
+  const added = await createPropertyV3(admin, input({ name: "", existingPropertyId: first.propertyId, unitLabel: "5F", rentalMode: "whole_unit",
+    owner: { mode: "existing", id: other } }));
+  assert.equal(added.propertyId, first.propertyId, "B042B_INHERIT_OWNER same property");
+  assert.deepEqual((await units(first.propertyId)).map(u => u.label).sort(), ["5F", "整戶"], "B042B_INHERIT_OWNER second 戶");
+  assert.deepEqual(await owners(first.propertyId), [{ id: ownerId, is_primary: true }], "B042B_INHERIT_OWNER");
+});
+
+test("B042B_NO_OWNER_ASKS_STEP2: a 戶 added to a property with no owner links the step-2 choice to the property", async () => {
+  const first = await createPropertyV3(admin, input({ owner: { mode: "skip" } }));
+  const ownerId = await ownerContact(ORG_ID);
+  await createPropertyV3(admin, input({ name: "", existingPropertyId: first.propertyId, rentalMode: "whole_unit", owner: { mode: "existing", id: ownerId } }));
+  assert.deepEqual(await owners(first.propertyId), [{ id: ownerId, is_primary: true }], "B042B_NO_OWNER_ASKS_STEP2");
+});
+
+test("B042B_LABEL_RULES: blank 單位號碼 is 整戶 (整層, suffixed on a clash) or the property name (分房)", async () => {
+  const name = `B042B label ${randomUUID().slice(0, 8)}`;
+  const whole = await createPropertyV3(admin, input({ name, rentalMode: "whole_unit" }));
+  await createPropertyV3(admin, input({ name: "", existingPropertyId: whole.propertyId, rentalMode: "whole_unit" }));
+  await createPropertyV3(admin, input({ name: "", existingPropertyId: whole.propertyId, rentalMode: "by_room", rooms: ["房間 A"] }));
+  assert.deepEqual((await units(whole.propertyId)).map(u => u.label).sort(), [name, "整戶", "整戶-2"].sort(), "B042B_LABEL_RULES");
+  const byRoom = await createPropertyV3(admin, input({ name: `${name} rooms`, rentalMode: "by_room", rooms: ["房間 A", "房間 B"] }));
+  assert.deepEqual((await units(byRoom.propertyId)).map(u => u.label), [`${name} rooms`], "B042B_LABEL_RULES 分房");
+});
+
+test("B042B_SUBMIT_REPLAY: the same submit token and payload returns the first create and writes nothing more", async () => {
+  const ownerName = `B042B replay ${randomUUID().slice(0, 8)}`;
+  const body = input({ rentalMode: "by_room", rooms: ["房間 A", "房間 B"], owner: { mode: "new", name: ownerName, phone: "", email: "" } });
+  const first = await createPropertyV3(admin, body);
+  const again = await createPropertyV3(admin, body);
+  assert.deepEqual({ propertyId: again.propertyId, unitId: again.unitId, replay: again.replay }, { propertyId: first.propertyId, unitId: first.unitId, replay: true }, "B042B_SUBMIT_REPLAY");
+  assert.equal(await count(`SELECT count(*) AS n FROM properties WHERE org_id=$1 AND name=$2`, [ORG_ID, body.name]), 1, "B042B_SUBMIT_REPLAY property");
+  assert.equal(await count(`SELECT count(*) AS n FROM contacts WHERE org_id=$1 AND display_name=$2`, [ORG_ID, ownerName]), 1, "B042B_SUBMIT_REPLAY owner");
+  assert.equal(await count(`SELECT count(*) AS n FROM rooms r JOIN units u ON u.id=r.unit_id WHERE u.property_id=$1`, [first.propertyId]), 2, "B042B_SUBMIT_REPLAY rooms");
+  // An added 戶 replays the same way.
+  const add = input({ name: "", existingPropertyId: first.propertyId, rentalMode: "whole_unit" });
+  const a1 = await createPropertyV3(admin, add), a2 = await createPropertyV3(admin, add);
+  assert.equal(a2.unitId, a1.unitId, "B042B_SUBMIT_REPLAY added 戶");
+  assert.equal((await units(first.propertyId)).length, 2, "B042B_SUBMIT_REPLAY added 戶 once");
+});
+
+test("B042B_ROLES_AND_INPUT: accountants are refused; a missing rental mode or bad room count writes nothing", async () => {
+  const accountant: Session = { ...admin, userId: USERS.accountant, role: "accountant", sessionId: randomUUID() };
+  await db.query(`INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 day')`, [accountant.sessionId, accountant.userId, randomUUID()]);
+  const name = `B042B roles ${randomUUID()}`;
+  await assert.rejects(createPropertyV3(accountant, input({ name })), /errors\.forbidden/, "B042B_ROLES_AND_INPUT accountant");
+  await assert.rejects(createPropertyV3(admin, input({ name, rentalMode: "" })), /errors\.required/, "B042B_ROLES_AND_INPUT mode");
+  await assert.rejects(createPropertyV3(admin, input({ name, rentalMode: "by_room", rooms: [] })), /errors\.required/, "B042B_ROLES_AND_INPUT rooms");
+  await assert.rejects(createPropertyV3(admin, input({ name, rentalMode: "by_room", rooms: Array.from({ length: 31 }, (_, i) => `R${i}`) })), /errors\.required/);
+  await assert.rejects(createPropertyV3(admin, input({ name: "", existingPropertyId: randomUUID() })), /errors\.notFound/, "B042B_ROLES_AND_INPUT foreign property");
+  assert.equal(await count(`SELECT count(*) AS n FROM properties WHERE name=$1`, [name]), 0, "B042B_ROLES_AND_INPUT nothing written");
+});

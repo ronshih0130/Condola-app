@@ -54,6 +54,7 @@
   "src/app/t/history/[leaseId]/signed/[pdfId]/route.ts#GET": null,
   "src/app/t/lease/signed/[pdfId]/route.ts#GET": null,
   "src/server/actions.ts#actionCreateProperty": "props.edit",
+  "src/server/b042b-actions.ts#actionCreatePropertyV3": "props.edit",
   "src/server/actions.ts#actionCreateLease": "leases.edit",
   "src/server/actions.ts#actionUpdateLease": "leases.edit",
   "src/server/actions.ts#actionSimulateSign": "leases.edit",
