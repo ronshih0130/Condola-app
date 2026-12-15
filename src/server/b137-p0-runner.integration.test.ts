@@ -15,10 +15,14 @@ import type { Session } from "./types";
 import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport } from "./line/transport";
 import { claimRentPushes, dispatchRentPush } from "./line/rent-pushes";
-import { noRecipientResolver, runLinePushes } from "./line/push-runner";
+import { noRecipientResolver, runLinePushes, type LinePushRun } from "./line/push-runner";
+import type { LineRecipientResolver } from "./line/rent-pushes";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+// Guard NOT ready: no explicit LINE_PUSH_MONTHLY_LIMIT (the implicit 180 default does not count).
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
+const ready = { ...env, LINE_PUSH_MONTHLY_LIMIT: "50" };
+const origin = "https://example.invalid";
 const flags = ["line_platform", "line_push", "notification_delivery_v2", "line_rent_push",
   "rent_reminders_v2", "payment_results_v2", "line_repair_push", "line_dispatch_push",
   "line_tenant_portal", "line_owner_portal", "line_vendor_portal", "notification_center_v2",
@@ -32,16 +36,17 @@ async function flag(key: string, on = true) {
   await db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, on, ORG_ID]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID,key,on]);
 }
-async function link() {
+async function linkContact(contact: string, user: string, persona: "tenant" | "owner" | "vendor") {
   const to = "U" + randomBytes(16).toString("hex"), identityPepper = randomBytes(32).toString("hex");
-  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [rent.contact]);
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
   const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
-    VALUES($1,$2,$3,'tenant',true) RETURNING id`, [channel,providerUserHash(provider,to,identityPepper),rent.user])).rows[0].id;
+    VALUES($1,$2,$3,$4,true) RETURNING id`, [channel,providerUserHash(provider,to,identityPepper),user,persona])).rows[0].id;
   await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,
     identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
-    VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','tenant')`, [ORG_ID,rent.contact,channel,identity]);
+    VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1',$5)`, [ORG_ID,contact,channel,identity,persona]);
   return { to, identityPepper };
 }
+async function link() { return linkContact(rent.contact, rent.user, "tenant"); }
 function at(offset = 0) { return new Date(Date.parse(`${rent.due}T04:00:00Z`) + offset * 86_400_000); }
 async function schedule(offset = 0) {
   const event = (await svc(null, c => c.query("SELECT app.b010_schedule_rent($1,$2,$3)::text AS id", [ORG_ID,rent.invoice,at(offset).toISOString()]))).rows[0].id;
@@ -65,6 +70,39 @@ async function snapshot() {
     out[table] = (await db.query(`SELECT count(*)::text||':'||md5(coalesce(string_agg(t::text,'|' ORDER BY t::text),'')) AS s FROM ${table} t`)).rows[0].s;
   }
   return out;
+}
+
+/** Populates the actual repair and dispatch queues using existing producers. */
+async function populate() {
+  const staff: Session = { userId: USERS.admin, sessionId: await insertTestAuthSession(db, USERS.admin),
+    email: "synthetic@example.invalid", name: "Local", kind: "staff", role: "admin",
+    orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+  const ticket = (await db.query("SELECT id FROM maintenance_tickets WHERE org_id=$1 AND ticket_number=1001", [ORG_ID])).rows[0].id;
+  await saveRepairRecord(staff, ticket, { status: "in_progress", note: "Synthetic repair", internal: false, vendorName: "",
+    estimated: "", finalCost: "", costBearer: "undecided", scheduledOn: "", completedOn: "", postExpense: false });
+  assert.ok((await svc(null, c => c.query("SELECT app.b038_repair_enqueue($1) n", [ORG_ID]))).rows[0].n > 0);
+  await flag("vendor_dispatch"); await flag("vendor_link");
+  __setVendorLinkKillSwitchForTests(true);
+  try {
+    // The producer consults its own process environment. Set only within the disposable fixture.
+    const previous = process.env.LINE_PLATFORM_ENABLED;
+    try {
+      process.env.LINE_PLATFORM_ENABLED = "true";
+      const dispatchTicket = randomUUID();
+      await db.query(`INSERT INTO maintenance_tickets(id,org_id,property_id,ticket_number,category,title,description,status)
+        SELECT $1,$2,id,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$2),
+        'plumbing','Synthetic repair','Synthetic repair','open'
+        FROM properties WHERE org_id=$2 AND archived_at IS NULL ORDER BY id LIMIT 1`, [dispatchTicket,ORG_ID]);
+      const vendorId = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND is_vendor AND archived_at IS NULL LIMIT 1", [ORG_ID])).rows[0].id;
+      const job = await dispatchVendor(staff, dispatchTicket, { vendorId, vendorName: "",
+        vendorPhone: "", contactWindow: "Monday" }, "https://example.invalid");
+      await approveVendorSharing(staff, dispatchTicket, job.jobId, { description: "Synthetic repair", attachmentIds: [] });
+    } finally {
+      if (previous === undefined) delete process.env.LINE_PLATFORM_ENABLED; else process.env.LINE_PLATFORM_ENABLED = previous;
+    }
+  } finally { __setVendorLinkKillSwitchForTests(null); }
+  assert.ok((await db.query("SELECT 1 FROM app.b038_repair_pushes WHERE org_id=$1 AND state='queued'", [ORG_ID])).rowCount);
+  assert.ok((await db.query("SELECT 1 FROM app.b039_dispatch_events WHERE org_id=$1 AND status='pending'", [ORG_ID])).rowCount);
 }
 
 test.before(async () => {
@@ -100,53 +138,32 @@ test.after(async () => {
   assert.equal(fetchCalls, 0);
 });
 
-test("B-137 phase 0 with enabled gates: legacy claim stays open and no Email or LINE work is written", async () => {
+test("B137_RUNNER_GUARD_NOT_READY: every flag on but the guard not ready: claims stay open, zero DB writes and zero HTTP", async () => {
   await link();
   await schedule();
   assert.ok(await claimRentPushes(at(), env));
   const pending = await openClaims(at());
   assert.ok(pending.length > 0);
 
-  // Populate the actual repair and dispatch queues using existing producers.
-  const staff: Session = { userId: USERS.admin, sessionId: await insertTestAuthSession(db, USERS.admin),
-    email: "synthetic@example.invalid", name: "Local", kind: "staff", role: "admin",
-    orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
-  const ticket = (await db.query("SELECT id FROM maintenance_tickets WHERE org_id=$1 AND ticket_number=1001", [ORG_ID])).rows[0].id;
-  await saveRepairRecord(staff, ticket, { status: "in_progress", note: "Synthetic repair", internal: false, vendorName: "",
-    estimated: "", finalCost: "", costBearer: "undecided", scheduledOn: "", completedOn: "", postExpense: false });
-  assert.ok((await svc(null, c => c.query("SELECT app.b038_repair_enqueue($1) n", [ORG_ID]))).rows[0].n > 0);
-  await flag("vendor_dispatch"); await flag("vendor_link");
-  __setVendorLinkKillSwitchForTests(true);
-  try {
-    // The producer consults its own process environment. Set only within the disposable fixture.
-    const previous = process.env.LINE_PLATFORM_ENABLED;
-    try {
-      process.env.LINE_PLATFORM_ENABLED = "true";
-      const dispatchTicket = randomUUID();
-      await db.query(`INSERT INTO maintenance_tickets(id,org_id,property_id,ticket_number,category,title,description,status)
-        SELECT $1,$2,id,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$2),
-        'plumbing','Synthetic repair','Synthetic repair','open'
-        FROM properties WHERE org_id=$2 AND archived_at IS NULL ORDER BY id LIMIT 1`, [dispatchTicket,ORG_ID]);
-      const vendorId = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND is_vendor AND archived_at IS NULL LIMIT 1", [ORG_ID])).rows[0].id;
-      const job = await dispatchVendor(staff, dispatchTicket, { vendorId, vendorName: "",
-        vendorPhone: "", contactWindow: "Monday" }, "https://example.invalid");
-      await approveVendorSharing(staff, dispatchTicket, job.jobId, { description: "Synthetic repair", attachmentIds: [] });
-    } finally {
-      if (previous === undefined) delete process.env.LINE_PLATFORM_ENABLED; else process.env.LINE_PLATFORM_ENABLED = previous;
-    }
-  } finally { __setVendorLinkKillSwitchForTests(null); }
-  assert.ok((await db.query("SELECT 1 FROM app.b038_repair_pushes WHERE org_id=$1 AND state='queued'", [ORG_ID])).rowCount);
-  assert.ok((await db.query("SELECT 1 FROM app.b039_dispatch_events WHERE org_id=$1 AND status='pending'", [ORG_ID])).rowCount);
+  await populate();
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
-  const result = await runLinePushes({ env, transport, resolver: noRecipientResolver, now: at() });
-  assert.equal(result.runners.length, 5);
-  assert.ok(result.runners.every(r => r.skipped === "activation_pending"));
-  assert.equal(transport.calls.length, 0);
+  for (const notReady of [env, { ...ready, LINE_PUSH_QUOTA_GUARD: "false" }, { ...ready, LINE_PUSH_QUOTA_GUARD: undefined },
+    { ...ready, LINE_PUSH_MONTHLY_LIMIT: "181" }, { ...ready, LINE_LIVE_TRANSPORT: undefined }]) {
+    for (const resolver of [noRecipientResolver, undefined]) {
+      const result = await runLinePushes({ env: notReady, transport, resolver, origin, now: at() });
+      assert.equal(result.runners.length, 5);
+      assert.ok(result.runners.every(r => "skipped" in r && r.skipped === "guard_not_ready"), "B137_RUNNER_GUARD_NOT_READY");
+    }
+    // Default (live) transport as the cron route uses it.
+    await runLinePushes({ env: notReady, origin, now: at() });
+  }
+  assert.equal(transport.calls.length, 0, "B137_RUNNER_GUARD_NOT_READY zero sends");
+  assert.equal(fetchCalls, 0, "B137_RUNNER_GUARD_NOT_READY zero HTTP");
   assert.deepEqual(await snapshot(), before);
   assert.deepEqual(await openClaims(at()), pending);
 });
 
-test("B-137 phase 0: v3 LINE admission remains available; existing independent Email is untouched", async () => {
+test("B137_RUNNER_V3_UNTOUCHED: v3 LINE admission remains available; existing independent Email is untouched", async () => {
   await link();
   await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
   await db.query("UPDATE contacts SET email=$2 WHERE id=$1", [rent.contact,"synthetic@example.invalid"]);
@@ -165,7 +182,10 @@ test("B-137 phase 0: v3 LINE admission remains available; existing independent E
   assert.ok(pendingHandoffs.length > 0);
   assert.ok((await db.query("SELECT id FROM app.b136_rent_admissions WHERE event_id=$1 AND line_planned", [event])).rowCount);
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
-  await runLinePushes({ env: { ...env, BRAND_V2: "true" }, transport, resolver: noRecipientResolver, now: at(-3) });
+  const result = await runLinePushes({ env: { ...ready, BRAND_V2: "true" }, transport, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }), origin, now: at(-3) });
+  // B-120 owns v3 orgs: the legacy lane gates are off, v3 rent and handoff are out of scope.
+  assert.deepEqual(result.runners.map(r => "skipped" in r ? r.skipped : "ran"),
+    ["flag_off", "not_in_scope", "flag_off", "flag_off", "not_in_scope"]);
   assert.equal(transport.calls.length, 0);
   assert.deepEqual(await snapshot(), before);
   assert.deepEqual(await pending(), admissions);
@@ -198,3 +218,142 @@ for (const revoked of ["line_rent_push", "rent_reminders_v2"]) {
     assert.ok((await openClaims(at())).some(row => row.claim_id === claim.claim_id), "revoked claim stays retryable");
   });
 }
+
+// ---- B-137 phase 0 wiring (CoS 12/15): B-037/B-038/B-039 through runLinePushes behind every gate. ----
+const LANE_FLAGS = { legacyRent: "line_rent_push", repair: "line_repair_push", dispatch: "line_dispatch_push" } as const;
+const laneTables = {
+  legacyRent: ["app.b037_rent_push_claims", "app.b037_event_marks"],
+  repair: ["app.b038_repair_pushes", "app.b038_repair_cursors"],
+  dispatch: ["app.b039_dispatch_events"],
+} as const;
+// No Email and no LINE fallback may appear for a skipped or off lane.
+const fallbackTables = ["public.email_log", "app.b028_recipient_claims", "app.b028_delivery_attempts",
+  "app.b028_delivery_attempt_events", "app.b033_push_fallbacks"];
+const ran = (result: LinePushRun) => result.runners.map(r => "skipped" in r ? r.skipped : "ran");
+/** Resolver over the bindings this test made; an unknown contact resolves to null. */
+function mapResolver(targets: Map<string, { to: string; identityPepper: string }>): LineRecipientResolver {
+  return async ({ contactId }) => targets.get(contactId) ?? null;
+}
+async function emailDeliveries() {
+  return (await db.query("SELECT count(*)::int n FROM deliveries WHERE org_id=$1 AND channel='email'", [ORG_ID])).rows[0].n;
+}
+/** Links the rent tenant and every tenant-persona repair recipient with a user; owners stay unbound. */
+async function linkRecipients() {
+  const targets = new Map<string, { to: string; identityPepper: string }>();
+  targets.set(rent.contact, await link());
+  const repair = (await db.query(`SELECT DISTINCT p.recipient_contact_id::text contact, c.user_id::text "user" FROM app.b038_repair_pushes p
+    JOIN contacts c ON c.id=p.recipient_contact_id WHERE p.org_id=$1 AND p.persona='tenant' AND c.user_id IS NOT NULL`, [ORG_ID])).rows;
+  for (const row of repair) if (!targets.has(row.contact)) targets.set(row.contact, await linkContact(row.contact, row.user, "tenant"));
+  return targets;
+}
+
+test("B137_RUNNER_ALL_FLAGS_OFF: absent or disabled push flags mean zero sends, zero writes and zero HTTP", async () => {
+  await link();
+  await schedule();
+  assert.ok(await claimRentPushes(at(), env));
+  await populate();
+  const keys = ["line_push", "notification_delivery_v2", ...Object.values(LANE_FLAGS)];
+  for (const mode of ["absent", "disabled"] as const) {
+    for (const key of keys) {
+      if (mode === "absent") await db.query("DELETE FROM platform_settings WHERE key=$1", [key]);
+      else await flag(key, false);
+    }
+    const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
+    const result = await runLinePushes({ env: ready, transport, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }), origin, now: at() });
+    assert.deepEqual(ran(result), ["flag_off", "not_in_scope", "flag_off", "flag_off", "not_in_scope"], `B137_RUNNER_ALL_FLAGS_OFF ${mode}`);
+    assert.equal(transport.calls.length, 0, `B137_RUNNER_ALL_FLAGS_OFF zero sends (${mode})`);
+    assert.deepEqual(await snapshot(), before, `B137_RUNNER_ALL_FLAGS_OFF zero writes (${mode})`);
+  }
+  // Default resolver and live transport, as the cron route calls it.
+  await runLinePushes({ env: ready, origin, now: at() });
+  assert.equal(fetchCalls, 0, "B137_RUNNER_ALL_FLAGS_OFF zero HTTP");
+});
+
+for (const lane of Object.keys(LANE_FLAGS) as (keyof typeof LANE_FLAGS)[]) {
+  test(`B137_RUNNER_ONLY_ITS_KIND: only ${LANE_FLAGS[lane]} on sends only its own kind`, async () => {
+    // Bind first: a rent claim made before the binding has no link to send to.
+    await populate();
+    const targets = await linkRecipients();
+    await schedule();
+    assert.ok(await claimRentPushes(at(), env));
+    for (const [other, key] of Object.entries(LANE_FLAGS)) if (other !== lane) await flag(key, false);
+    const before = await snapshot(), emailBefore = await emailDeliveries();
+    const transport = createCapturedLineTransport({ mode: "accepted" });
+    const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
+    assert.deepEqual(ran(result), (["legacyRent", "v3Rent", "repair", "dispatch", "handoff"] as const).map(name =>
+      name === lane ? "ran" : name === "v3Rent" || name === "handoff" ? "not_in_scope" : "flag_off"), `B137_RUNNER_ONLY_ITS_KIND ${lane}`);
+    const after = await snapshot();
+    for (const [other, list] of Object.entries(laneTables)) if (other !== lane) for (const table of list)
+      assert.equal(after[table], before[table], `B137_RUNNER_ONLY_ITS_KIND ${lane} leaves ${table}`);
+    for (const table of fallbackTables) assert.equal(after[table], before[table], `B137_RUNNER_ONLY_ITS_KIND ${lane} no fallback ${table}`);
+    assert.equal(await emailDeliveries(), emailBefore, `B137_RUNNER_ONLY_ITS_KIND ${lane} no Email delivery`);
+    // Every send carries a claim id of this lane's own queue as its retry key.
+    const ownClaims = new Set((await db.query(lane === "legacyRent"
+      ? "SELECT claim_id::text id FROM app.b037_rent_push_claims WHERE org_id=$1"
+      : lane === "repair" ? "SELECT claim_id::text id FROM app.b038_repair_pushes WHERE org_id=$1"
+        : "SELECT claim_id::text id FROM app.b039_dispatch_events WHERE org_id=$1", [ORG_ID])).rows.map(r => r.id));
+    const sends = transport.calls.filter(c => c.method === "push");
+    assert.ok(sends.every(c => c.method === "push" && ownClaims.has(c.request.headers["X-Line-Retry-Key"])), `B137_RUNNER_ONLY_ITS_KIND ${lane} own claims only`);
+    assert.equal(result.sent, sends.length);
+    if (lane === "dispatch") {
+      // The vendor is not bound in this fixture: skipped, never a fallback.
+      assert.equal(sends.length, 0);
+      assert.ok(result.noRecipient > 0, "B137_RUNNER_ONLY_ITS_KIND dispatch without recipient is skipped");
+      assert.ok((await db.query("SELECT 1 FROM app.b039_dispatch_events WHERE org_id=$1 AND status='pending'", [ORG_ID])).rowCount);
+    } else {
+      assert.ok(sends.length > 0, `B137_RUNNER_ONLY_ITS_KIND ${lane} sends through the transport`);
+      for (const c of sends) if (c.method === "push") assert.ok([...targets.values()].some(t => t.to === c.request.to));
+    }
+  });
+}
+
+test("B137_RUNNER_MISSING_RECIPIENT: bound but unresolvable recipients are skipped with no reservation, LINE call or Email", async () => {
+  await populate();
+  await linkRecipients();
+  await schedule();
+  assert.ok(await claimRentPushes(at(), env));
+  const pending = await openClaims(at());
+  assert.ok(pending.length > 0);
+  const queued = (await db.query("SELECT notification_id FROM app.b038_repair_pushes WHERE org_id=$1 AND state='queued' ORDER BY 1", [ORG_ID])).rows;
+  // The default resolver has no LINE_RECIPIENT_ENCRYPTION_KEY here; the explicit null resolver is the same case.
+  for (const resolver of [undefined, noRecipientResolver]) {
+    const before = await snapshot(), emailBefore = await emailDeliveries();
+    const transport = createCapturedLineTransport({ mode: "accepted" });
+    const result = await runLinePushes({ env: ready, transport: resolver ? transport : undefined, resolver, origin, now: at() });
+    assert.deepEqual(ran(result), ["ran", "not_in_scope", "ran", "ran", "not_in_scope"]);
+    assert.equal(result.sent, 0);
+    assert.ok(result.noRecipient > 0, "B137_RUNNER_MISSING_RECIPIENT counted as skipped");
+    assert.equal(transport.calls.length, 0, "B137_RUNNER_MISSING_RECIPIENT zero sends");
+    const after = await snapshot();
+    for (const table of [...fallbackTables, "app.b033_push_reservations", "public.line_push_usage"])
+      assert.equal(after[table], before[table], `B137_RUNNER_MISSING_RECIPIENT no fallback or reservation: ${table}`);
+    assert.equal(await emailDeliveries(), emailBefore, "B137_RUNNER_MISSING_RECIPIENT no Email delivery");
+    assert.deepEqual((await openClaims(at())).map(r => r.claim_id).sort(), pending.map(r => r.claim_id).sort(), "rent claims stay open");
+    assert.deepEqual((await db.query("SELECT notification_id FROM app.b038_repair_pushes WHERE org_id=$1 AND state='queued' ORDER BY 1", [ORG_ID])).rows,
+      queued, "repair rows are requeued");
+  }
+  assert.equal(fetchCalls, 0, "B137_RUNNER_MISSING_RECIPIENT zero HTTP");
+});
+
+test("B137_RUNNER_CONTACT_ALLOWLIST: line_push allowed_contact_ids limits recipients; malformed denies all", async () => {
+  const targets = new Map([[rent.contact, await link()]]);
+  await schedule();
+  assert.ok(await claimRentPushes(at(), env));
+  const setting = async (value: unknown) => db.query(
+    "UPDATE platform_settings SET value=jsonb_set(value,'{allowed_contact_ids}',$1::jsonb) WHERE key='line_push'", [JSON.stringify(value)]);
+  for (const value of [[randomUUID()], "all", { [rent.contact]: true }, [], null]) {
+    await setting(value);
+    const transport = createCapturedLineTransport({ mode: "accepted" });
+    const before = await snapshot();
+    const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
+    assert.equal(transport.calls.length, 0, `B137_RUNNER_CONTACT_ALLOWLIST denies ${JSON.stringify(value)}`);
+    assert.ok(result.noRecipient > 0);
+    for (const table of [...fallbackTables, "app.b033_push_reservations"]) assert.equal((await snapshot())[table], before[table], table);
+  }
+  await setting([rent.contact]);
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
+  assert.equal(transport.calls.length, 1, "B137_RUNNER_CONTACT_ALLOWLIST listed contact is sent");
+  assert.equal(result.sent, 1);
+  assert.equal(transport.calls[0].method === "push" && transport.calls[0].request.to, targets.get(rent.contact)!.to);
+});

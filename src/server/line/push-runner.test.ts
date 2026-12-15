@@ -10,9 +10,10 @@ import { decryptRecipient } from "./recipient-crypto";
 import { providerUserHash } from "./identity-hash";
 
 const enabled = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
+const ready = { ...enabled, LINE_PUSH_MONTHLY_LIMIT: "50" };
 const order = ["legacyRent", "v3Rent", "repair", "dispatch", "handoff"];
 
-test("B-137 phase 0: platform OFF and ON both skip every runner before any claims", async t => {
+test("B137_RUNNER_PLATFORM_OFF / B137_RUNNER_GUARD_NOT_READY: every runner skipped before any DB access or HTTP", async t => {
   const spies = Object.keys(linePushRunners).map(key =>
     t.mock.method(linePushRunners, key as keyof typeof linePushRunners, async () => {
       throw new Error("unexpected runner invocation");
@@ -20,20 +21,29 @@ test("B-137 phase 0: platform OFF and ON both skip every runner before any claim
   const connect = t.mock.method(Client.prototype, "connect", async () => { throw new Error("unexpected DB access"); });
   const http = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP"); });
   const transport = createCapturedLineTransport({ mode: "accepted" });
-  for (const env of [{}, enabled]) {
-    const result = await runLinePushes({ env, transport, resolver: noRecipientResolver, limits: { maxClaimsPerRunner: 5, wallClockMs: 1000 } });
-    assert.deepEqual(result, {
-      claimed: 0, processed: 0,
-      runners: order.map(runner => ({ runner, skipped: env === enabled ? "activation_pending" : "platform_off" })),
-    });
+  const cases: [Record<string, string | undefined>, string][] = [
+    [{}, "platform_off"],
+    [{ ...ready, LINE_PLATFORM_ENABLED: "false" }, "platform_off"],
+    [enabled, "guard_not_ready"], // no explicit LINE_PUSH_MONTHLY_LIMIT
+    [{ ...ready, LINE_PUSH_QUOTA_GUARD: undefined }, "guard_not_ready"],
+    [{ ...ready, LINE_PUSH_QUOTA_GUARD: "false" }, "guard_not_ready"],
+    [{ ...ready, LINE_PUSH_MONTHLY_LIMIT: "0" }, "guard_not_ready"],
+    [{ ...ready, LINE_PUSH_MONTHLY_LIMIT: "181" }, "guard_not_ready"],
+    [{ ...ready, LINE_LIVE_TRANSPORT: undefined }, "guard_not_ready"],
+  ];
+  for (const [env, skipped] of cases) {
+    for (const injected of [transport, undefined]) {
+      const result = await runLinePushes({ env, transport: injected, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }),
+        origin: "https://example.invalid", limits: { maxClaimsPerRunner: 5, wallClockMs: 1000 } });
+      assert.deepEqual(result, {
+        claimed: 0, processed: 0, sent: 0, noRecipient: 0,
+        runners: order.map(runner => ({ runner, skipped })),
+      }, `${skipped} ${JSON.stringify(env)}`);
+    }
   }
-  // An injected resolver cannot opt into delivery in phase 0 either.
-  const resolver = t.mock.fn(noRecipientResolver);
-  await runLinePushes({ env: enabled, transport, resolver });
-  assert.equal(resolver.mock.callCount(), 0);
-  assert.equal(transport.calls.length, 0);
-  assert.equal(connect.mock.callCount(), 0);
-  assert.equal(http.mock.callCount(), 0);
+  assert.equal(transport.calls.length, 0, "B137_RUNNER_GUARD_NOT_READY zero sends");
+  assert.equal(connect.mock.callCount(), 0, "B137_RUNNER_GUARD_NOT_READY zero DB");
+  assert.equal(http.mock.callCount(), 0, "B137_RUNNER_GUARD_NOT_READY zero HTTP");
   for (const spy of spies) assert.equal(spy.mock.callCount(), 0);
 });
 
@@ -41,8 +51,8 @@ test("B-137 phase 0: explicit null test resolver returns null", async () => {
   assert.equal(await noRecipientResolver({ orgId: "", channelId: "", linkId: "", contactId: "" }), null);
 });
 
-test("B-137 phase 0: cron auth rejects missing/wrong headers; response has counts only", async t => {
-  const keys = ["CRON_SECRET", "DEMO_MODE", "LINE_PLATFORM_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD"] as const;
+test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs nothing; response has counts only", async t => {
+  const keys = ["CRON_SECRET", "DEMO_MODE", "LINE_PLATFORM_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT"] as const;
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   t.after(() => {
     for (const key of keys) {
@@ -53,6 +63,7 @@ test("B-137 phase 0: cron auth rejects missing/wrong headers; response has count
   process.env.CRON_SECRET = randomBytes(32).toString("hex");
   process.env.DEMO_MODE = "false";
   Object.assign(process.env, enabled);
+  delete process.env.LINE_PUSH_MONTHLY_LIMIT; // guard not ready
   const request = (header?: string) => new Request("https://example.invalid/api/cron/line-push", {
     method: "POST", headers: header ? { "x-cron-secret": header } : {},
   });
@@ -62,7 +73,7 @@ test("B-137 phase 0: cron auth rejects missing/wrong headers; response has count
   assert.equal((await POST(request(randomBytes(32).toString("hex")))).status, 401);
   const response = await POST(request(process.env.CRON_SECRET));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { claimed: 0, processed: 0, runnersSkipped: 5, runnersRun: 0 });
+  assert.deepEqual(await response.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 5, runnersRun: 0 });
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(http.mock.callCount(), 0);
 });
@@ -91,7 +102,10 @@ test("B137 resolver source never uses the legacy destination or logs raw IDs", a
   const sql = readFileSync("supabase/migrations/20261231140000_b137_line_recipient.sql", "utf8");
   assert.equal(/\bline_user_id\b/i.test(sql), false, "B137 migration does not read legacy destination");
   const cron = readFileSync(paths[3], "utf8");
-  assert.match(cron, /resolver: noRecipientResolver/, "B137 cron remains disconnected from recipient lookup");
+  // The route injects neither a transport nor a resolver: production defaults (selectLineTransport and the
+  // B-137 resolver) apply behind every gate in runLinePushes.
+  assert.match(cron, /runLinePushes\(\{ env: process\.env, origin: new URL\(request\.url\)\.origin \}\)/, "B137 cron uses production defaults");
+  assert.equal(/\b(transport|resolver)\s*:/.test(cron), false, "B137 cron injects no transport or resolver");
   assert.equal(/\bRAISE\b|\baudit_log\b/i.test(sql), false, "B137 SQL has no raw-ID audit or raised diagnostics");
 });
 

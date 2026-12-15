@@ -363,10 +363,13 @@ test("B137 missing and legacy-only rows always resolve null; OFF performs zero s
   assert.equal(run.claimed, 0, "B137 flags OFF zero claims");
   assert.equal(transport.calls.length, 0, "B137 flags OFF zero sends");
   const cron = readFileSync("src/app/api/cron/line-push/route.ts", "utf8");
-  assert.match(cron, /resolver: noRecipientResolver/, "B137 cron uses only the null resolver");
+  // CoS 12/15: the route uses the production resolver and transport, behind runLinePushes' gates.
+  assert.equal(/\b(transport|resolver)\s*:/.test(cron), false, "B137 cron injects no transport or resolver");
+  // Platform ON without LINE_LIVE_TRANSPORT and an explicit monthly limit: the guard is not ready.
   const onRun = await runLinePushes({ env, transport, resolver });
-  assert.equal(onRun.claimed, 0, "B137 activation pending zero claims");
-  assert.equal(transport.calls.length, 0, "B137 activation pending zero sends");
+  assert.equal(onRun.claimed, 0, "B137 guard not ready zero claims");
+  assert.ok(onRun.runners.every(r => "skipped" in r && r.skipped === "guard_not_ready"), "B137 guard not ready skips every runner");
+  assert.equal(transport.calls.length, 0, "B137 guard not ready zero sends");
 });
 
 test("B137 resolver rechecks current verification despite an inconsistent retained row", async () => {

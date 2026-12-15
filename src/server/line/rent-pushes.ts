@@ -21,7 +21,10 @@ export type LineRecipientResolver = (input: { orgId: string; channelId: string; 
 type Prepared = { liffMode?: LiffMode; state: string; reason: string | null; notification_id: string | null; channel_id: string | null;
  link_id: string | null; recipient_contact_id: string | null; kind: RentPushKind | null; locale: string | null; company: string | null;
  amount_minor: string | null; currency: string | null; due_date: string | null; liff_id: string | null; line_reason: string | null };
-export type RentPushResult = { claimId: string; outcome: "sent" | "fallback" | "suppressed" | "retry" | "busy" | "disabled" | "unavailable"; reason?: string };
+export type RentPushResult = { claimId: string; outcome: "sent" | "fallback" | "suppressed" | "retry" | "busy" | "disabled" | "unavailable" | "no_recipient"; reason?: string };
+/** B-137: `skipWithoutRecipient` (runLinePushes only) leaves a claim with no resolvable recipient
+ * untouched by the dispatcher: no reservation, no LINE call and no fallback row. Default callers are unchanged. */
+type DispatchOptions = { timeoutMs?: number; skipWithoutRecipient?: boolean };
 
 const ZERO = BigInt(0), HALF = BigInt(50), HUNDRED = BigInt(100);
 /** Exact minor-unit arithmetic with BigInt only (no floating point). */
@@ -82,12 +85,12 @@ async function terminal(orgId: string, claimId: string, transaction = svc) {
 
 /** Dispatches one claim. Reminder and recipient eligibility are rechecked first. */
 export async function dispatchRentPush(orgId: string, claimId: string, at: ReminderClock, transport: Pick<LineTransport, "push">,
- resolveRecipient: LineRecipientResolver, env: LineEnv = process.env, options: { timeoutMs?: number } = {}): Promise<RentPushResult> {
+ resolveRecipient: LineRecipientResolver, env: LineEnv = process.env, options: DispatchOptions = {}): Promise<RentPushResult> {
  return dispatchRentPushCore(orgId, claimId, at, transport, resolveRecipient, env, options, false);
 }
 
 async function dispatchRentPushCore(orgId: string, claimId: string, at: ReminderClock, transport: Pick<LineTransport, "push">,
- resolveRecipient: LineRecipientResolver, env: LineEnv, options: { timeoutMs?: number }, v3: boolean): Promise<RentPushResult> {
+ resolveRecipient: LineRecipientResolver, env: LineEnv, { skipWithoutRecipient, ...options }: DispatchOptions, v3: boolean): Promise<RentPushResult> {
  if (!readLineConfig(env).platformEnabled) return { claimId, outcome: "disabled" };
  const transaction = v3 ? handoffTransaction(env) : svc;
  if (v3) {
@@ -118,6 +121,12 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
   const address = p.link_id && p.recipient_contact_id
    ? await resolveRecipient({ orgId, channelId: p.channel_id, linkId: p.link_id, contactId: p.recipient_contact_id }).catch(() => null)
    : null;
+  if (!address && skipWithoutRecipient) {
+   // Only the existing claim resolver runs (it may age the claim out); never the dispatcher or a fallback.
+   const state = await terminal(orgId, claimId, transaction);
+   if (state === "sent" || state === "fallback" || state === "disabled" || state === "suppressed") return { claimId, outcome: state };
+   return { claimId, outcome: state === "claimed" ? "no_recipient" : "retry" };
+  }
   const result = await dispatchLinePush({ orgId, notificationId: p.notification_id, claimId, channelId: p.channel_id, persona: "tenant", entry: { liffId: p.liff_id, mode: p.liffMode ?? "legacy" },
    to: address?.to ?? "", identityPepper: address?.identityPepper ?? "", messages: [{ type: "text", text: rentPushMessage(p, orgId) }] },
   transport, env, { ...options, fallbackGateway: "b037", authorize: async c => {
@@ -161,7 +170,7 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
 
 /** Local worker entry: claim committed events, then dispatch open claims of enabled orgs. */
 export async function runLineRentPushes(at: ReminderClock, transport: Pick<LineTransport, "push">, resolveRecipient: LineRecipientResolver,
- env: LineEnv = process.env, options: { timeoutMs?: number; limit?: number } = {}) {
+ env: LineEnv = process.env, options: { timeoutMs?: number; limit?: number; skipWithoutRecipient?: boolean } = {}) {
  if (!readLineConfig(env).platformEnabled) return { claimed: 0, results: [] as RentPushResult[] };
  const now = clockOrNull(at);
  if (!now) return { claimed: 0, results: [] as RentPushResult[] };
@@ -170,7 +179,7 @@ export async function runLineRentPushes(at: ReminderClock, transport: Pick<LineT
   "SELECT org_id::text,claim_id::text FROM app.b037_open($1,$2)", [now().toISOString(), limitOf(options.limit)])).rows);
  const results: RentPushResult[] = [];
  for (const item of open) {
-  try { results.push(await dispatchRentPush(item.org_id, item.claim_id, now, transport, resolveRecipient, env, { timeoutMs: options.timeoutMs })); }
+  try { results.push(await dispatchRentPush(item.org_id, item.claim_id, now, transport, resolveRecipient, env, { timeoutMs: options.timeoutMs, skipWithoutRecipient: options.skipWithoutRecipient })); }
   // Never log provider addresses or message text; the durable claim is retried next run.
   catch { console.error("b037_dispatch_retry_pending"); results.push({ claimId: item.claim_id, outcome: "retry" }); }
  }
