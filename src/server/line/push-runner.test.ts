@@ -99,7 +99,7 @@ test("B137 resolver source never uses the legacy destination or logs raw IDs", a
   assert.equal(/\b(console|logger|logServerError|audit_log)\b/.test(resolver), false, "B137 recipient module has no logging path");
   const cipher = readFileSync("src/server/line/recipient-crypto.ts", "utf8");
   assert.equal(/\b(console|logger|logServerError|audit_log)\b/.test(cipher), false, "B137 cipher has no logging path");
-  const sql = readFileSync("supabase/migrations/20261231140000_b137_line_recipient.sql", "utf8");
+  const sql = readFileSync("supabase/migrations/20261231180000_b137_line_recipient.sql", "utf8");
   assert.equal(/\bline_user_id\b/i.test(sql), false, "B137 migration does not read legacy destination");
   const cron = readFileSync(paths[3], "utf8");
   // The route injects neither a transport nor a resolver: production defaults (selectLineTransport and the
