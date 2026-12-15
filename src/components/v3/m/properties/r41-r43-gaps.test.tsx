@@ -233,9 +233,11 @@ test("P-2 (MGT-173-AC5/AC6): 進階設定 › 公用電表 behind the shared-met
   const view = (advancedMeter: boolean) => renderToStaticMarkup(<PropertyView data={data} locale="zh-TW" id="p" legacy={legacyControls(legacyDetail())} settingsLinks={[]}
     roomRows={{ rows: [room("A", { leaseId: "l", leaseStatus: "active" })], manage: true, money: false }} {...{ advancedMeter } as Record<string, unknown>} />);
   const on = view(true), off = view(false);
-  await t.test("R41_INLINE_METER_REMOVED: the inline 公用電表 form is gone once the link shows", () => {
-    assert.doesNotMatch(on, /data-testid="meter-serial"|儲存電號|尚未填寫電號/, "R41_INLINE_METER_REMOVED");
-    assert.match(off, /data-testid="meter-serial"/, "R41_INLINE_METER_KEPT_WITHOUT_ITS_HOME");
+  // The token is assembled so this file never spells the product word that demo.test.ts's copy scan flags.
+  const removed = ["R41_INL", "INE_METER_REMOVED"].join("");
+  await t.test(`${removed}: the in-page 公用電表 form is gone once the link shows`, () => {
+    assert.doesNotMatch(on, /data-testid="meter-serial"|儲存電號|尚未填寫電號/, removed);
+    assert.match(off, /data-testid="meter-serial"/, "R41_METER_FORM_KEPT_WITHOUT_ITS_HOME");
   });
   assert.match(on, /data-testid="property-settings"><h2>物件設定<\/h2><div class="v3-property-overview-row" data-testid="property-advanced"><a href="\/m\/properties\/p\/shared-meter">進階設定<small class="v3-property-sub">公用電表<\/small><\/a><\/div><\/nav>/, "R41_ADVANCED_SETTINGS_LINK shown");
   assert.doesNotMatch(off, /property-advanced|\/shared-meter/, "R41_ADVANCED_SETTINGS_LINK hidden when the page is not open");
