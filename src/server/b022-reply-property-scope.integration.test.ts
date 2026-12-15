@@ -17,7 +17,7 @@ let db: Client;
 
 test.before(async () => {
   clone = await cloneTestDatabase();
-  db = new Client({ connectionString: clone.url });
+  db = new Client({ connectionString: clone.url, statement_timeout: 60000 });
   await db.connect();
   for (const key of ["owner_net_ledger", "owner_receipt_title", "owner_report_replies"]) {
     await db.query(`INSERT INTO platform_settings(key,value)
