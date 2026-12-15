@@ -157,6 +157,45 @@ BEGIN
 END $stmt_v1b$;
 SQL
 
+# OWN-03 / B-022: only the original gateways can execute as authenticated.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $b022_property_scope$
+DECLARE
+  entry record;
+  fn pg_proc;
+  r text;
+  portal_role oid := 'authenticated'::regrole;
+BEGIN
+  FOR entry IN SELECT * FROM (VALUES
+    ('app.statement_document(uuid,text,uuid,text,uuid)', true, 's', 'pg_catalog, pg_temp', true),
+    ('app.statement_document_scope(public.owner_statements,app.b014_statement_versions)', false, 's', 'pg_catalog, pg_temp', false),
+    ('app.statement_owner_has_property_scope(uuid,uuid,uuid,date,uuid[],uuid[])', false, 's', 'pg_catalog, pg_temp', false),
+    ('app.statement_reply_actor_matches(uuid,uuid)', false, 's', 'pg_catalog, pg_temp', false),
+    ('app.b022_reply_statement(uuid,boolean)', true, 's', 'pg_catalog, public, app', false),
+    ('app.b022_record_report_reply(uuid,uuid,uuid,text,text)', true, 'v', 'pg_catalog, public, app', true),
+    ('app.b022_report_reply_context(uuid)', true, 's', 'pg_catalog, public, app', true)
+  ) AS signatures(sig, definer, volatility, search_path, portal_execute) LOOP
+    SELECT * INTO STRICT fn FROM pg_proc WHERE oid=entry.sig::regprocedure;
+    IF fn.proowner<>'postgres'::regrole OR fn.prosecdef<>entry.definer
+       OR fn.provolatile<>entry.volatility::"char"
+       OR fn.proconfig IS DISTINCT FROM ARRAY['search_path='||entry.search_path]
+       OR EXISTS (
+         SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+         WHERE a.grantee<>fn.proowner AND a.privilege_type='EXECUTE'
+           AND (a.grantee<>portal_role OR NOT entry.portal_execute OR a.is_grantable)
+       ) THEN
+      RAISE EXCEPTION 'B-022 property scope function ACL/config: %',entry.sig;
+    END IF;
+    FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+      IF has_function_privilege(r,fn.oid,'EXECUTE') IS DISTINCT FROM
+         (r='authenticated' AND entry.portal_execute) THEN
+        RAISE EXCEPTION 'B-022 property scope unexpected EXECUTE: % %',r,entry.sig;
+      END IF;
+    END LOOP;
+  END LOOP;
+END $b022_property_scope$;
+SQL
+
 # MGT-172: only scoped, service-only join projections; no public or portal execution.
 psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
 DO $mgt172$

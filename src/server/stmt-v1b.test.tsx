@@ -177,8 +177,8 @@ test("V1B-R3 / MGT-27: batch reads isolate denied, incomplete and malformed docu
 });
 
 test("V1B-R4 / MGT-27: only the history projection consults the ledger flag", () => {
-  const sql = readFileSync("supabase/migrations/20261231130000_stmt_v1b_version_details.sql", "utf8");
-  const reader = sql.split("CREATE FUNCTION app.statement_document(")[1].split("END $$;")[0];
+  const sql = readFileSync("supabase/migrations/20261231150000_b022_reply_property_scope.sql", "utf8");
+  const reader = sql.split("CREATE OR REPLACE FUNCTION app.statement_document(")[1].split("END $$;")[0];
   const [before, history] = reader.split("IF p_mode='history' THEN");
   assert.equal(before.includes("app.b014_flag_on"), false, "current documents must not consult the ledger flag");
   assert.equal(reader.match(/app\.b014_flag_on\(/g)?.length, 1);

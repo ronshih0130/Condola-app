@@ -9,6 +9,56 @@ function read(path: string) {
   return readFileSync(path, "utf8");
 }
 
+test("OWN-03: B-022 property scope preserves gateway signatures and keeps shared helpers private", () => {
+  const sql = read("supabase/migrations/20261231150000_b022_reply_property_scope.sql");
+  const previousReader = read("supabase/migrations/20261231130000_stmt_v1b_version_details.sql");
+  const previousReplies = read("supabase/migrations/20261106040000_b022_owner_title_report_replies.sql");
+  const probe = read("scripts/check-function-privileges.sh");
+  const helpers = [
+    "statement_document_scope(public.owner_statements,app.b014_statement_versions)",
+    "statement_owner_has_property_scope(uuid,uuid,uuid,date,uuid[],uuid[])",
+    "statement_reply_actor_matches(uuid,uuid)",
+  ];
+  const gateways = [
+    ["statement_document", "uuid,text,uuid,text,uuid", previousReader, true],
+    ["b022_reply_statement", "uuid,boolean", previousReplies, false],
+    ["b022_record_report_reply", "uuid,uuid,uuid,text,text", previousReplies, true],
+    ["b022_report_reply_context", "uuid", previousReplies, true],
+  ] as const;
+  function definition(source: string, name: string) {
+    const start = source.indexOf(`FUNCTION app.${name}(`);
+    assert.ok(start >= 0, name);
+    return source.slice(start, source.indexOf("END $$;", start));
+  }
+  assert.deepEqual([...sql.matchAll(/CREATE OR REPLACE FUNCTION app\.(\w+)/g)].map(match => match[1]),
+    gateways.map(([name]) => name));
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(match => match[1]),
+    helpers.map(signature => signature.split("(")[0]));
+  assert.doesNotMatch(sql, /\b(?:GRANT|OWNER TO|DROP FUNCTION)\b/i);
+  for (const signature of helpers) {
+    assert.ok(sql.includes(`REVOKE ALL ON FUNCTION app.${signature}\n  FROM PUBLIC, anon, authenticated, service_role;`));
+    assert.match(definition(sql, signature.split("(")[0]),
+      /STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp/);
+    assert.ok(probe.includes(`('app.${signature}', false, 's', 'pg_catalog, pg_temp', false)`));
+  }
+  for (const [name, args, previous, portalExecute] of gateways) {
+    assert.equal(definition(sql, name).split("AS $$")[0], definition(previous, name).split("AS $$")[0]);
+    const volatility = name === "b022_record_report_reply" ? "v" : "s";
+    const searchPath = name === "statement_document" ? "pg_catalog, pg_temp" : "pg_catalog, public, app";
+    assert.ok(probe.includes(`('app.${name}(${args})', true, '${volatility}', '${searchPath}', ${portalExecute})`));
+  }
+  const reader = definition(sql, "statement_document");
+  const context = definition(sql, "b022_report_reply_context");
+  const writer = definition(sql, "b022_record_report_reply");
+  for (const body of [reader, context, writer]) {
+    assert.match(body, /app\.statement_document_scope\(/);
+    assert.match(body, /app\.statement_owner_has_property_scope\(/);
+  }
+  assert.match(writer, /prior\.property_scope_admitted IS TRUE THEN RETURN prior\.id/);
+  assert.match(writer, /FOR SHARE OF po,c[\s\S]+INSERT INTO app\.b022_report_replies[^;]+WHERE app\.statement_owner_has_property_scope\([^;]+scope\.properties,locked_links\)/);
+  assert.match(sql, /SET LOCAL lock_timeout = '5s'/);
+});
+
 test("CALC-S1 / MGT-62: private history has just one staff-scoped, current-version reader", () => {
   const sql = read("supabase/migrations/20261231100000_calc_s1_statement_offsets.sql");
   assert.match(sql, /ALTER TABLE app\.owner_statement_offsets ENABLE ROW LEVEL SECURITY/);

@@ -82,6 +82,8 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // B-022 property scope: one transaction-local authenticated role for disposable DB reply checks.
+  "src/server/b022-reply-property-scope.integration.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   // Spec-Change: CALC-S1 / MGT-62. Only the fixed local role pair around the
   // admitted offset insert, and anon/authenticated/anon in disposable DB probes.
   "src/server/statement-offset-history.ts": "9492786ff92dcb275485b728f5437e3790a400899e2966dcf21de06220da0ec2",
