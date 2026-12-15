@@ -1,6 +1,7 @@
 /** Audit R-2 (prop-audit-1214 §5): the room/unit page's 屋主 select must
  * preselect the property's current owner even after that owner contact was
  * archived, stay firm-scoped, and an unchanged save must not change the owner.
+ * The property edit page (/m/properties/{id}/edit) shares the same select and save rule.
  * Disposable DB only. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -9,8 +10,8 @@ import test from "node:test";
 import { Client } from "pg";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { updateSpace, type SpaceInput } from "./portfolio";
-import { listOwners, spaceEditor } from "./queries";
+import { updateProperty, updateSpace, type SpaceInput } from "./portfolio";
+import { listOwners, propertyEditor, spaceEditor } from "./queries";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
@@ -102,4 +103,45 @@ test("R2 room/unit owner select keeps the property's archived current owner and 
     assert.match(readFileSync(page, "utf8"), /listOwners\(session, space\.propertyId\)/,
       `R2_ROOM_OWNER_NOT_PRESELECTED: ${page} loads owners without the property`);
   }
+
+  // The property edit page (/m/properties/{id}/edit) has the same select and save.
+  const editor = await propertyEditor(session, prop);
+  assert.ok(editor, "property editor");
+  assert.equal(editor.owner_contact_id, current, "property editor reads the primary owner");
+  const propertyOptions = await listOwners(session, prop);
+  assert.ok(propertyOptions.some((option) => option.id === current),
+    "R2_PROPERTY_OWNER_NOT_PRESELECTED: property owner options lack the current owner");
+  assert.ok(!propertyOptions.some((option) => option.id === foreign || option.id === otherArchived), "R2_PROPERTY_OWNER_SCOPE");
+  assert.match(readFileSync("src/app/m/properties/[id]/edit/page.tsx", "utf8"), /listOwners\(session, id\)/,
+    "R2_PROPERTY_OWNER_NOT_PRESELECTED: property edit page loads owners without the property");
+  const propertyInput = { name: `R2 property ${tag}`, city: "", district: "", street: "R2 street", ownerContactId: current,
+    electricity: { serial: "", split: "", bill: "", usage: "", rate: "" } };
+  await assert.doesNotReject(() => updateProperty(session, prop, propertyInput), "R2_PROPERTY_OWNER_UNCHANGED_SAVE_REJECTED");
+  assert.deepEqual(await links(prop), before, "R2_PROPERTY_OWNER_SAVE_CHANGED");
+  for (const bad of [foreign, otherArchived]) {
+    await assert.rejects(() => updateProperty(session, prop, { ...propertyInput, ownerContactId: bad }),
+      (error) => error instanceof FlowError && error.key === "errors.required");
+  }
+  assert.deepEqual(await links(prop), before, "R2_PROPERTY_OWNER_FOREIGN_WRITE");
+});
+
+test("R2 choosing a new active owner still links it (space adds a link; property makes it primary)", async () => {
+  const tag = randomUUID().slice(0, 8);
+  const prop = await property(ORG_ID, `R2 positive ${tag}`);
+  const first = await owner(ORG_ID, `R2 first owner ${tag}`);
+  await link(ORG_ID, prop, first);
+  const whole = await id(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'W1','whole_unit') RETURNING id::text`, [ORG_ID, prop]);
+  const second = await owner(ORG_ID, `R2 second owner ${tag}`);
+  const third = await owner(ORG_ID, `R2 third owner ${tag}`);
+  const input: SpaceInput = { propertyId: prop, ownerContactId: second, kind: "whole_unit", floor: "W1", roomLabel: "", roomType: "",
+    area: null, rentMajor: 100, electricityMethod: "shared", ratePerKwh: null, rateCapReason: "", taipowerKwh: null,
+    taipowerAmountMajor: null, notes: "" };
+  await updateSpace(session, "whole_unit", whole, input);
+  const expectSpace = [{ owner: first, primary: true }, { owner: second, primary: false }].sort((a, b) => (a.owner < b.owner ? -1 : 1));
+  assert.deepEqual(await links(prop), expectSpace, "R2_NEW_OWNER_SPACE_LINK_MISSING");
+  await updateProperty(session, prop, { name: `R2 positive ${tag}`, city: "", district: "", street: "R2 street", ownerContactId: third,
+    electricity: { serial: "", split: "", bill: "", usage: "", rate: "" } });
+  const expectProperty = [{ owner: first, primary: false }, { owner: second, primary: false }, { owner: third, primary: true }]
+    .sort((a, b) => (a.owner < b.owner ? -1 : 1));
+  assert.deepEqual(await links(prop), expectProperty, "R2_NEW_OWNER_PROPERTY_PRIMARY_MISSING");
 });

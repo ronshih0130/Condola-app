@@ -26,7 +26,7 @@ export default async function EditPropertyPage({
   const archivedView = await archiveView(session,{kind:"property",id});
   if (archivedView.state !== "ready") notFound();
   if (archivedView.observed.archivedAtUtc || archivedView.observed.inherited.length) redirect(`/m/archive/property/${id}`);
-  const [property, owners] = await Promise.all([propertyEditor(session, id), listOwners(session)]);
+  const [property, owners] = await Promise.all([propertyEditor(session, id), listOwners(session, id)]);
   if (!property) notFound();
   const address = property.address ?? {};
   const street = address.street || address.line || "";
