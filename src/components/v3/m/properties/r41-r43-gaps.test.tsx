@@ -227,16 +227,18 @@ test("C-2: a carried-in room skips the room step and shows the room read only; a
   assert.ok(host.includes("roomFixed={Boolean(params.roomId) && await brandV3EnabledForOrg(session.orgId)}"), "C2_HOST");
 });
 
-test("P-2 (MGT-173-AC5/AC6): 進階設定 › 公用電表 behind the shared-meter gate; the inline 公用電表 form leaves R41 with it", async () => {
+test("P-2 (MGT-173-AC5/AC6): 進階設定 › 公用電表 behind the shared-meter gate; the inline 公用電表 form leaves R41 with it", async t => {
   const rows = [facts("A")];
   const data: PropertyReady = { state: "ready", id: "p", name: "Sample", archived: false, canInvite: true, rows, ...propertyTotals(rows), ownerContactId: "owner-1", ownerName: "Owner One" };
   const view = (advancedMeter: boolean) => renderToStaticMarkup(<PropertyView data={data} locale="zh-TW" id="p" legacy={legacyControls(legacyDetail())} settingsLinks={[]}
     roomRows={{ rows: [room("A", { leaseId: "l", leaseStatus: "active" })], manage: true, money: false }} {...{ advancedMeter } as Record<string, unknown>} />);
   const on = view(true), off = view(false);
+  await t.test("R41_INLINE_METER_REMOVED: the inline 公用電表 form is gone once the link shows", () => {
+    assert.doesNotMatch(on, /data-testid="meter-serial"|儲存電號|尚未填寫電號/, "R41_INLINE_METER_REMOVED");
+    assert.match(off, /data-testid="meter-serial"/, "R41_INLINE_METER_KEPT_WITHOUT_ITS_HOME");
+  });
   assert.match(on, /data-testid="property-settings"><h2>物件設定<\/h2><div class="v3-property-overview-row" data-testid="property-advanced"><a href="\/m\/properties\/p\/shared-meter">進階設定<small class="v3-property-sub">公用電表<\/small><\/a><\/div><\/nav>/, "R41_ADVANCED_SETTINGS_LINK shown");
   assert.doesNotMatch(off, /property-advanced|\/shared-meter/, "R41_ADVANCED_SETTINGS_LINK hidden when the page is not open");
-  assert.doesNotMatch(on, /data-testid="meter-serial"|儲存電號|尚未填寫電號/, "R41_INLINE_METER_REMOVED");
-  assert.match(off, /data-testid="meter-serial"/, "R41_INLINE_METER_KEPT_WITHOUT_ITS_HOME");
   assert.match(on, /name="canView"/, "the owner-phone checkbox is not part of this change");
   // The same admission as the shared-meter page: brand_v3 + shared_meter + native admin/manager.
   const { sharedMeterEntryVisible } = await import("../../../../server/b109-shared-meter");
