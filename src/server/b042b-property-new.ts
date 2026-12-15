@@ -154,7 +154,32 @@ async function applyOwner(client: Client, session: Session, propertyId: string, 
     await savePortalInviteSecret(client, invite.id, token);
   }
   await ensureOwner(client, session.orgId, propertyId, ownerId);
+  await makePrimaryOwner(client, session.orgId, propertyId, ownerId);
   await linkDefaultAgreement(client, session.orgId, ownerId, propertyId, currency);
+}
+
+/** Step 2 runs only while the property has no current owner (currentOwner), so any primary link left is archived or
+ * ended: the choice becomes the one current primary owner and 「補屋主」 clears. Legacy ensureOwner is unchanged. */
+async function makePrimaryOwner(client: Client, orgId: string, propertyId: string, ownerId: string) {
+  await client.query(
+    `UPDATE property_owners SET is_primary = false
+      WHERE org_id = $1 AND property_id = $2 AND is_primary AND owner_contact_id <> $3`,
+    [orgId, propertyId, ownerId],
+  );
+  const current = await client.query(
+    `UPDATE property_owners SET is_primary = true
+      WHERE org_id = $1 AND property_id = $2 AND owner_contact_id = $3
+        AND effective_from <= current_date AND (effective_to IS NULL OR effective_to >= current_date)`,
+    [orgId, propertyId, ownerId],
+  );
+  if (current.rowCount) return;
+  // The only link to this owner has ended (or starts later): add a link that starts today.
+  await client.query(
+    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
+     VALUES ($1, $2, $3, true)
+     ON CONFLICT (property_id, owner_contact_id, effective_from) DO UPDATE SET is_primary = true, effective_to = NULL`,
+    [orgId, propertyId, ownerId],
+  );
 }
 
 export async function createPropertyV3(session: Session, raw: B042bInput): Promise<B042bCreated> {

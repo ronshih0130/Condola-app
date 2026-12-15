@@ -8,6 +8,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createPropertyV3, type B042bInput } from "./b042b-property-new";
+import { updateSpace, type SpaceInput } from "./portfolio";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -132,6 +133,67 @@ test("B042B_ROLES_AND_INPUT: accountants are refused; a missing rental mode or b
   await assert.rejects(createPropertyV3(admin, input({ name, rentalMode: "" })), /errors\.required/, "B042B_ROLES_AND_INPUT mode");
   await assert.rejects(createPropertyV3(admin, input({ name, rentalMode: "by_room", rooms: [] })), /errors\.required/, "B042B_ROLES_AND_INPUT rooms");
   await assert.rejects(createPropertyV3(admin, input({ name, rentalMode: "by_room", rooms: Array.from({ length: 31 }, (_, i) => `R${i}`) })), /errors\.required/);
-  await assert.rejects(createPropertyV3(admin, input({ name: "", existingPropertyId: randomUUID() })), /errors\.notFound/, "B042B_ROLES_AND_INPUT foreign property");
+  // A real other-org property and a real archived property of this org are both 404s for an added 戶.
+  const foreign = (await db.query<{ id: string }>(`SELECT id::text FROM properties WHERE org_id=$1 AND archived_at IS NULL ORDER BY created_at LIMIT 1`, [ORG2_ID])).rows[0];
+  assert.ok(foreign, "B042B_ROLES_AND_INPUT seed has an other-org property");
+  const archived = await createPropertyV3(admin, input());
+  await db.query(`UPDATE properties SET archived_at=now() WHERE id=$1`, [archived.propertyId]);
+  for (const id of [foreign.id, archived.propertyId]) {
+    const before = await count(`SELECT count(*) AS n FROM units WHERE property_id=$1`, [id]);
+    await assert.rejects(createPropertyV3(admin, input({ name: "", existingPropertyId: id })), /errors\.notFound/, "B042B_ROLES_AND_INPUT foreign or archived property");
+    assert.equal(await count(`SELECT count(*) AS n FROM units WHERE property_id=$1`, [id]), before, "B042B_ROLES_AND_INPUT no 戶 added");
+  }
   assert.equal(await count(`SELECT count(*) AS n FROM properties WHERE name=$1`, [name]), 0, "B042B_ROLES_AND_INPUT nothing written");
+});
+
+test("B042B_OWNER_BECOMES_PRIMARY: when the old primary owner is archived or ended, the step-2 choice becomes the primary owner", async () => {
+  for (const retire of ["archive", "end"] as const) {
+    const oldOwner = await ownerContact(ORG_ID);
+    const made = await createPropertyV3(admin, input({ owner: { mode: "existing", id: oldOwner } }));
+    if (retire === "archive") await db.query(`UPDATE contacts SET archived_at=now() WHERE id=$1`, [oldOwner]);
+    else await db.query(`UPDATE property_owners SET effective_from=current_date-10, effective_to=current_date-1 WHERE property_id=$1`, [made.propertyId]);
+    const chosen = await ownerContact(ORG_ID);
+    await createPropertyV3(admin, input({ name: "", existingPropertyId: made.propertyId, owner: { mode: "existing", id: chosen } }));
+    const current = (await db.query<{ id: string }>(
+      `SELECT owner_contact_id::text AS id FROM property_owners
+        WHERE property_id=$1 AND is_primary AND effective_from<=current_date AND (effective_to IS NULL OR effective_to>=current_date)`, [made.propertyId])).rows;
+    assert.deepEqual(current, [{ id: chosen }], `B042B_OWNER_BECOMES_PRIMARY (${retire})`);
+    assert.equal(await count(`SELECT count(*) AS n FROM property_owners WHERE property_id=$1 AND is_primary`, [made.propertyId]), 1, `B042B_OWNER_BECOMES_PRIMARY one primary (${retire})`);
+  }
+});
+
+const roomEdit = async (roomId: string, over: Partial<SpaceInput>) => {
+  const row = (await db.query<{ property_id: string; floor: string; label: string }>(
+    `SELECT u.property_id::text, u.label AS floor, r.label FROM rooms r JOIN units u ON u.id=r.unit_id WHERE r.id=$1`, [roomId])).rows[0];
+  const base: SpaceInput = { propertyId: row.property_id, ownerContactId: "", kind: "room", floor: row.floor, roomLabel: row.label, roomType: "",
+    area: null, rentMajor: 9000, electricityMethod: "submeter", ratePerKwh: null, rateCapReason: "", taipowerKwh: null, taipowerAmountMajor: null, notes: "" };
+  return updateSpace(admin, "room", roomId, { ...base, ...over });
+};
+const roomOf = async (propertyId: string) => (await db.query<{ id: string; room_type: string; base_rent_minor: string }>(
+  `SELECT r.id::text, r.room_type::text, r.base_rent_minor::text FROM rooms r JOIN units u ON u.id=r.unit_id WHERE u.property_id=$1 ORDER BY r.label LIMIT 1`, [propertyId])).rows[0];
+
+test("B042B_EDIT_KEEPS_EMPTY: a rent-only edit of a B-042b room saves and leaves 房型 and 屋主 empty", async () => {
+  const made = await createPropertyV3(admin, input({ rentalMode: "by_room", rooms: ["房間 A"], owner: { mode: "skip" } }));
+  const room = await roomOf(made.propertyId);
+  await roomEdit(room.id, { rentMajor: 12000 });
+  const after = await roomOf(made.propertyId);
+  assert.deepEqual([after.room_type, after.base_rent_minor !== room.base_rent_minor], ["unspecified", true], "B042B_EDIT_KEEPS_EMPTY");
+  assert.deepEqual(await owners(made.propertyId), [], "B042B_EDIT_KEEPS_EMPTY no owner linked");
+  // Picking values still works and is validated as today.
+  await assert.rejects(roomEdit(room.id, { roomType: "palace" }), /errors\.required/, "B042B_EDIT_KEEPS_EMPTY a picked 房型 is validated");
+  await roomEdit(room.id, { roomType: "suite" });
+  assert.equal((await roomOf(made.propertyId)).room_type, "suite", "B042B_EDIT_KEEPS_EMPTY picked 房型 saved");
+});
+
+test("B042B_EDIT_LEGACY_STILL_REQUIRED: a room with a 房型, or a property with an owner, cannot be blanked on edit", async () => {
+  const ownerId = await ownerContact(ORG_ID);
+  const made = await createPropertyV3(admin, input({ rentalMode: "by_room", rooms: ["房間 A"], owner: { mode: "existing", id: ownerId } }));
+  const room = await roomOf(made.propertyId);
+  await db.query(`UPDATE rooms SET room_type='shared_bath' WHERE id=$1`, [room.id]);
+  await assert.rejects(roomEdit(room.id, { ownerContactId: ownerId, roomType: "" }), /errors\.required/, "B042B_EDIT_LEGACY_STILL_REQUIRED 房型");
+  await assert.rejects(roomEdit(room.id, { ownerContactId: ownerId, roomType: "unspecified" }), /errors\.required/, "B042B_EDIT_LEGACY_STILL_REQUIRED explicit unspecified");
+  await assert.rejects(roomEdit(room.id, { ownerContactId: "", roomType: "shared_bath" }), /errors\.required/, "B042B_EDIT_LEGACY_STILL_REQUIRED 屋主");
+  const after = await roomOf(made.propertyId);
+  assert.deepEqual([after.room_type, after.base_rent_minor], ["shared_bath", room.base_rent_minor], "B042B_EDIT_LEGACY_STILL_REQUIRED nothing written");
+  assert.deepEqual(await owners(made.propertyId), [{ id: ownerId, is_primary: true }]);
 });

@@ -73,6 +73,8 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
   const roomCount = rentalMode === "by_room" ? rooms.length : 0;
   const shownUnit = rentalMode ? b042bUnitLabel(unitLabel, rentalMode, propertyName) : unitLabel.trim();
   const locked = saving;
+  // u-new-err: the top summary names the missing required fields (物件名稱, 出租方式) in form order.
+  const missing: string[] = [...(errors.name ? [c.name] : []), ...(errors.rentalMode ? [c.rentalMode] : [])];
 
   function stepOne() {
     const found = b042bStepOneErrors({ name, existingPropertyId: picked?.id ?? null, unitLabel, rentalMode, roomCount: rooms.length, rooms });
@@ -133,6 +135,8 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
           {failed && <Notice tone="danger" live="assertive" data-testid="b042b-save-fail"
             actions={<Button variant="text" onClick={() => void send(last.current)} data-testid="b042b-retry">{c.retry}</Button>}>{c.failed}</Notice>}
           {step === 1 ? <>
+            {missing.length > 0 && <Notice tone="danger" data-testid="b042b-error-summary">
+              {fill(c.missingSummary, { n: String(missing.length), 欄位: missing.join("、") })}</Notice>}
             <div className="v3-property-new-combo">
               <Field id="b042b-name" label={c.name} mark={kitCopy.required} help={c.nameHelp} locked={locked}
                 error={errors.name ? errorText(t, "errors.required") : undefined}

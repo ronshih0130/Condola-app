@@ -58,6 +58,7 @@ test("B-042b 新增物件 mounted: step 1 validation, rooms, owner step, saving,
   await page.fill("#b042b-name", "民生東路三段 25 號");
   await page.click('[data-testid="b042b-next"]');
   assert.equal(await page.textContent('[data-testid="b042b-mode-error"]'), "請選擇一種出租方式。", "B042B_NEW_FLOW_V3 mode error");
+  assert.equal(await page.textContent('[data-testid="b042b-error-summary"]'), "還有 1 個欄位要填：出租方式。", "B042B_ERROR_SUMMARY u-new-err verbatim");
   assert.equal(await focused(), "b042b-mode-error", "B042B_NEW_FLOW_V3 focus on the first error");
   assert.equal(await page.getAttribute("#b042b-unit", "aria-invalid"), null);
   assert.deepEqual(await calls(), [], "B042B_NEW_FLOW_V3 no request while step 1 is invalid");
@@ -66,12 +67,14 @@ test("B-042b 新增物件 mounted: step 1 validation, rooms, owner step, saving,
   await page.click('[data-testid="b042b-next"]');
   assert.equal(await page.getAttribute("#b042b-name", "aria-invalid"), "true");
   assert.equal(await focused(), "b042b-name");
+  assert.equal(await page.textContent('[data-testid="b042b-error-summary"]'), "還有 2 個欄位要填：物件名稱、出租方式。", "B042B_ERROR_SUMMARY two fields");
   await page.fill("#b042b-name", "民生東路三段 25 號");
   await page.fill("#b042b-unit", "3F");
 
   // u-new-rooms: 分房 → 房間數 with chips 房間 A…; 5 rooms; rename one chip; 「將建立」 shows 5 間.
   await page.click('[data-kit-field="b042b-mode"] [data-value="by_room"]');
   assert.equal(await page.locator('[data-testid="b042b-mode-error"]').count(), 0);
+  assert.equal(await page.locator('[data-testid="b042b-error-summary"]').count(), 0, "B042B_ERROR_SUMMARY clears once filled");
   for (let i = 0; i < 4; i += 1) await page.click('button[aria-label="增加房間數"]');
   assert.deepEqual(await page.locator('[data-testid="b042b-room-chips"] input').evaluateAll(els => els.map(e => (e as HTMLInputElement).value)),
     ["房間 A", "房間 B", "房間 C", "房間 D", "房間 E"], "B042B_NEW_FLOW_V3 chips");

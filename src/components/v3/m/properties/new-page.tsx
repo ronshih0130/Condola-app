@@ -21,7 +21,8 @@ export async function PropertyNewV3Page({ session }: { session: Session }) {
     {/* eslint-disable-next-line @next/next/no-css-tags */}
     <link rel="stylesheet" href="/brand/v3/property-new.css" />
     <Link className="v3-property-new-back" href="/m/properties">{t("s_e03a6ec")}</Link>
-    <h1>{propertyNewCopy.stepLead}</h1>
+    <h1>{t("s_aed91da")}</h1>
+    <p className="v3-property-new-lead">{propertyNewCopy.stepLead}</p>
     <PropertyNewFlow owners={owners} properties={properties} submit={actionCreatePropertyV3} />
   </section>;
 }

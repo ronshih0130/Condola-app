@@ -123,3 +123,23 @@ test("B042B_LANDS_R41_TOAST: ?created=v3 shows 「已建立 {物件}」 on the p
   // R41 (MGT-173 overview) renders the same toast once the room_invite_v1 decoupling lands (feat/mac/r41-brand-v3-gate).
   assert.match(read("src/components/v3/m/properties/overview.tsx"), /query\.created==="v3" && <PropertyCreatedToast name=\{displaySampleName\(data\.name\)\}\/>/, "B042B_LANDS_R41_TOAST overview");
 });
+
+test("B042B_PAGE_TITLE: the 3.0 page title is 「新增物件」 with the lead sentence below it; non-admin/manager go to noperm", async () => {
+  const Flow = () => null;
+  const redirects: string[] = [];
+  const mocks = {
+    "next/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
+    "next/navigation": { redirect: (href: string) => { redirects.push(href); throw new Error("NEXT_REDIRECT"); } },
+    "../../../../i18n": { makeT: () => (key: string) => ({ s_aed91da: "新增物件", s_e03a6ec: "物件" } as Record<string, string>)[key] ?? key },
+    "../../../../i18n/lanes/brand-v3-property-new": { propertyNewCopy },
+    "../../../../server/b042b-actions": { actionCreatePropertyV3: async () => ({ ok: false, error: "errors.generic" }) },
+    "../../../../server/b042b-property-new": { listB042bPropertyChoices: async () => [] },
+    "../../../../server/queries": { listOwners: async () => [] },
+    "./new-flow": { PropertyNewFlow: Flow },
+  };
+  const Page = compile("src/components/v3/m/properties/new-page.tsx", mocks).PropertyNewV3Page as (p: { session: unknown }) => Promise<React.ReactElement>;
+  const html = renderToStaticMarkup(await Page({ session: { role: "manager", locale: "zh-TW" } }));
+  assert.match(html, /<h1>新增物件<\/h1><p class="v3-property-new-lead">先填物件名稱和出租方式，其他之後再補。<\/p>/, "B042B_PAGE_TITLE");
+  await assert.rejects(Page({ session: { role: "accountant", locale: "zh-TW" } }), /NEXT_REDIRECT/);
+  assert.deepEqual(redirects, ["/m/noperm?need=props.edit"], "B042B_PAGE_TITLE noperm");
+});

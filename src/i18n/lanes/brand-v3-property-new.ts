@@ -25,6 +25,8 @@ export const propertyNewCopy = {
   byRoom: "分房出租",
   byRoomDescription: "套房、雅房，一戶分成多間各自招租",
   rentalModeError: "請選擇一種出租方式。",
+  // u-new-err top summary, verbatim 「還有 1 個欄位要填：出租方式。」; {n} and {欄位} fill the same sentence for 物件名稱.
+  missingSummary: "還有 {n} 個欄位要填：{欄位}。",
   roomCount: "房間數",
   roomRange: "1–30 間",
   roomHelp: "房號可之後再改；房型（套房／雅房）不必現在填。",
