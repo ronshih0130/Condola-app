@@ -112,6 +112,14 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
  if (p.state === "sent") return { claimId, outcome: "sent" };
  if (p.state === "fallback") return { claimId, outcome: "fallback", reason: p.reason ?? undefined };
  if (!p.channel_id || !p.notification_id) return { claimId, outcome: "unavailable" };
+ // B-137 runner: no LINE recipient (unbound/unfollowed/opted out, or unresolvable) leaves the claim open.
+ // Only the read-mostly claim resolver runs; never b037_push_fallback, the dispatcher or an Email path.
+ const skipNoRecipient = async (): Promise<RentPushResult> => {
+  const state = await terminal(orgId, claimId, transaction);
+  if (state === "sent" || state === "fallback" || state === "disabled" || state === "suppressed") return { claimId, outcome: state };
+  return { claimId, outcome: state === "claimed" ? "no_recipient" : "retry" };
+ };
+ if (p.line_reason && skipWithoutRecipient) return skipNoRecipient();
  if (p.line_reason) {
   // Serialized terminal LINE outcome. For rent it can never admit Email;
   // the legacy payment-result policy remains separate.
@@ -121,12 +129,7 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
   const address = p.link_id && p.recipient_contact_id
    ? await resolveRecipient({ orgId, channelId: p.channel_id, linkId: p.link_id, contactId: p.recipient_contact_id }).catch(() => null)
    : null;
-  if (!address && skipWithoutRecipient) {
-   // Only the existing claim resolver runs (it may age the claim out); never the dispatcher or a fallback.
-   const state = await terminal(orgId, claimId, transaction);
-   if (state === "sent" || state === "fallback" || state === "disabled" || state === "suppressed") return { claimId, outcome: state };
-   return { claimId, outcome: state === "claimed" ? "no_recipient" : "retry" };
-  }
+  if (!address && skipWithoutRecipient) return skipNoRecipient();
   const result = await dispatchLinePush({ orgId, notificationId: p.notification_id, claimId, channelId: p.channel_id, persona: "tenant", entry: { liffId: p.liff_id, mode: p.liffMode ?? "legacy" },
    to: address?.to ?? "", identityPepper: address?.identityPepper ?? "", messages: [{ type: "text", text: rentPushMessage(p, orgId) }] },
   transport, env, { ...options, fallbackGateway: "b037", authorize: async c => {

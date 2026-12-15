@@ -329,10 +329,36 @@ test("B137_RUNNER_MISSING_RECIPIENT: bound but unresolvable recipients are skipp
       assert.equal(after[table], before[table], `B137_RUNNER_MISSING_RECIPIENT no fallback or reservation: ${table}`);
     assert.equal(await emailDeliveries(), emailBefore, "B137_RUNNER_MISSING_RECIPIENT no Email delivery");
     assert.deepEqual((await openClaims(at())).map(r => r.claim_id).sort(), pending.map(r => r.claim_id).sort(), "rent claims stay open");
-    assert.deepEqual((await db.query("SELECT notification_id FROM app.b038_repair_pushes WHERE org_id=$1 AND state='queued' ORDER BY 1", [ORG_ID])).rows,
-      queued, "repair rows are requeued");
+    // Repair rows close as a plain state write: a requeue would age into b038_repair_claim's 5-minute SLA Email.
+    assert.deepEqual((await db.query(`SELECT notification_id FROM app.b038_repair_pushes WHERE org_id=$1 AND state='done'
+      AND outcome='fallback' AND reason='line_no_recipient' ORDER BY 1`, [ORG_ID])).rows, queued, "B137_RUNNER_MISSING_RECIPIENT repair rows closed without Email");
   }
+  // Past the B-038 SLA: a later run must still produce no Email or fallback for those rows.
+  await db.query("UPDATE app.b038_repair_pushes SET created_at=created_at-interval '10 minutes' WHERE org_id=$1", [ORG_ID]);
+  const before = await snapshot(), emailBefore = await emailDeliveries();
+  await runLinePushes({ env: ready, transport: createCapturedLineTransport({ mode: "accepted" }), resolver: noRecipientResolver, origin, now: at() });
+  for (const table of fallbackTables) assert.equal((await snapshot())[table], before[table], `B137_RUNNER_MISSING_RECIPIENT past SLA: ${table}`);
+  assert.equal(await emailDeliveries(), emailBefore, "B137_RUNNER_MISSING_RECIPIENT past SLA no Email delivery");
   assert.equal(fetchCalls, 0, "B137_RUNNER_MISSING_RECIPIENT zero HTTP");
+});
+
+test("B137_RUNNER_UNBOUND_TENANT: a rent claim whose tenant has no LINE binding stays open with no LINE fallback or Email", async () => {
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [rent.contact]);
+  await schedule();
+  assert.ok(await claimRentPushes(at(), env));
+  const pending = await openClaims(at());
+  assert.ok(pending.length > 0);
+  for (const key of ["line_repair_push", "line_dispatch_push"]) await flag(key, false);
+  const before = await snapshot(), emailBefore = await emailDeliveries();
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: ready, transport, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }), origin, now: at() });
+  assert.equal(transport.calls.length, 0);
+  assert.ok(result.noRecipient > 0, "B137_RUNNER_UNBOUND_TENANT counted as skipped");
+  const after = await snapshot();
+  for (const table of [...fallbackTables, "public.deliveries", "app.b033_push_reservations"])
+    assert.equal(after[table], before[table], `B137_RUNNER_UNBOUND_TENANT no fallback: ${table}`);
+  assert.equal(await emailDeliveries(), emailBefore);
+  assert.deepEqual((await openClaims(at())).map(r => r.claim_id).sort(), pending.map(r => r.claim_id).sort(), "B137_RUNNER_UNBOUND_TENANT claim stays open");
 });
 
 test("B137_RUNNER_CONTACT_ALLOWLIST: line_push allowed_contact_ids limits recipients; malformed denies all", async () => {
