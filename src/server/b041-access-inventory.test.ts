@@ -23,7 +23,8 @@
 // BEGIN ATOMIC / RETURN-only bodies, ROUTINE or SCHEMA DDL, and unrecognised CREATE/ALTER/DROP POLICY|FUNCTION|PROCEDURE
 // forms. Conditional DDL in DO blocks is treated as executed. The replay is cross-checked against a FRESH migrated
 // database's pg_policy/pg_proc by the opt-in subtest (B041_CATALOG_CHECK=1 + a disposable local DB, e.g. through
-// scripts/red-on-base-db.sh).
+// scripts/red-on-base-db.sh). Known limit of that check: the persona tags of a live body are computed with the helper
+// bodies from the replay (sqlTagger over the replayed functions), not with the live pg_proc helper bodies.
 //
 // PERSONA CLASSES (the manifest's `class`; `seed` is the heuristic at generation time, `why` its evidence):
 //   staff         — company member session (/m, /api/m; SQL is_member / has_role).
@@ -530,7 +531,14 @@ function policyClauses(stmt: Stmt): { using?: string; check?: string } {
   return out;
 }
 const DYNAMIC_DDL = /\b(CREATE|DROP)\s+(OR\s+REPLACE\s+)?(POLICY|FUNCTION|PROCEDURE|ROUTINE)\b|\bALTER\s+(POLICY|ROUTINE)\b|\bALTER\s+(FUNCTION|PROCEDURE)\b[^\n;]*\b(RENAME|SECURITY|SET\s+SCHEMA)\b|\bALTER\s+TABLE\b[^\n;]*\b(RENAME\s+TO|SET\s+SCHEMA)\b|\bSECURITY\s+(DEFINER|INVOKER)\b/i;
-const isDynamicDdl = (literal: string) => /^\s*(CREATE|DROP|ALTER)\b/i.test(literal) && DYNAMIC_DDL.test(literal);
+// Leading whitespace and comments are stripped first (`EXECUTE '/* x */ CREATE POLICY …'` is still DDL).
+const LEAD = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/;
+const isDynamicDdl = (literal: string) => { const l = literal.replace(LEAD, ""); return /^(CREATE|DROP|ALTER)\b/i.test(l) && DYNAMIC_DDL.test(l); };
+// Policy/routine DDL written as plain code (not a literal) inside a routine body runs at call time, not at migration time.
+const STATIC_ROUTINE_DDL = /\b(CREATE\s+(OR\s+REPLACE\s+)?(POLICY|FUNCTION|PROCEDURE|ROUTINE)|(DROP|ALTER)\s+(POLICY|FUNCTION|PROCEDURE|ROUTINE))\b|\bALTER\s+TABLE\b[^;]*\b(RENAME\s+TO|SET\s+SCHEMA)\b/i;
+// A single-quoted body ('…' after AS / DO / EXECUTE) holds its quotes doubled; undo that before lexing it again.
+// Newlines are untouched, so line numbers still hold.
+const unquote = (delim: string, body: string) => delim === "'" ? body.replaceAll("''", "'") : body;
 const DYNAMIC_PINS: Record<string, string> = {
   "20261018120000_schema.sql": "5e4a6feb7b7f49ca", "20261020120000_auth.sql": "8fddd9a235e83d8a",
 };
@@ -608,11 +616,13 @@ function replayMigrations(migrations: Migration[] = diskMigrations()) {
         const start = close + as.index + as[0].length - as[1].length;
         const delim = as[1];
         const end = delim === "'" ? start + 1 + stmt.masked.slice(start + 1).indexOf("'") : stmt.masked.indexOf(delim, start + delim.length);
-        const body = t.slice(start + delim.length, end);
+        const body = unquote(delim, t.slice(start + delim.length, end));
         // DDL built at runtime inside a routine body (EXECUTE 'CREATE POLICY …') is invisible to a replay: fail closed.
         for (const inner of splitSql(body, lineAt(stmt, start), file)) {
           const li = inner.literals.findIndex(isDynamicDdl), lit = inner.literals[li];
           if (lit) throw parseError(`${file}:${inner.literalLines[li]}`, `${sig} builds policy/routine DDL at runtime (${norm(lit).slice(0, 60)})`);
+          const kw = inner.masked.search(STATIC_ROUTINE_DDL);
+          if (kw >= 0) throw parseError(`${file}:${lineAt(inner, kw)}`, `${sig} runs policy/routine DDL when called (${norm(inner.masked.slice(kw)).slice(0, 60)})`);
         }
         functions.set(sig, { kind, secdef: /\bSECURITY DEFINER\b/i.test(m), body });
       } else if ((r = new RegExp(`^DROP ${ROUTINE} (?:IF EXISTS )?(.*?)(?: CASCADE| RESTRICT)?$`, "i").exec(m))) {
@@ -646,7 +656,7 @@ function replayMigrations(migrations: Migration[] = diskMigrations()) {
         const open = /\$[A-Za-z0-9_]*\$|'/.exec(stmt.masked);
         if (!open) throw parseError(at(stmt), "DO without body");
         const delim = open[0], start = open.index + delim.length;
-        const body = t.slice(start, delim === "'" ? t.lastIndexOf("'") : t.indexOf(delim, start));
+        const body = unquote(delim, t.slice(start, stmt.masked.indexOf(delim, start)));
         const inner = splitSql(body, lineAt(stmt, start), file);
         // Dynamic DDL that changes the policy set, a routine's identity or its SECURITY mode (SET search_path is harmless).
         // A pinned format() loop is expanded; `EXECUTE <one literal>` is static DDL and is replayed; anything else fails.
@@ -664,7 +674,7 @@ function replayMigrations(migrations: Migration[] = diskMigrations()) {
             const d = exec[1], from = exec.index + exec[0].length;
             const to = d === "'" ? s.masked.indexOf("'", from) : s.masked.indexOf(d, from);
             if (to >= 0 && !s.masked.slice(to + d.length).trim()) {
-              for (const st of splitSql(s.text.slice(from, to), lineAt(s, from), file)) apply(st);
+              for (const st of splitSql(unquote(d, s.text.slice(from, to)), lineAt(s, from), file)) apply(st);
               continue;
             }
           }
@@ -879,6 +889,19 @@ BEGIN
   EXECUTE 'CREATE POLICY p ON ' || quote_ident(t) || ' USING (true)';
 END $$;`, 3);
   parseFails("DO $$ BEGIN\n  EXECUTE 'DROP POLICY p ON ' || 't';\nEND $$;", 2);
+});
+test("B041 fixture: single-quoted bodies are unescaped before they are lexed again", () => {
+  parseFails("CREATE FUNCTION app.fx(t text) RETURNS void LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE POLICY p ON '' || quote_ident(t); END';", 1);
+  const { entries } = scanSql([{ file: "fx.sql", sql: "DO $$ BEGIN PERFORM 1; EXECUTE 'CREATE FUNCTION app.f() RETURNS uuid LANGUAGE sql SECURITY DEFINER AS ''SELECT auth.uid()'''; END $$;" }]);
+  assert.deepEqual(Object.keys(entries), ["function:app.f()"]);
+  const { functions } = fxSql("DO 'BEGIN CREATE FUNCTION app.g() RETURNS uuid LANGUAGE sql SECURITY DEFINER AS $f$ SELECT ''x''::text $f$; END';");
+  assert.equal(functions.get("app.g()")?.body.trim(), "SELECT 'x'::text");
+  const { functions: quoted } = fxSql("CREATE FUNCTION app.h() RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT app.is_member(''x''::uuid)';");
+  assert.equal(quoted.get("app.h()")?.body, "SELECT app.is_member('x'::uuid)", "AS '…' body is stored unescaped (hash + persona tags)");
+});
+test("B041 fixture: DDL hidden behind a leading comment, or written statically in a routine body, fails closed", () => {
+  parseFails("DO $$ BEGIN\n  EXECUTE '/* why */ -- note\n CREATE POLICY p ON ' || 't' || ' USING (true)';\nEND $$;", 2);
+  parseFails("CREATE FUNCTION app.fx_static() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  CREATE POLICY p ON t USING (true);\nEND $$;", 3);
 });
 test("B041 fixture: ALTER TABLE … RENAME TO / SET SCHEMA moves the table's policies (top level and in DO)", () => {
   const { policies } = fxSql(`CREATE POLICY p ON a USING (app.is_member(org_id));
