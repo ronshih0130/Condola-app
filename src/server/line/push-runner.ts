@@ -26,7 +26,7 @@ type RunnerName = keyof typeof linePushRunners;
 type SkipReason = "platform_off" | "guard_not_ready" | "allowlist_required" | "flag_off" | "origin_unset" | "budget_exhausted";
 type RunnerResult =
   | { runner: RunnerName; skipped: SkipReason }
-  | { runner: RunnerName; orgs: number; processed: number; sent: number; noRecipient: number };
+  | { runner: RunnerName; orgs: number; processed: number; sent: number; noRecipient: number; outcomes: Record<string, number> };
 export type LinePushRun = {
   claimed: number;
   processed: number;
@@ -116,6 +116,8 @@ function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<s
 const counted = (statuses: string[], processed = statuses.length) => ({
   processed, sent: statuses.filter(s => s === "sent" || s === "accepted").length,
   noRecipient: statuses.filter(s => s === "no_recipient" || s === "skipped_no_recipient").length,
+  /** Per-status counts, so e.g. B-038's skipped_no_recipient stays distinguishable from no_recipient. */
+  outcomes: statuses.reduce<Record<string, number>>((all, s) => ({ ...all, [s]: (all[s] ?? 0) + 1 }), {}),
 });
 
 /**

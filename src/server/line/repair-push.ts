@@ -111,7 +111,7 @@ export async function runLineRepairPushes(orgId: string, options: {
       const text = lineRepairMessage(lineRepairLocale(ctx.locale), { kind: ctx.kind, ticketNumber: Number(ctx.ticket_number ?? 0),
         status: ctx.status_to, versionNo: ctx.version_no === null ? null : Number(ctx.version_no),
         link: repairLiffLink(ctx.liff_id ?? "", orgId, claim.persona, ctx.liffMode) });
-      if (!target && options.skipWithoutRecipient) {
+      if (!target?.to && options.skipWithoutRecipient) {
         // CoS 12/15 (a): close as skipped_no_recipient. A requeue would age the row into b038_repair_claim's
         // 5-minute SLA close, which queues Email. b038_repair_complete accepts only accepted|fallback|requeue
         // (no migration allowed), so the row's outcome column reads 'fallback' while its reason is

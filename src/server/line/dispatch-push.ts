@@ -186,7 +186,7 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
         result(outcome, await closedReason(e)); continue;
       }
       const recipient = target.link ? await deps.resolveRecipient({ orgId, channelId: target.channel, linkId: target.link }).catch(() => null) : null;
-      if (!recipient && deps.skipWithoutRecipient) {
+      if (!recipient?.to && deps.skipWithoutRecipient) {
         await svc(null, c => c.query("SELECT app.b039_dispatch_backoff($1,$2)", [e.notification_id, e.claim_id]));
         result("no_recipient"); continue;
       }
