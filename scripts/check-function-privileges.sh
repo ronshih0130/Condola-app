@@ -131,6 +131,20 @@ BEGIN
   END IF;
 END $calc_s1$;
 
+DO $privacy_f$
+DECLARE fn pg_proc%ROWTYPE;
+BEGIN
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid = 'public.consents_append_only()'::regprocedure;
+  IF fn.prosecdef OR fn.prorettype <> 'trigger'::regtype
+     OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+     OR has_function_privilege('public', fn.oid, 'EXECUTE')
+     OR has_function_privilege('anon', fn.oid, 'EXECUTE')
+     OR has_function_privilege('authenticated', fn.oid, 'EXECUTE')
+     OR has_function_privilege('service_role', fn.oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'Privacy F consent trigger ACL/config mismatch';
+  END IF;
+END $privacy_f$;
+
 DO $stmt_v1b$
 DECLARE
   t regclass := 'app.owner_statement_details'::regclass;
