@@ -42,9 +42,10 @@ export function mgt180Title(lease: Pick<Mgt180Lease, "propertyName" | "roomLabel
   return `${lease.propertyName} ${room}`;
 }
 export function mgt180Crumb(lease: Pick<Mgt180Lease, "propertyName">, primary: string | undefined): string {
-  // No tenant yet: the approved crumb without its 「・{名字}」 part, with {物件} still filled in.
-  const crumb = mgt180Copy.crumb.replace("{物件}", lease.propertyName);
-  return primary ? crumb.replace("{名字}", primary) : crumb.split("・")[0];
+  // No tenant yet: the approved crumb without its 「・{名字}」 part. Split the template before filling it, so a property
+  // name that itself contains 「・」 is never cut.
+  const template = primary ? mgt180Copy.crumb : mgt180Copy.crumb.split("・")[0];
+  return template.replace("{物件}", lease.propertyName).replace("{名字}", primary ?? "");
 }
 
 /** A line-1 sentence: a template whose {姓名} and {房間} become links in the view, or the 簽約 card's own lead. */

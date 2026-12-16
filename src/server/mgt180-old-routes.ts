@@ -36,18 +36,18 @@ export async function mgt180RenewalFacts(viewer: Session, id: string, status: st
 
 /** The tab to land on, or null to keep the old page. */
 export async function mgt180OldRouteTarget(session: Session, leaseId: string, tab: Mgt180OldRoute, deps: Deps = {}): Promise<string | null> {
-  if (session.kind !== "staff" || session.locale !== "zh-TW" || !isUuid(leaseId) || !can(session, "props.view")) return null;
+  if (session.kind !== "staff" || session.locale !== "zh-TW" || !isUuid(leaseId)) return null;
   if (!(await (deps.brand ?? brandV3EnabledForOrg)(session.orgId).catch(() => false))) return null;
+  // Decide on the LIVE effective session, through the 3.0 lease page's own admission (B-017 guard, props.view, live
+  // membership role). A changed or revoked role that could not open the 3.0 page keeps the old route's own page.
+  const read = await (deps.lease ?? readMgt180Lease)(session, leaseId);
+  if (read.state !== "ready" || !can(read.viewer, "props.view")) return null;
   if (tab === "handover") {
-    // OQ-078: P-ACC has no 點交 tab; the reader admits nobody else the old page would refuse.
-    if (session.role === "accountant") return null;
-    try { await (deps.handover ?? readHandover)(session, leaseId); } catch { return null; }
+    // OQ-078: P-ACC (live role) has no 點交 tab; the reader admits nobody else the old page would refuse.
+    if (read.role === "accountant") return null;
+    try { await (deps.handover ?? readHandover)(read.viewer, leaseId); } catch { return null; }
   }
-  if (tab === "renewal") {
-    const read = await (deps.lease ?? readMgt180Lease)(session, leaseId);
-    if (read.state !== "ready") return null;
-    if (!(await (deps.renewal ?? mgt180RenewalFacts)(read.viewer, leaseId, read.lease.status)).tab) return null;
-  }
+  if (tab === "renewal" && !(await (deps.renewal ?? mgt180RenewalFacts)(read.viewer, leaseId, read.lease.status)).tab) return null;
   return `/m/leases/${leaseId}?tab=${tab}`;
 }
 

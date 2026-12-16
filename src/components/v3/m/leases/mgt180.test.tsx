@@ -302,6 +302,8 @@ test("MGT-180-AC2/AC5 page: tab set per role; P-ACC read only (no 點交, signin
 test("MGT-180 r1 #1 crumb: {物件} filled with and without a tenant", () => {
   assert.equal(mgt180Crumb({ propertyName: "信義安和" }, "陳怡君"), "租約 › 信義安和・陳怡君", "MGT180_CRUMB with tenant");
   assert.equal(mgt180Crumb({ propertyName: "信義安和" }, undefined), "租約 › 信義安和", "MGT180_CRUMB without tenant");
+  assert.equal(mgt180Crumb({ propertyName: "信義・安和" }, undefined), "租約 › 信義・安和", "MGT180_CRUMB name with 「・」, no tenant");
+  assert.equal(mgt180Crumb({ propertyName: "信義・安和" }, "陳怡君"), "租約 › 信義・安和・陳怡君", "MGT180_CRUMB name with 「・」 and tenant");
 });
 
 test("MGT-180 r1 #2 ?tab=sign and the empty 繳款 簽約 link land on the rendered 簽約 slot", async () => {
@@ -360,7 +362,8 @@ test("MGT-180 r1 #5 line 1: a halted or expired signing on a draft lease uses th
 });
 
 test("MGT-180 r1 #6 old routes: redirect to the tab under brand_v3 after their own checks; OFF, EN, refused or no tab stay", async () => {
-  const base = { brand: async () => true, handover: async () => ({}), lease: async () => ready("admin") as never, renewal: async () => ({ tab: true, urgent: false, successor: null }) };
+  const leaseOf = async (s: Session) => (s.role === "maintenance" ? { state: "forbidden" } : ready(s.role!)) as never;
+  const base = { brand: async () => true, handover: async () => ({}), lease: leaseOf, renewal: async () => ({ tab: true, urgent: false, successor: null }) };
   for (const tab of ["deposit", "settlement", "handover", "renewal"] as const) {
     assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, tab, base), `/m/leases/${LEASE}?tab=${tab}`, `MGT180_OLD_ROUTE_REDIRECT ${tab}`);
     assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, tab, { ...base, brand: async () => false }), null, `MGT180_OLD_ROUTE_REDIRECT flag OFF ${tab}`);
@@ -369,6 +372,16 @@ test("MGT-180 r1 #6 old routes: redirect to the tab under brand_v3 after their o
     assert.equal(await mgt180OldRouteTarget(staff("maintenance"), LEASE, tab, base), null, `MGT180_OLD_ROUTE_REDIRECT no props.view ${tab}`);
   }
   assert.equal(await mgt180OldRouteTarget(staff("accountant"), LEASE, "handover", base), null, "MGT180_OLD_ROUTE_REDIRECT P-ACC 點交");
+  // A custom role revoked since the session was issued: the raw snapshot still holds props.view, the live admission refuses.
+  const snapshot = staff("manager");
+  snapshot.customRole = { orgId: snapshot.orgId, userId: snapshot.userId, sessionId: snapshot.sessionId, nativeRole: "manager", assigned: true, photos: false, audit: false,
+    keys: ["props.view", "pay.record", "stmt.view", "leases.edit"] };
+  for (const tab of ["deposit", "settlement", "handover", "renewal"] as const) {
+    assert.equal(await mgt180OldRouteTarget(snapshot, LEASE, tab, { ...base, lease: async () => ({ state: "forbidden" }) }), null, `MGT180_OLD_ROUTE_LIVE_ROLE revoked ${tab}`);
+    // A live role that differs from the snapshot (manager → accountant) is judged as the live role.
+    const live = { ...base, lease: async () => ready("accountant") as never };
+    if (tab === "handover") assert.equal(await mgt180OldRouteTarget(snapshot, LEASE, tab, live), null, "MGT180_OLD_ROUTE_LIVE_ROLE live P-ACC 點交");
+  }
   assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, "handover", { ...base, handover: async () => { throw new Error("no"); } }), null, "MGT180_OLD_ROUTE_REDIRECT 點交 refused");
   assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, "renewal", { ...base, renewal: async () => ({ tab: false, urgent: false, successor: null }) }), null, "MGT180_OLD_ROUTE_REDIRECT OQ-8 read only");
   assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, "renewal", { ...base, lease: async () => ({ state: "forbidden" }) }), null, "MGT180_OLD_ROUTE_REDIRECT renewal refused");
