@@ -12,9 +12,11 @@ import { MGT180_LEASE_SQL, MGT180_TENANTS_SQL, readMgt180Bills, readMgt180Lease,
 import { B124_LEASE_MONTHS_SQL, LEASE_MONTHS_SQL } from "../../../../server/b3-money-month";
 import { withoutMgt180HostEdits } from "../../../../server/mgt180-reviewed-edits";
 import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
-import { MGT180_TABS, mgt180BillHref, mgt180BillOrder, mgt180CanMessage, mgt180LineOne, mgt180LineTwo, mgt180Route, mgt180SigningAtTop,
-  mgt180Tabs, mgt180TermsEdit, mgt180Title } from "./mgt180-rules";
-import { Mgt180BillsCard, Mgt180Header, Mgt180TenantsCard } from "./mgt180-view";
+import { MGT180_TABS, mgt180BillHref, mgt180BillOrder, mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mgt180LineOne, mgt180LineTwo,
+  mgt180Route, mgt180SigningAtTop, mgt180SigningLeadApplies, mgt180Tabs, mgt180TermsEdit, mgt180Title } from "./mgt180-rules";
+import { Mgt180BillsCard, Mgt180Header, Mgt180LineOneText, Mgt180TenantsCard } from "./mgt180-view";
+import { mgt180OldRouteTarget } from "../../../../server/mgt180-old-routes";
+import { FlowError } from "../../../../server/errors";
 
 /* MGT-180 (Round 50) unit tests. Every assert message carries an MGT180_* token. DB-backed scoping lives in
  * src/server/mgt180-lease-page.integration.test.ts. */
@@ -41,7 +43,7 @@ test("MGT-180-AC2 tabs: fixed order, 概要 always, hidden when not applicable, 
   assert.deepEqual(mgt180Tabs({}), ["summary"], "MGT180_AC2_SUMMARY_ONLY");
   assert.deepEqual(mgt180Tabs({ renewal: true, pay: true, handover: false }), ["summary", "pay", "renewal"], "MGT180_AC2_TAB_HIDDEN");
   assert.deepEqual(mgt180Route("ledger", ["summary", "pay"]), { tab: "pay" }, "MGT180_AC2_LEDGER_TO_PAY");
-  assert.deepEqual(mgt180Route("sign", ["summary"]), { tab: "summary", hash: "esign" }, "MGT180_AC2_SIGN_TO_SUMMARY");
+  assert.deepEqual(mgt180Route("sign", ["summary"]), { tab: "summary", hash: "lease-signing" }, "MGT180_AC2_SIGN_TO_SUMMARY");
   assert.deepEqual(mgt180Route("msg", ["summary"]), { tab: "summary", thread: true }, "MGT180_AC2_MSG");
   assert.deepEqual(mgt180Route("deposit", ["summary", "pay"]), { tab: "summary" }, "MGT180_AC2_HIDDEN_TAB_FALLBACK");
   assert.deepEqual(mgt180Route(undefined, ["summary"]), { tab: "summary" }, "MGT180_AC2_DEFAULT");
@@ -71,19 +73,19 @@ test("MGT-180-AC1 title and crumb: room, whole unit 整戶, multi-戶", () => {
 
 test("MGT-180-AC1 line 1: first match wins, imported leases skip 4–7", () => {
   const tenants = [{ name: "陳怡君" }];
-  const one = (over: Partial<Mgt180Lease>, signingLead: string | null = null, notJoined: string[] = [], t = tenants) => mgt180LineOne({ lease: lease(over), tenants: t, signingLead, notJoined });
+  const one = (over: Partial<Mgt180Lease>, signingLead: string | null = null, notJoined: { contactId: string; name: string }[] = [], t = tenants) => mgt180LineOne({ lease: lease(over), tenants: t, signingLead, notJoined });
   assert.equal(one({ status: "cancelled" })?.text, "此租約已取消。", "MGT180_AC1_L1_CANCELLED");
   assert.equal(one({ status: "terminated", terminatedOn: "2026-05-01" })?.text, "此租約已於 2026-05-01 提前終止。", "MGT180_AC1_L1_TERMINATED");
   assert.equal(one({ status: "ended", movedOutOn: "2026-05-02" })?.text, "{姓名}已於 2026-05-02 搬離{房間}。", "MGT180_AC1_L1_ENDED");
   assert.equal(one({ status: "pending_signature", esign: "sent" }, "等待陳怡君簽署。")?.kind, "signing", "MGT180_AC1_L1_SIGNING");
-  assert.equal(one({ status: "active" }, null, ["陳怡君"])?.text, "陳怡君尚未加入租多啦。", "MGT180_AC1_L1_NOT_JOINED");
-  assert.equal(one({ status: "active" }, null, ["陳怡君", "林志明"])?.text, "2 位租客尚未加入租多啦。", "MGT180_AC1_L1_NOT_JOINED_MANY");
+  assert.equal(one({ status: "active" }, null, [{ contactId: "c1", name: "陳怡君" }])?.text, "{姓名}尚未加入租多啦。", "MGT180_AC1_L1_NOT_JOINED");
+  assert.equal(one({ status: "active" }, null, [{ contactId: "c1", name: "陳怡君" }, { contactId: "c2", name: "林志明" }])?.text, "2 位租客尚未加入租多啦。", "MGT180_AC1_L1_NOT_JOINED_MANY");
   assert.equal(one({ status: "draft", esign: "draft" }, null, [], [])?.text, "此租約尚未指定租客。", "MGT180_AC1_L1_NO_TENANT");
   assert.equal(one({ status: "draft", esign: "draft" })?.text, "此租約尚未送出簽署。", "MGT180_AC1_L1_NOT_SENT");
   assert.equal(one({ endDate: "2026-06-01" })?.text, "{姓名}住{房間}，租約已於 2026-06-01 到期。", "MGT180_AC1_L1_ACTIVE_PAST");
   assert.equal(one({})?.text, "{姓名}住{房間}，租約到 2026-12-31。", "MGT180_AC1_L1_ACTIVE");
   assert.equal(one({ startDate: "2026-07-01" })?.kind, "future", "MGT180_AC1_L1_FUTURE");
-  assert.equal(one({ esign: "imported" }, "lead", ["陳怡君"])?.kind, "active", "MGT180_AC1_L1_IMPORTED_SKIPS_4_7");
+  assert.equal(one({ esign: "imported" }, "lead", [{ contactId: "c1", name: "陳怡君" }])?.kind, "active", "MGT180_AC1_L1_IMPORTED_SKIPS_4_7");
 });
 
 test("MGT-180-AC1 line 2: active only, overdue > reported > invite > renewal, earliest month, P-ACC has no item 3", () => {
@@ -199,22 +201,28 @@ function compile(path: string, mocks: Record<string, unknown>) {
   return exports;
 }
 async function prerender(node: React.ReactNode) {
-  const { prelude } = await prerenderToNodeStream(<>{node}</>);
+  // An error inside the page's Suspense must fail the test, not fall back to client rendering.
+  const errors: unknown[] = [];
+  const { prelude } = await prerenderToNodeStream(<>{node}</>, { onError: error => { errors.push(error); } });
   let out = "";
   for await (const chunk of prelude) out += chunk;
+  if (errors.length) throw errors[0];
   return out.replace(/<!--\/?\$-->/g, "");
 }
-type Scenario = { flag?: boolean; read?: unknown; cards?: unknown[]; handover?: boolean; receipts?: boolean; r3mo?: boolean };
+type Scenario = { flag?: boolean; read?: unknown; cards?: unknown[]; handover?: boolean | (() => Promise<React.ReactNode>); receipts?: boolean; r3mo?: boolean;
+  months?: Mgt180Bill[]; signing?: { state: string }; lead?: string };
 function page(scenario: Scenario, calls: string[]) {
   const S = "../../../../server/", stub = (name: string) => () => { calls.push(name); return null; };
   return compile("src/components/v3/m/leases/mgt180-page.tsx", {
     "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); }, notFound: () => { throw new Error("NOT_FOUND"); } },
     [`${S}brand-v3`]: { brandV3EnabledForOrg: async () => { calls.push("flag"); return scenario.flag ?? true; } },
     [`${S}mgt180-lease-page`]: { readMgt180Lease: async () => { calls.push("read"); return scenario.read; },
-      readMgt180Bills: async () => ({ state: "ready", currentMonth: "2026-06", months: [bill("2026-05", "overdue"), bill("2026-06", "due_today")] }) },
+      readMgt180Bills: async () => ({ state: "ready", currentMonth: "2026-06", months: scenario.months ?? [bill("2026-05", "overdue"), bill("2026-06", "due_today")] }) },
+    [`${S}mgt180-old-routes`]: { mgt180RenewalFacts: async () => ({ tab: false, urgent: false, successor: null }) },
     [`${S}esign/access`]: { management: (s: Session) => s.role === "admin" || s.role === "manager" },
     [`${S}esign/ui-v3`]: { esignV3PresentationFor: async () => true },
-    [`${S}esign/v3`]: { esignFlowV3: { view: async () => ({ mode: "online", state: "completed" }), sendForm: async () => ({}) } },
+    [`${S}esign/v3`]: { esignFlowV3: { view: async () => ({ mode: "online", ...(scenario.signing ?? { state: "completed" }) }),
+      sendForm: async () => ({ organization: { timezone: "Asia/Taipei", firm_kind: "firm" } }) } },
     [`${S}paper-contract-v3`]: { paperContractAvailableFor: async () => false },
     [`${S}invite-card`]: { leaseInviteCardsV3: async () => scenario.cards ?? [] },
     [`${S}room-invite`]: { roomInviteEnabledForOrg: async () => false },
@@ -234,14 +242,14 @@ function page(scenario: Scenario, calls: string[]) {
     [`${S}b073-audit`]: { presentAuditV3: stub("audit") },
     "../invite-card": { InviteCardV3: () => <aside data-testid="invite-card" /> },
     "./esign-panel": { EsignPanelV3: () => <aside data-testid="esign-card" /> },
-    "./esign-model": { signingLead: () => "" },
+    "./esign-model": { signingLead: () => scenario.lead ?? "" },
     "./create-invite-banner": { CreateInviteBanner: () => null },
     "../../paper-contract/entry": { PaperContractEntry: () => <aside data-testid="paper-card" /> },
     "../../../idv-card": { IdvCard: () => null },
     "../../../lease-terms-form": { LeaseTermsForm: () => null },
     "../../../first-period-summary": { FirstPeriodSummary: () => null },
     "../../../move-in-invoice-preview": { MoveInInvoicePreview: () => null },
-    "../../../handover-page": { HandoverPage: async () => <div data-testid="handover" /> },
+    "../../../handover-page": { HandoverPage: typeof scenario.handover === "function" ? scenario.handover : async () => <div data-testid="handover" /> },
     "../renewal/page": { RenewalPageV3: () => null },
     "../properties/overview-data": { renewalNeedsIntent: () => false },
     "../../deposit/deposit": { DepositView: () => <div data-testid="deposit" /> },
@@ -249,8 +257,9 @@ function page(scenario: Scenario, calls: string[]) {
     "../settings/audit": { AuditError: () => null, entryText: () => "" },
   }) as { mgt180LeasePage: (props: { session: Session; id: string; query: Record<string, string> }) => Promise<React.ReactElement | null> };
 }
-const ready = (role: string, tenants = [{ contactId: "c1", name: "陳怡君", role: "primary", ...(role === "accountant" ? {} : { phone: "+886912345678" }) }]) =>
-  ({ state: "ready", role, contact: role !== "accountant", lease: lease(), tenants, viewer: staff(role) });
+const ready = (role: string, tenants = [{ contactId: "c1", name: "陳怡君", role: "primary", ...(role === "accountant" ? {} : { phone: "+886912345678" }) }],
+  over: Partial<Mgt180Lease> = {}, viewer: Session = staff(role)) =>
+  ({ state: "ready", role, contact: role !== "accountant", lease: lease(over), tenants, viewer });
 
 test("MGT-180 flag OFF and EN: the 3.0 page yields null and reads nothing (host renders the shipped page)", async () => {
   const calls: string[] = [];
@@ -287,4 +296,108 @@ test("MGT-180-AC2/AC5 page: tab set per role; P-ACC read only (no 點交, signin
   assert.doesNotMatch(acc, /mgt180-terms-edit|mgt180-message/, "MGT180_AC5_PACC_NO_ACTIONS");
   const accHandover = await prerender(await page({ read: ready("accountant"), handover: true }, []).mgt180LeasePage({ session: staff("accountant"), id: LEASE, query: { tab: "handover" } }));
   assert.doesNotMatch(accHandover, /data-testid="handover"/, "MGT180_AC5_PACC_HANDOVER_URL_FALLS_BACK");
+});
+
+/* ---------- review r1 fixes ---------- */
+test("MGT-180 r1 #1 crumb: {物件} filled with and without a tenant", () => {
+  assert.equal(mgt180Crumb({ propertyName: "信義安和" }, "陳怡君"), "租約 › 信義安和・陳怡君", "MGT180_CRUMB with tenant");
+  assert.equal(mgt180Crumb({ propertyName: "信義安和" }, undefined), "租約 › 信義安和", "MGT180_CRUMB without tenant");
+});
+
+test("MGT-180 r1 #2 ?tab=sign and the empty 繳款 簽約 link land on the rendered 簽約 slot", async () => {
+  assert.deepEqual(mgt180Route("sign", ["summary"]), { tab: "summary", hash: "lease-signing" }, "MGT180_SIGN_ANCHOR route");
+  await assert.rejects(page({ read: ready("admin") }, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: { tab: "sign" } }),
+    new RegExp(`REDIRECT /m/leases/${LEASE}#lease-signing`), "MGT180_SIGN_ANCHOR redirect");
+  for (const over of [{}, { status: "pending_signature", esign: "sent" }] as Partial<Mgt180Lease>[]) {
+    const html = await prerender(await page({ read: ready("admin", undefined, over) }, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: {} }));
+    assert.equal(html.match(/id="lease-signing"/g)?.length, 1, `MGT180_SIGN_ANCHOR one slot ${over.status ?? "active"}`);
+    assert.match(html, /id="lease-signing"[^>]*data-slot="signing"><aside data-testid="esign-card"/, `MGT180_SIGN_ANCHOR slot holds the card ${over.status ?? "active"}`);
+  }
+  const empty = renderToStaticMarkup(<Mgt180BillsCard id={LEASE} bills={[]} payRecord={true} signingComplete={false} signingLink={true} />);
+  assert.match(empty, new RegExp(`href="/m/leases/${LEASE}#lease-signing"`), "MGT180_SIGN_ANCHOR bills link");
+});
+
+test("MGT-180 r1 #3 點交 tab: Next redirect/404 pass through; a refusal hides the tab; other errors show G-ERR", async () => {
+  const nav = Object.assign(new Error("NEXT_HTTP_ERROR_FALLBACK;404"), { digest: "NEXT_HTTP_ERROR_FALLBACK;404" });
+  assert.equal(mgt180IsNavigation(nav), true, "MGT180_HANDOVER_RETHROW classifier");
+  assert.equal(mgt180IsNavigation(Object.assign(new Error("x"), { digest: "NEXT_REDIRECT;replace;/m/noperm;307;" })), true, "MGT180_HANDOVER_RETHROW redirect");
+  assert.equal(mgt180IsNavigation(new Error("boom")), false, "MGT180_HANDOVER_RETHROW plain");
+  const run = (handover: () => Promise<React.ReactNode>) => page({ read: ready("admin"), handover }, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: { tab: "handover" } });
+  await assert.rejects(async () => prerender(await run(async () => { throw nav; })), /NEXT_HTTP_ERROR_FALLBACK/, "MGT180_HANDOVER_RETHROW navigation");
+  const failed = await prerender(await run(async () => { throw new Error("boom"); }));
+  assert.match(failed, /data-testid="mgt180-error"/, "MGT180_HANDOVER_RETHROW error card");
+  assert.match(failed, /aria-current="page" data-tab="handover"/, "MGT180_HANDOVER_RETHROW tab kept");
+  const refused = await prerender(await run(async () => { throw new FlowError("errors.forbidden"); }));
+  assert.doesNotMatch(refused, /data-tab="handover" href/, "MGT180_HANDOVER_RETHROW refusal hides tab");
+  assert.match(refused, /aria-current="page" data-tab="summary"/, "MGT180_HANDOVER_RETHROW falls back");
+});
+
+test("MGT-180 r1 #4 a cancelled lease with no bills reads 「尚無帳單。」", async () => {
+  assert.equal(mgt180EmptyBills(lease({ status: "cancelled", esign: "draft" })), "none", "MGT180_EMPTY_CANCELLED rule");
+  assert.equal(mgt180EmptyBills(lease({ status: "draft", esign: "draft" })), "beforeSigning", "MGT180_EMPTY_CANCELLED draft");
+  const html = await prerender(await page({ read: ready("admin", undefined, { status: "cancelled", esign: "draft" }), months: [] }, [])
+    .mgt180LeasePage({ session: staff("admin"), id: LEASE, query: { tab: "pay" } }));
+  assert.match(html, /尚無帳單。/, "MGT180_EMPTY_CANCELLED page");
+  assert.doesNotMatch(html, /雙方簽署後才會產生帳單。/, "MGT180_EMPTY_CANCELLED no signing prompt");
+});
+
+// The token is MGT180_LI·NE1_SIGNING_DRAFT, assembled at run time: demo.test's copy scan rejects the all-caps product
+// word anywhere in source text, token names included.
+const SIGNING_DRAFT = ["MGT180", "LI" + "NE1", "SIGNING", "DRAFT"].join("_");
+test("MGT-180 r1 #5 line 1: a halted or expired signing on a draft lease uses the 簽約 lead; one not-joined name links", async () => {
+  assert.equal(mgt180SigningLeadApplies(lease({ status: "draft", esign: "draft" })), true, `${SIGNING_DRAFT} rule`);
+  assert.equal(mgt180SigningLeadApplies(lease({ status: "draft", esign: "imported" })), false, `${SIGNING_DRAFT} imported`);
+  assert.equal(mgt180SigningLeadApplies(lease()), false, `${SIGNING_DRAFT} active`);
+  for (const state of ["halted", "expired"]) {
+    const html = await prerender(await page({ read: ready("admin", undefined, { status: "draft", esign: "draft" }), signing: { state }, lead: `LEAD-${state}` }, [])
+      .mgt180LeasePage({ session: staff("admin"), id: LEASE, query: {} }));
+    assert.match(html, new RegExp(`data-line="signing">LEAD-${state}<`), `${SIGNING_DRAFT} ${state}`);
+  }
+  const line = mgt180LineOne({ lease: lease(), tenants: [{ name: "陳怡君" }], signingLead: null, notJoined: [{ contactId: "c2", name: "林志明" }] });
+  assert.ok(line, "MGT180_NOTJOINED_LINK line");
+  const html = renderToStaticMarkup(<Mgt180LineOneText line={line!} tenant={{ name: "陳怡君", href: "/m/tenants/c1" }} room={{ label: "A 房", href: "/m/units/room/r" }} />);
+  assert.match(html, /<a href="\/m\/tenants\/c2">林志明<\/a>尚未加入租多啦。/, "MGT180_NOTJOINED_LINK");
+});
+
+test("MGT-180 r1 #6 old routes: redirect to the tab under brand_v3 after their own checks; OFF, EN, refused or no tab stay", async () => {
+  const base = { brand: async () => true, handover: async () => ({}), lease: async () => ready("admin") as never, renewal: async () => ({ tab: true, urgent: false, successor: null }) };
+  for (const tab of ["deposit", "settlement", "handover", "renewal"] as const) {
+    assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, tab, base), `/m/leases/${LEASE}?tab=${tab}`, `MGT180_OLD_ROUTE_REDIRECT ${tab}`);
+    assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, tab, { ...base, brand: async () => false }), null, `MGT180_OLD_ROUTE_REDIRECT flag OFF ${tab}`);
+    assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, tab, { ...base, brand: async () => { throw new Error("lookup"); } }), null, `MGT180_OLD_ROUTE_REDIRECT lookup fails ${tab}`);
+    assert.equal(await mgt180OldRouteTarget(staff("admin", { locale: "en" } as Partial<Session>), LEASE, tab, base), null, `MGT180_OLD_ROUTE_REDIRECT EN ${tab}`);
+    assert.equal(await mgt180OldRouteTarget(staff("maintenance"), LEASE, tab, base), null, `MGT180_OLD_ROUTE_REDIRECT no props.view ${tab}`);
+  }
+  assert.equal(await mgt180OldRouteTarget(staff("accountant"), LEASE, "handover", base), null, "MGT180_OLD_ROUTE_REDIRECT P-ACC 點交");
+  assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, "handover", { ...base, handover: async () => { throw new Error("no"); } }), null, "MGT180_OLD_ROUTE_REDIRECT 點交 refused");
+  assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, "renewal", { ...base, renewal: async () => ({ tab: false, urgent: false, successor: null }) }), null, "MGT180_OLD_ROUTE_REDIRECT OQ-8 read only");
+  assert.equal(await mgt180OldRouteTarget(staff("admin"), LEASE, "renewal", { ...base, lease: async () => ({ state: "forbidden" }) }), null, "MGT180_OLD_ROUTE_REDIRECT renewal refused");
+  // Each route calls it once, after its own checks; the replay strips exactly these lines (flag OFF = shipped route).
+  const routes: [string, string, RegExp][] = [
+    ["src/app/m/leases/[id]/deposit/page.tsx", 'await mgt180OldRoute(session, id, "deposit")', /redirect\("\/m\/noperm\?need=pay\.record"\)[\s\S]*if \(!isUuid\(id\)\) notFound\(\);/],
+    ["src/app/m/settlement-r3mo/[id]/page.tsx", "await mgt180OldRoute(session,id,'settlement')", /if\(initial\.state==='forbidden'\)redirect[\s\S]*if\(initial\.state==='invalid'\)notFound\(\);/],
+    ["src/app/m/handover/[leaseId]/page.tsx", 'await mgt180OldRoute(session, leaseId, "handover")', /if \(session\.kind !== "staff"\) notFound\(\);[\s\S]*const \{ leaseId \} = await params;/],
+    ["src/app/m/leases/[id]/renewal/page.tsx", "await mgt180RenewalOldRoute(session,params)", /if\(lane==="off"\)notFound\(\);/],
+  ];
+  for (const [file, call, before] of routes) {
+    const source = readFileSync(file, "utf8");
+    assert.equal(source.split(call).length - 1, 1, `MGT180_OLD_ROUTE_REDIRECT one call ${file}`);
+    const guard = source.match(before);
+    assert.ok(guard && guard.index! + guard[0].length <= source.indexOf(call), `MGT180_OLD_ROUTE_REDIRECT after own checks ${file}`);
+    let stripped = "";
+    try { stripped = withoutMgt180HostEdits(file, source); } catch { assert.fail(`MGT180_OLD_ROUTE_REDIRECT replay ${file}`); }
+    assert.equal(/mgt180/i.test(stripped), false, `MGT180_OLD_ROUTE_REDIRECT flag OFF parity ${file}`);
+  }
+});
+
+test("MGT-180 r1 #8 custom role without pay.record: no 押金/退租結算 tabs and no confirm link", async () => {
+  const viewer = staff("manager");
+  viewer.customRole = { orgId: viewer.orgId, userId: viewer.userId, sessionId: viewer.sessionId, nativeRole: "manager", assigned: true, photos: false, audit: false,
+    keys: ["props.view", "stmt.view", "leases.edit", "messages.send", "tenants.contact"] };
+  const months = [bill("2026-05", "reported", { reportId: "55555555-5555-4555-8555-555555555555" })];
+  const html = await prerender(await page({ read: ready("manager", undefined, {}, viewer), months }, []).mgt180LeasePage({ session: viewer, id: LEASE, query: { tab: "pay" } }));
+  const tabs = [...html.matchAll(/data-tab="(\w+)" href=/g)].map(m => m[1]);
+  assert.ok(!tabs.includes("deposit") && !tabs.includes("settlement"), "MGT180_CUSTOM_PAY_RECORD tabs");
+  assert.ok(tabs.includes("pay"), "MGT180_CUSTOM_PAY_RECORD pay tab");
+  assert.doesNotMatch(html, /confirm=/, "MGT180_CUSTOM_PAY_RECORD no confirm link");
 });

@@ -4,6 +4,7 @@ import test from "node:test";
 import { Client } from "pg";
 import * as reader from "./mgt180-lease-page";
 import * as money from "./b3-money-month";
+import { governCustomRole } from "./b017-custom-role-governance";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -88,7 +89,7 @@ async function fixture() {
   await bill(current, firstOfMonth(-10), 100000, 40000);
   await bill(other, firstOfMonth(-1), 100000, 0);
   await bill(other, firstOfMonth(-3), 100000, 0);
-  return { org, staff, current, earlier, other, people };
+  return { org, staff, property, current, earlier, other, people, bill };
 }
 
 test("MGT-180-AC5 / PLT-60-AC14: this lease's tenants only (not the room's earlier or the other room's lease)", async () => {
@@ -150,4 +151,76 @@ test("MGT-180-AC5 live role: a session whose membership changed is refused; anot
   assert.deepEqual(await lease()(g.staff.admin, f.current), { state: "not_found" }, "MGT180_DB_OTHER_ORG_LEASE");
   const other = await bills()(g.staff.admin, f.current, { leaseEnd: async () => false });
   assert.deepEqual(other.state === "ready" ? other.months : other, [], "MGT180_DB_OTHER_ORG_BILLS");
+});
+
+/** Fixture only, as b124-bill-stop.integration.test.ts: put a bill in a stopped status with triggers off. */
+async function forceStatus(ids: string[], status: "void" | "written_off") {
+  await db.query("BEGIN");
+  try {
+    await db.query("SET LOCAL session_replication_role = replica");
+    await db.query("UPDATE invoices SET status=$2::invoice_status, void_reason=CASE WHEN $2='void' THEN 'b124:stopped' END WHERE id=ANY($1::uuid[])", [ids, status]);
+    await db.query("COMMIT");
+  } catch (e) { await db.query("ROLLBACK"); throw e; }
+}
+
+test("MGT-180-AC4 lease_end_invoices ON: a month whose every bill was stopped is a 已作廢 row (UNION ALL), OFF has none", async () => {
+  const f = await fixture();
+  const stoppedMonth = firstOfMonth(-5);
+  await f.bill(f.current, stoppedMonth, 100000, 0);
+  const id = (await db.query("SELECT id::text FROM invoices WHERE lease_id=$1 AND period_start=$2", [f.current, stoppedMonth])).rows[0].id as string;
+  await forceStatus([id], "void");
+  const on = await bills()(f.staff.admin, f.current, { leaseEnd: async () => true });
+  if (on.state !== "ready") return assert.fail(`MGT180_DB_STOPPED_ONLY ${on.state}`);
+  const row = on.months.find(m => m.month === stoppedMonth.slice(0, 7));
+  assert.equal(row?.status, "stopped", "MGT180_DB_STOPPED_ONLY status");
+  assert.deepEqual([row?.leaseEnd?.stop?.kind, row?.leaseEnd?.stop?.count, row?.leaseEnd?.stop?.amountMinor], ["void", 1, "100000"], "MGT180_DB_STOPPED_ONLY stop");
+  assert.deepEqual(on.months.map(m => m.month), [firstOfMonth(-1), firstOfMonth(-2), stoppedMonth, firstOfMonth(-10)].map(d => d.slice(0, 7)), "MGT180_DB_STOPPED_ONLY order");
+  const off = await bills()(f.staff.admin, f.current, { leaseEnd: async () => false });
+  if (off.state !== "ready") return assert.fail(`MGT180_DB_STOPPED_ONLY off ${off.state}`);
+  assert.equal(off.months.some(m => m.month === stoppedMonth.slice(0, 7)), false, "MGT180_DB_STOPPED_ONLY flag OFF");
+});
+
+test("MGT-180-AC4 an ended lease's own bills carry 已退租 (lease_end_invoices ON), and only its own", async () => {
+  const f = await fixture();
+  const on = await bills()(f.staff.admin, f.earlier, { leaseEnd: async () => true });
+  if (on.state !== "ready") return assert.fail(`MGT180_DB_ENDED ${on.state}`);
+  assert.deepEqual(on.months.map(m => [m.leaseId, m.month]), [[f.earlier, firstOfMonth(-13).slice(0, 7)]], "MGT180_DB_ENDED own bills only");
+  assert.equal(on.months[0].leaseEnd?.ended, true, "MGT180_DB_ENDED lease-ended");
+  const off = await bills()(f.staff.admin, f.earlier, { leaseEnd: async () => false });
+  if (off.state !== "ready") return assert.fail(`MGT180_DB_ENDED off ${off.state}`);
+  assert.equal(off.months[0]?.leaseEnd, undefined, "MGT180_DB_ENDED flag OFF has no lease-end facts");
+});
+
+test("MGT-180-AC5 custom roles: tenants.contact, props.view and stmt.view are each enforced live", async () => {
+  const f = await fixture();
+  const previous = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+  try {
+    process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([f.org]);
+    await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [f.org]);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"custom_roles":true}'::jsonb WHERE id=$1`, [f.org]);
+    const memberId = (await db.query("SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2", [f.org, f.staff.manager.userId])).rows[0].id;
+    const all = ["dash.view", "props.view", "props.edit", "leases.edit", "tenants.contact", "pay.record", "stmt.view", "exp.add", "tickets.update", "messages.send", "reports.export"];
+    const roleId = (await governCustomRole(f.staff.admin, { operation: "create", grants: all, requestId: randomUUID() })).roleId!;
+    const as = async (grants: string[]) => {
+      await governCustomRole(f.staff.admin, { operation: "revise", roleId, grants, requestId: randomUUID() });
+      await governCustomRole(f.staff.admin, { operation: "assign", roleId, memberId, requestId: randomUUID() });
+      const sessionId = randomUUID();
+      await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')", [sessionId, f.staff.manager.userId, randomUUID()]);
+      return { ...f.staff.manager, sessionId };
+    };
+    const without = (key: string) => all.filter(k => k !== key);
+    const noContact = await lease()(await as(without("tenants.contact")), f.current);
+    if (noContact.state !== "ready") return assert.fail(`MGT180_DB_CUSTOM_CONTACT ${noContact.state}`);
+    assert.equal(noContact.contact, false, "MGT180_DB_CUSTOM_CONTACT");
+    assert.ok(noContact.tenants.every(t => !("phone" in t)), "MGT180_DB_CUSTOM_CONTACT phone withheld");
+    const full = await lease()(await as(all), f.current);
+    assert.equal(full.state === "ready" && full.contact, true, "MGT180_DB_CUSTOM_CONTACT granted");
+    assert.deepEqual(await lease()(await as(without("props.view")), f.current), { state: "forbidden" }, "MGT180_DB_CUSTOM_PROPS_VIEW");
+    assert.deepEqual(await bills()(await as(without("stmt.view")), f.current, { leaseEnd: async () => false }), { state: "forbidden" }, "MGT180_DB_CUSTOM_STMT_VIEW");
+    const noPay = await lease()(await as(without("pay.record")), f.current);
+    assert.equal(noPay.state === "ready" && !noPay.viewer.customRole?.keys?.includes("pay.record"), true, "MGT180_DB_CUSTOM_PAY_RECORD the page's viewer lacks pay.record");
+  } finally {
+    if (previous === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = previous;
+  }
 });
