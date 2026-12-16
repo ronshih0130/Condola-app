@@ -660,3 +660,58 @@ SELECT i.id::text AS invoice_id
  WHERE a.report_id = $4::uuid
  ORDER BY b.due_date, b.month, i.due_date, i.id LIMIT 1`;
 }
+
+/**
+ * MGT-180-AC4 (the lease page 繳款 tab): EVERY month of ONE lease, newest first, from the same effective population as
+ * the money month page (the TENANT_MONTHS projection above without its six-month window), so a row's status word is
+ * exactly 收款's. The caller applies moneyMonthStatus to counted rows and the same lease_end_invoices decision as the
+ * page; with it ON, a month whose every bill was stopped carries its latest stop kind (R11-STOPPED-ROW) and a counted
+ * month carries its stop chip (R11-ROW-MIXED). "reportId" is the month's first attached pending report (as
+ * mgt175CurrentMonthSql), for the confirm panel. $1 org, $2 any first-of-month (unused parts), $3 captured instant,
+ * $4 the one lease id. Every predicate on $4 is this lease only (PLT-60-AC14).
+ */
+const LEASE_MONTHS_REPORT = `(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id = a.report_id
+          WHERE a.lease_id = b.lease_id AND a.month = b.month ORDER BY pr.created_at, pr.id LIMIT 1) AS "reportId"`;
+export const LEASE_MONTHS_SQL = `${POPULATION_SQL}
+SELECT ${TENANT_MONTHS_COLUMNS}, false AS "leaseEnded", NULL::text AS "leaseEndDate", NULL::text AS "stopKind",
+       NULL::int AS "stopCount", NULL::text AS "stopAmount", NULL::jsonb AS "stopItems", ${LEASE_MONTHS_REPORT}
+  FROM bill_rows b CROSS JOIN calendar c
+ WHERE b.lease_id = $4::uuid
+ ORDER BY 2 DESC`;
+export const B124_LEASE_MONTHS_SQL = `${B124_POPULATION_SQL}, mgt180_lease_stops AS (
+  SELECT i.lease_id, date_trunc('month', i.period_start)::date AS month, min(i.currency::text) AS currency,
+         count(DISTINCT i.currency)::int AS currency_count, min(i.due_date) AS due_date, e.property_today, e.lease_ended,
+         (array_agg(i.status::text ORDER BY i.updated_at DESC, i.id DESC))[1] AS stop_kind,
+         count(*)::int AS stop_count, sum(i.balance_minor)::text AS stop_amount,
+         -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first (as b124_stop_parts).
+         jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'rent') THEN 'rent'
+              WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'utility') THEN 'utility' ELSE 'bill' END, 'kind', i.status::text) ORDER BY i.due_date, i.id) AS stop_items
+    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+   WHERE i.org_id = $1 AND i.lease_id = $4::uuid AND i.status IN ('void','written_off') AND i.total_minor > 0
+     AND i.period_start IS NOT NULL
+   GROUP BY i.lease_id, date_trunc('month', i.period_start), e.property_today, e.lease_ended
+)
+SELECT ${TENANT_MONTHS_COLUMNS}, e.lease_ended AS "leaseEnded", e.lease_end_date::text AS "leaseEndDate", s.stop_kind AS "stopKind",
+       s.stop_count AS "stopCount", s.stop_amount AS "stopAmount", s.stop_items AS "stopItems", ${LEASE_MONTHS_REPORT}
+  FROM bill_rows b CROSS JOIN calendar c
+  JOIN eligible_leases e ON e.lease_id = b.lease_id
+  LEFT JOIN mgt180_lease_stops s ON s.lease_id = b.lease_id AND s.month = b.month
+ WHERE b.lease_id = $4::uuid
+UNION ALL
+SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_count, s.due_date::text, '0', '0', '0',
+       s.property_today::text, false, false, to_char(date_trunc('month', c.today), 'YYYY-MM'), s.lease_ended, e.lease_end_date::text, s.stop_kind,
+       s.stop_count, s.stop_amount, s.stop_items, NULL::text
+  FROM mgt180_lease_stops s CROSS JOIN calendar c JOIN eligible_leases e ON e.lease_id = s.lease_id
+ WHERE NOT EXISTS (SELECT 1 FROM bill_rows b WHERE b.lease_id = s.lease_id AND b.month = s.month)
+ ORDER BY 2 DESC`;
+
+/** MGT-180-AC4: one lease-page month's lease-end facts (lease_end_invoices ON only), parsed as strictly as the money
+ * page's rows. The lease page is read only here (「寄提醒」 and 「不再收這筆」 stay on 收款), so it carries no stop bills. */
+export function leaseMonthEnd(row: { counted: boolean; leaseEnded: boolean | null; leaseEndDate: string | null;
+  stopCount: number | null; stopAmount: string | null; stopKind: string | null; stopItems: unknown }): MoneyLeaseEnd {
+  const stop = row.stopCount ? { count: row.stopCount, amountMinor: String(row.stopAmount), kind: row.stopKind as StopKind,
+    items: stopItemsOf(row.stopItems) } : null;
+  if ((stop && (!/^[0-9]{1,19}$/.test(stop.amountMinor) || !KINDS.includes(stop.kind))) || (!row.counted && !stop)
+    || (row.leaseEndDate !== null && row.leaseEndDate !== undefined && !validDate(row.leaseEndDate))) throw new Error("Invalid lease-end row");
+  return { ended: row.leaseEnded === true, endDate: row.leaseEndDate ?? null, stop, bills: [], canStop: false, canVoid: false, counted: row.counted };
+}

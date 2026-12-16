@@ -1,0 +1,147 @@
+import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
+import { B124_LEASE_MONTHS_SQL, LEASE_MONTHS_SQL, leaseMonthEnd, moneyMonthStatus, type MoneyMonthBill } from "./b3-money-month";
+import { OVERVIEW_ADMISSION_SQL } from "./b3-tenant-one";
+import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { tx } from "./db";
+import { FlowError, logServerError } from "./errors";
+import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
+import { isUuid } from "./repair-rules";
+import type { OrgRole, Session } from "./types";
+
+/**
+ * MGT-180 (Round 50, Ron 12/15): the Brand 3.0 lease page readers. Read only; nothing here writes or sends (AC6).
+ *  - Admission (AC5): the effective session (B-017 guard; custom roles revalidated live), props.view, then the LIVE
+ *    membership role from the same admission SQL as the tenant page. A snapshot whose role no longer matches is
+ *    refused, so the page never acts on a stale role. P-MNT (no props.view) and other companies are forbidden.
+ *  - Privacy (PLT-60-AC14): every query names this lease_id. Tenants are this lease's own primary and co-tenant
+ *    parties; no other lease of the room, no earlier or later tenant, no other lease's bills.
+ *  - Contact (R12-ACC-TENANTS): the phone is returned only to a live admin/manager whose effective authority still
+ *    holds tenants.contact; email and the chat-app link are never read.
+ */
+export type Mgt180Role = Extract<OrgRole, "admin" | "manager" | "accountant">;
+export type Mgt180Tenant = { contactId: string; name: string; role: "primary" | "co_tenant"; phone?: string | null };
+export type Mgt180Lease = {
+  id: string; status: string; esign: string; currency: string; rentMinor: string; depositMinor: string; rentFrequency: string;
+  dueDay: number | null; startDate: string | null; endDate: string | null; terminatedOn: string | null; movedOutOn: string | null;
+  updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown;
+  propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;
+  roomId: string | null; roomLabel: string | null; unitCount: number;
+  archiveState: "active" | "archived" | "inherited"; threadId: string | null; propertyToday: string;
+  companyName: string; firmKind: string | null; owners: string[];
+};
+export type Mgt180LeaseRead =
+  | { state: "forbidden" | "not_found" | "unavailable" }
+  | { state: "ready"; role: Mgt180Role; contact: boolean; lease: Mgt180Lease; tenants: Mgt180Tenant[];
+      /** The effective session this read admitted (live custom role resolved); the page checks every key on it. Server only. */
+      viewer: Session };
+
+export const MGT180_LEASE_SQL = `SELECT l.id::text, l.status::text, l.esign_status::text AS esign, btrim(l.currency::text) AS currency,
+  l.rent_amount_minor::text AS "rentMinor", l.deposit_amount_minor::text AS "depositMinor", l.rent_frequency::text AS "rentFrequency",
+  l.due_day AS "dueDay", l.start_date::text AS "startDate", l.end_date::text AS "endDate",
+  l.terminated_on::text AS "terminatedOn", l.moved_out_on::text AS "movedOutOn", l.updated_at::text AS "updatedAt",
+  (l.signed_at IS NOT NULL OR EXISTS (SELECT 1 FROM lease_signatures s WHERE s.lease_id = l.id AND s.status = 'signed')) AS signed,
+  l.deposit_months::text AS "depositMonths", l.deposit_override_reason AS "depositReason", l.first_period_basis AS "firstPeriodBasis",
+  p.id::text AS "propertyId", p.name AS "propertyName", u.id::text AS "unitId", u.label AS "unitLabel", u.rental_mode::text AS "rentalMode",
+  r.id::text AS "roomId", r.label AS "roomLabel",
+  (SELECT count(*)::int FROM units ux WHERE ux.org_id = l.org_id AND ux.property_id = p.id AND ux.archived_at IS NULL) AS "unitCount",
+  CASE WHEN (l.target_room_id IS NOT NULL AND r.archived_at IS NOT NULL) OR (l.target_room_id IS NULL AND u.archived_at IS NOT NULL) THEN 'archived'
+       WHEN p.archived_at IS NOT NULL OR u.archived_at IS NOT NULL THEN 'inherited' ELSE 'active' END AS "archiveState",
+  (SELECT t.id::text FROM message_threads t WHERE t.org_id = l.org_id AND t.lease_id = l.id AND t.kind = 'lease' ORDER BY t.id LIMIT 1) AS "threadId",
+  (statement_timestamp() AT TIME ZONE p.timezone)::date::text AS "propertyToday",
+  o.name AS "companyName", o.firm_kind::text AS "firmKind",
+  coalesce((SELECT array_agg(c.display_name ORDER BY po.is_primary DESC, po.id) FROM property_owners po
+     JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
+    WHERE po.org_id = l.org_id AND po.property_id = p.id AND c.archived_at IS NULL
+      AND po.effective_from <= current_date AND (po.effective_to IS NULL OR po.effective_to >= current_date)), '{}'::text[]) AS owners
+  FROM leases l
+  JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
+  JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
+  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
+  JOIN organizations o ON o.id = l.org_id
+ WHERE l.org_id = $1 AND l.id = $2::uuid`;
+/** This lease's own tenants: primary then co-tenants (no occupants or guarantors), archived parties excluded. */
+export const MGT180_TENANTS_SQL = `SELECT c.id::text AS "contactId", c.display_name AS name, lp.role::text AS role,
+  CASE WHEN $3::boolean THEN nullif(btrim(c.phone_e164), '') END AS phone
+  FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+ WHERE lp.org_id = $1 AND lp.lease_id = $2::uuid AND lp.role IN ('primary', 'co_tenant')
+   AND c.archived_at IS NULL AND c.is_tenant
+ ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END, lp.created_at, lp.id`;
+
+function admissible(session: Session) {
+  return session.kind === "staff" && !session.needsSandbox && isUuid(session.orgId) && isUuid(session.liveOrgId)
+    && isUuid(session.sessionId) && isUuid(session.userId) && ["live", "sandbox"].includes(session.environment);
+}
+type Deps = { transaction?: typeof tx; leaseEnd?: (orgId: string) => Promise<boolean>; now?: () => Date };
+
+/** The lease header, 概要 facts and tenants. Forbidden is thrown to the page as its own state (B1-NOPERM). */
+export async function readMgt180Lease(session: Session, leaseId: string, deps: Deps = {}): Promise<Mgt180LeaseRead> {
+  try {
+    const admitted = await guardEffectiveSession(session, "props.view");
+    assertPerm(admitted, "props.view");
+    if (!admissible(admitted)) return { state: "forbidden" };
+    if (!isUuid(leaseId)) return { state: "not_found" };
+    return await (deps.transaction ?? tx)(admitted.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, admitted, "props.view", async (): Promise<Mgt180LeaseRead> => {
+        const context = (await client.query<{ role: string }>(OVERVIEW_ADMISSION_SQL,
+          [admitted.orgId, admitted.sessionId, admitted.userId, admitted.environment, admitted.liveOrgId])).rows[0];
+        // The live role, not the session snapshot: a changed or paused membership is refused.
+        if (!context || context.role !== admitted.role || !["admin", "manager", "accountant"].includes(context.role)) return { state: "forbidden" };
+        const role = context.role as Mgt180Role;
+        const lease = (await client.query<Mgt180Lease>(MGT180_LEASE_SQL, [admitted.orgId, leaseId])).rows[0];
+        if (!lease) return { state: "not_found" };
+        const contact = role !== "accountant" && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
+        const tenants = (await client.query<Mgt180Tenant>(MGT180_TENANTS_SQL, [admitted.orgId, leaseId, contact])).rows
+          .map(({ contactId, name, role: partyRole, phone }) => ({ contactId, name, role: partyRole, ...(contact ? { phone } : {}) }));
+        return { state: "ready", role, contact, lease: { ...lease, owners: lease.owners ?? [] }, tenants, viewer: admitted };
+      });
+    }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
+    logServerError("mgt180_lease", error);
+    return { state: "unavailable" };
+  }
+}
+
+/** A 收款 month row of this lease (MoneyMonthBill's shape, so 收款's own status and lease-end helpers render it). */
+export type Mgt180Bill = MoneyMonthBill & { reportId: string | null };
+export type Mgt180Bills = { state: "forbidden" | "unavailable" } | { state: "ready"; currentMonth: string | null; months: Mgt180Bill[] };
+
+/** MGT-180-AC4: every bill month of THIS lease (stmt.view, as 收款), newest first, with 收款's own status projection. */
+export async function readMgt180Bills(session: Session, leaseId: string, deps: Deps = {}): Promise<Mgt180Bills> {
+  try {
+    const admitted = await guardEffectiveSession(session, "stmt.view");
+    assertPerm(admitted, "stmt.view");
+    if (!admissible(admitted) || !isUuid(leaseId)) return { state: "forbidden" };
+    const now = (deps.now ?? (() => new Date()))().toISOString();
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
+    return await (deps.transaction ?? tx)(admitted.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, admitted, "stmt.view", async (): Promise<Mgt180Bills> => {
+        const context = (await client.query<{ role: string }>(OVERVIEW_ADMISSION_SQL,
+          [admitted.orgId, admitted.sessionId, admitted.userId, admitted.environment, admitted.liveOrgId])).rows[0];
+        if (!context || context.role !== admitted.role || !["admin", "manager", "accountant"].includes(context.role)) return { state: "forbidden" };
+        await client.query("SET LOCAL enable_seqscan = off");
+        const rows = (await client.query<{ leaseId: string; month: string; currency: string; currency_count: number; dueDate: string; totalMinor: string;
+          confirmedMinor: string; remainingMinor: string; propertyToday: string; has_pending_report: boolean; counted: boolean; currentMonth: string;
+          leaseEnded: boolean | null; leaseEndDate: string | null; stopKind: string | null; stopCount: number | null; stopAmount: string | null;
+          stopItems: unknown; reportId: string | null }>(
+          leaseEnd ? B124_LEASE_MONTHS_SQL : LEASE_MONTHS_SQL, [admitted.orgId, `${now.slice(0, 7)}-01`, now, leaseId])).rows;
+        const months = rows.map((row): Mgt180Bill => {
+          if (row.currency_count !== 1 || row.leaseId !== leaseId.toLowerCase() || !/^\d{4}-\d{2}-\d{2}$/.test(row.propertyToday)) throw new Error("Incomplete lease month");
+          return { leaseId: row.leaseId, month: row.month, place: "", tenantName: null, currency: row.currency, dueDate: row.dueDate,
+            totalMinor: row.totalMinor, confirmedMinor: row.confirmedMinor, remainingMinor: row.remainingMinor, propertyToday: row.propertyToday,
+            status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday) : "stopped",
+            ...(leaseEnd ? { leaseEnd: leaseMonthEnd(row) } : {}),
+            reportId: row.reportId && isUuid(row.reportId) ? row.reportId : null };
+        });
+        return { state: "ready", currentMonth: rows[0]?.currentMonth ?? null, months };
+      });
+    }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
+    logServerError("mgt180_bills", error);
+    return { state: "unavailable" };
+  }
+}
