@@ -1,4 +1,6 @@
 import "./load-local-env";
+// Before "wrangler": sets WRANGLER_LOG_PATH so a slow or hung run can dump the wrangler log (CoS 12/15).
+import { phaseClock, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,6 +21,8 @@ if (!marked) throw new Error("sample jpeg has no watermark mark");
 const PHOTO = Buffer.from(marked);
 const SLOTS = ["front", "selfie"] as const;
 const PER_PHOTO_MS = 2000;
+// Just under the 180 s test timeout, so the dump prints before the runner cancels the test.
+const WATCHDOG_MS = 170_000;
 
 function keyMaterial(name: string) {
   const current = process.env[name]?.trim() ?? "";
@@ -75,7 +79,15 @@ async function clearLease(leaseId: string) {
   });
 }
 
-test("the built worker uploads and finalizes an ID photo with bundled fonts", { timeout: 180_000 }, async () => {
+test("the built worker uploads and finalizes an ID photo with bundled fonts", { timeout: 180_000 }, async (t) => {
+  // Phase timings print on pass and fail; the watchdog fires before the 180 s timeout so a stall says where it was.
+  const report = (line: string) => { t.diagnostic(line); console.error(line); };
+  const clock = phaseClock(report);
+  const cancelWatchdog = watchdog(WATCHDOG_MS, () => {
+    report(`[id-worker] watchdog: still in phase ${clock.current()} after ${clock.elapsed()}ms; wrangler log tail follows`);
+    report(wranglerLogTail());
+  });
+  clock.phase("bundle-check");
   const serverDir = path.join(ROOT, ".open-next/server-functions/default");
   assert.ok(existsSync(path.join(ROOT, ".open-next/worker.js")), "run npm run cf:build before this test");
   assert.ok(existsSync(serverDir), "OpenNext server bundle is missing");
@@ -97,6 +109,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     return found.rows[0]?.lease_id ?? "";
   });
   assert.ok(lease, "seed a primary lease for the demo tenant before this test");
+  clock.phase("seed");
   await clearLease(lease);
 
   const token = randomBytes(32).toString("hex");
@@ -112,6 +125,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
   const configPath = path.join(configDir, "wrangler.json");
   let worker: Unstable_DevWorker | null = null;
   try {
+    clock.phase("boot");
     mkdirSync(configDir, { recursive: true });
     writeFileSync(
       configPath,
@@ -144,12 +158,14 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
       experimental: { disableExperimentalWarning: true, forceLocal: true, disableDevRegistry: true },
     });
 
+    clock.phase("warmup");
     const cookie = `condola_session=${token}; condola_portal_role=tenant`;
     const warmup = await worker.fetch("http://127.0.0.1/login");
     await warmup.arrayBuffer();
     assert.ok(warmup.status < 500, `worker warmup failed: ${warmup.status}`);
 
     for (const slot of SLOTS) {
+      clock.phase(`upload:${slot}`);
       const started = performance.now();
       const uploaded = await worker.fetch("http://127.0.0.1/api/id-documents/photo", {
         method: "POST",
@@ -167,6 +183,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
       assert.ok(uploadMs < PER_PHOTO_MS, `${slot} upload took ${Math.round(uploadMs)}ms`);
     }
 
+    clock.phase("finalize");
     const started = performance.now();
     const finalized = await worker.fetch("http://127.0.0.1/api/id-documents/finalize", {
       method: "POST",
@@ -182,6 +199,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
       `finalize took ${Math.round(finalizeMs)}ms for ${SLOTS.length} photos`,
     );
 
+    clock.phase("verify");
     const stored = await withDb(async (client) => {
       const row = await client.query<{ n: number; originals: number }>(
         `SELECT (SELECT count(*)::int
@@ -200,7 +218,9 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     });
     assert.equal(stored?.originals, SLOTS.length);
     assert.equal(stored?.n, SLOTS.length);
+    clock.phase("done");
   } finally {
+    cancelWatchdog();
     await worker?.stop();
     rmSync(configDir, { recursive: true, force: true });
     await withDb((client) => client.query(`DELETE FROM auth_sessions WHERE token_hash = $1`, [tokenHash])).catch(() => undefined);
