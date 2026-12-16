@@ -40,7 +40,7 @@ export const MGT180_LEASE_SQL = `SELECT l.id::text, l.status::text, l.esign_stat
   l.rent_amount_minor::text AS "rentMinor", l.deposit_amount_minor::text AS "depositMinor", l.rent_frequency::text AS "rentFrequency",
   l.due_day AS "dueDay", l.start_date::text AS "startDate", l.end_date::text AS "endDate",
   l.terminated_on::text AS "terminatedOn", l.moved_out_on::text AS "movedOutOn", l.updated_at::text AS "updatedAt",
-  (l.signed_at IS NOT NULL OR EXISTS (SELECT 1 FROM lease_signatures s WHERE s.lease_id = l.id AND s.status = 'signed')) AS signed,
+  (l.signed_at IS NOT NULL OR EXISTS (SELECT 1 FROM lease_signatures s WHERE s.org_id = l.org_id AND s.lease_id = l.id AND s.status = 'signed')) AS signed,
   l.deposit_months::text AS "depositMonths", l.deposit_override_reason AS "depositReason", l.first_period_basis AS "firstPeriodBasis",
   p.id::text AS "propertyId", p.name AS "propertyName", u.id::text AS "unitId", u.label AS "unitLabel", u.rental_mode::text AS "rentalMode",
   r.id::text AS "roomId", r.label AS "roomLabel",
@@ -53,7 +53,9 @@ export const MGT180_LEASE_SQL = `SELECT l.id::text, l.status::text, l.esign_stat
   coalesce((SELECT array_agg(c.display_name ORDER BY po.is_primary DESC, po.id) FROM property_owners po
      JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
     WHERE po.org_id = l.org_id AND po.property_id = p.id AND c.archived_at IS NULL
-      AND po.effective_from <= current_date AND (po.effective_to IS NULL OR po.effective_to >= current_date)), '{}'::text[]) AS owners
+      -- The property's calendar day (the repo's inline form, as "propertyToday" above), not the database's current_date.
+      AND po.effective_from <= (statement_timestamp() AT TIME ZONE p.timezone)::date
+      AND (po.effective_to IS NULL OR po.effective_to >= (statement_timestamp() AT TIME ZONE p.timezone)::date)), '{}'::text[]) AS owners
   FROM leases l
   JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
   JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id

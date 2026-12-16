@@ -23,7 +23,7 @@ export function mgt180Tabs(gates: Mgt180TabGates): Mgt180Tab[] {
 /** Old `?tab=` values land per the story ("What it replaces"): ledger → 繳款, sign → 概要 at the 簽約 card, msg → 訊息. */
 export function mgt180Route(raw: string | undefined, visible: readonly Mgt180Tab[]): { tab: Mgt180Tab; hash?: string; thread?: true } {
   if (raw === "ledger") return visible.includes("pay") ? { tab: "pay" } : { tab: "summary" };
-  if (raw === "sign") return { tab: "summary", hash: "esign" };
+  if (raw === "sign") return { tab: "summary", hash: "lease-signing" };
   if (raw === "msg") return { tab: "summary", thread: true };
   const tab = MGT180_TABS.find(key => key === raw);
   return tab && visible.includes(tab) ? { tab } : { tab: "summary" };
@@ -42,11 +42,24 @@ export function mgt180Title(lease: Pick<Mgt180Lease, "propertyName" | "roomLabel
   return `${lease.propertyName} ${room}`;
 }
 export function mgt180Crumb(lease: Pick<Mgt180Lease, "propertyName">, primary: string | undefined): string {
-  return primary ? mgt180Copy.crumb.replace("{物件}", lease.propertyName).replace("{名字}", primary) : mgt180Copy.crumb.split("・")[0];
+  // No tenant yet: the approved crumb without its 「・{名字}」 part, with {物件} still filled in.
+  const crumb = mgt180Copy.crumb.replace("{物件}", lease.propertyName);
+  return primary ? crumb.replace("{名字}", primary) : crumb.split("・")[0];
 }
 
 /** A line-1 sentence: a template whose {姓名} and {房間} become links in the view, or the 簽約 card's own lead. */
-export type Mgt180LineOne = { kind: "cancelled" | "terminated" | "ended" | "signing" | "notJoined" | "noTenant" | "notSent" | "activePast" | "active" | "future"; text: string };
+export type Mgt180LineOne = { kind: "cancelled" | "terminated" | "ended" | "signing" | "notJoined" | "noTenant" | "notSent" | "activePast" | "active" | "future"; text: string;
+  /** Step 5 with one name: {姓名} is that tenant (linked to their page), not the primary. */
+  who?: { contactId: string; name: string } };
+
+/**
+ * AC1 step 4 (stories.md MGT-180 AC1 line 1, item 4): "A signing exists and is not complete (open, waiting to join,
+ * halted, expired, or the company signer's turn)". A halted or expired signing can leave the lease in draft, so the
+ * 簽約 card's lead is read for draft and pending_signature alike; imported leases have no signing (steps 1–3, 8–10).
+ */
+export function mgt180SigningLeadApplies(lease: Pick<Mgt180Lease, "status" | "esign">): boolean {
+  return lease.esign !== "imported" && (lease.status === "draft" || lease.status === "pending_signature");
+}
 
 /**
  * AC1 line 1, first match wins. `signingLead` is the MGT-158 card's lead when a signing exists and is not complete
@@ -54,7 +67,7 @@ export type Mgt180LineOne = { kind: "cancelled" | "terminated" | "ended" | "sign
  * co-tenant order (empty when the viewer may not know). An imported lease follows steps 1–3 and 8–10 only.
  */
 export function mgt180LineOne(input: { lease: Pick<Mgt180Lease, "status" | "esign" | "startDate" | "endDate" | "terminatedOn" | "movedOutOn" | "propertyToday">;
-  tenants: Pick<Mgt180Tenant, "name">[]; signingLead: string | null; notJoined: string[] }): Mgt180LineOne | null {
+  tenants: Pick<Mgt180Tenant, "name">[]; signingLead: string | null; notJoined: { contactId: string; name: string }[] }): Mgt180LineOne | null {
   const { lease, tenants, signingLead, notJoined } = input;
   const imported = lease.esign === "imported";
   const name = tenants[0]?.name;
@@ -66,7 +79,7 @@ export function mgt180LineOne(input: { lease: Pick<Mgt180Lease, "status" | "esig
   }
   if (!imported) {
     if (signingLead) return { kind: "signing", text: signingLead };
-    if (notJoined.length === 1) return { kind: "notJoined", text: inviteCardCopy("zh-TW").notJoined.replace("{name}", notJoined[0]) };
+    if (notJoined.length === 1) return { kind: "notJoined", text: inviteCardCopy("zh-TW").notJoined.replace("{name}", "{姓名}"), who: notJoined[0] };
     if (notJoined.length > 1) return { kind: "notJoined", text: mgt180Copy.notJoinedMany.replace("{n}", String(notJoined.length)) };
     if (lease.status === "draft") return { kind: tenants.length ? "notSent" : "noTenant", text: tenants.length ? mgt180Copy.notSent : mgt180Copy.noTenant };
   }
@@ -133,4 +146,16 @@ export function mgt180TermsEdit(lease: Pick<Mgt180Lease, "status" | "signed" | "
 /** AC3: the 簽約 card sits at the top while unsent, open, halted or expired; once complete (or imported) at the bottom. */
 export function mgt180SigningAtTop(lease: Pick<Mgt180Lease, "status" | "esign">): boolean {
   return lease.esign !== "imported" && (lease.status === "draft" || lease.status === "pending_signature");
+}
+
+/** AC4 empty 繳款: 「雙方簽署後才會產生帳單。」 only while the lease is unsent or signing; otherwise (signed, imported,
+ * cancelled, ended) 「尚無帳單。」. A cancelled lease never prompts for signing. */
+export function mgt180EmptyBills(lease: Pick<Mgt180Lease, "status" | "esign">): "beforeSigning" | "none" {
+  return mgt180SigningAtTop(lease) ? "beforeSigning" : "none";
+}
+
+/** Next's own navigation throws (redirect, notFound) must pass through a tab's error mapping untouched. */
+export function mgt180IsNavigation(error: unknown): boolean {
+  const digest = typeof error === "object" && error !== null && "digest" in error ? String((error as { digest?: unknown }).digest) : "";
+  return /^(NEXT_REDIRECT|NEXT_NOT_FOUND|NEXT_HTTP_ERROR_FALLBACK)/.test(digest);
 }

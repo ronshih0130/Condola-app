@@ -21,6 +21,10 @@ const t = makeT("zh-TW");
 const L = "zh-TW" as const;
 const href = (id: string, tab: Mgt180Tab) => `/m/leases/${encodeURIComponent(id)}${tab === "summary" ? "" : `?tab=${tab}`}`;
 
+/** The one id the rendered 簽約 slot carries (top or bottom; only one renders), for ?tab=sign and the 繳款 link. Not
+ * "esign": the MGT-158 card already carries that id on some paths, and an id must be unique. */
+export const MGT180_SIGNING_ANCHOR = "lease-signing";
+
 export function Mgt180Styles() {
   // eslint-disable-next-line @next/next/no-css-tags -- ON-only lease page stylesheet, scoped to html[data-brand="v2"][data-brand-v3]
   return <link rel="stylesheet" href="/brand/v3/lease-page.css" />;
@@ -29,6 +33,7 @@ export function Mgt180Styles() {
 /** AC1 line 1: {姓名} links to the tenant page and {房間} to the room page; every other part is text. */
 export function Mgt180LineOneText({ line, tenant, room }: { line: Mgt180LineOne; tenant?: { name: string; href: string }; room: { label: string; href: string } }) {
   const parts = line.text.split(/(\{姓名\}|\{房間\})/);
+  if (line.who) tenant = { name: line.who.name, href: `/m/tenants/${encodeURIComponent(line.who.contactId)}` };
   return <p className="v3-lease-line1" data-line={line.kind}>{parts.map((part, n) =>
     part === "{姓名}" ? tenant ? <Link key={n} href={tenant.href}>{tenant.name}</Link> : null
       : part === "{房間}" ? <Link key={n} href={room.href}>{room.label}</Link>
@@ -113,7 +118,7 @@ export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signing
   return <section className="v3-lease-card v3-lease-bills" data-testid="mgt180-bills" aria-labelledby="mgt180-bills-title">
     <h2 id="mgt180-bills-title">{mgt180Copy.tabs.pay}</h2>
     {bills.length === 0 ? <p className="v3-lease-empty" data-testid="mgt180-bills-empty">{signingComplete ? mgt180Copy.noBills : <>
-      {t("i_no_invoice_yet")}{signingLink && <> <Link href={`/m/leases/${encodeURIComponent(id)}#esign`}>{esignCopy(L).title}</Link></>}</>}</p>
+      {t("i_no_invoice_yet")}{signingLink && <> <Link href={`/m/leases/${encodeURIComponent(id)}#${MGT180_SIGNING_ANCHOR}`}>{esignCopy(L).title}</Link></>}</>}</p>
       : mgt180BillOrder(bills).map(bill => {
         const owned = leaseEndStatus(bill, L);
         const word = bill.status === "stopped" ? null : m[bill.status];

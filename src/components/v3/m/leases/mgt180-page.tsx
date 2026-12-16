@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { brandV3EnabledForOrg } from "../../../../server/brand-v3";
 import { readMgt180Bills, readMgt180Lease, type Mgt180Bills, type Mgt180Lease, type Mgt180LeaseRead, type Mgt180Tenant } from "../../../../server/mgt180-lease-page";
 import { can } from "../../../../server/perms";
+import { FlowError, logServerError } from "../../../../server/errors";
 import type { Session } from "../../../../server/types";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { management } from "../../../../server/esign/access";
@@ -14,11 +15,10 @@ import { paperContractAvailableFor } from "../../../../server/paper-contract-v3"
 import { leaseInviteCardsV3, type TenantInviteCard } from "../../../../server/invite-card";
 import { roomInviteEnabledForOrg } from "../../../../server/room-invite";
 import { readCreateSigningBannerState } from "../../../../server/esign/create-signing-state";
-import { renewalLane } from "../../../../server/b071-renewal-lane";
-import { readRenewal } from "../../../../server/b071-renewal";
 import { receiptsEnabled, readReceipts } from "../../../../server/b011-receipts";
 import { loadR3mo, r3moEnabled } from "../../../../server/b011-r3mo";
 import { readHandover } from "../../../../server/handover";
+import { mgt180RenewalFacts } from "../../../../server/mgt180-old-routes";
 import { canReviewId, loadLeaseIdCheck } from "../../../../server/id-docs";
 import { taipeiStamp } from "../../../../server/id-crypto";
 import { moveInPreview } from "../../../../server/move-in-preview";
@@ -46,13 +46,13 @@ import { FirstPeriodSummary } from "../../../first-period-summary";
 import { MoveInInvoicePreview } from "../../../move-in-invoice-preview";
 import { HandoverPage } from "../../../handover-page";
 import { RenewalPageV3 } from "../renewal/page";
-import { renewalNeedsIntent } from "../properties/overview-data";
 import { DepositView } from "../../deposit/deposit";
 import { SettlementEditor } from "../../settlement-r3mo/editor";
 import { AuditError, entryText } from "../settings/audit";
-import { mgt180CanMessage, mgt180Crumb, mgt180LineOne, mgt180LineTwo, mgt180Room, mgt180Route, mgt180SigningAtTop, mgt180Tabs,
+import { mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mgt180LineOne, mgt180LineTwo, mgt180Room, mgt180Route, mgt180SigningAtTop,
+  mgt180SigningLeadApplies, mgt180Tabs,
   mgt180TermsEdit, mgt180Title, type Mgt180Tab } from "./mgt180-rules";
-import { Mgt180BillsCard, Mgt180Error, Mgt180Header, Mgt180Loading, Mgt180Styles, Mgt180Successor, Mgt180TenantsCard, Mgt180TermsCard,
+import { MGT180_SIGNING_ANCHOR, Mgt180BillsCard, Mgt180Error, Mgt180Header, Mgt180Loading, Mgt180Styles, Mgt180Successor, Mgt180TenantsCard, Mgt180TermsCard,
   mgt180MessageLabel } from "./mgt180-view";
 
 export type Mgt180Query = { tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string };
@@ -72,6 +72,11 @@ export async function mgt180LeasePage({ session, id, query }: { session: Session
   if (read.state === "forbidden") redirect("/m/noperm?need=props.view");
   if (read.state === "not_found") notFound();
   if (read.state !== "ready") return <><Mgt180Styles /><Mgt180Error id={id} /></>;
+  // Old ?tab= values that leave the page resolve before streaming, so they are real redirects: msg → this lease's
+  // conversation; sign → 概要 at whichever 簽約 slot renders (both slots carry the same anchor).
+  const early = mgt180Route(query.tab, ["summary"]);
+  if (early.thread && read.lease.threadId && can(read.viewer, "messages.send")) redirect(`/m/messages/${encodeURIComponent(read.lease.threadId)}`);
+  if (early.hash) redirect(`/m/leases/${encodeURIComponent(id)}#${early.hash}`);
   return <><Mgt180Styles /><Suspense key={`${id}:${query.tab ?? ""}`} fallback={<Mgt180Loading />}><Mgt180Body id={id} query={query} read={read} /></Suspense></>;
 }
 
@@ -83,34 +88,36 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   const stmtView = can(viewer, "stmt.view");
   const signingVisible = manager && management(viewer);
 
-  const [bills, cards, renewal, signingV3, paperV3] = await Promise.all([
+  // Independent reads in one round. 點交 is read once: on its own tab the built page is the read, elsewhere the
+  // reader alone decides whether the tab shows. OQ-078: hidden for P-ACC until the reader admits them read only.
+  const [bills, cards, renewal, signingV3, paperV3, fees, depositOn, handover, settlementOn] = await Promise.all([
     stmtView ? readMgt180Bills(viewer, id) : Promise.resolve<Mgt180Bills>({ state: "forbidden" }),
     leasesEdit ? leaseInviteCardsV3(viewer, id).catch(() => null) : Promise.resolve(null),
-    readRenewalFacts(viewer, id, lease),
+    mgt180RenewalFacts(viewer, id, lease.status),
     signingVisible ? esignV3PresentationFor(viewer).catch(() => false) : Promise.resolve(false),
     signingVisible ? paperContractAvailableFor(viewer).catch(() => false) : Promise.resolve(false),
+    feesApply(viewer, id, lease, leasesEdit),
+    viewer.kind === "staff" && payRecord ? receiptsEnabled(viewer).catch(() => false) : Promise.resolve(false),
+    role === "accountant" ? Promise.resolve({ shown: false as const })
+      : query.tab === "handover" ? handoverTab(viewer, id) : readHandover(viewer, id).then(() => ({ shown: true as const }), () => ({ shown: false as const })),
+    payRecord ? r3moEnabled(viewer).catch(() => false) : Promise.resolve(false),
   ]);
   const signingCard = signingVisible && (signingV3 || paperV3);
   const gates = {
     pay: stmtView && bills.state !== "forbidden",
-    fees: await feesApply(viewer, id, lease, leasesEdit),
-    deposit: viewer.kind === "staff" && payRecord && await receiptsEnabled(viewer).catch(() => false),
-    // OQ-078: 點交 stays hidden for P-ACC until the handover reader admits them read only.
-    handover: role !== "accountant" && await readHandover(viewer, id).then(() => true, () => false),
-    settlement: payRecord && await r3moEnabled(viewer).catch(() => false),
-    renewal: renewal.tab,
+    fees, deposit: depositOn, handover: handover.shown, settlement: settlementOn, renewal: renewal.tab,
   };
   const tabs = mgt180Tabs(gates);
   const route = mgt180Route(query.tab, tabs);
-  if (route.thread && lease.threadId && can(viewer, "messages.send")) redirect(`/m/messages/${encodeURIComponent(lease.threadId)}`);
 
   const primary = tenants[0];
   const name = primary ? displaySampleName(primary.name) : undefined;
   const room = { label: displaySampleName(mgt180Room(lease)), href: lease.roomId ? `/m/units/room/${encodeURIComponent(lease.roomId)}` : `/m/units/whole/${encodeURIComponent(lease.unitId)}` };
   const joined = cards ? new Set(tenants.filter(t => !cards.some(card => card.contactId === t.contactId)).map(t => t.contactId)) : null;
-  const notJoined = cards ? tenants.filter(t => cards.some(card => card.contactId === t.contactId)).map(t => displaySampleName(t.name)) : [];
-  const failedInvites = (cards ?? []).filter(card => card.data.state === "pending" && card.data.delivery === "rejected").map(card => card.contactId);
-  const lead = signingCard && signingV3 && lease.status === "pending_signature" ? await signingLeadOf(viewer, id) : null;
+  // Both lists follow this lease's co-tenant order (primary first), never the invite reader's own order.
+  const notJoined = cards ? tenants.filter(t => cards.some(card => card.contactId === t.contactId)).map(t => ({ contactId: t.contactId, name: displaySampleName(t.name) })) : [];
+  const failedInvites = tenants.filter(t => (cards ?? []).some(card => card.contactId === t.contactId && card.data.state === "pending" && card.data.delivery === "rejected")).map(t => t.contactId);
+  const lead = signingCard && signingV3 && mgt180SigningLeadApplies(lease) ? await signingLeadOf(viewer, id) : null;
   const line = mgt180LineOne({ lease, tenants: tenants.map(t => ({ name: displaySampleName(t.name) })), signingLead: lead, notJoined });
   const urgent = mgt180LineTwo({ leaseId: id, role, room: room.label, lease, bills: bills.state === "ready" ? bills.months : [], failedInvites,
     renewal: renewal.urgent && lease.endDate ? { date: lease.endDate } : null });
@@ -132,26 +139,27 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
         signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} room={room}
         successor={renewal.successor} />
       : route.tab === "pay" ? bills.state === "ready"
-        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={!mgt180SigningAtTop(lease) && lease.status !== "cancelled"} signingLink={signingCard} />
+        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} />
         : <Mgt180Error id={id} />
       : route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
       : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} />
-      : route.tab === "handover" ? await HandoverPage({ session: viewer, leaseId: id }).catch(() => <Mgt180Error id={id} />)
+      : route.tab === "handover" ? ("element" in handover ? handover.element : <Mgt180Error id={id} />)
       : route.tab === "settlement" ? <Settlement viewer={viewer} id={id} lease={lease} tenant={name ?? ""} />
       : <RenewalPageV3 session={viewer} params={Promise.resolve({ id })} />}
     </div>
   </section>;
 }
 
-/** 續約 (AC2, OQ-8) and line-2 item 4: the built B-071 reader; eligibility is its own `mutable` (MGT-130-AC1). */
-async function readRenewalFacts(viewer: Session, id: string, lease: Mgt180Lease) {
-  const none = { tab: false, urgent: false, successor: null as string | null };
-  if (await renewalLane(viewer.orgId).catch(() => "off" as const) !== "v3") return none;
-  const view = await readRenewal(viewer, () => ({ leaseId: id })).catch(() => null);
-  if (!view) return none;
-  const successor = typeof view.successorLeaseId === "string" && /^[0-9a-f-]{36}$/i.test(view.successorLeaseId) ? view.successorLeaseId : null;
-  const tab = lease.status === "active" && !successor && (view.mutable === true || view.intentRevision > 0);
-  return { tab, urgent: lease.status === "active" && renewalNeedsIntent(view), successor };
+/** 點交 on its own tab: the built page is the one read. A redirect or 404 from it passes through; a refusal hides
+ * the tab (the route falls back to 概要); any other failure keeps the tab and shows G-ERR. */
+async function handoverTab(viewer: Session, id: string): Promise<{ shown: false } | { shown: true; element: React.ReactNode } | { shown: true }> {
+  try { return { shown: true, element: await HandoverPage({ session: viewer, leaseId: id }) }; }
+  catch (error) {
+    if (mgt180IsNavigation(error)) throw error;
+    if (error instanceof FlowError && (error.key === "errors.forbidden" || error.key === "errors.notFound")) return { shown: false };
+    logServerError("mgt180_handover_tab", error);
+    return { shown: true };
+  }
 }
 
 /** Line 1 item 4: the MGT-158 card's own lead while a signing exists and is not complete. Any failure: no lead. */
@@ -217,7 +225,7 @@ async function LeaseHistory({ viewer, id, title, after, tab }: { viewer: Session
         <ol className="v3-audit-list">{data.rows.map(row => {
           const entry = presentAuditV3({ id: row.id, occurred_key: row.occurredAt, occurred_at: row.occurredAt, actor_name: row.actorName ?? "",
             has_actor: row.actorKind !== "system", table_name: row.table, row_id: id, action: row.action, event_type: row.event,
-            changed_cols: [...row.changes.map(change => change.field.split(".")[1]), ...(row.other ? ["other"] : [])], reason: row.reason ?? null },
+            changed_cols: [...row.changes.flatMap(change => { const column = change.field.split(".")[1]; return column ? [column] : []; }), ...(row.other ? ["other"] : [])], reason: row.reason ?? null },
             { text: title }, viewer, Date.now());
           return <li className="v3-audit-entry" key={row.id}>{entryText("zh-TW", entry)}<span className="v3-audit-meta">{row.at}</span></li>;
         })}</ol>
@@ -274,7 +282,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
 
   return <div className="v3-lease-cards" data-testid="mgt180-summary">
     {banner}
-    {signingTop && signing && <div id="esign-top" className="v3-lease-slot" data-slot="signing">{signing}</div>}
+    {signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
     <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)} />
     {manager && cards && cards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
       {/* eslint-disable-next-line @next/next/no-css-tags */}
@@ -290,6 +298,6 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
         depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
         startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={lease.updatedAt} /> : undefined} />
     {successor && <Mgt180Successor leaseId={successor} />}
-    {!signingTop && signing && <div id="esign-bottom" className="v3-lease-slot" data-slot="signing">{signing}</div>}
+    {!signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
   </div>;
 }
