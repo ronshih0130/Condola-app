@@ -8,7 +8,7 @@ import path from "node:path";
 
 export const WRANGLER_LOG_DIR = path.join(tmpdir(), `condola-wrangler-logs-${process.pid}`);
 // Not `??=`: an empty WRANGLER_LOG_PATH="" (dotenv/CI) counts as unset.
-if (!process.env.WRANGLER_LOG_PATH) process.env.WRANGLER_LOG_PATH = WRANGLER_LOG_DIR;
+if (!process.env.WRANGLER_LOG_PATH?.trim()) process.env.WRANGLER_LOG_PATH = WRANGLER_LOG_DIR;
 
 const NO_LOG = "(no wrangler log written)";
 const TAIL_BYTES = 64 * 1024;
@@ -18,9 +18,10 @@ const SECRET_NAME = String.raw`[A-Za-z0-9_.-]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSW
 export function redact(text: string): string {
   return text
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]*:[^\s/@]*@\S*/gi, "<url-with-credentials>")
-    .replace(/postgres(?:ql)?:\/\/\S+/gi, "<db-url>")
+    .replace(/postgres(?:ql)?:(?:\\?\/){2}\S+/gi, "<db-url>")
+    .replace(/\b(Authorization["']?\s*[:=]\s*["']?)[^\n"']+/gi, "$1<redacted>")
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "<auth>")
-    .replace(/\b((?:Set-)?Cookie\s*:\s*)[^\n]*/gi, "$1<redacted>")
+    .replace(/\b((?:Set-)?Cookie["']?\s*:\s*)[^\n]*/gi, "$1<redacted>")
     .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "<jwt>")
     .replace(new RegExp(String.raw`(["']?${SECRET_NAME}["']?\s*[:=]\s*)(["']?)[^\s"',}]+`, "gi"), "$1$2<redacted>")
     .replace(/(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])/gi, "<hex>")
@@ -35,21 +36,24 @@ function readTail(file: string): string {
   const length = Math.min(size, TAIL_BYTES);
   const buffer = Buffer.alloc(length);
   const fd = openSync(file, "r");
+  let read = 0;
   try {
-    readSync(fd, buffer, 0, length, size - length);
+    read = readSync(fd, buffer, 0, length, size - length);
   } finally {
     closeSync(fd);
   }
-  return buffer.toString("utf8");
+  const text = buffer.subarray(0, read).toString("utf8");
+  // Starting mid-file: drop the partial first line.
+  return size > TAIL_BYTES ? text.slice(text.indexOf("\n") + 1) : text;
 }
 
 /**
  * The last `lines` lines of the newest wrangler log, redacted; a note when wrangler wrote none.
  * WRANGLER_LOG_PATH may name a directory or a single .log file. Never throws: it runs inside the watchdog timer.
  */
-export function wranglerLogTail(lines = 80, where = process.env.WRANGLER_LOG_PATH || WRANGLER_LOG_DIR): string {
+export function wranglerLogTail(lines = 80, where = process.env.WRANGLER_LOG_PATH?.trim() || WRANGLER_LOG_DIR): string {
   try {
-    if (!where || !existsSync(where)) return NO_LOG;
+    if (!where.trim() || !existsSync(where)) return NO_LOG;
     let file = where;
     if (statSync(where).isDirectory()) {
       const logs = readdirSync(where)
@@ -67,7 +71,12 @@ export function wranglerLogTail(lines = 80, where = process.env.WRANGLER_LOG_PAT
 
 /** Removes the log directory this helper chose; leaves a caller-supplied WRANGLER_LOG_PATH alone. */
 export function removeOwnLogDir(): void {
-  if (process.env.WRANGLER_LOG_PATH === WRANGLER_LOG_DIR) rmSync(WRANGLER_LOG_DIR, { recursive: true, force: true });
+  if (process.env.WRANGLER_LOG_PATH !== WRANGLER_LOG_DIR) return;
+  try {
+    rmSync(WRANGLER_LOG_DIR, { recursive: true, force: true });
+  } catch {
+    // cleanup only; never fail a passing test over a temp dir
+  }
 }
 
 /** Logs each phase's elapsed time as `[id-worker] phase <name> <ms>ms`, and remembers the phase in progress. */

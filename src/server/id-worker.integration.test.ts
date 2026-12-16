@@ -222,7 +222,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     assert.equal(stored?.n, SLOTS.length);
     clock.phase("done");
   } finally {
-    cancelWatchdog();
+    // The watchdog stays armed through teardown so a hang in worker.stop() is reported too; t.after cancels it.
     await worker?.stop();
     rmSync(configDir, { recursive: true, force: true });
     await withDb((client) => client.query(`DELETE FROM auth_sessions WHERE token_hash = $1`, [tokenHash])).catch(() => undefined);

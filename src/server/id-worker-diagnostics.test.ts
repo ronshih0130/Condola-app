@@ -25,6 +25,9 @@ test("IDW_DIAG_REDACT_SHAPES: base64 edges, short named secrets, auth headers, c
     [`Cookie: condola_session=c00k; other=1`, "c00k"],
     [`eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln`, "eyJzdWIiOiIxIn0"],
     [`https://user:pw@example.test/x`, "user:pw"],
+    [`DATABASE_URL="postgres:\\/\\/u:p@127.0.0.1:25432\\/condola"`, "u:p@"],
+    [`Authorization: Token t0k3n`, "t0k3n"],
+    [`"Cookie": "a=1; sid=s1d"`, "s1d"],
   ];
   for (const [input, secret] of cases) {
     assert.equal(redact(input).includes(secret), false, `IDW_DIAG_REDACT_SHAPES ${input.slice(0, 12)}`);
@@ -63,6 +66,9 @@ test("IDW_DIAG_LOG_TAIL: newest wrangler log only, redacted; a note when wrangle
     assert.equal(tail.includes("line1"), false, "IDW_DIAG_LOG_TAIL last lines only");
     assert.match(tail, /secret <hex>\nline3$/, "IDW_DIAG_LOG_TAIL redacted tail, trailing newline ignored");
     assert.match(wranglerLogTail(1, path.join(logs, "new.log")), /^line3$/, "IDW_DIAG_LOG_TAIL path may be a file");
+    assert.equal(wranglerLogTail(80, "   "), "(no wrangler log written)", "IDW_DIAG_LOG_TAIL blank path");
+    writeFileSync(path.join(dir, "big.log"), `${"x".repeat(70 * 1024)}PARTIAL\nlast\n`);
+    assert.equal(wranglerLogTail(80, path.join(dir, "big.log")), "last", "IDW_DIAG_LOG_TAIL drops the partial first line of a long log");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
