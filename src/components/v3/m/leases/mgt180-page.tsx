@@ -1,0 +1,295 @@
+import React, { Suspense } from "react";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { randomUUID } from "node:crypto";
+import { brandV3EnabledForOrg } from "../../../../server/brand-v3";
+import { readMgt180Bills, readMgt180Lease, type Mgt180Bills, type Mgt180Lease, type Mgt180LeaseRead, type Mgt180Tenant } from "../../../../server/mgt180-lease-page";
+import { can } from "../../../../server/perms";
+import type { Session } from "../../../../server/types";
+import { displaySampleName } from "../../../../server/sandbox-data";
+import { management } from "../../../../server/esign/access";
+import { esignV3PresentationFor } from "../../../../server/esign/ui-v3";
+import { esignFlowV3 } from "../../../../server/esign/v3";
+import { paperContractAvailableFor } from "../../../../server/paper-contract-v3";
+import { leaseInviteCardsV3, type TenantInviteCard } from "../../../../server/invite-card";
+import { roomInviteEnabledForOrg } from "../../../../server/room-invite";
+import { readCreateSigningBannerState } from "../../../../server/esign/create-signing-state";
+import { renewalLane } from "../../../../server/b071-renewal-lane";
+import { readRenewal } from "../../../../server/b071-renewal";
+import { receiptsEnabled, readReceipts } from "../../../../server/b011-receipts";
+import { loadR3mo, r3moEnabled } from "../../../../server/b011-r3mo";
+import { readHandover } from "../../../../server/handover";
+import { canReviewId, loadLeaseIdCheck } from "../../../../server/id-docs";
+import { taipeiStamp } from "../../../../server/id-crypto";
+import { moveInPreview } from "../../../../server/move-in-preview";
+import { firstInvoicePlan } from "../../../../server/first-invoice-plan";
+import { billingPreviewsEnabled } from "../../../../server/billing-preview-rules";
+import { majorField } from "../../../../server/portfolio";
+import { tx } from "../../../../server/db";
+import { leaseRecordHistory, recordHistoryEnabledForOrg } from "../../../../server/b076-record-history";
+import { presentAuditV3 } from "../../../../server/b073-audit";
+import { makeT } from "../../../../i18n";
+import { archiveCopy } from "../../../../i18n/record-archive";
+import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
+import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
+import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
+import { brandV3AuditCopy } from "../../../../i18n/lanes/brand-v3-r5-audit";
+import { InviteCardV3 } from "../invite-card";
+import { EsignPanelV3 } from "./esign-panel";
+import { signingLead } from "./esign-model";
+import { CreateInviteBanner, type CreateInviteBannerData } from "./create-invite-banner";
+import { PaperContractEntry } from "../../paper-contract/entry";
+import { IdvCard } from "../../../idv-card";
+import { LeaseTermsForm } from "../../../lease-terms-form";
+import { FirstPeriodSummary } from "../../../first-period-summary";
+import { MoveInInvoicePreview } from "../../../move-in-invoice-preview";
+import { HandoverPage } from "../../../handover-page";
+import { RenewalPageV3 } from "../renewal/page";
+import { renewalNeedsIntent } from "../properties/overview-data";
+import { DepositView } from "../../deposit/deposit";
+import { SettlementEditor } from "../../settlement-r3mo/editor";
+import { AuditError, entryText } from "../settings/audit";
+import { mgt180CanMessage, mgt180Crumb, mgt180LineOne, mgt180LineTwo, mgt180Room, mgt180Route, mgt180SigningAtTop, mgt180Tabs,
+  mgt180TermsEdit, mgt180Title, type Mgt180Tab } from "./mgt180-rules";
+import { Mgt180BillsCard, Mgt180Error, Mgt180Header, Mgt180Loading, Mgt180Styles, Mgt180Successor, Mgt180TenantsCard, Mgt180TermsCard,
+  mgt180MessageLabel } from "./mgt180-view";
+
+export type Mgt180Query = { tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string };
+
+/**
+ * MGT-180 (Round 50): the Brand 3.0 lease page at /m/leases/[id]. Returns null (the host renders the shipped page,
+ * unchanged) when brand_v3 is OFF or its lookup fails, and for an EN session (the copy card is zh-TW only).
+ * Every tab reuses its built reader and component; only placement and the tab row are new (AC6: nothing new is
+ * written, sent or migrated). Roles and privacy (AC5) come from readMgt180Lease's live admission.
+ */
+export async function mgt180LeasePage({ session, id, query }: { session: Session; id: string; query: Mgt180Query }): Promise<React.ReactElement | null> {
+  if (session.locale !== "zh-TW") return null;
+  if (!(await brandV3EnabledForOrg(session.orgId).catch(() => false))) return null;
+  // Admission before any streaming, so B1-NOPERM and 404 are real responses. AC5: P-MNT, other companies and
+  // non-staff get B1-NOPERM (the /m/noperm page is B1-NOPERM under brand_v3).
+  const read = await readMgt180Lease(session, id);
+  if (read.state === "forbidden") redirect("/m/noperm?need=props.view");
+  if (read.state === "not_found") notFound();
+  if (read.state !== "ready") return <><Mgt180Styles /><Mgt180Error id={id} /></>;
+  return <><Mgt180Styles /><Suspense key={`${id}:${query.tab ?? ""}`} fallback={<Mgt180Loading />}><Mgt180Body id={id} query={query} read={read} /></Suspense></>;
+}
+
+async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query; read: Extract<Mgt180LeaseRead, { state: "ready" }> }) {
+  const { viewer, role, lease, tenants } = read;
+  const manager = role === "admin" || role === "manager";
+  const leasesEdit = manager && can(viewer, "leases.edit");
+  const payRecord = can(viewer, "pay.record");
+  const stmtView = can(viewer, "stmt.view");
+  const signingVisible = manager && management(viewer);
+
+  const [bills, cards, renewal, signingV3, paperV3] = await Promise.all([
+    stmtView ? readMgt180Bills(viewer, id) : Promise.resolve<Mgt180Bills>({ state: "forbidden" }),
+    leasesEdit ? leaseInviteCardsV3(viewer, id).catch(() => null) : Promise.resolve(null),
+    readRenewalFacts(viewer, id, lease),
+    signingVisible ? esignV3PresentationFor(viewer).catch(() => false) : Promise.resolve(false),
+    signingVisible ? paperContractAvailableFor(viewer).catch(() => false) : Promise.resolve(false),
+  ]);
+  const signingCard = signingVisible && (signingV3 || paperV3);
+  const gates = {
+    pay: stmtView && bills.state !== "forbidden",
+    fees: await feesApply(viewer, id, lease, leasesEdit),
+    deposit: viewer.kind === "staff" && payRecord && await receiptsEnabled(viewer).catch(() => false),
+    // OQ-078: 點交 stays hidden for P-ACC until the handover reader admits them read only.
+    handover: role !== "accountant" && await readHandover(viewer, id).then(() => true, () => false),
+    settlement: payRecord && await r3moEnabled(viewer).catch(() => false),
+    renewal: renewal.tab,
+  };
+  const tabs = mgt180Tabs(gates);
+  const route = mgt180Route(query.tab, tabs);
+  if (route.thread && lease.threadId && can(viewer, "messages.send")) redirect(`/m/messages/${encodeURIComponent(lease.threadId)}`);
+
+  const primary = tenants[0];
+  const name = primary ? displaySampleName(primary.name) : undefined;
+  const room = { label: displaySampleName(mgt180Room(lease)), href: lease.roomId ? `/m/units/room/${encodeURIComponent(lease.roomId)}` : `/m/units/whole/${encodeURIComponent(lease.unitId)}` };
+  const joined = cards ? new Set(tenants.filter(t => !cards.some(card => card.contactId === t.contactId)).map(t => t.contactId)) : null;
+  const notJoined = cards ? tenants.filter(t => cards.some(card => card.contactId === t.contactId)).map(t => displaySampleName(t.name)) : [];
+  const failedInvites = (cards ?? []).filter(card => card.data.state === "pending" && card.data.delivery === "rejected").map(card => card.contactId);
+  const lead = signingCard && signingV3 && lease.status === "pending_signature" ? await signingLeadOf(viewer, id) : null;
+  const line = mgt180LineOne({ lease, tenants: tenants.map(t => ({ name: displaySampleName(t.name) })), signingLead: lead, notJoined });
+  const urgent = mgt180LineTwo({ leaseId: id, role, room: room.label, lease, bills: bills.state === "ready" ? bills.months : [], failedInvites,
+    renewal: renewal.urgent && lease.endDate ? { date: lease.endDate } : null });
+  const historyOn = manager && await recordHistoryEnabledForOrg(viewer.orgId).catch(() => false);
+  const menu: React.ReactNode[] = [];
+  if (mgt180CanMessage({ status: lease.status, threadId: lease.threadId, anyJoined: !!joined && joined.size > 0, messagesSend: can(viewer, "messages.send") })) {
+    menu.push(<Link key="msg" href={lease.threadId ? `/m/messages/${encodeURIComponent(lease.threadId)}` : `/m/messages`} data-testid="mgt180-message">{mgt180MessageLabel}</Link>);
+  }
+  if (historyOn) menu.push(<Link key="history" href={`/m/leases/${encodeURIComponent(id)}?${route.tab === "summary" ? "" : `tab=${route.tab}&`}history=1#lease-history`} data-testid="mgt180-history">{mgt169Copy("zh-TW").history}</Link>);
+
+  const title = displaySampleName(mgt180Title(lease));
+  return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
+    {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
+    <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}
+      tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab} />
+    {historyOn && query.history === "1" && <LeaseHistory viewer={viewer} id={id} title={title} after={query.after} tab={route.tab} />}
+    <div className="v3-lease-panel" data-tab={route.tab}>
+      {route.tab === "summary" ? <Summary viewer={viewer} id={id} query={query} lease={lease} tenants={tenants} role={role} cards={cards} joined={joined}
+        signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} room={room}
+        successor={renewal.successor} />
+      : route.tab === "pay" ? bills.state === "ready"
+        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={!mgt180SigningAtTop(lease) && lease.status !== "cancelled"} signingLink={signingCard} />
+        : <Mgt180Error id={id} />
+      : route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
+      : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} />
+      : route.tab === "handover" ? await HandoverPage({ session: viewer, leaseId: id }).catch(() => <Mgt180Error id={id} />)
+      : route.tab === "settlement" ? <Settlement viewer={viewer} id={id} lease={lease} tenant={name ?? ""} />
+      : <RenewalPageV3 session={viewer} params={Promise.resolve({ id })} />}
+    </div>
+  </section>;
+}
+
+/** 續約 (AC2, OQ-8) and line-2 item 4: the built B-071 reader; eligibility is its own `mutable` (MGT-130-AC1). */
+async function readRenewalFacts(viewer: Session, id: string, lease: Mgt180Lease) {
+  const none = { tab: false, urgent: false, successor: null as string | null };
+  if (await renewalLane(viewer.orgId).catch(() => "off" as const) !== "v3") return none;
+  const view = await readRenewal(viewer, () => ({ leaseId: id })).catch(() => null);
+  if (!view) return none;
+  const successor = typeof view.successorLeaseId === "string" && /^[0-9a-f-]{36}$/i.test(view.successorLeaseId) ? view.successorLeaseId : null;
+  const tab = lease.status === "active" && !successor && (view.mutable === true || view.intentRevision > 0);
+  return { tab, urgent: lease.status === "active" && renewalNeedsIntent(view), successor };
+}
+
+/** Line 1 item 4: the MGT-158 card's own lead while a signing exists and is not complete. Any failure: no lead. */
+async function signingLeadOf(viewer: Session, id: string): Promise<string | null> {
+  try {
+    const view = await esignFlowV3.view(viewer, id);
+    if (view.mode !== "online" || view.state === "completed") return null;
+    const data = await esignFlowV3.sendForm(viewer, id);
+    return signingLead(view, data.organization.timezone, data.organization.firm_kind === "self", viewer.calendar, "zh-TW") || null;
+  } catch { return null; }
+}
+
+/** 費用 holds the 首月租金 card (only when the first month is prorated; amends R3-FEES) and the built move-in preview. */
+async function feesApply(viewer: Session, id: string, lease: Mgt180Lease, leasesEdit: boolean) {
+  return prorated(lease) || (leasesEdit && await moveInPreview(viewer, id).then(preview => preview !== null, () => false));
+}
+function prorated(lease: Mgt180Lease) {
+  if (lease.firstPeriodBasis === null || lease.firstPeriodBasis === undefined) return false;
+  try { return firstInvoicePlan({ rentMinor: 0, depositMinor: 0, utility: null, basis: lease.firstPeriodBasis }).calculation?.prorated === true; }
+  catch { return false; }
+}
+async function Fees({ viewer, id, lease, leasesEdit }: { viewer: Session; id: string; lease: Mgt180Lease; leasesEdit: boolean }) {
+  const preview = leasesEdit ? await moveInPreview(viewer, id).catch(() => null) : null;
+  return <div className="v3-lease-cards" data-testid="mgt180-fees">
+    {prorated(lease) && <FirstPeriodSummary basis={lease.firstPeriodBasis} locale="zh-TW" />}
+    {preview && <MoveInInvoicePreview preview={preview} locale="zh-TW" calendar={viewer.calendar} />}
+  </div>;
+}
+
+/** 押金 tab: the 押金 page's own reader and view (MGT-110), its title row dropped by the panel. */
+async function Deposit({ viewer, id }: { viewer: Session; id: string }) {
+  const result = await readReceipts(viewer, async () => id);
+  if (result.status === "forbidden") redirect("/m/noperm?need=pay.record");
+  if (["disabled", "not_found", "invalid"].includes(result.status)) notFound();
+  // eslint-disable-next-line @next/next/no-css-tags
+  return <><link rel="stylesheet" href="/brand/v3/topup.css" /><link rel="stylesheet" href="/brand/v3/deposit.css" /><DepositView initial={result} leaseId={id} /></>;
+}
+
+/** 退租結算 tab: the R3-MO page's own reader and editor (MGT-168), its title row dropped by the panel. */
+async function Settlement({ viewer, id, lease, tenant }: { viewer: Session; id: string; lease: Mgt180Lease; tenant: string }) {
+  const initial = await loadR3mo(viewer, async () => id);
+  if (initial.state === "off" || initial.state === "invalid") notFound();
+  if (initial.state === "forbidden") redirect("/m/noperm?need=pay.record");
+  // eslint-disable-next-line @next/next/no-css-tags
+  return <><link rel="stylesheet" href="/brand/v3/settlement-r3mo.css" />
+    <SettlementEditor leaseId={id} address={displaySampleName(`${lease.propertyName} ${lease.unitLabel}${lease.roomLabel ? ` ${lease.roomLabel}` : ""}`)}
+      tenant={tenant} owner={lease.owners[0] ? displaySampleName(lease.owners[0]) : null} initial={initial} /></>;
+}
+
+/** 「更多 › 看紀錄」 (MGT-136-AC1/AC3): this lease's history from the B-076 reader, P-ADM and P-MGR only. */
+async function LeaseHistory({ viewer, id, title, after, tab }: { viewer: Session; id: string; title: string; after?: string; tab: Mgt180Tab }) {
+  const data = await leaseRecordHistory(viewer, id, { after });
+  if (data.state === "off" || data.state === "forbidden") return null;
+  const c = brandV3AuditCopy("zh-TW");
+  const base = `/m/leases/${encodeURIComponent(id)}?${tab === "summary" ? "" : `tab=${tab}&`}history=1`;
+  return <section className="v3-audit v3-lease-history" id="lease-history" data-testid="mgt180-history-panel" aria-label={`${mgt169Copy("zh-TW").history}${c.sep}${title}`}>
+    {/* eslint-disable-next-line @next/next/no-css-tags */}
+    <link rel="stylesheet" href="/brand/v3/settings-audit.css" />
+    <div className="v3-audit-card">
+      <h2>{mgt169Copy("zh-TW").history}</h2>
+      <Link className="btn txt" href={`/m/leases/${encodeURIComponent(id)}${tab === "summary" ? "" : `?tab=${tab}`}`} scroll={false}>{makeT("zh-TW")("i_close")}</Link>
+      {data.state !== "ready" ? <AuditError locale="zh-TW" retryHref={base} /> : <>
+        <ol className="v3-audit-list">{data.rows.map(row => {
+          const entry = presentAuditV3({ id: row.id, occurred_key: row.occurredAt, occurred_at: row.occurredAt, actor_name: row.actorName ?? "",
+            has_actor: row.actorKind !== "system", table_name: row.table, row_id: id, action: row.action, event_type: row.event,
+            changed_cols: [...row.changes.map(change => change.field.split(".")[1]), ...(row.other ? ["other"] : [])], reason: row.reason ?? null },
+            { text: title }, viewer, Date.now());
+          return <li className="v3-audit-entry" key={row.id}>{entryText("zh-TW", entry)}<span className="v3-audit-meta">{row.at}</span></li>;
+        })}</ol>
+        {data.next && <Link className="btn txt" href={`${base}&after=${encodeURIComponent(data.next)}#lease-history`} scroll={false}>{c.next}</Link>}
+      </>}
+    </div>
+  </section>;
+}
+
+/** AC3 概要: cards side by side in the page (never nested), in the story's order, each only when it applies. */
+async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, room, successor }: {
+  viewer: Session; id: string; query: Mgt180Query; lease: Mgt180Lease; tenants: Mgt180Tenant[]; role: string; cards: TenantInviteCard[] | null;
+  joined: Set<string> | null; signingCard: boolean; signingV3: boolean; paperV3: boolean; leasesEdit: boolean; depositTab: boolean;
+  room: { label: string; href: string }; successor: string | null;
+}) {
+  const manager = role === "admin" || role === "manager";
+  const paper = { place: displaySampleName(`${lease.propertyName} ${lease.unitLabel}${lease.roomLabel ? ` ${lease.roomLabel}` : ""}`),
+    tenant: tenants[0] ? displaySampleName(tenants[0].name) : "", esign: lease.esign, status: lease.status, archived: lease.archiveState !== "active" };
+  const signing = !signingCard ? null : signingV3 ? <EsignPanelV3 session={viewer} leaseId={id} paper={paper} />
+    : paperV3 ? <PaperContractEntry {...paper} session={viewer} leaseId={id} /> : null;
+  const signingTop = mgt180SigningAtTop(lease);
+
+  // 1. The post-create banner (R40-CREATED, MGT-172-AC7/AC9), as built.
+  let banner: React.ReactNode = null;
+  if (query.created === "1" && cards && signingV3) {
+    let data: CreateInviteBannerData | undefined;
+    const outcome = await readCreateSigningBannerState(viewer, id).catch(() => "unavailable" as const);
+    const accepted = cards.find(card => card.data.state === "pending" && card.data.delivery === "accepted" && card.data.channel === "email");
+    const link = cards.find(card => card.data.state === "pending" && card.data.delivery === "link");
+    if (outcome === "email" && accepted?.data.state === "pending") data = { state: "email", email: accepted.data.to };
+    else if (outcome === "link" && link) data = { state: "link", contactId: link.contactId };
+    else if (outcome === "notified") data = { state: "notified" };
+    banner = data ? <CreateInviteBanner data={data} leaseId={id} locale="zh-TW" /> : null;
+  }
+  if (!banner && query.created === "1") banner = <div className="alert ok" data-testid="lease-created">
+    {signingV3 && await roomInviteEnabledForOrg(viewer.orgId).catch(() => false) ? mgt172Copy("zh-TW").leaseCreated : makeT("zh-TW")("i_lease_created")}</div>;
+
+  // 5. 身分證件: not sent, not cancelled, not imported, while the ID is missing (MGT-158-AC9 check unchanged). Fixes LP-4.
+  const reviewer = manager && canReviewId(viewer);
+  const idCheck = reviewer && lease.status === "draft" && lease.esign !== "imported" ? await loadLeaseIdCheck(viewer, id).catch(() => null) : null;
+  if (idCheck?.uploadedAt) idCheck.uploadedAt = taipeiStamp(new Date(idCheck.uploadedAt));
+  const t = makeT("zh-TW");
+  const idvToast = query.idv === "ok" ? t("idv_ok_toast") : query.idv === "returned" ? t("idv_return_toast") : undefined;
+
+  // 6. 租約條件: 「修改」 opens the existing edit (LeaseTermsForm), only while not sent and not cancelled.
+  const terms = mgt180TermsEdit(lease);
+  const edit = terms.edit && leasesEdit && lease.archiveState === "active";
+  const billing = edit && query.edit === "terms" && lease.rentFrequency === "monthly"
+    ? await tx(viewer.userId, client => billingPreviewsEnabled(client, viewer.orgId), { orgId: viewer.orgId, environment: viewer.environment }, { readOnly: true }).catch(() => false)
+    : false;
+  const lessor = lease.firmKind === "self" ? lease.companyName
+    : lease.owners.length ? mgt180Copy.owner.replace("{name}", lease.owners.map(owner => displaySampleName(owner)).join("、")) : "—";
+  const failed = (cards ?? []).filter(card => card.data.state === "pending" && card.data.delivery === "rejected").map(card => card.contactId);
+
+  return <div className="v3-lease-cards" data-testid="mgt180-summary">
+    {banner}
+    {signingTop && signing && <div id="esign-top" className="v3-lease-slot" data-slot="signing">{signing}</div>}
+    <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)} />
+    {manager && cards && cards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
+      {/* eslint-disable-next-line @next/next/no-css-tags */}
+      <link rel="stylesheet" href="/brand/v3/invite-card.css" />
+      {cards.map(card => <div key={`tenant:${card.contactId}:${id}`} id={`tenant-invite-${card.contactId}`} data-failed={failed.includes(card.contactId) || undefined}>
+        <InviteCardV3 kind="tenant" contactId={card.contactId} leaseId={id}
+          title={inviteCardCopy("zh-TW").tenantTitle.replace("{name}", displaySampleName(card.name))} name={displaySampleName(card.name)}
+          partyRole={card.role} data={card.data} requestId={randomUUID()} locale="zh-TW" /></div>)}
+    </section>}
+    {idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />}
+    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={edit} locked={terms.locked} depositTab={depositTab}
+      editing={edit && query.edit === "terms" ? <LeaseTermsForm key={lease.updatedAt} leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
+        depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
+        startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={lease.updatedAt} /> : undefined} />
+    {successor && <Mgt180Successor leaseId={successor} />}
+    {!signingTop && signing && <div id="esign-bottom" className="v3-lease-slot" data-slot="signing">{signing}</div>}
+  </div>;
+}

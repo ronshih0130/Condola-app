@@ -1,0 +1,136 @@
+import { mgt173Copy } from "../../../../i18n/lanes/brand-v3-mgt173";
+import { mgt174Copy } from "../../../../i18n/lanes/brand-v3-mgt174";
+import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
+import { tenantOneCopy } from "../../../../i18n/lanes/brand-v3-tenant-one";
+import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
+import type { Mgt180Bill, Mgt180Lease, Mgt180Role, Mgt180Tenant } from "../../../../server/mgt180-lease-page";
+
+/**
+ * MGT-180 pure rules (no I/O): tabs (AC2), header lines (AC1) and the 繳款 order (AC4). The page module reads and
+ * admits; these decide what shows. Kept free of server imports so every rule is unit-tested directly.
+ */
+
+/** AC2: the fixed order. 續約 is appended last only when it applies. */
+export const MGT180_TABS = ["summary", "pay", "fees", "deposit", "handover", "settlement", "renewal"] as const;
+export type Mgt180Tab = (typeof MGT180_TABS)[number];
+export type Mgt180TabGates = Partial<Record<Exclude<Mgt180Tab, "summary">, boolean>>;
+
+/** The tabs this viewer sees, in the AC2 order. A tab whose flag, back end or permission is off is hidden. */
+export function mgt180Tabs(gates: Mgt180TabGates): Mgt180Tab[] {
+  return MGT180_TABS.filter(tab => tab === "summary" || gates[tab] === true);
+}
+
+/** Old `?tab=` values land per the story ("What it replaces"): ledger → 繳款, sign → 概要 at the 簽約 card, msg → 訊息. */
+export function mgt180Route(raw: string | undefined, visible: readonly Mgt180Tab[]): { tab: Mgt180Tab; hash?: string; thread?: true } {
+  if (raw === "ledger") return visible.includes("pay") ? { tab: "pay" } : { tab: "summary" };
+  if (raw === "sign") return { tab: "summary", hash: "esign" };
+  if (raw === "msg") return { tab: "summary", thread: true };
+  const tab = MGT180_TABS.find(key => key === raw);
+  return tab && visible.includes(tab) ? { tab } : { tab: "summary" };
+}
+
+/** MGT-178-AC1 naming: a room's 房號; a whole unit's 單位號碼, or 「整戶」 when blank. */
+export function mgt180Room(lease: Pick<Mgt180Lease, "roomLabel" | "unitLabel">): string {
+  return lease.roomLabel?.trim() || lease.unitLabel?.trim() || mgt180Copy.wholeUnit;
+}
+/** AC1 title: {物件} {房間}; with two or more 戶, a room reads 「{物件}・{戶} {房間}」; a blank whole unit 「{物件} 整戶」. */
+export function mgt180Title(lease: Pick<Mgt180Lease, "propertyName" | "roomLabel" | "unitLabel" | "unitCount">): string {
+  const room = mgt180Room(lease);
+  if (lease.roomLabel?.trim() && lease.unitCount >= 2 && lease.unitLabel?.trim()) {
+    return mgt180Copy.titleUnit.replace("{物件}", lease.propertyName).replace("{戶}", lease.unitLabel.trim()).replace("{房間}", room);
+  }
+  return `${lease.propertyName} ${room}`;
+}
+export function mgt180Crumb(lease: Pick<Mgt180Lease, "propertyName">, primary: string | undefined): string {
+  return primary ? mgt180Copy.crumb.replace("{物件}", lease.propertyName).replace("{名字}", primary) : mgt180Copy.crumb.split("・")[0];
+}
+
+/** A line-1 sentence: a template whose {姓名} and {房間} become links in the view, or the 簽約 card's own lead. */
+export type Mgt180LineOne = { kind: "cancelled" | "terminated" | "ended" | "signing" | "notJoined" | "noTenant" | "notSent" | "activePast" | "active" | "future"; text: string };
+
+/**
+ * AC1 line 1, first match wins. `signingLead` is the MGT-158 card's lead when a signing exists and is not complete
+ * (null when there is none or the viewer cannot see the card); `notJoined` lists the tenants without an account, in
+ * co-tenant order (empty when the viewer may not know). An imported lease follows steps 1–3 and 8–10 only.
+ */
+export function mgt180LineOne(input: { lease: Pick<Mgt180Lease, "status" | "esign" | "startDate" | "endDate" | "terminatedOn" | "movedOutOn" | "propertyToday">;
+  tenants: Pick<Mgt180Tenant, "name">[]; signingLead: string | null; notJoined: string[] }): Mgt180LineOne | null {
+  const { lease, tenants, signingLead, notJoined } = input;
+  const imported = lease.esign === "imported";
+  const name = tenants[0]?.name;
+  if (lease.status === "cancelled") return { kind: "cancelled", text: mgt180Copy.cancelled };
+  if (lease.status === "terminated" && lease.terminatedOn) return { kind: "terminated", text: mgt180Copy.terminated.replace("{date}", lease.terminatedOn) };
+  if (lease.status === "ended" || lease.status === "terminated") {
+    const date = lease.movedOutOn ?? lease.endDate;
+    return name && date ? { kind: "ended", text: mgt174Copy.former.replace("{單位}", "{房間}").replace("{date}", date) } : null;
+  }
+  if (!imported) {
+    if (signingLead) return { kind: "signing", text: signingLead };
+    if (notJoined.length === 1) return { kind: "notJoined", text: inviteCardCopy("zh-TW").notJoined.replace("{name}", notJoined[0]) };
+    if (notJoined.length > 1) return { kind: "notJoined", text: mgt180Copy.notJoinedMany.replace("{n}", String(notJoined.length)) };
+    if (lease.status === "draft") return { kind: tenants.length ? "notSent" : "noTenant", text: tenants.length ? mgt180Copy.notSent : mgt180Copy.noTenant };
+  }
+  if (lease.status !== "active" || !name || !lease.endDate) return null;
+  if (lease.startDate && lease.startDate > lease.propertyToday) return { kind: "future", text: mgt174Copy.future.replace("{單位}", "{房間}").replace("{date}", lease.startDate) };
+  if (lease.endDate < lease.propertyToday) return { kind: "activePast", text: mgt180Copy.activePast.replace("{date}", lease.endDate) };
+  return { kind: "active", text: tenantOneCopy("zh-TW").lead.replace("{name}", "{姓名}").replace("{unit}", "{房間}").replace("{date}", lease.endDate) };
+}
+
+export type Mgt180Urgent = { kind: "overdue" | "reported" | "inviteFailed" | "renewal"; tone: "danger" | "warn"; text: string; href: string };
+
+/**
+ * AC1 line 2: the single most urgent item, or nothing. Items 1–3 only on an active lease (signed, started or not);
+ * item 4 only once it has started. Ties: the earliest month, then the co-tenant order. P-ACC never gets item 3.
+ * The whole sentence is the link; on the target tab the fragment scrolls to the row.
+ */
+export function mgt180LineTwo(input: { leaseId: string; role: Mgt180Role; room: string;
+  lease: Pick<Mgt180Lease, "status" | "startDate" | "propertyToday">; bills: Pick<Mgt180Bill, "month" | "status">[];
+  failedInvites: string[]; renewal: { date: string } | null }): Mgt180Urgent | null {
+  const { lease, room } = input;
+  if (lease.status !== "active") return null;
+  const c = mgt173Copy("zh-TW");
+  const base = `/m/leases/${encodeURIComponent(input.leaseId)}`;
+  const month = (value: string) => String(Number(value.slice(5, 7)));
+  const oldest = (status: string) => input.bills.filter(bill => bill.status === status).sort((a, b) => a.month.localeCompare(b.month))[0];
+  for (const status of ["overdue", "reported"] as const) {
+    const bill = oldest(status);
+    if (bill) return { kind: status, tone: status === "overdue" ? "danger" : "warn",
+      text: c[status].replace("{房間}", room).replace("{月}", month(bill.month)), href: `${base}?tab=pay#bill-${bill.month}` };
+  }
+  if (input.role !== "accountant" && input.failedInvites.length) {
+    return { kind: "inviteFailed", tone: "danger", text: c.inviteFailed.replace("{房間}", room), href: `${base}?tab=summary#tenant-invite-${input.failedInvites[0]}` };
+  }
+  const started = !lease.startDate || lease.startDate <= lease.propertyToday;
+  if (started && input.renewal) return { kind: "renewal", tone: "warn", text: c.renewal.replace("{房間}", room).replace("{date}", input.renewal.date), href: `${base}?tab=renewal` };
+  return null;
+}
+
+/** AC4: every month of this lease, newest month first (the reader orders too; the page never relies on it). */
+export function mgt180BillOrder<T extends Pick<Mgt180Bill, "month">>(bills: readonly T[]): T[] {
+  return [...bills].sort((a, b) => b.month.localeCompare(a.month));
+}
+
+/** AC4 row link: 已回報・待確認 opens the confirm panel with pay.record; every other row opens that month's 收款 row. */
+export function mgt180BillHref(bill: Pick<Mgt180Bill, "month" | "status" | "leaseId" | "reportId">, payRecord: boolean): string {
+  const month = encodeURIComponent(bill.month);
+  if (bill.status === "reported" && payRecord && bill.reportId) return `/m/payments?month=${month}&tab=yours&confirm=${encodeURIComponent(bill.reportId)}`;
+  return `/m/payments?month=${month}&tab=all#bill-${encodeURIComponent(bill.leaseId)}`;
+}
+
+/** AC1 「更多 › 傳訊息」: a joined tenant or an existing conversation, not cancelled, and messages.send. */
+export function mgt180CanMessage(input: { status: string; threadId: string | null; anyJoined: boolean; messagesSend: boolean }): boolean {
+  return input.messagesSend && input.status !== "cancelled" && (input.anyJoined || !!input.threadId);
+}
+
+/** AC3 item 6 「修改」 and the lock line: 修改 only while not sent and not cancelled; the lock line on signed, active or
+ * ended leases; neither during signing or on a cancelled lease. */
+export function mgt180TermsEdit(lease: Pick<Mgt180Lease, "status" | "signed" | "esign">): { edit: boolean; locked: boolean } {
+  if (lease.status === "draft") return { edit: true, locked: false };
+  if (lease.status === "cancelled" || lease.status === "pending_signature") return { edit: false, locked: false };
+  return { edit: false, locked: true };
+}
+
+/** AC3: the 簽約 card sits at the top while unsent, open, halted or expired; once complete (or imported) at the bottom. */
+export function mgt180SigningAtTop(lease: Pick<Mgt180Lease, "status" | "esign">): boolean {
+  return lease.esign !== "imported" && (lease.status === "draft" || lease.status === "pending_signature");
+}
