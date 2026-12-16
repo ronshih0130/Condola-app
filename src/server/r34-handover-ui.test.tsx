@@ -375,6 +375,7 @@ test('MGT-131-AC9 review r1 accountant route remains legacy 404 with flags ON an
   const route=compile(readFileSync('src/app/m/handover/[leaseId]/page.tsx','utf8'),{
    'next/navigation':{notFound:()=>{throw Error('404');}},'@/components/handover-page':page,
    '@/server/consent-gate':{requireCurrentConsent:async()=>{}},'@/server/session':{getSession:async()=>session},
+   '@/server/mgt180-old-routes':{mgt180OldRoute:async()=>undefined},
   });
   await assert.rejects((route.default as (p:unknown)=>Promise<unknown>)({params:Promise.resolve({leaseId})}),/^Error: 404$/);
  }

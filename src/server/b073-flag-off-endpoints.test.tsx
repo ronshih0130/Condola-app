@@ -1718,6 +1718,7 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
       },
       "@/server/repair-rules": { isUuid },
       "@/components/v3/deposit/deposit": { DepositView: () => { assert.fail("render while OFF"); } },
+      "@/server/mgt180-old-routes": { mgt180OldRoute: () => { assert.fail("MGT-180 redirect while OFF"); } },
       "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); }, redirect: () => assert.fail("redirect before flag") },
     });
     const page = mod.default as ((props: unknown) => Promise<unknown>) & { [FLAG_GATE]: string };
@@ -1762,6 +1763,7 @@ test('R30-MO page registry: deposit_settlement OFF or failed lookup returns 404 
    '@/server/b017-custom-role-governance':{guardEffectiveSession:die},
    '@/server/errors':{}, '@/server/repair-rules':{isUuid:die}, '@/server/queries':{leaseDetail:die,leasePdfSource:die},
    '@/components/v3/settlement-r3mo/editor':{SettlementEditor:die}, '@/server/sandbox-data':{displaySampleName:die},
+   '@/server/mgt180-old-routes':{mgt180OldRoute:die},
   });
   assert.equal((mod.default as Record<symbol,unknown>)[FLAG_GATE],'deposit_settlement');
   await assert.rejects((mod.default as (p:unknown)=>Promise<unknown>)(new Proxy({},{get:die})),/NEXT_NOT_FOUND/);
@@ -1797,6 +1799,7 @@ test('R30-MO page passes the verified owner; denies non-staff before any busines
    '@/server/b017-custom-role-governance':{guardEffectiveSession:async()=>session}, '@/server/errors':{}, '@/server/repair-rules':{isUuid},
    '@/server/queries':{leaseDetail:async()=>{calls.push('lease');return {lease:{place:'地址',tenant:'租客'}};},leasePdfSource:async(s:unknown,id:string)=>{calls.push('owner');assert.equal(s,session);assert.equal(id,UNIT);return {id,orgId:sourceOrg,ownerName:'張先生'};}},
    '@/components/v3/settlement-r3mo/editor':{SettlementEditor:({owner}:{owner:string|null})=><span>{owner??'—'}</span>}, '@/server/sandbox-data':{displaySampleName:(v:string)=>v},
+   '@/server/mgt180-old-routes':{mgt180OldRoute:async()=>undefined},
   });
   const page=mod.default as (props:unknown)=>Promise<React.ReactElement>;
   if(!allowed){await assert.rejects(page({params:Promise.resolve({id:UNIT})}),/NEXT_REDIRECT/);assert.deepEqual(calls,[]);continue;}
@@ -2200,6 +2203,7 @@ test("B-071 S2 pages, entry and inherited layout branch: OFF reads no params, no
       "@/server/renewal-comparison": { renewalComparisonView: () => assert.fail("legacy read while OFF") },
       "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "staff", role: "admin" }; } },
       "@/server/b071-renewal-lane": b071Lane(mode, calls), "@/components/v3/m/renewal/page": { RenewalPageV3: () => assert.fail("v3 while OFF") },
+      "@/server/mgt180-old-routes": { mgt180RenewalOldRoute: () => assert.fail("MGT-180 redirect while OFF") },
     });
     await assert.rejects((host.default as (p: unknown) => Promise<unknown>)({ params: params(calls) }), /NEXT_NOT_FOUND/);
     assert.deepEqual(calls, ["consent", "session", "renewal-flag", "404"], `host ${mode}`);

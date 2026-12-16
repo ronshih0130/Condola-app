@@ -46,6 +46,8 @@ function hostMocks(lane: Lane, calls: string[], withLane: boolean) {
     '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); } },
     '@/server/renewal-comparison': { renewalComparisonView: async (_s: unknown, id: string) => { calls.push('legacy-view'); return { terms: {}, fingerprint: 'f'.repeat(64) + id.slice(0, 1) }; } },
     '@/server/session': { getSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'staff', role: 'admin', locale: 'zh-TW', calendar: 'gregorian' }; } },
+    // MGT-180-AC2 redirect: its own tests are in mgt180.test.tsx; here it never redirects.
+    '@/server/mgt180-old-routes': { mgt180RenewalOldRoute: async () => undefined },
     ...(withLane ? {
       '@/server/b071-renewal-lane': { renewalLane: async () => { calls.push('lane'); return lane; } },
       '@/components/v3/m/renewal/page': { RenewalPageV3: ({ params }: { params: unknown }) => { calls.push('v3'); return <section data-v3={String(Boolean(params))} />; } },
