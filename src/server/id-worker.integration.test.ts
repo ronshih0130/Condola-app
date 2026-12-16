@@ -1,6 +1,6 @@
 import "./load-local-env";
 // Before "wrangler": sets WRANGLER_LOG_PATH so a slow or hung run can dump the wrangler log (CoS 12/15).
-import { phaseClock, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
+import { phaseClock, removeOwnLogDir, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -87,6 +87,8 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     report(`[id-worker] watchdog: still in phase ${clock.current()} after ${clock.elapsed()}ms; wrangler log tail follows`);
     report(wranglerLogTail());
   });
+  // t.after also covers a failure before the try below (bundle, seed or session asserts).
+  t.after(() => { cancelWatchdog(); removeOwnLogDir(); });
   clock.phase("bundle-check");
   const serverDir = path.join(ROOT, ".open-next/server-functions/default");
   assert.ok(existsSync(path.join(ROOT, ".open-next/worker.js")), "run npm run cf:build before this test");
