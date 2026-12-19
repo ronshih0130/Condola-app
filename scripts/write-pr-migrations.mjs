@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231186000_b136_status_dates.sql": {
+    addOnly: true,
+    reason: "MGT-181: adds a service-only versioned B136 status overload with admission/source dates and accepted timestamps. The existing four-argument function, ACLs and data remain unchanged.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
