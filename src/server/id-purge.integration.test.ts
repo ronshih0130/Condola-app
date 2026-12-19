@@ -5,7 +5,6 @@ import test from "node:test";
 import { Client } from "pg";
 import { tx } from "./db";
 import { FlowError } from "./errors";
-import { asApiRole } from "./esign/line-source-guard.test";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, USERS } from "./ids";
 import { runIdPurge } from "../../id-purge-cron.mjs";
@@ -59,7 +58,7 @@ async function serviceQuery(client: Client, sql: string, params: unknown[] = [])
     await client.query(
       `SELECT set_config('request.jwt.claim.role', 'service_role', true)`,
     );
-    await asApiRole(client, "service_role");
+    await client.query("SET LOCAL ROLE service_role");
     const result = await client.query(sql, params);
     await client.query("COMMIT");
     return result;

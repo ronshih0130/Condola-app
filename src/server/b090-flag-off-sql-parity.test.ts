@@ -439,6 +439,15 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): ui.tsx statusKey also labels the two B-117 statuses (one edit).
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
+      // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md.
+      // The accepted-revision date applies to both brands. Pin the exact projection,
+      // lease-before-document lock order and replacement-clock writes; all other bytes must match.
+      : file === "src/server/id-docs.ts" ? show(S3_BASE, file)
+        .replace("d.number_masked, d.created_at::text AS uploaded_at", "d.number_masked, coalesce(d.accepted_upload_at, d.consent_accepted_at, d.created_at)::text AS uploaded_at")
+        .replace("  const digest = hashIdNumber(input.number, input.orgId);\n  const existing", "  const digest = hashIdNumber(input.number, input.orgId);\n  if (input.leaseId) {\n    await client.query(\"SELECT id FROM leases WHERE id = $1 AND org_id = $2 FOR SHARE\", [input.leaseId, input.orgId]);\n  }\n  const existing")
+        .replace("is_sample = $6, consent_accepted_at = now(), consent_notice_sha256 = $7,", "is_sample = $6, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,")
+        .replace(/(async function commitTenantId\([\s\S]*?WHERE l\.id = \$1 AND c\.user_id = \$2)`/, "$1 FOR SHARE OF l`")
+        .replace("is_sample = false, consent_accepted_at = now(), consent_notice_sha256 = $8,", "is_sample = false, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,")
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')

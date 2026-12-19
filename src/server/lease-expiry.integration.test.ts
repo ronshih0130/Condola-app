@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
+import { svcOn } from "./db";
 import { cloneTestDatabase } from "./test-database-clone";
 import { USERS } from "./ids";
 import { BILLABLE_ACTIVE_LEASE } from "./billing";
@@ -74,9 +75,11 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     // Deliberately reach the lifecycle assertion on base, where there is no writer.
     const present = (await db.query(`SELECT to_regprocedure('public.expire_formed_leases(integer)') IS NOT NULL AS present`)).rows[0].present;
     if (present) {
-      await db.query("SET LOCAL ROLE service_role");
-      await db.query("SELECT public.expire_formed_leases(1000)");
-      await db.query("RESET ROLE");
+      // The disposable clone owns these fixtures. Commit setup so the real
+      // service transaction can acquire its locks and observe the leases.
+      await db.query("COMMIT");
+      await svcOn(db, null, (client) => client.query("SELECT public.expire_formed_leases(1000)"));
+      await db.query("BEGIN");
     }
     const status = async (id: string) => (await db.query("SELECT status FROM leases WHERE id=$1", [id])).rows[0].status;
     assert.equal(await status(yesterday), "ended", "Privacy D contractual expiry must end yesterday's lease");
