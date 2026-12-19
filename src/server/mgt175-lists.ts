@@ -8,7 +8,7 @@ import { svc, tx } from "./db";
 import { requireOrgScope } from "./org-guard";
 import { FlowError, logServerError } from "./errors";
 import { TENANTS_ADMISSION_SQL, TENANTS_LIST_SQL } from "./b3-tenants";
-import { PROPERTY_ROOMS_SQL } from "./b3-property";
+import { PROPERTY_ROOMS_SQL, propertyAddressDisplaySql } from "./b3-property";
 import { propertyRoomState, type PropertyRoomFacts } from "./b3-property-rules";
 import { leasesListSql, type LeaseListRow } from "./b3-leases";
 import { LEASE_GAP_IDS_SQL } from "./b3-lease-panel";
@@ -89,7 +89,7 @@ export function roomFactsSql(o:Options) {
   // fields and lease precedence. The outer property id is fixed SQL, not input.
   const roomSql=PROPERTY_ROOMS_SQL.replaceAll("$2::uuid","p0.id");
   return `WITH facts AS MATERIALIZED (
-    SELECT p0.id::text AS property,p0.name AS "propertyName",coalesce(p0.address_display,'') AS address,
+    SELECT p0.id::text AS property,p0.name AS "propertyName",${propertyAddressDisplaySql("p0")} AS address,
       (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
         WHERE po.org_id=$1 AND po.property_id=p0.id AND po.is_primary AND c.archived_at IS NULL
           AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date) ORDER BY po.id LIMIT 1) AS owner,
