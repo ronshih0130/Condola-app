@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231212000_applicant_retention_purge.sql": {
+    addOnly: true,
+    reason: "F01 / Ron 2026-12-19: adds a nullable plan activity timestamp and trigger, default-OFF purge flag, private contact dependency helper, and service-only count-first applicant purge gateway. No replacement of existing functions or historical-row backfill or deletion on application.",
+  },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,
     reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",

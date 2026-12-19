@@ -1,5 +1,14 @@
 # Scope: explicit new Mode B controls; older source registry reconciliation remains incomplete.
 flags:
+  APPLICANT_PURGE_ENABLED:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.APPLICANT_PURGE_ENABLED must be the JSON string on for explicit deletion; dry_run counts only; missing, malformed and off forbid deletion. Registry expiry is a review date."
+    org_override: "Global maintenance control; no org override."
+    activation: "F01 / Ron 2026-12-19; review service-only count preview before separate approval of deletion. No automatic schedule or activation."
+
   owner_proxy_confirm:
     owner: Ron
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
