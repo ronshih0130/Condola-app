@@ -97,6 +97,7 @@ test("OV-SH-PHONE / PLT-46-AC1: owner OFF preserves old readers, order, markup a
         ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
           v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
       "@/server/mgt176-payee": { m176Enabled: async () => false },
+      "@/server/b062-owner-payment-context": { isOwnerPaymentPersona: () => false },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
     const render = async (text: string) => {
@@ -133,6 +134,7 @@ test("OV-SH-ORG / OV-SH-NOTI: ON uses session firm and actual admission; read fa
         ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
           v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
       "@/server/mgt176-payee": { m176Enabled: async () => false },
+      "@/server/b062-owner-payment-context": { isOwnerPaymentPersona: () => false },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
     const Layout = compile(source("src/app/o/layout.tsx"), mocks).default as (p: { children: React.ReactNode }) => Promise<React.ReactNode>;
@@ -290,7 +292,7 @@ function ownerHome() {
   const runtime = { "react": React, "react/jsx-runtime": requireHere("react/jsx-runtime"), "node:crypto": requireHere("node:crypto") };
   const load = (file: string, mocks: Record<string, unknown>) => compile(source(file), { ...runtime, ...mocks });
   const emergency = load("src/app/o/approvals/emergency.tsx", { "@/server/repair-approval-rules": rules });
-  return load("src/components/v3/owner/home.tsx", { "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": approvalCopy,
+  return load("src/components/v3/owner/home.tsx", { "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": approvalCopy,
     "../../../server/repair-approval-rules": rules, "../../../app/o/approvals/decision-request": wire, "../../../app/o/approvals/emergency": emergency,
     "../illustrations": { Illustration }, "../wait-mark": { WaitMark }, "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
     "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,

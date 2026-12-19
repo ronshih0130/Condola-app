@@ -18,6 +18,9 @@ import { partyRelayCopy } from "../../../i18n/lanes/brand-v3-party-relay";
 import type { OwnerRenewalHome } from "../../../server/b094-owner-renewal";
 import { OwnerRenewalQuestion, OwnerRenewalNotices } from "../o/renewal/renewal";
 
+import { CompletionCheck } from "../completion-check";
+import { PaymentDrawer, PaymentRows, type PaymentState } from "./payment";
+
 export type EstimateRow = {
   ticketId: string; versionId: string; version: string; requestId: string;
   property: string; item: string; amount: string; vendor: string | null; scope: string;
@@ -29,10 +32,10 @@ export type OwnerHomeState = { status: "ready"; rows: EstimateRow[] } | { status
  * FE-OWNEMPTY: `summary` (the O-HOME summary row) renders only when its reader supplies data, and the
  * O-EMPTY 「看總覽」 link renders only when 總覽 is live (`overviewHref`); neither is invented here.
  */
-export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null, signing, renewal }: {
+export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null, signing, renewal, payments, payment }: {
   name: string; locale: Locale; state: OwnerHomeState; estimate?: string; summary?: React.ReactNode; overviewHref?: string;
   /** The management company's name for the O-EST relay subs (GS-43: company, never a person). */
-  firm?: string | null; signing?: React.ReactNode; renewal?: OwnerRenewalHome;
+  firm?: string | null; signing?: React.ReactNode; renewal?: OwnerRenewalHome; payments?: PaymentState; payment?: string;
 }) {
   const router = useRouter();
   const copy = brandV3OwnerHomeCopy(locale);
@@ -46,7 +49,11 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
   const rows = state.status === "ready" ? state.rows.filter(row => !removed.includes(row.versionId)) : [];
   const questionKey = (q: { leaseId: string; revision: number; proposalRevision: number }) => `${q.leaseId}:${q.revision}:${q.proposalRevision}`;
   const questions = renewal?.state === "ready" ? renewal.questions.filter(q => !removedQuestions.includes(questionKey(q))) : [];
-  const count = rows.length + questions.length;
+  const [handledPayments, setHandledPayments] = useState<string[]>([]);
+  const [paymentToast, setPaymentToast] = useState("");
+  const paymentRows = payments?.state === "ready" ? payments.rows.filter(row => !handledPayments.includes(row.rejectionVersion)) : [];
+  const paymentUnavailable = payments !== undefined && payments.state !== "ready";
+  const count = rows.length + questions.length + paymentRows.length;
   const renewalUnavailable = renewal?.state === "unavailable";
   useEffect(() => {
     // Once the query leaves (close replaces /o?estimate=… with /o), forget it so the same deep link opens again.
@@ -69,28 +76,39 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
   };
   const named = Boolean(name.trim());
   // FE-OWNEMPTY: at zero the lead is its own sentence, never a second 「首頁」 under the shell title.
-  const title = state.status === "error" || rows.some(row => row.emergency) || (renewalUnavailable && count === 0) ? brandV3OwnerShellCopy(locale).home
+  const title = state.status === "error" || rows.some(row => row.emergency) || ((renewalUnavailable || paymentUnavailable) && count === 0) ? brandV3OwnerShellCopy(locale).home
     : count === 0 ? (named ? copy.leadEmpty : copy.leadEmptyNoName).replace("{name}", name.trim())
     : (named ? copy.lead : copy.leadNoName).replace("{name}", name.trim()).replace("{count}", String(count));
   return <section className="v3-owner-home" data-testid="owner-home-v3">
     <h1 ref={heading} tabIndex={-1}>{title}</h1>
     {signing}
+    {paymentToast && <p role="status" className="owner-recorded">{paymentToast === "已記下你確認收到這筆租金。" && <CompletionCheck />} {paymentToast} {paymentToast === "已記下你確認收到這筆租金。" && <Link href="/o?paymentRecords=1">看款項紀錄</Link>}</p>}
     {state.status === "ready" && summary ? <div className="owner-summary" data-testid="owner-summary">{summary}</div> : null}
     <section className="owner-task-card" aria-labelledby="owner-tasks-title">
       <h2 id="owner-tasks-title">{copy.tasks}</h2>
       {renewal?.state === "ready" && renewalStale ? <p role="alert" className="owner-renewal-failed">{renewalStale}</p> : null}
       {questions.map(question => <OwnerRenewalQuestion key={questionKey(question)} question={question} rule={renewal?.state === "ready" ? renewal.rule : ""} locale={locale} onStale={setRenewalStale}
         onRemove={() => setRemovedQuestions(previous => [...previous, questionKey(question)])} />)}
-      {state.status === "error" || renewalUnavailable ? <div role="alert"><p>{copy.failure}</p>
+      {state.status === "error" || renewalUnavailable || paymentUnavailable ? <div role="alert"><p>{copy.failure}</p>
         <button className="owner-action owner-primary" onClick={() => router.refresh()}>{brandV3TodayCopy(locale).retry}</button>
       </div> : null}
+      {paymentRows.length > 0 && <PaymentRows rows={paymentRows} />}
       {rows.length ? <ul className="owner-estimates">{rows.map(row => <li key={row.versionId} data-testid="owner-estimate-row">
         <div><b>{row.property}{row.item}</b><div className="owner-badges"><span>{copy.estimate} {row.amount}</span><span>{row.emergency ? copy.emergencyNote : copy.pending}</span></div></div>
         <button className="owner-action" onClick={event => { trigger.current = event.currentTarget; setSelected(row); }}>{copy.approve}</button>
-      </li>)}</ul> : state.status === "ready" && !renewalUnavailable && !questions.length ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" /><h3>{copy.empty}</h3><p>{copy.emptyDetail}</p>
+      </li>)}</ul> : state.status === "ready" && !renewalUnavailable && !paymentUnavailable && !questions.length && !paymentRows.length ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" /><h3>{copy.empty}</h3><p>{copy.emptyDetail}</p>
         {overviewHref ? <Link className="owner-text-link" href={overviewHref}>{copy.overview}</Link> : null}</div> : null}
     </section>
     {renewal?.state === "ready" ? <OwnerRenewalNotices renewed={renewal.renewed} moveOuts={renewal.moveOuts} locale={locale} company={firm ?? ""} /> : null}
+    {payment && payments?.state === "ready" && !payments.rows.some(row => row.id === payment && handledPayments.includes(row.rejectionVersion)) && <PaymentDrawer key={payment} row={paymentRows.find(row => row.id === payment)}
+      onClose={() => router.replace("/o", { scroll: false })}
+      onDone={(id, rejected) => {
+        const handled = paymentRows.find(row => row.id === id);
+        if (handled) setHandledPayments(previous => [...previous, handled.rejectionVersion]);
+        setPaymentToast(rejected ? "此筆回報未通過，租客會在 App 看到原因。" : "已記下你確認收到這筆租金。");
+        router.replace("/o", { scroll: false });
+        router.refresh();
+      }} />}
     {selected ? <EstimatePanel key={selected.versionId} row={selected} locale={locale} onClose={close} firm={firm} /> : null}
   </section>;
 }

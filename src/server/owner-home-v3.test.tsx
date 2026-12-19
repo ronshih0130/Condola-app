@@ -36,7 +36,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
 }
 const row: EstimateRow = { ticketId: "11111111-1111-4111-8111-111111111111", versionId: "22222222-2222-4222-8222-222222222222", requestId: "33333333-3333-4333-8333-333333333333", version: "2", property: "松山公寓", item: "水龍頭", amount: "NT$5,200", vendor: "水務廠商", scope: "更換進水零件", managementExplanation: "請依這個範圍施工", emergency: null };
 const emergency = compile(source("src/app/o/approvals/emergency.tsx"), { "@/server/repair-approval-rules": rules });
-const uiMocks = { "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
+const uiMocks = { "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
   "../../../server/repair-approval-rules": rules, "../../../app/o/approvals/decision-request": wire,
   "../../../app/o/approvals/emergency": emergency, "../illustrations": { Illustration }, "../wait-mark": { WaitMark },
   "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,
@@ -229,6 +229,8 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
     "@/server/format": { moneyLabel: () => "NT$10" }, "@/server/sandbox-data": { displaySampleName: (name: string) => name },
     "@/components/notification-center-entry": { NotificationCenterEntry: Stub },
     "@/components/v3/owner/home": { OwnerHomeV3: Home },
+    "@/components/v3/owner/payment-records": {}, "@/server/b062-owner-payments": {},
+    "@/server/b062-owner-payment-actions": {}, "@/server/b062-owner-payment-context": { isOwnerPaymentPersona: () => false },
     "@/server/owner-home-v3": { ownerHomeEstimates: async () => ({ status: "ready", rows: pending }) },
     // B-094 RO-RENEW (OWN-36-AC1…AC3) is OFF for the existing byte-parity tests.
     "@/server/b094-owner-renewal": { ownerRenewalHome: async () => ({ state: "off" }), maskOwnerRenewalTenants: (home: unknown) => home },

@@ -54,6 +54,10 @@ const added = {
     addOnly: false,
     reason: "CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2): one nullable bigint column owner_statements.direct_rent_minor with a new CHECK (>= 0), so not add-only by the header rule; every existing row is NULL and passes it holding a newly issued original's informational 屋主直收 rent; NULL for historical rows (unknown, never backfilled); not part of the closing CHECK; no grants, functions or data changes.",
   },
+  "supabase/migrations/20261231201000_b062_owner_payment_records.sql": {
+    addOnly: true,
+    reason: "OWN-38-AC7 scoped read-only confirmation history gateway.",
+  },
   "supabase/migrations/20261230090000_b062_owner_payments.sql": {
     addOnly: false,
     reason: "B-062 O-PAY S1 / OWN-38-AC1…AC9 (MGT-176-AC3, MGT-169-AC1…AC4): replaces app.b010_emit_quiet_rejection(uuid,uuid) for the selected collecting owner and immutable rejection actor capture, and app.b120_source_hook() to skip handoff for the admitted quiet owner confirmation (AC6); ALTER TABLE app.b010_payment_contexts adds the payment-specific quiet marker. New scoped gateways, private RLS actor table and owner_proxy_confirm flag seeded OFF. No backfill, flag activation or outbound.",
