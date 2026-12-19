@@ -1,1 +1,2 @@
+tsx --test --test-concurrency=1
 src/server/partner-consent-retention.integration.test.ts
