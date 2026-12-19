@@ -6,7 +6,7 @@ flags:
     default: false
     ring: internal
     global_kill: "platform_settings.APPLICANT_PURGE_ENABLED must be the JSON string on for explicit deletion; dry_run counts only; missing, malformed and off forbid deletion. Registry expiry is a review date."
-    org_override: "Global maintenance control; no org override."
+    org_override: "QR processing requires organizations.settings.qr_applicant_retention_enabled to be JSON boolean true (signed MOU instruction, audited admin-only setting); missing, malformed or false denies disposal."
     activation: "F01 / Ron 2026-12-19; review service-only count preview before separate approval of deletion. No automatic schedule or activation."
 
   owner_proxy_confirm:
