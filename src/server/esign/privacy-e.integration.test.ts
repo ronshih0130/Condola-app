@@ -63,7 +63,7 @@ test("PRIVACY-E-FIVE-YEAR: actual end boundaries, holdover, and existing case ba
       );
       const fixture = async () => {
         const unit = randomUUID(), lease = randomUUID(), caseId = randomUUID();
-        await c.query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Retention fixture')", [unit, ORG_ID, property]);
+        await c.query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Retention fixture '||gen_random_uuid()::text)", [unit, ORG_ID, property]);
         await c.query(
           `INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,renewal_status,start_date,end_date,currency,rent_amount_minor)
            VALUES($1,$2,$3,$4,$4,'active','month_to_month','1990-01-01','1991-01-01','TWD',0)`,
