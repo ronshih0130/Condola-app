@@ -145,7 +145,7 @@ test("amendments 1/7: env-only effective 2.0, strict brand and live sandbox reje
 
 for(const result of ['failed','unknown'] as const) for(const lineOn of [false,true]) test(`amendments 3/13: LINE ${lineOn?'unlinked':'OFF'}, Email ${result} is one terminal provider call`,async()=>{
  if(lineOn) for(const key of ['line_platform','line_push','line_tenant_portal']) await flag(key);
- await paymentNotice();await run(lineOn);
+ await version();await run(lineOn);
  let calls=0;const attempts=new Map<string,number>();const adapter={channel:'email' as const,async deliver(req: {attemptId:string;message?:unknown}) { assert.ok(req.message);calls++;attempts.set(req.attemptId,(attempts.get(req.attemptId)??0)+1);return {result}; }};
  await runDeliveryAttempts(ORG_ID,adapter,100,{env}); const once=calls;assert.ok(once>0);
  await runDeliveryAttempts(ORG_ID,adapter,100,{env});await run(true);await runDeliveryAttempts(ORG_ID,adapter,100,{env});assert.equal(calls,once);assert.ok([...attempts.values()].every(n=>n===1));
@@ -153,7 +153,7 @@ for(const result of ['failed','unknown'] as const) for(const lineOn of [false,tr
 });
 
 test("amendment 3: crash after provider-start becomes unknown; concurrent reclaim makes zero calls",async()=>{
- await paymentNotice();await run(false);
+ await version();await run(false);
  const claim=await svc(null,async c=>{await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);return (await c.query("SELECT * FROM app.b028_delivery_claim($1,'email',1,120)",[ORG_ID])).rows[0];});assert.ok(claim);
  const start=(await db.query("SELECT app.b120_email_start($1,$2,$3,true) x",[ORG_ID,claim.attempt_id,claim.token])).rows[0].x;assert.ok(start);
  await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second' WHERE id=$1",[claim.attempt_id]);
@@ -391,7 +391,7 @@ test('PLT-55 AC5: missing/malformed rollout and missing approved locale make zer
   await version();await run(false);
  }
  assert.equal((await counts()).emails,0);
- await flag('handoff_notifications_v3');await db.query("UPDATE contacts SET locale='en' WHERE id=$1",[contact]);await paymentNotice();await run(false);
+ await flag('handoff_notifications_v3');await db.query("UPDATE contacts SET locale='en' WHERE id=$1",[contact]);await version();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});assert.equal(email.captures.length,0);
 });
 
@@ -516,7 +516,7 @@ test('PLT-55 S7: committed tenant_joined reaches one staff provider call',async(
 });
 
 for(const change of ["locale","email"] as const)test(`PLT-55 S2: queued B120 ${change} invalidation does not stall real B028 invitation Email`,async()=>{
- await paymentNotice();await run(false);
+ await version();await run(false);
  await db.query(change==='locale'?"UPDATE contacts SET locale='en' WHERE id=$1":"UPDATE contacts SET email=NULL WHERE id=$1",[contact]);
  await flag('notification_events_v2');
  // Spec-Change: Ron fix round 2 restores the original incomplete invitation fixture.
@@ -567,7 +567,7 @@ test('PLT-57 copy context is service-only, brand gated and cannot read another o
 
 // Spec-Change: Ron R26 fix round 1, PLT-55-AC6 / PLT-57-AC2.
 test('PLT-57 fallback label evidence is event/org scoped and excludes unsent terminal attempts',async()=>{
- await paymentNotice();await run(false);
+ await version();await run(false);
  const delivery=(await db.query("SELECT notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND email_attempt_id IS NOT NULL LIMIT 1",[ORG_ID])).rows[0];
  assert.ok(delivery);
  const queued=async(org=ORG_ID,notification=delivery.notification_id)=>

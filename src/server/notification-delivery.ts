@@ -3,7 +3,7 @@ import { prepareInvitationMail } from "./b129-invitation-mail";
 import { eventMail } from "./b129-email-copy";
 import { enrichHandoffContext } from "./b129-handoff-context";
 import { publicSiteOrigin } from "./signup-gotrue";
-import { handoffContent, type HandoffContext } from "./line/handoff-pushes";
+import { handoffContent, isLegacyHandoverEmail, type HandoffContext } from "./line/handoff-pushes";
 import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
 import { svc } from "./db";
@@ -60,6 +60,16 @@ export async function enqueueDelivery(orgId: string, sourceKind: string, sourceI
 }
 
 type Claim = { attempt_id: string; token: string; source_kind: string; source_id: string; recipient_key: string; attempt: number };
+
+/** B-028's own Email recipients, as admitted by b028_produce_event and the
+ * existing bill claim path. AC14 excludes the in-app-only approval event. */
+function isLegacyEventEmail(kind: string, persona: string): boolean {
+  if (kind === "invite_issued") return persona === "tenant" || persona === "owner";
+  if (["rent_due", "rent_overdue"].includes(kind)) return persona === "tenant" || persona === "staff";
+  if (["rent_manual", "payment_confirmed", "payment_rejected", "payment_reversed", "handover_published"].includes(kind)) return persona === "tenant";
+  if (["report_version_recorded", "repair_emergency_notice"].includes(kind)) return persona === "owner";
+  return kind === "repair_decision_recorded" && persona === "staff";
+}
 /** Claim lease; the adapter call is bounded to half of it so ownership holds for the whole dispatch. */
 export const DELIVERY_CLAIM_TTL_SECONDS = 120;
 export const DELIVERY_ADAPTER_TIMEOUT_MS = (DELIVERY_CLAIM_TTL_SECONDS * 1000) / 2;
@@ -146,16 +156,19 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     if (adapter.channel === "email" && ["line_notification", "b120_handoff", "b028_event"].includes(claim.source_kind)) {
       // Check the persisted event and recipient before B-120's ownership gate:
       // suppressing its delivery must not restore an in-app-only legacy Email.
-      // Staff handoff and transactional invitation Email retain their own admission.
+      // Independent B-028 and B-120 Email retain their own admission. The LINE
+      // policy applies only to a LINE-derived fallback, not a legacy event.
       const scope = await deliverySvc(orgId, async c => {
         if (claim.source_kind === "line_notification") await bindFirstReleaseLinePolicy(c);
         return (await c.query<{ kind: string; personas: string[] }>(
           "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0];
       });
-      const staffEmail = claim.source_kind !== "line_notification" && scope?.personas?.includes("staff");
-      const invitationEmail = claim.source_kind === "b028_event" && scope?.kind === "invite_issued"
-        && scope.personas.some(persona => persona === "tenant" || persona === "owner");
-      if (!staffEmail && !invitationEmail && !scope?.personas?.some(persona => isFirstReleaseLineEvent(scope.kind, persona))) {
+      const emailAllowed = scope?.personas?.some(persona => {
+        if (claim.source_kind === "b028_event") return isLegacyEventEmail(scope.kind, persona);
+        if (claim.source_kind === "b120_handoff" && (persona === "staff" || isLegacyHandoverEmail(scope.kind, persona))) return true;
+        return isFirstReleaseLineEvent(scope.kind, persona);
+      });
+      if (!emailAllowed) {
         await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
         processed++;
         continue;

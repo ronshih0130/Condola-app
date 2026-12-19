@@ -135,9 +135,9 @@ test("F14 repair worker closes older pending owner events and refuses an unliste
   assert.equal(expirySweeps, 1);
 });
 
-test("F14 handoff worker closes handover and owner approval without rendering or Email fallback", async () => {
-  const suppressed: unknown[] = [];
-  let pending = true;
+test("F14 handoff worker retains handover Email and closes in-app-only owner approval", async () => {
+  const suppressed: unknown[] = [], email: unknown[] = [];
+  let pending = true, resolved = 0, pushed = 0;
   const query = async (sql: string, params?: unknown[]) => {
     if (sql.includes("set_config") || sql.includes("f14_suppress_expiring_pushes")) return rows();
     if (sql.includes("f14_suppress_handoff_queue")) return rows();
@@ -147,15 +147,27 @@ test("F14 handoff worker closes handover and owner approval without rendering or
       return rows([{ claim_id: "handover", recipient_id: "tenant-recipient", kind: "handover_published", persona: "tenant" },
         { claim_id: "approval", recipient_id: "owner-recipient", kind: "repair_approval_requested", persona: "owner" }]);
     }
+    if (sql.includes("b120_context")) {
+      assert.equal(params?.[1], "tenant-recipient");
+      return rows([{ context: { kind: "handover_published", persona: "tenant", claimId: "handover", notificationId: "notice",
+        contactId: "tenant", channelId: "channel", linkId: "link", liffId: "liff", email: "fixture@example.invalid",
+        locale: "zh-TW", company: "Fixture", vars: { phase: "move_in" }, destination: "/t/handover/fixture" } }]);
+    }
+    if (sql.includes("b129_handoff_labels")) return rows([{ name: "Fixture" }]);
+    if (sql.includes("b120_email(")) { email.push(params?.[1]); return rows(); }
     if (sql.includes("f14_suppress_line_claim")) { suppressed.push(params?.[1]); return rows(); }
     if (sql.includes("b120_expire")) return rows();
     assert.fail("F14 unexpected handoff query");
   };
   const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", workerMocks(query));
-  const deps = { env, transport: pushTransport, resolveRecipient: forbidden };
-  assert.deepEqual((await mod.runHandoffPushes("org", deps)).map(row => row.status), ["suppressed", "suppressed"]);
+  const deps = { env, transport: { push: async () => { pushed++; return { status: "accepted" as const }; } },
+    resolveRecipient: async () => { resolved++; return null; } };
+  assert.deepEqual((await mod.runHandoffPushes("org", deps)).map(row => row.status), ["email_or_bell", "suppressed"]);
   assert.deepEqual(await mod.runHandoffPushes("org", deps), []);
-  assert.deepEqual(suppressed, ["handover", "approval"]);
+  assert.deepEqual(suppressed, ["approval"]);
+  assert.deepEqual(email, ["tenant-recipient"]);
+  assert.equal(resolved, 0);
+  assert.equal(pushed, 0);
 });
 
 test("F14 vendor dispatch worker suppresses the source kind before selecting channel or dependency", async () => {
@@ -379,6 +391,32 @@ test("F14 legacy in-app-only event cannot reach Email after handoff suppression"
   assert.equal(suppressed, 1);
 });
 
+test("F14 independent legacy Email does not depend on the LINE allowlist", async () => {
+  const cases = [
+    ["rent_manual", "tenant"], ["payment_reversed", "tenant"], ["handover_published", "tenant"],
+    ["report_version_recorded", "owner"], ["repair_emergency_notice", "owner"],
+  ];
+  for (const [kind, persona] of cases) {
+    let calls = 0;
+    const query = async (sql: string) => {
+      if (sql.includes("set_config")) return rows();
+      if (sql.includes("b028_delivery_claim")) return rows([{ attempt_id: "attempt", token: "fixture",
+        source_kind: "b028_event", source_id: "event", recipient_key: `${persona}:contact`, attempt: 1 }]);
+      if (sql.includes("f14_email_fallback_scope")) return rows([{ kind, personas: [persona] }]);
+      if (sql.includes("b120_legacy_email_allowed")) return rows([{ ok: true }]);
+      if (sql.includes("f14_suppress_delivery_attempt") || sql.includes("b028_delivery_complete")) return rows();
+      if (sql.includes("b001s3a_generic_invite_suppressed")) return rows([{ suppressed: false }]);
+      assert.fail("F14 unexpected legacy Email query");
+    };
+    const mod = load<typeof import("./notification-delivery")>("notification-delivery", {
+      ...workerMocks(query), "./line/config": { readLineConfig: () => ({ platformEnabled: false }) },
+      "./b129-invitation-mail": { prepareInvitationMail: async () => ({ state: "not_applicable" }) },
+    });
+    await mod.runDeliveryAttempts("org", { channel: "email", deliver: async () => { calls++; return { result: "captured" }; } }, 1, { env });
+    assert.equal(calls, 1, `F14 legacy Email preference contract: ${persona} ${kind}`);
+  }
+});
+
 test("F14 suppression SQL batches are bounded and legacy expiry filters the overflow", () => {
   const sql = readFileSync("supabase/migrations/20261231213000_f14_line_event_allowlist.sql", "utf8");
   const body = (name: string) => {
@@ -409,10 +447,11 @@ test("F14 replacements retain the legacy gateway search path pins", () => {
     ["b033_push_expire", "pg_catalog,public,app"],
     ["b038_repair_claim", "pg_catalog,public,app,pg_temp"],
     ["b120_expire", "pg_catalog,public,app"],
+    ["b028_claim_manual", "pg_catalog,public,app"],
   ]) {
     const definition = sql.split(`CREATE OR REPLACE FUNCTION app.${name}(`)[1]?.split("AS $$")[0];
     assert.ok(definition, name);
-    assert.match(definition, new RegExp(`SECURITY DEFINER SET search_path=${searchPath}(?: SET |$)`),
+    assert.match(definition.trimEnd(), new RegExp(`SECURITY DEFINER SET search_path=${searchPath}(?: SET |$)`),
       `F14 changed legacy gateway search_path for ${name}`);
   }
 });

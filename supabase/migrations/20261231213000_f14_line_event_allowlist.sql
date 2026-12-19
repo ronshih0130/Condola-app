@@ -1,4 +1,4 @@
--- F14 / Round 53 AC14: the sole event/persona allowlist is in first-release-events.ts.
+-- F14 / Round 53 AC14: the sole LINE event/persona allowlist is in first-release-events.ts.
 -- Service-only terminal transitions for the existing private outboxes. In-app source
 -- and bell records are independent. No producer, activation flag or transport changes.
 BEGIN;
@@ -14,6 +14,8 @@ BEGIN
   RAISE EXCEPTION 'F14 preflight: b038_repair_claim changed' USING ERRCODE='23514'; END IF;
  IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b120_expire(uuid,boolean)'::regprocedure) IS DISTINCT FROM '0be4f871a6d631c1ab5d8f9f5cf155c8' THEN
   RAISE EXCEPTION 'F14 preflight: b120_expire changed' USING ERRCODE='23514'; END IF;
+ IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b028_claim_manual(uuid,uuid,text,uuid,uuid,uuid,uuid[])'::regprocedure) IS DISTINCT FROM '67ec3d21982bbf587d2d5bb923114de2' THEN
+  RAISE EXCEPTION 'F14 preflight: b028_claim_manual changed' USING ERRCODE='23514'; END IF;
 END $f14_preflight$;
 
 CREATE FUNCTION app.f14_suppress_line_claim(p_org uuid,p_claim uuid,p_notification uuid) RETURNS void
@@ -65,9 +67,15 @@ BEGIN
  UPDATE app.b039_dispatch_events SET status=CASE WHEN r.status='settled' THEN 'sent' ELSE 'superseded' END,
   reason=CASE WHEN r.status='settled' THEN NULL ELSE 'first_release_event_denied' END,completed_at=clock_timestamp()
   WHERE org_id=p_org AND claim_id=p_claim AND status='pending';
- UPDATE app.b120_handoff_deliveries SET status=CASE WHEN r.status='settled' THEN 'sent' ELSE 'suppressed' END,
+ -- A denied LINE reservation must not close a valid, independently admitted
+ -- handover Email occurrence. A previously accepted push still closes it.
+ UPDATE app.b120_handoff_deliveries d SET status=CASE WHEN r.status='settled' THEN 'sent' ELSE 'suppressed' END,
   reason=CASE WHEN r.status='settled' THEN NULL ELSE 'first_release_event_denied' END,attempted_at=clock_timestamp()
-  WHERE org_id=p_org AND claim_id=p_claim AND status='pending';
+  WHERE d.org_id=p_org AND d.claim_id=p_claim AND d.status='pending'
+   AND (r.status='settled' OR NOT EXISTS(SELECT 1 FROM app.b120_handoff_recipients h
+    JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
+    WHERE h.org_id=d.org_id AND h.id=d.recipient_id AND h.persona='tenant' AND e.kind='handover_published'
+     AND (d.notification_id IS NULL OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,'{"handover_published":"tenant"}'::jsonb))));
  IF r.status='settled' THEN RETURN; END IF;
  -- A reserved but never attempted push can release its quota. Preserve the quota
  -- hold of an uncertain provider attempt, as B-033 expiry does, but never fall back.
@@ -210,6 +218,8 @@ BEGIN
   JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
   WHERE d.org_id=p_org AND d.status='pending' AND h.persona<>'staff'
+   AND NOT (e.kind='handover_published' AND h.persona='tenant' AND (d.notification_id IS NULL
+    OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,'{"handover_published":"tenant"}'::jsonb)))
    AND ((p_allowed->>e.kind) IS DISTINCT FROM h.persona
     OR (d.notification_id IS NOT NULL AND NOT app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,p_allowed)))
   ORDER BY e.admitted_at,d.claim_id LIMIT 25 FOR UPDATE OF d SKIP LOCKED LOOP
@@ -238,7 +248,9 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeou
  JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
  WHERE d.org_id=p_org AND d.status='pending' AND app.b120_enabled(p_org,p_env_v2)
-  AND (r.persona='staff' OR ((nullif(current_setting('app.f14_line_events',true),'')::jsonb->>e.kind)=r.persona
+  AND (r.persona='staff' OR (e.kind='handover_published' AND r.persona='tenant' AND (d.notification_id IS NULL
+   OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,'{"handover_published":"tenant"}'::jsonb)))
+   OR ((nullif(current_setting('app.f14_line_events',true),'')::jsonb->>e.kind)=r.persona
    AND (d.notification_id IS NULL OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,
     nullif(current_setting('app.f14_line_events',true),'')::jsonb))))
   AND app.b120_authorized(p_org,r.id,p_env_v2)
@@ -293,9 +305,76 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  JOIN app.b028_notification_events e ON e.org_id=p_org AND e.id=a.source_id
  JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
  WHERE a.source_kind='b028_event'
+ -- Independent legacy Email is scoped by its persisted B-028 recipient. The
+ -- restored kinds obey the same personal action/result switches as B-120;
+ -- a switch turned off after admission still prevents the adapter call.
+ AND NOT EXISTS(SELECT 1 FROM app.b120_handoff_preferences pref
+  WHERE pref.org_id=r.org_id AND pref.persona=r.persona
+   AND (pref.contact_id=r.contact_id OR (r.principal_user_id IS NOT NULL AND pref.principal_id=r.principal_user_id))
+   AND CASE WHEN e.kind IN ('rent_manual','handover_published') THEN NOT pref.handoff_action
+    WHEN e.kind IN ('payment_reversed','report_version_recorded','repair_emergency_notice') THEN NOT pref.handoff_result
+    ELSE false END)
  UNION ALL
  SELECT s.kind,ARRAY[s.persona] FROM line_scope s WHERE s.candidates=1 AND s.eligible IS TRUE
 $$;
+
+-- Manual rent retains B-010's sole Email claim owner. Apply the personal
+-- action switch at claim time, including already queued reminders. Carry
+-- forward the S3 bounded table lock and all legacy authority checks.
+CREATE OR REPLACE FUNCTION app.b028_claim_manual(p_org uuid,p_live_org uuid,p_environment text,p_session uuid,p_lease uuid,p_event uuid,p_exclude uuid[])
+RETURNS TABLE(claim_id uuid,claim_token uuid,email text,recipient_name text,locale text,due_date text,balance_minor text,currency text,firm_name text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+DECLARE v_actor uuid:=auth.uid(); v_invoice uuid; v_claim uuid; v_token uuid;
+BEGIN
+  PERFORM app.lock_tables_bounded(ARRAY['public.platform_settings']::regclass[], 'SHARE');
+  PERFORM 1 FROM public.organizations o JOIN public.org_members m ON m.org_id=CASE WHEN o.environment='sandbox' THEN o.live_org_id ELSE o.id END
+    JOIN public.auth_sessions s ON s.id=p_session AND s.user_id=v_actor
+    WHERE o.id=p_org AND o.environment::text=p_environment
+      AND ((o.environment='live' AND o.id=p_live_org AND o.live_org_id IS NULL) OR (o.environment='sandbox' AND o.live_org_id=p_live_org))
+      AND m.user_id=v_actor AND m.status='active' AND m.role IN ('admin','manager') AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+    FOR SHARE OF o,m,s NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501'; END IF;
+  PERFORM 1 FROM public.reminder_rules r WHERE r.org_id=p_org AND r.event_type='rent_overdue' AND r.is_enabled AND 'email'=ANY(r.channels) FOR SHARE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501'; END IF;
+  SELECT e.invoice_id INTO v_invoice FROM app.b010_source_events e WHERE e.id=p_event AND e.org_id=p_org AND e.lease_id=p_lease AND e.actor_id=v_actor AND e.kind='rent_manual';
+  IF v_invoice IS NULL THEN RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501'; END IF;
+  PERFORM 1 FROM public.leases l WHERE l.id=p_lease AND l.org_id=p_org FOR SHARE;
+  PERFORM 1 FROM public.invoices i WHERE i.id=v_invoice AND i.org_id=p_org AND i.lease_id=p_lease FOR UPDATE;
+  IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM app.b010_manual_status(p_org,p_live_org,p_environment,p_session,p_lease,p_event)) THEN
+    RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.leases l JOIN public.invoices i ON i.lease_id=l.id AND i.org_id=l.org_id
+      JOIN public.organizations o ON o.id=l.org_id WHERE l.id=p_lease AND l.org_id=p_org AND l.status='active' AND l.terminated_on IS NULL
+      AND i.id=v_invoice AND i.status IN ('open','partially_paid') AND i.balance_minor>0
+      AND coalesce(o.settings->>'email_tenant_rent_overdue','true') <> 'false'
+      AND EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id=i.org_id AND il.invoice_id=i.id AND il.charge_type='rent' AND il.amount_minor>0))
+    OR EXISTS (SELECT 1 FROM public.email_log x WHERE x.org_id=p_org AND x.target_id=v_invoice AND x.kind IN ('rent_overdue_admin','rent_overdue_tenant')) THEN
+    RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501';
+  END IF;
+  SELECT c.id INTO v_claim FROM app.b028_recipient_claims c JOIN public.contacts ct ON ct.id=c.contact_id AND ct.org_id=c.org_id
+    JOIN public.lease_parties lp ON lp.contact_id=ct.id AND lp.org_id=ct.org_id AND lp.lease_id=p_lease AND lp.role IN ('primary','co_tenant')
+    WHERE c.org_id=p_org AND c.event_id=p_event AND NOT (c.id=ANY(coalesce(p_exclude,'{}'::uuid[]))) AND (c.state IN ('queued','failed') OR (c.state='claimed' AND c.claimed_until<=clock_timestamp())) AND ct.archived_at IS NULL
+      AND ct.user_id IS NOT DISTINCT FROM c.principal_user_id AND ct.email IS NOT NULL AND btrim(ct.email::text)<>''
+      AND NOT EXISTS(SELECT 1 FROM app.b120_handoff_preferences pref WHERE pref.org_id=c.org_id AND pref.persona='tenant'
+        AND (pref.contact_id=c.contact_id OR (c.principal_user_id IS NOT NULL AND pref.principal_id=c.principal_user_id))
+        AND NOT pref.handoff_action)
+    ORDER BY c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED;
+  IF v_claim IS NULL THEN RETURN; END IF;
+  PERFORM 1 FROM public.contacts ct JOIN app.b028_recipient_claims c ON c.contact_id=ct.id AND c.org_id=ct.org_id
+    JOIN public.lease_parties lp ON lp.contact_id=ct.id AND lp.org_id=ct.org_id AND lp.lease_id=p_lease AND lp.role IN ('primary','co_tenant')
+    WHERE c.id=v_claim AND ct.user_id IS NOT DISTINCT FROM c.principal_user_id AND ct.archived_at IS NULL
+      AND ct.email IS NOT NULL AND btrim(ct.email::text)<>''
+      AND NOT EXISTS(SELECT 1 FROM app.b120_handoff_preferences pref WHERE pref.org_id=c.org_id AND pref.persona='tenant'
+        AND (pref.contact_id=c.contact_id OR (c.principal_user_id IS NOT NULL AND pref.principal_id=c.principal_user_id))
+        AND NOT pref.handoff_action)
+    FOR SHARE OF ct,lp NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501'; END IF;
+  v_token:=gen_random_uuid();
+  UPDATE app.b028_recipient_claims SET state='claimed',claim_token=v_token,claimed_until=clock_timestamp()+interval '2 minutes',attempt=attempt+1,failure_code=NULL WHERE id=v_claim;
+  RETURN QUERY SELECT c.id,v_token,ct.email::text,ct.display_name,ct.locale,i.due_date::text,i.balance_minor::text,i.currency::text,o.name
+    FROM app.b028_recipient_claims c JOIN public.contacts ct ON ct.id=c.contact_id AND ct.org_id=c.org_id
+    JOIN public.invoices i ON i.id=v_invoice AND i.org_id=c.org_id JOIN public.organizations o ON o.id=c.org_id WHERE c.id=v_claim;
+END $$;
 
 -- Generic B-028 adapter claims have no approved LINE event/recipient contract.
 -- A suppressed claim is terminal in its existing failed state, with a distinct

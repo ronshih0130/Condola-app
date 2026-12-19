@@ -492,11 +492,9 @@ for (const family of families) {
     assert.equal(await notificationMessageFor(ORG_ID, recipientKeys[0].event, recipientKeys[0].key), null);
     await control("notification_events_v2", true);
 
-    // F14 / Round 53 AC14: in-app-only events retain their source and recipients
-    // but fail terminally before external delivery. Invitations and staff Email
-    // retain their independent policies.
-    const allowed = attemptKeys.filter(r => r.key.startsWith("staff:") || r.kind === "invite_issued"
-      || (r.key.startsWith("tenant:") && ["payment_confirmed", "payment_rejected"].includes(r.kind)));
+    // AC14 denies the in-app-only approval event. All other legacy Email
+    // recipients retain origin/main's capture expectation.
+    const allowed = attemptKeys.filter(r => r.kind !== "repair_approval_requested");
     const adapter = createCaptureAdapter("email");
     assert.equal(await runDeliveryAttempts(ORG_ID, adapter, 50), attemptKeys.length);
     assert.deepEqual(adapter.captures.map(c => `${c.sourceKind}/${c.sourceId}/${c.recipientKey}`).sort(),
@@ -515,10 +513,14 @@ for (const family of families) {
       assert.equal((await db.query(`SELECT 1 FROM app.b028_recipient_claims c WHERE c.org_id=$1 AND NOT EXISTS (SELECT 1 FROM app.b028_notification_event_recipients x WHERE x.claim_id=c.id)`, [ORG_ID])).rowCount, 0);
     }
     assert.equal(await runDeliveryAttempts(ORG_ID, adapter, 50), 0, "completed recipients are never repeated");
-    const outcomes = (await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts")).rows;
-    assert.equal(outcomes.filter(r => r.status === "captured" && r.failure_code === null).length, allowed.length);
-    assert.equal(outcomes.filter(r => r.status === "failed" && r.failure_code === "first_release_event_denied").length, attemptKeys.length - allowed.length);
-    assert.equal(outcomes.length, attemptKeys.length);
+    if (family.name === "repair") {
+      const outcomes = (await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts")).rows;
+      assert.equal(outcomes.filter(r => r.status === "captured" && r.failure_code === null).length, allowed.length);
+      assert.equal(outcomes.filter(r => r.status === "failed" && r.failure_code === "first_release_event_denied").length, attemptKeys.length - allowed.length);
+      assert.equal(outcomes.length, attemptKeys.length);
+    } else {
+      assert.equal((await db.query(`SELECT 1 FROM app.b028_delivery_attempts WHERE status<>'captured'`)).rowCount, 0);
+    }
     assert.equal(network, networkBefore, "zero network calls");
 
     // EN/zh-TW template captures from the committed events.
@@ -735,3 +737,91 @@ test("a REPEATABLE READ producer whose snapshot predates OFF is retired after re
   assert.equal(adapter.captures.length, 0);
   assert.deepEqual((await db.query(`SELECT status,failure_code FROM app.b028_delivery_attempts WHERE source_id=$1`, [event])).rows, [{ status: "failed", failure_code: "stale_admission" }]);
 });
+
+// F14 / CoS tier-2 AC14 clarification: independently admitted legacy Email
+// survives LINE narrowing, and the switch is read again at delivery time.
+type PreferenceRecipient = { contact_id: string; principal_user_id: string | null; persona: string };
+async function setNoticePreference(recipient: PreferenceRecipient, key: "handoff_action" | "handoff_result", enabled: boolean) {
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result)
+    VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,persona,contact_id) DO UPDATE SET
+    principal_id=excluded.principal_id,handoff_action=excluded.handoff_action,handoff_result=excluded.handoff_result`,
+    [ORG_ID, recipient.persona, recipient.contact_id, recipient.principal_user_id, key === "handoff_action" ? enabled : !enabled,
+      key === "handoff_result" ? enabled : !enabled]);
+}
+
+test("F14 legacy Email preference contract: tenant rent_manual", async () => {
+  for (const enabled of [true, false]) {
+    await reset();
+    const ctx = await bill.prepare();
+    await control("notification_events_v2", true);
+    await control("notification_delivery_v2", true);
+    const event = await queueManualReminder(ctx.manager, ctx.lease, ctx.invoice, ctx.request);
+    const recipients = (await db.query<PreferenceRecipient & { id: string }>(`SELECT id,contact_id,principal_user_id,'tenant' AS persona
+      FROM app.b028_recipient_claims WHERE org_id=$1 AND event_id=$2 AND channel='email' ORDER BY contact_id`, [ORG_ID, event])).rows;
+    assert.ok(recipients.length > 0, "the real manual reminder must admit an Email claim");
+    for (const [index, recipient] of recipients.entries()) await setNoticePreference(recipient, "handoff_action", enabled && index === 0);
+    const captures: typeof ctx.local = [];
+    await captureManualReminders(ctx.manager, ctx.lease, event, message => captures.push(message));
+    await captureManualReminders(ctx.manager, ctx.lease, event, message => captures.push(message));
+    assert.equal(captures.length, enabled ? 1 : 0, `F14 legacy Email preference contract: tenant rent_manual switch=${enabled}`);
+    assert.equal((await db.query("SELECT state FROM app.b028_recipient_claims WHERE id=$1", [recipients[0].id])).rows[0].state, enabled ? "captured" : "queued");
+    assert.equal((await db.query(`SELECT count(*)::int AS n FROM app.b028_delivery_attempts WHERE source_kind='b028_event'`)).rows[0].n, 0,
+      "B-010 remains the sole Email owner for a manual reminder");
+  }
+});
+
+const legacyEmailCases = [
+  { kind: "payment_reversed", persona: "tenant", preference: "handoff_result", async prepare() {
+    const ctx = await payment.prepare();
+    await confirmPayment(ctx.admin, ctx.confirmed);
+    return () => reversePayment(ctx.admin, ctx.confirmed, "Synthetic reversal");
+  } },
+  { kind: "handover_published", persona: "tenant", preference: "handoff_action", async prepare() {
+    const ctx = await handover.prepare();
+    return () => handover.run(ctx);
+  } },
+  { kind: "report_version_recorded", persona: "owner", preference: "handoff_result", async prepare() {
+    const ctx = await report.prepare();
+    return () => report.run(ctx);
+  } },
+  { kind: "repair_emergency_notice", persona: "owner", preference: "handoff_result", async prepare() {
+    const ctx = await repair.prepare();
+    const estimate = await submitEstimate(ctx.admin, { requestId: randomUUID(), ticketId: ctx.ticket, expectedHeadId: null,
+      amountMinor: 600000, currency: ctx.currency, minorUnit: ctx.minorUnit, workScope: "Replace damaged pipe", evidence: [] });
+    assert.equal(estimate.status, "recorded");
+    return async () => {
+      const emergency = await authorizeEmergency(ctx.admin, { requestId: randomUUID(), versionId: String(estimate.version_id), category: "water",
+        reason: "Active leak", photos: [{ id: ctx.photo }] });
+      assert.equal(emergency.status, "recorded");
+    };
+  } },
+] as const;
+for (const { prepare, kind, persona, preference } of legacyEmailCases) {
+  test(`F14 legacy Email preference contract: ${persona} ${kind}`, async () => {
+    for (const enabled of [true, false]) {
+      await reset();
+      // Prepare earlier business state with Email events OFF, then admit only
+      // the occurrence under test via its normal domain producer.
+      await control("notification_events_v2", false);
+      await control("notification_delivery_v2", false);
+      await control("handoff_notifications_v3", false);
+      const emit = await prepare();
+      await control("notification_events_v2", true);
+      await control("notification_delivery_v2", true);
+      await emit();
+      const attempts = (await db.query<PreferenceRecipient & { id: string }>(`SELECT a.id,r.contact_id,r.principal_user_id,r.persona
+        FROM app.b028_delivery_attempts a JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+        JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
+        WHERE a.org_id=$1 AND a.source_kind='b028_event' AND a.channel='email' AND a.status='queued' AND e.kind=$2 AND r.persona=$3
+        ORDER BY a.id`, [ORG_ID, kind, persona])).rows;
+      assert.ok(attempts.length > 0, `the real ${kind} producer must queue Email`);
+      for (const [index, recipient] of attempts.entries()) await setNoticePreference(recipient, preference, enabled && index === 0);
+      const adapter = createCaptureAdapter("email");
+      await runDeliveryAttempts(ORG_ID, adapter, 100);
+      await runDeliveryAttempts(ORG_ID, adapter, 100);
+      assert.equal(adapter.captures.length, enabled ? 1 : 0, `F14 legacy Email preference contract: ${persona} ${kind} switch=${enabled}`);
+      assert.deepEqual(adapter.captures.map(c => c.attemptId), enabled ? [attempts[0].id] : []);
+      assert.equal((await db.query("SELECT status FROM app.b028_delivery_attempts WHERE id=$1", [attempts[0].id])).rows[0].status, enabled ? "captured" : "failed");
+    }
+  });
+}

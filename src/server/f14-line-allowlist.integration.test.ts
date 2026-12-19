@@ -97,6 +97,7 @@ test("F14 suppression gateways are service-only and use a pinned search path", a
     "app.b033_push_expire(uuid)": "pg_catalog, public, app",
     "app.b038_repair_claim(uuid,integer,integer,uuid[])": "pg_catalog, public, app, pg_temp",
     "app.b120_expire(uuid,boolean)": "pg_catalog, public, app",
+    "app.b028_claim_manual(uuid,uuid,text,uuid,uuid,uuid,uuid[])": "pg_catalog, public, app",
   };
   for (const [signature, searchPath] of Object.entries(searchPaths)) {
     const result = (await db.query(`SELECT has_function_privilege('anon',$1,'EXECUTE') anon,
