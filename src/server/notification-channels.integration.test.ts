@@ -6,6 +6,7 @@ import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { notificationSwitchCopy, VENDOR_LINE_CONSENT_TEXT_KEY } from "../i18n/lanes/brand-v3-notification-switch";
 
@@ -68,7 +69,16 @@ test("PLT-55 self channels: identity isolation, masks and idempotent B-101 conse
     const foreign = await contact("tenant", "+12025550555", false, ORG2_ID);
     const snapshot = async (id: string | null) => (await db.query("SELECT to_jsonb(l) AS link FROM line_account_links l WHERE id=$1", [id])).rows[0].link;
 
-    await assert.rejects(channels(await session(USERS.admin), "tenant"), { code: "42501" });
+    await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,now(),$2,$3,'portal')", [USERS.admin, TERMS_VERSION, PRIVACY_VERSION]);
+    const staffConsent = (await db.query("SELECT terms_version,privacy_version FROM consents WHERE user_id=$1 ORDER BY recorded_at DESC,id DESC LIMIT 1", [USERS.admin])).rows[0];
+    assert.deepEqual(staffConsent, { terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION });
+    assert.equal((await db.query("SELECT EXISTS(SELECT 1 FROM org_members WHERE org_id=$1 AND user_id=$2 AND status='active') AS active", [ORG_ID, USERS.admin])).rows[0].active, true);
+    // The current consent and live session leave active staff membership as the
+    // reason for denial at the shared identity admission guard (before contact lookup).
+    await assert.rejects(channels(await session(USERS.admin), "tenant"), {
+      code: "42501", message: "errors.forbidden",
+      where: /PL\/pgSQL function app\.b120_self_channel_identity\(text,uuid,text,boolean\) line 24 at RAISE/,
+    });
     await assert.rejects(channels(tenant.token, "owner"), { code: "42501" });
     await assert.rejects(channels(foreign.token, "tenant"), { code: "42501" });
     await assert.rejects(channels(owner.token, "vendor", true), { code: "42501" });
