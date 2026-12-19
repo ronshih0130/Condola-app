@@ -7,7 +7,7 @@ import { createCapturedLineTransport, type LineTransport } from "./transport";
 const HEADER_SAFE = /^[\x21-\x7e]+$/;
 
 /** B-137: the live adapter performs HTTP only while every process-level switch is on:
- * LINE_LIVE_TRANSPORT exactly "true", the LINE platform enabled, and a ready quota guard
+ * B137_LINE_PUSH_ENABLED and LINE_LIVE_TRANSPORT exactly "true", the LINE platform enabled, and a ready quota guard
  * (LINE_PUSH_QUOTA_GUARD on AND an explicitly configured, valid LINE_PUSH_MONTHLY_LIMIT;
  * the config's implicit 180 default is not enough here). Per-push flag gates (line_push,
  * notification_delivery_v2 and the lane flag) are rechecked by dispatchLinePush in its
@@ -15,7 +15,7 @@ const HEADER_SAFE = /^[\x21-\x7e]+$/;
  */
 export function liveLineTransportReady(env: LineEnv): boolean {
   const config = readLineConfig(env);
-  return env.LINE_LIVE_TRANSPORT === "true" && config.platformEnabled && config.guardReady
+  return env.B137_LINE_PUSH_ENABLED === "true" && env.LINE_LIVE_TRANSPORT === "true" && config.platformEnabled && config.guardReady
     && env.LINE_PUSH_MONTHLY_LIMIT !== undefined && config.monthlyLimit !== null;
 }
 
@@ -109,7 +109,7 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
 }
 
 /** Default OFF. Captured mode cannot perform HTTP and does not claim delivery.
- * Unwired in slice A; the future runner must also gate its own side effects.
+ * The scheduled runner checks the same readiness before any database access.
  */
 export function selectLineTransport(env: LineEnv = process.env, deps: Partial<Dependencies> = {}): LineTransport {
   if (!liveLineTransportReady(env)) return createCapturedLineTransport({ mode: "failed" });

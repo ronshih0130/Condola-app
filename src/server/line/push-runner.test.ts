@@ -9,7 +9,7 @@ import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./reci
 import { decryptRecipient } from "./recipient-crypto";
 import { providerUserHash } from "./identity-hash";
 
-const enabled = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
+const enabled = { B137_LINE_PUSH_ENABLED: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
 const ready = { ...enabled, LINE_PUSH_MONTHLY_LIMIT: "50" };
 const order = ["legacyRent", "v3Rent", "repair", "dispatch", "handoff"];
 
@@ -30,6 +30,8 @@ test("B137_RUNNER_PLATFORM_OFF / B137_RUNNER_GUARD_NOT_READY: every runner skipp
     [{ ...ready, LINE_PUSH_MONTHLY_LIMIT: "0" }, "guard_not_ready"],
     [{ ...ready, LINE_PUSH_MONTHLY_LIMIT: "181" }, "guard_not_ready"],
     [{ ...ready, LINE_LIVE_TRANSPORT: undefined }, "guard_not_ready"],
+    [{ ...ready, B137_LINE_PUSH_ENABLED: undefined }, "guard_not_ready"],
+    [{ ...ready, B137_LINE_PUSH_ENABLED: "false" }, "guard_not_ready"],
   ];
   for (const [env, skipped] of cases) {
     for (const injected of [transport, undefined]) {
@@ -52,7 +54,7 @@ test("B-137 phase 0: explicit null test resolver returns null", async () => {
 });
 
 test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs nothing; response has counts only", async t => {
-  const keys = ["CRON_SECRET", "DEMO_MODE", "LINE_PLATFORM_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT"] as const;
+  const keys = ["CRON_SECRET", "DEMO_MODE", "LINE_PLATFORM_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT", "B137_LINE_PUSH_ENABLED"] as const;
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   t.after(() => {
     for (const key of keys) {
@@ -64,16 +66,27 @@ test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs 
   process.env.DEMO_MODE = "false";
   Object.assign(process.env, enabled);
   delete process.env.LINE_PUSH_MONTHLY_LIMIT; // guard not ready
-  const request = (header?: string) => new Request("https://example.invalid/api/cron/line-push", {
+  const request = (header?: string) => new Request("https://example.invalid/api/cron/line-push?task=line-push", {
     method: "POST", headers: header ? { "x-cron-secret": header } : {},
   });
   const connect = t.mock.method(Client.prototype, "connect", async () => { throw new Error("unexpected DB access"); });
   const http = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP"); });
   assert.equal((await POST(request())).status, 401);
   assert.equal((await POST(request(randomBytes(32).toString("hex")))).status, 401);
+  process.env.DEMO_MODE = "true";
+  assert.equal((await POST(request("demo-cron"))).status, 401);
+  process.env.DEMO_MODE = "false";
   const response = await POST(request(process.env.CRON_SECRET));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 5, runnersRun: 0 });
+  Object.assign(process.env, ready);
+  for (const activation of [undefined, "false", "ON"]) {
+    if (activation === undefined) delete process.env.B137_LINE_PUSH_ENABLED;
+    else process.env.B137_LINE_PUSH_ENABLED = activation;
+    const off = await POST(request(process.env.CRON_SECRET));
+    assert.equal(off.status, 200);
+    assert.deepEqual(await off.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 5, runnersRun: 0 });
+  }
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(http.mock.callCount(), 0);
 });

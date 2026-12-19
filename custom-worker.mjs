@@ -1,5 +1,5 @@
 // OpenNext's generated worker only exports fetch. Cron calls scheduled().
-// Reminders run at 09:00 Asia/Taipei. The ID-photo purge runs at 03:00.
+// Reminders and B-137 LINE pushes run at 09:00 Asia/Taipei. The ID-photo purge runs at 03:00.
 // Keep this file a thin entry that only imports the OpenNext worker. The purge
 // route runs inside that worker, which already loads the database driver.
 // The TTF imports are Wrangler Data modules. The watermark code reads
@@ -31,6 +31,10 @@ const worker = {
         return;
       }
       ctx.waitUntil(handler.fetch(siteRequest(env, "/api/cron/reminders"), env, ctx));
+      ctx.waitUntil((async () => {
+        const response = await handler.fetch(siteRequest(env, "/api/cron/line-push?task=line-push"), env, ctx);
+        if (!response.ok) throw new Error("LINE push cron failed");
+      })());
       return;
     }
     if (controller.cron !== PURGE_CRON) return;

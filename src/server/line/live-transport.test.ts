@@ -11,7 +11,7 @@ const messages: readonly LineMessage[] = [{ type: "text", text: "fake-private-me
 const retryKey = "test-retry-key";
 const replyToken = "test-reply-token";
 const push: PushRequest = { channelId, to, messages, headers: { "X-Line-Retry-Key": retryKey } };
-const enabled = { LINE_LIVE_TRANSPORT: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
+const enabled = { B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
 
 async function both(transport: LineTransport) {
   return [await transport.push(push), await transport.reply(replyToken, messages)];
@@ -38,6 +38,7 @@ test("B-137: selector gates every combination and exact switch values; off means
     for (const platform of [false, true]) {
       for (const guard of [false, true]) {
         const transport = selectLineTransport({
+          B137_LINE_PUSH_ENABLED: "true",
           LINE_LIVE_TRANSPORT: String(live),
           LINE_PLATFORM_ENABLED: String(platform),
           LINE_PUSH_QUOTA_GUARD: String(guard),
@@ -50,6 +51,7 @@ test("B-137: selector gates every combination and exact switch values; off means
   }
   for (const env of [
     {},
+    ...[undefined, "false", "TRUE", "1"].map(value => ({ ...enabled, B137_LINE_PUSH_ENABLED: value })),
     ...[undefined, "TRUE", "ON", "1", " true ", ""].map(value => ({ ...enabled, LINE_LIVE_TRANSPORT: value })),
     { ...enabled, LINE_PUSH_MONTHLY_LIMIT: "181" },
   ]) {
@@ -75,6 +77,8 @@ test("B137_TRANSPORT_REFUSES_WITHOUT_GUARD: the live adapter itself makes zero t
   const resolveAccessToken = t.mock.fn(() => token);
   const closed: Record<string, string | undefined>[] = [
     {},
+    { ...enabled, B137_LINE_PUSH_ENABLED: undefined },
+    { ...enabled, B137_LINE_PUSH_ENABLED: "false" },
     { ...enabled, LINE_PUSH_QUOTA_GUARD: undefined },
     { ...enabled, LINE_PUSH_QUOTA_GUARD: "false" },
     { ...enabled, LINE_PUSH_QUOTA_GUARD: "" },
