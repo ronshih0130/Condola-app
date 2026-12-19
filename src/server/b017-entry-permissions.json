@@ -220,6 +220,8 @@
   "src/server/id-docs.ts#loadFirmNoticeContact": "leases.edit",
   "src/server/id-docs.ts#loadLeaseIdCheck": "leases.edit",
   "src/server/id-docs.ts#submitTenantId": "leases.edit",
+  "src/server/id-docs.ts#acknowledgeIdUpload": "leases.edit",
+  "src/server/id-docs.ts#requireIdUploadAcknowledgement": "leases.edit",
   "src/server/id-docs.ts#storeIdPhoto": "leases.edit",
   "src/server/id-docs.ts#abandonIdUpload": "leases.edit",
   "src/server/id-docs.ts#finalizeTenantId": "leases.edit",

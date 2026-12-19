@@ -3,8 +3,8 @@ type CloudflareHolder = { ctx?: Waitable };
 
 /**
  * Run work after the response on Workers. Node tests and `next dev` have no
- * request context, so they await the same promise and the audit row is visible
- * before the caller continues.
+ * request context, so they await the same promise before the caller continues.
+ * Only work that may safely finish after disclosure belongs here.
  */
 export async function finishAfterResponse(work: Promise<unknown>) {
   const holder = (globalThis as Record<symbol, CloudflareHolder | undefined>)[Symbol.for("__cloudflare-context__")];

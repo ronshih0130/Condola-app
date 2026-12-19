@@ -10,6 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { Client } from "pg";
 import { unstable_dev, type Unstable_DevWorker } from "wrangler";
+import { ID_NOTICE_SHA256 } from "../lib/id-notice";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { embedIdWatermarkMark } from "../lib/jpeg-size";
 import { USERS } from "./ids";
@@ -182,6 +183,14 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     const warmup = await worker.fetch("http://127.0.0.1/login");
     await warmup.arrayBuffer();
     assert.ok(warmup.status < 500, `worker warmup failed: ${warmup.status}`);
+
+    clock.phase("acknowledge");
+    const acknowledged = await worker.fetch("http://127.0.0.1/api/id-documents/finalize", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ action: "acknowledge", leaseId: lease, consent: true, noticeSha: ID_NOTICE_SHA256 }),
+    });
+    assert.equal(acknowledged.status, 200, await acknowledged.text());
 
     for (const slot of SLOTS) {
       clock.phase(`upload:${slot}`);
