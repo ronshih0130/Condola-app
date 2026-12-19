@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231202000_b120_visit_handoff.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC1: admit tenant visit questions to existing B-120 handoff delivery.",
+  },
   "supabase/migrations/20261231180000_b137_line_recipient.sql": {
     addOnly: false,
     reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",

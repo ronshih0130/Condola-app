@@ -31,8 +31,8 @@ export function handoffLiffUrl(liffId: string, orgId: string, path: string, pers
  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona, next: path });
  return `https://liff.line.me/${encodeURIComponent(liffId)}?${new URLSearchParams({ org: orgId, next: path })}`;
 }
-/** B-137 P0.1 (CoS 12/15): the only B-120 event the LINE-only runner sends (the payment-confirmed result). */
-export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed"]);
+/** B-137 P0.1 (CoS 12/15): Approved payment and repair handoffs for the LINE-only runner. */
+export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]);
 
 /**
  * B-137 P0.1 LINE-only mode. b120_context writes (attempt time, withhold), so every check runs inside
@@ -71,9 +71,18 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
    const { ctx, content, persona, channelId, liffId, target } = decided;
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
     channelId, persona, entry: { liffId, mode: ctx.liffMode ?? "legacy" }, to: target.to, identityPepper: target.identityPepper,
-    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode)}` }] },
-   deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c =>
-    (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off" });
+    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode))}` }] },
+   deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
+    if (persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
+    const flags = ctx.kind === "payment_confirmed" ? ["line_rent_push"]
+     : ctx.kind === "dispatch_assigned" ? ["line_dispatch_push"]
+     : ctx.kind === "vendor_time_confirmed" ? ["line_repair_push", "line_dispatch_push"] : ["line_repair_push"];
+    return (await c.query<{ ok: boolean }>(`SELECT app.b120_authorized($1,$2,$3) AND NOT EXISTS (
+     SELECT 1 FROM unnest($4::text[]) AS required(key) WHERE NOT EXISTS (
+      SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key=required.key
+      WHERE o.id=$1 AND o.feature_flags->required.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
+       AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))) AS ok`,
+     [orgId, row.recipient_id, envV2, flags])).rows[0]?.ok ? "ok" : "off"; } });
    // A settled reservation replays as "accepted", so a retry after a failed b120_sent still marks it.
    if (outcome.status === "accepted") await transaction(null, c => c.query("SELECT app.b120_sent($1,$2)", [orgId, ctx.claimId]));
    results.push({ claimId: row.claim_id, status: outcome.status });
