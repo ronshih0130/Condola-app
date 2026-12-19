@@ -257,7 +257,7 @@ BEGIN
     AND EXISTS(SELECT 1 FROM app.b088_time_state(a.org_id,a.ticket_id) st
      WHERE st.state='agreed' AND st.appointment_id=a.id)
     AND NOT EXISTS(SELECT 1 FROM app.b088_time_responses newer WHERE newer.org_id=tr.org_id
-     AND newer.appointment_id=tr.appointment_id AND (newer.occurred_at,newer.id)>(tr.occurred_at,tr.id)))));
+     AND newer.appointment_id=tr.appointment_id AND (newer.occurred_at,newer.id)>(tr.occurred_at,tr.id))))));
  ELSIF e.kind='vendor_case_reopened' THEN
   RETURN r.persona='vendor' AND c.is_vendor AND app.vendor_dispatch_enabled(p_org)
    AND EXISTS(SELECT 1 FROM public.repair_vendor_jobs j

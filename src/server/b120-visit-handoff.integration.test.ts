@@ -179,6 +179,10 @@ async function bindVendor(contact: string) {
 }
 
 test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance; status update stays bell-only", async t => {
+  // Pin the app origin as CI does not set one; otherwise vendor links fall back to the local http loopback.
+  const priorSite = process.env.CONDOLA_SITE_URL;
+  process.env.CONDOLA_SITE_URL = "https://staging.condola.app";
+  t.after(() => { if (priorSite === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = priorSite; });
   const flags = ["line_platform","line_push","notification_delivery_v2","line_repair_push","line_dispatch_push",
     "line_tenant_portal","line_vendor_portal","notification_center_v2","handoff_notifications_v3","vendor_account"];
   for (const key of flags) await setPlatform(key, ON);
