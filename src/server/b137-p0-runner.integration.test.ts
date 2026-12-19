@@ -160,7 +160,7 @@ test("B137_RUNNER_GUARD_NOT_READY: every flag on but the guard not ready: claims
     { ...ready, LINE_PUSH_MONTHLY_LIMIT: "181" }, { ...ready, LINE_LIVE_TRANSPORT: undefined }]) {
     for (const resolver of [noRecipientResolver, undefined]) {
       const result = await runLinePushes({ env: notReady, transport, resolver, origin, now: at() });
-      assert.equal(result.runners.length, 5);
+      assert.equal(result.runners.length, 6);
       assert.ok(result.runners.every(r => "skipped" in r && r.skipped === "guard_not_ready"), "B137_RUNNER_GUARD_NOT_READY");
     }
     // Default (live) transport as the cron route uses it.
@@ -208,7 +208,7 @@ test("B137_RUNNER_V3_UNTOUCHED: on a 3.0 org only v3 rent runs; without a recipi
   const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: noRecipientResolver, origin, now: at(-3) });
   // B-120 owns 3.0 orgs: the legacy lane gates are off. Handoff reads the handover row and rolls it back.
-  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran"]);
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran", "flag_off"]);
   assert.equal(transport.calls.length, 0);
   assert.ok(result.noRecipient > 0);
   const after = await snapshot();
@@ -222,7 +222,7 @@ test("B137_P01_V3_RENT_SENDS: a 3.0 org with flags on and an allowlisted bound t
   const v3 = await v3Setup();
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, v3.target]])), origin, now: at(-3) });
-  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran"]);
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran", "flag_off"]);
   assert.equal(transport.calls.length, 1, "B137_P01_V3_RENT_SENDS exactly one transport call");
   const call = transport.calls[0];
   assert.ok(call.method === "push" && call.request.to === v3.target.to, "B137_P01_V3_RENT_SENDS to the bound tenant");
@@ -239,7 +239,7 @@ test("B137_P01_V3_RENT_NOT_ALLOWLISTED: a bound tenant outside allowed_contact_i
   await allowContacts([randomUUID()]);
   const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, v3.target]])), origin, now: at(-3) });
-  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran"]);
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran", "flag_off"]);
   assert.equal(transport.calls.length, 0, "B137_P01_V3_RENT_NOT_ALLOWLISTED zero sends");
   assert.ok(result.noRecipient > 0);
   const after = await snapshot();
@@ -286,6 +286,7 @@ const laneTables = {
 // No Email and no LINE fallback may appear for a skipped or off lane.
 const fallbackTables = ["public.email_log", "app.b028_recipient_claims", "app.b028_delivery_attempts",
   "app.b028_delivery_attempt_events", "app.b033_push_fallbacks"];
+// Spec-Change: RD-08 / OPR-AC1–AC6 adds an independently gated, default-OFF owner lane.
 const ran = (result: LinePushRun) => result.runners.map(r => "skipped" in r ? r.skipped : "ran");
 /** Resolver over the bindings this test made; an unknown contact resolves to null. */
 function mapResolver(targets: Map<string, { to: string; identityPepper: string }>): LineRecipientResolver {
@@ -334,8 +335,8 @@ test("B137_RUNNER_ALL_FLAGS_OFF: absent or disabled push flags mean zero sends, 
     const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: ready, transport, resolver: async () => ({ to: "U" + "0".repeat(32), identityPepper: "x" }), origin, now: at() });
     // An absent line_push row also removes its required allowlist, which refuses the run first.
-    assert.deepEqual(ran(result), mode === "absent" ? Array(5).fill("allowlist_required")
-      : ["flag_off", "flag_off", "flag_off", "flag_off", "flag_off"], `B137_RUNNER_ALL_FLAGS_OFF ${mode}`);
+    assert.deepEqual(ran(result), mode === "absent" ? Array(6).fill("allowlist_required")
+      : ["flag_off", "flag_off", "flag_off", "flag_off", "flag_off", "flag_off"], `B137_RUNNER_ALL_FLAGS_OFF ${mode}`);
     assert.equal(transport.calls.length, 0, `B137_RUNNER_ALL_FLAGS_OFF zero sends (${mode})`);
     assert.deepEqual(await snapshot(), before, `B137_RUNNER_ALL_FLAGS_OFF zero writes (${mode})`);
   }
@@ -355,7 +356,7 @@ for (const lane of Object.keys(LANE_FLAGS) as (keyof typeof LANE_FLAGS)[]) {
     const before = await snapshot(), emailBefore = await emailDeliveries();
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
-    assert.deepEqual(ran(result), (["legacyRent", "v3Rent", "repair", "dispatch", "handoff"] as const).map(name =>
+    assert.deepEqual(ran(result), (["legacyRent", "v3Rent", "repair", "dispatch", "handoff", "ownerPaymentReminder"] as const).map(name =>
       name === lane ? "ran" : "flag_off"), `B137_RUNNER_ONLY_ITS_KIND ${lane}`);
     const after = await snapshot();
     for (const [other, list] of Object.entries(laneTables)) if (other !== lane) for (const table of list)
@@ -395,7 +396,7 @@ test("B137_RUNNER_MISSING_RECIPIENT: bound but unresolvable recipients are skipp
     const before = await snapshot(), emailBefore = await emailDeliveries();
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: ready, transport: resolver ? transport : undefined, resolver, origin, now: at() });
-    assert.deepEqual(ran(result), ["ran", "flag_off", "ran", "ran", "flag_off"]);
+    assert.deepEqual(ran(result), ["ran", "flag_off", "ran", "ran", "flag_off", "flag_off"]);
     assert.equal(result.sent, 0);
     assert.ok(result.noRecipient > 0, "B137_RUNNER_MISSING_RECIPIENT counted as skipped");
     assert.equal(transport.calls.length, 0, "B137_RUNNER_MISSING_RECIPIENT zero sends");
@@ -446,7 +447,7 @@ test("B137_CONTACT_ALLOWLIST_REQUIRED: unset, empty or malformed allowed_contact
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const before = await snapshot();
     const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
-    assert.deepEqual(ran(result), Array(5).fill("allowlist_required"), `B137_CONTACT_ALLOWLIST_REQUIRED refuses ${JSON.stringify(value)}`);
+    assert.deepEqual(ran(result), Array(6).fill("allowlist_required"), `B137_CONTACT_ALLOWLIST_REQUIRED refuses ${JSON.stringify(value)}`);
     assert.equal(transport.calls.length, 0, `B137_CONTACT_ALLOWLIST_REQUIRED zero sends ${JSON.stringify(value)}`);
     assert.deepEqual(await snapshot(), before, `B137_CONTACT_ALLOWLIST_REQUIRED zero writes ${JSON.stringify(value)}`);
   }
@@ -475,7 +476,7 @@ test("B137_B038_SKIPPED_NO_RECIPIENT: a repair row without a recipient closes as
   const before = await snapshot(), emailBefore = await emailDeliveries();
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: ready, transport, resolver: noRecipientResolver, origin, now: at() });
-  assert.deepEqual(ran(result), ["flag_off", "flag_off", "ran", "flag_off", "flag_off"]);
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "ran", "flag_off", "flag_off", "flag_off"]);
   assert.equal(transport.calls.length, 0);
   assert.equal(result.noRecipient, queued.length);
   const repairRun = result.runners.find(r => r.runner === "repair");
@@ -501,7 +502,7 @@ test("B137_STAGING_B038_OFF: with line_repair_push off, B-037 and B-039 run and 
   const before = await snapshot();
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
-  assert.deepEqual(ran(result), ["ran", "flag_off", "flag_off", "ran", "flag_off"], "B137_STAGING_B038_OFF lanes");
+  assert.deepEqual(ran(result), ["ran", "flag_off", "flag_off", "ran", "flag_off", "flag_off"], "B137_STAGING_B038_OFF lanes");
   const after = await snapshot();
   for (const table of laneTables.repair) assert.equal(after[table], before[table], `B137_STAGING_B038_OFF leaves ${table}`);
   for (const table of fallbackTables) assert.equal(after[table], before[table], `B137_STAGING_B038_OFF no fallback ${table}`);
@@ -525,7 +526,7 @@ test("B137_LANE_ALLOWLIST_DENIED: bound repair and dispatch recipients outside a
   await allowContacts([randomUUID()]);
   const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: ready, transport, resolver: mapResolver(targets), origin, now: at() });
-  assert.deepEqual(ran(result), ["flag_off", "flag_off", "ran", "ran", "flag_off"]);
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "ran", "ran", "flag_off", "flag_off"]);
   assert.equal(transport.calls.length, 0, "B137_LANE_ALLOWLIST_DENIED zero sends");
   for (const runner of ["repair", "dispatch"]) {
     const lane = result.runners.find(r => r.runner === runner);
@@ -576,7 +577,7 @@ test("B137_P01_HANDOFF_OWNER_SENDS: the 「確認收款」 result reaches the bo
   assert.ok(otherBefore.length > 0 && otherBefore.every(r => r.status === "pending"));
   const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, target]])), origin });
-  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran"]);
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran", "flag_off"]);
   assert.equal(transport.calls.length, 1, "B137_P01_HANDOFF_OWNER_SENDS exactly one transport call");
   const call = transport.calls[0];
   assert.ok(call.method === "push" && call.request.to === target.to, "B137_P01_HANDOFF_OWNER_SENDS to the payer");
@@ -600,7 +601,7 @@ test("B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL: an unbound or unlisted payer gets 
     assert.deepEqual(rowsBefore.map(r => r.status), ["pending"]);
     const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: v3Env, transport, resolver, origin });
-    assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran"], label);
+    assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran", "flag_off"], label);
     assert.equal(transport.calls.length, 0, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL zero sends (${label})`);
     assert.equal(result.noRecipient, 1, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL counted as no recipient (${label})`);
     assert.deepEqual(await handoffRows("payment_confirmed"), rowsBefore, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL delivery row unchanged (${label})`);
@@ -615,7 +616,7 @@ test("B137_P01_HANDOFF_PUSH_GATE: a 3.0 org with notification_delivery_v2 off ne
   await flag("notification_delivery_v2", false);
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, target]])), origin });
-  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "flag_off"], "B137_P01_HANDOFF_PUSH_GATE lane off");
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "flag_off", "flag_off"], "B137_P01_HANDOFF_PUSH_GATE lane off");
   assert.equal(transport.calls.length, 0);
   assert.deepEqual(await snapshot(), before, "B137_P01_HANDOFF_PUSH_GATE zero writes");
 });
@@ -643,7 +644,7 @@ test("B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED: a sendable handover event is neit
   assert.ok(otherBefore.length > 0);
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, target]])), origin });
-  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran"]);
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran", "flag_off"]);
   assert.equal(transport.calls.length, 0, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero sends");
   assert.deepEqual(await handoffRows("handover_published"), otherBefore, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED delivery rows");
   assert.deepEqual(await snapshot(), before, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero writes");

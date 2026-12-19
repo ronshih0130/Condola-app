@@ -11,7 +11,8 @@ import { providerUserHash } from "./identity-hash";
 
 const enabled = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
 const ready = { ...enabled, LINE_PUSH_MONTHLY_LIMIT: "50" };
-const order = ["legacyRent", "v3Rent", "repair", "dispatch", "handoff"];
+// Spec-Change: RD-08 / OPR-AC1–AC6, the sixth lane has the same outer gates.
+const order = ["legacyRent", "v3Rent", "repair", "dispatch", "handoff", "ownerPaymentReminder"];
 
 test("B137_RUNNER_PLATFORM_OFF / B137_RUNNER_GUARD_NOT_READY: every runner skipped before any DB access or HTTP", async t => {
   const spies = Object.keys(linePushRunners).map(key =>
@@ -73,7 +74,7 @@ test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs 
   assert.equal((await POST(request(randomBytes(32).toString("hex")))).status, 401);
   const response = await POST(request(process.env.CRON_SECRET));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 5, runnersRun: 0 });
+  assert.deepEqual(await response.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 6, runnersRun: 0 });
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(http.mock.callCount(), 0);
 });

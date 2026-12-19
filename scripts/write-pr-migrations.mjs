@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231216000_owner_payment_reminder_send.sql": {
+    addOnly: false,
+    reason: "OPR-AC1–AC6 / RD-08: scoped LINE context and shared quota hold; hash-pinned finish settles the hold with the existing stage outcome. Three nullable columns with a consistency check. No new flags, backfill, historical sends or Email fallback.",
+  },
   "supabase/migrations/20261231184000_owner_payment_reminders.sql": {
     addOnly: false,
     reason: "OPR-AC1–AC6: private RLS schedule, payment lifecycle trigger, default-OFF setting and restricted claim/final-authorization gateways. No outbound transport or backfill.",

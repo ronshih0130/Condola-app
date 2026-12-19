@@ -9,6 +9,8 @@ import { createLineRecipientResolver } from "./recipient";
 import type { LineTransport } from "./transport";
 export { resolveLineRecipient } from "./recipient";
 import { reminderClock, type ReminderClock } from "../reminder-foundation";
+import { portalInviteOrigin } from "../portal-invite";
+import { runOwnerPaymentReminderPushes } from "./owner-payment-reminder-pushes";
 
 /** Explicit null resolver for tests. */
 export const noRecipientResolver: LineRecipientResolver = async () => null;
@@ -20,6 +22,7 @@ export const linePushRunners = {
   repair: runLineRepairPushes,
   dispatch: runVendorDispatchPushes,
   handoff: runHandoffPushes,
+  ownerPaymentReminder: runOwnerPaymentReminderPushes,
 };
 
 type RunnerName = keyof typeof linePushRunners;
@@ -51,7 +54,7 @@ export type LinePushRunOptions = {
  * app.b039_dispatch_push_enabled). Each already requires line_platform, line_push and notification_delivery_v2
  * (app.b033_push_enabled) plus the lane flag (line_rent_push / line_repair_push / line_dispatch_push), its
  * allowlist and B-120's legacy scope. The P0.1 lanes (v3Rent, handoff) use granted 3.0 reads; see enabledOrgs. */
-type Lane = "legacyRent" | "v3Rent" | "repair" | "dispatch" | "handoff";
+type Lane = RunnerName;
 
 /** Orgs on the line_push allowlist, with each lane's gate evaluated by its own SQL function. */
 async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, string[]>> {
@@ -65,14 +68,16 @@ async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, st
        EXISTS(SELECT 1 FROM app.b136_pending_line(o.id,$1::timestamptz,1)) AS "v3Rent",
        -- B-137 P0.1 (B-120 payment_confirmed): line_push + notification_delivery_v2, then b120_pending, which is
        -- granted and applies b120_enabled (3.0 brand + live org + handoff_notifications_v3).
-       (app.b033_push_enabled(o.id) IS TRUE AND EXISTS(SELECT 1 FROM app.b120_pending(o.id,$2::boolean,1))) AS handoff
+       (app.b033_push_enabled(o.id) IS TRUE AND EXISTS(SELECT 1 FROM app.b120_pending(o.id,$2::boolean,1))) AS handoff,
+       -- OPR: the restricted due gateway includes 3A, B-137 and O-PAY admission.
+       EXISTS(SELECT 1 FROM app.owner_payment_reminder_line_due(o.id,1)) AS "ownerPaymentReminder"
      FROM public.organizations o JOIN public.platform_settings f ON f.key='line_push'
      WHERE o.environment='live' AND (f.value->'enabled'='true'::jsonb) IS TRUE
        AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE
        AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE
      ORDER BY o.id`, [instant.toISOString(), env.BRAND_V2 === "true"])).rows);
   const pick = (lane: Lane) => rows.filter(row => row[lane] === true).map(row => row.org_id);
-  return { legacyRent: pick("legacyRent"), v3Rent: pick("v3Rent"), repair: pick("repair"), dispatch: pick("dispatch"), handoff: pick("handoff") };
+  return { legacyRent: pick("legacyRent"), v3Rent: pick("v3Rent"), repair: pick("repair"), dispatch: pick("dispatch"), handoff: pick("handoff"), ownerPaymentReminder: pick("ownerPaymentReminder") };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -131,7 +136,8 @@ const counted = (statuses: string[], processed = statuses.length) => ({
  * Each runner rechecks its gates again inside the dispatcher's decision transaction. A recipient that
  * cannot be resolved (or is not on the allowlist) is skipped: no reservation, LINE call or fallback.
  * P0.1 adds B-136 3.0 rent (v3Rent) and the B-120 payment_confirmed handoff (LINE only)
- * under the same gates.
+ * under the same gates. OPR owner payment reminders use the 3A private schedule,
+ * B-137 resolver, O-PAY admission and shared B-033 quota counters.
  * No cron trigger calls this; see the route.
  */
 export async function runLinePushes(options: LinePushRunOptions): Promise<LinePushRun> {
@@ -149,13 +155,16 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
   const limit = Math.max(1, Math.min(options.limits?.maxClaimsPerRunner ?? 25, 100));
   const deadline = Date.now() + Math.max(1, Math.min(options.limits?.wallClockMs ?? 20_000, 25_000));
   const origin = options.origin && /^https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(options.origin) ? options.origin : null;
+  const ownerPaymentOrigin = portalInviteOrigin(options.origin ?? "");
   const orgs = await enabledOrgs(env, now());
   const run: LinePushRun = { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runners: [] };
 
   for (const runner of names) {
     const lane = runner as Lane;
     if (orgs[lane].length === 0) { run.runners.push({ runner, skipped: "flag_off" }); continue; }
-    if (lane === "dispatch" && !origin) { run.runners.push({ runner, skipped: "origin_unset" }); continue; }
+    if ((lane === "dispatch" && !origin) || (lane === "ownerPaymentReminder" && !ownerPaymentOrigin.startsWith("https://"))) {
+      run.runners.push({ runner, skipped: "origin_unset" }); continue;
+    }
     if (Date.now() >= deadline) { run.runners.push({ runner, skipped: "budget_exhausted" }); continue; }
     const statuses: string[] = [];
     let visited = 0;
@@ -169,7 +178,12 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
       for (const orgId of orgs[lane]) {
         if (Date.now() >= deadline) break;
         visited++;
-        if (lane === "handoff") {
+        if (lane === "ownerPaymentReminder") {
+          const result = await linePushRunners.ownerPaymentReminder(orgId, { env, transport,
+            resolveRecipient: resolvers.rent, origin: ownerPaymentOrigin, limit, deadline });
+          run.claimed += result.claimed;
+          statuses.push(...result.results);
+        } else if (lane === "handoff") {
           // B-137 P0.1: B-120 payment_confirmed only, LINE only: no B-120 Email, no expiry run.
           const result = await linePushRunners.handoff(orgId, { transport, resolveRecipient: resolvers.rent, env, limit, lineOnlyKinds: P01_HANDOFF_KINDS });
           statuses.push(...result.filter(r => r.status !== "not_in_scope").map(r => r.status));
