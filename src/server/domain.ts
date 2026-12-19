@@ -1677,10 +1677,17 @@ async function signLeaseOn(client: Client, session: Session, input: SignLeaseInp
     const role = asTenant ? "tenant" : "manager";
     const signature = await maybe<{ id: string }>(
       client,
-      `SELECT id FROM lease_signatures
-        WHERE lease_id = $1 AND signer_role = $2::signer_role AND status <> 'signed'
-          AND ($3::uuid IS NULL OR (contact_id = $3::uuid AND id = $4::uuid AND status IN ('pending','viewed')))
-        ORDER BY signing_order LIMIT 1`,
+      `SELECT s.id FROM lease_signatures s
+        WHERE s.lease_id = $1 AND s.signer_role = $2::signer_role AND s.status <> 'signed'
+          AND ($3::uuid IS NULL OR (s.contact_id = $3::uuid AND s.id = $4::uuid AND s.status IN ('pending','viewed')))
+          AND (s.signer_role <> 'tenant' OR $3::uuid IS NOT NULL OR (
+            s.status IN ('pending','viewed') AND EXISTS (
+              SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+               WHERE lp.lease_id = s.lease_id AND lp.org_id = s.org_id AND lp.contact_id = s.contact_id
+                 AND c.user_id = auth.uid() AND c.archived_at IS NULL
+            )
+          ))
+        ORDER BY s.signing_order LIMIT 1`,
       [input.leaseId, role, simulation?.contactId ?? null, simulation?.signatureId ?? null],
     );
     if (!signature) throw new FlowError("errors.alreadySigned");
