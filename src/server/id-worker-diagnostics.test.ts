@@ -94,32 +94,56 @@ test("IDW_DIAG_WATCHDOG: fires once after the delay unless cancelled, unref'd, a
 
 test("IDW_DIAG_LOOP_LAG: each beat reports its lateness and the phase; unref'd, cancellable, never throws", () => {
   let tick: (() => void) | undefined;
+  let interval = 0;
   let unrefs = 0;
-  let cleared = 0;
+  const handle = { unref: () => { unrefs += 1; } };
+  const cleared: unknown[] = [];
   const timers = {
-    setInterval: (fn: () => void) => { tick = fn; return { unref: () => { unrefs += 1; } }; },
-    clearInterval: () => { cleared += 1; },
+    setInterval: (fn: () => void, ms: number) => { tick = fn; interval = ms; return handle; },
+    clearInterval: (timer: never) => { cleared.push(timer); },
   };
   let clock = 1_000;
+  let phase = "verify:client-created";
   const lines: string[] = [];
-  const stop = loopLagMonitor(5_000, (line) => lines.push(line), () => "verify:connect", () => clock, timers);
-  clock = 6_000; tick?.();
-  clock = 41_000; tick?.();
+  const stop = loopLagMonitor(5_000, (line) => lines.push(line), () => phase, () => clock, timers);
+  assert.equal(interval, 5_000, "IDW_DIAG_LOOP_LAG interval");
+  clock = 5_990; tick?.(); // early by 10 ms: clamped to 0
+  clock = 10_990; tick?.(); // on time
+  phase = "verify:connect-resolved";
+  clock = 45_990; tick?.(); // stalled 30 s
+  clock = 50_990; tick?.(); // on time again: expected resets after a stall
   assert.deepEqual(lines, [
-    "[id-worker] loop beat lag 0ms in phase verify:connect",
-    "[id-worker] loop beat lag 30000ms in phase verify:connect",
+    "[id-worker] loop beat lag 0ms in phase verify:client-created",
+    "[id-worker] loop beat lag 0ms in phase verify:client-created",
+    "[id-worker] loop beat lag 30000ms in phase verify:connect-resolved",
+    "[id-worker] loop beat lag 0ms in phase verify:connect-resolved",
   ], "IDW_DIAG_LOOP_LAG");
   assert.equal(unrefs, 1, "IDW_DIAG_LOOP_LAG unref");
+  stop();
+  assert.deepEqual(cleared, [handle], "IDW_DIAG_LOOP_LAG cancel clears its own timer");
   loopLagMonitor(5_000, () => { throw new Error("boom"); }, () => "x", () => clock, timers);
   assert.doesNotThrow(() => tick?.(), "IDW_DIAG_LOOP_LAG swallows report errors");
-  stop();
-  assert.equal(cleared, 1, "IDW_DIAG_LOOP_LAG cancel");
 });
 
-test("IDW_DIAG_WRITE_SYNC: one newline-terminated line to fd 2; a failed write is ignored", () => {
-  const writes: Array<[number, string]> = [];
-  writeLineSync("a", (fd, text) => writes.push([fd, text]));
-  writeLineSync("b\n", (fd, text) => writes.push([fd, text]));
-  assert.deepEqual(writes, [[2, "a\n"], [2, "b\n"]], "IDW_DIAG_WRITE_SYNC");
-  assert.doesNotThrow(() => writeLineSync("c", () => { throw new Error("EPIPE"); }), "IDW_DIAG_WRITE_SYNC ignores errors");
+test("IDW_DIAG_WRITE_SYNC: whole newline-terminated line to fd 2 across short writes; errors end it quietly", () => {
+  const take = (chunk: number) => {
+    const out: Array<[number, string]> = [];
+    const write = (fd: number, buffer: Buffer, offset: number, length: number) => {
+      const n = Math.min(chunk, length);
+      out.push([fd, buffer.subarray(offset, offset + n).toString()]);
+      return n;
+    };
+    return { out, write };
+  };
+  const one = take(1_000);
+  writeLineSync("a", one.write);
+  writeLineSync("b\n", one.write);
+  assert.deepEqual(one.out, [[2, "a\n"], [2, "b\n"]], "IDW_DIAG_WRITE_SYNC");
+  const short = take(3);
+  writeLineSync("abcdefg", short.write);
+  assert.deepEqual(short.out.map(([, text]) => text), ["abc", "def", "g\n"], "IDW_DIAG_WRITE_SYNC short writes");
+  let calls = 0;
+  writeLineSync("stuck", () => { calls += 1; return 0; });
+  assert.equal(calls, 1, "IDW_DIAG_WRITE_SYNC stops on a zero-byte write");
+  assert.doesNotThrow(() => writeLineSync("c", () => { throw Object.assign(new Error("EAGAIN"), { code: "EAGAIN" }); }), "IDW_DIAG_WRITE_SYNC ignores errors");
 });

@@ -119,11 +119,21 @@ export function watchdog(ms: number, onFire: () => void, timers: Timers = global
 
 /**
  * Writes one line to stderr synchronously, so it reaches the CI log even if the process is killed right
- * after or its event loop never runs again. A failed write is ignored (diagnostics only).
+ * after or its event loop never runs again. A short write continues from where it stopped (the wrangler log
+ * tail can exceed one pipe write); an error such as EAGAIN on a full pipe ends the attempt. Diagnostics only.
  */
-export function writeLineSync(line: string, write: (fd: number, text: string) => unknown = writeSync): void {
+export function writeLineSync(
+  line: string,
+  write: (fd: number, buffer: Buffer, offset: number, length: number) => number = writeSync,
+): void {
+  const buffer = Buffer.from(line.endsWith("\n") ? line : `${line}\n`);
+  let offset = 0;
   try {
-    write(2, line.endsWith("\n") ? line : `${line}\n`);
+    while (offset < buffer.length) {
+      const written = write(2, buffer, offset, buffer.length - offset);
+      if (!(written > 0)) return;
+      offset += written;
+    }
   } catch {
     // diagnostics only
   }

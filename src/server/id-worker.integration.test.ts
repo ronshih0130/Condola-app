@@ -83,7 +83,10 @@ async function clearLease(leaseId: string) {
 test("the built worker uploads and finalizes an ID photo with bundled fonts", { timeout: 180_000 }, async (t) => {
   // Phase timings print on pass and fail; the watchdog fires before the 180 s timeout so a stall says where it was.
   // Synchronous stderr: a line lands in the CI log even if the loop stalls or the process is killed next.
-  const report = (line: string) => { t.diagnostic(line); writeLineSync(line); };
+  const report = (line: string) => {
+    writeLineSync(line);
+    try { t.diagnostic(line); } catch { /* the test context may already be finished */ }
+  };
   const clock = phaseClock(report);
   const cancelWatchdog = watchdog(WATCHDOG_MS, () => {
     report(`[id-worker] watchdog: still in phase ${clock.current()} after ${clock.elapsed()}ms; wrangler log tail follows`);
@@ -229,6 +232,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
       clock.phase("verify:query-resolved");
       stored = row.rows[0];
     } finally {
+      clock.phase("verify:ending");
       await verifyClient.end();
       clock.phase("verify:end-resolved");
     }
@@ -237,6 +241,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     clock.phase("done");
   } finally {
     // The watchdog stays armed through teardown so a hang in worker.stop() is reported too; t.after cancels it.
+    clock.phase("teardown");
     await worker?.stop();
     rmSync(configDir, { recursive: true, force: true });
     await withDb((client) => client.query(`DELETE FROM auth_sessions WHERE token_hash = $1`, [tokenHash])).catch(() => undefined);
