@@ -218,6 +218,27 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $
     AND app.b136_tenant_current(p_org,a.event_id,a.contact_id,a.principal_id,p_instant) IS TRUE);
 $$;
 
+-- An admission has pending work only if at least one independently planned
+-- channel has yet to start sending. Preserve completed and no-channel history.
+CREATE FUNCTION app.b136_suppression_pending(p_org uuid,p_admission uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS(SELECT 1 FROM app.b136_rent_admissions a
+  WHERE a.org_id=p_org AND a.id=p_admission AND a.suppression_reason IS NULL
+   AND (
+    (a.email_planned AND EXISTS(SELECT 1 FROM app.b028_delivery_attempts d
+     WHERE d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id AND d.channel='email'
+      AND d.status='queued' AND d.b120_provider_started_at IS NULL
+      AND d.suppression_reason IS NULL AND d.failure_code IS NULL))
+    OR (a.line_planned AND NOT EXISTS(SELECT 1 FROM app.b037_rent_push_claims c
+     WHERE c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind
+      AND (c.state<>'claimed' OR c.reason IS NOT NULL OR c.suppression_reason IS NOT NULL
+       OR EXISTS(SELECT 1 FROM app.b033_push_reservations r WHERE r.org_id=c.org_id AND r.claim_id=c.claim_id
+        AND (r.status<>'reserved' OR r.has_unknown))
+       OR EXISTS(SELECT 1 FROM app.b033_push_fallbacks f WHERE f.org_id=c.org_id AND f.claim_id=c.claim_id))))
+   ));
+$$;
+REVOKE ALL ON FUNCTION app.b136_suppression_pending(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE OR REPLACE FUNCTION app.b120_self_preferences_patch(p_hash text,p_org uuid,p_persona text,
  p_action boolean,p_result boolean,p_request uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -241,12 +262,15 @@ BEGIN
    principal_id=excluded.principal_id,handoff_action=excluded.handoff_action,handoff_result=excluded.handoff_result;
   IF p_persona='tenant' AND NOT new_action THEN
    UPDATE app.b136_rent_admissions SET suppression_reason='suppressed_by_preference'
-    WHERE org_id=p_org AND contact_id=i.contact AND suppression_reason IS NULL;
+    WHERE org_id=p_org AND contact_id=i.contact AND suppression_reason IS NULL
+     AND app.b136_suppression_pending(p_org,id);
    UPDATE app.b028_delivery_attempts d SET suppression_reason='suppressed_by_preference',
     status='failed',claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
     FROM app.b136_rent_admissions a WHERE a.org_id=p_org AND a.contact_id=i.contact
+     AND a.suppression_reason IS NOT NULL
      AND d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id
-     AND d.status IN ('queued','claimed') AND d.b120_provider_started_at IS NULL;
+     AND d.status='queued' AND d.b120_provider_started_at IS NULL
+     AND d.suppression_reason IS NULL AND d.failure_code IS NULL;
   END IF;
   -- Explicit projection: one receipt per changed switch, no contact/profile snapshot or credential.
   FOR col,old_value,new_value IN SELECT * FROM (VALUES
@@ -292,6 +316,7 @@ BEGIN
   UPDATE app.b136_rent_admissions a SET suppression_reason='suppressed_by_preference'
    WHERE a.id IN (SELECT r.id FROM app.b136_rent_admissions r
     WHERE r.org_id=p_org AND r.suppression_reason IS NULL
+     AND app.b136_suppression_pending(p_org,r.id)
      AND NOT app.b120_category_allowed(p_org,'tenant',r.contact_id,'handoff_action')
     FOR UPDATE OF r SKIP LOCKED);
   UPDATE app.b028_delivery_attempts d SET suppression_reason='suppressed_by_preference',
@@ -299,13 +324,15 @@ BEGIN
    WHERE d.id IN (SELECT x.id FROM app.b028_delivery_attempts x
     JOIN app.b136_rent_admissions a ON x.org_id=a.org_id AND x.source_id=a.id
     WHERE a.org_id=p_org AND a.suppression_reason IS NOT NULL AND x.source_kind='b136_rent'
-     AND x.status IN ('queued','claimed') AND x.b120_provider_started_at IS NULL
+     AND x.status='queued' AND x.b120_provider_started_at IS NULL
+     AND x.suppression_reason IS NULL AND x.failure_code IS NULL
     FOR UPDATE OF x SKIP LOCKED);
   UPDATE app.b028_delivery_attempts d SET suppression_reason='suppressed_by_preference',status='failed',
    claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
    WHERE d.id IN (SELECT a.id FROM app.b028_delivery_attempts a
     WHERE a.org_id=p_org AND a.channel=p_channel AND a.status IN ('queued','claimed')
      AND a.b120_provider_started_at IS NULL
+     AND a.suppression_reason IS NULL AND a.failure_code IS NULL
      AND (
       (a.source_kind='line_notification' AND (a.status='queued' OR a.claim_expires_at<=clock_timestamp())
        AND NOT app.b120_notification_allowed(p_org,a.source_id))
@@ -345,7 +372,8 @@ RETURNS TABLE(admission_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_pa
  BEGIN
  UPDATE app.b136_rent_admissions a SET suppression_reason='suppressed_by_preference'
  WHERE a.id IN (SELECT r.id FROM app.b136_rent_admissions r
-  WHERE r.org_id=p_org AND r.suppression_reason IS NULL AND NOT app.b120_category_allowed(p_org,'tenant',r.contact_id,'handoff_action')
+  WHERE r.org_id=p_org AND r.suppression_reason IS NULL
+     AND app.b136_suppression_pending(p_org,r.id) AND NOT app.b120_category_allowed(p_org,'tenant',r.contact_id,'handoff_action')
   FOR UPDATE OF r SKIP LOCKED);
  RETURN QUERY SELECT a.id FROM app.b136_rent_admissions a LEFT JOIN app.b037_rent_push_claims c
   ON c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind
@@ -403,7 +431,8 @@ BEGIN
  IF v_reason='eligible' THEN v_reason:=app.b037_recipient_reason(p_org,c.event_id,c.recipient_contact_id); END IF;
  IF v_reason='eligible' AND NOT app.b120_notification_allowed(p_org,c.notification_id) THEN
   v_reason:='suppressed_by_preference';
-  UPDATE app.b136_rent_admissions a SET suppression_reason=v_reason WHERE a.org_id=p_org AND a.event_id=c.event_id AND a.contact_id=c.recipient_contact_id;
+  UPDATE app.b136_rent_admissions a SET suppression_reason=v_reason WHERE a.org_id=p_org AND a.event_id=c.event_id AND a.contact_id=c.recipient_contact_id
+   AND app.b136_suppression_pending(p_org,a.id);
   UPDATE app.b037_rent_push_claims SET suppression_reason=v_reason WHERE claim_id=p_claim;
   PERFORM app.b120_release_suppressed(p_org,c.notification_id,p_claim,r.line_channel_id,NULL)
    FROM app.b033_push_reservations r WHERE r.claim_id=p_claim;
@@ -696,7 +725,8 @@ BEGIN
  PERFORM 1 FROM public.invoices i WHERE i.org_id=p_org AND i.id=a.invoice_id AND i.lease_id=e.lease_id FOR UPDATE;
  PERFORM pg_advisory_xact_lock(hashtextextended('b136:'||p_admission::text,136));
  UPDATE app.b136_rent_admissions x SET suppression_reason='suppressed_by_preference'
- WHERE x.org_id=p_org AND x.id=p_admission AND NOT app.b120_category_allowed(p_org,'tenant',x.contact_id,'handoff_action');
+ WHERE x.org_id=p_org AND x.id=p_admission AND app.b136_suppression_pending(p_org,x.id)
+  AND NOT app.b120_category_allowed(p_org,'tenant',x.contact_id,'handoff_action');
  IF app.b136_admission_current(p_org,p_admission,p_instant) IS NOT TRUE THEN RETURN NULL; END IF;
  SELECT c.claim_id INTO v_claim FROM app.b037_rent_push_claims c WHERE c.org_id=p_org AND c.event_id=a.event_id
   AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind;
