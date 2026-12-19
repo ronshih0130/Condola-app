@@ -10,10 +10,9 @@ import { encode as encodeJpeg } from "jpeg-js";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { fullNoticeSha256, ID_NOTICE_PATH, ID_NOTICE_SHA256, resolveFirmContact, uploadPageSha256 } from "../lib/id-notice";
 import { embedIdWatermarkMark, MAX_PHOTO_BYTES } from "../lib/jpeg-size";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { copySlotCiphertext, readCiphertext, writeUploadSlot } from "./id-bytes";
 import { ENCRYPTION_KEY_REF, decryptBytes, hashIdNumber } from "./id-crypto";
-import { asApiRole } from "./esign/line-source-guard.test";
 import { abandonIdUpload, acknowledgeIdUpload, attachSampleId, finalizeTenantId, issuePhotoUrls, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
 import { query, svc, tx, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
@@ -113,19 +112,11 @@ test("F02 ID upload requires a committed current acknowledgement for this tenant
   );
   await assert.rejects(() => storeIdPhoto(tenant, input), rejected);
   // A mismatched user's persisted acknowledgement cannot satisfy the tenant's lookup.
-  await withClient(async (client) => {
-    await client.query("BEGIN");
-    try {
-      await asApiRole(client, "service_role");
-      await client.query(
-        `INSERT INTO id_upload_acknowledgements (user_id, lease_id, notice_sha256) VALUES ($1,$2,$3), ($4,$2,$5)`,
-        [USERS.tenant, leaseId, ID_NOTICE_SHA256, tenant.userId, "0".repeat(64)],
-      );
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    }
+  await svc(null, async (client) => {
+    await client.query(
+      `INSERT INTO id_upload_acknowledgements (user_id, lease_id, notice_sha256) VALUES ($1,$2,$3), ($4,$2,$5)`,
+      [USERS.tenant, leaseId, ID_NOTICE_SHA256, tenant.userId, "0".repeat(64)],
+    );
   });
   try {
     // Even a persisted acknowledgement of an obsolete notice is insufficient.
@@ -171,18 +162,10 @@ test("F02 acknowledgement is lease-specific and expires after 24 hours", async (
       [ORG_ID, leaseB, source.rows[0].contact_id]);
     await acknowledgeIdUpload(tenant, { leaseId: leaseA, consent: true, noticeSha: ID_NOTICE_SHA256 });
     await assert.rejects(() => storeIdPhoto(tenant, { leaseId: leaseB, slot: "front", ...markedPhoto() }), rejected);
-    await withClient(async (client) => {
-      await client.query("BEGIN");
-      try {
-        await asApiRole(client, "service_role");
-        const expired = await client.query(`UPDATE id_upload_acknowledgements SET acknowledged_at = clock_timestamp() - interval '25 hours'
-          WHERE user_id = $1 AND lease_id = $2`, [tenant.userId, leaseA]);
-        assert.equal(expired.rowCount, 1);
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-      }
+    await svc(null, async (client) => {
+      const expired = await client.query(`UPDATE id_upload_acknowledgements SET acknowledged_at = clock_timestamp() - interval '25 hours'
+        WHERE user_id = $1 AND lease_id = $2`, [tenant.userId, leaseA]);
+      assert.equal(expired.rowCount, 1);
     });
     await assert.rejects(() => storeIdPhoto(tenant, { leaseId: leaseA, slot: "front", ...markedPhoto() }), rejected);
   } finally {
@@ -220,18 +203,12 @@ async function assertPhotoAuditBeforeDisclosure(onReturn: () => void = () => {})
   assert.equal(await count("id_document_download"), downloadBefore + 1);
   assert.equal(await accessCount("download"), accessDownloadBefore + 1);
 
-  await withClient(async (client) => {
-    await client.query("BEGIN");
-    try {
-      await asApiRole(client, "service_role");
-      await assert.rejects(
-        () => client.query(`UPDATE audit_log SET reason = 'changed' WHERE row_id = $1 AND event_type = 'id_document_view'`, [id]),
-        (error: unknown) => ["55000", "42501"].includes((error as { code: string }).code),
-      );
-    } finally {
-      await client.query("ROLLBACK");
-    }
-  });
+  // Spec-Change: docs/id-photo-legal-audit.md F03 — svc wraps the database error;
+  // the same SQLSTATEs must still prove that the service-role write is denied.
+  await assert.rejects(
+    () => svc(manager.userId, (client) => client.query(`UPDATE audit_log SET reason = 'changed' WHERE row_id = $1 AND event_type = 'id_document_view'`, [id])),
+    (error: unknown) => ["55000", "42501"].includes(sqlStateForLog(error) ?? ""),
+  );
 
   // The audit statement must abort both inserts if the audit_log write fails.
   await query(`CREATE FUNCTION public.test_id_photo_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$

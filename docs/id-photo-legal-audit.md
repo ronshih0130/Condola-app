@@ -6,3 +6,5 @@
 
 - Given a successful finalize, its acknowledgement is consumed atomically. A subsequent photo upload requires a new acknowledgement, while a finalize retry for a locked document remains idempotent. An outdated notice version returns a distinct error prompting the tenant to reload.
 - Given a Worker context that drops deferred work, successful photo authorization and delivery still commit both audit records before returning, and audit failure prevents disclosure.
+
+- The legacy lease status reader keeps the existing SQL, effective permission guard, org scope, and result projection in `src/server/id-docs-reader.ts`. Its existing export in `id-docs.ts` continues to resolve to that reader. The B-090 flag-OFF parity check pins the entire reader module to the extracted original source so the photo privacy changes can stay in the ID document operations.
