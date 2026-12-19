@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231180000_privacy_ik_contact_audit.sql": {
+    addOnly: false,
+    reason: "Privacy I/K: replaces the private contact audit trigger function and scrubs historical generic contact and LINE link/channel snapshots under a transactional audit table lock. Preserves event metadata and existing ACLs. Requires Ron exact-SHA GO.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",

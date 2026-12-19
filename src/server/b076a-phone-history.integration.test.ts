@@ -135,7 +135,7 @@ test("effective privileges: only service_role may EXECUTE; anon, authenticated a
   }
 });
 
-test("MGT-76-AC3/AC12: B-015 phone edits only, newest first, role at the time, masked numbers; name-only and other updates excluded", async () => {
+test("MGT-76-AC3/AC12: B-015 phone edits only, newest first, role at the time, values omitted; name-only and other updates excluded", async () => {
   await flag(true);
   // A native manager (never promoted) reads it; an admin reads the same version.
   assert.equal((await db.query("SELECT role::text FROM public.org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager])).rows[0].role, "manager");
@@ -144,9 +144,9 @@ test("MGT-76-AC3/AC12: B-015 phone edits only, newest first, role at the time, m
   assert.deepEqual(await read("admin"), page);
   assert.equal(page.tenant, "林小美二");
   assert.deepEqual(page.rows.map(r => [r.status, r.actorRole, r.oldMasked, r.newMasked]), [
-    ["direct", "manager", "0955‑•••‑111", "•••‑•••‑123"],
-    ["direct", "manager", "0933‑•••‑456", "0912‑•••‑678"],
-    ["direct", "admin", null, "0933‑•••‑456"],
+    ["direct", "manager", null, null],
+    ["direct", "manager", null, null],
+    ["direct", "admin", null, null],
   ]);
   assert.equal(page.next, null);
   const names = Object.fromEntries((await db.query("SELECT id::text id,display_name FROM public.profiles WHERE id = ANY($1::uuid[])", [[USERS.admin, USERS.manager]])).rows.map(r => [r.id, r.display_name]));
@@ -159,7 +159,7 @@ test("MGT-76-AC3/AC12: B-015 phone edits only, newest first, role at the time, m
   // Masking: no full number, in any form, anywhere in the returned value.
   const json = JSON.stringify(page);
   for (const full of ["+886933123456", "886933123456", "0933123456", "933123456", "+886912345678", "0912345678", "912345678",
-    "+886955000111", "0955000111", "+14155550123", "14155550123", "4155550123", "5550123"]) assert.ok(!json.includes(full), full);
+    "+886955000111", "0955000111", "+14155550123", "14155550123", "4155550123", "5550123"]) assert.ok(!json.includes(full), "phone history leaked a sensitive value");
   // TS reader, same data, for the native manager and the admin.
   for (const [who, role] of [["manager", "manager"], ["admin", "admin"]] as const) {
     const ts = await phoneHistory(session(who, role), tenant, {}, { v3 });
@@ -178,23 +178,21 @@ test("role at the time: a manager promoted after the edits is still shown as man
   }
 });
 
-test("masking: short or separated legacy values are fully masked; tails only from ≥8 digits; NULL stays NULL; international", async () => {
+test("Privacy IK: legacy and international phone values are omitted", async () => {
   await flag(true);
   const page = await read("manager", legacy);
   assert.ok(page);
   assert.deepEqual(page.rows.map(r => [r.oldMasked, r.newMasked]), [
-    ["•••‑•••‑•••", "0933‑•••‑222"],   // legacy '12-3 4' (4 digits) → +886933111222
-    ["•••‑•••‑678", null],             // legacy '+886 912-345-678' (12 digits, separators) → cleared
-    ["•••‑•••‑•••", "•••‑•••‑678"],    // legacy '123' → +81312345678 (international)
+    [null, null],
+    [null, null],
+    [null, null],
   ]);
   // No digit sequence from the short legacy values, and no full number, anywhere in the returned values
   // (row ids and times are left out: they are not phone data and may contain any digits).
   const values = JSON.stringify({ tenant: page.tenant, place: page.place, rows: page.rows.map(r => ({ actorRole: r.actorRole, actorName: r.actorName, status: r.status, oldMasked: r.oldMasked, newMasked: r.newMasked })) });
   for (const leak of ["123", "1234", "12-3", "+886 912-345-678", "912-345", "886912345678", "0912345678", "81312345678", "312345678", "886933111222", "0933111222"])
-    assert.ok(!values.includes(leak), leak);
-  // Only the gateway's three shapes: Taiwan mobile, a 3-digit tail, or fully masked.
-  for (const row of page.rows) for (const v of [row.oldMasked, row.newMasked])
-    if (v !== null) assert.match(v, /^(?:09[0-9]{2}‑•••‑[0-9]{3}|•••‑•••‑(?:[0-9]{3}|•••))$/, v);
+    assert.ok(!values.includes(leak), "phone history leaked a sensitive value");
+
 });
 
 test("keyset paging: newest first, no overlap, no gap", async () => {
