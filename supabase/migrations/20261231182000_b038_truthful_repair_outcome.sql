@@ -60,7 +60,7 @@ BEGIN
     WHERE p.notification_id=r.notification_id;
    RETURN;
   END IF;
-  -- Resolve first, then use the legacy expiry path, including B-033 uncertain claims.
+  -- After target resolution or an expired claim error, use the legacy expiry path, including B-033 uncertain claims.
    BEGIN
     IF r.source_kind IN ('approval_requested','approval_reminder_24h')
      AND app.b038_approval_current(p_org,r.version_id) IS NOT TRUE THEN
@@ -70,7 +70,7 @@ BEGIN
        ELSE app.b038_owner_authorized(p_org,r.version_id,r.recipient_contact_id) END) IS TRUE
       THEN 'repair_push_expired' ELSE 'repair_authority_revoked' END;
      -- The shared expiry sweep is org-wide. Apply its legacy repair reservation
-     -- bookkeeping only to this resolved row, retaining uncertain quota.
+     -- bookkeeping only to this claimed row, retaining uncertain quota.
      PERFORM pg_advisory_xact_lock(hashtextextended(r.claim_id::text,33));
      SELECT * INTO v_res FROM app.b033_push_reservations x
       WHERE x.org_id=p_org AND x.notification_id=r.notification_id AND x.claim_id=r.claim_id
@@ -107,7 +107,8 @@ BEGIN
    END;
  ELSIF p_outcome='requeue' THEN
   UPDATE app.b038_repair_pushes p SET state='queued',claim_token_hash=NULL,claim_expires_at=NULL,
-   retry_after=CASE WHEN p_reason='target_resolution_error' AND (r.attempts>=8 OR clock_timestamp()>=r.created_at+interval '5 minutes')
+   retry_after=CASE WHEN p_reason='repair_processing_error'
+    OR (p_reason='target_resolution_error' AND (r.attempts>=8 OR clock_timestamp()>=r.created_at+interval '5 minutes'))
     THEN clock_timestamp()+interval '30 seconds' ELSE p.retry_after END
    WHERE p.notification_id=r.notification_id;
  ELSE

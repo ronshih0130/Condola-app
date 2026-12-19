@@ -148,6 +148,59 @@ test("B038_RESOLVED_AGED_AND_EXHAUSTED_EMAIL", async () => {
   }
 });
 
+test("B038_AGED_AND_CAPPED_RESOLVER_FAILURE_EXPIRES_ONCE", async () => {
+  const ids = [await enqueueFixture(600,0),await enqueueFixture(0,8)];
+  let pushes = 0;
+  const run = () => runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,
+    resolveTarget:async()=>{throw new Error("resolver unavailable");},
+    transport:{push:async()=>{pushes++; throw new Error("unexpected push");}}});
+  await run();
+  await db.query("UPDATE app.b038_repair_pushes SET retry_after=now()-interval '1 second' WHERE notification_id=ANY($1::uuid[])",[ids]);
+  await run();
+  assert.equal(pushes,0);
+  for (const id of ids) {
+    assert.deepEqual(await outcome(id),{state:"done",outcome:"fallback",reason:"repair_push_expired",completed:true,released:true});
+    assert.equal(Number((await db.query("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'",[id])).rows[0].n),1);
+  }
+});
+
+test("B038_CONTEXT_FAILURE_EXPIRES_AGED_AND_BACKS_OFF_FRESH", async () => {
+  const aged = await enqueueFixture(600,0), fresh = await enqueueFixture(0,0);
+  const original = (await db.query("SELECT pg_get_functiondef('app.b038_repair_context(uuid,uuid,text)'::regprocedure) def")).rows[0].def;
+  let pushes = 0;
+  const run = () => runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,
+    resolveTarget:async()=>null,
+    transport:{push:async()=>{pushes++; throw new Error("unexpected push");}}});
+  try {
+    await db.query(`CREATE OR REPLACE FUNCTION app.b038_repair_context(p_org uuid,p_notification uuid,p_token text)
+      RETURNS TABLE(authority text,channel_id uuid,liff_id text,locale text,kind text,ticket_number int,status_to text,version_no bigint)
+      LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+      BEGIN RAISE EXCEPTION 'synthetic context failure' USING ERRCODE='57014'; END $$`);
+    await run();
+    assert.deepEqual(await outcome(aged),{state:"done",outcome:"fallback",reason:"repair_push_expired",completed:true,released:true});
+    assert.equal(Number((await db.query("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'",[aged])).rows[0].n),1);
+    assert.deepEqual(await outcome(fresh),{state:"queued",outcome:null,reason:null,completed:false,released:true});
+    assert.equal((await db.query("SELECT retry_after>now() backed_off FROM app.b038_repair_pushes WHERE notification_id=$1",[fresh])).rows[0].backed_off,true);
+    await assertNoFallback(fresh);
+  } finally { await db.query(original); }
+  await db.query("UPDATE app.b038_repair_pushes SET retry_after=now()-interval '1 second' WHERE notification_id=$1",[fresh]);
+  await run();
+  assert.deepEqual(await outcome(fresh),terminal);
+  assert.equal(pushes,0);
+});
+
+test("B038_UNDEFINED_TARGET_NO_RECIPIENT", async () => {
+  const ids = [await enqueueFixture(0,0),await enqueueFixture(600,0)];
+  let pushes = 0;
+  await runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,resolveTarget:async()=>undefined,
+    transport:{push:async()=>{pushes++; throw new Error("unexpected push");}}});
+  assert.equal(pushes,0);
+  for (const id of ids) {
+    assert.deepEqual(await outcome(id),terminal);
+    await assertNoFallback(id);
+  }
+});
+
 test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
   for (const role of ["anon", "authenticated"]) {
     await db.query("BEGIN");
@@ -165,7 +218,11 @@ test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
   assert.deepEqual(await outcome(id),{state:"queued",outcome:null,reason:null,completed:false,released:true});
   const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID]))).rows[0];
   assert.equal(claim.notification_id,id);
-  await assert.rejects(svc(null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG2_ID,id,claim.token])));
+  await db.query("BEGIN");
+  try {
+    await db.query("SET LOCAL ROLE service_role");
+    await assert.rejects(db.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG2_ID,id,claim.token]),{code:"42501"});
+  } finally { await db.query("ROLLBACK"); }
   assert.deepEqual(await outcome(id),{state:"claimed",outcome:null,reason:null,completed:false,released:false});
   await svc(null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG_ID,id,claim.token]));
   assert.deepEqual(await outcome(id),terminal);

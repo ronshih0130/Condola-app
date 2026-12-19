@@ -9,7 +9,7 @@ import type { LineTransport } from "./transport";
 export type RepairPersona = "tenant" | "owner";
 /** Trusted transient service input. The LINE user id and pepper are never persisted or logged. */
 export type RepairTargetResolver = (recipient: { orgId: string; contactId: string; persona: RepairPersona; channelId: string })
-  => Promise<{ to: string; identityPepper: string } | null>;
+  => Promise<{ to: string; identityPepper: string } | null | undefined>;
 export type RepairPushResult = { notificationId: string; status: string; reason?: string };
 
 type Claim = { notification_id: string; claim_id: string; token: string; persona: RepairPersona; recipient_contact_id: string;
@@ -93,7 +93,8 @@ export async function runLineRepairPushes(orgId: string, options: {
         target = claim.channel_id ? await boundedTarget(options.resolveTarget, { orgId,
           contactId: claim.recipient_contact_id, persona: claim.persona, channelId: claim.channel_id }) : null;
       } catch {
-        await finish(orgId, claim, "requeue", "target_resolution_error");
+        if (claim.expired) await finish(orgId, claim, "expire");
+        else await finish(orgId, claim, "requeue", "target_resolution_error");
         push("error"); continue;
       }
       const ctx = await svc(null, async c => {
@@ -108,7 +109,7 @@ export async function runLineRepairPushes(orgId: string, options: {
       if (ctx.authority === "ok" && ctx.channel_id && ctx.channel_id !== claim.channel_id) {
         await finish(orgId, claim, "requeue"); push("channel_changed"); continue; // re-resolve next run
       }
-      if (options.skipWithoutRecipient && claim.expired && target !== null && ctx.channel_id) {
+      if (options.skipWithoutRecipient && claim.expired && target != null && ctx.channel_id) {
         const completed = await finish(orgId, claim, "expire");
         push(completed ? "expiry_checked" : "error"); continue;
       }
@@ -119,7 +120,7 @@ export async function runLineRepairPushes(orgId: string, options: {
           "SELECT * FROM app.b038_repair_withhold($1,$2,$3,$4)", [orgId, claim.notification_id, claim.token, reason])).rows))[0];
         push(row?.state ?? "unknown", row?.reason); continue;
       }
-      if (target === null && options.skipWithoutRecipient) {
+      if (target == null && options.skipWithoutRecipient) {
         const completed = await finish(orgId, claim, "skipped_no_recipient", "skipped_no_recipient");
         push(completed ? "skipped_no_recipient" : "error"); continue;
       }
@@ -143,7 +144,8 @@ export async function runLineRepairPushes(orgId: string, options: {
       else await finish(orgId, claim, "requeue");
       push(outcome.status, outcome.reason);
     } catch {
-      await finish(orgId, claim, "requeue");
+      if (claim.expired) await finish(orgId, claim, "expire");
+      else await finish(orgId, claim, "requeue", "repair_processing_error");
       push("error");
     }
   }
