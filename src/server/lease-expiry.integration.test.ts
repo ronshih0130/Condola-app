@@ -21,7 +21,7 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     await db.query(`INSERT INTO org_members(org_id,user_id,role) VALUES ($1,$2,'admin')`, [org, USERS.admin]);
     async function lease(days: number | null, status = "active") {
       const unit = (await db.query(`INSERT INTO units(org_id,property_id,label,rental_mode)
-        VALUES ($1,$2,'Expiry fixture','whole_unit') RETURNING id`, [org, property])).rows[0].id;
+        VALUES ($1,$2,'Expiry fixture '||gen_random_uuid()::text,'whole_unit') RETURNING id`, [org, property])).rows[0].id;
       return (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
         VALUES ($1,$2,$3,$3,$4,'imported',(now() AT TIME ZONE 'Asia/Taipei')::date-365,
         (now() AT TIME ZONE 'Asia/Taipei')::date-$5::integer,'TWD',0) RETURNING id`, [org, property, unit, status, days])).rows[0].id;
@@ -118,7 +118,7 @@ test("Privacy D: migration reconciles proven legacy provenance and keeps ambiguo
     await db.query("BEGIN");
     await db.query("ALTER TABLE leases DISABLE TRIGGER aaa_b002_capture_end_origin");
     async function legacy(status: string) {
-      const unit = (await db.query(`INSERT INTO units(org_id,property_id,label) VALUES ($1,$2,'Legacy fixture') RETURNING id`, [org, property])).rows[0].id;
+      const unit = (await db.query(`INSERT INTO units(org_id,property_id,label) VALUES ($1,$2,'Legacy fixture '||gen_random_uuid()::text) RETURNING id`, [org, property])).rows[0].id;
       return (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor)
         VALUES ($1,$2,$3,$3,$4,'2020-01-01','2021-01-01','TWD',0) RETURNING id`, [org, property, unit, status])).rows[0].id;
     }
