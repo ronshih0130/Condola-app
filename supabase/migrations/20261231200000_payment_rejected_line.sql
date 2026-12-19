@@ -30,6 +30,10 @@ BEGIN
    IS DISTINCT FROM '85cf0b4aeb272edab053f00e5d23c0ef' THEN
   RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_source_hook changed' USING ERRCODE='23514';
  END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_legacy_email_allowed(uuid,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM 'd377a4ab185a87662f58e204ee41a5c6' THEN
+  RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_legacy_email_allowed changed' USING ERRCODE='23514';
+ END IF;
 END $preflight$;
 
 ALTER TABLE app.b120_handoff_events DROP CONSTRAINT b120_handoff_events_kind_check;
@@ -429,6 +433,8 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
+ -- CoS 2026-12-19: v1 handoff Email copy is zh-TW only, including LINE fallback and claim-time context.
+ IF locale IS DISTINCT FROM 'zh-TW' THEN email:=NULL; END IF;
  IF e.kind='payment_confirmed' THEN
   -- Bill period, not the date the tenant happened to pay. A multi-month allocation
   -- cannot truthfully use this singular-month approved sentence and stays unsent.
@@ -525,6 +531,48 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION app.b120_context(uuid,uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b120_context(uuid,uuid,boolean) TO service_role;
+
+-- CoS 2026-12-19: the recorded EN handoff recipient gets bell/approved LINE only.
+-- Deny the competing legacy Email even if the handoff has no deliverable outbound channel.
+CREATE OR REPLACE FUNCTION app.b120_legacy_email_allowed(p_org uuid,p_attempt uuid,p_env_v2 boolean) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE WHEN a.source_kind='line_notification' AND app.b120_legacy_notification(p_org,a.source_id)
+  THEN app.b120_brand(p_org,p_env_v2) IS FALSE
+ WHEN a.source_kind='b028_event' AND a.channel='email' AND EXISTS(
+   SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
+    ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
+   LEFT JOIN public.contacts ct ON ct.org_id=nr.org_id AND ct.id=nr.contact_id
+   LEFT JOIN public.profiles pr ON pr.id=nr.principal_user_id
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND coalesce(nr.locale,ct.locale,pr.locale,'zh-TW')='en'
+    AND EXISTS(SELECT 1 FROM app.b120_handoff_events he JOIN app.b120_handoff_recipients hr
+     ON hr.org_id=he.org_id AND hr.event_id=he.id
+     WHERE he.org_id=ne.org_id AND he.kind=ne.kind AND he.source_id=ne.source_row_id
+      AND he.source_table=ne.source_row_table AND hr.persona=nr.persona
+      AND (hr.contact_id=nr.contact_id OR hr.member_id=nr.member_id)))
+  THEN false
+ WHEN a.source_kind='b028_event' AND app.b120_brand(p_org,p_env_v2) IS NOT FALSE THEN
+  app.b120_brand(p_org,p_env_v2) IS TRUE AND NOT EXISTS(
+   SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
+    ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND app.b120_enabled(p_org,p_env_v2)
+    AND EXISTS(SELECT 1 FROM app.b120_handoff_events he JOIN app.b120_handoff_recipients hr
+     ON hr.org_id=he.org_id AND hr.event_id=he.id
+     WHERE he.org_id=ne.org_id AND he.kind=ne.kind AND he.source_id=ne.source_row_id
+      AND he.source_table=ne.source_row_table AND hr.persona=nr.persona
+      AND (hr.contact_id=nr.contact_id OR hr.member_id=nr.member_id)
+      AND app.b120_deliverable(p_org,hr.id,p_env_v2)))
+  -- B-059 scope tightening belongs only to the enabled B-120 rollout.
+  AND NOT EXISTS(SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
+    ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND app.b120_enabled(p_org,p_env_v2)
+    AND ne.kind='repair_decision_recorded' AND nr.persona='staff'
+    AND NOT EXISTS(SELECT 1 FROM app.b120_staff(p_org,'tickets.update',ne.source_id) st
+     WHERE st.member_id=nr.member_id AND st.user_id=nr.principal_user_id))
+ ELSE true END
+ FROM app.b028_delivery_attempts a WHERE a.org_id=p_org AND a.id=p_attempt
+$$;
+REVOKE ALL ON FUNCTION app.b120_legacy_email_allowed(uuid,uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.b120_legacy_email_allowed(uuid,uuid,boolean) TO service_role;
 
 CREATE OR REPLACE FUNCTION app.b120_source_hook() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$

@@ -104,6 +104,13 @@ for (const result of ["rejected", "confirmed"] as const) {
    await db.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
    const pending = (await db.query("SELECT * FROM app.b120_pending($1,true,25)",[ORG_ID])).rows;
    assert.equal(pending.length,1,"exactly one pending handoff");
+   if (bound && locale==="en") {
+    const recipientId=pending[0].recipient_id;
+    const context=(await db.query("SELECT app.b120_context($1,$2,true) AS context",[ORG_ID,recipientId])).rows[0].context;
+    assert.equal(context.locale,"en");
+    assert.equal(context.email,null,"LINE-eligible EN context has no Email destination");
+    assert.equal((await db.query("SELECT app.b120_email($1,$2,true,'line_unavailable') AS attempt",[ORG_ID,recipientId])).rows[0].attempt,null);
+   }
   } finally {
    await db.query("ROLLBACK");
   }
