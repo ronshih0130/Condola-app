@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { LineEnv } from "./config";
 import { createLiveLineTransport, liveLineTransportReady, selectLineTransport } from "./live-transport";
 import { resolveLineAccessToken } from "./secrets";
 import type { LineMessage, LineTransport, PushRequest } from "./transport";
@@ -106,6 +107,105 @@ test("B137_TRANSPORT_REFUSES_WITHOUT_GUARD: the live adapter itself makes zero t
   assert.deepEqual(await both(transport), [{ status: "accepted" }, { status: "accepted" }]);
   assert.equal(fetchImpl.mock.callCount(), 2);
   assert.equal(globalFetch.mock.callCount(), 0);
+});
+
+for (const via of ["direct", "selector"]) {
+  test(`B-137: ${via} checks the explicit monthly limit with a single read`, async t => {
+    let reads = 0;
+    const env = {
+      ...enabled,
+      get LINE_PUSH_MONTHLY_LIMIT() { return ++reads === 1 ? undefined : "0"; },
+    };
+    const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+    const resolveAccessToken = t.mock.fn(() => token);
+    const deps = { fetchImpl, resolveAccessToken, replyChannelId: channelId };
+    const transport = via === "direct" ? createLiveLineTransport({ env, ...deps }) : selectLineTransport(env, deps);
+    assert.deepEqual(await transport.reply(replyToken, messages), { status: "failed" });
+    assert.equal(reads, 1);
+    assert.equal(resolveAccessToken.mock.callCount(), 0);
+    assert.equal(fetchImpl.mock.callCount(), 0);
+  });
+
+  for (const method of ["push", "reply"]) {
+    for (const gate of Object.keys(enabled)) {
+      test(`B137_TRANSPORT_REFUSES_IN_FLIGHT: ${via} ${method} when ${gate} closes during token resolution`, async t => {
+        const env: LineEnv = { ...enabled };
+        const globalFetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected global fetch"); });
+        const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+        const resolveAccessToken = t.mock.fn(async () => {
+          await Promise.resolve();
+          delete env[gate];
+          return token;
+        });
+        const deps = { fetchImpl, resolveAccessToken, replyChannelId: channelId };
+        const transport = via === "direct" ? createLiveLineTransport({ env, ...deps }) : selectLineTransport(env, deps);
+        const result = method === "push" ? await transport.push(push) : await transport.reply(replyToken, messages);
+        assert.equal(resolveAccessToken.mock.callCount(), 1);
+        assert.equal(fetchImpl.mock.callCount(), 0);
+        assert.equal(globalFetch.mock.callCount(), 0);
+        assert.deepEqual(result, { status: "failed" });
+      });
+    }
+  }
+
+  for (const gate of Object.keys(enabled)) {
+    for (const timing of ["during token resolution", "between prepare and submit"]) {
+      test(`B137_TRANSPORT_REFUSES_IN_FLIGHT: ${via} prepared push when ${gate} closes ${timing}`, async t => {
+        const env: LineEnv = { ...enabled };
+        const globalFetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected global fetch"); });
+        const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+        const resolveAccessToken = t.mock.fn(async () => {
+          await Promise.resolve();
+          if (timing === "during token resolution") delete env[gate];
+          return token;
+        });
+        const deps = { fetchImpl, resolveAccessToken };
+        const transport = via === "direct" ? createLiveLineTransport({ env, ...deps }) : selectLineTransport(env, deps);
+        assert.ok(transport.preparePush);
+        const prepared = await transport.preparePush(push);
+        if (timing === "during token resolution") {
+          assert.deepEqual(prepared, { status: "suppressed" });
+        } else {
+          assert.equal(prepared.status, "ready");
+          // OPR-AC5: authorization and reservation happen in this interval.
+          env[gate] = gate === "LINE_PUSH_MONTHLY_LIMIT" ? "0" : "false";
+          assert.deepEqual(await prepared.submit(), { status: "failed" });
+        }
+        assert.equal(resolveAccessToken.mock.callCount(), 1);
+        assert.equal(fetchImpl.mock.callCount(), 0);
+        assert.equal(globalFetch.mock.callCount(), 0);
+      });
+    }
+  }
+}
+
+test("B137_TRANSPORT_REFUSES_IN_FLIGHT: prepared submit rechecks readiness after serializing the body", async t => {
+  const env = { ...enabled };
+  const globalFetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected global fetch"); });
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  const transport = live(fetchImpl, { env });
+  // Close the gate after submit's entry check, during JSON.stringify.
+  const message: LineMessage = {
+    type: "text",
+    get text() {
+      env.LINE_PUSH_QUOTA_GUARD = "false";
+      return messages[0].text;
+    },
+  };
+  const prepared = await transport.preparePush!({ ...push, messages: [message] });
+  assert.equal(prepared.status, "ready");
+  assert.equal(env.LINE_PUSH_QUOTA_GUARD, "true");
+  assert.deepEqual(await prepared.submit(), { status: "failed" });
+  assert.equal(env.LINE_PUSH_QUOTA_GUARD, "false");
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  assert.equal(globalFetch.mock.callCount(), 0);
+});
+
+test("B-137: readiness validates the explicit limit without reading it again", () => {
+  let reads = 0;
+  const env = { ...enabled, get LINE_PUSH_MONTHLY_LIMIT() { return ++reads === 1 ? "180" : undefined; } };
+  assert.equal(liveLineTransportReady(env), true);
+  assert.equal(reads, 1);
 });
 
 test("live push/reply use correct endpoint, channel token, exact payload and retry header", async t => {
