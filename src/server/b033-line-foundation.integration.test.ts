@@ -44,7 +44,7 @@ async function fixture(): Promise<LinePush> {
     login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key)
     VALUES($1,$2,$3,'linked',now(),true,$4,$5,now(),true,now(),'local-test')`, [ORG_ID, contact, channel, to, identity]);
   const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    VALUES($1,$2,'b033_test','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+    VALUES($1,$2,'ticket_status','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
   return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
     persona: "tenant", to, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
@@ -116,14 +116,14 @@ test("signed webhook dedupes, orders friendship, preserves consent and never cre
   assert.equal(req.channelId, channel);
 });
 
-test("reply-only for message/postback at full quota; duplicate/expired/used token never pushes", async () => {
+test("F14 message/postback at full quota records no unapproved replies; duplicate/expired/used token never pushes", async () => {
   await usage(180);
   for (const mode of ["accepted", "failed", "timeout"] as const) {
     const { post, transport } = handler(mode);
     const events = [event(`${mode}-message`, "message"), event(`${mode}-postback`, "postback")];
     assert.equal((await post(request(events))).status, 200);
     assert.equal((await post(request(events))).status, 200);
-    assert.deepEqual(transport.calls.map(c => c.method), ["reply", "reply"]);
+    assert.deepEqual(transport.calls.map(c => c.method), []);
   }
   assert.deepEqual(await counts(), { pushed_count: 180, reserved_count: 0 });
 });
@@ -156,7 +156,7 @@ for (const used of [180, 181]) test(`${used} blocks dispatch; skipped line_quota
   await dispatchLinePush(req, transport, env); await dispatchLinePush(req, transport, env);
   assert.equal(transport.calls.length, 0); await assertFallback(req, "line_quota");
   const second = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    SELECT org_id,recipient_contact_id,'b033_test','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
+    SELECT org_id,recipient_contact_id,'ticket_status','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
   await dispatchLinePush({ ...req, notificationId: second, claimId: randomUUID() }, transport, env);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE channel='email'")).rows[0].n, 2);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_quota_alerts")).rows[0].n, 1);
@@ -645,7 +645,7 @@ for (const table of ["app.b028_delivery_attempts", "public.deliveries"]) test(`f
 test("LINE maintenance delivery contention is bounded, logged and retried while unrelated Email completes", async t => {
   const req = await fixture(); await dispatchLinePush(req, createCapturedLineTransport({ mode: "timeout" }), env);
   await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '1 second'");
-  const unrelated = randomUUID(); await enqueueDelivery(ORG_ID, "line_notification", unrelated, "contact:local", "email");
+  const unrelated = randomUUID(); await enqueueDelivery(ORG_ID, "rent_due", unrelated, "contact:local", "email");
   const holder = await connect(), email = createCaptureAdapter("email");
   const errors: unknown[][] = []; t.mock.method(console, "error", (...args: unknown[]) => { errors.push(args); });
   const old = process.env.LINE_PLATFORM_ENABLED; process.env.LINE_PLATFORM_ENABLED = "true";

@@ -51,8 +51,9 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
  const query = async (sql: string) => {
    if (sql.startsWith("SET LOCAL")) return fromRows([]);
   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
-  if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "owner", recipient_contact_id: "contact", channel_id: "channel" }]);
-  if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "legacy owner", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "completed", version_no: null }]);
+  if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
+  if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "tenant", source_kind: "ticket_status", recipient_contact_id: "contact", channel_id: "channel" }]);
+  if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "legacy tenant", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "completed", version_no: null }]);
   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
   if (sql.includes("b033_liff_entry_config")) { configReads++; return fromRows([]); }
   if (sql.includes("b038_repair_complete")) return fromRows([]);
@@ -62,7 +63,7 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) }, "./handoff-policy": { legacyLineAllowed: async () => true },
   "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async (req: import("./quota").LinePush) => {
    dispatches++; const text = (req.messages[0] as { text: string }).text;
-   if (unified) assert.doesNotMatch(text, /liff\.line\.me/); else assert.ok(text.includes(`https://liff.line.me/legacy%20owner?org=${org}`));
+   if (unified) assert.doesNotMatch(text, /liff\.line\.me/); else assert.ok(text.includes(`https://liff.line.me/legacy%20tenant?org=${org}`));
    return { status: unified ? "skipped" : "accepted", emailClaim: "email" };
   } },
  });
@@ -78,7 +79,7 @@ for (const entry of [false, true]) for (const settle of [false, true]) test(`PLT
   if (sql.includes("AS eligible")) {
    // Reproduce the legacy fixture: portal OFF => entry-config has no row; old per-portal ID exists.
    const legacy = /CASE WHEN app\.b033_unified_enabled\(n\.org_id\)/.test(sql);
-   return fromRows([{ eligible: legacy, enabled: true, fallback_ready: true, recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", to, "pepper") }]);
+   return fromRows([{ event_kind: "rent_due", eligible: legacy, enabled: true, fallback_ready: true, recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", to, "pepper") }]);
   }
   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: false }]);
   if (sql.includes("b033_liff_entry_config")) throw new Error("OFF must not query portal config");
@@ -183,8 +184,9 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
    if (sql.startsWith("SET LOCAL")) return fromRows([]);
    if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
-   if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "reserved-claim", token: "token", persona: "tenant", channel_id: "original-channel" }]);
-   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: null, liff_id: null }]);
+  if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
+   if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "reserved-claim", token: "token", persona: "tenant", source_kind: "ticket_status", channel_id: "original-channel" }]);
+   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: null, liff_id: null, kind: "ticket_status" }]);
    if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
    if (sql.includes("b033_liff_entry_config")) { assert.equal(unified, true); return fromRows([]); }
    if (sql.includes("b038_repair_withhold")) { withheld++; return fromRows([{ state: "fallback", reason: "line_unavailable" }]); }
@@ -200,7 +202,7 @@ for (const prior of [undefined, "unknown", "settled"]) test(`PLT-34-AC4 B-033 mi
  const events: string[] = [];
  const mod = load<typeof import("./quota")>("src/server/line/quota.ts", {
   "./handoff-policy": { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
-   if (sql.includes("AS eligible")) return fromRows([{ eligible: false, enabled: true, fallback_ready: true }]);
+   if (sql.includes("AS eligible")) return fromRows([{ event_kind: "rent_due", eligible: false, enabled: true, fallback_ready: true }]);
    if (sql.includes("b033_push_reservations")) return fromRows(prior ? [{ status: prior, org_id: org, notification_id: "notice", line_channel_id: "original-channel" }] : []);
    if (sql.includes("b033_push_fallbacks")) return fromRows([]);
    if (sql.includes("b033_push_fallback(")) { events.push("fallback"); assert.equal(params[4], "line_guard"); return fromRows([{ state: "skipped", email_claim: "email", reason: "line_guard" }]); }

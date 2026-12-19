@@ -183,15 +183,15 @@ test("cross-org status and claims are invisible and completion rejects even anot
 
 test("service runner captures locally, records adapter exceptions, and returns distinct status counts", async () => {
   const source = randomUUID();
-  await enqueueDelivery(ORG_ID, "rent_due", source, "contact:one", "line");
-  await enqueueDelivery(ORG_ID, "rent_due", source, "contact:two", "line");
-  const adapter = createCaptureAdapter("line");
+  await enqueueDelivery(ORG_ID, "rent_due", source, "contact:one", "email");
+  await enqueueDelivery(ORG_ID, "rent_due", source, "contact:two", "email");
+  const adapter = createCaptureAdapter("email");
   assert.equal(await runDeliveryAttempts(ORG_ID, adapter, 1), 1);
   assert.equal(adapter.captures.length, 1);
   assert.deepEqual(Object.keys(adapter.captures[0]).sort(), ["attempt", "attemptId", "recipientKey", "sourceId", "sourceKind"]);
-  assert.equal(await runDeliveryAttempts(ORG_ID, { channel: "line", async deliver() { throw new Error("private provider detail"); } }, 1), 1);
+  assert.equal(await runDeliveryAttempts(ORG_ID, { channel: "email", async deliver() { throw new Error("private provider detail"); } }, 1), 1);
   assert.equal((await admin.query("SELECT failure_code FROM app.b028_delivery_attempts WHERE status='queued'")).rows[0].failure_code, "adapter_error");
-  await runDeliveryAttempts(ORG_ID, { channel: "line", async deliver() { return { result: "accepted", providerRef: "local-provider-ref" }; } }, 1);
+  await runDeliveryAttempts(ORG_ID, { channel: "email", async deliver() { return { result: "accepted", providerRef: "local-provider-ref" }; } }, 1);
   assert.equal(await runDeliveryAttempts(ORG_ID, adapter, 10), 0);
   await enqueueDelivery(ORG_ID, "rent_due", source, "contact:queued", "email");
   const c = await connect();

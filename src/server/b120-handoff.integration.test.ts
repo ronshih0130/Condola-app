@@ -38,6 +38,16 @@ async function version(actor: string = USERS.admin) {
  const record = (await db.query("SELECT r.id FROM app.handover_records r WHERE r.org_id=$1 AND r.lease_id=$2 AND r.phase='move_in'",[ORG_ID,lease])).rows[0].id;
  return (await db.query("INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by) SELECT $1,$2,$3,coalesce(max(revision),0)+1,'',$4 FROM app.handover_versions WHERE record_id=$3 RETURNING id",[ORG_ID,lease,record,actor])).rows[0].id as string;
 }
+// F14 / Round 53 AC14: provider, quota and fallback regressions use an
+// approved tenant payment result. Handover still has independent bell tests.
+async function paymentNotice() {
+ await flag('payment_results_v2');await flag('line_rent_push');
+ const invoice=(await db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD','2090-04-05','2090-04-01','open') RETURNING id",[ORG_ID,property,lease,contact,randomUUID()])).rows[0].id;
+ await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic F14 notice',1000,1000)",[ORG_ID,invoice]);
+ const payment=(await db.query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',1000,'2090-12-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id",[ORG_ID,property,lease,contact,USERS.tenant])).rows[0].id;
+ await confirmPayment(await sessionFor(USERS.manager,'manager'),payment);
+ return payment;
+}
 async function join() {
  return (await db.query("INSERT INTO app.unit_bindings(org_id,unit_id,contact_id,user_id,line_identity_hash,entered_name,status) VALUES($1,$2,$3,$4,$5,'測試租客','pending') RETURNING id",[ORG_ID,unit,contact,USERS.tenant,randomUUID()])).rows[0].id as string;
 }
@@ -135,7 +145,7 @@ test("amendments 1/7: env-only effective 2.0, strict brand and live sandbox reje
 
 for(const result of ['failed','unknown'] as const) for(const lineOn of [false,true]) test(`amendments 3/13: LINE ${lineOn?'unlinked':'OFF'}, Email ${result} is one terminal provider call`,async()=>{
  if(lineOn) for(const key of ['line_platform','line_push','line_tenant_portal']) await flag(key);
- await version();await run(lineOn);
+ await paymentNotice();await run(lineOn);
  let calls=0;const attempts=new Map<string,number>();const adapter={channel:'email' as const,async deliver(req: {attemptId:string;message?:unknown}) { assert.ok(req.message);calls++;attempts.set(req.attemptId,(attempts.get(req.attemptId)??0)+1);return {result}; }};
  await runDeliveryAttempts(ORG_ID,adapter,100,{env}); const once=calls;assert.ok(once>0);
  await runDeliveryAttempts(ORG_ID,adapter,100,{env});await run(true);await runDeliveryAttempts(ORG_ID,adapter,100,{env});assert.equal(calls,once);assert.ok([...attempts.values()].every(n=>n===1));
@@ -143,7 +153,7 @@ for(const result of ['failed','unknown'] as const) for(const lineOn of [false,tr
 });
 
 test("amendment 3: crash after provider-start becomes unknown; concurrent reclaim makes zero calls",async()=>{
- await version();await run(false);
+ await paymentNotice();await run(false);
  const claim=await svc(null,async c=>{await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);return (await c.query("SELECT * FROM app.b028_delivery_claim($1,'email',1,120)",[ORG_ID])).rows[0];});assert.ok(claim);
  const start=(await db.query("SELECT app.b120_email_start($1,$2,$3,true) x",[ORG_ID,claim.attempt_id,claim.token])).rows[0].x;assert.ok(start);
  await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second' WHERE id=$1",[claim.attempt_id]);
@@ -279,7 +289,7 @@ async function linked() {
  return async()=>({to,identityPepper:pepper});
 }
 for(const pushed of [179,180]) test(`PLT-55 quota shared with B033: at ${pushed} one reservation or one Email`,async()=>{
- const resolveRecipient=await linked();await version();
+ const resolveRecipient=await linked();await paymentNotice();
  await db.query("INSERT INTO line_push_usage(line_channel_id,period_month,pushed_count) VALUES($1,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,$2) ON CONFLICT(line_channel_id,period_month) DO UPDATE SET pushed_count=$2",[channel,pushed]);
  const transport=createCapturedLineTransport({mode:'accepted'});
  await runHandoffPushes(ORG_ID,{transport,resolveRecipient,env});
@@ -288,13 +298,13 @@ for(const pushed of [179,180]) test(`PLT-55 quota shared with B033: at ${pushed}
  assert.equal(email.captures.length,pushed===179?0:1);
 });
 test('PLT-55 concurrent workers: one canonical claim, one provider key, one accepted push',async()=>{
- const resolveRecipient=await linked();await version();const transport=createCapturedLineTransport({mode:'accepted'});
+ const resolveRecipient=await linked();await paymentNotice();const transport=createCapturedLineTransport({mode:'accepted'});
  await Promise.all([runHandoffPushes(ORG_ID,{transport,resolveRecipient,env}),runHandoffPushes(ORG_ID,{transport,resolveRecipient,env})]);
  assert.equal(transport.calls.filter(c=>c.method==='push').length,1);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_reservations WHERE org_id=$1",[ORG_ID])).rows[0].n,1);
 });
 test('PLT-55 unknown LINE deadline keeps reservation, tries exactly one Email even when LINE is OFF',async()=>{
- const resolveRecipient=await linked();await version();const transport=createCapturedLineTransport({mode:'timeout'});
+ const resolveRecipient=await linked();await paymentNotice();const transport=createCapturedLineTransport({mode:'timeout'});
  await runHandoffPushes(ORG_ID,{transport,resolveRecipient,env,timeoutMs:1});
  const reservation=(await db.query("SELECT claim_id,period_month FROM app.b033_push_reservations WHERE org_id=$1",[ORG_ID])).rows[0];assert.ok(reservation);
  await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '1 second' WHERE claim_id=$1",[reservation.claim_id]);
@@ -381,7 +391,7 @@ test('PLT-55 AC5: missing/malformed rollout and missing approved locale make zer
   await version();await run(false);
  }
  assert.equal((await counts()).emails,0);
- await flag('handoff_notifications_v3');await db.query("UPDATE contacts SET locale='en' WHERE id=$1",[contact]);await version();await run(false);
+ await flag('handoff_notifications_v3');await db.query("UPDATE contacts SET locale='en' WHERE id=$1",[contact]);await paymentNotice();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});assert.equal(email.captures.length,0);
 });
 
@@ -432,11 +442,15 @@ for(const lineOn of [true,false]) test(`PLT-55 B1/S4: real payment_confirmed, LI
  assert.equal((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1",[old[0].id])).rows[0].failure_code,'b120_policy_denied');
 });
 
-test('PLT-55 B1/S4: above-threshold repair approval reaches exactly one Email, competing B028 suppressed',async()=>{
- const source=await approvalFixture();await run(false);
- const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
- assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/6,000/);
- assert.equal(new URL(email.captures[0].message!.path,'https://example.invalid').searchParams.get('version'),source.version);
+test('F14 above-threshold repair approval closes the handoff claim without LINE or fallback Email',async()=>{
+ const source=await approvalFixture();const results=await run(false);
+ assert.ok(results.some(r=>r.status==='suppressed'));
+ await run(true);
+ const delivery=(await db.query(`SELECT d.status,d.reason,d.email_attempt_id FROM app.b120_handoff_deliveries d
+   JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+   JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+   WHERE e.org_id=$1 AND e.source_id=$2`,[ORG_ID,source.version])).rows;
+ assert.deepEqual(delivery,[{status:'suppressed',reason:'first_release_event_denied',email_attempt_id:null}]);
 });
 
 test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom role and pause before staff Email',async()=>{
@@ -478,7 +492,7 @@ test('PLT-55 S7: committed tenant_joined reaches one staff provider call',async(
 });
 
 for(const change of ["locale","email"] as const)test(`PLT-55 S2: queued B120 ${change} invalidation does not stall real B028 invitation Email`,async()=>{
- await version();await run(false);
+ await paymentNotice();await run(false);
  await db.query(change==='locale'?"UPDATE contacts SET locale='en' WHERE id=$1":"UPDATE contacts SET email=NULL WHERE id=$1",[contact]);
  await flag('notification_events_v2');
  // Spec-Change: Ron fix round 2 restores the original incomplete invitation fixture.
@@ -529,7 +543,7 @@ test('PLT-57 copy context is service-only, brand gated and cannot read another o
 
 // Spec-Change: Ron R26 fix round 1, PLT-55-AC6 / PLT-57-AC2.
 test('PLT-57 fallback label evidence is event/org scoped and excludes unsent terminal attempts',async()=>{
- await version();await run(false);
+ await paymentNotice();await run(false);
  const delivery=(await db.query("SELECT notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND email_attempt_id IS NOT NULL LIMIT 1",[ORG_ID])).rows[0];
  assert.ok(delivery);
  const queued=async(org=ORG_ID,notification=delivery.notification_id)=>

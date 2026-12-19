@@ -8,6 +8,7 @@ import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
 import { svc } from "./db";
 import { readLineConfig } from "./line/config";
+import { isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
 
 export type DeliveryChannel = "email" | "line";
 export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown";
@@ -106,7 +107,10 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
           await client.query("SET LOCAL statement_timeout='750ms'");
           if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
           const installed = (await client.query("SELECT to_regprocedure('app.b033_push_expire(uuid)') IS NOT NULL AS installed")).rows[0].installed;
-          if (installed) await client.query("SELECT app.b033_push_expire($1)", [orgId]);
+          if (installed) {
+            await suppressFirstReleaseLineExpiry(client, orgId);
+            await client.query("SELECT app.b033_push_expire($1)", [orgId]);
+          }
         } catch (error) {
           maintenanceCode = (error as { code?: string })?.code;
           throw error;
@@ -125,6 +129,25 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       "SELECT * FROM app.b028_delivery_claim($1,$2,1,$3)", [orgId, adapter.channel, DELIVERY_CLAIM_TTL_SECONDS],
     )).rows; }))[0];
     if (!claim) break;
+    // Generic adapter claims lack a verified notification kind and recipient persona.
+    // Approved LINE events use the dedicated push workers and shared dispatcher.
+    if (adapter.channel === "line" && !isFirstReleaseLineEvent(claim.source_kind, null)) {
+      await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
+      processed++;
+      continue;
+    }
+    if (adapter.channel === "email" && ["line_notification", "b120_handoff"].includes(claim.source_kind)) {
+      // A fallback queued before F14 must obey the original event's LINE scope
+      // before rendering or crossing the provider-start fence. Staff Email is independent.
+      const scope = await deliverySvc(orgId, async c => (await c.query<{ kind: string; personas: string[] }>(
+        "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0]);
+      const staffEmail = claim.source_kind === "b120_handoff" && scope?.personas?.includes("staff");
+      if (!staffEmail && !scope?.personas?.some(persona => isFirstReleaseLineEvent(scope.kind, persona))) {
+        await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
+        processed++;
+        continue;
+      }
+    }
     if (claim.source_kind === "line_notification" || claim.source_kind === "b028_event") {
       const allowed = await deliverySvc(orgId, async c => (await c.query<{ ok: boolean }>(
         "SELECT app.b120_legacy_email_allowed($1,$2,$3) AS ok", [orgId, claim.attempt_id, (options.env ?? process.env).BRAND_V2 === "true"],

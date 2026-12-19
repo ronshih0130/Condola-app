@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { svc } from "../db";
 import { readLineConfig, type LineEnv } from "./config";
 import type { LineMessage, LineTransport } from "./transport";
+import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent } from "./first-release-events";
 
 export function verifyLineSignature(raw: Uint8Array, signature: string | null, secret: string): boolean {
   const expected = createHmac("sha256", secret).update(raw).digest();
@@ -77,8 +78,14 @@ export function createWebhookPost(deps: {
       });
       if (!applied) return response(404);
       for (const e of applied) {
-        if ((e.type === "message" || e.type === "postback") && e.replyToken) {
-          const messages = deps.replyMessages?.(e.type) ?? [];
+        if ((e.type === "message" || e.type === "postback") && e.replyToken && deps.replyMessages) {
+          // The recorded webhook event is fresh exactly once. Conversational
+          // replies have no approved first-release notification persona or kind.
+          if (!isFirstReleaseLineEvent(e.type, "webhook")) {
+            console.info(FIRST_RELEASE_LINE_DENIED);
+            continue;
+          }
+          const messages = deps.replyMessages(e.type);
           if (messages.length) {
             // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
             try { await deps.transport.reply(e.replyToken, messages); } catch { /* No retry or push. */ }

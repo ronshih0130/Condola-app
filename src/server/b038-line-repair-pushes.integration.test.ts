@@ -12,6 +12,7 @@ import { addTicketComment, saveRepairRecord, type RepairInput } from "./repairs"
 import { createCapturedLineTransport, type PushOutcome, type PushRequest } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
 import { runLineRepairPushes, type RepairTargetResolver } from "./line/repair-push";
+import { FIRST_RELEASE_LINE_DENIED } from "./line/first-release-events";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -109,6 +110,15 @@ async function snapshot() {
 async function deliveries(notification: string) {
   return rows(`SELECT channel::text,status::text,error,counts_toward_quota FROM deliveries WHERE notification_id=$1
     AND b033_claim_id IS NOT NULL ORDER BY channel`, [notification]);
+}
+// F14 / Round 53 AC14: the legacy owner admission remains useful for in-app
+// history, but its LINE claim finishes without a provider or Email fallback.
+async function assertSuppressed(notification: string) {
+  assert.deepEqual(await deliveries(notification), [
+    { channel: "line", status: "skipped", error: FIRST_RELEASE_LINE_DENIED, counts_toward_quota: false }]);
+  assert.deepEqual((await rows("SELECT state,outcome,reason FROM app.b038_repair_pushes WHERE notification_id=$1", [notification]))[0],
+    { state: "done", outcome: "withheld", reason: FIRST_RELEASE_LINE_DENIED });
+  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'", [notification]), 0);
 }
 async function only(kind: string) {
   const found = await rows("SELECT notification_id::text AS id FROM app.b038_repair_pushes WHERE source_kind=$1", [kind]);
@@ -224,16 +234,15 @@ test("tenant-visible repair change: tenant receives only the authorized summary 
   assert.equal(pushes(en)[0].messages[0].text, `Repair update: request #1001 is now "Done". Sign in to view details: https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`);
 });
 
-test("owner approval: recipient selection checks current designated property authority", async () => {
+test("F14 owner approval: designated recipient is selected but LINE is suppressed", async () => {
   const other = (await db.query(`SELECT c.id,c.user_id FROM contacts c WHERE c.org_id=$1 AND c.is_owner AND c.id<>$2 AND c.user_id IS NOT NULL ORDER BY c.id LIMIT 1`,
     [ORG_ID, ownerContact])).rows[0];
   if (other) await link(other.id, other.user_id, "owner", OTHER_TO);
   const first = await submit(ownerTicket);
   assert.equal(first.state, "pending_approval");
   const t = transport(); await run(t);
-  assert.deepEqual(pushes(t).map(p => p.to), [OWNER_TO]);
-  assert.equal(pushes(t)[0].messages[0].text,
-    `修繕估價待您決定：報修單 #2001（第 1 版估價）。請登入查看並決定：https://liff.line.me/${OWNER_LIFF}?org=${ORG_ID}`);
+  assert.equal(pushes(t).length, 0);
+  await assertSuppressed(await only("approval_requested"));
   for (const secret of ["SCOPE-SECRET", "TITLE-SECRET", "DESCRIPTION-SECRET", "500001", "5,000", pepper])
     assert.equal(JSON.stringify(pushes(t)).includes(secret), false, secret);
   // Ownership ended today (exclusive end date) before selection: the new version selects nobody.
@@ -245,20 +254,21 @@ test("owner approval: recipient selection checks current designated property aut
   // Restored authority (still within the activation window) selects the designated owner again.
   await db.query("UPDATE property_owners SET effective_to=NULL WHERE id=$1", [ownership]);
   const restored = transport(); await run(restored);
-  assert.deepEqual(pushes(restored).map(p => p.to), [OWNER_TO]);
-  assert.match(pushes(restored)[0].messages[0].text, /第 2 版估價/);
+  assert.equal(pushes(restored).length, 0);
+  const restoredNotice = (await rows("SELECT notification_id id FROM app.b038_repair_pushes WHERE version_id=$1", [second.version_id]))[0].id;
+  await assertSuppressed(restoredNotice);
   // Staff/admins and non-designated owners never receive approval pushes.
   assert.equal(await n("SELECT count(*) n FROM app.b038_repair_pushes WHERE persona='owner' AND recipient_contact_id<>$1", [ownerContact]), 0);
 });
 
-test("emergency owner notice omits reason and photos; superseded approvals close without LINE or Email", async () => {
+test("F14 emergency owner and stale approval claims close without LINE or Email", async () => {
   const v = await submit(ownerTicket);
   const e = await emergency(v.version_id);
   assert.equal(e.status, "recorded");
   const t = transport(); await run(t);
-  // The request is superseded by the emergency authorization; only the emergency notice is sent.
-  const texts = pushes(t).map(p => p.messages[0].text);
-  assert.deepEqual(texts, [`緊急修繕通知：報修單 #2001 已依緊急例外安排處理。請登入查看詳情：https://liff.line.me/${OWNER_LIFF}?org=${ORG_ID}`]);
+  // The request is superseded by the emergency authorization; the emergency event is in-app only.
+  assert.equal(pushes(t).length, 0);
+  await assertSuppressed(await only("emergency_owner_notice"));
   for (const secret of ["EMERGENCY-REASON", "PHOTO-SECRET", "water", e.photoId]) assert.equal(JSON.stringify(pushes(t)).includes(secret), false);
   assert.equal(await n("SELECT count(*) n FROM app.b038_repair_pushes WHERE source_kind='approval_requested'"), 0);
   // A queued request that becomes stale before dispatch closes as superseded with no delivery.
@@ -271,51 +281,48 @@ test("emergency owner notice omits reason and photos; superseded approvals close
   const stale = transport(); await run(stale);
   assert.equal(pushes(stale).filter(p => p.messages[0].text.includes("待您決定")).length, 0);
   const id = (await rows("SELECT notification_id::text id,outcome,reason FROM app.b038_repair_pushes WHERE version_id=$1 AND source_kind='approval_requested'", [v2.version_id]))[0];
-  assert.equal(id.outcome, "superseded"); assert.equal(id.reason, "repair_superseded");
-  assert.deepEqual(await deliveries(id.id), []);
+  await assertSuppressed(id.id);
 });
 
-test("event replay and version change: dedupe blocks same-version duplicates, new versions still notify", async () => {
+test("F14 event replay: approved tenant progress dedupes and new owner versions suppress", async () => {
   await saveRepairRecord(admin, ticket, repair("in_progress"));
   const v1 = await submit(ownerTicket);
   const t = transport();
   await run(t); await run(t); await run(t);
-  assert.equal(pushes(t).length, 2);
+  assert.equal(pushes(t).length, 1);
   assert.equal(await svc(null, async c => (await c.query("SELECT app.b038_repair_enqueue($1) n", [ORG_ID])).rows[0].n), 0);
   // Replaying a settled claim (e.g. a crashed worker re-queues it) never pushes the same version twice.
   await db.query("UPDATE app.b038_repair_pushes SET state='queued',outcome=NULL,reason=NULL,completed_at=NULL");
   const replay = transport(); const replayed = await run(replay);
   assert.equal(pushes(replay).length, 0);
-  assert.deepEqual(replayed.results.map(r => r.status), ["accepted", "accepted"]);
-  assert.deepEqual(await n("SELECT pushed_count n FROM line_push_usage WHERE line_channel_id=$1", [channel]), 2);
+  assert.deepEqual(replayed.results.map(r => r.status), ["suppressed", "accepted"]);
+  assert.deepEqual(await n("SELECT pushed_count n FROM line_push_usage WHERE line_channel_id=$1", [channel]), 1);
   // New tenant status version and a new reminder event each notify once.
   await saveRepairRecord(admin, ticket, repair("on_hold"));
   assert.equal((await svc(null, async c => (await c.query("SELECT app.b013_emit_reminder($1,$2,now()+interval '25 hours') r", [ORG_ID, v1.version_id])).rows[0].r)).status, "recorded");
   const next = transport(); await run(next); await run(next);
   assert.deepEqual(pushes(next).map(p => p.messages[0].text).sort(), [
     `修繕進度更新：報修單 #1001 目前為「暫停」。請登入查看詳情：https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`,
-    `提醒：報修單 #2001 的修繕估價（第 1 版）仍待您決定。請登入查看：https://liff.line.me/${OWNER_LIFF}?org=${ORG_ID}`,
   ].sort());
   // A new estimate version is a new event; the superseded v1 request is never re-sent.
   const v2 = await submit(ownerTicket, v1.version_id);
   const version = transport(); await run(version); await run(version);
-  assert.deepEqual(pushes(version).map(p => p.messages[0].text),
-    [`修繕估價待您決定：報修單 #2001（第 2 版估價）。請登入查看並決定：https://liff.line.me/${OWNER_LIFF}?org=${ORG_ID}`]);
+  assert.equal(pushes(version).length, 0);
   assert.equal(await n("SELECT count(*) n FROM app.b038_repair_pushes WHERE version_id=$1", [v2.version_id]), 1);
   assert.equal(await n("SELECT count(*) n FROM notifications WHERE event_type='b038_repair'"), 5);
   assert.equal(await n("SELECT count(DISTINCT claim_id) n FROM app.b038_repair_pushes"), 5);
-  assert.equal(await n("SELECT pushed_count n FROM line_push_usage WHERE line_channel_id=$1", [channel]), 5);
+  assert.equal(await n("SELECT pushed_count n FROM line_push_usage WHERE line_channel_id=$1", [channel]), 2);
 });
 
-test("reminder for the current undecided version notifies once", async () => {
+test("F14 reminder for the current undecided version is suppressed once", async () => {
   const v1 = await submit(ownerTicket);
   const first = transport(); await run(first);
-  assert.equal(pushes(first).length, 1);
+  assert.equal(pushes(first).length, 0);
   await svc(null, c => c.query("SELECT app.b013_emit_reminder($1,$2,now()+interval '25 hours')", [ORG_ID, v1.version_id]));
   await svc(null, c => c.query("SELECT app.b013_emit_reminder($1,$2,now()+interval '26 hours')", [ORG_ID, v1.version_id]));
   const t = transport(); await run(t); await run(t);
-  assert.deepEqual(pushes(t).map(p => p.messages[0].text),
-    [`提醒：報修單 #2001 的修繕估價（第 1 版）仍待您決定。請登入查看：https://liff.line.me/${OWNER_LIFF}?org=${ORG_ID}`]);
+  assert.equal(pushes(t).length, 0);
+  await assertSuppressed(await only("approval_reminder_24h"));
 });
 
 test("revoked authority at worker time withholds the payload and records one deduplicated Email fallback", async () => {
@@ -328,8 +335,9 @@ test("revoked authority at worker time withholds the payload and records one ded
   const t = transport(), result = await run(t);
   assert.equal(t.calls.length, 0);
   assert.deepEqual(result.results.map(r => [r.status, r.reason]),
-    [["skipped", "repair_authority_revoked"], ["skipped", "repair_authority_revoked"]]);
-  for (const kind of ["approval_requested", "ticket_status"]) {
+    [["suppressed", FIRST_RELEASE_LINE_DENIED], ["skipped", "repair_authority_revoked"]]);
+  await assertSuppressed(await only("approval_requested"));
+  for (const kind of ["ticket_status"]) {
     const id = await only(kind);
     assert.deepEqual(await deliveries(id), [
       { channel: "email", status: "queued", error: "repair_authority_revoked", counts_toward_quota: false },
@@ -342,7 +350,7 @@ test("revoked authority at worker time withholds the payload and records one ded
   await db.query("UPDATE app.b038_repair_pushes SET state='queued',outcome=NULL,reason=NULL,completed_at=NULL");
   await run(t);
   assert.equal(t.calls.length, 0);
-  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE channel='email'"), 2);
+  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE channel='email'"), 1);
   assert.equal(await n("SELECT count(*) n FROM app.b033_push_reservations"), 0);
 });
 
@@ -359,12 +367,12 @@ test("quota exhaustion and guard failures withhold the push with deduplicated Em
   assert.equal((await rows("SELECT outcome,reason FROM app.b038_repair_pushes WHERE notification_id=$1", [quota]))[0].reason, "line_quota");
   // Guard not ready and an unresolvable/mismatched recipient both fail closed as line_guard.
   await usage(0);
-  await submit(ownerTicket);
-  const guard = transport(); await run(guard, { env: { LINE_PLATFORM_ENABLED: "true" } });
-  assert.equal(guard.calls.length, 0);
-  assert.equal((await deliveries(await only("approval_requested")))[0].error, "line_guard");
-  targets.set(tenantContact, `U${"9".repeat(32)}`);
   await saveRepairRecord(admin, ticket, repair("on_hold"));
+  const guard = transport(); const guardResult = await run(guard, { env: { LINE_PLATFORM_ENABLED: "true" } });
+  assert.equal(guard.calls.length, 0);
+  assert.equal((await deliveries(guardResult.results[0].notificationId))[0].error, "line_guard");
+  targets.set(tenantContact, `U${"9".repeat(32)}`);
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
   const mismatch = transport(); await run(mismatch);
   assert.equal(mismatch.calls.length, 0);
   assert.equal(await n("SELECT count(*) n FROM deliveries WHERE channel='email' AND error='line_guard'"), 2);
@@ -473,11 +481,12 @@ test("concurrent workers claim each notification once; one push per recipient ve
   const a = transport(), b = transport();
   await Promise.all([run(a), run(b), run(a)]);
   const all = [...pushes(a), ...pushes(b)];
-  assert.equal(all.length, 3);
-  assert.equal(new Set(all.map(p => p.headers["X-Line-Retry-Key"])).size, 3);
-  assert.equal(await n("SELECT count(*) n FROM app.b038_repair_pushes WHERE outcome='accepted'"), 3);
+  assert.equal(all.length, 2);
+  await assertSuppressed(await only("approval_requested"));
+  assert.equal(new Set(all.map(p => p.headers["X-Line-Retry-Key"])).size, 2);
+  assert.equal(await n("SELECT count(*) n FROM app.b038_repair_pushes WHERE outcome='accepted'"), 2);
   assert.deepEqual((await db.query("SELECT pushed_count,reserved_count FROM line_push_usage WHERE line_channel_id=$1", [channel])).rows[0],
-    { pushed_count: 3, reserved_count: 0 });
+    { pushed_count: 2, reserved_count: 0 });
 });
 
 test("provider timeout keeps the same claim and retry key; no duplicate on later acceptance", async () => {
@@ -496,22 +505,20 @@ test("authority revoked between the context check and dispatch: no push, one Ema
   await submit(ownerTicket);
   await saveRepairRecord(admin, ticket, repair("in_progress"));
   const lease = (await db.query("SELECT lease_id FROM maintenance_tickets WHERE id=$1", [ticket])).rows[0].lease_id;
-  const today = await taipeiToday();
   let barrier = 0;
   const t = transport();
-  // Barrier: revoke exactly the authority of the row that already passed the context check.
-  const revoke = async (notification: string) => {
+  // F14 closes the owner claim first. Revoke tenant authority after its context check.
+  const revoke = async () => {
     barrier++;
-    const { persona } = (await db.query("SELECT persona FROM app.b038_repair_pushes WHERE notification_id=$1", [notification])).rows[0];
-    if (persona === "owner") await db.query("UPDATE property_owners SET effective_to=$2::date WHERE id=$1", [ownership, today]);
-    else await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease, tenantContact]);
+    await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease, tenantContact]);
   };
   const result = await runLineRepairPushes(ORG_ID, { transport: t, resolveTarget, env, beforeDispatch: revoke });
-  assert.equal(barrier, 2);
+  assert.equal(barrier, 1);
   assert.equal(t.calls.length, 0);
   assert.deepEqual(result.results.map(r => [r.status, r.reason]),
-    [["skipped", "repair_authority_revoked"], ["skipped", "repair_authority_revoked"]]);
-  for (const kind of ["approval_requested", "ticket_status"]) {
+    [["suppressed", FIRST_RELEASE_LINE_DENIED], ["skipped", "repair_authority_revoked"]]);
+  await assertSuppressed(await only("approval_requested"));
+  for (const kind of ["ticket_status"]) {
     const id = await only(kind);
     assert.deepEqual(await deliveries(id), [
       { channel: "email", status: "queued", error: "repair_authority_revoked", counts_toward_quota: false },
@@ -523,26 +530,23 @@ test("authority revoked between the context check and dispatch: no push, one Ema
   assert.equal(await n("SELECT count(*) n FROM app.b033_push_reservations"), 0);
   await run(t);
   assert.equal(t.calls.length, 0);
-  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE channel='email'"), 2);
+  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE channel='email'"), 1);
 });
 
 test("a stuck row never starves later rows; past the SLA rows close with one deduplicated Email fallback", async () => {
   await saveRepairRecord(admin, ticket, repair("in_progress"));
-  await submit(ownerTicket);
-  const ticket2 = randomUUID();
-  await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,category,priority,status,title,cost_bearer)
-    VALUES($1,$2,2002,$3,'plumbing','normal','open','B038 second','undecided')`, [ticket2, ORG_ID, property]);
-  await submit(ticket2);
+  await saveRepairRecord(admin, ticket, repair("on_hold"));
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
   assert.equal(await svc(null, async c => (await c.query("SELECT app.b038_repair_enqueue($1) n", [ORG_ID])).rows[0].n), 3);
-  await db.query("UPDATE app.b038_repair_pushes SET created_at=created_at-interval '1 minute' WHERE persona='tenant'");
+
   const calls: PushRequest[] = [];
   const stuck = { async push(req: PushRequest): Promise<PushOutcome> {
-    calls.push(req); return { status: req.to === TENANT_TO ? "timeout" : "accepted" };
+    calls.push(req); return { status: calls.length === 1 ? "timeout" : "accepted" };
   } };
   await runLineRepairPushes(ORG_ID, { transport: stuck, resolveTarget, env });
-  assert.deepEqual(calls.map(c => c.to).sort(), [OWNER_TO, OWNER_TO, TENANT_TO].sort());
+  assert.deepEqual(calls.map(c => c.to), [TENANT_TO, TENANT_TO, TENANT_TO]);
   assert.equal(await n("SELECT count(*) n FROM app.b038_repair_pushes WHERE outcome='accepted'"), 2);
-  const tenantRow = await only("ticket_status");
+  const tenantRow = (await rows("SELECT notification_id id FROM app.b038_repair_pushes WHERE claim_id=$1", [calls[0].headers["X-Line-Retry-Key"]]))[0].id;
   assert.equal((await rows("SELECT state FROM app.b038_repair_pushes WHERE notification_id=$1", [tenantRow]))[0].state, "queued");
   // Past the five-minute SLA the uncertain row closes with exactly one possible-duplicate Email.
   await db.query("UPDATE app.b038_repair_pushes SET created_at=now()-interval '6 minutes' WHERE notification_id=$1", [tenantRow]);
@@ -597,7 +601,7 @@ test("re-enable after an OFF gap does not push stale events from the gap", async
   assert.ok(pushes(recent).some(p => p.messages[0].text.includes("「已完成」")));
 });
 
-test("past-SLA close rechecks first: superseded closes silently, revoked uses its reason, current expires to Email", async () => {
+test("F14 past-SLA owner claims suppress before fallback; revoked tenant retains its reason", async () => {
   const v1 = await submit(ownerTicket);
   await saveRepairRecord(admin, ticket, repair("in_progress"));
   const ticket2 = randomUUID();
@@ -610,22 +614,17 @@ test("past-SLA close rechecks first: superseded closes silently, revoked uses it
   await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease, tenantContact]);
   await db.query("UPDATE app.b038_repair_pushes SET created_at=now()-interval '6 minutes'");
   const t = transport(); await run(t);
-  assert.deepEqual(pushes(t).map(p => p.messages[0].text),
-    [`修繕估價待您決定：報修單 #2001（第 2 版估價）。請登入查看並決定：https://liff.line.me/${OWNER_LIFF}?org=${ORG_ID}`]);
+  assert.equal(pushes(t).length, 0);
   const superseded = (await rows("SELECT notification_id::text id,state,outcome,reason FROM app.b038_repair_pushes WHERE version_id=$1", [v1.version_id]))[0];
-  assert.deepEqual({ ...superseded, id: undefined }, { id: undefined, state: "done", outcome: "superseded", reason: "repair_superseded" });
-  assert.deepEqual(await deliveries(superseded.id), []);
-  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1", [superseded.id]), 0);
+  await assertSuppressed(superseded.id);
   const revoked = await only("ticket_status");
   assert.deepEqual((await rows("SELECT outcome,reason FROM app.b038_repair_pushes WHERE notification_id=$1", [revoked]))[0],
     { outcome: "withheld", reason: "repair_authority_revoked" });
   assert.equal((await deliveries(revoked))[0].error, "repair_authority_revoked");
   const expired = (await rows(`SELECT p.notification_id::text id,p.outcome FROM app.b038_repair_pushes p
     JOIN app.b013_estimate_versions v ON v.id=p.version_id WHERE v.ticket_id=$1`, [ticket2]))[0];
-  assert.equal(expired.outcome, "fallback");
-  assert.deepEqual((await deliveries(expired.id)).map(d => [d.channel, d.error]),
-    [["email", "repair_push_expired"], ["line", "repair_push_expired"]]);
-  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE channel='email'"), 2);
+  await assertSuppressed(expired.id);
+  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE channel='email'"), 1);
 });
 
 test("a failing past-SLA row is isolated and backed off; the good row behind it is still processed", async () => {
@@ -638,9 +637,9 @@ test("a failing past-SLA row is isolated and backed off; the good row behind it 
   await db.query(`INSERT INTO app.b033_push_fallbacks(claim_id,org_id,notification_id,line_channel_id,reason,email_claim_id)
     VALUES($1,$2,$3,$4,'line_guard',$5)`, [claim, ORG_ID, other, channel, randomUUID()]);
   await db.query("UPDATE app.b038_repair_pushes SET created_at=now()-interval '6 minutes' WHERE notification_id=$1", [bad]);
-  await submit(ownerTicket);
+  await saveRepairRecord(admin, ticket, repair("on_hold"));
   const t = transport(); await run(t);
-  assert.deepEqual(pushes(t).map(p => p.to), [OWNER_TO]);
+  assert.deepEqual(pushes(t).map(p => p.to), [TENANT_TO]);
   const row = (await rows("SELECT state,outcome,reason,attempts,retry_after>now() backed_off FROM app.b038_repair_pushes WHERE notification_id=$1", [bad]))[0];
   assert.deepEqual(row, { state: "queued", outcome: null, reason: "repair_fallback_error", attempts: 0, backed_off: true });
   assert.deepEqual(await deliveries(bad), []);

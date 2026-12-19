@@ -9,6 +9,7 @@ import { b120Copy, b120Message } from "@/i18n/b120-handoff";
 import { readLineConfig, type LineEnv } from "./config";
 import { handoffTransaction } from "./handoff-policy";
 import { dispatchLinePush } from "./quota";
+import { FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim } from "./first-release-events";
 import type { LineTransport } from "./transport";
 import type { LineRecipientResolver } from "./rent-pushes";
 
@@ -36,13 +37,27 @@ export async function runHandoffPushes(orgId: string, deps: {
  transport: Pick<LineTransport, "push">; resolveRecipient: LineRecipientResolver; env?: LineEnv; limit?: number; timeoutMs?: number; origin?: string;
 }) {
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
- const rows = await transaction(null, async c => (await c.query<{ claim_id: string; recipient_id: string }>(
-  "SELECT * FROM app.b120_pending($1,$2,$3)", [orgId, envV2, deps.limit ?? 25])).rows);
- const results: { claimId: string; status: string }[] = [];
+ const { rows, suppressed } = await transaction(null, async c => {
+  const suppressed = (await c.query<{ claim_id: string }>("SELECT * FROM app.f14_suppress_handoff_queue($1,$2,$3::jsonb)",
+   [orgId, envV2, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows;
+  const rows = (await c.query<{ claim_id: string; recipient_id: string; kind: string; persona: string }>(
+   "SELECT * FROM app.f14_b120_pending($1,$2,$3)", [orgId, envV2, deps.limit ?? 25])).rows;
+  return { rows, suppressed };
+ });
+ const results: { claimId: string; status: string }[] = suppressed.map(row => ({ claimId: row.claim_id, status: "suppressed" }));
  for (const row of rows) {
   try {
+   // Staff handoff Email remains an independent channel; these rows never enter LINE.
+   if (row.persona !== "staff" && !isFirstReleaseLineEvent(row.kind, row.persona)) {
+    await transaction(null, c => suppressFirstReleaseLineClaim(c, orgId, row.claim_id));
+    results.push({ claimId: row.claim_id, status: "suppressed" }); continue;
+   }
    const ctx = await transaction(null, async c => enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2));
+   if (ctx && ctx.persona !== "staff" && !isFirstReleaseLineEvent(ctx.kind, ctx.persona)) {
+    await transaction(null, c => suppressFirstReleaseLineClaim(c, orgId, row.claim_id, ctx.notificationId));
+    results.push({ claimId: row.claim_id, status: "suppressed" }); continue;
+   }
    const content = ctx && handoffContent(ctx);
    if (!ctx || !content) {
     await transaction(null, c => c.query("SELECT app.b120_withhold($1,$2,$3)", [orgId, row.recipient_id, envV2]));
@@ -63,6 +78,11 @@ export async function runHandoffPushes(orgId: string, deps: {
    results.push({ claimId: row.claim_id, status: outcome.status });
   } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
  }
- await transaction(null, c => c.query("SELECT app.b120_expire($1,$2)", [orgId, envV2]));
+ await transaction(null, async c => {
+  const suppressed = (await c.query<{ claim_id: string }>("SELECT * FROM app.f14_suppress_handoff_queue($1,$2,$3::jsonb)",
+   [orgId, envV2, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows;
+  for (const row of suppressed) results.push({ claimId: row.claim_id, status: "suppressed" });
+  await c.query("SELECT app.b120_expire($1,$2)", [orgId, envV2]);
+ });
  return results;
 }

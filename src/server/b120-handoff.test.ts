@@ -21,6 +21,7 @@ const id = "11111111-1111-4111-8111-111111111111";
 const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", contactId: id, claimId: id,
  notificationId: id, channelId: null, linkId: null, liffId: null, email: "synthetic@example.invalid", locale: "zh-TW",
  name: "測試收件人", company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
+const paymentCtx: HandoffContext = { ...ctx, kind: "payment_confirmed", vars: { month: "12", amount: "100" }, destination: "/t/pay?month=2090-12" };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
 
 // The original 20261124 body kept the v3 rollout gate; B120-F1 (20261229090000_b120_f1_bell_center.sql)
@@ -68,7 +69,7 @@ test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect for
 function mockDb(t: TestContext, answer: (sql: string, args: unknown[]) => unknown[]) {
  t.mock.method(Client.prototype, "connect", async () => undefined);
  t.mock.method(Client.prototype, "end", async () => undefined);
- t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: query.includes("app.b129_handoff_labels") ? [{ name: "測試收件人" }] : answer(query, args), rowCount: 1 }));
+ t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: query.includes("app.b129_handoff_labels") ? [{ name: "測試收件人" }] : query.includes("app.f14_email_fallback_scope") ? [{ kind: "payment_confirmed", personas: ["tenant"] }] : answer(query, args), rowCount: 1 }));
  t.mock.method(globalThis, "fetch", () => { throw new Error("B120 unexpected network"); });
 }
 
@@ -83,8 +84,8 @@ for (const env of [{ BRAND_V2: "true", LINE_PLATFORM_ENABLED: "false" }, { BRAND
  test(`PLT-55 AC2 amendment 13: LINE ${env.LINE_PLATFORM_ENABLED}, no link -> direct B028 Email`, async t => {
   let emails = 0;
   mockDb(t, query => {
-   if (query.includes("app.b120_pending")) return [{ claim_id: id, recipient_id: id }];
-   if (query.includes("app.b120_context")) return [{ context: ctx }];
+   if (query.includes("app.f14_b120_pending")) return [{ claim_id: id, recipient_id: id, kind: "payment_confirmed", persona: "tenant" }];
+   if (query.includes("app.b120_context")) return [{ context: { ...ctx, kind: "payment_confirmed", vars: { month: "12", amount: "100" }, destination: "/t/pay" } }];
    if (query.includes("app.b120_email(")) emails++;
    return [];
   });
@@ -97,7 +98,7 @@ for (const result of ["failed", "unknown"] as const) test(`PLT-55 AC6 amendment 
  let claimed = false, started = false;
  mockDb(t, query => {
   if (query.includes("app.b028_delivery_claim")) { if (claimed) return []; claimed = true; return [{ attempt_id: id, token: "synthetic", source_kind: "b120_handoff", source_id: id, recipient_key: "handoff:"+id, attempt: 1 }]; }
-  if (query.includes("app.b120_email_start")) { assert.equal(started, false); started = true; return [{ context: ctx }]; }
+  if (query.includes("app.b120_email_start")) { assert.equal(started, false); started = true; return [{ context: paymentCtx }]; }
   return [];
  });
  let calls = 0;
@@ -253,7 +254,7 @@ test('PLT-55 r2 S3: legacy owner re-entry keeps its path without org or next',as
 test('PLT-55 r2 N1: withheld worker results are closed durably',async t=>{
  let pending=true,closed=0;
  mockDb(t,query=>{
-  if(query.includes('app.b120_pending'))return pending?[{claim_id:id,recipient_id:id}]:[];
+  if(query.includes('app.f14_b120_pending'))return pending?[{claim_id:id,recipient_id:id,kind:'payment_confirmed',persona:'tenant'}]:[];
   if(query.includes('app.b120_context'))return [{context:null}];
   if(query.includes('app.b120_withhold')){pending=false;closed++;}
   return [];
@@ -270,16 +271,16 @@ test('PLT-57 B120 capture has subject, greeting, exact target, shared sentence a
  let claimed=false;
  mockDb(t,query=>{
   if(query.includes('app.b028_delivery_claim')) {if(claimed)return [];claimed=true;return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];}
-  if(query.includes('app.b120_email_start'))return [{context:ctx}];
+  if(query.includes('app.b120_email_start'))return [{context:paymentCtx}];
   return [];
  });
  const email=createCaptureAdapter('email');
  await runDeliveryAttempts(id,email,1,{origin:'https://app.condola.app'});
  assert.equal(email.captures.length,1);
  const mail=email.captures[0].message!;
- assert.equal(mail.subject,'租多啦｜點交紀錄待你查看');
- assert.ok(mail.text.startsWith('測試收件人你好：\n\n測試公司已留下入住點交紀錄，請查看。'));
- assert.ok(mail.html?.includes('https://app.condola.app/t/handover/'));
+ assert.equal(mail.subject,'租多啦｜繳款回報已確認');
+ assert.ok(mail.text.startsWith('測試收件人你好：\n\n測試公司已確認你 12 月的繳款 NT$100。'));
+ assert.ok(mail.html?.includes('https://app.condola.app/t/pay?month=2090-12'));
  assert.ok(mail.text.includes('此信由租多啦代測試公司寄出。'));
 });
 for(const signing of [false,true])test(`PLT-57/AC11 invitation worker pending-signing=${signing} never double sends`,async t=>{

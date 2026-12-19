@@ -123,7 +123,7 @@ async function queued(linkId: string): Promise<LinePush> {
  await db.query("UPDATE app.b033_line_identities SET friend_state=true WHERE id=(SELECT login_identity_id FROM line_account_links WHERE id=$1)", [linkId]);
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [linkId]);
  const notificationId = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-  VALUES($1,$2,'b036_test','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+  VALUES($1,$2,'owner_receipt_confirmation_requested','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
  return { orgId: ORG_ID, notificationId, claimId: randomUUID(), channelId: channel, persona: "owner", to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local fixture" }] };
 }
 

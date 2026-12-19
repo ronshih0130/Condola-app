@@ -553,7 +553,8 @@ async function pushFor(bound: { cid: string; linkId: string }, persona: LinePers
  await db.query("UPDATE app.b033_line_identities SET friend_state=true WHERE id=(SELECT login_identity_id FROM line_account_links WHERE id=$1)", [bound.linkId]);
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [bound.linkId]);
  const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-  VALUES($1,$2,'b033_test','local-test','en') RETURNING id`, [ORG_ID, bound.cid])).rows[0].id;
+  VALUES($1,$2,$3,'local-test','en') RETURNING id`, [ORG_ID, bound.cid,
+  persona === 'vendor' ? 'vendor_time_confirmed' : persona === 'owner' ? 'owner_receipt_confirmation_requested' : 'ticket_status'])).rows[0].id;
  return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
   persona, to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }

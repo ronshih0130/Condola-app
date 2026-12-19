@@ -181,11 +181,11 @@ test("J3 /t /o: event delivery through the captured transport, then quota-full E
  const t = createCapturedLineTransport({ mode: "accepted" });
  const rent = push(await notify(state.tenantContact!,"rent_due",state.lease!),"tenant",subs.tenant);
  assert.deepEqual(await dispatchLinePush(rent,t,pushEnv),{ status: "accepted" });
- const statement = push(await notify(state.ownerContact!,"b039_owner_rehearsal",null),"owner",subs.owner);
+ const statement = push(await notify(state.ownerContact!,"owner_receipt_confirmation_requested",null),"owner",subs.owner);
  assert.deepEqual(await dispatchLinePush(statement,t,pushEnv),{ status: "accepted" });
  assert.deepEqual(pushedTo(t).map(p => [p.to,p.headers["X-Line-Retry-Key"]]),[[subs.tenant,rent.claimId],[subs.owner,statement.claimId]]);
  // Owner portal access is still the owner's own: the tenant's identity cannot drive an owner push.
- const crossed = push(await notify(state.ownerContact!,"b039_owner_rehearsal",null),"owner",subs.tenant);
+ const crossed = push(await notify(state.ownerContact!,"owner_receipt_confirmation_requested",null),"owner",subs.tenant);
  const crossedResult = await dispatchLinePush(crossed,t,pushEnv); assert.equal(crossedResult.status,"skipped"); assert.equal(pushedTo(t).length,2);
  // Fill the shared channel counter: the next rent event skips LINE with line_quota and queues one Email.
  await db.query("UPDATE line_push_usage SET pushed_count=180 WHERE line_channel_id=$1",[channel]);
@@ -193,14 +193,14 @@ test("J3 /t /o: event delivery through the captured transport, then quota-full E
  const blocked = await dispatchLinePush(overdue,t,pushEnv);
  assert.equal(blocked.status,"skipped"); assert.equal("reason" in blocked && blocked.reason,"line_quota"); assert.equal(pushedTo(t).length,2);
  assert.deepEqual(await dispatchLinePush(overdue,t,pushEnv),blocked); // replay is deduplicated
- // Message/postback under full quota still replies through the Reply API only.
+ // F14 message/postback under full quota is recorded without an unapproved reply.
  const replyTransport = createCapturedLineTransport({ mode: "accepted" }), pushes: unknown[] = [];
  const guarded = { reply: replyTransport.reply.bind(replyTransport), push: async (r: unknown) => { pushes.push(r); throw new Error("no push"); } };
  const post = createWebhookPost({ resolveSecret: resolveLocalLineSecret, env: pushEnv, replyMessages: () => [{ type: "text", text: "local ack" }], transport: guarded });
  const raw = JSON.stringify({ destination, events: [{ webhookEventId: randomUUID(), type: "message", timestamp: Date.now(), source: { userId: subs.tenant }, replyToken: "rehearsal-reply" }] });
  await call("webhook message at full quota", post(new Request(`${origin}/api/line/webhook?org=${ORG_ID}&channel=${channel}`,{ method:"POST",
   headers:{ "x-line-signature": createHmac("sha256",hookSecret).update(raw).digest("base64") },body:raw })));
- assert.deepEqual(replyTransport.calls.map(c => c.method),["reply"]); assert.equal(pushes.length,0);
+ assert.deepEqual(replyTransport.calls.map(c => c.method),[]); assert.equal(pushes.length,0);
  const email = createCaptureAdapter("email"); await runDeliveryAttempts(ORG_ID,email,10);
  const captured = email.captures.map(c => [c.sourceKind,c.sourceId]);
  assert.ok(captured.some(([kind,id]) => kind === "line_notification" && id === overdue.notificationId), JSON.stringify(captured));
@@ -251,7 +251,7 @@ test("J1/J5 unlinking: tenant org unlink, owner global revoke and vendor unlink 
  await json("vendor unlink", unlink(req(`/api/line/links/${state.vendorLink}`,{ reason:"user_request" },{ method:"DELETE",session:state.vendorSession }),{ params: Promise.resolve({ id: state.vendorLink! }) }));
  const t = createCapturedLineTransport({ mode: "accepted" });
  const rent = push(await notify(state.tenantContact!,"rent_due",state.lease!),"tenant",subs.tenant);
- const owner = push(await notify(state.ownerContact!,"b039_owner_rehearsal",null),"owner",subs.owner);
+ const owner = push(await notify(state.ownerContact!,"owner_receipt_confirmation_requested",null),"owner",subs.owner);
  for (const request of [rent, owner]) { const r = await dispatchLinePush(request,t,pushEnv); assert.equal(r.status,"skipped"); assert.equal("reason" in r && r.reason,"line_guard"); }
  const job = await newJob(undefined,state.job!.contact); await share(job);
  assert.deepEqual((await dispatchWorker(t)).map(r => [r.kind,r.status,r.reason]),[["assigned","fallback","line_guard"]]);
