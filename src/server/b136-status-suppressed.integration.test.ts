@@ -37,7 +37,7 @@ async function bill(db: Client, org: string): Promise<Bill> {
   return result.rows[0];
 }
 
-async function admit(db: Client, org: string, fixture: Bill, kind: Kind, email: boolean) {
+async function admit(db: Client, org: string, fixture: Bill, kind: Kind, email: boolean, emailStatus: "accepted" | "failed" | "unknown" | "queued" = "accepted") {
   const event = randomUUID();
   const admission = randomUUID();
   const day = kind === "rent_due" ? "2026-06-01" : "2026-06-05";
@@ -54,8 +54,8 @@ async function admit(db: Client, org: string, fixture: Bill, kind: Kind, email: 
   if (email) {
     await db.query(`
       INSERT INTO app.b028_delivery_attempts(org_id,source_kind,source_id,recipient_key,channel,status,attempt,created_at,updated_at)
-      VALUES($1,'b136_rent',$2,$3,'email','accepted',1,$4,$5)
-    `, [org, admission, "tenant:" + fixture.contact, scheduled, "2026-06-02T09:15:00.000Z"]);
+      VALUES($1,'b136_rent',$2,$3,'email',$6,1,$4,$5)
+    `, [org, admission, "tenant:" + fixture.contact, scheduled, "2026-06-02T09:15:00.000Z", emailStatus]);
   }
 }
 
@@ -75,11 +75,11 @@ test("PLT-55 AC11 dated suppression preserves sent and legacy outcomes", async (
   await db.query("RELEASE SAVEPOINT status_read");
   await db.query("UPDATE app.b136_rent_admissions SET suppression_reason='suppressed_by_preference' WHERE org_id=$1 AND invoice_id=$2 AND contact_id=$3", [ORG_ID,local.invoice,local.contact]);
   await asApiRole(db, "service_role");
-  const suppressed = await read("rent_overdue");
-  assert.equal(suppressed?.status, "suppressed_preference");
-  assert.equal(suppressed?.scheduledDate, "2026-06-05");
-  assert.equal(suppressed?.acceptedAt, null);
-  assert.deepEqual(suppressed?.channels, []);
+  const noChannel = await read("rent_overdue");
+  assert.equal(noChannel?.status, "no_channel");
+  assert.equal(noChannel?.scheduledDate, "2026-06-05");
+  assert.equal(noChannel?.acceptedAt, null);
+  assert.deepEqual(noChannel?.channels, []);
   const sent = await read("rent_due");
   assert.equal(sent?.status, "sent");
   assert.equal(sent?.acceptedAt?.toISOString(), "2026-06-02T09:15:00.000Z");
@@ -87,6 +87,53 @@ test("PLT-55 AC11 dated suppression preserves sent and legacy outcomes", async (
   const legacy = await db.query("SELECT * FROM app.b136_status($1,$2,$3,$4)", [ORG_ID,local.invoice,local.contact,"rent_overdue"]);
   assert.deepEqual(legacy.rows, [{line_sent:false,email_sent:false,line_bound:false,email_present:false,pending:false}]);
 }));
+
+for (const emailStatus of ["failed", "unknown", "queued"] as const) {
+  test(`PLT-55 AC11 Email ${emailStatus} while ON then OFF preserves actual outcome`, async () => inTransaction(async db => {
+    const local = await bill(db, ORG_ID);
+    await db.query(`
+      INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
+      VALUES($1,'tenant',$2,true)
+      ON CONFLICT(org_id,persona,contact_id) DO UPDATE SET handoff_action=true
+    `, [ORG_ID, local.contact]);
+    await admit(db, ORG_ID, local, "rent_due", true, emailStatus);
+    await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    if (emailStatus === "queued") {
+      assert.equal((await db.query(`
+        SELECT d.status FROM app.b028_delivery_attempts d
+        JOIN app.b136_rent_admissions a ON a.org_id=d.org_id AND a.id=d.source_id
+        WHERE a.org_id=$1 AND a.invoice_id=$2 AND a.contact_id=$3 AND a.kind='rent_due'
+          AND d.source_kind='b136_rent' AND d.channel='email'
+      `, [ORG_ID, local.invoice, local.contact])).rows[0].status, "queued");
+    } else {
+      await db.query("SAVEPOINT status_read");
+      await asApiRole(db, "service_role");
+      assert.equal((await readB136RentStatusOn(db, ORG_ID, local.invoice, local.contact, "rent_due"))?.status, "not_sent");
+      await db.query("ROLLBACK TO SAVEPOINT status_read");
+      await db.query("RELEASE SAVEPOINT status_read");
+    }
+    // Reproduce the durable changes made by the preference switch: admission
+    // is marked OFF, but only a still-pending attempt receives its own reason.
+    await db.query("UPDATE app.b120_handoff_preferences SET handoff_action=false WHERE org_id=$1 AND persona='tenant' AND contact_id=$2", [ORG_ID, local.contact]);
+    await db.query(`
+      UPDATE app.b136_rent_admissions SET suppression_reason='suppressed_by_preference'
+      WHERE org_id=$1 AND invoice_id=$2 AND contact_id=$3
+    `, [ORG_ID, local.invoice, local.contact]);
+    await db.query(`
+      UPDATE app.b028_delivery_attempts d SET status='failed',suppression_reason='suppressed_by_preference'
+      FROM app.b136_rent_admissions a
+      WHERE a.org_id=$1 AND a.invoice_id=$2 AND a.contact_id=$3
+        AND d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id
+        AND d.status='queued'
+    `, [ORG_ID, local.invoice, local.contact]);
+    await asApiRole(db, "service_role");
+    const outcome = await readB136RentStatusOn(db, ORG_ID, local.invoice, local.contact, "rent_due");
+    assert.equal(outcome?.status, emailStatus === "queued" ? "suppressed_preference" : "not_sent");
+    assert.equal(outcome?.scheduledDate, "2026-06-01");
+    assert.equal(outcome?.acceptedAt, null);
+    assert.deepEqual(outcome?.channels, []);
+  }));
+}
 
 test("PLT-55 AC11 contact switches are exact and staff cannot patch", async () => inTransaction(async db => {
   const local = await bill(db, ORG_ID);

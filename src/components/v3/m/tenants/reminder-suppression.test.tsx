@@ -6,7 +6,7 @@ import { ReminderEvidenceLines, type ReminderEvidence } from "./reminder-evidenc
 import { TenantOverviewView } from "./tenant-overview";
 import { overviewFixture, id } from "./tenant-overview.fixtures";
 
-test("MGT-181 suppressed reminder uses scheduled date and normal tone; failed wins and unsent hides", () => {
+test("MGT-181 suppressed reminder uses scheduled date and normal tone; failed wins and suppression outranks unsent", () => {
   assert.ok(overviewFixture.payments?.state === "ready");
   const month = overviewFixture.payments.months[0];
   const suppressed: ReminderEvidence = {
@@ -31,8 +31,13 @@ test("MGT-181 suppressed reminder uses scheduled date and normal tone; failed wi
   }
   for (const outcome of ["pending", "not_sent"] as const) {
     const unsent = { ...suppressed, invoiceId: "unsent", outcome };
-    assert.equal(show([unsent, suppressed]), "");
-    assert.equal(show([suppressed, unsent]), "");
+    for (const evidence of [[unsent, suppressed], [suppressed, unsent]]) {
+      const html = show(evidence);
+      assert.match(html, /未發送提醒：租客已關閉通知。/);
+      assert.doesNotMatch(html, /v3-wide-danger|已發送提醒/);
+    }
+    assert.equal(show([unsent, sent]), "");
+    assert.equal(show([sent, unsent]), "");
   }
 });
 

@@ -8,12 +8,12 @@ export type ReminderEvidence = Awaited<ReturnType<typeof tenantReminderEvidence>
 type ReminderOutcome = ReminderEvidence["outcome"];
 
 const kinds = ["rent_due", "rent_overdue"] as const;
-// MGT-181 AC3 / G4. No-channel wins; pending or not-sent hides suppression and sent evidence.
+// MGT-181 AC3 / G4. No-channel wins, then preference suppression; pending or not-sent hides sent evidence.
 const outcomeRank: Record<ReminderOutcome, number> = {
   no_channel: 4,
-  pending: 3,
-  not_sent: 3,
-  suppressed_preference: 2,
+  suppressed_preference: 3,
+  pending: 2,
+  not_sent: 2,
   sent: 1,
 };
 
