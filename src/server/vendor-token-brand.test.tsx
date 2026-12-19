@@ -18,7 +18,7 @@ import type { VendorReopenFacts } from "./b097-vendor-close";
 import type { VendorJobPage } from "./vendor-repair";
 import { NotificationCenter, NotificationCenterBusy } from "../components/notification-center";
 import { TokenNotificationSignIn } from "../components/v3/notifications/preferences";
-import type { CenterPage } from "./notification-center";
+import type { CenterAdmission, CenterPage } from "./notification-center";
 import type { VendorTokenBrand } from "./vendor-token-brand";
 
 const requireHere = createRequire(import.meta.url);
@@ -228,66 +228,84 @@ test("server brand reader: org comes only from bearer gateway; exact job/org/tic
   assert.equal(await reader(token, true), null, "re-admission failure does not return stale metadata");
 });
 
-// PLT-55-AC13, CoS 12/19: the B-026 gate must be ON before replacing the token list.
+function tokenNotificationsPage(accountsEnabled: boolean, admission: CenterAdmission = "enabled") {
+  const calls: string[] = [];
+  const items: CenterPage = { items: [{ recipient_id: "recipient-a", kind: "vendor_job_assigned",
+    occurred_at: "2026-12-19T00:00:00Z", read_at: "2026-12-19T01:00:00Z" }], continuation: null };
+  const brandReader = compile(source("src/server/vendor-token-brand.ts"), {
+    "./db": { svc: async (actor: unknown, work: (client: unknown) => unknown) => {
+      assert.equal(actor, null);
+      return work({ query: async (query: string, params: unknown[]) => {
+        if (query.includes("AS property")) {
+          assert.match(query, /AND app\.b026_accounts_enabled\(j\.org_id\)/);
+          assert.deepEqual(params, [rules.hashVendorToken(token), "job-a", "org-a", "ticket-a", false]);
+          calls.push("account gate");
+          return { rows: accountsEnabled ? [context] : [] };
+        }
+        assert.deepEqual(params, [rules.hashVendorToken(token)]);
+        return { rows: [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] };
+      } });
+    } },
+    "./brand-v3": { brandV3EnabledForOrg: async (org: string) => {
+      assert.equal(org, "org-a"); return true;
+    } },
+    "./vendor-repair-rules": rules,
+  });
+  const render = compile(source("src/app/v/[token]/notifications/page.tsx"), {
+    "@/server/vendor-token-brand": brandReader,
+    "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }) },
+    "@/server/repair-rules": { isUuid: () => false },
+    "next/navigation": { notFound: () => { throw new Error("notFound"); } },
+    "@/components/notification-center": { NotificationCenter, NotificationCenterBusy },
+    "@/components/v3/vendor/token-shell": { VendorTokenShell },
+    "@/components/v3/notifications/preferences": { TokenNotificationSignIn },
+    "@/server/notification-center": {
+      centerVendorAdmission: async (value: string) => {
+        assert.equal(value, token); calls.push("center admission"); return admission;
+      },
+      centerVendorItems: async (value: string, mark: unknown, cursor: unknown) => {
+        assert.equal(value, token); assert.equal(mark, null); assert.equal(cursor, undefined);
+        calls.push("legacy items"); return items;
+      },
+    },
+  }).default as (props: { params: Promise<{ token: string }>; searchParams: Promise<object> }) => Promise<React.ReactNode>;
+  return { calls, items, html: async () => renderToStaticMarkup(await render({ params: Promise.resolve({ token }), searchParams: Promise.resolve({}) })) };
+}
+
+// Spec-Change: CoS 2026-12-19, PLT-55-AC13 requires center admission before the B-026-gated prompt.
 for (const accountsEnabled of [true, false]) {
   test(`PLT-55 AC13 brand_v3 ON, vendor accounts ${accountsEnabled ? "ON shows sign-in prompt" : "OFF preserves token notification list"}`, async () => {
-    const calls: string[] = [];
-    const items: CenterPage = { items: [{ recipient_id: "recipient-a", kind: "vendor_job_assigned",
-      occurred_at: "2026-12-19T00:00:00Z", read_at: "2026-12-19T01:00:00Z" }], continuation: null };
-    const brandReader = compile(source("src/server/vendor-token-brand.ts"), {
-      "./db": { svc: async (actor: unknown, work: (client: unknown) => unknown) => {
-        assert.equal(actor, null);
-        return work({ query: async (query: string, params: unknown[]) => {
-          if (query.includes("AS property")) {
-            assert.match(query, /AND app\.b026_accounts_enabled\(j\.org_id\)/);
-            assert.deepEqual(params, [rules.hashVendorToken(token), "job-a", "org-a", "ticket-a", false]);
-            calls.push("account gate");
-            return { rows: accountsEnabled ? [context] : [] };
-          }
-          assert.deepEqual(params, [rules.hashVendorToken(token)]);
-          return { rows: [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] };
-        } });
-      } },
-      "./brand-v3": { brandV3EnabledForOrg: async (org: string) => {
-        assert.equal(org, "org-a"); return true;
-      } },
-      "./vendor-repair-rules": rules,
-    });
-    const render = compile(source("src/app/v/[token]/notifications/page.tsx"), {
-      "@/server/vendor-token-brand": brandReader,
-      "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }) },
-      "@/server/repair-rules": { isUuid: () => false },
-      "next/navigation": { notFound: () => assert.fail("unexpected 404") },
-      "@/components/notification-center": { NotificationCenter, NotificationCenterBusy },
-      "@/components/v3/vendor/token-shell": { VendorTokenShell },
-      "@/components/v3/notifications/preferences": { TokenNotificationSignIn },
-      "@/server/notification-center": {
-        centerVendorAdmission: async (value: string) => {
-          assert.equal(value, token); calls.push("legacy admission"); return "enabled";
-        },
-        centerVendorItems: async (value: string, mark: unknown, cursor: unknown) => {
-          assert.equal(value, token); assert.equal(mark, null); assert.equal(cursor, undefined);
-          calls.push("legacy items"); return items;
-        },
-      },
-    }).default as (props: { params: Promise<{ token: string }>; searchParams: Promise<object> }) => Promise<React.ReactNode>;
-    const html = renderToStaticMarkup(await render({ params: Promise.resolve({ token }), searchParams: Promise.resolve({}) }));
+    const page = tokenNotificationsPage(accountsEnabled);
+    const html = await page.html();
     if (accountsEnabled) {
       assert.match(html, /登入後才能設定通知。/);
       assert.match(html, /href="\/login\?next=%2Fvendor-account%2Fnotifications"/);
       assert.doesNotMatch(html, /data-testid="notification-center"|role="switch"/);
-      assert.deepEqual(calls, ["account gate"]);
+      assert.deepEqual(page.calls, ["center admission", "account gate"]);
     } else {
       assert.equal(html, renderToStaticMarkup(<div style={{maxWidth:560,margin:"24px auto"}}>
-        <NotificationCenter page={items} locale="zh-TW" kind="vendor" />
+        <NotificationCenter page={page.items} locale="zh-TW" kind="vendor" />
       </div>));
       assert.match(html, /維修案件更新/);
       assert.match(html, /已讀/);
       assert.doesNotMatch(html, /登入後才能設定通知。/);
-      assert.deepEqual(calls, ["account gate", "legacy admission", "legacy items"]);
+      assert.deepEqual(page.calls, ["center admission", "account gate", "legacy items"]);
     }
   });
 }
+
+test("PLT-55-AC13 vendor token notifications page 404s while notification_center_v2 is off", async () => {
+  const off = tokenNotificationsPage(true, "disabled");
+  await assert.rejects(off.html(), /^Error: notFound$/);
+  assert.deepEqual(off.calls, ["center admission"]);
+
+  const on = tokenNotificationsPage(true, "enabled");
+  const html = await on.html();
+  assert.match(html, /登入後才能設定通知。/);
+  assert.match(html, /href="\/login\?next=%2Fvendor-account%2Fnotifications"/);
+  assert.doesNotMatch(html, /data-testid="notification-center"|role="switch"/);
+  assert.deepEqual(on.calls, ["center admission", "account gate"]);
+});
 
 test("server brand reader failure falls back to legacy without a new error or fabricated empty list", async () => {
   const reader = compile(source("src/server/vendor-token-brand.ts"), {

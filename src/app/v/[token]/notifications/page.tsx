@@ -16,12 +16,12 @@ export default async function Page({params,searchParams}:{params:Promise<{token:
   if(query.cursor && !isUuid(query.cursor)) notFound();
   const base=`/v/${encodeURIComponent(token)}/notifications`;
   const retryHref=query.cursor ? `${base}?cursor=${encodeURIComponent(query.cursor)}` : base;
-  const brand = await vendorTokenBrand(token, false, true);
-  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly
-    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;
   const admission=await centerVendorAdmission(token);
   if(admission==="busy") return <div style={{maxWidth:560,margin:"24px auto"}}><NotificationCenterBusy locale={prefs.locale} retryHref={retryHref}/></div>;
   if(admission!=="enabled") notFound();
+  const brand = await vendorTokenBrand(token, false, true);
+  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly
+    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;
   let items;
   try {items=await centerVendorItems(token,null,query.cursor);} catch(error) {
     if(error instanceof CenterBusyError) return <div style={{maxWidth:560,margin:"24px auto"}}><NotificationCenterBusy locale={prefs.locale} retryHref={retryHref}/></div>;

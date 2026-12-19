@@ -4,7 +4,7 @@ import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
 export type VendorTokenBrand = { name: string; company: string; property: string; status: string };
 
-/** Called only after loadVendorJob admitted this bearer. No member session or list reader. */
+/** Independently admits the bearer via app.open_vendor_job. No member session or list reader. */
 export async function vendorTokenBrand(token: string, sharingApproved: boolean, requireVendorAccounts = false): Promise<VendorTokenBrand | null> {
   if (!vendorTokenAcceptable(token)) return null;
   try {
