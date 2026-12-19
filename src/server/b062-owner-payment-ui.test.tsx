@@ -26,7 +26,7 @@ new Function("require", "exports", code)((name: string) => {
   return requireHere(name);
 }, exported);
 const Rows = exported.PaymentRows as React.ComponentType<{rows: PaymentRow[]; locale?: "zh-TW" | "en"}>;
-const Drawer = exported.PaymentDrawer as React.ComponentType<{row?: PaymentRow; onClose:()=>void; onDone:()=>void}>;
+const Drawer = exported.PaymentDrawer as React.ComponentType<{row?: PaymentRow; locale?: "zh-TW" | "en"; onClose:()=>void; onDone:()=>void}>;
 const row: PaymentRow = {id:"11111111-1111-4111-8111-111111111111",property:"信義路公寓",amountMinor:"2000000",
   currency:"TWD",paidOn:"2026-12-04",last5:"55102",rejectionVersion:"b".repeat(64),preview:{version:"a".repeat(64),
     plan:[{invoiceId:"1",periodStart:"2026-11-01",amountMinor:"1500000",remainingMinor:"0",status:"paid"},
@@ -60,6 +60,19 @@ test("OWN-38-AC7 history groups confirmation month",()=>{
 test("OWN-38 EN renders proposed month names and records copy", () => {
   assert.match(renderToStaticMarkup(<Rows rows={[row]} locale="en"/>), /November–December rent · NT\$20,000/);
   assert.match(renderToStaticMarkup(<PaymentRecords rows={[]} locale="en"/>), /No payment records yet/);
+});
+
+test("OWN-38 EN renders drawer title, intro and payment record", () => {
+  const html = renderToStaticMarkup(<Drawer row={row} locale="en" onClose={()=>{}} onDone={()=>{}} />);
+  assert.match(html, /<h2[^>]*>Confirm you received this rent<\/h2>/);
+  assert.match(html, /<p>November–December rent of NT\$20,000\. Tap once you&#x27;ve received it\.<\/p>/);
+
+  const records = renderToStaticMarkup(<PaymentRecords locale="en" rows={[{
+    id: row.id, property: row.property, amount_minor: row.amountMinor, currency: row.currency,
+    months: ["2026-11", "2026-12"], actor_role: "owner", actor_name: "林小姐", confirmed_at: "2026-12-09 14:20",
+  }]}/>);
+  assert.match(records, /<b>信義路公寓 · November–December rent · NT\$20,000<\/b>/);
+  assert.match(records, /<p>Confirmed received by Owner 林小姐 on 2026-12-09 14:20<\/p>/);
 });
 
 test("OWN-38-AC4 AC5 AC9 mounted owner drawer decisions and scope", async t => {
