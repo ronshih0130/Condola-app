@@ -313,11 +313,11 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
 /** MGT-181: reminder evidence for the requested tenant's unpaid invoices.
  * R6-TENANT uses the same admission and payment-section reach.
  */
-export async function tenantReminderEvidence(session: Session | null | undefined, contactId: string, invoiceIds: string[]): Promise<TenantReminderEvidence[]> {
+export async function tenantReminderEvidence(session: Session | null | undefined, contactId: string): Promise<TenantReminderEvidence[]> {
   try {
     const admitted = await guardEffectiveSession(session, "stmt.view");
     if (!admitted || !overviewAdmissible(admitted) || !can(admitted, "stmt.view") || !can(admitted, "props.view")) return [];
-    if (!isUuid(contactId) || !invoiceIds.length || !invoiceIds.every(isUuid)) return [];
+    if (!isUuid(contactId)) return [];
     return await tx(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "stmt.view", async () => {
@@ -325,7 +325,7 @@ export async function tenantReminderEvidence(session: Session | null | undefined
         const reach = await reachOf(client, admitted, context.role);
         if (!reach.lease || !reach.payments) return [];
         const { readTenantReminderEvidenceOn } = await import("./b136-tenant-evidence");
-        return readTenantReminderEvidenceOn(client, admitted.orgId, contactId, invoiceIds);
+        return readTenantReminderEvidenceOn(client, admitted.orgId, contactId);
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

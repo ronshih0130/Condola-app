@@ -46,7 +46,7 @@ async function admit(db: Client, org: string, fixture: Bill, kind: Kind, email: 
 
 // MGT-181: real authenticated RLS and service RPC, in a disposable clone.
 // Namespace import and named assertion permit red-on-base on the previous reader.
-test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", async () => {
+test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", async t => {
   assert.equal(typeof reader.tenantReminderEvidence, "function", "RED-B136-TENANT-EVIDENCE");
   const clone = await cloneTestDatabase();
   const db = new Client({ connectionString: clone.url });
@@ -59,15 +59,26 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
     await db.connect();
     const local = await bill(db, ORG_ID);
     const foreign = await bill(db, ORG2_ID);
-    // Isolated unpaid invoice explicitly assigned to the primary contact.
-    const invoice = (await db.query<{ id: string }>(`
-      INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,status)
-      SELECT org_id,property_id,lease_id,$2,$3,currency,'2026-06-01','open'
-      FROM invoices WHERE id=$1 RETURNING id
-    `, [local.invoice, local.contact, randomUUID()])).rows[0].id;
-    local.invoice = invoice;
-    await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
-      VALUES($1,$2,1,'rent','Rent',100000,100000)`, [ORG_ID, invoice]);
+    // Isolated unpaid bills in the previous organization month, with a due date
+    // in the current month so period-based row matching is exercised.
+    async function unpaidInvoice(fixture: Bill, org: string) {
+      const row = (await db.query<{ id: string; month: string }>(`
+        INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,
+          due_date,period_start,period_end,status,source)
+        SELECT i.org_id,i.property_id,i.lease_id,$2,$3,i.currency,
+          date_trunc('month', now() AT TIME ZONE o.timezone)::date,
+          (date_trunc('month', now() AT TIME ZONE o.timezone) - interval '1 month' + interval '1 day')::date,
+          (date_trunc('month', now() AT TIME ZONE o.timezone) - interval '1 day')::date,'open','one_off'
+        FROM invoices i JOIN organizations o ON o.id=i.org_id WHERE i.id=$1
+        RETURNING id,to_char(period_start,'YYYY-MM') AS month
+      `, [fixture.invoice, fixture.contact, randomUUID()])).rows[0];
+      fixture.invoice = row.id;
+      await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+        VALUES($1,$2,1,'rent','Rent',100000,100000)`, [org, row.id]);
+      return row;
+    }
+    const { id: invoice, month } = await unpaidInvoice(local, ORG_ID);
+    await unpaidInvoice(foreign, ORG2_ID);
     const coTenant = (await db.query<{ id: string }>(
       "INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic co-tenant',true) RETURNING id", [ORG_ID])).rows[0].id;
     await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, local.lease, coTenant]);
@@ -95,19 +106,52 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
       (SELECT count(*) FROM public.audit_log) audits`)).rows[0];
     const before = await snapshot();
     const expected = [
-      { invoiceId: invoice, kind: "rent_due", outcome: "sent", acceptedAt: new Date("2026-06-02T09:15:00.000Z"), scheduledDate: "2026-06-01", channels: ["Email"] },
-      { invoiceId: invoice, kind: "rent_overdue", outcome: "no_channel", acceptedAt: null, scheduledDate: "2026-06-05", channels: [] },
+      { invoiceId: invoice, leaseId: local.lease, month, kind: "rent_due", outcome: "sent", acceptedAt: new Date("2026-06-02T09:15:00.000Z"), scheduledDate: "2026-06-01", channels: ["Email"] },
+      { invoiceId: invoice, leaseId: local.lease, month, kind: "rent_overdue", outcome: "no_channel", acceptedAt: null, scheduledDate: "2026-06-05", channels: [] },
     ];
     for (const staff of [admin, manager, accountant]) {
-      assert.deepEqual(await reader.tenantReminderEvidence(staff, local.contact, [invoice]), expected, staff.role);
+      assert.deepEqual(await reader.tenantReminderEvidence(staff, local.contact), expected, staff.role);
     }
-    assert.deepEqual(await reader.tenantReminderEvidence(maintenance, local.contact, [invoice]), [], "P-MNT denied");
-    assert.deepEqual(await reader.tenantReminderEvidence(null, local.contact, [invoice]), [], "unauthenticated denied");
-    assert.deepEqual(await reader.tenantReminderEvidence({ ...admin, sessionId: randomUUID() }, local.contact, [invoice]), [], "invalid session denied");
-    assert.deepEqual(await reader.tenantReminderEvidence(admin, foreign.contact, [foreign.invoice]), [], "other org denied");
-    assert.deepEqual(await reader.tenantReminderEvidence(admin, coTenant, [invoice]), [], "co-tenant of another payer denied");
-    assert.deepEqual(await reader.tenantReminderEvidence(admin, local.contact, [foreign.invoice, invoice]), expected, "only owned invoice survives");
+    assert.deepEqual(await reader.tenantReminderEvidence(maintenance, local.contact), [], "P-MNT denied");
+    assert.deepEqual(await reader.tenantReminderEvidence(null, local.contact), [], "unauthenticated denied");
+    assert.deepEqual(await reader.tenantReminderEvidence({ ...admin, sessionId: randomUUID() }, local.contact), [], "invalid session denied");
+    assert.deepEqual(await reader.tenantReminderEvidence(admin, foreign.contact), [], "other org denied");
+    assert.deepEqual(await reader.tenantReminderEvidence(admin, coTenant), [], "co-tenant of another payer denied");
+    assert.deepEqual(await reader.tenantReminderEvidence(admin, local.contact), expected, "only owned invoice survives");
     assert.deepEqual(await snapshot(), before, "no evidence or audit rows written");
+
+    await t.test("MGT-181 leaseId and month match the 繳款 row", async () => {
+      const overview = await reader.tenantOverview(admin, local.contact, {
+        enabled: async () => true, leaseEnd: async () => false,
+      });
+      assert.equal(overview.state, "ready");
+      if (overview.state !== "ready" || overview.payments?.state !== "ready") {
+        assert.fail("payment rows unavailable");
+      }
+      const row = overview.payments.months.find(item => item.leaseId === local.lease && item.month === month);
+      assert.ok(row);
+      const evidence = await reader.tenantReminderEvidence(admin, local.contact);
+      assert.equal(evidence.length, 2);
+      for (const item of evidence) {
+        assert.equal(item.leaseId, row.leaseId);
+        assert.equal(item.month, row.month);
+      }
+    });
+
+    await t.test("MGT-181 legacy null bill-to invoice is the primary party's only", async () => {
+      await db.query("UPDATE invoices SET bill_to_contact_id=NULL WHERE id=$1", [invoice]);
+      const beforeRead = await snapshot();
+      assert.deepEqual(await reader.tenantReminderEvidence(admin, coTenant), []);
+      assert.deepEqual(await reader.tenantReminderEvidence(admin, local.contact), expected);
+      assert.deepEqual(await snapshot(), beforeRead, "no evidence or audit rows written");
+    });
+
+    await t.test("MGT-181 paid invoice returns no reminder evidence", async () => {
+      await db.query("UPDATE invoices SET status='paid',paid_minor=total_minor WHERE id=$1", [invoice]);
+      const beforeRead = await snapshot();
+      assert.deepEqual(await reader.tenantReminderEvidence(admin, local.contact), []);
+      assert.deepEqual(await snapshot(), beforeRead, "no evidence or audit rows written");
+    });
   } finally {
     loader._resolveFilename = original;
     await db.end();
