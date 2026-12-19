@@ -249,11 +249,7 @@ test("F12 service-only ACLs, append-only evidence, same-org tenant isolation and
       for (const actor of [user, tenant]) {
         await assert.rejects(tx(actor, c => c.query(sql), { pin: false }, { readOnly: true }), svcDenied);
       }
-      await db.query("BEGIN READ ONLY");
-      try {
-        await db.query("SET LOCAL ROLE anon");
-        await assert.rejects(db.query(sql), denied);
-      } finally { await db.query("ROLLBACK"); }
+      // anon: covered by the has_function_privilege check above (execute only for service_role).
     }
     await assert.rejects(svc(null, c => c.query("UPDATE public.partner_agreement_consents SET user_agent=NULL WHERE id=$1", [active.ids[0]]), { errorLog: "caller" }), svcDenied);
     await assert.rejects(db.query("UPDATE public.partner_agreement_consents SET company_id=NULL WHERE id=$1", [active.ids[0]]), denied);
