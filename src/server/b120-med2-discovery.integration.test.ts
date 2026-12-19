@@ -7,7 +7,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { svc } from "./db";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
 import { providerUserHash } from "./line/webhook";
@@ -194,21 +194,35 @@ test("MED2_SKIPPED_ROWS_UNCHANGED", async () => {
   assert.equal(fixture.transport.calls.length, 1, "MED2_SKIPPED_ROWS_UNCHANGED: eligible recipient starved");
 });
 
-async function page(kinds = ["payment_confirmed"], limit = 100) {
-  return svc(null, async c => (await c.query<{claim_id: string; recipient_id: string}>(
-    "SELECT * FROM app.b120_pending_line($1,true,$2,$3)", [ORG_ID,kinds,limit])).rows);
+async function page(kinds = ["payment_confirmed"], limit = 100, org = ORG_ID, activeOrg?: string) {
+  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    await asApiRole(client, "service_role");
+    if (activeOrg) await client.query("SELECT set_config('app.active_org_id',$1,true)", [activeOrg]);
+    const result = await client.query<{claim_id: string; recipient_id: string}>(
+      "SELECT * FROM app.b120_pending_line($1,true,$2,$3)", [org,kinds,limit]);
+    await client.query("COMMIT");
+    return result.rows;
+  } finally { await client.end(); }
 }
 
 test("MED2_CONCURRENT_PAGES_WRAP_AND_LEGACY", async () => {
-  await prepare("payment_confirmed");
-  // Exercise the NULL/non-NULL key boundary as well as the admission/claim tie-breakers.
+  const fixture = await prepare("payment_confirmed");
+  // Attempt times must not move older admissions behind the newer unattempted row.
   await db.query(`UPDATE app.b120_handoff_deliveries d SET attempted_at=now()
-    FROM app.b120_handoff_recipients r WHERE r.org_id=d.org_id AND r.id=d.recipient_id AND r.contact_id=$1`, [rent.contact]);
+    FROM app.b120_handoff_recipients r WHERE r.org_id=d.org_id AND r.id=d.recipient_id AND r.contact_id=$1`, [fixture.skipped]);
   const legacy = (await db.query("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID])).rows;
+  const immutableOrder = (await db.query(`SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d
+    JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+    WHERE d.org_id=$1 AND d.status='pending' AND e.kind='payment_confirmed'
+    ORDER BY e.admitted_at,d.claim_id LIMIT 100`, [ORG_ID])).rows;
   const [a,b] = await Promise.all([page(),page()]);
   assert.deepEqual([a.length,b.length].sort((x,y)=>x-y), [2,100]);
   assert.equal(new Set([...a,...b].map(r => r.claim_id)).size, 102);
-  assert.deepEqual(await page(), legacy, "cursor wraps to the first page");
+  assert.deepEqual(await page(), immutableOrder, "cursor wraps in immutable admission order");
   assert.deepEqual((await db.query("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID])).rows, legacy);
 });
 
@@ -228,11 +242,8 @@ test("MED2_EMPTY_SCOPE_AND_GATEWAY_PRIVILEGES", async () => {
     assert.equal(grants.executable, role === "service_role");
     assert.equal(grants.readable, false);
   }
-  assert.deepEqual((await svc(null, c => c.query("SELECT * FROM app.b120_pending_line($1,true,ARRAY['payment_confirmed'],100)", [ORG2_ID]))).rows, []);
-  assert.deepEqual(await svc(null, async c => {
-    await c.query("SELECT set_config('app.active_org_id',$1,true)", [ORG2_ID]);
-    return (await c.query("SELECT * FROM app.b120_pending_line($1,true,ARRAY['payment_confirmed'],100)", [ORG_ID])).rows;
-  }), []);
+  assert.deepEqual(await page(["payment_confirmed"], 100, ORG2_ID), []);
+  assert.deepEqual(await page(["payment_confirmed"], 100, ORG_ID, ORG2_ID), []);
 });
 
 test("MED2_AUTHORIZATION_REVOKED_AFTER_DISCOVERY", async () => {
@@ -264,6 +275,36 @@ test("MED2_UNKNOWN_AND_REPLAY", async () => {
 });
 
 
+test("MED2_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", async () => {
+  await v3Org();
+  const contactA = await backlog("payment_confirmed", 1);
+  const targetA = await linkContact(contactA, USERS.tenant, "tenant");
+  const targetC = await link();
+  const timeout = createCapturedLineTransport({ mode: "timeout" });
+  const accepted = createCapturedLineTransport({ mode: "accepted" });
+  const resolveRecipient: LineRecipientResolver = async ({contactId}) =>
+    contactId === contactA ? targetA : contactId === rent.contact ? targetC : null;
+  const deps = { env: v3Env, lineOnlyKinds: P01_HANDOFF_KINDS, resolveRecipient,
+    limit: 1, transport: { push: (request: Parameters<typeof timeout.push>[0]) =>
+      request.to === targetA.to ? timeout.push(request) : accepted.push(request) } };
+  for (let i=0; i<2; i++) await runHandoffPushes(ORG_ID, deps);
+  assert.ok(timeout.calls.length >= 1, "A reached the timeout transport");
+  const [deliveryA] = await handoffRows("payment_confirmed");
+  assert.equal(deliveryA.status, "pending");
+  assert.ok(deliveryA.attempted_at);
+
+  await confirmedPayment();
+  for (let i=0; i<3; i++) await runHandoffPushes(ORG_ID, deps);
+  assert.equal(accepted.calls.length, 1, "C must be sent exactly once despite A retrying");
+  const call = accepted.calls[0];
+  assert.ok(call.method === "push");
+  assert.equal(call.request.to, targetC.to);
+  const rows = await handoffRows("payment_confirmed");
+  assert.equal(rows.find(r => r.claim_id === deliveryA.claim_id)?.status, "pending");
+  assert.equal(rows.find(r => r.claim_id !== deliveryA.claim_id)?.status, "sent");
+});
+
+
 test("MED2_SETTLED_REPLAY", async () => {
   await v3Org(); const target = await link(); await confirmedPayment();
   const transport = createCapturedLineTransport({ mode: "accepted" });
@@ -281,8 +322,30 @@ test("MED2_SETTLED_REPLAY", async () => {
 test("MED2_CONCURRENT_RUNNERS_DEDUPE", async () => {
   await v3Org(); const target = await link(); await confirmedPayment();
   const transport = createCapturedLineTransport({ mode: "accepted" });
-  const deps = { env: v3Env, lineOnlyKinds: P01_HANDOFF_KINDS, resolveRecipient: async () => target, transport };
-  await Promise.all([runHandoffPushes(ORG_ID, deps), runHandoffPushes(ORG_ID, deps)]);
+  let entered!: () => void;
+  let release!: () => void;
+  const dispatching = new Promise<void>(resolve => { entered = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const deps = { env: v3Env, lineOnlyKinds: P01_HANDOFF_KINDS, resolveRecipient: async () => target,
+    limit: 1, transport: { async push(request: Parameters<typeof transport.push>[0]) {
+      entered();
+      await released;
+      return transport.push(request);
+    } } };
+  const first = runHandoffPushes(ORG_ID, deps);
+  let second: Awaited<typeof first>;
+  try {
+    await Promise.race([dispatching, first.then(() => { throw new Error("first runner never dispatched"); })]);
+    // The first provider call is in flight, so the second page wraps to the same pending claim.
+    // Use the immediate captured transport for the second runner to expose a duplicate send.
+    second = await runHandoffPushes(ORG_ID, { ...deps, transport });
+    assert.equal(second.length, 1);
+    assert.equal(second[0].status, "busy");
+  } finally {
+    release();
+    await first;
+  }
+  assert.equal(second[0].claimId, (await first)[0].claimId);
   assert.equal(transport.calls.length, 1);
   assert.equal((await handoffRows("payment_confirmed"))[0].status, "sent");
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_reservations WHERE org_id=$1", [ORG_ID])).rows[0].n, 1);

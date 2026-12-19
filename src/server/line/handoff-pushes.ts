@@ -41,8 +41,9 @@ export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirme
  * unprocessed row: other kinds are untouched, and a payer with no LINE recipient stays pending
  * with no B-120 Email, reservation or LINE call. Only a row about to be dispatched commits.
  * No expiry run. A provider failure after dispatch still uses the dispatcher's B-120 fallback.
- * MED2: discovery commits its scoped continuation before inspecting any delivery. Every
- * fetched row is inspected, including unresolved recipients, within the per-run page bound.
+ * MED2: discovery rotates through authorized pending rows of the requested kinds using immutable
+ * admission/claim keys. It commits the cursor before inspecting LINE binding and resolving
+ * each recipient within the per-run page bound.
  */
 async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: ReadonlySet<string>) {
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";

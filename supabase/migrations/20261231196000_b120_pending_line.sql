@@ -1,10 +1,10 @@
--- Gate 4B / MED2: independent continuation for scoped LINE discovery.
+-- Gate 4B / MED2: rotate discovery through authorized pending rows of the requested kinds.
+-- LINE binding is checked during context inspection after discovery.
 -- The discovery transaction commits before any context savepoint or provider call.
 CREATE TABLE app.b120_line_cursors (
   org_id uuid NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
   allowed_kinds text[] NOT NULL,
   env_v2 boolean NOT NULL,
-  after_attempted_at timestamptz,
   after_admitted_at timestamptz,
   after_claim_id uuid,
   PRIMARY KEY (org_id, allowed_kinds, env_v2)
@@ -14,7 +14,7 @@ REVOKE ALL ON app.b120_line_cursors FROM PUBLIC, anon, authenticated, service_ro
 
 CREATE FUNCTION app.b120_pending_line(p_org uuid, p_env_v2 boolean, p_allowed_kinds text[], p_limit integer DEFAULT 25)
 RETURNS TABLE(claim_id uuid, recipient_id uuid)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '2s' AS $$
 DECLARE
   kinds text[];
   cursor_row app.b120_line_cursors%ROWTYPE;
@@ -32,23 +32,23 @@ BEGIN
   SELECT * INTO cursor_row FROM app.b120_line_cursors c
   WHERE c.org_id=p_org AND c.allowed_kinds=kinds AND c.env_v2=p_env_v2 FOR UPDATE;
 
+  -- Attempt timestamps change during dispatch; immutable keys let the cursor reach the end and wrap.
   FOR pass IN 1..2 LOOP
     found_page := false;
     FOR item IN
-      SELECT d.claim_id, d.recipient_id, d.attempted_at, e.admitted_at
+      SELECT d.claim_id, d.recipient_id, e.admitted_at
       FROM app.b120_handoff_deliveries d
       JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
       JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
       WHERE d.org_id=p_org AND d.status='pending' AND e.kind=ANY(kinds)
         AND app.b120_authorized(p_org,r.id,p_env_v2)
         AND (cursor_row.after_claim_id IS NULL OR
-          (d.attempted_at IS NOT NULL, coalesce(d.attempted_at, '-infinity'::timestamptz), e.admitted_at, d.claim_id) >
-          (cursor_row.after_attempted_at IS NOT NULL, coalesce(cursor_row.after_attempted_at, '-infinity'::timestamptz), cursor_row.after_admitted_at, cursor_row.after_claim_id))
-      ORDER BY d.attempted_at IS NOT NULL, coalesce(d.attempted_at, '-infinity'::timestamptz), e.admitted_at, d.claim_id
+          (e.admitted_at, d.claim_id) >
+          (cursor_row.after_admitted_at, cursor_row.after_claim_id))
+      ORDER BY e.admitted_at, d.claim_id
       LIMIT page_size
     LOOP
       found_page := true;
-      cursor_row.after_attempted_at := item.attempted_at;
       cursor_row.after_admitted_at := item.admitted_at;
       cursor_row.after_claim_id := item.claim_id;
       claim_id := item.claim_id;
@@ -57,13 +57,11 @@ BEGIN
     END LOOP;
     EXIT WHEN found_page OR cursor_row.after_claim_id IS NULL;
     -- End of cycle: reconsider skipped rows from the start, even on a one-row queue.
-    cursor_row.after_attempted_at := NULL;
     cursor_row.after_admitted_at := NULL;
     cursor_row.after_claim_id := NULL;
   END LOOP;
 
   UPDATE app.b120_line_cursors c SET
-    after_attempted_at=cursor_row.after_attempted_at,
     after_admitted_at=cursor_row.after_admitted_at,
     after_claim_id=cursor_row.after_claim_id
   WHERE c.org_id=p_org AND c.allowed_kinds=kinds AND c.env_v2=p_env_v2;
