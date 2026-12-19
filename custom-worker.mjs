@@ -30,10 +30,19 @@ const worker = {
         console.warn("cron reminders skipped: CRON_SECRET missing");
         return;
       }
-      ctx.waitUntil(handler.fetch(siteRequest(env, "/api/cron/reminders"), env, ctx));
+      // Reminders finish first; the B-137 LINE push only starts afterwards, so it
+      // can never cost the reminders their CPU time or stop them.
       ctx.waitUntil((async () => {
-        const response = await handler.fetch(siteRequest(env, "/api/cron/line-push?task=line-push"), env, ctx);
-        if (!response.ok) throw new Error("LINE push cron failed");
+        try {
+          await handler.fetch(siteRequest(env, "/api/cron/reminders"), env, ctx);
+        } finally {
+          try {
+            const response = await handler.fetch(siteRequest(env, "/api/cron/line-push?task=line-push"), env, ctx);
+            if (!response.ok) console.error("cron line-push failed", { status: response.status });
+          } catch {
+            console.error("cron line-push failed");
+          }
+        }
       })());
       return;
     }

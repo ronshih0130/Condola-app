@@ -73,6 +73,11 @@ test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs 
   const http = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP"); });
   assert.equal((await POST(request())).status, 401);
   assert.equal((await POST(request(randomBytes(32).toString("hex")))).status, 401);
+  const configured = process.env.CRON_SECRET;
+  delete process.env.CRON_SECRET; // unset server secret: no header and an empty header both fail closed
+  assert.equal((await POST(request())).status, 401);
+  assert.equal((await POST(request(""))).status, 401);
+  process.env.CRON_SECRET = configured;
   process.env.DEMO_MODE = "true";
   assert.equal((await POST(request("demo-cron"))).status, 401);
   process.env.DEMO_MODE = "false";

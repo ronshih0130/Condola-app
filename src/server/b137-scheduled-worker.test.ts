@@ -37,3 +37,34 @@ test("B137_SCHEDULED_TICK: existing reminder tick posts LINE task with cron auth
   assert.deepEqual(await tick("0 1 * * *", { ...env, CRON_SECRET: "" }), []);
   assert.deepEqual(await tick("0 19 * * *", { ...env, CRON_SECRET: "" }), []);
 });
+
+test("B137_SCHEDULED_ORDER: reminders finish before the LINE push starts, and a failing LINE push or reminder never blocks the other", async () => {
+  const events: string[] = [];
+  let lineFails = false;
+  let remindersFail = false;
+  const worker = workerWithFetch(async request => {
+    const path = new URL(request.url).pathname;
+    events.push(`start ${path}`);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    events.push(`end ${path}`);
+    if (path === "/api/cron/reminders" && remindersFail) throw new Error("reminders down");
+    if (path === "/api/cron/line-push" && lineFails) return new Response("", { status: 500 });
+    return Response.json({ disabled: true });
+  });
+  const env = { CONDOLA_SITE_URL: "https://example.invalid", CRON_SECRET: "synthetic-cron-test", B137_LINE_PUSH_ENABLED: "false" };
+  async function tick() {
+    events.length = 0;
+    const work: Promise<unknown>[] = [];
+    await worker.scheduled({ cron: "0 1 * * *" }, env, { waitUntil: promise => work.push(promise) });
+    const settled = await Promise.allSettled(work);
+    return { events: events.slice(), rejected: settled.filter(result => result.status === "rejected").length };
+  }
+  const order = ["start /api/cron/reminders", "end /api/cron/reminders", "start /api/cron/line-push", "end /api/cron/line-push"];
+  assert.deepEqual(await tick(), { events: order, rejected: 0 });
+  lineFails = true;
+  assert.deepEqual(await tick(), { events: order, rejected: 0 });
+  lineFails = false;
+  remindersFail = true;
+  const failed = await tick();
+  assert.deepEqual(failed.events, order);
+});
