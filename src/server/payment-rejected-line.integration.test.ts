@@ -68,11 +68,16 @@ for (const result of ["rejected", "confirmed"] as const) {
   {bound:true,locale:"zh-TW",coBound:false},
   {bound:false,locale:"zh-TW",coBound:false},
   {bound:true,locale:"en",coBound:false},
+  {bound:false,locale:"en",coBound:false},
   {bound:true,locale:"zh-TW",coBound:true},
- ]) test(`TEN-53 payment ${result}${locale==="en"?" (en)":""}: ${bound ? "one payer LINE" : "one fallback Email"}, one bell, no ${coBound?"LINE-bound ":""}co-tenant delivery`, async () => {
+ ]) test(`TEN-53 payment ${result}${locale==="en"?" (en)":""}: ${bound ? "one payer LINE" : locale==="en" ? "withheld, no LINE or Email" : "one fallback Email"}, one bell, no ${coBound?"LINE-bound ":""}co-tenant delivery`, async () => {
   for (const key of ["payment_results_v2", "notification_events_v2", "line_rent_push"]) await flag(key);
   await db.query("UPDATE contacts SET locale=$2 WHERE id=$1",[contact,locale]);
   if (!bound) await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,contact]);
+  if (!bound && locale==="en") {
+   for (const key of ["line_platform","line_push","line_tenant_portal"]) await flag(key);
+   assert.equal((await db.query("SELECT email FROM contacts WHERE id=$1",[contact])).rows[0].email,"synthetic@example.invalid");
+  }
   const payerTarget = bound ? await linked() : async () => null;
   const company = (await db.query("SELECT name FROM organizations WHERE id=$1",[ORG_ID])).rows[0].name;
   const co = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1",[ORG_ID,USERS.tenant2])).rows[0].id;
@@ -110,7 +115,14 @@ for (const result of ["rejected", "confirmed"] as const) {
   }
   const pushes = line.calls.filter(c=>c.method==="push");
   assert.equal(pushes.length,bound?1:0);
-  assert.equal(email.captures.length,bound?0:1);
+  assert.equal(email.captures.length,bound||locale==="en"?0:1);
+  if (!bound && locale==="en") {
+   assert.deepEqual((await db.query(`SELECT d.status,d.email_attempt_id FROM app.b120_handoff_deliveries d
+    JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+    WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind=$3`,[ORG_ID,payment,kind])).rows,
+    [{status:"withheld",email_attempt_id:null}]);
+  }
   const actualPeriod = result==="rejected"
    ? (await db.query("SELECT to_char(i.period_start,'YYYY-MM') AS month FROM payments p JOIN invoices i ON i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id WHERE p.id=$1",[payment])).rows[0].month
    : (await db.query("SELECT to_char(min(i.period_start),'YYYY-MM') AS month FROM payment_allocations a JOIN invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id WHERE a.payment_id=$1",[payment])).rows[0].month;
@@ -119,10 +131,17 @@ for (const result of ["rejected", "confirmed"] as const) {
   if (bound) {
    const monthName = new Intl.DateTimeFormat("en", {month:"long",timeZone:"UTC"}).format(new Date(Date.UTC(2000,month-1,1)));
    const english = result==="rejected" ? `${company} couldn't confirm your payment report for ${monthName}. Please check the reason.` : `${company} has confirmed your ${monthName} payment of NT$10.`;
-   assert.equal(pushes[0].request.messages[0].text.split("\n")[0],locale==="en"?english:expected);
+   if (locale==="en") {
+    // Line 2 ("開啟租多啦" CTA) has no approved EN copy yet (pending Design), so it is not asserted in EN.
+    assert.equal(pushes[0].request.messages[0].text.split("\n")[0],english);
+   } else {
+    const next = `/t/pay?lease=${lease}&payment=${payment}&month=${actualPeriod}`;
+    const url = `https://liff.line.me/b120-test-tenant?${new URLSearchParams({org:ORG_ID,next})}`;
+    assert.equal(pushes[0].request.messages[0].text,`${expected}\n開啟租多啦\n${url}`);
+   }
    assert.equal(pushes[0].request.to,(await payerTarget())?.to);
   }
-  else assert.ok(email.captures[0].message?.text.includes(expected));
+  else if (locale==="zh-TW") assert.ok(email.captures[0].message?.text.includes(expected));
   const bells = (await db.query("SELECT r.contact_id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences o ON o.org_id=e.org_id AND o.id=e.neutral_source_id WHERE e.org_id=$1 AND o.payment_id=$2 AND e.kind=$3",[ORG_ID,payment,kind])).rows;
   assert.deepEqual(bells,[{contact_id:contact}]);
  });

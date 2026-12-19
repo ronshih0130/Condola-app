@@ -287,6 +287,8 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection sends
       const to = 'U'+randomBytes(16).toString("hex"), identityPepper = "local-mgt169-bell";
       const identity = (await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state) VALUES($1,$2,$3,'tenant',true) RETURNING id",[channel.id,providerUserHash(channel.line_provider_id,to,identityPepper),f.payer.s.userId])).rows[0].id;
       await db.query("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','tenant')",[ORG_ID,f.payer.contact,channel.id,identity]);
+      const priorRecipients = (await db.query<{ id: string }>("SELECT id::text FROM app.b120_handoff_recipients")).rows.map(r => r.id);
+      const priorDeliveries = (await db.query<{ id: string }>("SELECT id::text FROM public.deliveries")).rows.map(r => r.id);
       const before = await fingerprint();
       assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Synthetic" }, { bell: withBell }), { ok: true });
       const after = await fingerprint();
@@ -319,6 +321,14 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection sends
         return { to, identityPepper };
       });
       assert.deepEqual(spies, { ...drained, line: drained.line + 1, resolved: drained.resolved + 1 }, "exactly one B-120 LINE push and no other delivery, resolver, email, or network call");
+      const recipients = (await db.query(`SELECT org_id::text,persona,contact_id::text,principal_id::text
+        FROM app.b120_handoff_recipients WHERE NOT (id = ANY($1::uuid[]))`, [priorRecipients])).rows;
+      assert.deepEqual(recipients, [{ org_id: ORG_ID, persona: "tenant", contact_id: f.payer.contact, principal_id: f.payer.s.userId }],
+        "all new B-120 recipient rows belong to the payer");
+      const deliveries = (await db.query(`SELECT org_id::text,channel,recipient_contact_id::text
+        FROM public.deliveries WHERE NOT (id = ANY($1::uuid[]))`, [priorDeliveries])).rows;
+      assert.deepEqual(deliveries, [{ org_id: ORG_ID, channel: "line", recipient_contact_id: f.payer.contact }],
+        "all new public deliveries are LINE for the payer");
       const sent = (await db.query(`SELECT r.contact_id::text,d.status FROM app.b120_handoff_events e
         JOIN app.b120_handoff_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
         JOIN app.b120_handoff_deliveries d ON d.org_id=r.org_id AND d.recipient_id=r.id
