@@ -8,6 +8,7 @@ import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantPayV3 } from "../components/v3/tenant/pay";
+import { brandV3TenantHomeCopy } from "../i18n/lanes/brand-v3-tenant-home";
 import { tenantPayView } from "./b090-tenant-pay";
 import { changeTenantReport } from "./b117-report-change";
 import * as paymentContext from "./b062-owner-payment-context";
@@ -126,7 +127,12 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     const html = renderToStaticMarkup(React.createElement(TenantPayV3,{
       view,locale:"zh-TW",place:"Synthetic OWN-38",company:"Synthetic",brand:"v3"
     }));
-    assert.match(html,/data-testid="tenant-pay-status"[^>]*>[\s\S]*?已繳<\/span>/);
+    // Spec-Change: OWN-38-AC6 — RT-PAY paid markup on main (644d7521)
+    assert.ok(view.pay.headline.kind === "paid");
+    const copy = brandV3TenantHomeCopy("zh-TW");
+    const paidLead = copy.paid.replace("{month}", copy.month(view.pay.headline.month));
+    assert.match(html, /<section[^>]*data-testid="tenant-pay-v3"[^>]*data-headline="paid"[^>]*>/);
+    assert.ok(html.includes(`<h1 class="t-pay-lead">${paidLead}</h1>`), "RT-PAY displays the paid lead sentence");
     assert.doesNotMatch(html,/data-testid="tenant-pay-report"/);
   });
 
