@@ -113,3 +113,15 @@ The removable entries retain their December 31 expiry. Three separate entries al
 The existing owner_home_v1 registry assertion in src/server/b062-owner-overview.test.tsx was updated to match this approved renewal. Spec-Change: ops/flags.yaml (owner_home_v1 expiry only).
 
 Static inspection only. No typecheck, lint or tests run, per request.
+
+## Earlier expiries renewed in the same PR (CoS 12/19)
+
+These were builder-set dates, not Ron decision deadlines, and expiring a flag that is ON in prod would break a live feature. Only the date moves; owners and activation scope (Ron's 4 internal orgs only) are unchanged.
+
+| Flag | Old expiry | New expiry | Evidence |
+|---|---|---|---|
+| `unit_line_invite` | 2026-12-10 | 2027-03-31 | ON in prod for the 4 internal orgs since the 11/10 B-040 release (hub BUILD-ORDER:125) |
+| `pricing_interim` | 2026-12-10 | 2027-03-31 | Shipped B-045 pricing page (Ron 11/10 「定價 mockup 核准」) |
+| `tenant_intent` | 2026-12-26 | 2027-03-31 | Written as "subject to renewal" (hub b089 DESIGN-r3:199) |
+
+Totals: 90 + 3 extended, 2 removable (unchanged).

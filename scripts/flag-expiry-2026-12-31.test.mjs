@@ -12,13 +12,10 @@ test("December 31 flag renewal leaves exactly the documented removal candidates 
   const entries = Object.entries(doc.flags);
   const now = Date.parse("2027-01-02T00:00:00Z");
   const removable = ["today_dash_msg_reply_parties", "unit_qr_signup"];
-  // These three registry entries expire before the December 31 cohort.
-  const earlierExpiries = ["pricing_interim", "tenant_intent", "unit_line_invite"];
-  const earlierNames = new Set(earlierExpiries);
-
+  // pricing_interim, unit_line_invite (12/10) and tenant_intent (12/26) were also
+  // renewed to 2027-03-31 (CoS 12/19): they are live or "subject to renewal".
   const { failures } = evaluateFlags(entries, now);
-  assert.deepEqual(failures.sort(), [...removable, ...earlierExpiries].map(name => `${name}: expired`).sort());
-
-  const cohort = entries.filter(([name]) => !earlierNames.has(name));
-  assert.deepEqual(evaluateFlags(cohort, now).failures.sort(), removable.map(name => `${name}: expired`).sort());
+  assert.deepEqual(failures.sort(), removable.map(name => `${name}: expired`).sort());
+  // Today (before Dec 31) nothing has expired.
+  assert.deepEqual(evaluateFlags(entries, Date.parse("2026-12-20T00:00:00Z")).failures, []);
 });

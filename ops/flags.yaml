@@ -56,7 +56,7 @@ flags:
 
   tenant_intent:
     owner: Ron
-    expires_at: "2026-12-26T23:59:59-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "MOVE_OUT_NOTICE_ENABLED exactly true; platform_settings.tenant_intent and platform_settings.move_out_notice strict enabled and selected-org allowlists"
@@ -614,7 +614,7 @@ flags:
     activation: "local synthetic tests only (repair ticket photos, mocked storage); staging not activated"
   unit_line_invite:
     owner: PE
-    expires_at: "2026-12-10T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.unit_line_invite enabled must be boolean true and allowed_org_ids must include this organization"
@@ -631,7 +631,7 @@ flags:
 
   pricing_interim:
     owner: PE
-    expires_at: "2026-12-10T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.pricing_interim enabled must be boolean true and allowed_org_ids must include this organization; missing or malformed is OFF"
