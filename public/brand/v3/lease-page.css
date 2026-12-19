@@ -32,7 +32,6 @@ html[data-brand="v2"][data-brand-v3] .v3-lease-row { display:flex; justify-conte
 html[data-brand="v2"][data-brand-v3] .v3-lease-row:first-of-type { border-top:0; }
 html[data-brand="v2"][data-brand-v3] .v3-lease-row dt { color:var(--c-text-2); }
 html[data-brand="v2"][data-brand-v3] .v3-lease-row dd { margin:0; text-align:right; }
-html[data-brand="v2"][data-brand-v3] .v3-lease-chip { display:inline-flex; align-items:center; margin-left:8px; padding:0 8px; font-size:13px; color:var(--c-text-2); border:1px solid var(--c-border); border-radius:999px; }
 html[data-brand="v2"][data-brand-v3] .v3-lease-text { display:inline-flex; align-items:center; min-height:44px; font-size:15px; font-weight:500; color:var(--c-brand-ink); text-decoration:underline; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-lease-note,.v3-lease-empty) { margin:0; color:var(--c-text-2); }
 /* AC4 繳款: month (link) | amount due | status word; the part-paid line under it, right aligned. */

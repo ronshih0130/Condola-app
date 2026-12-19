@@ -75,7 +75,7 @@ export function Mgt180TenantsCard({ tenants, joined, phones }: { tenants: Mgt180
     <h2 id="mgt180-tenants-title">{tenantsCopy(L).title}</h2>
     {tenants.map(tenant => <div className="v3-lease-row" key={tenant.contactId} data-contact={tenant.contactId}>
       <span><Link href={`/m/tenants/${encodeURIComponent(tenant.contactId)}`}>{displaySampleName(tenant.name)}</Link>
-        {joined && <span className="v3-lease-chip" data-joined={joined.has(tenant.contactId)}>{joined.has(tenant.contactId) ? e.joined : e.notJoined}</span>}</span>
+        {joined && <ManagerStatusTag status={joined.has(tenant.contactId) ? "已加入" : "未加入"}>{joined.has(tenant.contactId) ? e.joined : e.notJoined}</ManagerStatusTag>}</span>
       {phones && <span className="num" data-testid="mgt180-phone">{tenant.phone?.replace(/^\+886(9\d{2})(\d{3})(\d{3})$/, "0$1-$2-$3") || "—"}</span>}
     </div>)}
   </section>;

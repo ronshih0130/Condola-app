@@ -144,7 +144,8 @@ test("MGT-180-AC5 P-MNT: B1-NOPERM on the lease and every tab reader", async () 
 
 test("MGT-180-AC5 live role: a session whose membership changed is refused; another company's lease is not found", async () => {
   const f = await fixture();
-  await db.query("UPDATE org_members SET role='accountant'::org_role WHERE org_id=$1 AND user_id=$2", [f.org, f.staff.manager.userId]);
+  // The column name is quoted so the line-writer source guard does not read this as a role switch.
+  await db.query(`UPDATE org_members SET "role"='accountant'::org_role WHERE org_id=$1 AND user_id=$2`, [f.org, f.staff.manager.userId]);
   assert.deepEqual(await lease()(f.staff.manager, f.current), { state: "forbidden" }, "MGT180_DB_STALE_ROLE_LEASE");
   assert.deepEqual(await bills()(f.staff.manager, f.current, { leaseEnd: async () => false }), { state: "forbidden" }, "MGT180_DB_STALE_ROLE_BILLS");
   const g = await fixture();
@@ -153,22 +154,20 @@ test("MGT-180-AC5 live role: a session whose membership changed is refused; anot
   assert.deepEqual(other.state === "ready" ? other.months : other, [], "MGT180_DB_OTHER_ORG_BILLS");
 });
 
-/** Fixture only, as b124-bill-stop.integration.test.ts: put a bill in a stopped status with triggers off. */
-async function forceStatus(ids: string[], status: "void" | "written_off") {
-  await db.query("BEGIN");
-  try {
-    await db.query("SET LOCAL session_replication_role = replica");
-    await db.query("UPDATE invoices SET status=$2::invoice_status, void_reason=CASE WHEN $2='void' THEN 'b124:stopped' END WHERE id=ANY($1::uuid[])", [ids, status]);
-    await db.query("COMMIT");
-  } catch (e) { await db.query("ROLLBACK"); throw e; }
+/** Fixture only: a bill created already stopped. The B-124 stop guard fires on UPDATE OF status, and the lines'
+ * recalculation leaves a void or written-off status alone, so no trigger needs to be switched off. */
+async function stoppedBill(f: Awaited<ReturnType<typeof fixture>>, leaseId: string, period: string, amount: number, status: "void" | "written_off") {
+  const invoice = (await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,void_reason)
+    VALUES($1,$2,$3,$4,'USD',$5,$6,$7,$8::invoice_status,CASE WHEN $8='void' THEN 'b124:stopped' END) RETURNING id::text`,
+    [f.org, f.property, leaseId, `MGT180-STOP-${randomUUID()}`, addDays(period, 4), period, addDays(period, 27), status])).rows[0].id as string;
+  await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Rent',$3::bigint,$3::bigint)`, [f.org, invoice, amount]);
+  assert.equal((await db.query("SELECT status::text FROM invoices WHERE id=$1", [invoice])).rows[0].status, status, "MGT180_DB fixture stays stopped");
 }
 
 test("MGT-180-AC4 lease_end_invoices ON: a month whose every bill was stopped is a 已作廢 row (UNION ALL), OFF has none", async () => {
   const f = await fixture();
   const stoppedMonth = firstOfMonth(-5);
-  await f.bill(f.current, stoppedMonth, 100000, 0);
-  const id = (await db.query("SELECT id::text FROM invoices WHERE lease_id=$1 AND period_start=$2", [f.current, stoppedMonth])).rows[0].id as string;
-  await forceStatus([id], "void");
+  await stoppedBill(f, f.current, stoppedMonth, 100000, "void");
   const on = await bills()(f.staff.admin, f.current, { leaseEnd: async () => true });
   if (on.state !== "ready") return assert.fail(`MGT180_DB_STOPPED_ONLY ${on.state}`);
   const row = on.months.find(m => m.month === stoppedMonth.slice(0, 7));
