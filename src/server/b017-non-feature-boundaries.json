@@ -876,5 +876,15 @@
   "src/server/b062-owner-payment-context.ts#lockOwnerDecision": {
     "reason": "Internal: authenticated exact-collector transaction authorization helper only; request callers guard first and remain scanned through this body.",
     "sha256": "5f485b5590f0ddae25dd2ce233550221fb10da2d1aad68e8542b0069a83911db"
+  },
+  "src/app/api/notifications/preferences/route.ts#GET": {
+    "classification": "portal-self-service",
+    "reason": "PLT-55-AC9/13 account-cookie self-only admission, current consent and existing portal flags; SQL revalidates exact active contact and denies staff, job tokens and arbitrary identity input.",
+    "sha256": "b455d6a92265052f6e557d947a66871669e0238d7fe286766ebbc85e87ead93e"
+  },
+  "src/app/api/notifications/preferences/route.ts#PATCH": {
+    "classification": "portal-self-service",
+    "reason": "PLT-55-AC9/13 account-cookie self-only admission, current consent and existing portal flags; SQL revalidates exact active contact and denies staff, job tokens and arbitrary identity input.",
+    "sha256": "e50156386ace89dcb8bab3c13195c9855adbdd73d597245674a319e8bbb968d9"
   }
 }

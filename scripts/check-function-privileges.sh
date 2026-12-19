@@ -623,13 +623,24 @@ BEGIN
    OR has_table_privilege('anon','app.'||t,'SELECT') OR has_table_privilege('authenticated','app.'||t,'SELECT')
    OR has_table_privilege('service_role','app.'||t,'SELECT') THEN RAISE EXCEPTION 'B120 table ACL/RLS %',t; END IF;
  END LOOP;
+ -- PLT-55 self gateways have three exact signatures, including one private resolver.
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+     WHERE n.nspname='app' AND p.proname LIKE 'b120_self_preferences_%')<>3
+ OR to_regprocedure('app.b120_self_preferences_identity(text,uuid,text)') IS NULL
+ OR to_regprocedure('app.b120_self_preferences_read(text,uuid,text)') IS NULL
+ OR to_regprocedure('app.b120_self_preferences_patch(text,uuid,text,boolean,boolean,uuid)') IS NULL
+ THEN RAISE EXCEPTION 'PLT-55 preference function inventory mismatch'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='app' AND p.proname LIKE 'b120_self_preferences_%'
+   AND (NOT p.prosecdef OR NOT coalesce(p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)))
+ THEN RAISE EXCEPTION 'PLT-55 preference definer configuration mismatch'; END IF;
  FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b120_%' LOOP
   IF f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
    OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
   THEN RAISE EXCEPTION 'B120 function ACL/config %',f.proname; END IF;
   IF has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname=ANY(ARRAY[
-   'b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold']))
+   'b120_notification_allowed','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold']))
   THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
  END LOOP;
 END $b120$;
