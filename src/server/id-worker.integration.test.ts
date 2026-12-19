@@ -98,7 +98,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
   // Event-loop lag beats tell a blocked loop (missing beats, then a big lag) from an await that never resolves.
   const stopBeats = loopLagMonitor(LOOP_BEAT_MS, report, () => clock.current());
   // t.after also covers a failure before the try below (bundle, seed or session asserts).
-  t.after(() => { cancelWatchdog(); stopBeats(); removeOwnLogDir(); });
+  t.after(async () => { cancelWatchdog(); stopBeats(); await removeOwnLogDir(); });
   clock.phase("bundle-check");
   const serverDir = path.join(ROOT, ".open-next/server-functions/default");
   assert.ok(existsSync(path.join(ROOT, ".open-next/worker.js")), "run npm run cf:build before this test");
@@ -247,15 +247,29 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     clock.phase("teardown");
     if (worker && (await withDeadline(worker.stop(), TEARDOWN_STEP_MS)) === "timeout") {
       report(`[id-worker] teardown: worker.stop() still pending after ${TEARDOWN_STEP_MS}ms; continuing`);
+      clock.phase("teardown:stop-timeout");
+    } else {
+      clock.phase("teardown:stop-resolved");
     }
-    clock.phase("teardown:stop-resolved");
-    const config = dirStats(configDir);
-    report(`[id-worker] teardown: configDir ${configDir} files=${config.files} bytes=${config.bytes}${config.error ? ` error=${config.error}` : ""}`);
+    const config = await dirStats(configDir);
+    report(
+      `[id-worker] teardown: configDir ${configDir} files=${config.files} bytes=${config.bytes}` +
+        `${config.truncated ? " truncated" : ""}${config.error ? ` error=${config.error}` : ""}`,
+    );
     // Async delete: a synchronous recursive rm blocks the event loop (no beats, no watchdog) on a busy disk.
-    if ((await withDeadline(rm(configDir, { recursive: true, force: true }), TEARDOWN_STEP_MS)) === "timeout") {
+    // A failed delete is logged, never fails a passing test, and never skips the DB cleanup below.
+    const removed = await withDeadline(
+      rm(configDir, { recursive: true, force: true, maxRetries: 3 }).catch((error: NodeJS.ErrnoException) => {
+        report(`[id-worker] teardown: removing configDir failed: ${error.code ?? "error"}`);
+      }),
+      TEARDOWN_STEP_MS,
+    );
+    if (removed === "timeout") {
       report(`[id-worker] teardown: removing configDir still pending after ${TEARDOWN_STEP_MS}ms; continuing`);
+      clock.phase("teardown:config-timeout");
+    } else {
+      clock.phase("teardown:config-removed");
     }
-    clock.phase("teardown:config-removed");
     await withDb((client) => client.query(`DELETE FROM auth_sessions WHERE token_hash = $1`, [tokenHash])).catch(() => undefined);
     clock.phase("teardown:sessions-deleted");
     await clearLease(lease).catch(() => undefined);

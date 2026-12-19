@@ -148,10 +148,10 @@ test("IDW_DIAG_WRITE_SYNC: whole newline-terminated line to fd 2 across short wr
   assert.doesNotThrow(() => writeLineSync("c", () => { throw Object.assign(new Error("EAGAIN"), { code: "EAGAIN" }); }), "IDW_DIAG_WRITE_SYNC ignores errors");
 });
 
-test("IDW_DIAG_DEADLINE: done in time, timeout when late, rejections pass through, timer unref'd and cleared", async () => {
-  const handles: Array<{ fn: () => void; cleared: boolean; unrefd: boolean }> = [];
+test("IDW_DIAG_DEADLINE: done in time, timeout when late, rejections pass through, late rejection is handled, timer cleared", async () => {
+  const handles: Array<{ fn: () => void; cleared: boolean }> = [];
   const timers = {
-    setTimeout: (fn: () => void) => { const h = { fn, cleared: false, unrefd: false, unref: () => { h.unrefd = true; } }; handles.push(h); return h; },
+    setTimeout: (fn: () => void) => { const h = { fn, cleared: false }; handles.push(h); return h; },
     clearTimeout: (timer: never) => { (timer as { cleared: boolean }).cleared = true; },
   };
   assert.equal(await withDeadline(Promise.resolve(1), 30_000, timers), "done", "IDW_DIAG_DEADLINE done");
@@ -161,18 +161,35 @@ test("IDW_DIAG_DEADLINE: done in time, timeout when late, rejections pass throug
   assert.equal(await late, "timeout", "IDW_DIAG_DEADLINE timeout");
   release();
   await assert.rejects(withDeadline(Promise.reject(new Error("stop failed")), 30_000, timers), /stop failed/, "IDW_DIAG_DEADLINE rejection");
-  assert.ok(handles.every((h) => h.unrefd && h.cleared), "IDW_DIAG_DEADLINE unref + clear");
+  let fail: (error: Error) => void = () => undefined;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const lateFail = withDeadline(new Promise<void>((_, reject) => { fail = reject; }), 30_000, timers);
+    handles[3].fn();
+    assert.equal(await lateFail, "timeout", "IDW_DIAG_DEADLINE late rejection still times out");
+    fail(new Error("late"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, [], "IDW_DIAG_DEADLINE late rejection is not unhandled");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+  assert.ok(handles.every((h) => h.cleared), "IDW_DIAG_DEADLINE timers cleared");
 });
 
-test("IDW_DIAG_DIR_STATS: counts files and bytes recursively; a missing dir reports its error code", () => {
+test("IDW_DIAG_DIR_STATS: async recursive count and bytes; caps entries and time; missing dir reports its code", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "idw-stats-"));
   try {
     mkdirSync(path.join(dir, "a", "b"), { recursive: true });
     writeFileSync(path.join(dir, "one"), "12345");
     writeFileSync(path.join(dir, "a", "b", "two"), "123");
-    assert.deepEqual(dirStats(dir), { files: 2, bytes: 8 }, "IDW_DIAG_DIR_STATS");
+    assert.deepEqual(await dirStats(dir), { files: 2, bytes: 8 }, "IDW_DIAG_DIR_STATS");
+    assert.equal((await dirStats(dir, { maxEntries: 1 })).truncated, true, "IDW_DIAG_DIR_STATS entry cap");
+    let clock = 0;
+    assert.equal((await dirStats(dir, { budgetMs: 5, now: () => (clock += 10) })).truncated, true, "IDW_DIAG_DIR_STATS time cap");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.deepEqual(dirStats(dir), { files: 0, bytes: 0, error: "ENOENT" }, "IDW_DIAG_DIR_STATS missing");
+  assert.deepEqual(await dirStats(dir), { files: 0, bytes: 0, error: "ENOENT" }, "IDW_DIAG_DIR_STATS missing");
 });

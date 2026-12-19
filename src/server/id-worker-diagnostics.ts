@@ -2,7 +2,8 @@
 // Import it BEFORE "wrangler": wrangler fixes its debug-log path when its module first loads, so the
 // WRANGLER_LOG_PATH default below has to be an import side effect (ES imports run before any test code).
 // Nothing here retries or catches assertion failures; it only reports where the time went.
-import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, readdirSync, statSync, writeSync } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -70,13 +71,10 @@ export function wranglerLogTail(lines = 80, where = process.env.WRANGLER_LOG_PAT
 }
 
 /** Removes the log directory this helper chose; leaves a caller-supplied WRANGLER_LOG_PATH alone. */
-export function removeOwnLogDir(): void {
+export async function removeOwnLogDir(): Promise<void> {
   if (process.env.WRANGLER_LOG_PATH !== WRANGLER_LOG_DIR) return;
-  try {
-    rmSync(WRANGLER_LOG_DIR, { recursive: true, force: true });
-  } catch {
-    // cleanup only; never fail a passing test over a temp dir
-  }
+  // Async: a synchronous recursive delete blocks the event loop on a busy disk.
+  await rm(WRANGLER_LOG_DIR, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
 }
 
 /** Logs each phase's elapsed time as `[id-worker] phase <name> <ms>ms`, and remembers the phase in progress. */
@@ -174,41 +172,59 @@ export function loopLagMonitor(
 /**
  * Resolves "done" when `work` settles in time, or "timeout" after `ms` (the work keeps running unobserved).
  * A rejection of `work` is passed through unchanged, so teardown errors still fail the test as before.
- * The timer is unref'd and cleared, so it never keeps the process alive.
+ * The timer is cleared as soon as either side settles.
  */
 export function withDeadline(
   work: Promise<unknown>,
   ms: number,
-  timers: { setTimeout: (fn: () => void, ms: number) => { unref?: () => unknown }; clearTimeout: (timer: never) => void } =
+  timers: { setTimeout: (fn: () => void, ms: number) => unknown; clearTimeout: (timer: never) => void } =
     globalThis as never,
 ): Promise<"done" | "timeout"> {
-  let timer: { unref?: () => unknown } | undefined;
+  let timer: unknown;
+  // Not unref'd: the deadline must keep the loop alive long enough to fire; it is always cleared below.
   const deadline = new Promise<"timeout">((resolve) => {
     timer = timers.setTimeout(() => resolve("timeout"), ms);
-    timer.unref?.();
   });
   return Promise.race([work.then(() => "done" as const), deadline]).finally(() => timers.clearTimeout(timer as never));
 }
 
-/** File count and total bytes under `dir` (lstat walk; links are counted, not followed). Never throws. */
-export function dirStats(dir: string): { files: number; bytes: number; error?: string } {
+/**
+ * File count and total bytes under `dir`, walked asynchronously (lstat; links counted, not followed) so it
+ * never blocks the event loop. Stops early after `maxEntries` entries or `budgetMs` (truncated: true). An entry
+ * that disappears mid-walk is skipped; only an unreadable top-level dir reports `error`. Never throws.
+ */
+export async function dirStats(
+  dir: string,
+  { maxEntries = 50_000, budgetMs = 10_000, now = () => performance.now() } = {},
+): Promise<{ files: number; bytes: number; truncated?: true; error?: string }> {
   let files = 0;
   let bytes = 0;
-  try {
-    const walk = (current: string) => {
-      for (const entry of readdirSync(current, { withFileTypes: true })) {
-        const file = path.join(current, entry.name);
-        if (entry.isDirectory()) {
-          walk(file);
-          continue;
-        }
-        files += 1;
-        bytes += lstatSync(file).size;
+  let seen = 0;
+  const started = now();
+  const pending = [dir];
+  while (pending.length) {
+    const current = pending.pop() as string;
+    let entries;
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch (error) {
+      if (current === dir) return { files, bytes, error: (error as NodeJS.ErrnoException).code ?? "error" };
+      continue;
+    }
+    for (const entry of entries) {
+      if (++seen > maxEntries || now() - started > budgetMs) return { files, bytes, truncated: true };
+      const file = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        pending.push(file);
+        continue;
       }
-    };
-    walk(dir);
-    return { files, bytes };
-  } catch (error) {
-    return { files, bytes, error: (error as NodeJS.ErrnoException).code ?? "error" };
+      try {
+        bytes += (await lstat(file)).size;
+        files += 1;
+      } catch {
+        // removed mid-walk
+      }
+    }
   }
+  return { files, bytes };
 }
