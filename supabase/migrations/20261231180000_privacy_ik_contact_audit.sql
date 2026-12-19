@@ -137,10 +137,12 @@ END $$;
 -- Historical scrub (separately identifiable approval step).
 -- Only generic row snapshots: typed vendor events contain separate internal
 -- reference IDs and issuer types. Keep their evidence unchanged.
--- The lock and transactional trigger restoration prevent a concurrent write
--- from bypassing the audit append-only guard.
+-- SHARE ROW EXCLUSIVE is sufficient for DISABLE/ENABLE TRIGGER and conflicts
+-- with writers' ROW EXCLUSIVE locks. Held through commit, it drains existing
+-- writers and prevents new writes between the scan, trigger restoration and
+-- post-checks, while allowing ordinary readers' ACCESS SHARE locks.
 -- BEGIN PRIVACY IK SCRUB
-LOCK TABLE public.audit_log IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.audit_log IN SHARE ROW EXCLUSIVE MODE;
 DO $scrub$
 DECLARE
  before_count bigint;

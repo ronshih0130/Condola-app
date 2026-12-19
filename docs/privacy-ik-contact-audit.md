@@ -16,6 +16,15 @@ Historical placeholders cannot recover phone digits that were previously
 redacted. Names, emails, full phones and LINE identifiers are excluded.
 The historical scrub compares projected snapshots with stored snapshots and
 rewrites only changed rows. Its notices contain counts only.
+The migration holds `SHARE ROW EXCLUSIVE` on both `contacts` and `audit_log`.
+The audit lock drains existing writers and blocks new writes through commit,
+including during trigger disable/enable and the count post-checks. Plain
+readers (including audit pages and phone history) can continue reading.
+The migration retains its 5-second lock timeout and 60-second statement timeout.
+Before applying it, an operator can run
+`scripts/audit/privacy-ik-scrub-count.sql` on prod to count affected audit rows
+without returning any snapshot values or IDs. This is a point-in-time count;
+the migration takes its own authoritative count under the lock.
 
 Decision proposed for Ron: approve the historical scrub and a 365-day ordinary
 operational audit horizon subject to legal confirmation and separate evidence
