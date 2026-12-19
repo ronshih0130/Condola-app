@@ -251,4 +251,32 @@ SELECT CASE WHEN r.persona='staff' THEN pr.display_name ELSE recipient.display_n
 END $$;
 REVOKE ALL ON FUNCTION app.b129_handoff_labels(uuid,uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b129_handoff_labels(uuid,uuid,boolean) TO service_role;
+-- Keep the original three-argument context-unavailable path and record an explicit
+-- terminal reason when the renderer cannot use a controlled repair label.
+CREATE FUNCTION app.b120_withhold(p_org uuid,p_recipient uuid,p_env_v2 boolean,p_reason text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF p_reason IS DISTINCT FROM 'f15_free_text_withheld' THEN
+  RAISE EXCEPTION 'B120 scope' USING ERRCODE='42501'; END IF;
+ IF NOT app.b120_enabled(p_org,p_env_v2) THEN RETURN; END IF;
+ UPDATE app.b120_handoff_deliveries SET status='withheld',reason=p_reason,attempted_at=clock_timestamp()
+  WHERE org_id=p_org AND recipient_id=p_recipient AND status='pending';
+END $$;
+REVOKE ALL ON FUNCTION app.b120_withhold(uuid,uuid,boolean,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.b120_withhold(uuid,uuid,boolean,text) TO service_role;
+
+CREATE OR REPLACE FUNCTION app.b120_email_cancel(p_org uuid,p_attempt uuid,p_token text,p_reason text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF current_setting('app.active_org_id',true) IS DISTINCT FROM p_org::text
+ OR p_reason NOT IN ('b120_policy_denied','b120_context_unavailable','f15_free_text_withheld') THEN
+  RAISE EXCEPTION 'B120 scope' USING ERRCODE='42501'; END IF;
+ UPDATE app.b028_delivery_attempts a SET status='failed',failure_code=p_reason,
+  claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
+ WHERE a.org_id=p_org AND a.id=p_attempt AND a.status='claimed' AND a.claim_expires_at>clock_timestamp()
+  AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex')
+  AND a.source_kind IN ('b120_handoff','b028_event','line_notification');
+END $$;
+REVOKE ALL ON FUNCTION app.b120_email_cancel(uuid,uuid,text,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.b120_email_cancel(uuid,uuid,text,text) TO service_role;
 COMMIT;

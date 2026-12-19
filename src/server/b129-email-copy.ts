@@ -1,8 +1,7 @@
 /** PLT-57-AC1/2/4/5/6. Pure renderers: callers supply server-resolved brand/data. */
 import { accountCopy, emailShared, eventCopy, invitationCopy } from '../i18n/lanes/brand-v3-email';
-import { isRepairCategory } from '../lib/repair-category';
-import { REPAIR_CAT_KEY } from '../lib/repair-labels';
-import zhTW from '../i18n/zh-TW.json';
+import { isRepairCategory, type RepairCategory } from '../lib/repair-category';
+import type { REPAIR_CATS } from '../lib/repair-labels';
 import { MAIL_FOOTER, passwordResetMail, renderTemplate, signupConfirmMail } from './mail-copy';
 
 function safeVars(vars: Record<string, string>): boolean {
@@ -58,13 +57,32 @@ export function invitationMail(row: InvitationMailRow, url: string, brandV3: boo
     `[${emailShared.accept}]({url})`, ...(row.kind === 'staff' ? [] : [emailShared.behalf])].join('\n\n'),
   { company: row.company, property: row.property ?? '', inviter: row.inviter ?? '', role: row.role ?? '', url: destination });
 }
-/** F15: the persisted category is a controlled value; never fall back to a title. */
-export function outboundRepairLabel(category: string | undefined): string | undefined {
+/** TEN-56-AC11: map legacy ticket categories to the six approved labels. */
+const legacyRepairLabels: Record<(typeof REPAIR_CATS)[number], RepairCategory> = {
+  plumbing: '漏水',
+  electrical: '電力',
+  appliance: '其他',
+  hvac: '冷氣',
+  structural: '其他',
+  pest: '其他',
+  locks_keys: '門鎖',
+  internet: '其他',
+  cleaning: '其他',
+  other: '其他',
+};
+export function outboundRepairLabel(category: string | undefined): RepairCategory | undefined {
   if (isRepairCategory(category)) return category;
-  if (category && Object.hasOwn(REPAIR_CAT_KEY, category)) {
-    return zhTW[REPAIR_CAT_KEY[category] as keyof typeof zhTW] as string;
+  if (category && Object.hasOwn(legacyRepairLabels, category)) {
+    return legacyRepairLabels[category as keyof typeof legacyRepairLabels];
   }
   return undefined;
+}
+
+/** A repair template cannot substitute a user-written title for a missing category. */
+export function repairTextWithheld(kind: string, vars: Record<string, string | undefined>): boolean {
+  return Object.hasOwn(eventCopy, kind)
+    && eventCopy[kind as keyof typeof eventCopy].body.includes('{repair_label}')
+    && !outboundRepairLabel(vars.repair_category);
 }
 export function eventSentence(kind: string, locale: string, input: Record<string, string | undefined>) {
   if (locale !== 'zh-TW' || !Object.hasOwn(eventCopy, kind)) return null;
@@ -80,8 +98,6 @@ export function eventSentence(kind: string, locale: string, input: Record<string
     vars.decision = vars.decision === 'approved' ? '核准' : vars.decision === 'rejected' ? '拒絕' : '';
   }
   const copy = eventCopy[kind as keyof typeof eventCopy];
-  // These approved sentences require a person's name. Withhold until replacement copy is approved.
-  if (/\{(?:tenant|owner|vendor)\}/.test(copy.body)) return null;
   const category = outboundRepairLabel(input.repair_category);
   delete vars.repair_category;
   delete vars.item;
@@ -100,7 +116,7 @@ export function eventMail(input: { kind: string; locale: string; vars: Record<st
   name: string; persona: 'staff' | 'tenant' | 'owner' | 'vendor'; url: string }) {
   const sentence = eventSentence(input.kind, input.locale, { ...input.vars, company: input.company });
   const url = mailDestination(input.url);
-  if (!sentence || !url) return null;
-  return render(`租多啦｜${sentence.title}`, `${sentence.text}\n\n[${emailShared.open}]({url})\n\n${input.persona === 'staff' ? emailShared.staff : emailShared.behalf}`,
-    { company: input.company, url });
+  if (!sentence || !url || !input.name.trim()) return null;
+  return render(`租多啦｜${sentence.title}`, `{name}你好：\n\n${sentence.text}\n\n[${emailShared.open}]({url})\n\n${input.persona === 'staff' ? emailShared.staff : emailShared.behalf}`,
+    { name: input.name, company: input.company, url });
 }

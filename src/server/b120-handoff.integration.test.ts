@@ -234,8 +234,11 @@ test("amendment 12: real B117 edit/withdraw emits only its result, never replace
  assert.deepEqual((await db.query("SELECT kind FROM app.b120_handoff_events ORDER BY admitted_at,id")).rows.map(r=>r.kind),['payment_report_edited','payment_report_withdrawn']);
  await run(false);const email=createCaptureAdapter('email');
  await runDeliveryAttempts(ORG_ID,email,100,{env});await runDeliveryAttempts(ORG_ID,email,100,{env});
- // F15: the approved Email sentences require a personal name; both are withheld.
- assert.equal(email.captures.length,0);
+ assert.equal(email.captures.length,2);assert.equal(new Set(email.captures.map(c=>c.attemptId)).size,2);
+ // Spec-Change: stories.md Round 26 PLT-57-AC2/4 (hub #110); complete mail replaces R8 bare sentence.
+ assert.deepEqual(email.captures.map(c=>c.message?.subject).sort(),['租多啦｜繳款回報已修改','租多啦｜繳款回報已撤回'].sort());
+ assert.ok(email.captures.some(c=>c.message?.text.includes('Synthetic修改了 4 月的繳款回報，請重新確認。')));
+ assert.ok(email.captures.some(c=>c.message?.text.includes('Synthetic撤回了 4 月的繳款回報。')));
 });
 
 test("amendments 6/10/14: OFF admission never backfills; approved copy only; 2027-01-24 review",async()=>{
@@ -433,7 +436,28 @@ test('PLT-55 B1/S4: above-threshold repair approval reaches exactly one Email, c
  const source=await approvalFixture();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
  assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/6,000/);
+ assert.match(email.captures[0].message!.text,/・其他的估價 NT\$6,000/);
+ assert.doesNotMatch(email.captures[0].message!.text,/Synthetic approval/);
  assert.equal(new URL(email.captures[0].message!.path,'https://example.invalid').searchParams.get('version'),source.version);
+});
+
+test('F15 cancellation persists the free-text reason and is terminal for Email',async()=>{
+ await approvalFixture();await run(false);
+ const claim=await svc(null,async c=>{
+  await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.b120_env_v2','true',true)",[ORG_ID]);
+  const claims=(await c.query("SELECT * FROM app.b028_delivery_claim($1,'email',100,120)",[ORG_ID])).rows;
+  return claims.find(row=>row.source_kind==='b120_handoff');
+ });assert.ok(claim);
+ assert.ok((await db.query("SELECT app.b120_email_start($1,$2,$3,true) x",[ORG_ID,claim.attempt_id,claim.token])).rows[0].x);
+ await svc(null,async c=>{
+  await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+  await c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)",[ORG_ID,claim.attempt_id,claim.token,'f15_free_text_withheld']);
+ });
+ const email=createCaptureAdapter('email');
+ await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.filter(c=>c.attemptId===claim.attempt_id).length,0);
+ assert.deepEqual((await db.query("SELECT status,failure_code,attempt FROM app.b028_delivery_attempts WHERE id=$1",[claim.attempt_id])).rows[0],
+  {status:'failed',failure_code:'f15_free_text_withheld',attempt:claim.attempt});
 });
 
 test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom role and pause before staff Email',async()=>{
@@ -468,10 +492,10 @@ test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom ro
  assert.equal(email.captures.filter(c=>c.attemptId===attempt.id).length,1);
 });
 
-test('PLT-55 S7: committed tenant_joined withholds personal-name Email',async()=>{
+test('PLT-55 S7: committed tenant_joined reaches one staff provider call',async()=>{
  await staffEmailOnly();await join();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
- assert.equal(email.captures.length,0); // F15: no approved non-personal replacement
+ assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/已加入租多啦（信義松仁）/); // PLT-57-AC4 Q4, hub #110
 });
 
 for(const change of ["locale","email"] as const)test(`PLT-55 S2: queued B120 ${change} invalidation does not stall real B028 invitation Email`,async()=>{

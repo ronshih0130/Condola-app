@@ -265,6 +265,37 @@ test('PLT-55 r2 N1: withheld worker results are closed durably',async t=>{
  assert.equal(closed,1);assert.equal(transport.calls.length,0);
 });
 
+test('F15 repair free text withheld closes LINE and Email without retry', async t => {
+ const repair = { ...ctx, kind: 'repair_approval_requested', persona: 'owner' as const,
+  vars: { property: '測試物件', amount_minor: '250000', item: 'Synthetic private title' },
+  destination: '/o?ticket=' + id };
+ let pending = true, claimed = false;
+ const reasons: unknown[] = [];
+ mockDb(t, (query, args) => {
+  if (query.includes('app.b120_pending')) return pending ? [{claim_id:id,recipient_id:id}] : [];
+  if (query.includes('app.b120_context')) return [{context:repair}];
+  if (query.includes('app.b120_withhold')) { pending=false; reasons.push(args[3]); }
+  if (query.includes('app.b028_delivery_claim')) {
+   if (claimed) return [];
+   claimed=true;
+   return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];
+  }
+  if (query.includes('app.b120_email_start')) return [{context:repair}];
+  if (query.includes('app.b120_email_cancel')) reasons.push(args[3]);
+  return [];
+ });
+ const transport=createCapturedLineTransport({mode:'accepted'});
+ const deps={transport,resolveRecipient:async()=>null,env:{BRAND_V2:'true'}};
+ assert.deepEqual(await runHandoffPushes(id,deps),[{claimId:id,status:'withheld'}]);
+ assert.deepEqual(await runHandoffPushes(id,deps),[]);
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(id,email,1,{env:deps.env});
+ await runDeliveryAttempts(id,email,1,{env:deps.env});
+ assert.deepEqual(reasons,['f15_free_text_withheld','f15_free_text_withheld']);
+ assert.equal(transport.calls.length,0);
+ assert.equal(email.captures.length,0);
+});
+
 // Spec-Change: PLT-57-AC1/2/4, Round 26 hub #110. R8 transport now receives the complete Email.
 test('PLT-57 B120 capture has subject, greeting, exact target, shared sentence and footer', async t => {
  let claimed=false;
@@ -278,7 +309,7 @@ test('PLT-57 B120 capture has subject, greeting, exact target, shared sentence a
  assert.equal(email.captures.length,1);
  const mail=email.captures[0].message!;
  assert.equal(mail.subject,'租多啦｜點交紀錄待你查看');
- assert.ok(mail.text.startsWith('測試公司已留下入住點交紀錄，請查看。'));
+ assert.ok(mail.text.startsWith('測試收件人你好：\n\n測試公司已留下入住點交紀錄，請查看。'));
  assert.ok(mail.html?.includes('https://app.condola.app/t/handover/'));
  assert.ok(mail.text.includes('此信由租多啦代測試公司寄出。'));
 });

@@ -1,6 +1,6 @@
 import { renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
 import { prepareInvitationMail } from "./b129-invitation-mail";
-import { eventMail } from "./b129-email-copy";
+import { eventMail, repairTextWithheld } from "./b129-email-copy";
 import { enrichHandoffContext } from "./b129-handoff-context";
 import { publicSiteOrigin } from "./signup-gotrue";
 import { handoffContent, type HandoffContext } from "./line/handoff-pushes";
@@ -141,7 +141,8 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       )).rows[0]?.context, (options.env ?? process.env).BRAND_V2 === "true"));
       const content = ctx && handoffContent(ctx) && eventMail({ ...ctx, name: ctx.name ?? "", url: new URL(ctx.destination, publicSiteOrigin(options.origin ?? "")).href });
       if (!ctx || !content || !ctx.email) {
-        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, "b120_context_unavailable"]));
+        const reason = ctx && repairTextWithheld(ctx.kind, ctx.vars) ? "f15_free_text_withheld" : "b120_context_unavailable";
+        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, reason]));
         continue; // zero provider calls; started fence is never cleared
       }
       message = { to: ctx.email, ...content, path: ctx.destination };

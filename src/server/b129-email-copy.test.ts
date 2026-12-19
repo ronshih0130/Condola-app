@@ -50,35 +50,29 @@ for (const kind of ['tenant','owner','staff'] as const) test(`PLT-57-AC5 ${kind}
 const vars = { company:'測試公司',month:'11',amount_minor:'123400',date:'2026-11-26',time:'12:00',item:'冷氣',repair_category:'冷氣',phase:'move_in',property:'測試物件',expiry:'2026-12-31',source:'電話',case:'冷氣維修',tenant:'租客甲',vendor:'廠商甲',owner:'屋主甲',decision:'approved' };
 test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closings', () => {
  for(const kind of Object.keys(eventCopy)) for(const persona of ['tenant','owner','vendor','staff'] as const) {
-  const sentence=eventSentence(kind,'zh-TW',vars);
-  if (/\{(?:tenant|owner|vendor)\}/.test(eventCopy[kind as keyof typeof eventCopy].body)) {
-   assert.equal(sentence,null,kind);
-   assert.equal(eventMail({kind,locale:'zh-TW',vars,company:vars.company,name:'收件人',persona,url}),null);
-   continue;
-  }
-  assert.ok(sentence,kind);
+  const sentence=eventSentence(kind,'zh-TW',vars)!; assert.ok(sentence,kind);
   const mail=eventMail({kind,locale:'zh-TW',vars,company:vars.company,name:'收件人',persona,url})!;
   assert.equal(mail.subject,`租多啦｜${sentence.title}`);
-  assert.ok(mail.text.startsWith(`${sentence.text}\n\n[開啟租多啦](${url})`));
+  assert.ok(mail.text.startsWith(`收件人你好：\n\n${sentence.text}\n\n[開啟租多啦](${url})`));
   assert.ok(mail.text.includes(persona==='staff'?'此信依你的通知設定寄出':'此信由租多啦代測試公司寄出'));
   assert.ok(mail.text.endsWith(MAIL_FOOTER)); assert.doesNotMatch(mail.text,/您|\{\w+\}/);
  }
  for(const kind of ['handover_confirmed_on_behalf','owner_agreement_recorded','vendor_acceptance_recorded'])
   assert.match(eventSentence(kind,'zh-TW',vars)!.text,/如非本人.*可在租多啦告知。/);
- assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'more_information'}),null);
- assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'rejected'}),null);
+ assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'more_information'})!.text,'屋主甲要求補充「冷氣」的估價資料。');
+ assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'rejected'})!.text,'屋主甲已拒絕「冷氣」的估價。');
  assert.equal(eventSentence('payment_confirmed','zh-TW',vars)!.text,'測試公司已確認你 11 月的繳款 NT$1,234。');
  assert.equal(eventSentence('visit_agreed_in_slots','zh-TW',vars)!.text,'測試公司安排的師傅將於 2026-11-26 12:00 到場處理「冷氣」，在你方便的時段內。如不方便，可更改時間。');
 });
-test('PLT-57 missing data/unapproved locale cannot fabricate outbound; event mail omits personal name', () => {
+test('PLT-57 missing data/unapproved locale cannot fabricate outbound; HTML escapes names', () => {
  for(const kind of Object.keys(eventCopy)) assert.equal(eventSentence(kind,'en',vars),null);
  assert.equal(eventSentence('tenant_joined','zh-TW',{tenant:'甲'}),null);
  assert.equal(eventSentence('payment_confirmed','zh-TW',{...vars,amount_minor:'NaN'}),null);
  assert.equal(eventSentence('handover_published','zh-TW',{...vars,phase:'other'}),null);
  const input={kind:'payment_confirmed',locale:'zh-TW',vars,company:vars.company,name:'<img src=x>',persona:'tenant' as const,url};
- assert.ok(!eventMail(input)!.html.includes('&lt;img src=x&gt;'));
- assert.deepEqual(eventMail({...input,name:''}),eventMail(input));
- assert.deepEqual(eventMail({...input,name:'header\ninjection'}),eventMail(input));
+ assert.ok(eventMail(input)!.html.includes('&lt;img src=x&gt;'));
+ assert.equal(eventMail({...input,name:''}),null);
+ assert.equal(eventMail({...input,name:'header\ninjection'}),null);
 });
 test('PLT-57 account brand from persisted organizations; missing, mixed, failed reads', async () => {
  assert.equal(await accountBrandV3('u',async()=>[],async()=>true),false);

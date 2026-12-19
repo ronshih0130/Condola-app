@@ -1,6 +1,6 @@
 import { buildLiffUrl, type LiffMode } from "./liff-url";
 import type { LinePersona } from "./login-token";
-import { eventSentence, outboundRepairLabel } from "../b129-email-copy";
+import { eventSentence, outboundRepairLabel, repairTextWithheld } from "../b129-email-copy";
 import { enrichHandoffContext } from "../b129-handoff-context";
 import { vendorScopeOn } from "./vendor-scope";
 import { hashVendorToken } from "../vendor-repair-rules";
@@ -47,7 +47,11 @@ export async function runHandoffPushes(orgId: string, deps: {
     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2));
    const content = ctx && handoffContent(ctx);
    if (!ctx || !content) {
-    await transaction(null, c => c.query("SELECT app.b120_withhold($1,$2,$3)", [orgId, row.recipient_id, envV2]));
+    if (ctx && repairTextWithheld(ctx.kind, ctx.vars)) {
+     await transaction(null, c => c.query("SELECT app.b120_withhold($1,$2,$3,$4)", [orgId, row.recipient_id, envV2, "f15_free_text_withheld"]));
+    } else {
+     await transaction(null, c => c.query("SELECT app.b120_withhold($1,$2,$3)", [orgId, row.recipient_id, envV2]));
+    }
     results.push({ claimId: row.claim_id, status: "withheld" }); continue;
    }
    const email = async () => transaction(null, c => c.query("SELECT app.b120_email($1,$2,$3,'line_unavailable')", [orgId, row.recipient_id, envV2]));
