@@ -16,8 +16,9 @@ import { moneyMonthStatus, type MoneyMonthBill } from "../../server/b3-money-mon
 // Spec-Change: hub c92ade6f, 07-brand/brand-3.0-1113/stories.md MGT-169-AC3/AC7 (Round 35): 未產生 danger tag, 未通過 grey tag.
 // Spec-Change: MGT-170 / Round 37 (Ron 2026-12-06), frames.html warn tag.
 // Spec-Change: MGT-175-AC2 — approved failure and joined-without-lease row words.
+// Spec-Change: MGT-181-AC3 / Round 52 no-channel reminder danger.
 const table = {
-  danger: ["邀請寄送失敗", "已過期", "逾期未繳", "逾期 N 天", "不同意電子簽署", "簽署已過期", "身分驗證未通過", "未產生"],
+  danger: ["無法發送提醒：租客未綁定 LINE，也沒有 Email。", "邀請寄送失敗", "已過期", "逾期未繳", "逾期 N 天", "不同意電子簽署", "簽署已過期", "身分驗證未通過", "未產生"],
   warn: ["已加入・尚未建立租約", "未列帳", "即將到期", "待出租", "即將空出", "續租倒數", "屋主退回了估價", "屋主要求補充資料", "新進", "已分類", "已回報・待確認", "待派工", "待補", "待補資料", "待核對證件", "待你回覆・N 小時", "待你簽署", "尚未確認", "尚未決定", "不續約", "有變動"],
   info: ["未加入", "招租中", "待簽約", "待加入並簽署", "已指派", "待繳", "部分已繳", "已退租・待收", "處理中", "已派工", "待到場", "待約時間", "待租客確認", "等師傅提時間", "待屋主核准", "待簽署", "邀請中", "已送出", "進行中", "待接單"],
   ok: ["出租中", "估價已核准", "已解決", "已結案", "已繳", "已簽署", "已完成", "已核准", "使用中", "已加入", "已付清", "要續約", "依授權規則：交給管理方"],

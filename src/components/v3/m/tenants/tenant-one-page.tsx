@@ -1,19 +1,29 @@
 import React, { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { brandTenantOne, tenantOverview, type OverviewReach, type TenantOverview } from "../../../../server/b3-tenant-one";
+import { brandTenantOne, tenantOverview, tenantReminderEvidence, type OverviewReach, type TenantOverview } from "../../../../server/b3-tenant-one";
 import { FlowError, logServerError } from "../../../../server/errors";
 import type { Session } from "../../../../server/types";
 import { readSetupStep } from "../../../../server/onboarding-progress";
 import { emptyPageAction, emptyActionAllowed } from "../../../../lib/empty-cta";
 import { TenantOneView } from "./tenant-one";
+import { isUnpaidMonth, type ReminderEvidence } from "./reminder-evidence";
 import { TenantOverviewLoading, TenantOverviewView } from "./tenant-overview";
 
 // MGT-140: the outer page already checks effective brand_v3. The shared reader checks both
 // flags and admits the session/tenant before announcing the authorized skeleton sections.
-async function TenantOverviewBody({ result, id }: { result: Promise<TenantOverview>; id: string }) {
+async function loadReminderEvidence(session: Session, id: string, data: TenantOverview): Promise<ReminderEvidence[]> {
+  if (data.state !== "ready" || data.payments?.state !== "ready" || !data.payments.months.some(isUnpaidMonth)) return [];
+  try {
+    return await tenantReminderEvidence(session, id);
+  } catch {
+    return [];
+  }
+}
+
+async function TenantOverviewBody({ result, id, session }: { result: Promise<TenantOverview>; id: string; session: Session }) {
   const data = await result;
   if (data.state === "not_found") notFound();
-  return <TenantOverviewView data={data} id={id} />;
+  return <TenantOverviewView data={data} id={id} reminderEvidence={await loadReminderEvidence(session, id, data)} />;
 }
 
 export async function TenantOneV3Page({ session,id }: { session: Session; id: string }) {
@@ -28,12 +38,12 @@ export async function TenantOneV3Page({ session,id }: { session: Session; id: st
     if ("reach" in first) {
       // No contact details, statuses or amounts in the fallback.
       // eslint-disable-next-line @next/next/no-css-tags
-      return <><link rel="stylesheet" href="/brand/v3/data-tokens.css" /><Suspense fallback={<TenantOverviewLoading reach={first.reach} />}><TenantOverviewBody result={result} id={id} /></Suspense></>;
+      return <><link rel="stylesheet" href="/brand/v3/data-tokens.css" /><Suspense fallback={<TenantOverviewLoading reach={first.reach} />}><TenantOverviewBody result={result} id={id} session={session} /></Suspense></>;
     }
     if (first.data.state !== "off") {
       if (first.data.state === "not_found") notFound();
       // eslint-disable-next-line @next/next/no-css-tags
-      return <><link rel="stylesheet" href="/brand/v3/data-tokens.css" /><TenantOverviewView data={first.data} id={id} /></>;
+      return <><link rel="stylesheet" href="/brand/v3/data-tokens.css" /><TenantOverviewView data={first.data} id={id} reminderEvidence={await loadReminderEvidence(session, id, first.data)} /></>;
     }
   }
   // Item OFF (including failed lookup) and EN keep the shipped tenant detail.
