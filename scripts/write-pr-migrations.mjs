@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231181000_privacy_j2_payee_audit.sql": {
+    addOnly: false,
+    reason: "Privacy J2 / TEN-06: adds nullable bank code and name audit columns with CHECK constraints and a private SECURITY DEFINER insert trigger that snapshots scoped bank metadata while suppressing full account digits. Adds a private MGT-176 implementation with EXECUTE revoked from public and API roles, and replaces the existing MGT-176 and payee gateways to require an atomic audit event for full tenant account disclosure and correlate delegated reads to one attempt. Historical audit metadata remains NULL without backfill; no flag activation or outbound change.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",

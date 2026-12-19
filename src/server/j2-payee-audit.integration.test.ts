@@ -2,22 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { Client, type QueryResult } from "pg";
+import { svc, svcOn } from "./db";
+import { sqlStateForLog } from "./errors";
 import { USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
-let db: Client;
-test.before(async () => {
-  clone = await cloneTestDatabase();
-  db = new Client({ connectionString: clone.url });
-  await db.connect();
-});
-test.after(async () => {
-  try { await db?.end(); } finally { await clone?.cleanup(); }
-});
-
 const number = "0000012345";
 const bankCode = "013";
 const bankName = "Synthetic bank";
@@ -35,15 +26,19 @@ async function assertBankAudit(q: (sql: string, args?: unknown[]) => Promise<Que
 
 async function fixture(run: (f: {
   org: string; lease: string; account: string;
-  direct: (target?: string, role?: string, asOrg?: string) => Promise<any>;
+  direct: (target?: string, asOrg?: string) => Promise<any>;
   wrapped: (attempt: string, target?: string) => Promise<any>;
   logs: () => Promise<any[]>;
   q: (sql: string, args?: unknown[]) => Promise<QueryResult>;
 }) => Promise<void>) {
+  // Service calls own their transactions, so each fixture needs its own clone.
+  const clone = await cloneTestDatabase();
+  const db = new Client({ connectionString: clone.url });
   const q = (sql: string, args: unknown[] = []) => db.query(sql, args);
   const [org, property, unit, lease, contact, account, session] = Array.from({ length: 7 }, randomUUID);
-  await q("BEGIN");
   try {
+    await db.connect();
+    await q("BEGIN");
     await q("INSERT INTO organizations(id,name,country_code,default_currency,environment,feature_flags) VALUES($1,'Synthetic J2','TW','TWD','live',jsonb_build_object('payee_details',true,'mgt176_payee_s1',true))", [org]);
     await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [session, USERS.tenant, randomUUID()]);
     await q("INSERT INTO contacts(id,org_id,user_id,display_name,is_tenant) VALUES($1,$2,$3,'Synthetic tenant',true)", [contact, org, USERS.tenant]);
@@ -56,28 +51,22 @@ async function fixture(run: (f: {
     for (const key of ["payee_details", "mgt176_payee_s1"]) {
       await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text),'expires_at','2027-02-01T07:59:59Z')) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, org]);
     }
-    async function invoke(sql: string, args: unknown[], role: string, pin: string) {
-      await q("SAVEPOINT j2_call");
-      try {
-        await q("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS.tenant, pin]);
-        await q(role === "anon" ? "SET LOCAL ROLE anon" : "SET LOCAL ROLE service_role");
-        const result = (await q(sql, args)).rows[0].result;
-        await q("RESET ROLE");
-        await q("RELEASE SAVEPOINT j2_call");
-        return result;
-      } catch (error) {
-        await q("ROLLBACK TO SAVEPOINT j2_call");
-        await q("RELEASE SAVEPOINT j2_call");
-        throw error;
-      }
+    await q("COMMIT");
+    async function invoke(sql: string, args: unknown[], pin: string) {
+      return svcOn(db, USERS.tenant, async client => {
+        await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [pin]);
+        return (await client.query(sql, args)).rows[0].result;
+      });
     }
-    const direct = (target: string = lease, role = "service_role", asOrg: string = org) => invoke(
-      "SELECT app.m176_gateway($1,$1,'live',$2,'tenant','tenant','',$3,'{}') result", [asOrg, session, target], role, asOrg);
+    const direct = (target: string = lease, asOrg: string = org) => invoke(
+      "SELECT app.m176_gateway($1,$1,'live',$2,'tenant','tenant','',$3,'{}') result", [asOrg, session, target], asOrg);
     const wrapped = (attempt: string, target: string = lease) => invoke(
-      "SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') result", [session, USERS.tenant, org, attempt, target], "service_role", org);
+      "SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') result", [session, USERS.tenant, org, attempt, target], org);
     const logs = async () => (await q("SELECT attempt_id,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason FROM app.payee_access_log WHERE org_id=$1 ORDER BY id", [org])).rows;
     await run({ org, lease, account, direct, wrapped, logs, q });
-  } finally { await q("ROLLBACK"); }
+  } finally {
+    try { await db.end(); } finally { await clone.cleanup(); }
+  }
 }
 
 test("J2 direct full account disclosure adds exactly one access event", async () => fixture(async f => {
@@ -114,9 +103,8 @@ test("J2 legacy settings writer snapshots bank metadata", async () => fixture(as
   await f.q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [f.org, USERS.admin]);
   await f.q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [session, USERS.admin, randomUUID()]);
   await f.q("UPDATE organizations SET feature_flags=feature_flags||'{\"mgt176_payee_s1\":false}' WHERE id=$1", [f.org]);
-  await f.q("SET LOCAL ROLE service_role");
-  const result = await f.q("SELECT app.payee_gateway($1,$2,$3,'live',$4,'settings',NULL,'{}') AS result", [session, USERS.admin, f.org, attempt]);
-  await f.q("RESET ROLE");
+  const result = await svc(null, client => client.query(
+    "SELECT app.payee_gateway($1,$2,$3,'live',$4,'settings',NULL,'{}') AS result", [session, USERS.admin, f.org, attempt]));
   assert.equal(result.rows[0].result.ok, true);
   assert.equal(result.rows[0].result.data.accounts[0].account_number, number);
   await assertBankAudit(f.q, attempt);
@@ -163,8 +151,20 @@ test("J2 denied missing and masked paths disclose no full account", async () => 
   const otherOrg = randomUUID();
   await f.q("INSERT INTO organizations(id,name,country_code,default_currency,environment,feature_flags) VALUES($1,'Synthetic other','TW','TWD','live',jsonb_build_object('payee_details',true,'mgt176_payee_s1',true))", [otherOrg]);
   await f.q("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',jsonb_build_array($1::text,$2::text)) WHERE key='mgt176_payee_s1'", [f.org, otherOrg]);
-  assert.equal((await f.direct(f.lease, "service_role", otherOrg)).status, "forbidden");
-  await assert.rejects(f.direct(f.lease, "anon"), (error: unknown) => (error as { code?: string }).code === "42501");
+  assert.equal((await f.direct(f.lease, otherOrg)).status, "forbidden");
+  const privileges = await f.q(`SELECT p.proname,
+      has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+      has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
+      has_function_privilege('service_role', p.oid, 'EXECUTE') AS service
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'app' AND p.oid IN (
+      'app.m176_gateway(uuid,uuid,text,uuid,text,text,text,uuid,jsonb)'::regprocedure,
+      'app.payee_gateway(uuid,uuid,uuid,text,uuid,text,uuid,jsonb)'::regprocedure
+    ) ORDER BY p.proname`);
+  assert.deepEqual(privileges.rows, [
+    { proname: "m176_gateway", anon: false, authenticated: false, service: true },
+    { proname: "payee_gateway", anon: false, authenticated: false, service: true },
+  ]);
   assert.equal((await f.wrapped(randomUUID(), wrongLease)).ok, false);
   await f.q("UPDATE organizations SET feature_flags=feature_flags||'{\"payee_details\":false}' WHERE id=$1", [f.org]);
   assert.equal((await f.direct()).status, "disabled");
@@ -186,13 +186,13 @@ test("J2 audit insertion failure prevents direct and wrapped disclosure", async 
   await f.q("CREATE FUNCTION app.j2_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$");
   await f.q("CREATE TRIGGER j2_test_fail BEFORE INSERT ON app.payee_access_log FOR EACH ROW EXECUTE FUNCTION app.j2_test_fail()");
   for (const read of [() => f.direct(), () => f.wrapped(randomUUID())]) {
-    await assert.rejects(read, (error: unknown) => (error as { code?: string }).code === "P0001");
+    await assert.rejects(read, (error: unknown) => sqlStateForLog(error) === "P0001");
   }
   assert.equal((await f.logs()).length, before);
   // A BEFORE trigger can also suppress an insert without raising an error.
   await f.q("CREATE OR REPLACE FUNCTION app.j2_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$");
   for (const read of [() => f.direct(), () => f.wrapped(randomUUID())]) {
-    await assert.rejects(read, (error: unknown) => (error as { code?: string }).code === "P0001");
+    await assert.rejects(read, (error: unknown) => sqlStateForLog(error) === "P0001");
   }
   assert.equal((await f.logs()).length, before);
 }));
