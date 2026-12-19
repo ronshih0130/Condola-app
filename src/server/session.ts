@@ -51,7 +51,7 @@ export type SessionLoad = {
  * Session lookup on a connection the caller already holds.
  * Photo GETs pass touch:false so three parallel images do not queue on one last_active update.
  */
-export async function readSessionOn(client: Client, options?: { touch?: boolean }): Promise<SessionLoad> {
+export async function readSessionOn(client: Client, options?: { touch?: boolean; portalOnly?: boolean }): Promise<SessionLoad> {
   const prefs = await requestPrefs();
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
@@ -127,6 +127,7 @@ export async function readSessionOn(client: Client, options?: { touch?: boolean 
       const resolved = await resolveIdentity(client, identity.user_id, ctx);
       if (!resolved) return { session: null, seedSample: false };
       if (resolved.kind === "staff") {
+        if (options?.portalOnly) return { session: null, seedSample: false };
         const partnerConsent = await readPartnerStateOn(client, {
           ...base, ...resolved, kind: "staff",
         });
