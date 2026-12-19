@@ -53,7 +53,7 @@ async function linkContact(contact: string, user: string, persona: "tenant" | "o
 async function link() { return linkContact(rent.contact, rent.user, "tenant"); }
 test.before(async () => {
   clone = await cloneTestDatabase();
-  db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
+  db = new Client({ connectionString: clone.url, lock_timeout: 5_000 }); await db.connect();
   globalThis.fetch = async () => { fetchCalls++; throw new Error("network forbidden in MED2"); };
 });
 test.beforeEach(async () => {
@@ -113,8 +113,9 @@ async function handoffRows(kind: string) {
 
 const v3Env = { ...ready, BRAND_V2: "true" };
 
-// Synthetic older admissions with valid authorization sources. Use replica mode only
-// for fixture construction in the disposable clone, avoiding 101 real financial postings.
+// Synthetic older admissions with valid authorization sources. Suppress only the
+// fixture tables' user triggers in the disposable clone, avoiding 101 financial
+// postings while keeping foreign-key checks enabled.
 async function backlog(kind: "payment_confirmed" | "payment_report_withdrawn", count = 101, org = ORG_ID) {
   const other = (await db.query(`SELECT c.id contact,c.user_id principal,i.id invoice,i.lease_id lease,i.property_id property
     FROM invoices i JOIN lease_parties lp ON lp.org_id=i.org_id AND lp.lease_id=i.lease_id AND lp.role='primary'
@@ -124,9 +125,10 @@ async function backlog(kind: "payment_confirmed" | "payment_report_withdrawn", c
   await db.query("UPDATE contacts SET email='unbound@example.invalid', locale='zh-TW' WHERE id=$1", [other.contact]);
   await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [other.contact]);
   const actor = org === ORG_ID ? USERS.manager : USERS.coastAdmin;
+  const fixtureTables = ["public.payments", "public.payment_allocations", "app.b117_report_changes"];
   await db.query("BEGIN");
   try {
-    await db.query("SET LOCAL session_replication_role=replica");
+    for (const table of fixtureTables) await db.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
     for (let i=0; i<count; i++) {
       const payment = randomUUID(), event = randomUUID(), recipient = randomUUID();
       await db.query(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at)
@@ -141,6 +143,7 @@ async function backlog(kind: "payment_confirmed" | "payment_report_withdrawn", c
         VALUES($1,$2,$3,'tenant',$4,$5,'handoff_result')`, [recipient,org,event,other.contact,other.principal]);
       await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2)", [org,recipient]);
     }
+    for (const table of fixtureTables) await db.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
     await db.query("COMMIT");
   } catch (error) { await db.query("ROLLBACK"); throw error; }
   const legacy = await db.query("SELECT * FROM app.b120_pending($1,true,100)", [org]);
@@ -170,7 +173,7 @@ async function run(fixture: Awaited<ReturnType<typeof prepare>>) {
 
 for (const [name, kind] of [["MED2_100_OTHER_KINDS_THEN_PAYMENT", "payment_report_withdrawn"],
   ["MED2_100_UNBOUND_THEN_BOUND", "payment_confirmed"]] as const) {
-  test(name, async () => {
+  test(name, { timeout: 60_000 }, async () => {
     const fixture = await prepare(kind);
     const before = await rowsForContact(fixture.skipped);
     await run(fixture);
@@ -185,7 +188,7 @@ for (const [name, kind] of [["MED2_100_OTHER_KINDS_THEN_PAYMENT", "payment_repor
   });
 }
 
-test("MED2_SKIPPED_ROWS_UNCHANGED", async () => {
+test("MED2_SKIPPED_ROWS_UNCHANGED", { timeout: 60_000 }, async () => {
   const fixture = await prepare("payment_confirmed");
   const before = await rowsForContact(fixture.skipped);
   const emailBefore = (await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_kind='b120_handoff'")).rows[0].n;
@@ -209,7 +212,7 @@ async function page(kinds = ["payment_confirmed"], limit = 100, org = ORG_ID, ac
   } finally { await client.end(); }
 }
 
-test("MED2_CONCURRENT_PAGES_WRAP_AND_LEGACY", async () => {
+test("MED2_CONCURRENT_PAGES_WRAP_AND_LEGACY", { timeout: 60_000 }, async () => {
   const fixture = await prepare("payment_confirmed");
   // Attempt times must not move older admissions behind the newer unattempted row.
   await db.query(`UPDATE app.b120_handoff_deliveries d SET attempted_at=now()
@@ -227,7 +230,7 @@ test("MED2_CONCURRENT_PAGES_WRAP_AND_LEGACY", async () => {
   assert.deepEqual((await db.query("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID])).rows, legacy);
 });
 
-test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", async () => {
+test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", { timeout: 60_000 }, async () => {
   await v3Org(); await confirmedPayment();
   await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
   for (const key of ["line_platform", "line_push", "notification_delivery_v2", "handoff_notifications_v3", "payment_results_v2"]) {
@@ -259,7 +262,7 @@ test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", async () => {
   }
 });
 
-test("MED2_EMPTY_SCOPE_AND_GATEWAY_PRIVILEGES", async () => {
+test("MED2_EMPTY_SCOPE_AND_GATEWAY_PRIVILEGES", { timeout: 60_000 }, async () => {
   await prepare("payment_confirmed");
   assert.deepEqual(await page([]), []);
   const transport = createCapturedLineTransport({ mode: "accepted" });
@@ -279,15 +282,29 @@ test("MED2_EMPTY_SCOPE_AND_GATEWAY_PRIVILEGES", async () => {
   assert.deepEqual(await page(["payment_confirmed"], 100, ORG_ID, ORG2_ID), []);
 });
 
-test("MED2_AUTHORIZATION_REVOKED_AFTER_DISCOVERY", async () => {
+test("MED2_AUTHORIZATION_REVOKED_AFTER_DISCOVERY", { timeout: 60_000 }, async () => {
   await v3Org(); const target = await link(); await confirmedPayment();
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_result)
+    VALUES($1,'tenant',$2,$3,true)`, [ORG_ID,rent.contact,rent.user]);
+  const [delivery] = await handoffRows("payment_confirmed");
   const transport = createCapturedLineTransport({ mode: "accepted" });
-  await runHandoffPushes(ORG_ID, { env: v3Env, transport, lineOnlyKinds: P01_HANDOFF_KINDS,
-    resolveRecipient: async () => { await flag("payment_results_v2", false); return target; } });
+  let revoked = false;
+  const results = await runHandoffPushes(ORG_ID, { env: v3Env, transport, lineOnlyKinds: P01_HANDOFF_KINDS,
+    resolveRecipient: async () => {
+      // Context holds SHARE locks on platform_settings and the org until this callback
+      // returns. Revoking the existing preference avoids those locks and commits
+      // before the separate dispatch transaction rechecks b120_authorized.
+      const updated = await db.query(`UPDATE app.b120_handoff_preferences SET handoff_result=false
+        WHERE org_id=$1 AND persona='tenant' AND contact_id=$2 AND handoff_result`, [ORG_ID,rent.contact]);
+      revoked = updated.rowCount === 1;
+      return target;
+    } });
+  assert.ok(revoked, "resolver reached and authorization revoked before dispatch");
+  assert.deepEqual(results, [{ claimId: delivery.claim_id, status: "skipped" }]);
   assert.equal(transport.calls.length, 0);
 });
 
-test("MED2_UNKNOWN_AND_REPLAY", async () => {
+test("MED2_UNKNOWN_AND_REPLAY", { timeout: 60_000 }, async () => {
   await v3Org(); const target = await link(); await confirmedPayment();
   const timeout = createCapturedLineTransport({ mode: "timeout" });
   const deps = { env: v3Env, lineOnlyKinds: P01_HANDOFF_KINDS, resolveRecipient: async () => target };
@@ -308,7 +325,7 @@ test("MED2_UNKNOWN_AND_REPLAY", async () => {
 });
 
 
-test("MED2_BUSY_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", async () => {
+test("MED2_BUSY_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", { timeout: 60_000 }, async () => {
   await v3Org();
   const contactA = await backlog("payment_confirmed", 1);
   const targetA = await linkContact(contactA, USERS.tenant, "tenant");
@@ -340,7 +357,7 @@ test("MED2_BUSY_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", async () => {
 });
 
 
-test("MED2_SETTLED_REPLAY", async () => {
+test("MED2_SETTLED_REPLAY", { timeout: 60_000 }, async () => {
   await v3Org(); const target = await link(); await confirmedPayment();
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const deps = { env: v3Env, lineOnlyKinds: P01_HANDOFF_KINDS, resolveRecipient: async () => target };
@@ -354,7 +371,7 @@ test("MED2_SETTLED_REPLAY", async () => {
   assert.equal((await handoffRows("payment_confirmed"))[0].status, "sent");
 });
 
-test("MED2_CONCURRENT_RUNNERS_DEDUPE", async () => {
+test("MED2_CONCURRENT_RUNNERS_DEDUPE", { timeout: 60_000 }, async () => {
   await v3Org(); const target = await link(); await confirmedPayment();
   const transport = createCapturedLineTransport({ mode: "accepted" });
   let entered!: () => void;
