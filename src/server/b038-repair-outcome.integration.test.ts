@@ -70,8 +70,16 @@ test("B038_NO_RECIPIENT_TRUE_OUTCOME", async () => {
   const id = await enqueueFixture(0,0);
   const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim($1,1,120)",[ORG_ID]))).rows[0];
   assert.equal(claim.notification_id,id);
-  const complete = (org: string, token: string, reason: string | null) => svc(null,c => c.query(
-    "SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient',$4)",[org,id,token,reason]));
+  // Raw client as service_role so PostgreSQL error codes reach the asserts (svc() maps them to errors.generic).
+  const complete = async (org: string, token: string, reason: string | null) => {
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL ROLE service_role");
+      const result = await db.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient',$4)",[org,id,token,reason]);
+      await db.query("COMMIT");
+      return result;
+    } catch (error) { await db.query("ROLLBACK"); throw error; }
+  };
   await assert.rejects(complete(ORG_ID,claim.token,null),{code:"22023"});
   await assert.rejects(complete(ORG_ID,claim.token,"line_guard"),{code:"22023"});
   await assert.rejects(complete(ORG2_ID,claim.token,"skipped_no_recipient"),{code:"42501"});
