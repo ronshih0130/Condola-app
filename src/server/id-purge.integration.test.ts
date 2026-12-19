@@ -4,7 +4,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Client } from "pg";
 import { tx } from "./db";
-import { FlowError } from "./errors";
+import { FlowError, mapDbError } from "./errors";
+import { asApiRole } from "./esign/line-source-guard.test";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, USERS } from "./ids";
 import { runIdPurge } from "../../id-purge-cron.mjs";
@@ -58,7 +61,7 @@ async function serviceQuery(client: Client, sql: string, params: unknown[] = [])
     await client.query(
       `SELECT set_config('request.jwt.claim.role', 'service_role', true)`,
     );
-    await client.query("SET LOCAL ROLE service_role");
+    await asApiRole(client, "service_role");
     const result = await client.query(sql, params);
     await client.query("COMMIT");
     return result;
@@ -114,9 +117,40 @@ test("a formed lease follows its end date and an unformed lease uses 90 days fro
         [linked.rows[0]?.id],
       );
       assert.equal(moved.rows[0]?.delete_after, moved.rows[0]?.expected);
-      await client.query("SAVEPOINT missing_end");
-      await assert.rejects(client.query(`UPDATE leases SET end_date = NULL WHERE id = $1`, [leaseId]), { code: "23514" });
-      await client.query("ROLLBACK TO SAVEPOINT missing_end");
+      // The normal lease editor locks signed terms. Exercise the real flows
+      // HTTP error adapter with a writer that attempts the rejected correction.
+      const code = ts.transpileModule(
+        readFileSync("src/app/api/flows/[action]/route.ts", "utf8"),
+        { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+      ).outputText;
+      const exports: Record<string, unknown> = {};
+      let refused = false;
+      const mocks: Record<string, unknown> = {
+        "next/server": { NextResponse: { json: Response.json } },
+        "@/server/errors": { FlowError },
+        "@/server/session": { readSession: async () => ({}) },
+        "@/server/consent-gate": { requireCurrentConsent: async () => undefined },
+        "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => ({}) },
+        "@/server/domain": { updateLease: async () => {
+          try {
+            await serviceQuery(client, `UPDATE leases SET end_date = NULL WHERE id = $1`, [leaseId]);
+          } catch (error) {
+            assert.equal((error as { code?: string }).code, "23514");
+            refused = true;
+            throw mapDbError(error);
+          }
+        } },
+      };
+      new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
+      const post = exports.POST as (request: Request, context: { params: Promise<{ action: string }> }) => Promise<Response>;
+      const response = await post(new Request("http://localhost/api/flows/updateLease", {
+        method: "POST", body: JSON.stringify({ leaseId, endDate: null }),
+      }), { params: Promise.resolve({ action: "updateLease" }) });
+      assert.equal(refused, true);
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { ok: false, error: "errors.generic" });
+      const preserved = await client.query(`SELECT end_date = current_date - 100 AS unchanged FROM leases WHERE id=$1`, [leaseId]);
+      assert.equal(preserved.rows[0]?.unchanged, true);
 
       const bare = await client.query<{ due: string }>(
         `SELECT id_document_delete_after(NULL, $1, timestamptz '2020-06-01 00:00:00+00')::text AS due`,

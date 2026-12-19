@@ -2,10 +2,51 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
+-- Existing rows receive the metadata-only constant default; new rows default false.
+ALTER TABLE public.identity_documents ADD COLUMN retention_legacy_row boolean NOT NULL DEFAULT true;
+ALTER TABLE public.identity_documents ALTER COLUMN retention_legacy_row SET DEFAULT false;
 ALTER TABLE public.identity_documents ADD COLUMN accepted_upload_at timestamptz;
 ALTER TABLE public.identity_documents ADD CONSTRAINT id_revision_no_unresolved_deadline
   CHECK (accepted_upload_at IS NULL OR delete_after <> DATE '9999-12-31') NOT VALID;
 COMMENT ON COLUMN public.identity_documents.accepted_upload_at IS 'Current accepted photo revision upload time; NULL means historical evidence requires reconciliation.';
+
+-- Retain the pre-migration formula from 20261031100203_b002_retention_boundary.sql (f8131297).
+CREATE FUNCTION app.id_document_legacy_delete_after(p_lease_id uuid, p_org_id uuid, p_created_at timestamptz)
+RETURNS date LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_end date;
+  v_terminated date;
+  v_moved date;
+  v_formed boolean;
+  v_auto_end boolean;
+  v_status text;
+BEGIN
+  IF p_lease_id IS NOT NULL THEN
+    SELECT l.end_date, l.terminated_on, l.moved_out_on, l.id_retention_auto_end, l.status::text,
+           l.esign_status NOT IN ('voided', 'declined') AND
+             (l.status IN ('active', 'ended', 'terminated') OR
+              (l.status NOT IN ('cancelled', 'draft') AND
+               (l.signed_at IS NOT NULL OR l.esign_status = 'fully_signed')))
+      INTO v_end, v_terminated, v_moved, v_auto_end, v_status, v_formed
+      FROM public.leases l WHERE l.id = p_lease_id AND l.org_id = p_org_id;
+    -- A missing or cross-organization lease cannot authorize earlier deletion.
+    IF NOT FOUND THEN RETURN DATE '9999-12-31'; END IF;
+  END IF;
+  IF v_formed THEN
+    IF v_auto_end IS NULL AND (v_end IS NOT NULL OR v_terminated IS NOT NULL OR v_moved IS NOT NULL OR v_status IN ('ended','terminated')) THEN RETURN DATE '9999-12-31'; END IF;
+    IF v_auto_end IS TRUE THEN
+      IF v_terminated IS NOT NULL OR v_moved IS NOT NULL THEN RETURN greatest(v_terminated, v_moved) + 90; END IF;
+      RETURN DATE '9999-12-31';
+    END IF;
+    IF v_end IS NOT NULL THEN RETURN coalesce(v_terminated, v_end) + 90; END IF;
+    IF v_terminated IS NOT NULL OR v_moved IS NOT NULL THEN RETURN greatest(v_terminated, v_moved) + 90; END IF;
+    RETURN DATE '9999-12-31';
+  END IF;
+  RETURN (timezone('Asia/Taipei', coalesce(p_created_at, now())))::date + 90;
+END $$;
+
+REVOKE ALL ON FUNCTION app.id_document_legacy_delete_after(uuid, uuid, timestamptz) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.id_document_legacy_delete_after(uuid, uuid, timestamptz) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.id_document_delete_after(p_lease_id uuid, p_org_id uuid, p_created_at timestamptz)
 RETURNS date LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -18,9 +59,16 @@ DECLARE
   v_status text;
 BEGIN
   IF p_lease_id IS NOT NULL THEN
+    -- import-batch.ts records esign_status='imported'; paper-contract-v3.ts
+    -- records contract evidence in app.lease_paper_contracts, scoped by org and lease.
     SELECT l.end_date, l.terminated_on, l.moved_out_on, l.id_retention_auto_end, l.status::text,
            l.esign_status NOT IN ('voided', 'declined') AND l.status NOT IN ('cancelled', 'draft')
-             AND (l.signed_at IS NOT NULL OR l.esign_status = 'fully_signed')
+             AND (l.signed_at IS NOT NULL OR l.esign_status = 'fully_signed'
+               OR (l.status IN ('active','ended','terminated') AND (
+                 l.esign_status = 'imported' OR EXISTS (
+                   SELECT 1 FROM app.lease_paper_contracts p
+                   WHERE p.org_id = l.org_id AND p.lease_id = l.id
+                 ))))
       INTO v_end, v_terminated, v_moved, v_auto_end, v_status, v_formed
       FROM public.leases l WHERE l.id = p_lease_id AND l.org_id = p_org_id;
     -- A missing or cross-organization lease cannot authorize earlier deletion.
@@ -41,7 +89,7 @@ BEGIN
 END $$;
 
 
-CREATE FUNCTION app.id_revision_delete_after(d public.identity_documents)
+CREATE FUNCTION app.id_revision_candidate_delete_after(d public.identity_documents)
 RETURNS date LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
     WHEN d.accepted_upload_at IS NULL AND (
@@ -59,6 +107,19 @@ RETURNS date LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, 
       coalesce(d.accepted_upload_at,d.consent_accepted_at,d.created_at))
   END
 $$;
+REVOKE ALL ON FUNCTION app.id_revision_candidate_delete_after(public.identity_documents) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.id_revision_candidate_delete_after(public.identity_documents) TO service_role;
+
+-- Invariant: "never earlier than before". The pre-migration readers used
+-- created_at, even after consent or photo replacement. Preserve their formula
+-- for every existing row, including after a subsequent accepted upload.
+CREATE FUNCTION app.id_revision_delete_after(d public.identity_documents)
+RETURNS date LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN d.retention_legacy_row THEN
+    greatest(app.id_revision_candidate_delete_after(d),
+             app.id_document_legacy_delete_after(d.lease_id, d.org_id, d.created_at))
+  ELSE app.id_revision_candidate_delete_after(d) END
+$$;
 REVOKE ALL ON FUNCTION app.id_revision_delete_after(public.identity_documents) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.id_revision_delete_after(public.identity_documents) TO service_role;
 
@@ -66,7 +127,10 @@ CREATE OR REPLACE FUNCTION public.fn_id_document_delete_after() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
+    NEW.retention_legacy_row := false;
     NEW.accepted_upload_at := now();
+  ELSIF NEW.retention_legacy_row IS DISTINCT FROM OLD.retention_legacy_row THEN
+    RAISE EXCEPTION 'ID retention legacy marker is immutable' USING ERRCODE = '23514';
   ELSIF OLD.accepted_upload_at IS NOT NULL AND NEW.accepted_upload_at IS NULL THEN
     RAISE EXCEPTION 'Accepted ID upload timestamp required' USING ERRCODE = '23514';
   END IF;
@@ -78,7 +142,7 @@ BEGIN
 END $$;
 DROP TRIGGER trg_id_document_delete_after ON public.identity_documents;
 CREATE TRIGGER trg_id_document_delete_after
-  BEFORE INSERT OR UPDATE OF lease_id, accepted_upload_at ON public.identity_documents
+  BEFORE INSERT OR UPDATE OF lease_id, accepted_upload_at, retention_legacy_row ON public.identity_documents
   FOR EACH ROW EXECUTE FUNCTION public.fn_id_document_delete_after();
 
 CREATE OR REPLACE FUNCTION public.fn_lease_refresh_id_delete_after() RETURNS trigger

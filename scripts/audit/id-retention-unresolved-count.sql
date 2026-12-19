@@ -13,4 +13,10 @@ WHERE d.deleted_at IS NULL
   AND app.id_revision_delete_after(d)=DATE '9999-12-31'
 GROUP BY 1
 ORDER BY 1;
+SELECT count(*) AS existing_rows_with_earlier_unguarded_deadline
+FROM public.identity_documents d
+WHERE d.deleted_at IS NULL
+  AND d.retention_legacy_row
+  AND app.id_revision_candidate_delete_after(d)
+      < app.id_document_legacy_delete_after(d.lease_id, d.org_id, d.created_at);
 COMMIT;

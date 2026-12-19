@@ -18,6 +18,7 @@ import { query, svc, tx, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import type { Session } from "./types";
+import { asApiRole } from "./esign/line-source-guard.test";
 
 const photo = () => ({ bytes: Buffer.from(SAMPLE_JPEG_BASE64, "base64"), mime: "image/jpeg" });
 
@@ -639,7 +640,7 @@ test("one statement can erase several identity documents, and a live access log 
       );
       await client.query("ROLLBACK TO SAVEPOINT spoof_guc");
       await client.query("SAVEPOINT spoof_role");
-      await client.query("SET LOCAL ROLE service_role");
+      await asApiRole(client, "service_role");
       await client.query(`SELECT set_config('app.allow_id_access_log_delete', $1, true)`, [liveId]);
       await assert.rejects(
         () => client.query(`DELETE FROM identity_document_access_log WHERE document_id = $1`, [liveId]),
@@ -1578,4 +1579,41 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
     [ORG_ID, freshRoom.rows[0].id, activeStart.rows[0].day, USERS.admin],
   );
   assert.equal(active.rows[0].end_date, null);
+});
+
+test("F06 resubmitting a returned legacy ID via saveIdCheck advances the accepted upload clock", async () => {
+  await withClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      const contactId = (await client.query(`INSERT INTO contacts(org_id,is_tenant,display_name)
+        VALUES ($1,true,'Clock resubmission fixture') RETURNING id`, [ORG_ID])).rows[0].id;
+      // Emulate a returned pre-migration upload with no accepted timestamp.
+      await client.query("ALTER TABLE identity_documents DISABLE TRIGGER trg_id_document_delete_after");
+      const documentId = (await client.query(`INSERT INTO identity_documents
+        (org_id,contact_id,doc_type,storage_path,encryption_key_ref,review_status,return_reason,created_at,delete_after,retention_legacy_row)
+        VALUES ($1,$2,'passport',$3,$4,'returned','fixture',now()-interval '200 days',
+          (timezone('Asia/Taipei',now()-interval '200 days'))::date+90,true) RETURNING id`,
+        [ORG_ID, contactId, ORG_ID + "/clock-fixture", ENCRYPTION_KEY_REF])).rows[0].id;
+      await client.query("ALTER TABLE identity_documents ENABLE TRIGGER trg_id_document_delete_after");
+      await client.query("SELECT set_config('request.jwt.claim.role','service_role',true), set_config('request.jwt.claim.sub',$1,true)", [USERS.admin]);
+      await asApiRole(client, "service_role");
+      const before = (await client.query(`SELECT accepted_upload_at IS NULL AS legacy,
+        app.id_revision_delete_after(d) < timezone('Asia/Taipei',now())::date AS expired
+        FROM identity_documents d WHERE id=$1`, [documentId])).rows[0];
+      assert.deepEqual(before, { legacy: true, expired: true });
+      const resubmitted = await saveIdCheck(client, {
+        orgId: ORG_ID, contactId, leaseId: null, createdBy: USERS.admin,
+        docType: "passport", number: "AB12CD7", photos: [{ slot: "front", ...photo() }, { slot: "selfie", ...photo() }],
+      });
+      assert.equal(resubmitted, documentId);
+      const after = (await client.query(`SELECT accepted_upload_at = now() AS accepted_now,
+        delete_after = timezone('Asia/Taipei',accepted_upload_at)::date+90 AS revised_deadline,
+        app.id_revision_delete_after(d) > app.id_document_legacy_delete_after(lease_id,org_id,created_at) AS advanced,
+        review_status = 'pending_review' AS pending
+        FROM identity_documents d WHERE id=$1`, [documentId])).rows[0];
+      assert.deepEqual(after, { accepted_now: true, revised_deadline: true, advanced: true, pending: true });
+    } finally {
+      await client.query("ROLLBACK");
+    }
+  });
 });

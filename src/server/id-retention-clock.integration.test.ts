@@ -26,10 +26,38 @@ test("F06 accepted revision clock and signature evidence; F07 unresolved admissi
     // On the old schema the same legacy fixture is valid; on the new schema
     // suspend just the admission trigger to emulate a pre-existing row.
     await db.query("ALTER TABLE identity_documents DISABLE TRIGGER trg_id_document_delete_after");
-    const legacyDoc = (await db.query(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref,delete_after)
-      VALUES ($1,$2,$3,'passport','A***CD',$4,'fixture-key','9999-12-31') RETURNING id`, [org, contact, legacyLease, org + "/legacy"])).rows[0].id;
+    const legacyDoc = (await db.query(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref,delete_after,retention_legacy_row)
+      VALUES ($1,$2,$3,'passport','A***CD',$4,'fixture-key','9999-12-31',true) RETURNING id`, [org, contact, legacyLease, org + "/legacy"])).rows[0].id;
+    const importedUnit = (await db.query("INSERT INTO units(org_id,property_id,label) VALUES ($1,$2,'Imported fixture') RETURNING id", [org, property])).rows[0].id;
+    const importedLease = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+      VALUES ($1,$2,$3,$3,'active','imported',current_date-300,current_date+60,'TWD',0) RETURNING id`, [org, property, importedUnit])).rows[0].id;
+    const importedDoc = (await db.query(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,storage_path,encryption_key_ref,created_at,delete_after,retention_legacy_row)
+      VALUES ($1,$2,$3,'passport',$4,'fixture-key',now()-interval '200 days',current_date+150,true) RETURNING id`, [org, contact, importedLease, org + "/imported"])).rows[0].id;
+    const unsignedLegacy = (await db.query(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,storage_path,encryption_key_ref,created_at,delete_after,retention_legacy_row)
+      VALUES ($1,$2,$3,'passport',$4,'fixture-key','2025-01-01','2026-03-31',true) RETURNING id`,
+      [org, (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES ($1,true,'Unsigned legacy') RETURNING id", [org])).rows[0].id, lease, org + "/unsigned-legacy"])).rows[0].id;
+    const paperUnit = (await db.query("INSERT INTO units(org_id,property_id,label) VALUES ($1,$2,'Paper fixture') RETURNING id", [org, property])).rows[0].id;
+    const paperLease = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+      VALUES ($1,$2,$3,$3,'active','not_sent',current_date-300,current_date+60,'TWD',0) RETURNING id`, [org, property, paperUnit])).rows[0].id;
+    await db.query(`INSERT INTO app.lease_paper_contracts(org_id,lease_id,signed_on,uploaded_by,request_id,source_staged_ids,file_count,digest)
+      VALUES ($1,$2,current_date-300,$3,gen_random_uuid(),ARRAY[gen_random_uuid()],1,repeat('a',64))`, [org, paperLease, USERS.admin]);
     await db.query("ALTER TABLE identity_documents ENABLE TRIGGER trg_id_document_delete_after");
     await asApiRole(db, "service_role");
+    const imported = (await db.query(`SELECT d.accepted_upload_at IS NULL AS legacy,
+      l.signed_at IS NULL AND l.id_retention_auto_end IS FALSE AS imported,
+      app.id_revision_delete_after(d) >= app.id_document_legacy_delete_after(d.lease_id,d.org_id,d.created_at) AS guarded,
+      app.id_revision_delete_after(d) = l.end_date + 90 AS formed
+      FROM identity_documents d JOIN leases l ON l.id=d.lease_id WHERE d.id=$1`, [importedDoc])).rows[0];
+    assert.deepEqual(imported, { legacy: true, imported: true, guarded: true, formed: true });
+    assert.equal((await db.query("SELECT 1 FROM preview_due_identity_documents(1000) WHERE document_id=$1", [importedDoc])).rowCount, 0);
+    await db.query("UPDATE leases SET end_date=NULL WHERE id=$1", [importedLease]);
+    assert.equal((await db.query("SELECT app.id_revision_delete_after(d)::text AS due FROM identity_documents d WHERE id=$1", [importedDoc])).rows[0].due, "infinity");
+    assert.equal((await db.query("SELECT 1 FROM preview_due_identity_documents(1000) WHERE document_id=$1", [importedDoc])).rowCount, 0);
+    assert.equal((await db.query(`SELECT public.id_document_delete_after(l.id,l.org_id,now()-interval '200 days') = l.end_date+90 AS formed
+      FROM leases l WHERE l.id=$1`, [paperLease])).rows[0].formed, true);
+    const floor = (await db.query(`SELECT app.id_revision_delete_after(d)::text AS guarded,
+      app.id_revision_candidate_delete_after(d)::text AS candidate FROM identity_documents d WHERE id=$1`, [unsignedLegacy])).rows[0];
+    assert.deepEqual(floor, { guarded: "2026-03-31", candidate: "2025-04-01" });
     const due = async () => (await db.query("SELECT public.id_document_delete_after($1,$2,'2025-01-01 00:00Z')::text AS due", [lease, org])).rows[0].due;
     assert.equal(await due(), "2025-04-01", "F06 unsigned active lease must use upload clock");
     const doc = (await db.query(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref,created_at)
