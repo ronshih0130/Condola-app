@@ -115,9 +115,9 @@ REVOKE ALL ON FUNCTION app.owner_payment_reminder_capture() FROM PUBLIC,anon,aut
 CREATE TRIGGER owner_payment_reminder_capture AFTER INSERT OR UPDATE OF status ON public.payments
  FOR EACH ROW EXECUTE FUNCTION app.owner_payment_reminder_capture();
 
--- M176 account changes can invalidate an outstanding cycle even if the
--- account later switches back. Legacy/current ownership is also rechecked
--- at claim and final authorization.
+-- Changes to leases.payee_bank_account_id can suppress an outstanding cycle
+-- even if the account later switches back. For AC4, current collector and
+-- ownership eligibility are rechecked at claim and final delivery authorization.
 CREATE FUNCTION app.owner_payment_reminder_collector_changed() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -190,6 +190,8 @@ GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_authorized(uuid,uuid,uuid,u
 
 -- Only definite pre-send failure may release a claim. A timeout is not
 -- evidence of failure. Keep the stable stage ID for provider reconciliation.
+-- 3B must use 'suppressed' for permanent failures (e.g. no LINE binding):
+-- 'pre_send_failure' permits retries every 5 minutes without a cap.
 CREATE FUNCTION app.owner_payment_reminder_finish(p_org uuid,p_id uuid,p_claim uuid,p_outcome text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN

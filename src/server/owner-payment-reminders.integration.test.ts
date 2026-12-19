@@ -123,6 +123,28 @@ test("OPR-AC1 two-stage owner reminder lifecycle", async t => {
     }
   });
 
+  await t.test("OPR-AC2 day3 claim at 71:59:59 and exactly 72:00:00", async () => {
+    const payment = await (await fixture()).report();
+    const [, second] = await stages(payment);
+    await db.query("BEGIN");
+    try {
+      // Freeze only the claim's clock in the disposable clone, preserving its
+      // eligibility logic and rolling back the function change after the test.
+      const { definition } = (await db.query<{ definition: string }>(
+        "SELECT pg_get_functiondef('app.owner_payment_reminder_claim(uuid,uuid)'::regprocedure) AS definition")).rows[0];
+      const frozen = definition.replaceAll("clock_timestamp()", "current_setting('test.owner_reminder_clock')::timestamptz");
+      assert.notEqual(frozen, definition);
+      await db.query(frozen);
+      await db.query("SELECT set_config('test.owner_reminder_clock',(reported_at+interval '71 hours 59 minutes 59 seconds')::text,true) FROM app.owner_payment_reminders WHERE id=$1", [second.id]);
+      assert.equal((await claim(second.id)).length, 0);
+      assert.equal((await stages(payment))[1].state, "pending");
+      await db.query("SELECT set_config('test.owner_reminder_clock',(reported_at+interval '72 hours')::text,true) FROM app.owner_payment_reminders WHERE id=$1", [second.id]);
+      assert.equal((await claim(second.id)).length, 1);
+    } finally {
+      await db.query("ROLLBACK");
+    }
+  });
+
   await t.test("OPR-AC5 concurrent claim skips a locked report", async () => {
     const payment = await (await fixture()).report();
     const [first] = await stages(payment);
@@ -168,6 +190,28 @@ test("OPR-AC1 two-stage owner reminder lifecycle", async t => {
     await db.query("UPDATE property_owners po SET effective_to=(clock_timestamp() AT TIME ZONE o.timezone)::date FROM organizations o WHERE po.org_id=o.id AND po.org_id=$1 AND po.property_id=$2 AND po.owner_contact_id=$3", [ORG_ID, f.property, owner.contact]);
     assert.equal((await claim(first.id)).length, 0);
     assert.equal((await stages(payment))[0].state, "suppressed");
+  });
+
+  await t.test("OPR-AC6 flag OFF after scheduling refuses existing due rows and claims", async () => {
+    const pendingPayment = await (await fixture()).report();
+    const [pending] = await stages(pendingPayment);
+    const claimedPayment = await (await fixture()).report();
+    const [claimed] = await stages(claimedPayment);
+    const due = async () => (await db.query<{ id: string }>(
+      "SELECT app.owner_payment_reminder_due($1,100) AS id", [ORG_ID])).rows.map(row => row.id);
+    assert.ok((await due()).includes(pending.id));
+    const claims = await claim(claimed.id);
+    assert.equal(claims.length, 1);
+    const token = claims[0].claim_id;
+    assert.equal(await authorized(claimed.id, claimedPayment, token), true);
+    await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+    try {
+      assert.deepEqual(await due(), []);
+      assert.equal((await claim(pending.id)).length, 0);
+      assert.equal(await authorized(claimed.id, claimedPayment, token), false);
+    } finally {
+      await setOwnerPaymentFlags(db, true, ["owner_payment_reminders"]);
+    }
   });
 
   await t.test("OPR-AC6 flag OFF and private ACL", async () => {
