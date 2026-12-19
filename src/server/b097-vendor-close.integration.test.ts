@@ -333,8 +333,8 @@ test("denials write nothing: pending or declined case, revoked, expired, reassig
   assert.equal((await db.query("SELECT count(*)::int n FROM public.vendor_document_grants WHERE token_hash=$1 AND expires_at>now()", [hashVendorToken(documentToken)])).rows[0].n, 1);
   assert.equal((await db.query("SELECT count(*)::int n FROM public.repair_vendor_jobs WHERE token_hash=$1", [hashVendorToken(documentToken)])).rows[0].n, 0,
     "the document token is not a job token");
-  await db.query(`INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by)
-    VALUES($1,$2,$3,$4,$5,'vendor',NULL)`, [ORG_ID, f.ticket, f.job, createHash("sha256").update(shareToken, "utf8").digest("hex"), shareToken]);
+  await db.query(`INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by,created_at,expires_at)
+    VALUES($1,$2,$3,$4,$5,'vendor',NULL,statement_timestamp(),statement_timestamp()+interval '2160 hours')`, [ORG_ID, f.ticket, f.job, createHash("sha256").update(shareToken, "utf8").digest("hex"), shareToken]);
   await deny("a live B-025 document token for this job", documentToken);
   await deny("a share-link token", shareToken);
   const gates: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
@@ -633,8 +633,8 @@ test("B-098 phone: assigned vendor on an open accepted case only; not before acc
   const live = await fixture({ tenant: true });
   assert.deepEqual(await vendorTenantPhone(live.token), { phone: lease.phone });
   const openShare = newVendorToken(), openHash = createHash("sha256").update(openShare, "utf8").digest("hex");
-  await db.query(`INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by)
-    VALUES($1,$2,$3,$4,$5,'vendor',NULL)`, [ORG_ID, live.ticket, live.job, openHash, openShare]);
+  await db.query(`INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by,created_at,expires_at)
+    VALUES($1,$2,$3,$4,$5,'vendor',NULL,statement_timestamp(),statement_timestamp()+interval '2160 hours')`, [ORG_ID, live.ticket, live.job, openHash, openShare]);
   await orgFlags(ORG_ID, { vendor_docs_v3: true, vendor_documents: true });
   await setPlatform("vendor_docs_v3", ON); await setPlatform("vendor_documents", ON);
   try {
@@ -653,8 +653,8 @@ test("B-098 phone: assigned vendor on an open accepted case only; not before acc
   assert.equal((await complete(f)).status, "recorded");
   assert.equal(await vendorTenantPhone(f.token), null, "after close");
   const shareToken = newVendorToken(), shareHash = createHash("sha256").update(shareToken, "utf8").digest("hex");
-  await db.query(`INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by)
-    VALUES($1,$2,$3,$4,$5,'vendor',NULL)`, [ORG_ID, f.ticket, f.job, shareHash, shareToken]);
+  await db.query(`INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by,created_at,expires_at)
+    VALUES($1,$2,$3,$4,$5,'vendor',NULL,statement_timestamp(),statement_timestamp()+interval '2160 hours')`, [ORG_ID, f.ticket, f.job, shareHash, shareToken]);
   await orgFlags(ORG_ID, { vendor_docs_v3: true, vendor_documents: true });
   await setPlatform("vendor_docs_v3", ON); await setPlatform("vendor_documents", ON);
   try {
