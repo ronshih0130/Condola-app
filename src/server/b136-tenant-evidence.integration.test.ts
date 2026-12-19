@@ -111,7 +111,7 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
       { invoiceId: invoice, leaseId: local.lease, month, kind: "rent_overdue", outcome: "no_channel", acceptedAt: null, scheduledDate: "2026-06-05", channels: [] },
     ];
     for (const staff of [admin, manager, accountant]) {
-      assert.deepEqual(await reader.tenantReminderEvidence(staff, local.contact), expected, staff.role);
+      assert.deepEqual(await reader.tenantReminderEvidence(staff, local.contact), expected, staff.role ?? undefined);
     }
     assert.deepEqual(await reader.tenantReminderEvidence(maintenance, local.contact), [], "P-MNT denied");
     assert.deepEqual(await reader.tenantReminderEvidence(null, local.contact), [], "unauthenticated denied");
@@ -128,20 +128,16 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
       assert.deepEqual(await reader.tenantReminderEvidence(coastAdmin, local.contact), []);
     });
 
-    await t.test("MGT-181 evidence read restores authenticated role in the same transaction", async () => {
-      const { readTenantReminderEvidenceOn } = await import("./b136-tenant-evidence");
-      await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      try {
-        await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
-          set_config('request.jwt.claim.role','authenticated',true),
-          set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [admin.userId, ORG_ID]);
-        await db.query("SET LOCAL ROLE authenticated");
-        assert.equal((await db.query("SELECT current_user")).rows[0].current_user, "authenticated");
-        assert.deepEqual(await readTenantReminderEvidenceOn(db, ORG_ID, local.contact), expected);
-        assert.equal((await db.query("SELECT current_user")).rows[0].current_user, "authenticated");
-      } finally {
-        await db.query("ROLLBACK");
-      }
+    await t.test("MGT-181 evidence read uses separate authenticated and service transactions", async () => {
+      const { readOwnedReminderInvoicesOn, readTenantReminderEvidence } = await import("./b136-tenant-evidence");
+      const { tx } = await import("./db");
+      const owned = await tx(admin.userId, async client => {
+        assert.equal((await client.query("SELECT current_user")).rows[0].current_user, "authenticated");
+        const invoices = await readOwnedReminderInvoicesOn(client, ORG_ID, local.contact);
+        assert.equal((await client.query("SELECT current_user")).rows[0].current_user, "authenticated");
+        return invoices;
+      }, { orgId: ORG_ID, environment: "live" }, { isolation: "repeatable read", readOnly: true });
+      assert.deepEqual(await readTenantReminderEvidence(admin.userId, ORG_ID, local.contact, owned), expected);
     });
 
     await t.test("MGT-181 leaseId and month match the 繳款 row", async () => {

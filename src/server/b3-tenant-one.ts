@@ -327,16 +327,17 @@ export async function tenantReminderEvidence(session: Session | null | undefined
     const admitted = await guardEffectiveSession(session, "stmt.view");
     if (!admitted || !overviewAdmissible(admitted) || !can(admitted, "stmt.view") || !can(admitted, "props.view")) return [];
     if (!isUuid(contactId)) return [];
-    return await tx(admitted.userId, async client => {
+    const { readOwnedReminderInvoicesOn, readTenantReminderEvidence } = await import("./b136-tenant-evidence");
+    const owned = await tx(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "stmt.view", async () => {
         const context = await admit(client, admitted);
         const reach = await reachOf(client, admitted, context.role);
         if (!reach.lease || !reach.payments) return [];
-        const { readTenantReminderEvidenceOn } = await import("./b136-tenant-evidence");
-        return readTenantReminderEvidenceOn(client, admitted.orgId, contactId);
+        return readOwnedReminderInvoicesOn(client, admitted.orgId, contactId);
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+    return await readTenantReminderEvidence(admitted.userId, admitted.orgId, contactId, owned);
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return [];
     throw error;
