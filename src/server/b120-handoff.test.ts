@@ -278,7 +278,7 @@ test('PLT-57 B120 capture has subject, greeting, exact target, shared sentence a
  assert.equal(email.captures.length,1);
  const mail=email.captures[0].message!;
  assert.equal(mail.subject,'租多啦｜點交紀錄待你查看');
- assert.ok(mail.text.startsWith('測試收件人你好：\n\n測試公司已留下入住點交紀錄，請查看。'));
+ assert.ok(mail.text.startsWith('測試公司已留下入住點交紀錄，請查看。'));
  assert.ok(mail.html?.includes('https://app.condola.app/t/handover/'));
  assert.ok(mail.text.includes('此信由租多啦代測試公司寄出。'));
 });
@@ -304,7 +304,7 @@ test("PLT-55 AC1: proxy acceptance renders the approved vendor result and preser
  const { vendorLanding } = await import("./b064-notification-landing");
  const kind = "vendor_acceptance_recorded";
  const vendor = { ...ctx, kind, persona: "vendor" as const, destination: "/v/" + "a".repeat(43),
-  vars: { date: "2026-12-05", case: "熱水器不熱" } };
+  vars: { date: "2026-12-05", case: "熱水器不熱", repair_category: "熱水器" } };
  const title = "測試公司已記錄你接下此案（2026-12-05）。";
  assert.ok(B120_CENTER_KINDS.includes(kind));
  assert.deepEqual(handoffContent(vendor), { text: title, path: vendor.destination });
@@ -312,7 +312,7 @@ test("PLT-55 AC1: proxy acceptance renders the approved vendor result and preser
  assert.equal(handoffContent({ ...vendor, locale: "en" }), null);
  assert.equal(b120Message(kind, "zh-TW", { company: vendor.company, date: vendor.vars.date }), title);
  const mail = eventMail({ ...vendor, name: "測試師傅", url: "https://example.invalid" + vendor.destination });
- assert.ok(mail?.text.includes("測試公司已代你記錄接下「熱水器不熱」"));
+ assert.ok(mail?.text.includes("測試公司已代你記錄接下「熱水器」"));
  const opened: CenterOpened = {
   item: { recipient_id: id, kind, occurred_at: "2026-12-05T12:00:00Z", read_at: null, place: null, unit_label: null, org_timezone: "Asia/Taipei", title },
   destination: { kind: "repair", ref: id, lease: null, unit: null, room: null, property: null, month: null },

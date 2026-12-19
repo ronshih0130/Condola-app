@@ -234,11 +234,8 @@ test("amendment 12: real B117 edit/withdraw emits only its result, never replace
  assert.deepEqual((await db.query("SELECT kind FROM app.b120_handoff_events ORDER BY admitted_at,id")).rows.map(r=>r.kind),['payment_report_edited','payment_report_withdrawn']);
  await run(false);const email=createCaptureAdapter('email');
  await runDeliveryAttempts(ORG_ID,email,100,{env});await runDeliveryAttempts(ORG_ID,email,100,{env});
- assert.equal(email.captures.length,2);assert.equal(new Set(email.captures.map(c=>c.attemptId)).size,2);
- // Spec-Change: stories.md Round 26 PLT-57-AC2/4 (hub #110); complete mail replaces R8 bare sentence.
- assert.deepEqual(email.captures.map(c=>c.message?.subject).sort(),['租多啦｜繳款回報已修改','租多啦｜繳款回報已撤回'].sort());
- assert.ok(email.captures.some(c=>c.message?.text.includes('Synthetic修改了 4 月的繳款回報，請重新確認。')));
- assert.ok(email.captures.some(c=>c.message?.text.includes('Synthetic撤回了 4 月的繳款回報。')));
+ // F15: the approved Email sentences require a personal name; both are withheld.
+ assert.equal(email.captures.length,0);
 });
 
 test("amendments 6/10/14: OFF admission never backfills; approved copy only; 2027-01-24 review",async()=>{
@@ -471,10 +468,10 @@ test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom ro
  assert.equal(email.captures.filter(c=>c.attemptId===attempt.id).length,1);
 });
 
-test('PLT-55 S7: committed tenant_joined reaches one staff provider call',async()=>{
+test('PLT-55 S7: committed tenant_joined withholds personal-name Email',async()=>{
  await staffEmailOnly();await join();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
- assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/已加入租多啦（信義松仁）/); // PLT-57-AC4 Q4, hub #110
+ assert.equal(email.captures.length,0); // F15: no approved non-personal replacement
 });
 
 for(const change of ["locale","email"] as const)test(`PLT-55 S2: queued B120 ${change} invalidation does not stall real B028 invitation Email`,async()=>{

@@ -1,5 +1,8 @@
 /** PLT-57-AC1/2/4/5/6. Pure renderers: callers supply server-resolved brand/data. */
 import { accountCopy, emailShared, eventCopy, invitationCopy } from '../i18n/lanes/brand-v3-email';
+import { isRepairCategory } from '../lib/repair-category';
+import { REPAIR_CAT_KEY } from '../lib/repair-labels';
+import zhTW from '../i18n/zh-TW.json';
 import { MAIL_FOOTER, passwordResetMail, renderTemplate, signupConfirmMail } from './mail-copy';
 
 function safeVars(vars: Record<string, string>): boolean {
@@ -55,9 +58,18 @@ export function invitationMail(row: InvitationMailRow, url: string, brandV3: boo
     `[${emailShared.accept}]({url})`, ...(row.kind === 'staff' ? [] : [emailShared.behalf])].join('\n\n'),
   { company: row.company, property: row.property ?? '', inviter: row.inviter ?? '', role: row.role ?? '', url: destination });
 }
+/** F15: the persisted category is a controlled value; never fall back to a title. */
+export function outboundRepairLabel(category: string | undefined): string | undefined {
+  if (isRepairCategory(category)) return category;
+  if (category && Object.hasOwn(REPAIR_CAT_KEY, category)) {
+    return zhTW[REPAIR_CAT_KEY[category] as keyof typeof zhTW] as string;
+  }
+  return undefined;
+}
 export function eventSentence(kind: string, locale: string, input: Record<string, string | undefined>) {
   if (locale !== 'zh-TW' || !Object.hasOwn(eventCopy, kind)) return null;
   const vars: Record<string, string> = Object.fromEntries(Object.entries(input).map(([k,v]) => [k,v ?? '']));
+  delete vars.amount;
   if (vars.amount_minor) {
     if (!/^\d{1,20}$/.test(vars.amount_minor)) return null;
     vars.amount = new Intl.NumberFormat('zh-TW').format((BigInt(vars.amount_minor) + BigInt(50)) / BigInt(100));
@@ -68,6 +80,19 @@ export function eventSentence(kind: string, locale: string, input: Record<string
     vars.decision = vars.decision === 'approved' ? '核准' : vars.decision === 'rejected' ? '拒絕' : '';
   }
   const copy = eventCopy[kind as keyof typeof eventCopy];
+  // These approved sentences require a person's name. Withhold until replacement copy is approved.
+  if (/\{(?:tenant|owner|vendor)\}/.test(copy.body)) return null;
+  const category = outboundRepairLabel(input.repair_category);
+  delete vars.repair_category;
+  delete vars.item;
+  delete vars.case;
+  delete vars.repair_label;
+  if (category) vars.repair_label = category;
+  if (copy.body.includes('{month}') && !/^(?:[1-9]|1[0-2])$/.test(vars.month ?? '')) return null;
+  if (copy.body.includes('{date}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.date ?? '')) return null;
+  if (copy.body.includes('{expiry}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.expiry ?? '')) return null;
+  if (copy.body.includes('{time}') && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(vars.time ?? '')) return null;
+  if (copy.body.includes('{source}') && !/^(?:電話|LINE|當面|其他)$/.test(vars.source ?? '')) return null;
   const result = render(copy.subject, copy.body, vars);
   return result ? { title: result.subject, text: result.text.slice(0, -('\n\n' + MAIL_FOOTER).length) } : null;
 }
@@ -75,7 +100,7 @@ export function eventMail(input: { kind: string; locale: string; vars: Record<st
   name: string; persona: 'staff' | 'tenant' | 'owner' | 'vendor'; url: string }) {
   const sentence = eventSentence(input.kind, input.locale, { ...input.vars, company: input.company });
   const url = mailDestination(input.url);
-  if (!sentence || !url || !input.name.trim()) return null;
-  return render(`租多啦｜${sentence.title}`, `{name}你好：\n\n${sentence.text}\n\n[${emailShared.open}]({url})\n\n${input.persona === 'staff' ? emailShared.staff : emailShared.behalf}`,
-    { name: input.name, company: input.company, url });
+  if (!sentence || !url) return null;
+  return render(`租多啦｜${sentence.title}`, `${sentence.text}\n\n[${emailShared.open}]({url})\n\n${input.persona === 'staff' ? emailShared.staff : emailShared.behalf}`,
+    { company: input.company, url });
 }

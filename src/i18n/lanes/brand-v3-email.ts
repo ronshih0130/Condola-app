@@ -29,15 +29,15 @@ export const eventCopy = {
   },
   "visit_proposed": {
     "subject": "到場時間待你確認",
-    "body": "{company}安排的師傅希望於 {date} {time} 到場處理「{item}」，請確認是否方便。"
+    "body": "{company}安排的師傅希望於 {date} {time} 到場處理「{repair_label}」，請確認是否方便。"
   },
   "visit_agreed_in_slots": {
     "subject": "到場時間已確認",
-    "body": "{company}安排的師傅將於 {date} {time} 到場處理「{item}」，在你方便的時段內。如不方便，可更改時間。"
+    "body": "{company}安排的師傅將於 {date} {time} 到場處理「{repair_label}」，在你方便的時段內。如不方便，可更改時間。"
   },
   "visit_agreed": {
     "subject": "到場時間已確認",
-    "body": "{company}安排的師傅將於 {date} {time} 到場處理「{item}」。"
+    "body": "{company}安排的師傅將於 {date} {time} 到場處理「{repair_label}」。"
   },
   "handover_published": {
     "subject": "點交紀錄待你查看",
@@ -49,7 +49,7 @@ export const eventCopy = {
   },
   "repair_approval_requested": {
     "subject": "估價待你核准",
-    "body": "{property}・{item}的估價 NT${amount}，待你核准。"
+    "body": "{property}・{repair_label}的估價 NT${amount}，待你核准。"
   },
   "renewal_requested": {
     "subject": "續租待你決定",
@@ -61,11 +61,11 @@ export const eventCopy = {
   },
   "dispatch_assigned": {
     "subject": "新派工",
-    "body": "{company}派給你一件維修：{property}・{item}。"
+    "body": "{company}派給你一件維修：{property}・{repair_label}。"
   },
   "vendor_case_reopened": {
     "subject": "維修已重新開啟",
-    "body": "{company}於 {date} 重新開啟「{case}」，請再約時間。"
+    "body": "{company}於 {date} 重新開啟「{repair_label}」，請再約時間。"
   },
   "vendor_time_confirmed": {
     "subject": "到場時間已確認",
@@ -73,7 +73,7 @@ export const eventCopy = {
   },
   "vendor_acceptance_recorded": {
     "subject": "接案已代為記錄",
-    "body": "{company}已代你記錄接下「{case}」。如非本人，可在租多啦告知。"
+    "body": "{company}已代你記錄接下「{repair_label}」。如非本人，可在租多啦告知。"
   },
   "payment_report_submitted": {
     "subject": "繳款回報待確認",
@@ -81,7 +81,7 @@ export const eventCopy = {
   },
   "vendor_cost_submitted": {
     "subject": "費用待核對",
-    "body": "{vendor}送出「{case}」的費用 NT${amount}，待你核對。"
+    "body": "{vendor}送出「{repair_label}」的費用 NT${amount}，待你核對。"
   },
   "handover_disputed": {
     "subject": "點交有不同意見",
@@ -89,11 +89,11 @@ export const eventCopy = {
   },
   "owner_agreement_disputed": {
     "subject": "屋主對代記的同意有異議",
-    "body": "{owner}表示「{case}」的估價並非本人同意，請查看。"
+    "body": "{owner}表示「{repair_label}」的估價並非本人同意，請查看。"
   },
   "repair_decision_recorded": {
     "subject": "屋主已決定估價",
-    "body": "{owner}已{decision}「{case}」的估價。"
+    "body": "{owner}已{decision}「{repair_label}」的估價。"
   },
   "payment_report_edited": {
     "subject": "繳款回報已修改",
@@ -109,7 +109,7 @@ export const eventCopy = {
   },
   "repair_more_information_requested": {
     "subject": "屋主已決定估價",
-    "body": "{owner}要求補充「{case}」的估價資料。"
+    "body": "{owner}要求補充「{repair_label}」的估價資料。"
   },
   "vendor_time_in_slots": {
     "subject": "到場時間已確認",
