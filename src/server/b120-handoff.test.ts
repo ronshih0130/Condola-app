@@ -10,7 +10,7 @@ import { NotificationListV3 } from "../components/v3/notifications/notifications
 import { sessionLanding } from "./b064-notification-landing";
 import type { CenterOpened } from "./notification-center";
 import type { Session } from "./types";
-import { handoffContent, handoffLiffUrl, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { handoffContent, handoffLiffUrl, handoffLineText, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
 import { handoffReturnPath } from "./line/handoff-return";
 import { returnPath } from "./line/login-token";
 import { createCapturedLineTransport } from "./line/transport";
@@ -53,6 +53,12 @@ test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail 
  for (const kind of Object.keys(b120Copy)) assert.equal(renderB120Copy(kind, "en", {}), null);
  assert.equal(renderB120Copy("handover_published", "zh-TW", { company: "x" }), null);
  assert.equal(renderB120Copy("tenant_joined", "zh-TW", { tenant: "x\nextra" }), null);
+});
+
+test("PLT-55 AC3: EN LINE handoff button is Open Condola on line 2", () => {
+ const url = "https://example.invalid/t/repairs";
+ assert.equal(handoffLineText("Example sentence.", "en", url).split("\n")[1], "Open Condola");
+ assert.equal(handoffLineText("測試句子。", "zh-TW", url).split("\n")[1], "開啟租多啦");
 });
 
 test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect forgery denied", () => {
