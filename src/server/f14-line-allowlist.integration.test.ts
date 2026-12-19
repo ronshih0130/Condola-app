@@ -296,6 +296,52 @@ test("F14 reservation suppression is bounded and legacy expiry excludes denied o
   } finally { await holder.end(); }
 });
 
+test("F14 inconsistent reservation is isolated while other rows suppress, expire and fall back", async () => {
+  const owner = (await db.query("INSERT INTO public.contacts(org_id,is_owner,display_name) VALUES($1,true,'F14 inconsistent scope') RETURNING id", [org])).rows[0].id;
+  const inconsistent = await makeRepairDenial(org, owner);
+  const otherRepair = await makeRepairDenial(org, owner);
+  const notice = async (kind: string) => (await db.query(`INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale)
+    VALUES($1,$2,$3,'fixture','en') RETURNING id`, [org, contact, kind])).rows[0].id as string;
+  const wrongNotice = await notice("handover_published");
+  const deniedNotice = await notice("handover_published");
+  const allowedNotice = await notice("ticket_status");
+  const deniedClaim = randomUUID(), allowedClaim = randomUUID();
+  const period = (await db.query("SELECT date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date::text AS period")).rows[0].period;
+  await db.query("UPDATE public.line_push_usage SET reserved_count=reserved_count+3 WHERE line_channel_id=$1 AND period_month=$2", [channel, period]);
+  await db.query("UPDATE app.b033_org_push_budgets SET reserved=reserved+3 WHERE line_channel_id=$1 AND org_id=$2 AND period_month=$3", [channel, org, period]);
+  const reservedBefore = (await db.query("SELECT reserved_count FROM public.line_push_usage WHERE line_channel_id=$1 AND period_month=$2", [channel, period])).rows[0].reserved_count;
+  for (const [claim, notification, age] of [[inconsistent.claim, wrongNotice, 3], [deniedClaim, deniedNotice, 2], [allowedClaim, allowedNotice, 1]]) {
+    await db.query(`INSERT INTO app.b033_push_reservations(claim_id,line_channel_id,org_id,notification_id,period_month,status,attempt_count,has_unknown,notification_deadline)
+      VALUES($1,$2,$3,$4,$5,'unknown',1,true,now()-make_interval(mins=>$6::int))`, [claim, channel, org, notification, period, age]);
+  }
+  let expired: number | undefined;
+  await assert.doesNotReject(async () => { expired = await expireLinePushes(org, env); }, "F14 inconsistent reservation aborted the expiry batch");
+  assert.equal(expired, 1);
+  const reservation = async (claim: string) => (await db.query("SELECT status,has_unknown,fallback_claim_id FROM app.b033_push_reservations WHERE claim_id=$1", [claim])).rows[0];
+  for (const claim of [inconsistent.claim, deniedClaim]) assert.deepEqual(await reservation(claim),
+    { status: "expired", has_unknown: true, fallback_claim_id: null });
+  assert.equal((await reservation(allowedClaim)).status, "expired");
+  const fallback = (await reservation(allowedClaim)).fallback_claim_id;
+  assert.ok(fallback);
+  assert.deepEqual((await db.query("SELECT source_id,recipient_key,status FROM app.b028_delivery_attempts WHERE id=$1", [fallback])).rows,
+    [{ source_id: allowedNotice, recipient_key: `contact:${contact}`, status: "queued" }]);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_id=ANY($1::uuid[])", [[wrongNotice, deniedNotice, inconsistent.notification]])).rows[0].n, 0);
+  assert.equal(await expireLinePushes(org, env), 0);
+  assert.equal((await db.query("SELECT reserved_count FROM public.line_push_usage WHERE line_channel_id=$1 AND period_month=$2", [channel, period])).rows[0].reserved_count, reservedBefore);
+
+  // The same inconsistency is encountered from the other side of the claim.
+  // Only that locally selected repair row may be closed by the scope-error handler.
+  const sweep = () => svc(null, async c => (await c.query("SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)",
+    [org, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+  assert.deepEqual(await sweep(), [{ notification_id: otherRepair.notification }]);
+  assert.deepEqual(await sweep(), []);
+  assert.deepEqual((await db.query("SELECT state,outcome,reason FROM app.b038_repair_pushes WHERE claim_id=$1", [inconsistent.claim])).rows,
+    [{ state: "done", outcome: "withheld", reason: "first_release_scope_error" }]);
+  const email = createCaptureAdapter("email");
+  assert.equal(await runDeliveryAttempts(org, email, 10, { env }), 1);
+  assert.deepEqual(email.captures.map(c => c.attemptId), [fallback]);
+});
+
 // Use the real B-013 producer and the seeded, designated property owner. Both
 // B-120 pending authorization and its legacy Email ownership must be genuine.
 test("F14 B120 owner claim suppresses even when its authorized notification has not been rendered", async () => {
@@ -410,4 +456,40 @@ test("F14 B120 owner claim suppresses even when its authorized notification has 
     assert.equal(email.captures.length, 0);
     assert.equal(transport.calls.length, 0);
   } finally { await holder.end(); }
+});
+
+test("F14 legacy Email scope returns the mapped persona and refuses ambiguous outboxes", async () => {
+  const lease = (await db.query("SELECT id FROM public.leases WHERE org_id=$1 LIMIT 1", [ORG_ID])).rows[0].id;
+  const dual = (await db.query("INSERT INTO public.contacts(org_id,is_tenant,is_owner,display_name) VALUES($1,true,true,'F14 dual role') RETURNING id", [ORG_ID])).rows[0].id;
+  const notification = (await db.query(`INSERT INTO public.notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+    VALUES($1,$2,$3,'payment_confirmed','fixture','en') RETURNING id`, [ORG_ID, dual, lease])).rows[0].id;
+  const attempt = await enqueueDelivery(ORG_ID, "line_notification", notification, `contact:${dual}`, "email");
+  const token = randomBytes(32).toString("hex");
+  await db.query(`UPDATE app.b028_delivery_attempts SET status='claimed',attempt=1,claim_expires_at=now()+interval '5 minutes',
+    claim_token_hash=encode(public.digest($2,'sha256'),'hex') WHERE id=$1`, [attempt, token]);
+  const scope = () => svc(null, async c => {
+    await c.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    await bindFirstReleaseLinePolicy(c);
+    return (await c.query("SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [ORG_ID, attempt, token])).rows;
+  });
+  const expected = [{ kind: "payment_confirmed", personas: ["tenant"] }];
+  assert.deepEqual(await scope(), expected, "F14 unowned fallback returned unrelated contact personas");
+  await db.query("UPDATE public.contacts SET is_tenant=false WHERE id=$1", [dual]);
+  assert.deepEqual(await scope(), [], "F14 unowned fallback admitted a contact without the mapped role");
+  await db.query("UPDATE public.contacts SET is_tenant=true WHERE id=$1", [dual]);
+
+  const event = (await db.query(`INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,lease_id)
+    VALUES($1,'payment_confirmed','payments',$2,$3) RETURNING id`, [ORG_ID, randomUUID(), lease])).rows[0].id;
+  const addOutbox = async (persona: string) => {
+    const recipient = (await db.query(`INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,preference_key)
+      VALUES($1,$2,$3,$4,'handoff_result') RETURNING id`, [ORG_ID, event, persona, dual])).rows[0].id;
+    return (await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id,notification_id) VALUES($1,$2,$3) RETURNING claim_id", [ORG_ID, recipient, notification])).rows[0].claim_id;
+  };
+  const ownerClaim = await addOutbox("owner");
+  assert.deepEqual(await scope(), [], "F14 owned fallback admitted the wrong persona of a dual-role contact");
+  await addOutbox("tenant");
+  assert.deepEqual(await scope(), [], "F14 ambiguous fallback outboxes admitted an Email scope");
+  // A single correct outbox is sufficient even for a dual-role contact.
+  await db.query("UPDATE app.b120_handoff_deliveries SET notification_id=NULL WHERE claim_id=$1", [ownerClaim]);
+  assert.deepEqual(await scope(), expected);
 });

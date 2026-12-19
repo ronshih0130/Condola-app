@@ -147,8 +147,11 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       // Check the persisted event and recipient before B-120's ownership gate:
       // suppressing its delivery must not restore an in-app-only legacy Email.
       // Staff handoff and transactional invitation Email retain their own admission.
-      const scope = await deliverySvc(orgId, async c => (await c.query<{ kind: string; personas: string[] }>(
-        "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0]);
+      const scope = await deliverySvc(orgId, async c => {
+        if (claim.source_kind === "line_notification") await bindFirstReleaseLinePolicy(c);
+        return (await c.query<{ kind: string; personas: string[] }>(
+          "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0];
+      });
       const staffEmail = claim.source_kind !== "line_notification" && scope?.personas?.includes("staff");
       const invitationEmail = claim.source_kind === "b028_event" && scope?.kind === "invite_issued"
         && scope.personas.some(persona => persona === "tenant" || persona === "owner");

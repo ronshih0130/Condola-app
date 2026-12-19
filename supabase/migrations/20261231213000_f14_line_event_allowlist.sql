@@ -154,7 +154,14 @@ BEGIN
   IF pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33)) THEN
    BEGIN
     PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
-   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+   EXCEPTION WHEN insufficient_privilege THEN
+    RAISE WARNING 'F14 suppression scope error';
+    -- Only this locked reservation is safe to close. Retain its quota hold;
+    -- the owning outbox and delivery scope could not be established.
+    UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now()
+     WHERE org_id=p_org AND claim_id=r.claim_id AND notification_id=r.notification_id;
+    CONTINUE;
+   WHEN lock_not_available OR deadlock_detected THEN
     CONTINUE;
    END;
   END IF;
@@ -178,7 +185,13 @@ BEGIN
    BEGIN
     PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
     RETURN QUERY SELECT r.notification_id;
-   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+   EXCEPTION WHEN insufficient_privilege THEN
+    RAISE WARNING 'F14 suppression scope error';
+    UPDATE app.b038_repair_pushes p SET state='done',outcome='withheld',reason='first_release_scope_error',
+     completed_at=clock_timestamp(),claim_token_hash=NULL,claim_expires_at=NULL,retry_after=NULL
+     WHERE p.org_id=p_org AND p.claim_id=r.claim_id AND p.notification_id=r.notification_id;
+    CONTINUE;
+   WHEN lock_not_available OR deadlock_detected THEN
     CONTINUE;
    END;
   END IF;
@@ -204,7 +217,12 @@ BEGIN
    BEGIN
     PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
     RETURN QUERY SELECT r.claim_id;
-   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+   EXCEPTION WHEN insufficient_privilege THEN
+    RAISE WARNING 'F14 suppression scope error';
+    UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='first_release_scope_error',attempted_at=clock_timestamp()
+     WHERE d.org_id=p_org AND d.claim_id=r.claim_id AND d.notification_id IS NOT DISTINCT FROM r.notification_id;
+    CONTINUE;
+   WHEN lock_not_available OR deadlock_detected THEN
     CONTINUE;
    END;
   END IF;
@@ -238,6 +256,32 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    WHERE a.org_id=p_org AND a.id=p_attempt AND a.channel='email' AND a.status='claimed'
     AND current_setting('app.active_org_id',true)=p_org::text
     AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex')
+ ), line_scope AS (
+  -- Count every owning row before checking its kind/persona. A second owner
+  -- is ambiguous even if only one of the owners would otherwise match.
+  SELECT event.kind,policy.persona,count(*) OVER () AS candidates,
+   CASE WHEN owned.claim_id IS NOT NULL THEN
+    owned.kind=event.kind AND owned.contact_id=n.recipient_contact_id AND owned.persona=policy.persona
+   ELSE CASE policy.persona WHEN 'tenant' THEN ct.is_tenant
+    WHEN 'owner' THEN ct.is_owner WHEN 'vendor' THEN ct.is_vendor ELSE false END END AS eligible
+  FROM claim a JOIN public.notifications n ON n.org_id=p_org AND n.id=a.source_id
+  LEFT JOIN public.contacts ct ON ct.org_id=n.org_id AND ct.id=n.recipient_contact_id
+  CROSS JOIN LATERAL (SELECT CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END AS kind) event
+  CROSS JOIN LATERAL (SELECT nullif(current_setting('app.f14_line_events',true),'')::jsonb->>event.kind AS persona) policy
+  LEFT JOIN LATERAL (
+   SELECT rent.claim_id,rent.kind,rent.recipient_contact_id AS contact_id,'tenant'::text AS persona
+    FROM app.b037_rent_push_claims rent WHERE rent.org_id=n.org_id AND rent.notification_id=n.id
+   UNION ALL SELECT repair.claim_id,repair.source_kind,repair.recipient_contact_id,repair.persona
+    FROM app.b038_repair_pushes repair WHERE repair.org_id=n.org_id AND repair.notification_id=n.id
+   UNION ALL SELECT dispatch.claim_id,'dispatch_'||dispatch.kind,dispatch.vendor_contact_id,'vendor'
+    FROM app.b039_dispatch_events dispatch WHERE dispatch.org_id=n.org_id AND dispatch.notification_id=n.id
+   UNION ALL SELECT handoff.claim_id,he.kind,hr.contact_id,hr.persona
+    FROM app.b120_handoff_deliveries handoff
+    LEFT JOIN app.b120_handoff_recipients hr ON hr.org_id=handoff.org_id AND hr.id=handoff.recipient_id
+    LEFT JOIN app.b120_handoff_events he ON he.org_id=hr.org_id AND he.id=hr.event_id
+    WHERE handoff.org_id=n.org_id AND handoff.notification_id=n.id
+  ) owned ON true
+  WHERE a.source_kind='line_notification' AND a.recipient_key='contact:'||n.recipient_contact_id::text
  )
  SELECT e.kind,ARRAY[h.persona] FROM claim a
  JOIN app.b120_handoff_recipients h ON h.org_id=p_org AND h.id=a.source_id
@@ -250,27 +294,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
  WHERE a.source_kind='b028_event'
  UNION ALL
- SELECT CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END,
-  CASE WHEN rent.claim_id IS NOT NULL THEN ARRAY['tenant']
-   WHEN repair.claim_id IS NOT NULL THEN ARRAY[repair.persona]
-   WHEN dispatch.claim_id IS NOT NULL THEN ARRAY['vendor']
-   WHEN hr.id IS NOT NULL THEN ARRAY[hr.persona]
-   ELSE array_remove(ARRAY[CASE WHEN ct.is_tenant THEN 'tenant' END,CASE WHEN ct.is_owner THEN 'owner' END,
-    CASE WHEN ct.is_vendor THEN 'vendor' END],NULL) END
- FROM claim a JOIN public.notifications n ON n.org_id=p_org AND n.id=a.source_id
- LEFT JOIN public.contacts ct ON ct.org_id=n.org_id AND ct.id=n.recipient_contact_id
- LEFT JOIN app.b037_rent_push_claims rent ON rent.org_id=n.org_id AND rent.notification_id=n.id
- LEFT JOIN app.b038_repair_pushes repair ON repair.org_id=n.org_id AND repair.notification_id=n.id
- LEFT JOIN app.b039_dispatch_events dispatch ON dispatch.org_id=n.org_id AND dispatch.notification_id=n.id
- LEFT JOIN app.b120_handoff_deliveries handoff ON handoff.org_id=n.org_id AND handoff.notification_id=n.id
- LEFT JOIN app.b120_handoff_recipients hr ON hr.org_id=handoff.org_id AND hr.id=handoff.recipient_id
- LEFT JOIN app.b120_handoff_events he ON he.org_id=hr.org_id AND he.id=hr.event_id
- CROSS JOIN LATERAL (SELECT CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END AS kind) event
- WHERE a.source_kind='line_notification' AND a.recipient_key='contact:'||n.recipient_contact_id::text
-  AND (rent.claim_id IS NULL OR (rent.recipient_contact_id=n.recipient_contact_id AND rent.kind=event.kind))
-  AND (repair.claim_id IS NULL OR (repair.recipient_contact_id=n.recipient_contact_id AND repair.source_kind=event.kind))
-  AND (dispatch.claim_id IS NULL OR (dispatch.vendor_contact_id=n.recipient_contact_id AND 'dispatch_'||dispatch.kind=event.kind))
-  AND (handoff.claim_id IS NULL OR (hr.contact_id=n.recipient_contact_id AND he.kind=event.kind))
+ SELECT s.kind,ARRAY[s.persona] FROM line_scope s WHERE s.candidates=1 AND s.eligible IS TRUE
 $$;
 
 -- Generic B-028 adapter claims have no approved LINE event/recipient contract.

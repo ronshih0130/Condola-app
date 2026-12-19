@@ -31,6 +31,10 @@ The exported `FIRST_RELEASE_LINE_EVENTS` in `src/server/line/first-release-event
 
 The non-additive migration (Ron’s migration GO required under RULES.md rule 12) `20261231213000_f14_line_event_allowlist.sql` installs service-only, org-scoped gateways because existing private outbox tables require durable terminal transitions. SQL receives the exported mapping as a parameter for suppression and through transaction-local `app.f14_line_events` for legacy claim and expiry selection. Missing policy fails closed. SQL producers continue to create the source and in-app occurrence. Suppression sweeps select at most 25 rows with `FOR UPDATE SKIP LOCKED`, try the existing B-033 advisory lock without waiting, and isolate related-row lock failures. Legacy expiry and repair claim queries independently exclude denied rows, including those left for a later batch or locked by another worker. Suppression commits separately from expiry processing, and repair performs each suppression sweep once per run. Existing uncertain quota reservations close with their quota hold and uncertainty retained.
 
+If an individual suppression raises SQLSTATE `42501`, its partial writes roll back. The sweep logs a fixed warning with no identifiers or error detail and closes only the locked, org-scoped row it selected. A reservation becomes `expired` with uncertainty and its quota hold retained. Repair becomes `done` / `withheld`, and handoff becomes `suppressed`, both with `first_release_scope_error`. The affected row leaves subsequent suppression batches and processing continues for the other rows, including the independent legacy expiry pass. Direct suppression calls still refuse scope mismatches.
+
+An exception in `dispatchLinePush` before the persisted event passes the allowlist check now produces `unknown` for retry when the platform is enabled. Earlier behavior could attempt an Email fallback after such an exception. Fallback after an approved event retains its existing authorization and claim checks.
+
 | Existing outbox | Durable terminal representation |
 | --- | --- |
 | B-037/B-136 rent | `suppressed` with `first_release_event_denied` |
@@ -43,9 +47,13 @@ The non-additive migration (Ron’s migration GO required under RULES.md rule 12
 
 Previously queued LINE-triggered Email fallback claims also check the persisted event and recipient before provider start. Legacy B-028 notification-event Email checks the persisted event and exact recipient key before the B-120 ownership gate. A suppressed B-120 occurrence cannot restore eligibility for an in-app-only event. Staff Email and transactional invitation Email retain their existing admission and rendering checks. B-120 fallback requires the canonical delivery attempt and exact handoff recipient key. B-033 fallback requires the persisted contact key, including agreement with any owning source claim.
 
+For `line_notification`, exactly one unambiguous event/recipient scope is required. If an owning outbox exists, its persisted kind, contact and persona must match the notification and the central event/persona mapping. Multiple owning rows are refused even if one would match. For an unowned legacy notification, the mapped persona must be present on the persisted contact, and only that persona is returned. A contact with both tenant and owner roles receives a `ticket_status` scope of tenant only. Missing policy or a mismatched mapped role returns no scope.
+
 B-028's generic delivery claim carries a source label, source UUID and recipient key. Even an allowlisted label such as `rent_due` cannot establish an approved LINE recipient or substitute for the B-037/B-136 push admission. The generic LINE adapter remains denied for that label. B-028's existing independently admitted Email path retains its claim exclusivity, bounded adapter, unknown-outcome and late-completion guarantees. Cross-org and mismatched claim/notification pairs must raise SQLSTATE `42501`. Service transactions preserve that SQLSTATE in the mapped error's cause. A persisted notification must also satisfy the existing lease-context constraint for its kind.
 
 The three redefined legacy gateways retain their existing catalog search-path pins, ownership and service-only execution grants. B-033 and B-120 use `pg_catalog, public, app`, and B-038 uses `pg_catalog, public, app, pg_temp`. Newly introduced F14 functions use `pg_catalog, pg_temp` with qualified application objects.
+
+`b120_expire` gains the function-local `SET lock_timeout='2s'` to bound waits on contended related rows, consistent with the other two expiry/claim gateways. The catalog privilege check inventories all eight F14 functions, verifies the migration owner (`postgres` in hosted and the privilege-check database), exact search-path pin, SECURITY DEFINER and service-only EXECUTE, with no API role granted EXECUTE on the private predicate.
 
 ## Migration classification
 
@@ -194,3 +202,33 @@ Local verification for this follow-up:
 | DB integration suites, DB red-on-base and independent reviewer pass | Pending. No DB tests run by request. |
 
 The full unit output and isolated retry are in `.tmp/f14-proof2b-unit.out` and `.tmp/f14-proof2b-pdf-retry.out` in this worktree. HEAD remains `a71ceab0` and changes are uncommitted.
+
+### Claude review follow-up at 803e6a11 (L1, L2, L3, L5, L6)
+
+- Spec-Change: `decisions-1219.md` — F14 / Round 53 AC14, exact event/persona admission and durable suppression.
+- Spec-Change: `docs/privacy/f14-line-allowlist.md` — scope-error isolation, exact legacy fallback persona and unambiguous outbox ownership, pre-allowlist retry behavior, B-120 expiry lock timeout and catalog privilege contract.
+
+Existing test assertions are unchanged. The new integration cases exercise an inconsistent reservation alongside a normal suppression and an eligible expiry with a captured Email fallback, the matching repair queue's isolation, and a tenant/owner dual-role contact with zero, one and multiple source outboxes.
+
+Red-on-base expect strings for base `803e6a11`:
+
+| Test file | Expect | Evidence |
+| --- | --- | --- |
+| `src/server/f14-line-allowlist.test.ts` | `F14 scope failure aborts suppression batch: f14_suppress_expiring_pushes` | Observed red before fix, green after fix |
+| `src/server/f14-line-allowlist.test.ts` | `F14 fallback scope lacks the central persona policy` | Observed red before fix, green after fix |
+| `src/server/function-privileges.test.ts` | `F14 function privilege block missing` | Observed red before fix, green after fix |
+| `src/server/f14-line-allowlist.integration.test.ts` | `F14 inconsistent reservation aborted the expiry batch` | DB execution pending |
+| `src/server/f14-line-allowlist.integration.test.ts` | `F14 unowned fallback returned unrelated contact personas` | DB execution pending |
+
+The three pure regressions ran directly with the reviewed production files and the newly added local tests before making the fixes. The uncommitted changes remain on `803e6a11`, so the commit-based red-on-base harness was not invoked.
+
+| Local verification | Result |
+| --- | --- |
+| `npm run typecheck` | PASS |
+| ESLint on changed TypeScript files | PASS |
+| `bash -n scripts/check-function-privileges.sh` | PASS |
+| Focused pure tests (F14, function privileges, B-120, B-129, notification delivery, LINE source guard and migration manifest) | 147 passed |
+| Full `npm run test:unit` | 489 files attempted, 457 passed, 32 failed (2 socket `EPERM` and 30 Chromium launch failures). 5,361 tests passed, 145 failed, 1 skipped. F14 20/20 and function privileges 49/49 passed. |
+| DB suites and live function privilege probe | Pending, excluded by Ron's instruction |
+
+Local logs are `.tmp/f14-nits-red.out`, `.tmp/f14-nits-focused.out`, `.tmp/f14-nits-typecheck.out`, `.tmp/f14-nits-lint.out` and `.tmp/f14-nits-unit.out`. The migration remains unmerged and unapplied. Follow-up independent review of the edited files is pending.

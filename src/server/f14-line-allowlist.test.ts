@@ -416,3 +416,32 @@ test("F14 replacements retain the legacy gateway search path pins", () => {
       `F14 changed legacy gateway search_path for ${name}`);
   }
 });
+
+test("F14 scope failures are isolated in every suppression batch", () => {
+  const sql = readFileSync("supabase/migrations/20261231213000_f14_line_event_allowlist.sql", "utf8");
+  for (const name of ["f14_suppress_expiring_pushes", "f14_suppress_repair_queue", "f14_suppress_handoff_queue"]) {
+    const body = sql.split(`CREATE FUNCTION app.${name}(`)[1].split("END $$;")[0];
+    assert.match(body, /WHEN insufficient_privilege THEN\s+RAISE WARNING 'F14 suppression scope error';[\s\S]+?UPDATE [\s\S]+?CONTINUE;/,
+      `F14 scope failure aborts suppression batch: ${name}`);
+  }
+});
+
+test("F14 legacy LINE Email scope receives the central kind/persona policy", async () => {
+  let policy: Record<string, string> | undefined;
+  const query = async (sql: string, params?: unknown[]) => {
+    if (sql.includes("set_config('app.f14_line_events'")) { policy = JSON.parse(String(params?.[0])); return rows(); }
+    if (sql.includes("set_config")) return rows();
+    if (sql.includes("b028_delivery_claim")) return rows([{ attempt_id: "attempt", token: "fixture", source_kind: "line_notification",
+      source_id: "source", recipient_key: "contact:fixture", attempt: 1 }]);
+    if (sql.includes("f14_email_fallback_scope")) {
+      assert.equal(policy?.ticket_status, "tenant", "F14 fallback scope lacks the central persona policy");
+      return rows();
+    }
+    if (sql.includes("f14_suppress_delivery_attempt")) return rows();
+    assert.fail("F14 empty fallback scope reached another gateway");
+  };
+  const mod = load<typeof import("./notification-delivery")>("notification-delivery", {
+    ...workerMocks(query), "./line/config": { readLineConfig: () => ({ platformEnabled: false }) },
+  });
+  assert.equal(await mod.runDeliveryAttempts("org", { channel: "email", deliver: forbidden }, 1, { env }), 1);
+});
