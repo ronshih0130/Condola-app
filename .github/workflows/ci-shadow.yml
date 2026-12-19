@@ -587,7 +587,7 @@ jobs:
           # Confirm server major version is 17 before applying schema.
           SV="$(psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc 'SHOW server_version_num')"
           case "$SV" in
-            17*) : ;;
+            17[0-9][0-9][0-9][0-9]) : ;;
             *) echo "Expected PostgreSQL 17, server_version_num=$SV" >&2; exit 1 ;;
           esac
           AV="$(psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc "SELECT string_agg(name || '=' || setting, ',' ORDER BY name) FROM pg_settings WHERE name IN ('autovacuum','autovacuum_vacuum_insert_threshold','autovacuum_vacuum_threshold')")"

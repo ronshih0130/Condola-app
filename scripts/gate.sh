@@ -174,6 +174,7 @@ if [ -n "${DATABASE_URL:-}" ]; then
     record disposable-database-confirmation FAIL 1
     failed=1
   else
+    # Keep the historical step/log name; this check now requires PostgreSQL 17.
     if run_step postgres-16 node <<'NODE'
 (async () => {
   let client;

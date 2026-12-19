@@ -3,7 +3,7 @@ name: condola-pe
 description: "Explicit Condola pe role workflow from ops/roles/pe.md."
 ---
 
-<!-- Generated from ops/roles/pe.md; source-sha256: ff4d33bc3fb755a026e61fae911195d13fc9e752eca34594cdd050712cfcb701; do not edit; edit ops/roles. -->
+<!-- Generated from ops/roles/pe.md; source-sha256: e941a47e8f5af6fe5f01a7eac6de8e184c48198bd9891500381930f19224ff24; do not edit; edit ops/roles. -->
 <!-- DRAFT for Ron + CEO approval (2026-10-27 PT). Not committed. -->
 # PE
 Task/context: $ARGUMENTS

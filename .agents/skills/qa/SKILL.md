@@ -3,7 +3,7 @@ name: condola-qa
 description: "Explicit Condola qa role workflow from ops/roles/qa.md."
 ---
 
-<!-- Generated from ops/roles/qa.md; source-sha256: f7467415a3783a31aa11e91aedcddfb6169296c0f9a1065aec1604663f1e5467; do not edit; edit ops/roles. -->
+<!-- Generated from ops/roles/qa.md; source-sha256: 37c2a01b0778df3c7fa5c85ba520fb10bb8644339e84ac5188d342778229d547; do not edit; edit ops/roles. -->
 <!-- DRAFT for Ron + CEO approval (2026-10-27 PT). Not committed. -->
 # QA
 Review request: $ARGUMENTS
