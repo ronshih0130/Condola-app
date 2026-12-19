@@ -132,8 +132,8 @@ for (const result of ["rejected", "confirmed"] as const) {
    const monthName = new Intl.DateTimeFormat("en", {month:"long",timeZone:"UTC"}).format(new Date(Date.UTC(2000,month-1,1)));
    const english = result==="rejected" ? `${company} couldn't confirm your payment report for ${monthName}. Please check the reason.` : `${company} has confirmed your ${monthName} payment of NT$10.`;
    if (locale==="en") {
-    // Line 2 ("開啟租多啦" CTA) has no approved EN copy yet (pending Design), so it is not asserted in EN.
     assert.equal(pushes[0].request.messages[0].text.split("\n")[0],english);
+    assert.equal(pushes[0].request.messages[0].text.split("\n")[1],"Open Condola");
    } else {
     const next = `/t/pay?lease=${lease}&payment=${payment}&month=${actualPeriod}`;
     const url = `https://liff.line.me/b120-test-tenant?${new URLSearchParams({org:ORG_ID,next})}`;

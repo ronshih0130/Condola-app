@@ -5,7 +5,7 @@ import { enrichHandoffContext } from "../b129-handoff-context";
 import { vendorScopeOn } from "./vendor-scope";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { vendorJobUrl } from "../vendor-repair";
-import { b120Copy, b120Message } from "@/i18n/b120-handoff";
+import { b120ButtonCopy, b120Message } from "@/i18n/b120-handoff";
 import { readLineConfig, type LineEnv } from "./config";
 import { handoffTransaction } from "./handoff-policy";
 import { dispatchLinePush } from "./quota";
@@ -67,7 +67,7 @@ export async function runHandoffPushes(orgId: string, deps: {
    const target = await deps.resolveRecipient({ orgId, channelId: ctx.channelId, linkId: ctx.linkId, contactId: ctx.contactId }).catch(() => null);
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
     channelId: ctx.channelId, persona: ctx.persona, entry: { liffId: ctx.liffId, mode: ctx.liffMode ?? "legacy" }, to: target?.to ?? "", identityPepper: target?.identityPepper ?? "",
-    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode))}` }] },
+    messages: [{ type: "text", text: `${content.text}\n${b120ButtonCopy(ctx.locale).open}\n${(ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode))}` }] },
    deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
     if (ctx.persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
     return (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off"; } });
