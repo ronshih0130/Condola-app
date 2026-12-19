@@ -200,7 +200,10 @@ test("VEN-16 narrow admission (r3-B1): session → consent → org → flags bef
 
 test("registries: the migration is add-only and pinned; both 今天 flags registered OFF (CEO 2026-11-21); no seed", () => {
   const flags = read("ops/flags.yaml");
-  for (const key of ["today_dash_msg_reply", "today_dash_msg_reply_parties"]) {
+  // today_dash_msg_reply_parties was registered doc-only (nothing read it) and removed 12/19
+  // before its expiry; MGT-121-AC2 re-registers it when B-023 owner/vendor threads exist.
+  assert.equal(flags.includes("\n  today_dash_msg_reply_parties:\n"), false);
+  for (const key of ["today_dash_msg_reply"]) {
     const block = flags.split(`\n  ${key}:\n`)[1]?.split(/\n  [a-z0-9_]+:\n/)[0] ?? "";
     assert.match(block, /^    default: false$/m, key); assert.match(block, /global_kill: "no platform_settings row/, key);
   }

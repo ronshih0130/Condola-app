@@ -125,3 +125,12 @@ These were builder-set dates, not Ron decision deadlines, and expiring a flag th
 | `tenant_intent` | 2026-12-26 | 2027-03-31 | Written as "subject to renewal" (hub b089 DESIGN-r3:199) |
 
 Totals: 90 + 3 extended, 2 removable (unchanged).
+
+## Removal candidates resolved (CoS 12/19, option a with conditions)
+
+| Flag | Outcome | Why |
+|---|---|---|
+| `today_dash_msg_reply_parties` | Removed from `ops/flags.yaml` | Registered doc-only (MGT-121-AC8); no code, SQL or `platform_settings` row reads it. MGT-121-AC2 re-registers it when B-023 owner/vendor threads exist. |
+| `unit_qr_signup` | Renewed to 2027-03-31 (fallback b) | Migration 20261107060000 seeds `platform_settings.unit_qr_signup` and `app.b005_unit_qr_enabled` reads it, so `flag-registry.test.ts` requires it to stay registered with `default: false`; removing the read needs a migration. The retired `/signup/unit-qr` page answers 200 with a "QR 已停用" page (not 404/410), so the routes stay. |
+
+No migration; any existing `platform_settings` row is left as is.
