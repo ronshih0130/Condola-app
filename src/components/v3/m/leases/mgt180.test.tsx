@@ -435,6 +435,14 @@ test("MGT-180-AC4 entry: the tenant page's 查看繳款紀錄 opens the current 
 
 test("MGT-180-AC2 renewal tab drops the renewal page's own heading and lead (the lease header replaces them)", () => {
   const css = readFileSync("public/brand/v3/lease-page.css", "utf8");
-  assert.match(css, /\.v3-lease-panel :is\([^)]*\.v3-rnw-crumb[^)]*\.v3-rnw-head[^)]*\) \{ display:none; \}/, "MGT180_AC2_RENEWAL_HEAD_HIDDEN");
-  assert.match(readFileSync("src/components/v3/m/renewal/screen.tsx", "utf8"), /<header className="v3-rnw-head" data-testid="renewal-lead">/, "MGT180_AC2_RENEWAL_HEAD_CLASS");
+  assert.match(css, /\.v3-lease-panel \.v3-rnw-head\[data-testid="renewal-lead"\] \{ display:none; \}/, "MGT180_AC2_RENEWAL_HEAD_HIDDEN");
+  const screen = readFileSync("src/components/v3/m/renewal/screen.tsx", "utf8");
+  assert.match(screen, /<header className="v3-rnw-head" data-testid="renewal-lead">/, "MGT180_AC2_RENEWAL_HEAD_CLASS");
+  // Codex r4: the comparison header (with 建立續約租約) also carries .v3-rnw-head; no hiding rule may reach it.
+  assert.match(screen, /className="v3-rnw-head v3-rnw-cmp-head"[\s\S]{0,400}data-testid="renewal-create"/, "MGT180_AC2_RENEWAL_CREATE_IN_CMP_HEAD");
+  for (const rule of css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*\{[^}]*display:none[^}]*\}/g) ?? []) {
+    const selector = rule.slice(0, rule.indexOf("{"));
+    assert.ok(!/v3-rnw-cmp-head|renewal-create/.test(selector), `MGT180_AC2_RENEWAL_CREATE_VISIBLE ${selector.trim()}`);
+    if (/\.v3-rnw-head(?![-\w])/.test(selector)) assert.match(selector, /\.v3-rnw-head\[data-testid="renewal-lead"\]/, "MGT180_AC2_RENEWAL_HEAD_NARROW");
+  }
 });
