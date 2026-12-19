@@ -27,10 +27,13 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   WHEN h.id IS NOT NULL THEN app.b120_category_allowed(p_org,h.persona,h.contact_id,h.preference_key)
   WHEN n.event_type::text IN ('rent_due','rent_overdue','rent_manual') THEN app.b120_category_allowed(p_org,'tenant',n.recipient_contact_id,'handoff_action')
   WHEN n.event_type::text IN ('payment_confirmed','payment_rejected','payment_reversed') THEN app.b120_category_allowed(p_org,'tenant',n.recipient_contact_id,'handoff_result')
-  ELSE false END
+  -- Keep legacy repair/dispatch ownership bell-only (AC14). Other sources
+  -- have no PLT-55 category and retain their existing delivery policy.
+  WHEN app.b120_legacy_notification(p_org,n.id) THEN false
+  ELSE true END
  FROM public.notifications n LEFT JOIN app.b120_handoff_deliveries d ON d.org_id=n.org_id AND d.notification_id=n.id
  LEFT JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
- WHERE n.org_id=p_org AND n.id=p_notification),false);
+ WHERE n.org_id=p_org AND n.id=p_notification),true);
 $$;
 REVOKE ALL ON FUNCTION app.b120_notification_allowed(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b120_notification_allowed(uuid,uuid) TO service_role;
@@ -285,24 +288,33 @@ BEGIN
    claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
    WHERE x.org_id=p_org AND x.source_kind IN ('b120_handoff','b136_rent') AND x.status='claimed'
    AND x.claim_expires_at<=clock_timestamp() AND x.b120_provider_started_at IS NOT NULL;
+  -- Keep preference cleanup as nonblocking as the claim loop. Current
+  -- eligibility still denies gated rows whose suppression write must retry.
   UPDATE app.b136_rent_admissions a SET suppression_reason='suppressed_by_preference'
-   WHERE a.org_id=p_org AND a.suppression_reason IS NULL
-    AND NOT app.b120_category_allowed(p_org,'tenant',a.contact_id,'handoff_action');
+   WHERE a.id IN (SELECT r.id FROM app.b136_rent_admissions r
+    WHERE r.org_id=p_org AND r.suppression_reason IS NULL
+     AND NOT app.b120_category_allowed(p_org,'tenant',r.contact_id,'handoff_action')
+    FOR UPDATE OF r SKIP LOCKED);
   UPDATE app.b028_delivery_attempts d SET suppression_reason='suppressed_by_preference',
    status='failed',claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
-   FROM app.b136_rent_admissions a WHERE a.org_id=p_org AND a.suppression_reason IS NOT NULL
-    AND d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id
-    AND d.status IN ('queued','claimed') AND d.b120_provider_started_at IS NULL;
+   WHERE d.id IN (SELECT x.id FROM app.b028_delivery_attempts x
+    JOIN app.b136_rent_admissions a ON x.org_id=a.org_id AND x.source_id=a.id
+    WHERE a.org_id=p_org AND a.suppression_reason IS NOT NULL AND x.source_kind='b136_rent'
+     AND x.status IN ('queued','claimed') AND x.b120_provider_started_at IS NULL
+    FOR UPDATE OF x SKIP LOCKED);
   UPDATE app.b028_delivery_attempts d SET suppression_reason='suppressed_by_preference',status='failed',
    claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
-   WHERE d.org_id=p_org AND d.channel=p_channel AND d.status IN ('queued','claimed')
-    AND d.b120_provider_started_at IS NULL AND (
-      (d.source_kind='line_notification' AND NOT app.b120_notification_allowed(p_org,d.source_id))
-      OR (d.source_kind='b120_handoff' AND EXISTS(SELECT 1 FROM app.b120_handoff_recipients r
-       WHERE r.org_id=p_org AND r.id=d.source_id AND r.persona<>'staff'
-        AND NOT app.b120_category_allowed(p_org,r.persona,r.contact_id,r.preference_key))));
+   WHERE d.id IN (SELECT a.id FROM app.b028_delivery_attempts a
+    WHERE a.org_id=p_org AND a.channel=p_channel AND a.status IN ('queued','claimed')
+     AND a.b120_provider_started_at IS NULL AND (
+      (a.source_kind='line_notification' AND NOT app.b120_notification_allowed(p_org,a.source_id))
+      OR (a.source_kind='b120_handoff' AND EXISTS(SELECT 1 FROM app.b120_handoff_recipients r
+       WHERE r.org_id=p_org AND r.id=a.source_id AND r.persona<>'staff'
+        AND NOT app.b120_category_allowed(p_org,r.persona,r.contact_id,r.preference_key))))
+    FOR UPDATE OF a SKIP LOCKED);
   FOR v_row IN SELECT a.* FROM app.b028_delivery_attempts a
     WHERE a.org_id=p_org AND a.channel=p_channel AND a.suppression_reason IS NULL
+      AND (a.source_kind<>'line_notification' OR app.b120_notification_allowed(p_org,a.source_id))
       AND NOT (p_channel='email' AND app.b001s3a_generic_invite_suppressed(p_org,a.source_kind,a.source_id))
       AND (a.source_kind<>'b120_handoff' OR (a.b120_provider_started_at IS NULL
        AND app.b120_authorized(p_org,a.source_id,current_setting('app.b120_env_v2',true)='true')))
