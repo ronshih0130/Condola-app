@@ -41,7 +41,7 @@ export type LinePushRun = {
 export type LinePushRunOptions = {
   env: LineEnv;
   /** Tests only. Production uses selectLineTransport(env), which is live only behind every switch. */
-  transport?: Pick<LineTransport, "push">;
+  transport?: Pick<LineTransport, "push" | "preparePush">;
   /** Tests only. Production uses the B-137 option A resolver (createLineRecipientResolver). */
   resolver?: LineRecipientResolver;
   now?: ReminderClock;

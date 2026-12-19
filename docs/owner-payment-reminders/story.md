@@ -14,6 +14,13 @@ Approved P52 copy for 3B:
 - 「{物件} {月} 月租金 NT${金額}，租客回報已繳，請確認是否已收到。」
 - 「{物件} {月} 月租金 NT${金額} 尚待你確認是否已收到。」
 
-TODO (Ron decision): multi-month wording. Suppress ambiguous messages until approved. 3B owns event/context, preference and LINE binding checks, copy, deep link and transport reconciliation. 3C owns scheduling. Actual delivery and activation require separate approval.
+3B delivery edge cases (architect review of 5ba87605, Ron's binding choices):
+
+- **OPR-AC1/AC2** Given a pending report, when its oldest-bill-first allocation would touch any invoice with a non-rent line, more than one billing month, or an unknown billing month, then finish the due stage suppressed. Mixed and non-rent wording, like multi-month wording, remains pending Ron's decision.
+- **OPR-AC1/AC2** Given a property label containing personal-data patterns (six or more consecutive digits, a Taiwan ID or an email address), then finish the stage suppressed once and never interpolate that label. Use only the short property display label, with no address or contact details (F15).
+- **OPR-AC4/AC5, PLT-55-AC8** Given a pending stage, when transport credentials are resolved, then recheck the current flags, collector, payment, preferences, recipient and message inputs before starting the HTTP request. A revocation during credential lookup prevents the push and finishes the stage suppressed.
+- **OPR-AC6** Given mismatched org, payment, claim or owner scope, then context, reservation and completion gateways deny access without changing either the stage or the shared quota counters.
+
+3B owns event/context, preference and LINE binding checks, copy, deep link and transport reconciliation. 3C owns scheduling. Actual delivery and activation require separate approval.
 
 The database uses clock_timestamp() as its authoritative report and claim clock, stored as timestamptz. Adding interval '72 hours' advances absolute elapsed time even across daylight-saving transitions.

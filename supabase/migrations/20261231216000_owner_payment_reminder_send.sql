@@ -21,7 +21,7 @@ ALTER TABLE app.owner_payment_reminders
  ADD COLUMN line_quota_channel_id uuid,
  ADD COLUMN line_quota_month date,
  ADD CONSTRAINT owner_payment_reminder_line_quota_check CHECK (
-  num_nonnulls(line_quota_claim_id,line_quota_channel_id,line_quota_month) IN (0,3));
+  num_nonnulls(line_quota_claim_id,line_quota_channel_id,line_quota_month) IN (0,3)) NOT VALID;
 
 CREATE FUNCTION app.owner_payment_reminder_line_enabled(p_org uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -48,7 +48,7 @@ GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_line_due(uuid,integer) TO s
 -- account data, screenshot or raw provider destination leaves this gateway.
 CREATE FUNCTION app.owner_payment_reminder_line_context(p_org uuid,p_id uuid,p_payment uuid,p_claim uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE r record; target record; month_count bigint; missing_periods bigint;
+DECLARE r record; target record; month_count bigint; missing_periods bigint; non_rent_bills bigint;
  bill_month date; balance numeric; allowed jsonb;
 BEGIN
  IF app.owner_payment_reminder_line_enabled(p_org) IS NOT TRUE THEN
@@ -65,7 +65,9 @@ BEGIN
   END IF;
   RETURN jsonb_build_object('status','suppressed');
  END IF;
- SELECT q.owner_contact_id,q.stage,p.amount_minor,p.currency,p.lease_id,pr.name AS property,c.locale
+ -- The existing property display label is the name field, separate from the
+ -- address and contact fields. The renderer must reject unsafe labels (F15).
+ SELECT q.owner_contact_id,q.stage,p.amount_minor,p.currency,p.lease_id,pr.name AS property_label,c.locale
  INTO r FROM app.owner_payment_reminders q
  JOIN public.payments p ON p.org_id=q.org_id AND p.id=q.payment_id
  JOIN public.properties pr ON pr.org_id=p.org_id AND pr.id=p.property_id
@@ -100,31 +102,37 @@ BEGIN
  -- oldest-bill-first order as lockAllocationInvoices / planPaymentAllocation.
  -- Ron 12/18 approved only a single-month TWD sentence; do not infer the
  -- month from paid_on or invent wording for multi-month/unallocatable reports.
+ -- Allocations are invoice-level, so every touched invoice must have rent
+ -- lines exclusively. A mixed invoice cannot prove that this payment is rent.
  IF r.currency<>'TWD' OR r.locale<>'zh-TW' THEN RETURN jsonb_build_object('status','suppressed'); END IF;
  WITH open_bills AS (
-  SELECT i.period_start,i.balance_minor,
+  SELECT i.id,i.period_start,i.balance_minor,
    coalesce(sum(i.balance_minor) OVER (ORDER BY i.due_date,i.created_at,i.id
      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior_balance
   FROM public.invoices i WHERE i.org_id=p_org AND i.lease_id=r.lease_id
    AND i.status IN ('open','partially_paid') AND i.balance_minor>0
  )
  SELECT count(DISTINCT date_trunc('month',period_start)),count(*) FILTER (WHERE period_start IS NULL),
+  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM public.invoice_lines il
+    WHERE il.org_id=p_org AND il.invoice_id=open_bills.id AND il.charge_type='rent')
+   OR EXISTS (SELECT 1 FROM public.invoice_lines il
+    WHERE il.org_id=p_org AND il.invoice_id=open_bills.id AND il.charge_type<>'rent')),
   min(date_trunc('month',period_start))::date,coalesce(sum(balance_minor),0)
- INTO month_count,missing_periods,bill_month,balance
+ INTO month_count,missing_periods,non_rent_bills,bill_month,balance
  FROM open_bills WHERE prior_balance<r.amount_minor;
- IF month_count<>1 OR missing_periods<>0 OR balance<r.amount_minor THEN
+ IF month_count<>1 OR missing_periods<>0 OR non_rent_bills<>0 OR balance<r.amount_minor THEN
   RETURN jsonb_build_object('status','suppressed');
  END IF;
  RETURN jsonb_build_object('status','ready','contactId',r.owner_contact_id,'stage',r.stage,
   'channelId',target.channel_id,'linkId',target.link_id,'providerId',target.line_provider_id,
-  'providerHash',target.provider_user_hash,'property',r.property,'month',extract(month FROM bill_month)::int,
+  'providerHash',target.provider_user_hash,'propertyLabel',r.property_label,'month',extract(month FROM bill_month)::int,
   'amountMinor',r.amount_minor::text);
 END $$;
 REVOKE ALL ON FUNCTION app.owner_payment_reminder_line_context(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_line_context(uuid,uuid,uuid,uuid) TO service_role;
 
 -- Recheck the exact report, recipient, binding, copy inputs and all switches
--- after resolver I/O. Lock quota rows in B-033 order (org budget, then OA).
+-- after recipient and transport credential I/O. Lock quota rows in B-033 order (org budget, then OA).
 -- The committed hold is conservative if the worker dies or the provider times out.
 CREATE FUNCTION app.owner_payment_reminder_line_reserve(
  p_org uuid,p_id uuid,p_payment uuid,p_claim uuid,p_context jsonb,p_limit integer) RETURNS text
@@ -216,4 +224,11 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION app.owner_payment_reminder_finish(uuid,uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_finish(uuid,uuid,uuid,text) TO service_role;
+COMMIT;
+
+-- Validate once the ADD CONSTRAINT table lock has been released.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='60s';
+ALTER TABLE app.owner_payment_reminders VALIDATE CONSTRAINT owner_payment_reminder_line_quota_check;
 COMMIT;

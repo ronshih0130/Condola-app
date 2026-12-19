@@ -7,7 +7,7 @@ import { readLineConfig, type LineEnv } from "./config";
 import { providerUserHash } from "./identity-hash";
 import { liveLineTransportReady } from "./live-transport";
 import type { LineRecipientResolver } from "./rent-pushes";
-import type { LineTransport } from "./transport";
+import type { LineTransport, PushRequest } from "./transport";
 
 // Match O-PAY's paymentHref(id) in src/components/v3/owner/payment.tsx.
 // Unify the helpers when both branches have landed.
@@ -17,18 +17,26 @@ type Claim = { stage_id: string; payment_id: string; owner_contact_id: string; s
 type Context =
   | { status: "suppressed" | "no_recipient" | "retry" }
   | { status: "ready"; contactId: string; stage: Stage; channelId: string; linkId: string;
-      providerId: string; providerHash: string; property: string; month: number; amountMinor: string };
+      providerId: string; providerHash: string; propertyLabel: string; month: number; amountMinor: string };
 type Outcome = "delivered" | "pre_send_failure" | "suppressed";
 type Status = "sent" | "no_recipient" | "suppressed" | "retry" | "unknown";
 type Admission = "reserved" | "suppressed" | "no_recipient" | "retry";
 type Ready = Extract<Context, { status: "ready" }>;
 
-function reminderMessage(context: Ready, paymentId: string, origin: string): string | null {
-  // Keep the approved property slot to a single label; no injected links or
-  // additional lines. Render substitutions once so braces cannot add tokens.
-  const property = context.property.trim();
-  if (!property || /[\u0000-\u001f\u007f{}]|https?:\/\//i.test(property)
-      || !/^[1-9][0-9]{0,19}$/.test(context.amountMinor)
+/** F15: the property display label is the only free-text substitution. Refuse
+ * personal-data patterns, including fullwidth and formatted phone digits.
+ * The address, payer name and other descriptive fields are never inputs. */
+export function ownerReminderPropertyLabel(label: string): string | null {
+  if (typeof label !== "string") return null;
+  const normalized = label.normalize("NFKC");
+  if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff{}]|https?:\/\//i.test(normalized)
+      || /\d{6,}|[A-Z][12]\d{8}|[^\s@]@[^\s@]|(?:\d[ .()+-]*){6}/i.test(normalized)) return null;
+  return label.trim() || null;
+}
+
+function reminderMessage(context: Ready, property: string, paymentId: string, origin: string): string | null {
+  // Render substitutions once so braces cannot add tokens.
+  if (!/^[1-9][0-9]{0,19}$/.test(context.amountMinor)
       || !Number.isInteger(context.month) || context.month < 1 || context.month > 12) return null;
   const template = ownerPaymentReminderCopy["zh-TW"][context.stage];
   if (!template) return null;
@@ -44,7 +52,7 @@ function reminderMessage(context: Ready, paymentId: string, origin: string): str
 type Options = {
   env: LineEnv;
   origin: string;
-  transport: Pick<LineTransport, "push">;
+  transport: Pick<LineTransport, "push" | "preparePush">;
   resolveRecipient: LineRecipientResolver;
   limit: number;
   deadline: number;
@@ -102,7 +110,13 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         await finishRefusal(context?.status ?? "suppressed");
         continue;
       }
-      const message = reminderMessage(context, claim.payment_id, origin);
+      const property = ownerReminderPropertyLabel(context.propertyLabel);
+      if (!property) {
+        console.warn("owner_payment_reminder_unsafe_property_label");
+        await finishRefusal("suppressed");
+        continue;
+      }
+      const message = reminderMessage(context, property, claim.payment_id, origin);
       if (!message || context.contactId !== claim.owner_contact_id || context.stage !== claim.stage) {
         await finishRefusal("suppressed");
         continue;
@@ -124,6 +138,20 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         await finishRefusal("retry");
         continue;
       }
+      const request: PushRequest = { channelId: context.channelId, to: target.to,
+        messages: [{ type: "text", text: message }], headers: { "X-Line-Retry-Key": claim.stage_id } };
+      // The live transport prepares the channel credential without performing
+      // HTTP. Test-only captured transports require no credential resolution.
+      const submit = transport.preparePush ? await transport.preparePush(request) : () => transport.push(request);
+      if (!liveLineTransportReady(env) || !submit) {
+        await finishRefusal("suppressed");
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        await finishRefusal("retry");
+        continue;
+      }
+      // Final authorization and quota reservation follow all credential I/O.
       const admission = await transaction(async c => (await c.query<{ status: Admission }>(
         "SELECT app.owner_payment_reminder_line_reserve($1,$2,$3,$4,$5,$6) AS status",
         [...args, context, readLineConfig(env).monthlyLimit])).rows[0]?.status);
@@ -141,9 +169,10 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       }
       // A stage ID survives report replacement and every definite pre-send
       // retry. Never resubmit after an uncertain provider result.
+      // TODO(F14): authorize both owner reminder stages through the centralized
+      // first-release persona/event allowlist before activation.
       attempted = true;
-      const outcome = await transport.push({ channelId: context.channelId, to: target.to,
-        messages: [{ type: "text", text: message }], headers: { "X-Line-Retry-Key": claim.stage_id } });
+      const outcome = await submit();
       if (outcome.status === "accepted" || outcome.status === "duplicateAccepted") {
         await close("delivered", "sent");
       } else if (outcome.status === "failed") {

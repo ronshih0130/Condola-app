@@ -9,6 +9,7 @@ import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { providerUserHash } from "./line/identity-hash";
+import { createLiveLineTransport } from "./line/live-transport";
 import { noRecipientResolver, runLinePushes } from "./line/push-runner";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
@@ -118,12 +119,13 @@ async function bindOwner(owner: Owner, capture = true) {
   return { subject, linkId };
 }
 
-async function fixture(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean } = {}) {
+async function fixture(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean;
+  propertyLabel?: string; chargeTypes?: ("rent" | "utility")[] } = {}) {
   const owner = await syntheticOwner(db);
   const payer = await decisionSession(db, USERS.tenant, "tenant");
   const manager = await decisionSession(db, USERS.manager, "staff", "manager");
   const contact = await one("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant AND archived_at IS NULL LIMIT 1", [ORG_ID, payer.userId]);
-  const property = await one("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic property','TW','TWD','Asia/Taipei') RETURNING id", [ORG_ID]);
+  const property = await one("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id", [ORG_ID, options.propertyLabel ?? "Synthetic property"]);
   await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,10000,true,current_date-365)", [ORG_ID, property, owner.contact]);
   const unit = await one("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'Synthetic') RETURNING id", [ORG_ID, property]);
   const lease = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported',current_date-60,current_date+365,'TWD',0) RETURNING id", [ORG_ID, property, unit]);
@@ -131,13 +133,15 @@ async function fixture(options: { bind?: boolean; capture?: boolean; multiMonth?
   await selectOwnerAccount(db, ORG_ID, property, lease, owner.contact);
   for (const period of options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]) {
     const invoice = await one("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5::date,$5::date,'open') RETURNING id", [ORG_ID, property, lease, randomUUID(), period]);
-    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',100000,100000)", [ORG_ID, invoice]);
+    for (const [index, chargeType] of (options.chargeTypes ?? ["rent"]).entries()) {
+      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',100000,100000)", [ORG_ID, invoice, index + 1, chargeType]);
+    }
   }
   const payment = (await recordPayment(payer, { leaseId: lease, amountMajor: options.multiMonth ? 1500 : 100,
     paidOn: "2026-11-29", last5: "12345", reference: "" })).paymentId;
   const binding = options.bind === false ? null : await bindOwner(owner, options.capture);
   await allowContacts([owner.contact]);
-  return { owner, payer, manager, lease, payment, binding };
+  return { owner, payer, manager, property, lease, payment, binding };
 }
 
 type StageRow = { id: string; stage: string; state: string; claim_id: string | null; retry_after: Date | null;
@@ -159,6 +163,36 @@ async function usage() {
   return (await db.query<{ pushed: number; reserved: number }>(`SELECT coalesce(sum(pushed_count),0)::int AS pushed,
     coalesce(sum(reserved_count),0)::int AS reserved FROM public.line_push_usage WHERE line_channel_id=$1`, [channel])).rows[0];
 }
+async function stageAndQuotaSnapshot(payments: string[]) {
+  return {
+    stages: (await db.query("SELECT * FROM app.owner_payment_reminders WHERE payment_id=ANY($1::uuid[]) ORDER BY id", [payments])).rows,
+    budgets: (await db.query("SELECT * FROM app.b033_org_push_budgets WHERE line_channel_id=$1 ORDER BY org_id,period_month", [channel])).rows,
+    channelUsage: (await db.query("SELECT * FROM public.line_push_usage WHERE line_channel_id=$1 ORDER BY period_month", [channel])).rows,
+  };
+}
+async function claimedContext(payment: string, contact: string) {
+  const [first] = await stages(payment);
+  return asService(async () => {
+    await db.query("SELECT set_config('app.b120_env_v2','true',true)");
+    const claim = (await db.query<{ stage_id: string; payment_id: string; claim_id: string }>(
+      "SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [ORG_ID, first.id])).rows[0];
+    assert.ok(claim, "OPR valid service claim");
+    const args = [ORG_ID, claim.stage_id, claim.payment_id, claim.claim_id];
+    const context = (await db.query("SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS outcome", args)).rows[0].outcome;
+    assert.equal(context.status, "ready", "OPR valid service context");
+    assert.equal(context.contactId, contact);
+    return { claim, args, context };
+  });
+}
+async function gateway(sql: string, args: unknown[]) {
+  return asService(async () => {
+    await db.query("SELECT set_config('app.b120_env_v2','true',true)");
+    return (await db.query(sql, args)).rows[0].outcome;
+  });
+}
+const contextSql = "SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS outcome";
+const reserveSql = "SELECT app.owner_payment_reminder_line_reserve($1,$2,$3,$4,$5,$6) AS outcome";
+const finishSql = "SELECT app.owner_payment_reminder_finish($1,$2,$3,$4) AS outcome";
 async function fallbackCount() {
   return (await db.query<{ n: number }>(`SELECT ((SELECT count(*) FROM app.b033_push_fallbacks)
     + (SELECT count(*) FROM app.b028_recipient_claims WHERE channel='email')
@@ -313,6 +347,49 @@ test("OPR-AC6_SEND_FLAG_RACE: flag or recipient opt-in revoked during resolution
   assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
 });
 
+test("OPR-AC4/AC6_SEND_CREDENTIAL_RACE: revocation during live token lookup prevents HTTP on either stage", async () => {
+  const f = await fixture();
+  let tokenLookups = 0, httpCalls = 0;
+  const revoked: string[] = [];
+  const quotaAtLookup: Awaited<ReturnType<typeof usage>>[] = [];
+  const transport = createLiveLineTransport({ env,
+    async resolveAccessToken(channelId) {
+      assert.equal(channelId, channel);
+      tokenLookups++;
+      quotaAtLookup.push(await usage());
+      if (tokenLookups === 1) {
+        await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+        revoked.push("flag");
+      } else {
+        await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+          VALUES($1,'owner',$2,$3,false)`, [ORG_ID, f.owner.contact, f.owner.session.userId]);
+        revoked.push("preference");
+      }
+      return "synthetic-token";
+    },
+    async fetchImpl() { httpCalls++; return new Response(null, { status: 200 }); },
+  });
+  const first = await runLinePushes({ env, transport, resolver, origin: site });
+  assert.equal(tokenLookups, 1, "OPR credential lookup ran");
+  assert.deepEqual(revoked, ["flag"], "OPR flag revocation committed during credential lookup");
+  assert.equal(httpCalls, 0, "OPR_CREDENTIAL_REVOCATION: flag revoked during credential resolution reached HTTP");
+  assert.equal(first.sent, 0);
+  assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "pending"]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  await setOwnerPaymentFlags(db, true, ["owner_payment_reminders"]);
+  await advanceToDay3(f.payment);
+  const day3 = await runLinePushes({ env, transport, resolver, origin: site });
+  assert.equal(tokenLookups, 2, "OPR day-3 credential lookup ran");
+  assert.deepEqual(revoked, ["flag", "preference"], "OPR preference revocation committed during credential lookup");
+  assert.equal(httpCalls, 0, "OPR_CREDENTIAL_REVOCATION: preference revoked during credential resolution reached HTTP");
+  assert.equal(day3.sent, 0);
+  assert.deepEqual(quotaAtLookup, [{ pushed: 0, reserved: 0 }, { pushed: 0, reserved: 0 }], "OPR credentials resolved before any quota hold");
+  assert.deepEqual((await stages(f.payment)).map(row => ({ state: row.state, held: row.held, claim: row.claim_id, reason: row.reason })),
+    [{ state: "suppressed", held: false, claim: null, reason: "suppressed" }, { state: "suppressed", held: false, claim: null, reason: "suppressed" }]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.equal((await runLinePushes({ env, transport, resolver, origin: site })).claimed, 0);
+});
+
 for (const kind of ["unbound", "no encrypted recipient", "resolver returned null"] as const) {
   test(`OPR-AC5_SEND_NO_RECIPIENT: ${kind} suppresses the stage permanently`, async () => {
     const f = await fixture({ bind: kind !== "unbound", capture: kind !== "no encrypted recipient" });
@@ -386,6 +463,74 @@ test("OPR-AC4_SEND_CROSS_ORG: another allowed organization's bound owner cannot 
   const denied = await run(async () => resolver({ orgId: ORG2_ID, channelId: channel, contactId: other.contact, linkId: otherBinding.linkId }));
   assert.equal(denied.calls.length, 0, "OPR wrong identity suppressed");
   assert.equal((await stages(f.payment))[1].state, "suppressed");
+});
+
+test("OPR-AC6_SEND_GATEWAY_CROSS_ORG: mismatched org cannot read, reserve or settle another org's stage", async () => {
+  const f = await fixture();
+  const other = await syntheticOwner(db, ORG2_ID);
+  await bindOwner(other);
+  await allowContacts([f.owner.contact, other.contact]);
+  assert.equal((await db.query("SELECT app.owner_payment_reminder_line_enabled($1) AS enabled", [ORG2_ID])).rows[0].enabled,
+    true, "OPR other org is also enabled, so the denial must be scoped to the stage");
+  const { claim, args, context } = await claimedContext(f.payment, f.owner.contact);
+  const wrongScope = [ORG2_ID, ...args.slice(1)];
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  assert.deepEqual(await gateway(contextSql, wrongScope), { status: "suppressed" });
+  assert.equal(await gateway(reserveSql, [...wrongScope, context, 50]), "suppressed");
+  assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "delivered"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before, "OPR mismatched org leaves the unreserved stage and both quotas unchanged");
+
+  assert.equal(await gateway(reserveSql, [...args, context, 50]), "reserved");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 1 });
+  assert.equal((await stages(f.payment))[0].held, true);
+  const held = await stageAndQuotaSnapshot([f.payment]);
+  assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "suppressed"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), held, "OPR mismatched org cannot release a real quota hold");
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "suppressed"]), true);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+test("OPR-AC6_SEND_GATEWAY_OTHER_OWNER: unrelated same-org owner cannot read, reserve or settle the current owner's stage", async () => {
+  const f = await fixture();
+  const other = await fixture();
+  await allowContacts([f.owner.contact, other.owner.contact]);
+  const { claim, args, context } = await claimedContext(f.payment, f.owner.contact);
+  const unrelated = await claimedContext(other.payment, other.owner.contact);
+  const payments = [f.payment, other.payment];
+  const wrongClaim = [ORG_ID, claim.stage_id, claim.payment_id, unrelated.claim.claim_id];
+  const wrongPayment = [ORG_ID, claim.stage_id, unrelated.claim.payment_id, claim.claim_id];
+  const before = await stageAndQuotaSnapshot(payments);
+  assert.deepEqual(await gateway(contextSql, wrongClaim), { status: "suppressed" });
+  // The old-payment path may report retry to the already-authorized claim
+  // holder (B-117 replacement); it must never return the other payment's data.
+  assert.deepEqual(await gateway(contextSql, wrongPayment), { status: "retry" });
+  assert.equal(await gateway(reserveSql, [...wrongClaim, context, 50]), "suppressed");
+  assert.equal(await gateway(reserveSql, [...wrongPayment, context, 50]), "retry");
+  assert.equal(await gateway(reserveSql, [...args, unrelated.context, 50]), "retry", "OPR mismatched owner context cannot reserve");
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, unrelated.claim.claim_id, "delivered"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot(payments), before, "OPR mismatched owner leaves both claimed stages and quotas unchanged");
+
+  // The unrelated owner's signed-in principal is denied even given a complete
+  // victim tuple. Each call uses a fresh transaction after the expected ACL error.
+  for (const [sql, parameters] of [[contextSql, args], [reserveSql, [...args, context, 50]],
+    [finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "delivered"]]] as const) {
+    await db.query("BEGIN");
+    try {
+      await asApiRole(db, "authenticated");
+      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true)", [other.owner.session.userId, ORG_ID]);
+      await assert.rejects(db.query(sql, [...parameters]), { code: "42501" });
+    } finally { await db.query("ROLLBACK"); }
+  }
+  assert.deepEqual(await stageAndQuotaSnapshot(payments), before, "OPR unrelated principal did not mutate stage or quota");
+
+  assert.equal(await gateway(reserveSql, [...args, context, 50]), "reserved");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 1 });
+  const held = await stageAndQuotaSnapshot(payments);
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, unrelated.claim.claim_id, "suppressed"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot(payments), held, "OPR unrelated claim cannot release a real quota hold");
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "suppressed"]), true);
+  assert.equal(await gateway(finishSql, [ORG_ID, unrelated.claim.stage_id, unrelated.claim.claim_id, "suppressed"]), true);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
 });
 
 test("OPR-AC5_SEND_PRE_SEND_FAILURE: transient resolver exception retries only after five minutes", async () => {
@@ -474,6 +619,54 @@ test("OPR-AC1_SEND_COPY_SCOPE: multi-month report has no approved push sentence"
   await advanceToDay3(f.payment);
   assert.equal((await run()).calls.length, 0);
   assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+});
+
+for (const [kind, chargeTypes] of [["utility-only", ["utility"]], ["mixed rent and utility", ["rent", "utility"]]] as const) {
+  test(`OPR-AC1_SEND_RENT_ONLY: ${kind} has no approved rent sentence`, async () => {
+    const f = await fixture({ chargeTypes: [...chargeTypes] });
+    const first = await run();
+    assert.equal(first.calls.length, 0, "OPR_NON_RENT: non-rent allocation reached LINE");
+    assert.equal((await stages(f.payment))[0].state, "suppressed");
+    await advanceToDay3(f.payment);
+    assert.equal((await run()).calls.length, 0, "OPR_NON_RENT: non-rent day-3 allocation reached LINE");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  });
+}
+
+for (const [kind, propertyLabel] of [
+  ["consecutive digits", "Synthetic 000000"],
+  ["Taiwan ID shape", "Synthetic A123456789"],
+  ["email", "Synthetic person@example.invalid"],
+  ["fullwidth digits", "Synthetic ０９００００００００"],
+  ["formatted phone", "Synthetic 0900-000-000"],
+] as const) {
+  test(`OPR-AC1/AC2_SEND_PRIVATE_LABEL: ${kind} is suppressed once per stage`, async t => {
+    const f = await fixture({ propertyLabel });
+    const warning = t.mock.method(console, "warn", () => {});
+    const first = await run();
+    assert.equal(first.calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached LINE");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "pending"]);
+    assert.equal((await run()).result.claimed, 0);
+    assert.equal(warning.mock.callCount(), 1, "OPR unsafe label logged once for reported stage");
+    await advanceToDay3(f.payment);
+    assert.equal((await run()).calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached day-3 LINE");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
+    assert.equal((await run()).result.claimed, 0);
+    assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
+      ["owner_payment_reminder_unsafe_property_label"], ["owner_payment_reminder_unsafe_property_label"],
+    ], "OPR one fixed diagnostic per stage with no private data");
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  });
+}
+
+test("OPR-AC1_SEND_DISPLAY_LABEL: approved property slot uses the display label alone", async () => {
+  const f = await fixture({ propertyLabel: "  Synthetic 5F  " });
+  await db.query("UPDATE properties SET address_display='Synthetic private address 000000' WHERE org_id=$1 AND id=$2", [ORG_ID, f.property]);
+  const { calls } = await run();
+  const [first] = await stages(f.payment);
+  assertPush(calls, f.binding!.subject, f.payment, first.id,
+    "Synthetic 5F 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
 });
 
 test("OPR-AC1_SEND_LOCALE_SCOPE: English draft copy is not eligible for a send", async () => {

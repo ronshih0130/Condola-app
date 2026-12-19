@@ -1,7 +1,7 @@
 import { readLineConfig, type LineEnv } from "./config";
 import { LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
 import { resolveLineAccessToken, type LineAccessTokenResolver } from "./secrets";
-import { createCapturedLineTransport, type LineTransport } from "./transport";
+import { createCapturedLineTransport, type LineTransport, type PushOutcome } from "./transport";
 
 /** Printable ASCII without spaces: valid in an HTTP header as-is. */
 const HEADER_SAFE = /^[\x21-\x7e]+$/;
@@ -10,8 +10,9 @@ const HEADER_SAFE = /^[\x21-\x7e]+$/;
  * LINE_LIVE_TRANSPORT exactly "true", the LINE platform enabled, and a ready quota guard
  * (LINE_PUSH_QUOTA_GUARD on AND an explicitly configured, valid LINE_PUSH_MONTHLY_LIMIT;
  * the config's implicit 180 default is not enough here). Per-push flag gates (line_push,
- * notification_delivery_v2 and the lane flag) are rechecked by dispatchLinePush in its
- * decision transaction before the reservation, which is the only path that reaches push().
+ * notification_delivery_v2 and the lane flag) are rechecked in the caller's
+ * reservation transaction. The owner reminder lane prepares credentials first,
+ * then authorizes and reserves before submitting the prepared request.
  */
 export function liveLineTransportReady(env: LineEnv): boolean {
   const config = readLineConfig(env);
@@ -38,7 +39,7 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
   const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
     ? Math.min(requestedTimeout, LINE_TRANSPORT_TIMEOUT_MS) : LINE_TRANSPORT_TIMEOUT_MS;
 
-  async function post(channelId: string, endpoint: "push" | "reply", body: object, retryKey?: string): Promise<number | "failed" | "timeout"> {
+  async function post(channelId: string, endpoint: "push" | "reply", body: object, retryKey?: string, preparedToken?: string): Promise<number | "failed" | "timeout"> {
     // B137_TRANSPORT_REFUSES_WITHOUT_GUARD: no token lookup and no HTTP unless every switch is on.
     if (!liveLineTransportReady(deps.env)) return "failed";
     if (!channelId) return "failed";
@@ -55,14 +56,16 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
           }, timeoutMs);
         }),
         (async () => {
-          let token: string | null;
-          try { token = await deps.resolveAccessToken(channelId); }
-          catch { return "failed" as const; } // Nothing sent.
+          let token: string | null | undefined = preparedToken;
+          if (token === undefined) {
+            try { token = await deps.resolveAccessToken(channelId); }
+            catch { return "failed" as const; } // Nothing sent.
+          }
           // A slow resolver must not start a request after the deadline.
           if (controller.signal.aborted) return "timeout" as const;
           // Untrimmed or control-character tokens fail closed here: fetch would reject the
           // header before sending, which must count as "definitely not delivered", not uncertain.
-          if (typeof token !== "string" || !HEADER_SAFE.test(token)) return "failed" as const;
+          if (typeof token !== "string" || !HEADER_SAFE.test(token) || !liveLineTransportReady(deps.env)) return "failed" as const;
           const response = await deps.fetchImpl(`https://api.line.me/v2/bot/message/${endpoint}`, {
             method: "POST",
             headers: {
@@ -83,21 +86,42 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
     finally { if (timer !== undefined) clearTimeout(timer); }
   }
 
+  async function pushWithToken(channelId: string, body: object, retryKey: string, preparedToken?: string): Promise<PushOutcome> {
+    const status = await post(channelId, "push", body, retryKey, preparedToken);
+    if (status === "failed") return { status: "failed" };
+    if (typeof status === "number") {
+      if (status >= 200 && status < 300) return { status: "accepted" };
+      if (status === 409) return { status: "duplicateAccepted" };
+      if ([400, 401, 403, 404].includes(status)) return { status: "failed" };
+    }
+    return { status: "timeout" };
+  }
+
   // 2xx and push 409 settle the existing reservation (same retry key).
   // Explicit 400/401/403/404 rejections are safe for fallback. Rate limiting,
   // server errors and uncertain outcomes keep the reservation unknown so the
   // dispatcher can retry the SAME key. Other push statuses are also uncertain.
   // Reply has no retry key: 2xx accepts, uncertainty times out, others fail.
   return {
-    async push(req) {
-      const status = await post(req.channelId, "push", { to: req.to, messages: req.messages }, req.headers["X-Line-Retry-Key"]);
-      if (status === "failed") return { status: "failed" };
-      if (typeof status === "number") {
-        if (status >= 200 && status < 300) return { status: "accepted" };
-        if (status === 409) return { status: "duplicateAccepted" };
-        if ([400, 401, 403, 404].includes(status)) return { status: "failed" };
-      }
-      return { status: "timeout" };
+    push(req) {
+      return pushWithToken(req.channelId, { to: req.to, messages: req.messages }, req.headers["X-Line-Retry-Key"]);
+    },
+    async preparePush(req) {
+      const { channelId, to, messages } = req;
+      const retryKey = req.headers["X-Line-Retry-Key"];
+      if (!liveLineTransportReady(deps.env) || !channelId || !HEADER_SAFE.test(retryKey ?? "")) return null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // Credential resolution has its own bounded wait and cannot start HTTP.
+        // Keep the checked token inside this one request's submit closure.
+        const token = await Promise.race([
+          deps.resolveAccessToken(channelId),
+          new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+        ]);
+        if (typeof token !== "string" || !HEADER_SAFE.test(token) || !liveLineTransportReady(deps.env)) return null;
+        return () => pushWithToken(channelId, { to, messages }, retryKey, token);
+      } catch { return null; }
+      finally { if (timer !== undefined) clearTimeout(timer); }
     },
     async reply(replyToken, messages) {
       const status = await post(deps.replyChannelId ?? "", "reply", { replyToken, messages });

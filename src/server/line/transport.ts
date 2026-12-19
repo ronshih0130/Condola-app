@@ -4,6 +4,10 @@ export type PushRequest = { channelId: string; to: string; messages: readonly Li
 export type PushOutcome = { status: "accepted" | "duplicateAccepted" | "failed" | "timeout" };
 export interface LineTransport {
   push(req: PushRequest): Promise<PushOutcome>;
+  /** Live transport resolves and validates credentials here without sending.
+   * The returned submit function starts HTTP without another credential lookup.
+   * Captured/test transports need no credential preparation. */
+  preparePush?(req: PushRequest): Promise<(() => Promise<PushOutcome>) | null>;
   reply(replyToken: string, messages: readonly LineMessage[]): Promise<{ status: "accepted" | "failed" | "timeout" }>;
 }
 export function createCapturedLineTransport({ mode }: { mode: PushOutcome["status"] }) {

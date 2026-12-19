@@ -174,6 +174,57 @@ test("resolver timeout cannot initiate a late HTTP request", async t => {
   assert.equal(fetchImpl.mock.callCount(), 0);
 });
 
+test("B137_CREDENTIAL_GATE: live switch revoked during access-token lookup prevents HTTP", async t => {
+  const env = { ...enabled };
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  const transport = live(fetchImpl, { env, resolveAccessToken: async () => {
+    env.LINE_LIVE_TRANSPORT = "false";
+    return token;
+  } });
+  assert.deepEqual(await transport.push(push), { status: "failed" }, "B137_CREDENTIAL_GATE: revoked live switch still admitted a push");
+  assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
+test("B-137 prepared push resolves credentials before caller authorization and starts HTTP without another lookup", async () => {
+  const events: string[] = [];
+  const transport = live(async () => {
+    events.push("http");
+    return new Response(null, { status: 200 });
+  }, { resolveAccessToken: async id => {
+    assert.equal(id, channelId);
+    events.push("credentials");
+    return token;
+  } });
+  assert.ok(transport.preparePush);
+  const submit = await transport.preparePush(push);
+  assert.ok(submit);
+  assert.deepEqual(events, ["credentials"]);
+  events.push("authorized");
+  const outcome = submit();
+  assert.deepEqual(events, ["credentials", "authorized", "http"], "HTTP starts synchronously after final authorization");
+  assert.deepEqual(await outcome, { status: "accepted" });
+});
+
+test("B-137 prepared push is closed by a later live switch change, invalid credentials or a lookup deadline", async t => {
+  const env = { ...enabled };
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  const transport = live(fetchImpl, { env });
+  assert.ok(transport.preparePush);
+  const submit = await transport.preparePush(push);
+  assert.ok(submit);
+  env.LINE_LIVE_TRANSPORT = "false";
+  assert.deepEqual(await submit(), { status: "failed" });
+  assert.equal(await transport.preparePush(push), null);
+  const invalid = live(fetchImpl, { resolveAccessToken: () => "invalid header\n" });
+  assert.equal(await invalid.preparePush!(push), null);
+  let resolveLate: ((value: string) => void) | undefined;
+  const timedOut = live(fetchImpl, { timeoutMs: 5, resolveAccessToken: () => new Promise(resolve => { resolveLate = resolve; }) });
+  assert.equal(await timedOut.preparePush!(push), null);
+  resolveLate!(token);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
 test("missing/empty token or resolver error returns failed with no fetch; unbound reply also fails", async t => {
   const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
   for (const resolveAccessToken of [() => null, () => "", () => " ", () => { throw new Error("fake lookup error"); }]) {
