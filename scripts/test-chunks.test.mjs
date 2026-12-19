@@ -44,6 +44,16 @@ test("poolSize: TEST_UNIT_POOL replaces the default pool, never a chunk's own co
   }
 });
 
+test("poolSize reads TEST_UNIT_POOL from process.env by default", () => {
+  process.env.TEST_UNIT_POOL = "5";
+  try {
+    assert.equal(poolSize(["tsx", "--test"], () => 10), 5);
+  } finally {
+    delete process.env.TEST_UNIT_POOL;
+  }
+  assert.equal(poolSize(["tsx", "--test"], () => 10), 9);
+});
+
 test("poolSize uses the chunk concurrency or available parallelism minus one, with a floor of one", () => {
   assert.equal(poolSize(["node", "--test-concurrency=1"], () => 24), 1);
   assert.equal(poolSize(["tsx", "--test-concurrency=3"], () => 24), 3);
