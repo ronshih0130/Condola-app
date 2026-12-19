@@ -188,6 +188,7 @@ function pageMocks(read: AccountRead, cookies: Record<string, string> = {}) {
     "next/headers": { cookies: async () => ({ get: (key: string) => key in cookies ? { value: cookies[key] } : undefined }) },
     "../../../ui": { PageHeader: ({ title }: { title: React.ReactNode }) => <div className="ph"><h1>{title}</h1></div>, ErrorBanner: box("error-banner") },
     "../../../pending-submit": { PendingSubmit: box("pending-submit") },
+    "../../../revoke-session-form": requireHere("../components/revoke-session-form"),
     "../../../backup-codes": { BackupCodes: box("backup-codes") },
     "../../../password-field": { PasswordFields: box("password-fields") },
     "../../../../i18n": requireHere("../i18n"),

@@ -295,7 +295,7 @@ test("TEN-53-AC6: field checks, the server's refusal on its field, failure keeps
   }
   for (const bad of [null, "", "{", JSON.stringify(v), JSON.stringify({ v: 1, ...owner, values: { ...v, amount: 1 } }), JSON.stringify({ v: 1, ...owner, values: { ...v, note: "x".repeat(501) } })]) assert.equal(readDraft(bad, owner), null);
   const store = new Map<string, string>([[reportDraftKey(owner), "a"], [reportDraftKey({ ...owner, userId: "user-b" }), "b"], ["condola:payment-request:x", "keep"]]);
-  const storage = { get length() { return store.size; }, key: (i: number) => [...store.keys()][i] ?? null, removeItem: (k: string) => { store.delete(k); } };
+  const storage = { get length() { return store.size; }, key: (i: number) => [...store.keys()][i] ?? null, getItem: (k: string) => store.get(k) ?? null, removeItem: (k: string) => { store.delete(k); } };
   sweepDrafts(storage, reportDraftKey(owner));
   assert.deepEqual([...store.keys()], [reportDraftKey(owner), "condola:payment-request:x"], "another account's draft is swept; other keys stay");
   sweepDrafts(storage, null);

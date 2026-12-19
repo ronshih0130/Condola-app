@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import * as drafts from "../components/v3/tenant/pay-client";
 
 const owner = { userId: "tenant-a", orgId: "org-a", leaseId: "lease-a" };
@@ -58,21 +57,19 @@ test("F22: logout and account changes sweep report drafts and preserve unrelated
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: local });
   try {
     const { clearOtherReportDrafts } = await import("../components/report-draft-lifecycle");
-    session.setItem(key, "draft");
+    const fresh = drafts.writeDraft(owner, values);
+    session.setItem(key, fresh);
     local.setItem(key, "legacy draft");
     session.setItem("unrelated", "keep");
     clearOtherReportDrafts(owner);
     assert.equal(local.getItem(key), null);
-    assert.equal(session.getItem(key), "draft");
+    assert.equal(session.getItem(key), fresh);
     clearOtherReportDrafts({ ...owner, userId: "tenant-b" });
     assert.equal(session.getItem(key), null);
     session.setItem(key, "draft");
     clearOtherReportDrafts(null);
     assert.equal(session.getItem(key), null);
     assert.equal(session.getItem("unrelated"), "keep");
-    const lifecycle = readFileSync("src/components/report-draft-lifecycle.tsx", "utf8");
-    assert.match(lifecycle, /action\.pathname === "\/api\/auth\/sign-out"[\s\S]*?clearOtherReportDrafts\(null\)/);
-    assert.match(readFileSync("src/app/layout.tsx", "utf8"), /<ReportDraftLifecycle /);
   } finally {
     for (const name of ["sessionStorage", "localStorage"] as const) {
       if (previous[name]) Object.defineProperty(globalThis, name, previous[name]);

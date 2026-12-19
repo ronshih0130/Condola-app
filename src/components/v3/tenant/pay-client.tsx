@@ -44,9 +44,21 @@ export function readDraft(raw: string | null, o: DraftOwner, now = Date.now()): 
   } catch { return null; }
 }
 /** Removes every report draft in this tab except `keep` (the current owner's key, when one is about to be read). */
-export function sweepDrafts(storage: Pick<Storage, "length" | "key" | "removeItem">, keep: string | null, accountPrefix?: string) {
+export function sweepDrafts(storage: Pick<Storage, "length" | "key" | "getItem" | "removeItem">, keep: string | null, accountPrefix?: string) {
   const keys: string[] = [];
-  for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k?.startsWith(DRAFT_PREFIX) && k !== keep && !(accountPrefix && k.startsWith(accountPrefix))) keys.push(k); }
+  const now = Date.now();
+  for (let i = 0; i < storage.length; i++) {
+    const k = storage.key(i);
+    if (!k?.startsWith(DRAFT_PREFIX) || k === keep) continue;
+    if (accountPrefix && k.startsWith(accountPrefix)) {
+      try {
+        const draft = JSON.parse(storage.getItem(k) ?? "null");
+        if (draft?.v === 2 && typeof draft.expiresAt === "number"
+          && draft.expiresAt > now && draft.expiresAt <= now + REPORT_DRAFT_TTL_MS) continue;
+      } catch { /* malformed drafts are removed */ }
+    }
+    keys.push(k);
+  }
   for (const k of keys) storage.removeItem(k);
 }
 
