@@ -568,6 +568,32 @@ test("a stuck row never starves later rows; past the SLA rows close with one ded
     { channel: "line", status: "skipped", error: "repair_push_expired", counts_toward_quota: false }]);
 });
 
+test("restricted repair unknown at attempt cap backs off and expires to Email", async () => {
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
+  await svc(null, c => c.query("SELECT app.b038_repair_enqueue($1)", [ORG_ID]));
+  const id = await only("ticket_status");
+  await db.query("UPDATE app.b038_repair_pushes SET attempts=7 WHERE notification_id=$1", [id]);
+  const slow = transport("timeout");
+  await runLineRepairPushes(ORG_ID, { transport: slow, resolveTarget, env, skipWithoutRecipient: true });
+  assert.equal(slow.calls.length, 1);
+  const later = transport();
+  const run = () => runLineRepairPushes(ORG_ID, { transport: later, resolveTarget, env, skipWithoutRecipient: true });
+  await run();
+  const before = (await rows("SELECT state,outcome,attempts,retry_after>now() backed_off,retry_after::text ra FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0];
+  assert.deepEqual({state:before.state,outcome:before.outcome,attempts:before.attempts,backedOff:before.backed_off},
+    {state:"queued",outcome:null,attempts:8,backedOff:true});
+  await run();
+  assert.deepEqual((await rows("SELECT attempts,retry_after::text ra FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0],
+    {attempts:8,ra:before.ra});
+  await db.query("UPDATE app.b038_repair_pushes SET retry_after=now()-interval '1 second' WHERE notification_id=$1", [id]);
+  await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '1 second' WHERE notification_id=$1", [id]);
+  await run();
+  assert.equal(later.calls.length, 0);
+  assert.deepEqual((await rows("SELECT state,outcome,reason,attempts FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0],
+    {state:"done",outcome:"fallback",reason:"line_unknown_possible_duplicate",attempts:8});
+  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'", [id]),1);
+});
+
 test("no selected LINE channel: payload withheld, LINE skipped and one Email fallback recorded", async () => {
   await saveRepairRecord(admin, ticket, repair("in_progress"));
   await db.query("UPDATE line_channels SET is_active=false");

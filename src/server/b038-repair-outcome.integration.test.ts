@@ -8,7 +8,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID } from "./ids";
 import { svc } from "./db";
 import { resetAndSeed } from "./seed";
-import { runLineRepairPushes } from "./line/repair-push";
+import { REPAIR_TARGET_TIMEOUT_MS, runLineRepairPushes } from "./line/repair-push";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
@@ -109,6 +109,45 @@ test("B038_AGED_NO_RECIPIENT_NO_EMAIL", async () => {
   }
 });
 
+for (const failure of ["throws", "times out"] as const) {
+  test(`B038_RESOLVER_${failure}_RETRIES`, async () => {
+    const id = await enqueueFixture(0,0);
+    let resolutions = 0, pushes = 0;
+    const run = () => runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,
+      resolveTarget:async()=>{
+        resolutions++;
+        if (resolutions > 1) return null;
+        if (failure === "throws") throw new Error("resolver unavailable");
+        return new Promise<null>(resolve => setTimeout(() => resolve(null), REPAIR_TARGET_TIMEOUT_MS + 100));
+      },
+      transport:{push:async()=>{pushes++; throw new Error("unexpected push");}}});
+    const first = await run();
+    assert.equal(first.results.find(r=>r.notificationId===id)?.status,"error");
+    assert.deepEqual(await outcome(id),{state:"queued",outcome:null,reason:null,completed:false,released:true});
+    await assertNoFallback(id);
+    await run();
+    assert.equal(resolutions,2);
+    assert.equal(pushes,0);
+    assert.deepEqual(await outcome(id),terminal);
+  });
+}
+
+test("B038_RESOLVED_AGED_AND_EXHAUSTED_EMAIL", async () => {
+  const ids = [await enqueueFixture(600,0),await enqueueFixture(0,8)];
+  let resolutions = 0, pushes = 0;
+  const run = () => runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,
+    resolveTarget:async()=>{resolutions++; return {to:"fixture",identityPepper:"fixture"};},
+    transport:{push:async()=>{pushes++; throw new Error("unexpected push");}}});
+  await run();
+  await run();
+  assert.equal(resolutions,2);
+  assert.equal(pushes,0);
+  for (const id of ids) {
+    assert.deepEqual(await outcome(id),{state:"done",outcome:"fallback",reason:"repair_push_expired",completed:true,released:true});
+    assert.equal(Number((await db.query("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'",[id])).rows[0].n),1);
+  }
+});
+
 test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
   for (const role of ["anon", "authenticated"]) {
     await db.query("BEGIN");
@@ -117,9 +156,17 @@ test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
       await assert.rejects(db.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID]),{code:"42501"});
     } finally { await db.query("ROLLBACK"); }
   }
+  const id = await enqueueFixture(0,0);
   const rows = await svc(null,async c => {
     await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG2_ID]);
     return (await c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID])).rows;
   });
   assert.equal(rows.length,0);
+  assert.deepEqual(await outcome(id),{state:"queued",outcome:null,reason:null,completed:false,released:true});
+  const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID]))).rows[0];
+  assert.equal(claim.notification_id,id);
+  await assert.rejects(svc(null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG2_ID,id,claim.token])));
+  assert.deepEqual(await outcome(id),{state:"claimed",outcome:null,reason:null,completed:false,released:false});
+  await svc(null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG_ID,id,claim.token]));
+  assert.deepEqual(await outcome(id),terminal);
 });
