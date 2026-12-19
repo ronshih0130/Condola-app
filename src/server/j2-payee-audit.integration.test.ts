@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { randomUUID } from "node:crypto";
+import { Client, type QueryResult } from "pg";
+import { USERS } from "./ids";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
+let db: Client;
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: clone.url });
+  await db.connect();
+});
+test.after(async () => {
+  try { await db?.end(); } finally { await clone?.cleanup(); }
+});
+
+const number = "0000012345";
+
+async function fixture(run: (f: {
+  org: string; lease: string; account: string;
+  direct: (target?: string, role?: string, asOrg?: string) => Promise<any>;
+  wrapped: (attempt: string, target?: string) => Promise<any>;
+  logs: () => Promise<any[]>;
+  q: (sql: string, args?: unknown[]) => Promise<QueryResult>;
+}) => Promise<void>) {
+  const q = (sql: string, args: unknown[] = []) => db.query(sql, args);
+  const [org, property, unit, lease, contact, account, session] = Array.from({ length: 7 }, randomUUID);
+  await q("BEGIN");
+  try {
+    await q("INSERT INTO organizations(id,name,country_code,default_currency,environment,feature_flags) VALUES($1,'Synthetic J2','TW','TWD','live',jsonb_build_object('payee_details',true,'mgt176_payee_s1',true))", [org]);
+    await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [session, USERS.tenant, randomUUID()]);
+    await q("INSERT INTO contacts(id,org_id,user_id,display_name,is_tenant) VALUES($1,$2,$3,'Synthetic tenant',true)", [contact, org, USERS.tenant]);
+    await q("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Synthetic property','TW','TWD','Asia/Taipei')", [property, org]);
+    await q("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Synthetic unit')", [unit, org, property]);
+    await q("INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'active',current_date-60,current_date+365,'TWD',100000)", [lease, org, property, unit]);
+    await q("INSERT INTO lease_parties(org_id,lease_id,contact_id) VALUES($1,$2,$3)", [org, lease, contact]);
+    await q("INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,is_default_payee,show_to_tenants,account_last5) VALUES($1,$2,'Synthetic company','Synthetic company','Synthetic bank','013','1234','TW','TWD',true,true,'12345')", [account, org]);
+    await q("INSERT INTO payee_account_numbers(org_id,bank_account_id,account_number) VALUES($1,$2,$3)", [org, account, number]);
+    for (const key of ["payee_details", "mgt176_payee_s1"]) {
+      await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text),'expires_at','2027-02-01T07:59:59Z')) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, org]);
+    }
+    async function invoke(sql: string, args: unknown[], role: string, pin: string) {
+      await q("SAVEPOINT j2_call");
+      try {
+        await q("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS.tenant, pin]);
+        await q(role === "anon" ? "SET LOCAL ROLE anon" : "SET LOCAL ROLE service_role");
+        const result = (await q(sql, args)).rows[0].result;
+        await q("RESET ROLE");
+        await q("RELEASE SAVEPOINT j2_call");
+        return result;
+      } catch (error) {
+        await q("ROLLBACK TO SAVEPOINT j2_call");
+        await q("RELEASE SAVEPOINT j2_call");
+        throw error;
+      }
+    }
+    const direct = (target: string = lease, role = "service_role", asOrg: string = org) => invoke(
+      "SELECT app.m176_gateway($1,$1,'live',$2,'tenant','tenant','',$3,'{}') result", [asOrg, session, target], role, asOrg);
+    const wrapped = (attempt: string, target: string = lease) => invoke(
+      "SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') result", [session, USERS.tenant, org, attempt, target], "service_role", org);
+    const logs = async () => (await q("SELECT attempt_id,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason FROM app.payee_access_log WHERE org_id=$1 ORDER BY id", [org])).rows;
+    await run({ org, lease, account, direct, wrapped, logs, q });
+  } finally { await q("ROLLBACK"); }
+}
+
+test("J2 direct full account disclosure adds exactly one access event", async () => fixture(async f => {
+  const before = (await f.logs()).length;
+  const result = await f.direct();
+  assert.equal(result.status, "ok");
+  assert.ok(result.account?.account_number === number, "expected synthetic full account");
+  const rows = await f.logs();
+  assert.equal(rows.length - before, 1, "J2 direct full account disclosure adds exactly one access event");
+  assert.deepEqual(rows.at(-1), {
+    attempt_id: rows.at(-1).attempt_id, actor_id: USERS.tenant, org_id: f.org, environment: "live",
+    actor_role: "tenant", target_id: f.lease, bank_account_id: f.account, account_last5: "12345",
+    outcome: "allowed", reason: "ok",
+  });
+  assert.ok(!JSON.stringify(rows).includes(number), "audit omits full number");
+}));
+
+test("J2 wrapped full account preserves attempt and logs once", async () => fixture(async f => {
+  const attempt = randomUUID();
+  const before = (await f.logs()).length;
+  const result = await f.wrapped(attempt);
+  assert.ok(result.data?.account?.account_number === number);
+  const rows = (await f.logs()).slice(before);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].attempt_id, attempt);
+  assert.equal(rows[0].bank_account_id, f.account);
+}));
+
+test("J2 two direct disclosures have distinct attempts", async () => fixture(async f => {
+  const before = (await f.logs()).length;
+  for (let i = 0; i < 2; i++) assert.ok((await f.direct()).account?.account_number === number);
+  const rows = (await f.logs()).slice(before);
+  assert.equal(rows.length, 2);
+  assert.notEqual(rows[0].attempt_id, rows[1].attempt_id);
+}));
+
+test("J2 denied missing and masked paths disclose no full account", async () => fixture(async f => {
+  const before = (await f.logs()).length;
+  const wrongLease = randomUUID();
+  assert.equal((await f.direct(wrongLease)).status, "forbidden");
+  const otherOrg = randomUUID();
+  await f.q("INSERT INTO organizations(id,name,country_code,default_currency,environment,feature_flags) VALUES($1,'Synthetic other','TW','TWD','live',jsonb_build_object('payee_details',true,'mgt176_payee_s1',true))", [otherOrg]);
+  await f.q("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',jsonb_build_array($1::text,$2::text)) WHERE key='mgt176_payee_s1'", [f.org, otherOrg]);
+  assert.equal((await f.direct(f.lease, "service_role", otherOrg)).status, "forbidden");
+  await assert.rejects(f.direct(f.lease, "anon"), (error: unknown) => (error as { code?: string }).code === "42501");
+  assert.equal((await f.wrapped(randomUUID(), wrongLease)).ok, false);
+  await f.q("UPDATE organizations SET feature_flags=feature_flags||'{\"payee_details\":false}' WHERE id=$1", [f.org]);
+  assert.equal((await f.direct()).status, "disabled");
+  const masked = await f.wrapped(randomUUID());
+  assert.equal(masked.data?.enabled, false);
+  assert.equal(masked.data?.account, null);
+  await f.q("UPDATE organizations SET feature_flags=feature_flags||'{\"payee_details\":true}' WHERE id=$1", [f.org]);
+  await f.q("DELETE FROM public.payee_account_numbers WHERE bank_account_id=$1", [f.account]);
+  assert.equal((await f.direct()).account, null);
+  assert.equal((await f.wrapped(randomUUID())).data?.account, null);
+  const rows = (await f.logs()).slice(before);
+  assert.ok(rows.some(r => r.outcome === "denied"));
+  assert.ok(rows.some(r => r.outcome === "missing"));
+  assert.ok(rows.every(r => r.outcome !== "allowed" || r.bank_account_id === null));
+}));
+
+test("J2 audit insertion failure prevents direct and wrapped disclosure", async () => fixture(async f => {
+  const before = (await f.logs()).length;
+  await f.q("CREATE FUNCTION app.j2_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$");
+  await f.q("CREATE TRIGGER j2_test_fail BEFORE INSERT ON app.payee_access_log FOR EACH ROW EXECUTE FUNCTION app.j2_test_fail()");
+  for (const read of [() => f.direct(), () => f.wrapped(randomUUID())]) {
+    await assert.rejects(read, (error: unknown) => (error as { code?: string }).code === "P0001");
+  }
+  assert.equal((await f.logs()).length, before);
+  // A BEFORE trigger can also suppress an insert without raising an error.
+  await f.q("CREATE OR REPLACE FUNCTION app.j2_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$");
+  for (const read of [() => f.direct(), () => f.wrapped(randomUUID())]) {
+    await assert.rejects(read, (error: unknown) => (error as { code?: string }).code === "P0001");
+  }
+  assert.equal((await f.logs()).length, before);
+}));
+
+test("J2 private attempt correlation is inaccessible and legacy reads retain one event", async () => fixture(async f => {
+  for (const role of ["anon", "authenticated", "service_role"]) {
+    const result = await f.q("SELECT has_function_privilege($1,'app.m176_gateway_internal(uuid,uuid,text,uuid,text,text,text,uuid,jsonb,uuid)','EXECUTE') AS allowed", [role]);
+    assert.equal(result.rows[0].allowed, false);
+  }
+  await f.q("UPDATE organizations SET feature_flags=feature_flags||'{\"mgt176_payee_s1\":false}' WHERE id=$1", [f.org]);
+  const attempt = randomUUID();
+  const before = (await f.logs()).length;
+  assert.ok((await f.wrapped(attempt)).data?.account?.account_number === number);
+  const rows = (await f.logs()).slice(before);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].attempt_id, attempt);
+  assert.equal(rows[0].outcome, "allowed");
+}));

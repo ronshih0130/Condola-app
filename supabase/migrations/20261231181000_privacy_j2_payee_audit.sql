@@ -1,0 +1,532 @@
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+
+-- Privacy J2 (TEN-06): fail closed on audit failure; only last-five metadata.
+-- Private implementation carries the outer attempt explicitly, without trusting
+-- caller JSON or session settings for attempt correlation.
+CREATE OR REPLACE FUNCTION app.m176_gateway_internal(p_org uuid,p_live uuid,p_env text,p_session uuid,p_persona text,p_op text,p_kind text,p_target uuid,p_input jsonb,p_attempt uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+DECLARE
+ actor uuid:=auth.uid(); role_name text; actor_name text; own uuid; org public.organizations;
+ owners uuid[]; label text; month_start date; s app.m176_selections; old app.m176_selections;
+ mode text; aid uuid; old_id uuid; old_account jsonb; new_account jsonb; accounts jsonb; rows jsonb; logs jsonb;
+ old_owner uuid; new_owner uuid; line text; now_at timestamptz:=clock_timestamp(); lease public.leases;
+ notice_month int; old_version bigint; affected record; affected_leases uuid[]; number_key text;
+BEGIN
+ IF NOT app.m176_enabled(p_org) THEN RETURN jsonb_build_object('status','disabled'); END IF;
+ SELECT * INTO org FROM public.organizations o WHERE o.id=p_org AND coalesce(o.live_org_id,o.id)=p_live AND o.environment::text=p_env
+ AND p_org::text=current_setting('app.active_org_id',true) AND p_env=current_setting('app.env',true);
+ IF NOT FOUND OR actor IS NULL OR NOT EXISTS(SELECT 1 FROM public.auth_sessions a WHERE a.id=p_session AND a.user_id=actor
+ AND a.revoked_at IS NULL AND a.expires_at>clock_timestamp()) THEN RETURN '{"status":"forbidden"}'; END IF;
+ PERFORM 1 FROM public.auth_sessions a WHERE a.id=p_session AND a.user_id=actor AND a.revoked_at IS NULL AND a.expires_at>clock_timestamp() FOR SHARE;
+ IF NOT FOUND THEN RETURN '{"status":"forbidden"}'; END IF;
+ month_start:=date_trunc('month',now_at AT TIME ZONE org.timezone)::date;
+ IF p_persona='staff' THEN
+   SELECT m.role::text,pr.display_name INTO role_name,actor_name FROM public.org_members m
+   LEFT JOIN public.profiles pr ON pr.id=m.user_id WHERE m.org_id=p_live AND m.user_id=actor AND m.status='active'
+   AND NOT app.b056_member_paused(m.org_id,m.user_id) FOR SHARE OF m;
+   IF role_name IS NULL OR role_name NOT IN ('admin','manager','accountant') OR
+     NOT coalesce('props.view'=ANY(app.b017_effective(p_live,actor)),false) THEN RETURN '{"status":"forbidden"}'; END IF;
+   IF p_op IN ('save','add') AND (role_name<>'admin' OR NOT coalesce('settings.edit'=ANY(app.b017_effective(p_live,actor)),false)) THEN RETURN '{"status":"forbidden"}'; END IF;
+ ELSIF p_persona='owner' THEN
+   SELECT c.id,c.display_name INTO own,actor_name FROM public.contacts c
+   WHERE c.org_id=p_org AND c.user_id=actor AND c.is_owner AND c.archived_at IS NULL FOR SHARE;
+   IF own IS NULL THEN RETURN '{"status":"forbidden"}'; END IF;
+   role_name:='owner';
+ ELSIF p_persona='tenant' AND p_op='tenant' THEN
+   SELECT l.* INTO lease FROM public.leases l
+   JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id
+   JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+   WHERE l.org_id=p_org AND l.id=p_target AND l.status='active' AND l.start_date<=current_date
+     AND (l.end_date IS NULL OR l.end_date>=current_date)
+     AND c.user_id=actor AND c.is_tenant AND c.archived_at IS NULL FOR SHARE OF l,lp,c;
+   IF NOT FOUND THEN RETURN '{"status":"forbidden"}'; END IF;
+   IF NOT EXISTS(SELECT 1 FROM public.platform_settings f WHERE f.key='payee_details'
+     AND f.value->'enabled'='true'::jsonb AND jsonb_typeof(f.value->'allowed_org_ids')='array'
+     AND f.value->'allowed_org_ids' ? p_org::text AND org.feature_flags->'payee_details'='true'::jsonb) THEN
+     RETURN '{"status":"disabled"}';
+   END IF;
+   SELECT date_trunc('month',now_at AT TIME ZONE p.timezone)::date INTO month_start FROM public.properties p WHERE p.org_id=p_org AND p.id=lease.property_id;
+   new_account:=app.m176_account(p_org,coalesce(lease.payee_bank_account_id,app.m176_default(p_org)),true);
+   IF new_account->>'account_number' IS NULL THEN new_account:=NULL; END IF;
+   IF new_account IS NOT NULL THEN
+     PERFORM 1 FROM public.bank_accounts b WHERE b.org_id=p_org AND b.id=(new_account->>'id')::uuid
+       AND b.archived_at IS NULL AND b.show_to_tenants
+       AND (b.property_id IS NULL OR b.property_id=lease.property_id) FOR SHARE;
+     IF NOT FOUND THEN new_account:=NULL; END IF;
+   END IF;
+   IF new_account IS NOT NULL AND EXISTS(
+     SELECT 1 FROM app.m176_lease_changes h JOIN public.properties p ON p.org_id=h.org_id AND p.id=lease.property_id
+     WHERE h.org_id=p_org AND h.lease_id=lease.id
+       AND date_trunc('month',h.changed_at AT TIME ZONE p.timezone)::date=month_start
+   ) THEN notice_month:=extract(month FROM month_start); END IF;
+   -- Protect identity: RT-PAY uses only the chosen account, not owner contact IDs.
+   IF new_account IS NOT NULL THEN new_account:=jsonb_set(new_account - 'propertyId','{owner_contact_id}',CASE WHEN new_account->>'owner_contact_id' IS NULL THEN 'null'::jsonb ELSE '"owner"'::jsonb END)||'{"is_default_payee":false}'::jsonb; END IF;
+   -- J2: disclosure and its audit event are one atomic decision.
+   IF new_account IS NOT NULL THEN
+     BEGIN
+       INSERT INTO app.payee_access_log(attempt_id,operation,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason)
+       VALUES(coalesce(p_attempt,gen_random_uuid()),'tenant',actor,p_org,p_env,'tenant',lease.id,
+         (new_account->>'id')::uuid,new_account->>'account_last5','allowed','ok');
+       IF NOT FOUND THEN RAISE EXCEPTION 'payee access audit unavailable'; END IF;
+     EXCEPTION WHEN OTHERS THEN
+       -- Sanitize even errors raised by constraints or audit triggers.
+       RAISE EXCEPTION 'payee access audit unavailable' USING ERRCODE='P0001';
+     END;
+   END IF;
+   RETURN jsonb_build_object('status','ok','account',new_account,'noticeMonth',notice_month);
+ ELSE RETURN '{"status":"forbidden"}'; END IF;
+
+ IF p_op IN ('save','add') THEN
+   IF p_op='save' THEN PERFORM app.m176_lock(p_org,NULL); END IF;
+   PERFORM 1 FROM public.platform_settings f WHERE f.key='mgt176_payee_s1' FOR SHARE;
+   PERFORM 1 FROM public.organizations o WHERE o.id=p_org FOR SHARE;
+   IF NOT app.m176_enabled(p_org) THEN RETURN '{"status":"disabled"}'; END IF;
+ END IF;
+
+ IF p_op='portal' AND role_name='owner' THEN
+   SELECT coalesce(jsonb_agg(app.m176_account(p_org,b.id,false) ORDER BY b.created_at,b.id),'[]') INTO accounts
+   FROM public.bank_accounts b JOIN public.payee_account_numbers n ON n.org_id=b.org_id AND n.bank_account_id=b.id
+   WHERE b.org_id=p_org AND b.owner_contact_id=own AND b.archived_at IS NULL AND b.show_to_tenants;
+   SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'name',p.name,'accountId',x.account_id,'version',x.id) ORDER BY p.name,p.id),'[]') INTO rows
+   FROM public.properties p CROSS JOIN LATERAL app.m176_resolve(p_org,p.id,current_date) x
+   JOIN public.bank_accounts b ON b.org_id=p.org_id AND b.id=x.account_id AND b.owner_contact_id=own
+   WHERE p.org_id=p_org AND p.archived_at IS NULL AND x.mode='owner' AND own=ANY(app.m176_owners(p_org,p.id,current_date));
+   SELECT coalesce(jsonb_agg(jsonb_build_object('line',h.log_line,'staff',h.actor_role='admin') ORDER BY h.id DESC),'[]') INTO logs
+   FROM app.m176_selections h WHERE h.org_id=p_org AND (h.owner_contact_id=own OR h.previous_owner_contact_id=own);
+   RETURN jsonb_build_object('status','ok','accounts',accounts,'rows',rows,'logs',logs,'ownerId',own,'country',org.country_code);
+ END IF;
+ IF p_op='add' THEN
+   IF role_name='owner' THEN
+     IF p_target IS DISTINCT FROM own THEN RETURN '{"status":"forbidden"}'; END IF;
+   ELSIF NOT EXISTS(SELECT 1 FROM public.contacts c WHERE c.org_id=p_org AND c.id=p_target AND c.is_owner AND c.archived_at IS NULL) THEN RETURN '{"status":"forbidden"}'; END IF;
+   IF coalesce(length(btrim(p_input->>'holderName')),0) NOT BETWEEN 1 AND 200
+   OR coalesce(p_input->>'accountNumber','') !~ '^[A-Za-z0-9 -]{1,34}$'
+   OR length(regexp_replace(p_input->>'accountNumber','[^0-9]','','g'))<5
+   OR (org.country_code='TW' AND (coalesce(p_input->>'bankCode','') !~ '^[0-9]{3}$' OR coalesce(p_input->>'branchCode','') !~ '^[A-Za-z0-9 -]{1,40}$'))
+   OR (org.country_code<>'TW' AND coalesce(length(btrim(p_input->>'bankName')),0) NOT BETWEEN 1 AND 200)
+   OR coalesce(length(p_input->>'bankName'),0)>200
+   OR (org.country_code<>'TW' AND (coalesce(nullif(btrim(p_input->>'swift'),''),'x') !~ '^[A-Za-z0-9 -]{1,100}$'
+      OR coalesce(nullif(btrim(p_input->>'routing'),''),'x') !~ '^[A-Za-z0-9 -]{1,100}$')) THEN RETURN '{"status":"invalid"}'; END IF;
+   -- Same normalized metadata validation as the existing B-003 gateway.
+   -- Regular bank metadata appears in audit rows; the protected number does not.
+   number_key:=lower(regexp_replace(coalesce(p_input->>'accountNumber',''),'[^A-Za-z0-9]','','g'));
+   IF number_key<>'' AND EXISTS (
+     SELECT 1 FROM unnest(ARRAY[p_input->>'holderName',p_input->>'bankName',p_input->>'bankCode',
+       p_input->>'branchCode',p_input->>'swift',p_input->>'routing']) AS field(value)
+     WHERE strpos(lower(regexp_replace(coalesce(field.value,''),'[^A-Za-z0-9]','','g')),number_key)>0
+   ) THEN RETURN '{"status":"invalid"}'; END IF;
+   INSERT INTO public.bank_accounts(org_id,owner_contact_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,show_to_tenants,details)
+   VALUES(p_org,p_target,btrim(p_input->>'holderName'),btrim(p_input->>'holderName'),nullif(btrim(p_input->>'bankName'),''),
+   CASE WHEN org.country_code='TW' THEN p_input->>'bankCode' END,CASE WHEN org.country_code='TW' THEN p_input->>'branchCode' END,
+   org.country_code,org.default_currency,true,
+   CASE WHEN org.country_code='TW' THEN '{}'::jsonb ELSE jsonb_strip_nulls(jsonb_build_object('swift',nullif(btrim(p_input->>'swift'),''),'routing',nullif(btrim(p_input->>'routing'),''))) END) RETURNING id INTO aid;
+   INSERT INTO public.payee_account_numbers(org_id,bank_account_id,account_number) VALUES(p_org,aid,btrim(p_input->>'accountNumber'));
+   RETURN jsonb_build_object('status','ok','accountId',aid,'account',app.m176_account(p_org,aid,false)||jsonb_build_object('ownerName',(SELECT display_name FROM public.contacts WHERE org_id=p_org AND id=p_target)));
+ END IF;
+ IF p_op NOT IN ('read','save') OR p_kind NOT IN ('owner','property') OR (role_name='owner' AND (p_kind<>'property' OR p_op<>'save')) THEN RETURN '{"status":"forbidden"}'; END IF;
+ IF p_kind='owner' THEN
+   SELECT c.display_name INTO label FROM public.contacts c WHERE c.org_id=p_org AND c.id=p_target AND c.is_owner AND c.archived_at IS NULL;
+   owners:=ARRAY[p_target];
+   old:=app.m176_selection(p_org,'owner',p_target);
+ ELSE
+   SELECT p.name INTO label FROM public.properties p WHERE p.org_id=p_org AND p.id=p_target AND p.archived_at IS NULL;
+   owners:=app.m176_owners(p_org,p_target,current_date);
+   old:=app.m176_resolve(p_org,p_target,current_date);
+ END IF;
+ IF label IS NULL THEN RETURN '{"status":"forbidden"}'; END IF;
+ s:=app.m176_selection(p_org,p_kind,p_target);
+ old_id:=CASE WHEN old.mode='owner' THEN old.account_id ELSE app.m176_default(p_org) END;
+ old_account:=app.m176_account(p_org,old_id,false);
+ old_owner:=(old_account->>'owner_contact_id')::uuid;
+ IF p_op='read' THEN
+   SELECT coalesce(jsonb_agg(app.m176_account(p_org,b.id,false)||jsonb_build_object('ownerName',c.display_name) ORDER BY c.display_name,b.created_at,b.id),'[]') INTO accounts
+   FROM public.bank_accounts b JOIN public.payee_account_numbers n ON n.org_id=b.org_id AND n.bank_account_id=b.id
+   JOIN public.contacts c ON c.org_id=b.org_id AND c.id=b.owner_contact_id
+   WHERE b.org_id=p_org AND b.owner_contact_id=ANY(owners) AND b.archived_at IS NULL AND b.show_to_tenants
+   AND (b.property_id IS NULL OR (p_kind='property' AND b.property_id=p_target));
+   SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name) ORDER BY c.display_name),'[]') INTO rows FROM public.contacts c WHERE c.org_id=p_org AND c.id=ANY(owners);
+   SELECT jsonb_build_array(h.log_line) INTO logs FROM app.m176_selections h WHERE h.org_id=p_org AND h.kind=p_kind AND h.target_id=p_target ORDER BY h.id DESC LIMIT 1;
+   RETURN jsonb_build_object('status','ok','name',label,'canEdit',role_name='admin' AND coalesce('settings.edit'=ANY(app.b017_effective(p_live,actor)),false),'accounts',accounts,'owners',rows,
+     'mode',coalesce(s.mode,CASE WHEN p_kind='property' THEN 'inherit' ELSE 'company' END),'accountId',old.account_id,
+     'resolvedMode',old.mode,'version',old.id,'previous',old_account,'inherited',CASE WHEN cardinality(owners)=1 THEN app.m176_account(p_org,CASE WHEN (app.m176_selection(p_org,'owner',owners[1])).mode='owner' THEN (app.m176_selection(p_org,'owner',owners[1])).account_id ELSE app.m176_default(p_org) END,false) END,'latest',logs->>0,'country',org.country_code,
+     'company',app.m176_account(p_org,app.m176_default(p_org),false),'coowned',cardinality(owners)>=2,'missing',cardinality(owners)>=2 AND old.id IS NULL);
+ END IF;
+ mode:=p_input->>'mode';
+ old_version:=nullif(p_input->>'version','')::bigint;
+ IF old_version IS DISTINCT FROM old.id OR (p_input ? 'previousAccountId' AND nullif(p_input->>'previousAccountId','')::uuid IS DISTINCT FROM old_id) THEN RETURN '{"status":"conflict"}'; END IF;
+ IF mode IS NULL OR mode NOT IN ('company','owner','inherit') OR (mode='inherit' AND (p_kind<>'property' OR cardinality(owners)<>1)) THEN RETURN '{"status":"invalid"}'; END IF;
+ IF role_name='owner' AND (mode<>'owner' OR old.mode IS DISTINCT FROM 'owner' OR old_owner IS DISTINCT FROM own OR NOT own=ANY(owners)) THEN RETURN '{"status":"forbidden"}'; END IF;
+ IF mode='owner' THEN
+   aid:=nullif(p_input->>'accountId','')::uuid;
+   new_account:=app.m176_account(p_org,aid,false);
+   new_owner:=(new_account->>'owner_contact_id')::uuid;
+   IF new_owner IS NULL OR NOT EXISTS(SELECT 1 FROM public.payee_account_numbers n WHERE n.org_id=p_org AND n.bank_account_id=aid) OR NOT new_owner=ANY(owners) OR (role_name='owner' AND new_owner<>own) OR NOT EXISTS(
+      SELECT 1 FROM public.bank_accounts b WHERE b.org_id=p_org AND b.id=aid AND (b.property_id IS NULL OR (p_kind='property' AND b.property_id=p_target))) THEN RETURN '{"status":"forbidden"}'; END IF;
+ ELSIF mode='company' THEN
+   new_account:=app.m176_account(p_org,app.m176_default(p_org),false);
+ ELSE
+   old_account:=app.m176_account(p_org,old_id,false);
+   new_account:=app.m176_account(p_org,CASE WHEN (app.m176_selection(p_org,'owner',owners[1])).mode='owner'
+       THEN (app.m176_selection(p_org,'owner',owners[1])).account_id ELSE app.m176_default(p_org) END,false);
+   new_owner:=(new_account->>'owner_contact_id')::uuid;
+ END IF;
+ IF new_account IS NULL OR NOT EXISTS(SELECT 1 FROM public.payee_account_numbers n WHERE n.org_id=p_org AND n.bank_account_id=(new_account->>'id')::uuid) THEN RETURN '{"status":"invalid"}'; END IF;
+ IF role_name='admin' AND (old_owner IS NOT NULL OR new_owner IS NOT NULL) AND p_input->'confirmed' IS DISTINCT FROM 'true'::jsonb THEN RETURN '{"status":"confirmation_required"}'; END IF;
+ IF (role_name='owner' AND old.account_id IS NOT DISTINCT FROM aid) OR (role_name='admin' AND s.mode=mode AND (mode<>'owner' OR old.account_id IS NOT DISTINCT FROM aid)) THEN RETURN jsonb_build_object('status','ok'); END IF;
+ -- Pin only the leases affected by this decision, before updating their
+ -- current account. Owner settings skip property overrides and shared properties.
+ SELECT coalesce(array_agg(l.id ORDER BY l.id),'{}'::uuid[]) INTO affected_leases
+ FROM public.leases l
+ WHERE l.org_id=p_org AND (
+   (p_kind='property' AND l.property_id=p_target) OR
+   (p_kind='owner' AND app.m176_owners(p_org,l.property_id,current_date)=ARRAY[p_target]
+     AND coalesce((app.m176_selection(p_org,'property',l.property_id)).mode,'inherit')='inherit')
+ );
+ FOR affected IN SELECT unnest(affected_leases) AS id LOOP
+   PERFORM app.m176_lock(p_org,affected.id);
+ END LOOP;
+ now_at:=clock_timestamp();
+ line:=CASE WHEN role_name='admin' THEN '管理員' ELSE '屋主' END||coalesce(actor_name,'')||'於 '||
+   to_char(now_at AT TIME ZONE org.timezone,'YYYY-MM-DD HH24:MI')||' 修改了匯款帳戶（末五碼 '||
+   coalesce(old_account->>'account_last5','')||' → '||coalesce(new_account->>'account_last5','')||'）';
+ INSERT INTO app.m176_selections(org_id,kind,target_id,mode,account_id,actor_id,actor_role,actor_name,changed_at,old_last5,new_last5,owner_contact_id,previous_owner_contact_id,log_line)
+ VALUES(p_org,p_kind,p_target,mode,aid,actor,role_name,coalesce(actor_name,''),now_at,old_account->>'account_last5',new_account->>'account_last5',new_owner,old_owner,line)
+ RETURNING id INTO old_version;
+ -- All unpaid periods now see the same lease account. Leave payments,
+ -- allocations, invoices and existing B-010 confirmation rows untouched.
+ FOR affected IN
+   SELECT l.id,l.payee_bank_account_id, x.mode, x.account_id
+   FROM public.leases l CROSS JOIN LATERAL app.m176_resolve(p_org,l.property_id,current_date) x
+   WHERE l.org_id=p_org AND l.id=ANY(affected_leases) AND x.mode IS NOT NULL
+ LOOP
+   IF coalesce(affected.payee_bank_account_id,app.m176_default(p_org)) IS DISTINCT FROM
+      (CASE WHEN affected.mode='owner' THEN affected.account_id ELSE app.m176_default(p_org) END) THEN
+     INSERT INTO app.m176_lease_changes(org_id,lease_id,changed_at) VALUES(p_org,affected.id,now_at)
+     ON CONFLICT(org_id,lease_id) DO UPDATE SET changed_at=EXCLUDED.changed_at;
+   END IF;
+   UPDATE public.leases SET payee_bank_account_id=CASE WHEN affected.mode='owner' THEN affected.account_id ELSE NULL END,updated_at=now()
+   WHERE org_id=p_org AND id=affected.id AND payee_bank_account_id IS DISTINCT FROM
+     CASE WHEN affected.mode='owner' THEN affected.account_id ELSE NULL END;
+ END LOOP;
+ INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,reason,occurred_at)
+ VALUES(p_org,actor,role_name,'bank_accounts',old_version::text,'update','m176_payee_change',line,now_at);
+ IF role_name='admin' THEN PERFORM app.m176_emit_notice(p_org,old_version); END IF;
+ RETURN jsonb_build_object('status','ok');
+EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN '{"status":"invalid"}';
+END $$;
+REVOKE ALL ON FUNCTION app.m176_gateway_internal(uuid,uuid,text,uuid,text,text,text,uuid,jsonb,uuid) FROM PUBLIC,anon,authenticated,service_role;
+COMMENT ON FUNCTION app.m176_gateway_internal(uuid,uuid,text,uuid,text,text,text,uuid,jsonb,uuid)
+ IS 'Private MGT-176 implementation; delegates attempt correlation only from the audited outer gateway.';
+
+-- Preserve existing entry point and ACL. Direct callers cannot supply an attempt ID.
+CREATE OR REPLACE FUNCTION app.m176_gateway(p_org uuid,p_live uuid,p_env text,p_session uuid,p_persona text,p_op text,p_kind text,p_target uuid,p_input jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+BEGIN
+ RETURN app.m176_gateway_internal(p_org,p_live,p_env,p_session,p_persona,p_op,p_kind,p_target,p_input,NULL);
+END $$;
+
+COMMENT ON FUNCTION app.m176_gateway(uuid,uuid,text,uuid,text,text,text,uuid,jsonb)
+ IS 'MGT-176 service gateway; full tenant account disclosure requires a durable access event.';
+
+CREATE OR REPLACE FUNCTION app.payee_gateway(
+  p_session uuid, p_actor uuid, p_org uuid, p_env text, p_attempt uuid,
+  p_op text, p_target uuid, p_input jsonb
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_actor uuid;
+  v_org public.organizations%ROWTYPE;
+  v_role text := 'unknown';
+  v_flag jsonb;
+  v_reason text := 'ok';
+  v_outcome text := 'allowed';
+  v_data jsonb;
+  v_row record;
+  v_lease record;
+  v_account record;
+  v_owner uuid;
+  v_account_id uuid;
+  v_number text;
+  v_number_key text;
+  v_holder text;
+  v_bank text;
+  v_bank_code text;
+  v_branch text;
+  v_details jsonb := '{}'::jsonb;
+  v_default boolean;
+  v_last5 text;
+  v_accounts jsonb := '[]'::jsonb;
+  v_logged boolean := false;
+  v_m176 jsonb;
+  v_m176_lease record;
+  v_m176_old_default uuid;
+  v_m176_old_account jsonb;
+BEGIN
+  -- Inputs here are supplied by the trusted server adapter, never the client.
+  -- Invalid attempt/operation is programmer error and cannot produce a row.
+  IF p_attempt IS NULL OR p_op NOT IN ('settings','tenant','save','assign','ingress') OR p_op IS NULL THEN
+    RAISE EXCEPTION 'invalid payee gateway invocation' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT s.user_id INTO v_actor FROM public.auth_sessions s
+    WHERE s.id = p_session AND s.user_id = p_actor AND s.revoked_at IS NULL
+      AND s.expires_at > now() FOR SHARE;
+  IF v_actor IS NULL THEN
+    v_reason := 'unauthenticated';
+  ELSIF p_input->'invalid' = 'true'::jsonb OR (p_op IN ('tenant','assign') AND p_target IS NULL) THEN
+    v_reason := 'invalid_input';
+  ELSIF p_org IS NULL OR p_env IS NULL THEN
+    v_reason := 'no_context';
+  ELSIF p_env NOT IN ('live','sandbox') THEN
+    v_reason := 'invalid_context';
+  ELSE
+    -- Lock rollout configuration before org/lease/account for consistent order.
+    IF p_op='save' AND app.m176_enabled(p_org) AND EXISTS(
+      SELECT 1 FROM public.organizations o JOIN public.org_members m
+        ON m.org_id=CASE WHEN o.environment::text='sandbox' THEN o.live_org_id ELSE o.id END
+      WHERE o.id=p_org AND m.user_id=v_actor AND m.status='active' AND m.role='admin'
+    ) THEN
+      PERFORM app.m176_lock(p_org,NULL);
+      FOR v_m176_lease IN SELECT l.id FROM public.leases l WHERE l.org_id=p_org
+        AND (l.payee_bank_account_id=p_target OR (l.payee_bank_account_id IS NULL AND
+          (p_input->'isDefault'='true'::jsonb OR app.m176_default(p_org)=p_target))) ORDER BY l.id
+      LOOP PERFORM app.m176_lock(p_org,v_m176_lease.id); END LOOP;
+    END IF;
+    SELECT value INTO v_flag FROM public.platform_settings WHERE key = 'payee_details' FOR SHARE;
+    SELECT * INTO v_org FROM public.organizations WHERE id = p_org FOR UPDATE;
+    IF v_org.id IS NULL OR v_org.environment::text IS DISTINCT FROM p_env THEN
+      v_reason := 'invalid_context';
+    ELSE
+      SELECT m.role::text INTO v_role FROM public.org_members m
+        WHERE m.org_id = CASE WHEN v_org.environment::text = 'sandbox' THEN v_org.live_org_id ELSE p_org END
+          AND m.user_id = v_actor AND m.status = 'active' FOR SHARE;
+      v_role := coalesce(v_role, 'unknown');
+      IF p_op = 'ingress' THEN
+        v_reason := 'forbidden';
+      ELSIF app.m176_enabled(p_org) AND (p_op='assign' OR (p_op='save' AND (
+          nullif(p_input->>'ownerContactId','') IS NOT NULL OR EXISTS(SELECT 1 FROM public.bank_accounts b
+            WHERE b.org_id=p_org AND b.id=p_target AND b.owner_contact_id IS NOT NULL)))) THEN
+        -- Round 46 is the sole owner-selection writer for enabled organizations.
+        v_reason:='forbidden';
+      ELSIF jsonb_typeof(v_flag) IS DISTINCT FROM 'object'
+        OR v_flag->'enabled' IS DISTINCT FROM 'true'::jsonb
+        OR jsonb_typeof(v_flag->'allowed_org_ids') IS DISTINCT FROM 'array'
+        OR NOT (v_flag->'allowed_org_ids' ? p_org::text)
+        OR v_org.feature_flags->'payee_details' IS DISTINCT FROM 'true'::jsonb THEN
+        IF p_op = 'tenant' THEN
+          SELECT l.property_id,l.payee_bank_account_id,l.status,l.start_date,l.end_date INTO v_lease
+            FROM public.leases l JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id
+            JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+            WHERE l.id=p_target AND l.org_id=p_org AND c.user_id=v_actor AND c.is_tenant AND c.archived_at IS NULL
+            FOR SHARE OF l,lp,c;
+          IF NOT FOUND THEN v_reason := 'forbidden';
+          ELSE
+            v_role := 'tenant';
+            -- No protected-number lookup when the flag is off.
+            IF app.m176_enabled(p_org) THEN
+              IF v_lease.status <> 'active' OR v_lease.start_date>current_date
+                OR (v_lease.end_date IS NOT NULL AND v_lease.end_date<current_date) THEN
+                v_reason:='forbidden';
+              ELSE
+                SELECT b.account_last5::text INTO v_last5 FROM public.bank_accounts b
+                WHERE b.org_id=p_org AND b.archived_at IS NULL AND b.show_to_tenants
+                  AND (b.property_id IS NULL OR b.property_id=v_lease.property_id)
+                  AND b.id=coalesce(v_lease.payee_bank_account_id,app.m176_default(p_org));
+              END IF;
+            ELSE
+              SELECT account_last5::text INTO v_last5 FROM public.bank_accounts
+                WHERE org_id = p_org AND archived_at IS NULL AND show_to_tenants
+                  AND (property_id IS NULL OR property_id = v_lease.property_id)
+                ORDER BY created_at, id LIMIT 1;
+            END IF;
+            v_data := jsonb_build_object('enabled', false, 'last5', v_last5, 'account', NULL);
+          END IF;
+        ELSE
+          v_reason := 'disabled';
+        END IF;
+      ELSIF p_op <> 'tenant' AND v_role <> 'admin' THEN
+        v_reason := 'forbidden';
+      END IF;
+    END IF;
+  END IF;
+
+  IF v_reason = 'ok' AND v_data IS NULL AND p_op = 'tenant' THEN
+    -- The caller must be a tenant on the exact lease in the verified org.
+    SELECT l.id, l.property_id, l.status, l.start_date, l.end_date, l.payee_bank_account_id
+      INTO v_lease FROM public.leases l
+      WHERE l.id = p_target AND l.org_id = p_org FOR SHARE;
+    PERFORM 1 FROM public.lease_parties lp JOIN public.contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+        WHERE lp.org_id = p_org AND lp.lease_id = v_lease.id AND c.user_id = v_actor
+          AND c.is_tenant AND c.archived_at IS NULL
+        FOR SHARE OF lp,c;
+    IF v_lease.id IS NULL OR v_lease.status <> 'active'
+      OR v_lease.start_date > current_date OR (v_lease.end_date IS NOT NULL AND v_lease.end_date < current_date)
+      OR NOT FOUND THEN
+      v_reason := 'forbidden';
+    ELSE
+      v_role := 'tenant';
+      IF app.m176_enabled(p_org) THEN
+        PERFORM set_config('request.jwt.claim.sub',v_actor::text,true);
+        PERFORM set_config('app.active_org_id',p_org::text,true);
+        PERFORM set_config('app.env',p_env,true);
+        v_m176:=app.m176_gateway_internal(p_org,coalesce(v_org.live_org_id,v_org.id),p_env,p_session,'tenant','tenant','',p_target,'{}',p_attempt);
+        IF v_m176->>'status'='ok' THEN
+          v_data:=jsonb_build_object('enabled',true,'last5',NULL,'account',v_m176->'account');
+          IF v_m176->>'noticeMonth' IS NOT NULL THEN v_data:=v_data||jsonb_build_object('noticeMonth',v_m176->'noticeMonth'); END IF;
+          v_account_id:=(v_m176->'account'->>'id')::uuid;
+          v_last5:=v_m176->'account'->>'account_last5';
+          IF v_account_id IS NULL THEN v_outcome:='missing';
+          ELSE
+            -- The private gateway returns a full account only after its audit insert.
+            v_logged:=true;
+          END IF;
+        ELSIF v_m176->>'status'<>'legacy' THEN v_reason:='forbidden'; END IF;
+      END IF;
+      IF v_reason='ok' AND v_data IS NULL THEN
+      SELECT b.id, b.holder_name, b.bank_name, b.bank_code, b.branch_code,
+        n.account_number, b.account_last5::text AS account_last5, b.owner_contact_id, b.details
+      INTO v_account FROM public.bank_accounts b
+      LEFT JOIN public.payee_account_numbers n ON n.org_id = b.org_id AND n.bank_account_id = b.id
+      WHERE b.org_id = p_org AND b.archived_at IS NULL AND b.show_to_tenants
+        AND (b.property_id IS NULL OR b.property_id = v_lease.property_id)
+        AND ((v_lease.payee_bank_account_id IS NOT NULL AND b.id = v_lease.payee_bank_account_id)
+          OR (v_lease.payee_bank_account_id IS NULL AND b.is_default_payee AND b.owner_contact_id IS NULL))
+      FOR SHARE OF b;
+      IF v_account.id IS NULL OR v_account.account_number IS NULL THEN
+        v_outcome := 'missing';
+        v_data := jsonb_build_object('enabled', true, 'last5', NULL, 'account', NULL);
+      ELSE
+        v_data := jsonb_build_object('enabled', true, 'last5', NULL, 'account',
+          jsonb_build_object('id',v_account.id,'holder_name',v_account.holder_name,'bank_name',v_account.bank_name,
+            'bank_code',v_account.bank_code,'branch_code',v_account.branch_code,'account_number',v_account.account_number,
+            'account_last5',v_account.account_last5,'owner_contact_id',CASE WHEN v_account.owner_contact_id IS NULL THEN NULL ELSE 'owner' END,
+            'is_default_payee',false,'details',v_account.details));
+        v_account_id := v_account.id;
+        v_last5 := v_account.account_last5;
+      END IF;
+    END IF;
+    END IF; -- legacy account lookup
+  ELSIF v_reason = 'ok' AND v_data IS NULL AND p_op = 'settings' THEN
+    FOR v_row IN SELECT b.id, b.holder_name, b.bank_name, b.bank_code, b.branch_code,
+        n.account_number, b.account_last5::text AS account_last5, b.owner_contact_id, b.is_default_payee, b.details
+      FROM public.bank_accounts b LEFT JOIN public.payee_account_numbers n
+        ON n.org_id = b.org_id AND n.bank_account_id = b.id
+      WHERE b.org_id = p_org AND b.archived_at IS NULL ORDER BY b.created_at, b.id FOR SHARE OF b
+    LOOP
+      v_accounts := v_accounts || jsonb_build_array(to_jsonb(v_row));
+      INSERT INTO app.payee_access_log(attempt_id,operation,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason)
+        VALUES(p_attempt,p_op,v_actor,p_org,p_env,v_role,p_target,v_row.id,v_row.account_last5,'allowed','ok');
+      v_logged := true;
+    END LOOP;
+    SELECT jsonb_build_object('country',v_org.country_code,'accounts',v_accounts,
+      'owners',coalesce((SELECT jsonb_agg(jsonb_build_object('id',c.id,'display_name',c.display_name) ORDER BY c.display_name,c.id)
+        FROM public.contacts c WHERE c.org_id=p_org AND c.is_owner AND c.archived_at IS NULL),'[]'::jsonb),
+      'leases',coalesce((SELECT jsonb_agg(jsonb_build_object('id',l.id,'payee_bank_account_id',l.payee_bank_account_id) ORDER BY l.created_at,l.id)
+        FROM public.leases l WHERE l.org_id=p_org),'[]'::jsonb)) INTO v_data;
+  ELSIF v_reason = 'ok' AND v_data IS NULL AND p_op = 'assign' THEN
+    IF jsonb_typeof(p_input) IS DISTINCT FROM 'object' OR
+      (p_input->'accountId' IS NOT NULL AND p_input->'accountId' <> 'null'::jsonb
+        AND (jsonb_typeof(p_input->'accountId') <> 'string' OR (p_input->>'accountId') !~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$')) THEN
+      v_reason := 'invalid_input';
+    ELSE
+      v_account_id := nullif(p_input->>'accountId','')::uuid;
+      SELECT property_id INTO v_lease FROM public.leases WHERE id=p_target AND org_id=p_org FOR UPDATE;
+      IF NOT FOUND THEN v_reason := 'not_found';
+      ELSIF v_account_id IS NOT NULL THEN
+        PERFORM 1 FROM public.bank_accounts WHERE id=v_account_id AND org_id=p_org AND archived_at IS NULL AND show_to_tenants
+          AND (property_id IS NULL OR property_id = v_lease.property_id) FOR SHARE;
+        IF NOT FOUND THEN v_reason := 'invalid_input'; END IF;
+      END IF;
+      IF v_reason = 'ok' THEN
+        UPDATE public.leases SET payee_bank_account_id=v_account_id,updated_at=now() WHERE id=p_target AND org_id=p_org;
+        v_data := jsonb_build_object('leaseId',p_target,'accountId',v_account_id);
+      END IF;
+    END IF;
+  ELSIF v_reason = 'ok' AND v_data IS NULL AND p_op = 'save' THEN
+    IF jsonb_typeof(p_input) IS DISTINCT FROM 'object' OR jsonb_typeof(p_input->'isDefault') IS DISTINCT FROM 'boolean'
+      OR jsonb_typeof(p_input->'details') IS DISTINCT FROM 'object' THEN
+      v_reason := 'invalid_input';
+    ELSE
+      v_holder := btrim(p_input->>'holderName'); v_bank := btrim(p_input->>'bankName');
+      v_bank_code := btrim(p_input->>'bankCode'); v_branch := btrim(p_input->>'branchCode');
+      v_number := btrim(p_input->>'accountNumber'); v_default := (p_input->>'isDefault')::boolean;
+      v_number_key := lower(regexp_replace(coalesce(v_number,''),'[^A-Za-z0-9]','','g'));
+      IF nullif(p_input->>'ownerContactId','') IS NOT NULL THEN
+        IF (p_input->>'ownerContactId') !~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$' THEN v_reason := 'invalid_input';
+        ELSE v_owner := (p_input->>'ownerContactId')::uuid; END IF;
+      END IF;
+      IF v_holder IS NULL OR length(v_holder) NOT BETWEEN 1 AND 200 OR v_number IS NULL
+        OR v_number !~ '^[A-Za-z0-9 -]{1,34}$' OR v_number_key = '' OR (v_default AND v_owner IS NOT NULL)
+        OR (v_org.country_code = 'TW' AND (coalesce(v_bank_code,'') !~ '^[0-9]{3}$' OR coalesce(v_branch,'') !~ '^[A-Za-z0-9 -]{1,40}$'))
+        OR (v_org.country_code <> 'TW' AND (v_bank IS NULL OR length(v_bank) NOT BETWEEN 1 AND 200))
+        OR coalesce(p_input->'details'->>'swift','') !~ '^[A-Za-z0-9 -]{0,100}$'
+        OR coalesce(p_input->'details'->>'routing','') !~ '^[A-Za-z0-9 -]{0,100}$' THEN
+        v_reason := 'invalid_input';
+      END IF;
+      IF v_owner IS NOT NULL THEN
+        PERFORM 1 FROM public.contacts WHERE id=v_owner AND org_id=p_org AND is_owner AND archived_at IS NULL FOR SHARE;
+        IF NOT FOUND THEN v_reason := 'invalid_input'; END IF;
+      END IF;
+      -- Existing bank_accounts audit records its regular metadata. Prevent a
+      -- number from being smuggled into those freely entered metadata fields.
+      IF v_number_key <> '' AND EXISTS (
+        SELECT 1 FROM unnest(ARRAY[v_holder,v_bank,v_bank_code,v_branch,
+          p_input->'details'->>'swift',p_input->'details'->>'routing']) AS field(value)
+        WHERE strpos(lower(regexp_replace(coalesce(field.value,''),'[^A-Za-z0-9]','','g')),v_number_key) > 0
+      ) THEN v_reason := 'invalid_input'; END IF;
+      IF p_target IS NOT NULL THEN
+        PERFORM 1 FROM public.bank_accounts WHERE id=p_target AND org_id=p_org AND archived_at IS NULL FOR UPDATE;
+        IF NOT FOUND THEN v_reason := 'not_found'; END IF;
+      END IF;
+      IF v_reason = 'ok' THEN
+        PERFORM set_config('request.jwt.claim.sub',v_actor::text,true);
+        IF v_org.country_code <> 'TW' THEN
+          v_details := jsonb_strip_nulls(jsonb_build_object('swift',nullif(btrim(p_input->'details'->>'swift'),''),'routing',nullif(btrim(p_input->'details'->>'routing'),'')));
+          v_bank_code := NULL; v_branch := NULL;
+        END IF;
+        IF app.m176_enabled(p_org) THEN
+          v_m176_old_default:=app.m176_default(p_org);
+          v_m176_old_account:=app.m176_account(p_org,p_target,true)-'is_default_payee';
+        END IF;
+        IF v_default THEN UPDATE public.bank_accounts SET is_default_payee=false,updated_at=now() WHERE org_id=p_org AND is_default_payee AND archived_at IS NULL; END IF;
+        v_account_id := coalesce(p_target,gen_random_uuid());
+        IF p_target IS NULL THEN
+          INSERT INTO public.bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,details,owner_contact_id,is_default_payee,currency,show_to_tenants,updated_at)
+            VALUES(v_account_id,p_org,v_holder,v_holder,nullif(v_bank,''),v_bank_code,v_branch,v_org.country_code,v_details,v_owner,v_default,v_org.default_currency,true,now());
+        ELSE
+          UPDATE public.bank_accounts SET holder_name=v_holder,bank_name=nullif(v_bank,''),bank_code=v_bank_code,branch_code=v_branch,country_code=v_org.country_code,details=v_details,owner_contact_id=v_owner,is_default_payee=v_default,show_to_tenants=true,updated_at=now() WHERE id=v_account_id AND org_id=p_org;
+        END IF;
+        INSERT INTO public.payee_account_numbers(bank_account_id,org_id,account_number,updated_by)
+          VALUES(v_account_id,p_org,v_number,v_actor) ON CONFLICT(bank_account_id) DO UPDATE SET account_number=excluded.account_number,updated_by=v_actor;
+        v_number := regexp_replace(v_number,'[^0-9]','','g');
+        v_last5 := CASE WHEN length(v_number)>=5 THEN right(v_number,5) ELSE NULL END;
+        UPDATE public.bank_accounts SET account_last5=v_last5 WHERE id=v_account_id AND org_id=p_org;
+        IF app.m176_enabled(p_org) THEN
+          INSERT INTO app.m176_lease_changes(org_id,lease_id,changed_at)
+          SELECT l.org_id,l.id,clock_timestamp() FROM public.leases l WHERE l.org_id=p_org AND (
+            (l.payee_bank_account_id IS NULL AND v_m176_old_default IS DISTINCT FROM app.m176_default(p_org)) OR
+            (coalesce(l.payee_bank_account_id,app.m176_default(p_org))=v_account_id AND v_m176_old_account IS DISTINCT FROM (app.m176_account(p_org,v_account_id,true)-'is_default_payee'))
+          ) ON CONFLICT(org_id,lease_id) DO UPDATE SET changed_at=EXCLUDED.changed_at;
+        END IF;
+        v_data := jsonb_build_object('accountId',v_account_id);
+      END IF;
+    END IF;
+  END IF;
+
+  IF v_reason <> 'ok' THEN v_outcome := 'denied'; v_data := NULL; END IF;
+  IF NOT v_logged THEN
+    INSERT INTO app.payee_access_log(attempt_id,operation,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason)
+      VALUES(p_attempt,p_op,v_actor,CASE WHEN v_org.id IS NOT NULL AND v_actor IS NOT NULL AND v_org.environment::text = p_env THEN p_org ELSE NULL END,
+        CASE WHEN v_org.id IS NOT NULL AND v_actor IS NOT NULL AND v_org.environment::text = p_env THEN p_env ELSE NULL END,
+        CASE WHEN v_actor IS NOT NULL THEN v_role ELSE NULL END,p_target,v_account_id,v_last5,v_outcome,v_reason);
+  END IF;
+  RETURN jsonb_build_object('ok',v_reason='ok','reason',v_reason,'data',v_data);
+END $$;
+
+
+COMMENT ON FUNCTION app.payee_gateway(uuid,uuid,uuid,text,uuid,text,uuid,jsonb)
+ IS 'Audited payee gateway; delegated MGT-176 full tenant disclosures share the outer attempt ID.';
+
+COMMIT;
