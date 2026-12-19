@@ -25,6 +25,7 @@ export async function readTenantReminderEvidenceOn(
        AND current_setting('transaction_read_only')='on'
        AND current_setting('app.active_org_id',true)=$1 AS allowed`, [orgId])).rows[0];
   if (!context?.allowed) return [];
+  // Bound by six whole calendar months, including every eligible bill in each.
   const owned = (await client.query<Pick<TenantReminderEvidence, "invoiceId" | "leaseId" | "month">>(`
     WITH calendar AS (
       SELECT (now() AT TIME ZONE timezone)::date AS today
@@ -43,7 +44,7 @@ export async function readTenantReminderEvidenceOn(
       AND i.status IN ('open','partially_paid') AND i.balance_minor>0
       AND date_trunc('month', i.period_start)::date BETWEEN
         date_trunc('month', c_today.today)::date - interval '5 months' AND date_trunc('month', c_today.today)::date
-    ORDER BY month DESC, "invoiceId" LIMIT 50`, [orgId, contactId])).rows;
+    ORDER BY month DESC, "invoiceId"`, [orgId, contactId])).rows;
   if (!owned.length) return [];
 
   await client.query("SET LOCAL ROLE service_role");

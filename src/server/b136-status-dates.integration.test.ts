@@ -101,6 +101,43 @@ test("MGT-181 B136 durable status dates and legacy evidence", async () => inTran
   }
 }));
 
+test("MGT-181 B136 two offsets return one coherent accepted timestamp", async () => inTransaction(async db => {
+  const local = await bill(db, ORG_ID);
+  await admit(db, ORG_ID, local, "rent_due", false);
+  const event = (await db.query(`UPDATE app.b136_rent_admissions SET line_bound=true,line_planned=true
+    WHERE org_id=$1 AND invoice_id=$2 AND contact_id=$3 AND kind='rent_due' RETURNING event_id`,
+    [ORG_ID, local.invoice, local.contact])).rows[0].event_id;
+  const channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
+  await db.query(`INSERT INTO line_push_usage(line_channel_id,period_month) VALUES($1,'2026-06-01')
+    ON CONFLICT DO NOTHING`, [channel]);
+  await db.query(`INSERT INTO app.b033_org_push_budgets(line_channel_id,org_id,period_month,budget)
+    VALUES($1,$2,'2026-06-01',180) ON CONFLICT DO NOTHING`, [channel, ORG_ID]);
+
+  for (const offset of [-3, 0]) {
+    const accepted = offset === 0;
+    const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+      VALUES($1,$2,$3,'rent_due','local-test','en') RETURNING id`, [ORG_ID, local.contact, local.lease])).rows[0].id;
+    const claim = (await db.query(`INSERT INTO app.b037_rent_push_claims(org_id,event_id,kind,version,recipient_contact_id,
+      reminder_offset,lease_id,notification_id,state) VALUES($1,$2,'rent_due',1,$3,$4,$5,$6,$7) RETURNING claim_id`,
+      [ORG_ID, event, local.contact, offset, local.lease, notification, accepted ? "sent" : "claimed"])).rows[0].claim_id;
+    // The released reservation completed earlier but is never acceptance evidence.
+    await db.query(`INSERT INTO app.b033_push_reservations(claim_id,line_channel_id,org_id,notification_id,
+      period_month,status,completed_at,notification_deadline) VALUES($1,$2,$3,$4,'2026-06-01',$5,$6,'2026-06-10')`,
+      [claim, channel, ORG_ID, notification, accepted ? "settled" : "released",
+        accepted ? "2026-06-02T09:15:00Z" : "2026-06-01T04:00:00Z"]);
+  }
+  await db.query("SET LOCAL ROLE service_role");
+  await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+  const args = [ORG_ID, local.invoice, local.contact, "rent_due"];
+  const rows = (await db.query(`SELECT line_sent,email_sent,line_bound,email_present,outcome,accepted_at,
+    scheduled_at,scheduled_date::text AS scheduled_date FROM app.b136_status($1,$2,$3,$4,2)`, args)).rows;
+  assert.deepEqual(rows, [{
+    line_sent: true, email_sent: false, line_bound: true, email_present: false, outcome: "sent",
+    accepted_at: new Date("2026-06-02T09:15:00Z"), scheduled_at: new Date("2026-06-01T03:00:00Z"),
+    scheduled_date: "2026-06-01",
+  }]);
+}));
+
 test("MGT-181 B136 status overload preserves service-only privileges and owner", async () => inTransaction(async db => {
   const acl = await db.query(`
     SELECT p.proowner,p.prosecdef,p.proconfig,

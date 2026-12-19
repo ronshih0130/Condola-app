@@ -22,7 +22,7 @@ async function bill(db: Client, org: string): Promise<Bill> {
   return result.rows[0];
 }
 
-async function admit(db: Client, org: string, fixture: Bill, kind: Kind, email: boolean) {
+async function admit(db: Client, org: string, fixture: Bill, kind: Kind, email: boolean, emailStatus: "accepted" | "failed" = "accepted") {
   const event = randomUUID();
   const admission = randomUUID();
   const day = kind === "rent_due" ? "2026-06-01" : "2026-06-05";
@@ -39,8 +39,8 @@ async function admit(db: Client, org: string, fixture: Bill, kind: Kind, email: 
   if (email) {
     await db.query(`
       INSERT INTO app.b028_delivery_attempts(org_id,source_kind,source_id,recipient_key,channel,status,attempt,created_at,updated_at)
-      VALUES($1,'b136_rent',$2,$3,'email','accepted',1,$4,$5)
-    `, [org, admission, "tenant:" + fixture.contact, scheduled, "2026-06-02T09:15:00.000Z"]);
+      VALUES($1,'b136_rent',$2,$3,'email',$6,1,$4,$5)
+    `, [org, admission, "tenant:" + fixture.contact, scheduled, "2026-06-02T09:15:00.000Z", emailStatus]);
   }
 }
 
@@ -61,17 +61,17 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
     const foreign = await bill(db, ORG2_ID);
     // Isolated unpaid bills in the previous organization month, with a due date
     // in the current month so period-based row matching is exercised.
-    async function unpaidInvoice(fixture: Bill, org: string) {
+    async function unpaidInvoice(fixture: Bill, org: string, monthsAgo = 1) {
       const row = (await db.query<{ id: string; month: string }>(`
         INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,
           due_date,period_start,period_end,status,source)
         SELECT i.org_id,i.property_id,i.lease_id,$2,$3,i.currency,
           date_trunc('month', now() AT TIME ZONE o.timezone)::date,
-          (date_trunc('month', now() AT TIME ZONE o.timezone) - interval '1 month' + interval '1 day')::date,
-          (date_trunc('month', now() AT TIME ZONE o.timezone) - interval '1 day')::date,'open','one_off'
+          (date_trunc('month', now() AT TIME ZONE o.timezone) - make_interval(months => $4::int) + interval '1 day')::date,
+          (date_trunc('month', now() AT TIME ZONE o.timezone) - make_interval(months => $4::int - 1) - interval '1 day')::date,'open','one_off'
         FROM invoices i JOIN organizations o ON o.id=i.org_id WHERE i.id=$1
         RETURNING id,to_char(period_start,'YYYY-MM') AS month
-      `, [fixture.invoice, fixture.contact, randomUUID()])).rows[0];
+      `, [fixture.invoice, fixture.contact, randomUUID(), monthsAgo])).rows[0];
       fixture.invoice = row.id;
       await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
         VALUES($1,$2,1,'rent','Rent',100000,100000)`, [org, row.id]);
@@ -88,14 +88,15 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
     await admit(db, ORG_ID, { ...local, contact: coTenant }, "rent_due", true);
     await admit(db, ORG2_ID, foreign, "rent_due", true);
 
-    async function session(role: "admin" | "manager" | "accountant" | "maintenance"): Promise<Session> {
-      const userId = USERS[role], sessionId = randomUUID();
+    async function session(role: "admin" | "manager" | "accountant" | "maintenance", org = ORG_ID): Promise<Session> {
+      const userId = org === ORG2_ID ? USERS.coastAdmin : USERS[role], sessionId = randomUUID();
       await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",
         [sessionId, userId, randomUUID()]);
-      return { userId, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, kind: "staff", role,
+      return { userId, sessionId, orgId: org, liveOrgId: org, kind: "staff", role,
         environment: "live", locale: "en", calendar: "gregorian", leaseId: null, name: "Synthetic", email: "" };
     }
     const admin = await session("admin");
+    const coastAdmin = await session("admin", ORG2_ID);
     const manager = await session("manager");
     const accountant = await session("accountant");
     const maintenance = await session("maintenance");
@@ -119,6 +120,29 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
     assert.deepEqual(await reader.tenantReminderEvidence(admin, coTenant), [], "co-tenant of another payer denied");
     assert.deepEqual(await reader.tenantReminderEvidence(admin, local.contact), expected, "only owned invoice survives");
     assert.deepEqual(await snapshot(), before, "no evidence or audit rows written");
+
+    await t.test("MGT-181 reverse other-org session sees only its own contact", async () => {
+      const evidence = await reader.tenantReminderEvidence(coastAdmin, foreign.contact);
+      assert.equal(evidence.length, 1);
+      assert.equal(evidence[0].invoiceId, foreign.invoice);
+      assert.deepEqual(await reader.tenantReminderEvidence(coastAdmin, local.contact), []);
+    });
+
+    await t.test("MGT-181 evidence read restores authenticated role in the same transaction", async () => {
+      const { readTenantReminderEvidenceOn } = await import("./b136-tenant-evidence");
+      await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      try {
+        await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+          set_config('request.jwt.claim.role','authenticated',true),
+          set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [admin.userId, ORG_ID]);
+        await db.query("SET LOCAL ROLE authenticated");
+        assert.equal((await db.query("SELECT current_user")).rows[0].current_user, "authenticated");
+        assert.deepEqual(await readTenantReminderEvidenceOn(db, ORG_ID, local.contact), expected);
+        assert.equal((await db.query("SELECT current_user")).rows[0].current_user, "authenticated");
+      } finally {
+        await db.query("ROLLBACK");
+      }
+    });
 
     await t.test("MGT-181 leaseId and month match the 繳款 row", async () => {
       const overview = await reader.tenantOverview(admin, local.contact, {
@@ -151,6 +175,43 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
       const beforeRead = await snapshot();
       assert.deepEqual(await reader.tenantReminderEvidence(admin, local.contact), []);
       assert.deepEqual(await snapshot(), beforeRead, "no evidence or audit rows written");
+    });
+
+    await t.test("MGT-181 co-tenant billed invoice is visible only to that co-tenant", async () => {
+      const ownBill = { ...local, contact: coTenant };
+      const row = await unpaidInvoice(ownBill, ORG_ID);
+      await admit(db, ORG_ID, ownBill, "rent_due", true);
+      await admit(db, ORG_ID, { ...ownBill, contact: local.contact }, "rent_due", true);
+      const evidence = await reader.tenantReminderEvidence(admin, coTenant);
+      assert.deepEqual(evidence, [{
+        invoiceId: row.id, leaseId: ownBill.lease, month: row.month, kind: "rent_due", outcome: "sent",
+        acceptedAt: new Date("2026-06-02T09:15:00.000Z"), scheduledDate: "2026-06-01", channels: ["Email"],
+      }]);
+      assert.deepEqual(await reader.tenantReminderEvidence(admin, local.contact), []);
+    });
+
+    await t.test("MGT-181 whole month keeps all sent and failed bills beyond 50", async () => {
+      const expectedBills = new Map<string, string>();
+      for (let index = 0; index < 51; index++) {
+        const extra = { ...local };
+        await unpaidInvoice(extra, ORG_ID);
+        const failed = index === 50;
+        await admit(db, ORG_ID, extra, "rent_due", true, failed ? "failed" : "accepted");
+        expectedBills.set(extra.invoice, failed ? "not_sent" : "sent");
+      }
+      const older = { ...local };
+      const olderRow = await unpaidInvoice(older, ORG_ID, 5);
+      await admit(db, ORG_ID, older, "rent_due", true);
+      const outside = { ...local };
+      await unpaidInvoice(outside, ORG_ID, 6);
+      await admit(db, ORG_ID, outside, "rent_due", true);
+
+      const evidence = await reader.tenantReminderEvidence(admin, local.contact);
+      assert.equal(evidence.length, 52);
+      assert.deepEqual(new Map(evidence.slice(0, 51).map(item => [item.invoiceId, item.outcome])), expectedBills);
+      assert.ok(evidence.slice(0, 51).every(item => item.month === month));
+      assert.equal(evidence[51].invoiceId, olderRow.id);
+      assert.equal(evidence[51].month, olderRow.month);
     });
   } finally {
     loader._resolveFilename = original;
