@@ -227,9 +227,14 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    AND (
     (a.email_planned AND EXISTS(SELECT 1 FROM app.b028_delivery_attempts d
      WHERE d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id AND d.channel='email'
-      AND d.status='queued' AND d.b120_provider_started_at IS NULL
+      AND (d.status='queued' OR (d.status='claimed' AND d.b120_provider_started_at IS NULL))
       AND d.suppression_reason IS NULL AND d.failure_code IS NULL))
-    OR (a.line_planned AND NOT EXISTS(SELECT 1 FROM app.b037_rent_push_claims c
+    OR (a.line_planned
+     -- Unclaimed LINE work lasts only through the occurrence's local due window.
+     AND (EXISTS(SELECT 1 FROM app.b037_rent_push_claims c
+      WHERE c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind)
+      OR app.b037_event_reason(a.org_id,a.event_id,clock_timestamp())='eligible')
+     AND NOT EXISTS(SELECT 1 FROM app.b037_rent_push_claims c
      WHERE c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind
       AND (c.state<>'claimed' OR c.reason IS NOT NULL OR c.suppression_reason IS NOT NULL
        OR EXISTS(SELECT 1 FROM app.b033_push_reservations r WHERE r.org_id=c.org_id AND r.claim_id=c.claim_id
@@ -269,7 +274,7 @@ BEGIN
     FROM app.b136_rent_admissions a WHERE a.org_id=p_org AND a.contact_id=i.contact
      AND a.suppression_reason IS NOT NULL
      AND d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id
-     AND d.status='queued' AND d.b120_provider_started_at IS NULL
+     AND (d.status='queued' OR (d.status='claimed' AND d.b120_provider_started_at IS NULL))
      AND d.suppression_reason IS NULL AND d.failure_code IS NULL;
   END IF;
   -- Explicit projection: one receipt per changed switch, no contact/profile snapshot or credential.
@@ -324,7 +329,7 @@ BEGIN
    WHERE d.id IN (SELECT x.id FROM app.b028_delivery_attempts x
     JOIN app.b136_rent_admissions a ON x.org_id=a.org_id AND x.source_id=a.id
     WHERE a.org_id=p_org AND a.suppression_reason IS NOT NULL AND x.source_kind='b136_rent'
-     AND x.status='queued' AND x.b120_provider_started_at IS NULL
+     AND (x.status='queued' OR (x.status='claimed' AND x.b120_provider_started_at IS NULL))
      AND x.suppression_reason IS NULL AND x.failure_code IS NULL
     FOR UPDATE OF x SKIP LOCKED);
   UPDATE app.b028_delivery_attempts d SET suppression_reason='suppressed_by_preference',status='failed',
@@ -375,6 +380,14 @@ RETURNS TABLE(admission_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_pa
   WHERE r.org_id=p_org AND r.suppression_reason IS NULL
      AND app.b136_suppression_pending(p_org,r.id) AND NOT app.b120_category_allowed(p_org,'tenant',r.contact_id,'handoff_action')
   FOR UPDATE OF r SKIP LOCKED);
+ UPDATE app.b028_delivery_attempts d SET suppression_reason='suppressed_by_preference',
+  status='failed',claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
+ WHERE d.id IN (SELECT x.id FROM app.b028_delivery_attempts x
+  JOIN app.b136_rent_admissions a ON x.org_id=a.org_id AND x.source_id=a.id
+  WHERE a.org_id=p_org AND a.suppression_reason IS NOT NULL AND x.source_kind='b136_rent'
+   AND (x.status='queued' OR (x.status='claimed' AND x.b120_provider_started_at IS NULL))
+   AND x.suppression_reason IS NULL AND x.failure_code IS NULL
+  FOR UPDATE OF x SKIP LOCKED);
  RETURN QUERY SELECT a.id FROM app.b136_rent_admissions a LEFT JOIN app.b037_rent_push_claims c
   ON c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind
  WHERE a.org_id=p_org AND p_limit BETWEEN 1 AND 100 AND p_instant IS NOT NULL AND a.line_planned AND a.suppression_reason IS NULL
@@ -433,6 +446,14 @@ BEGIN
   v_reason:='suppressed_by_preference';
   UPDATE app.b136_rent_admissions a SET suppression_reason=v_reason WHERE a.org_id=p_org AND a.event_id=c.event_id AND a.contact_id=c.recipient_contact_id
    AND app.b136_suppression_pending(p_org,a.id);
+  -- A provider-owned or uncertain B136 attempt retains its existing evidence.
+  IF app.b136_owned_claim(p_org,p_claim) IS TRUE AND EXISTS(
+   SELECT 1 FROM app.b033_push_reservations r WHERE r.org_id=p_org AND r.claim_id=p_claim
+    AND (r.status IN ('dispatching','unknown') OR r.has_unknown)) THEN
+   RETURN QUERY SELECT 'suppressed'::text,v_reason,c.notification_id,NULL::uuid,NULL::uuid,c.recipient_contact_id,c.kind,NULL::text,NULL::text,
+    NULL::bigint,NULL::text,NULL::text,NULL::text,NULL::text;
+   RETURN;
+  END IF;
   UPDATE app.b037_rent_push_claims SET suppression_reason=v_reason WHERE claim_id=p_claim;
   PERFORM app.b120_release_suppressed(p_org,c.notification_id,p_claim,r.line_channel_id,NULL)
    FROM app.b033_push_reservations r WHERE r.claim_id=p_claim;

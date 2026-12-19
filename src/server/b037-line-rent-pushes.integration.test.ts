@@ -1013,7 +1013,7 @@ test("PLT-55 B136 queued while ON then OFF before either provider starts",async(
 
 // A preference change must preserve the evidence of earlier rent outcomes.
 for (const gate of ["patch", "email sweep", "LINE sweep"] as const)
- for (const outcome of ["failed", "accepted", "unknown", "no_channel", "queued"] as const)
+ for (const outcome of ["failed", "accepted", "unknown", "no_channel", "queued", "claimed"] as const)
   test(`PLT-55 AC11 ${gate} preserves rent history (${outcome})`, async () => {
    await enableAll();
    await setFlag("handoff_notifications_v3", {enabled:true,allowed_org_ids:[ORG_ID]});
@@ -1036,7 +1036,13 @@ for (const gate of ["patch", "email sweep", "LINE sweep"] as const)
      {result:outcome==="unknown"?"unknown":"failed",failureCode:"synthetic_provider_failure"};
    }};
    const runEnv={...env,BRAND_V2:"true"};
-   if(outcome!=="queued"&&outcome!=="no_channel") {
+   let claimed: {attempt_id:string;token:string}|undefined;
+   if(outcome==="claimed") {
+    claimed=await notifyGateRpc(async()=> (await db.query("SELECT * FROM app.b028_delivery_claim($1,'email',10,300)",[ORG_ID])).rows[0]);
+    assert.ok(claimed);
+    assert.equal((await db.query("SELECT b120_provider_started_at FROM app.b028_delivery_attempts WHERE id=$1",[claimed.attempt_id])).rows[0].b120_provider_started_at,null);
+   }
+   if(outcome!=="queued"&&outcome!=="no_channel"&&outcome!=="claimed") {
     await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv,origin:"https://example.invalid"});
     assert.equal(requests.length,1);
    }
@@ -1061,8 +1067,21 @@ for (const gate of ["patch", "email sweep", "LINE sweep"] as const)
     await db.query("COMMIT");
    } catch(error) { await db.query("ROLLBACK"); throw error; }
    const after=await history();
-   if(outcome==="queued") {
+   if(outcome==="queued"||outcome==="claimed") {
     assert.equal(after.admission_reason,"suppressed_by_preference");
+    assert.equal(after.status,"failed");
+    assert.equal(after.attempt_reason,"suppressed_by_preference");
+    if(claimed) {
+     const {attempt_id,token}=claimed;
+     // The worker start/cancel sequence must preserve the suppression receipt.
+     await notifyGateRpc(async()=>{
+      assert.equal((await db.query("SELECT app.b136_email_start($1,$2,$3) AS context",[ORG_ID,attempt_id,token])).rows[0].context,null);
+      await db.query("SELECT app.b136_email_cancel($1,$2,$3)",[ORG_ID,attempt_id,token]);
+     });
+     await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second' WHERE id=$1 AND status='claimed'",[attempt_id]);
+     assert.deepEqual((await db.query("SELECT claim_token_hash,claim_expires_at FROM app.b028_delivery_attempts WHERE id=$1",[attempt_id])).rows[0],
+      {claim_token_hash:null,claim_expires_at:null});
+    }
     // Re-enable before the next worker: this occurrence must stay suppressed.
     await db.query("UPDATE app.b120_handoff_preferences SET handoff_action=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
     await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv});
@@ -1070,6 +1089,86 @@ for (const gate of ["patch", "email sweep", "LINE sweep"] as const)
      status:"failed",attempt_reason:"suppressed_by_preference"});
     assert.equal(requests.length,0);
    } else assert.deepEqual(after,before);
+  });
+
+// Invoke gate RPCs with the same scoped service role as the worker.
+async function notifyGateRpc<T>(fn:()=>Promise<T>):Promise<T> {
+ await db.query("BEGIN");
+ try {
+  await asApiRole(db,"service_role");
+  await db.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.b120_env_v2','true',true)",[ORG_ID]);
+  const result=await fn();
+  await db.query("COMMIT");
+  return result;
+ } catch(error) { await db.query("ROLLBACK"); throw error; }
+}
+
+async function lineOnlyAdmission(closed=false) {
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("line_tenant_portal",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await link(rent.contact,rent.user);
+ await db.query("UPDATE contacts SET email=NULL WHERE id=$1",[rent.contact]);
+ rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+$2::int
+  FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice,closed?2:3])).rows[0].due_date;
+ const event=await schedule(-3);
+ const admission=(await db.query("SELECT id,line_planned,email_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2 AND contact_id=$3",[ORG_ID,event,rent.contact])).rows[0];
+ assert.ok(admission.line_planned&&!admission.email_planned);
+ return admission.id as string;
+}
+
+test("PLT-55 AC11 patch preserves unclaimed LINE history after the local due window closes",async()=>{
+ const admission=await lineOnlyAdmission(true);
+ const token=randomBytes(32).toString("hex");
+ await db.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",[rent.user,token]);
+ await notifyGateRpc(()=>db.query("SELECT app.b120_self_preferences_patch($1,$2,'tenant',false,NULL,$3)",[token,ORG_ID,randomUUID()]));
+ assert.equal((await db.query("SELECT suppression_reason FROM app.b136_rent_admissions WHERE id=$1",[admission])).rows[0].suppression_reason,null);
+});
+
+for(const gate of ["b037_prepare","b136_claim_line"] as const)
+ for(const state of ["pending","reserved","settled","unknown","dispatching","fallback","suppressed"] as const)
+  test(`PLT-55 AC11 ${gate} LINE marking preserves ${state} evidence`,async()=>{
+   const admission=await lineOnlyAdmission();
+   const instant=at(-3).toISOString();
+   const claim=await notifyGateRpc(async()=> (await db.query("SELECT app.b136_claim_line($1,$2,$3) AS id",[ORG_ID,admission,instant])).rows[0].id);
+   assert.ok(claim);
+   const notification=(await db.query("SELECT notification_id FROM app.b037_rent_push_claims WHERE claim_id=$1",[claim])).rows[0].notification_id;
+   if(state==="fallback") {
+    await db.query(`INSERT INTO app.b033_push_fallbacks(claim_id,org_id,notification_id,line_channel_id,reason,rent_independent)
+     VALUES($1,$2,$3,$4,'line_quota',true)`,[claim,ORG_ID,notification,channel]);
+   } else if(state==="suppressed") {
+    await db.query("UPDATE app.b037_rent_push_claims SET state='suppressed',reason='recipient_lease' WHERE claim_id=$1",[claim]);
+   } else if(state!=="pending") {
+    await notifyGateRpc(async()=>{
+     assert.equal((await db.query("SELECT * FROM app.b033_push_reserve($1,$2,$3,$4,180)",[channel,claim,ORG_ID,notification])).rows[0].status,"reserved");
+     if(state!=="reserved") {
+      const owner=randomUUID();
+      assert.equal((await db.query("SELECT app.b033_push_start($1,$2) AS state",[claim,owner])).rows[0].state,"dispatching");
+      if(state==="settled") await db.query("SELECT app.b033_push_settle($1,$2)",[claim,owner]);
+      if(state==="unknown") await db.query("SELECT app.b033_push_unknown($1,$2)",[claim,owner]);
+     }
+    });
+   }
+   const evidence=async()=> (await db.query(`SELECT a.suppression_reason AS admission_reason,c.state,c.reason,c.suppression_reason AS claim_reason,r.status AS reservation_status,r.has_unknown
+    FROM app.b136_rent_admissions a JOIN app.b037_rent_push_claims c ON c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id
+    LEFT JOIN app.b033_push_reservations r ON r.claim_id=c.claim_id WHERE a.id=$1`,[admission])).rows[0];
+   const before=await evidence();
+   await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",[ORG_ID,rent.contact,rent.user]);
+   await notifyGateRpc(()=>gate==="b037_prepare"?db.query("SELECT * FROM app.b037_prepare($1,$2,$3)",[ORG_ID,claim,instant]):
+    db.query("SELECT app.b136_claim_line($1,$2,$3)",[ORG_ID,admission,instant]));
+   const after=await evidence();
+   const pending=state==="pending"||state==="reserved";
+   assert.equal(after.admission_reason,pending?"suppressed_by_preference":null);
+   if(gate==="b136_claim_line"||!pending) {
+    assert.deepEqual(after,{...before,admission_reason:pending?"suppressed_by_preference":null,
+     state:gate==="b037_prepare"&&state==="settled"?"sent":gate==="b037_prepare"&&state==="fallback"?"fallback":before.state,
+     reason:gate==="b037_prepare"&&state==="fallback"?"line_quota":before.reason});
+   } else {
+    assert.equal(after.state,"suppressed");
+    assert.equal(after.claim_reason,"suppressed_by_preference");
+    assert.equal(after.reservation_status,state==="reserved"?"released":null);
+   }
   });
 
 test("PLT-55 suppressed expiry skips a claim locked by a concurrent prepare", async () => {
