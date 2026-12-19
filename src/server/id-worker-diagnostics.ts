@@ -203,6 +203,7 @@ export async function dirStats(
   const started = now();
   const pending = [dir];
   while (pending.length) {
+    if (now() - started > budgetMs) return { files, bytes, truncated: true };
     const current = pending.pop() as string;
     let entries;
     try {
