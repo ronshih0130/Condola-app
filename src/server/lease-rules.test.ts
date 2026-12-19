@@ -405,6 +405,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231187000_notify_switch_prefs.sql", // PLT-55 notification preferences
     "20261231188000_notify_switch_gates.sql", // PLT-55 notification switch gates
     "20261231189000_b136_status_suppressed.sql", // Spec-Change: PLT-55-AC11 dated suppression
+    "20261231197000_notify_switch_channels.sql", // Spec-Change: PLT-55-AC10/12 self channels
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
