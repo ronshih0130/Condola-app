@@ -11,6 +11,7 @@ import { moneyLabel } from "../../../../server/format";
 import type { RoomInviteRow } from "../../../../server/room-invite";
 import type { MoneyMonthRowStatus } from "../../../../server/b3-money-month";
 import { ManagerStatusTag } from "../status-tag";
+import { EmptyState } from "../../../empty-state";
 import { RoomInvitePanel } from "./room-invite-panel";
 import { Mgt179AddRoomEntry } from "./room-new";
 import { mgt179Copy } from "../../../../i18n/lanes/brand-v3-mgt179";
@@ -32,11 +33,12 @@ export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Loc
       <Mgt179AddRoomEntry data={data.addRoom} locale={locale} onCreated={label => setToast({id: Date.now(), text: mgt179Copy.created.replace("{房間}", () => label)})}/>
     </div> : <h2>{t("i_room")}</h2>}
     <ToastRegion toast={toast} onDone={()=>setToast(null)} />
-    <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
+    {!data.rows.length && <EmptyState id="UNIT" locale={locale} compact />}
+    {data.rows.length > 0 && <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
       <span>{t("i_room")}</span><span>{p.status}</span><span>{t("s_74f19b0")}</span>
       {data.money && <><span className="mgt172-rent">{t("i_rent_label")}</span><span className="mgt172-month-status">{c.rentMonth.replace("{month}",data.month ?? "—")}</span></>}
       {data.manage && <><span>{t("i_nav_leases")}</span><span>{t("s_74f19b0")}</span></>}
-    </div>
+    </div>}
     {data.rows.map((row,index)=>{
       const {status,canonical}=mgt172RoomStatus(row,locale);
       const bill=row.rent?.status;

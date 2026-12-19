@@ -367,3 +367,30 @@ test("MGT179_SAME_RECORD: the writer creates through B-042b's room insert, which
   assert.match(b042b, /COALESCE\(\$5::room_type,'unspecified'::room_type\)/, "MGT179_SAME_RECORD unspecified");
   assert.match(b042b, /for \(const room of input\.rooms\) await insertB042bRoom\(/, "MGT179_SAME_RECORD create uses it too");
 });
+
+test("MGT179_ENTRY_EMPTY_UNIT: a 分房 戶 whose rooms are all archived keeps R41's card with the empty state and 「新增房間」 (prefill skips archived)", async () => {
+  // property.tsx pulls the legacy ui module, which uses classic JSX; supply React for this render only.
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "React");
+  Object.defineProperty(globalThis, "React", { value: React, configurable: true });
+  try {
+    const { PropertyView } = await import("../components/v3/m/properties/property");
+    const { propertyTotals } = await import("./b3-property-rules");
+    const empty = { state: "ready" as const, id: "p1", name: "永和公寓", archived: false, canInvite: true, rows: [], ...propertyTotals([]) };
+    const page = (roomRows: Mgt172Rooms) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>
+      <PropertyView data={empty} locale="zh-TW" id="p1" roomRows={roomRows} /></AppRouterContext.Provider>);
+    const open = page(rows({ addRoom: addRoom([{ id: "u1", label: "2F", rooms: [], archived: ["A", "B"] }]) }));
+    assert.match(open, /data-testid="mgt172-room-rows"/, "MGT179_ENTRY_EMPTY_UNIT R41 card stays");
+    assert.match(open, /data-testid="mgt179-add-room"[^>]*>新增房間<\/button>/, "MGT179_ENTRY_EMPTY_UNIT entry offered");
+    assert.match(open, /data-testid="empty-UNIT"/, "MGT179_ENTRY_EMPTY_UNIT empty state inside the card");
+    assert.doesNotMatch(open, /data-testid="mgt172-room-header"/, "MGT179_ENTRY_EMPTY_UNIT no column header without rows");
+    assert.match(open, /value="C"/, "MGT179_ENTRY_EMPTY_UNIT prefill skips archived A and B");
+    // Without an entry (no 分房 戶, a full one, or a role without it) the page keeps the plain empty state, as before.
+    for (const roomRows of [rows(), rows({ addRoom: addRoom([{ id: "u1", label: "2F", rooms: letters(26).concat(["27", "28", "29", "30"]), archived: [] }]) })]) {
+      const html = page(roomRows);
+      assert.doesNotMatch(html, /mgt172-room-rows|mgt179|新增房間/, "MGT179_ENTRY_EMPTY_UNIT no entry, no card");
+      assert.match(html, /v3-property-empty[^>]*>.*data-testid="empty-UNIT"/, "MGT179_ENTRY_EMPTY_UNIT plain empty state");
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "React", previous); else Reflect.deleteProperty(globalThis, "React");
+  }
+});

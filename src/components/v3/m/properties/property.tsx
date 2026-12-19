@@ -1,4 +1,5 @@
 import { Mgt172RoomRows, type Mgt172Rooms } from "./room-rows";
+import { mgt179OpenUnits } from "../../../../server/mgt179-room-new-rules";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import { PropertyCreatedToast } from "./created-toast";
@@ -36,7 +37,9 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       <Link className="btn" href={`/m/properties/${encodeURIComponent(id)}`}>{c.retry}</Link></div>}</section>;
   const groups = roomRows && legacy && !data.archived && new Set([...data.rows.map(row=>row.unitId),...legacy.detail.byRoomUnits.map(unit=>unit.id)]).size > 1
     ? Object.fromEntries(data.rows.map(row=>[row.id,{id:row.unitId,label:displaySampleName(row.unitLabel)}])) : undefined;
-  const rooms = roomRows && data.rows.length ? <>
+  // MGT-179-AC1: a 分房 戶 whose rooms are all archived keeps R41's card (and its 「新增房間」) rather than the empty state,
+  // so the next room can be added; the card shows the empty state itself. One host for both keeps AC3's toast across the refresh.
+  const rooms = roomRows && (data.rows.length || (roomRows.addRoom && mgt179OpenUnits(roomRows.addRoom.units).length)) ? <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       <link rel="stylesheet" href="/brand/v3/invite-card.css"/>
       <Mgt172RoomRows data={roomRows} locale={locale} groups={groups}/>
