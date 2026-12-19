@@ -1,4 +1,6 @@
 import type { Locale } from "../index";
+import { brandV3AssignCopy } from "./brand-v3-assign";
+import { brandV3NotifyCopy } from "./brand-v3-r5-notify";
 
 const copy = {
   "zh-TW": {
@@ -29,4 +31,7 @@ const copy = {
   },
 } satisfies Record<Locale, Record<string, string>>;
 
-export function notificationSwitchCopy(locale: Locale) { return copy[locale]; }
+export function notificationSwitchCopy(locale: Locale) {
+  const { readFailed, retry } = brandV3AssignCopy(locale);
+  return { ...copy[locale], readFailed, retry, saveFailed: brandV3NotifyCopy(locale).saveFailed };
+}
