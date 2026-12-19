@@ -11,6 +11,7 @@ import { isUuid } from "./repair-rules";
 import type { TenantPageInvite } from "./invite-card";
 import type { Urgency } from "../components/v3/m/properties/overview-rules";
 import type { Session } from "./types";
+import type { TenantReminderEvidence } from "./b136-tenant-evidence";
 
 export type TenantOneLease = { id: string; place: string; status: string; endDate: string | null };
 export type TenantOneReady = {
@@ -306,6 +307,30 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
     logServerError("b079_tenant_overview", error);
     return { state: "unavailable" };
+  }
+}
+
+/** MGT-181: reminder evidence for the requested tenant's unpaid invoices.
+ * R6-TENANT uses the same admission and payment-section reach.
+ */
+export async function tenantReminderEvidence(session: Session | null | undefined, contactId: string, invoiceIds: string[]): Promise<TenantReminderEvidence[]> {
+  try {
+    const admitted = await guardEffectiveSession(session, "stmt.view");
+    if (!admitted || !overviewAdmissible(admitted) || !can(admitted, "stmt.view") || !can(admitted, "props.view")) return [];
+    if (!isUuid(contactId) || !invoiceIds.length || !invoiceIds.every(isUuid)) return [];
+    return await tx(admitted.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, admitted, "stmt.view", async () => {
+        const context = await admit(client, admitted);
+        const reach = await reachOf(client, admitted, context.role);
+        if (!reach.lease || !reach.payments) return [];
+        const { readTenantReminderEvidenceOn } = await import("./b136-tenant-evidence");
+        return readTenantReminderEvidenceOn(client, admitted.orgId, contactId, invoiceIds);
+      });
+    }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") return [];
+    throw error;
   }
 }
 
