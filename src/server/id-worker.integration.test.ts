@@ -1,6 +1,6 @@
 import "./load-local-env";
 // Before "wrangler": sets WRANGLER_LOG_PATH so a slow or hung run can dump the wrangler log (CoS 12/15).
-import { phaseClock, removeOwnLogDir, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
+import { bootWithRetry, phaseClock, removeOwnLogDir, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,6 +23,8 @@ const SLOTS = ["front", "selfie"] as const;
 const PER_PHOTO_MS = 2000;
 // Just under the 180 s test timeout, so the dump prints before the runner cancels the test.
 const WATCHDOG_MS = 170_000;
+// Per boot attempt; two attempts (one retry, hang only) still leave room for warmup, uploads and finalize under 180 s.
+const BOOT_ATTEMPT_MS = 60_000;
 
 function keyMaterial(name: string) {
   const current = process.env[name]?.trim() ?? "";
@@ -144,7 +146,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
         2,
       ),
     );
-    worker = await unstable_dev(path.join(ROOT, "custom-worker.mjs"), {
+    worker = await bootWithRetry(() => unstable_dev(path.join(ROOT, "custom-worker.mjs"), {
       config: configPath,
       local: true,
       bundle: true,
@@ -158,7 +160,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
         DEMO_MODE: "false",
       },
       experimental: { disableExperimentalWarning: true, forceLocal: true, disableDevRegistry: true },
-    });
+    }), { timeoutMs: BOOT_ATTEMPT_MS, report, stopLate: late => late.stop() });
 
     clock.phase("warmup");
     const cookie = `condola_session=${token}; condola_portal_role=tenant`;

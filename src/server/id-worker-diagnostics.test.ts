@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { phaseClock, redact, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
+import { BootTimeout, bootWithRetry, phaseClock, redact, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
 
 test("IDW_DIAG_REDACT: key material, tokens and connection strings never reach the CI log", () => {
   const hex = "ab".repeat(32);
@@ -90,4 +90,55 @@ test("IDW_DIAG_WATCHDOG: fires once after the delay unless cancelled, unref'd, a
   assert.equal(unrefs, 3, "IDW_DIAG_WATCHDOG unref");
   assert.doesNotThrow(() => { for (const fn of pending.values()) fn(); }, "IDW_DIAG_WATCHDOG swallows onFire errors");
   assert.equal(fired, 1, "IDW_DIAG_WATCHDOG");
+});
+
+test("IDW_BOOT_RETRY: a hung boot is retried once and logged; a fast boot is not retried", async () => {
+  const lines: string[] = [];
+  let calls = 0;
+  const stopped: string[] = [];
+  let releaseFirst: (value: string) => void = () => undefined;
+  const worker = await bootWithRetry(() => {
+    calls += 1;
+    if (calls === 1) return new Promise<string>(resolve => { releaseFirst = resolve; });
+    return Promise.resolve("w2");
+  }, { timeoutMs: 20, report: line => lines.push(line), stopLate: async w => { stopped.push(w); } });
+  assert.equal(worker, "w2", "IDW_BOOT_RETRY second attempt's worker");
+  assert.equal(calls, 2, "IDW_BOOT_RETRY exactly one retry");
+  assert.equal(lines.length, 1, "IDW_BOOT_RETRY one retry line");
+  assert.match(lines[0], /boot retry: \[id-worker\] boot attempt 1 did not finish within 20ms; retrying \(1\/1\)/, "IDW_BOOT_RETRY logged");
+  releaseFirst("w1");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(stopped, ["w1"], "IDW_BOOT_RETRY a late first boot is stopped, never used");
+
+  let fastCalls = 0;
+  const fast = await bootWithRetry(async () => { fastCalls += 1; return "ok"; }, { timeoutMs: 1000, report: line => lines.push(line), stopLate: async () => undefined });
+  assert.equal(fast, "ok", "IDW_BOOT_RETRY fast boot");
+  assert.equal(fastCalls, 1, "IDW_BOOT_RETRY fast boot not retried");
+  assert.equal(lines.length, 1, "IDW_BOOT_RETRY no line for a fast boot");
+});
+
+test("IDW_BOOT_RETRY_LIMIT: a boot that hangs twice fails with BootTimeout; a boot error is never retried", async () => {
+  let calls = 0;
+  await assert.rejects(
+    bootWithRetry(() => { calls += 1; return new Promise<string>(() => undefined); }, { timeoutMs: 10, report: () => undefined, stopLate: async () => undefined }),
+    (error: unknown) => error instanceof BootTimeout && error.attempt === 2,
+    "IDW_BOOT_RETRY_LIMIT second hang fails",
+  );
+  assert.equal(calls, 2, "IDW_BOOT_RETRY_LIMIT one retry only");
+
+  let errorCalls = 0;
+  await assert.rejects(
+    bootWithRetry(async () => { errorCalls += 1; throw new Error("config broken"); }, { timeoutMs: 1000, report: () => undefined, stopLate: async () => undefined }),
+    /config broken/,
+    "IDW_BOOT_RETRY_LIMIT boot error propagates",
+  );
+  assert.equal(errorCalls, 1, "IDW_BOOT_RETRY_LIMIT boot error not retried");
+
+  let zeroCalls = 0;
+  await assert.rejects(
+    bootWithRetry(() => { zeroCalls += 1; return new Promise<string>(() => undefined); }, { timeoutMs: 10, retries: 0, report: () => undefined, stopLate: async () => undefined }),
+    BootTimeout,
+    "IDW_BOOT_RETRY_LIMIT retries 0",
+  );
+  assert.equal(zeroCalls, 1, "IDW_BOOT_RETRY_LIMIT retries 0 means one attempt");
 });

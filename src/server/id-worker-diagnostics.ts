@@ -116,3 +116,42 @@ export function watchdog(ms: number, onFire: () => void, timers: Timers = global
   timer.unref?.();
   return () => timers.clearTimeout(timer as never);
 }
+
+/** A worker boot that did not finish within its budget. Only this error is retried; any other boot error propagates. */
+export class BootTimeout extends Error {
+  constructor(readonly attempt: number, readonly ms: number) {
+    super(`[id-worker] boot attempt ${attempt} did not finish within ${ms}ms`);
+    this.name = "BootTimeout";
+  }
+}
+
+/**
+ * CoS 12/15: the wrangler unstable_dev boot sometimes hangs on the loaded Mac. Each attempt gets `timeoutMs`; a hang
+ * is retried at most `retries` times (default once) and every retry is reported to the CI log. Only the boot is
+ * retried: a boot that rejects propagates at once, and nothing after the boot (warmup, uploads, asserts) is ever
+ * retried. A boot that finishes after its attempt timed out is stopped, so no orphan worker is left running.
+ */
+export async function bootWithRetry<W>(
+  start: () => Promise<W>,
+  options: { timeoutMs: number; retries?: number; report: (line: string) => void; stopLate: (worker: W) => Promise<unknown> },
+): Promise<W> {
+  const retries = options.retries ?? 1;
+  for (let attempt = 1; ; attempt += 1) {
+    const pending = start();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new BootTimeout(attempt, options.timeoutMs)), options.timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([pending, timedOut]);
+    } catch (error) {
+      if (!(error instanceof BootTimeout)) throw error;
+      pending.then(worker => options.stopLate(worker), () => undefined).catch(() => undefined);
+      if (attempt > retries) throw error;
+      options.report(`[id-worker] boot retry: ${error.message}; retrying (${attempt}/${retries})`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
