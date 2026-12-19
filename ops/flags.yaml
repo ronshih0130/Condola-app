@@ -603,7 +603,6 @@ flags:
     org_override: "organizations.feature_flags.notification_events_v2 must be strict boolean true"
     activation: "local synthetic events and capture only; delivery attempts also require notification_delivery_v2; no real transport or hosted activation"
 
-
   upload_recovery:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
@@ -799,7 +798,6 @@ flags:
     global_kill: "no platform_settings row; read only together with tenant_thread_create (src/server/b3-today-kinds.ts TODAY_KIND_FLAGS.reply), whose OFF disables it"
     org_override: "organizations.feature_flags.today_dash_msg_reply must be boolean true; missing or non-boolean is OFF (src/server/b3-today-kinds.ts)"
     activation: "B-042d-D4 今天 single 待你回覆 row (tenant threads only). Registered OFF per CEO ruling 2026-11-21 16:55 PST, with B-064; turning it ON waits for B-072 and staging QA, then a per-flag QA verdict and CEO exact-SHA GO for Ron's internal organizations; 0 outbound; rollback = org override to OFF"
-
 
   lease_end_invoices:
     owner: Ron
