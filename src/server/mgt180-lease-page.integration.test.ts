@@ -204,6 +204,26 @@ test("MGT-180-AC4 every bill of an ended lease: a fully paid month stays beside 
   }
 });
 
+test("MGT-180-AC4 an ended lease keeps its bills after its room, then its property, is archived (flag ON and OFF)", async () => {
+  // Codex r4 HIGH: 收款's space eligibility (live room, live property) must not hide a lease's own history.
+  const f = await fixture();
+  await f.bill(f.earlier, firstOfMonth(-14), 100000, 100000);
+  const expected = [[f.earlier, firstOfMonth(-13).slice(0, 7)], [f.earlier, firstOfMonth(-14).slice(0, 7)]];
+  const check = async (label: string) => {
+    for (const leaseEnd of [true, false]) {
+      const got = await bills()(f.staff.admin, f.earlier, { leaseEnd: async () => leaseEnd });
+      if (got.state !== "ready") return assert.fail(`MGT180_DB_ARCHIVED_TARGET ${label} ${leaseEnd} ${got.state}`);
+      assert.deepEqual(got.months.map(m => [m.leaseId, m.month]), expected, `MGT180_DB_ARCHIVED_TARGET ${label} (lease_end_invoices ${leaseEnd ? "ON" : "OFF"})`);
+    }
+  };
+  const room = (await db.query("SELECT target_room_id::text AS id FROM leases WHERE id=$1", [f.earlier])).rows[0].id as string;
+  assert.ok(room, "MGT180_DB_ARCHIVED_TARGET the ended lease targets a room");
+  await db.query("UPDATE rooms SET archived_at=now() WHERE id=$1", [room]);
+  await check("room archived");
+  await db.query("UPDATE properties SET archived_at=now() WHERE id=$1", [f.property]);
+  await check("property archived");
+});
+
 test("MGT-180-AC5 custom roles: tenants.contact, props.view and stmt.view are each enforced live", async () => {
   const f = await fixture();
   const previous = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;

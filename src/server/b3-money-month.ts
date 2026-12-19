@@ -678,10 +678,22 @@ SELECT i.id::text AS invoice_id
 // a missing one fails at load, and the money page's own text is untouched.
 const ONE_LEASE_FROM = "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active')\n";
 const ONE_LEASE_TO = "   WHERE l.org_id = $1 AND l.id = $4::uuid AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n";
-const LEASE_POPULATION_SQL = anchored(POPULATION_SQL, ONE_LEASE_FROM, ONE_LEASE_TO);
-const B124_LEASE_POPULATION_SQL = anchored(anchored(B124_POPULATION_SQL,
+// The rent roll's space eligibility (a non-archived room or property; a by-room unit's whole-unit lease only while the
+// unit has no live room) decides who is in 收款, not which bills a lease has: an ended lease whose room or property was
+// archived since keeps its history here (Codex r4). The lease still resolves to exactly one unit and property.
+const leasePageSpaces = (sql: string) => [
+  ["    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1 AND r.archived_at IS NULL\n",
+    "    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1\n"],
+  ["    JOIN properties pr ON pr.id = u.property_id AND pr.org_id = $1 AND pr.archived_at IS NULL\n",
+    "    JOIN properties pr ON pr.id = u.property_id AND pr.org_id = $1\n"],
+  ["   WHERE (t.room_id IS NOT NULL AND u.rental_mode = 'by_room')\n" +
+   "      OR (t.room_id IS NULL AND (u.rental_mode = 'whole_unit' OR NOT EXISTS (\n" +
+   "            SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.org_id = $1 AND rx.archived_at IS NULL)))\n", ""],
+].reduce((out, [from, to]) => anchored(out, from, to), sql);
+const LEASE_POPULATION_SQL = leasePageSpaces(anchored(POPULATION_SQL, ONE_LEASE_FROM, ONE_LEASE_TO));
+const B124_LEASE_POPULATION_SQL = leasePageSpaces(anchored(anchored(B124_POPULATION_SQL,
   "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n", ONE_LEASE_TO),
-  B124_COLLECTIBLE_MONTH, "");
+  B124_COLLECTIBLE_MONTH, ""));
 const LEASE_MONTHS_REPORT = `(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id = a.report_id
           WHERE a.lease_id = b.lease_id AND a.month = b.month ORDER BY pr.created_at, pr.id LIMIT 1) AS "reportId"`;
 export const LEASE_MONTHS_SQL = `${LEASE_POPULATION_SQL}
