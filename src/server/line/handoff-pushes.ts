@@ -62,7 +62,10 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
     const content = ctx && handoffContent(ctx);
     if (!ctx || !content || !kinds.has(ctx.kind)) return undo("not_in_scope");
     const { persona, channelId, linkId, liffId, contactId } = ctx;
-    if (persona === "vendor" && !deps.origin) return undo("not_in_scope");
+    if (persona === "vendor" && !deps.origin) {
+     console.error("b120_vendor_push_origin_unset");
+     return undo("not_in_scope");
+    }
     if (persona === "staff" || !channelId || !linkId || !liffId || !contactId) return undo("no_recipient");
     const target = await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
     if (!target?.to) return undo("no_recipient");

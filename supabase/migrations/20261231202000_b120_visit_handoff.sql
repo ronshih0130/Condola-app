@@ -17,14 +17,12 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE freshness_window CONSTANT interval := interval '72 hours';
 BEGIN
  RETURN CASE e.kind
- WHEN 'visit_proposed' THEN EXISTS(SELECT 1 FROM app.b013_repair_appointments a
+ WHEN 'visit_proposed' THEN e.admitted_at>clock_timestamp()-freshness_window
+  AND EXISTS(SELECT 1 FROM app.b013_repair_appointments a
   WHERE a.org_id=e.org_id AND a.id=e.source_id AND a.proposed_start>clock_timestamp())
- WHEN 'dispatch_assigned' THEN e.admitted_at>clock_timestamp()-freshness_window
-  AND EXISTS(SELECT 1 FROM public.repair_vendor_jobs j WHERE j.org_id=e.org_id AND j.id=e.source_id
-   AND j.created_at>clock_timestamp()-freshness_window)
+ WHEN 'dispatch_assigned' THEN EXISTS(SELECT 1 FROM public.repair_vendor_jobs j WHERE j.org_id=e.org_id AND j.id=e.source_id
+   AND j.sharing_approved_at>clock_timestamp()-freshness_window)
  WHEN 'vendor_time_confirmed' THEN e.admitted_at>clock_timestamp()-freshness_window
-  AND EXISTS(SELECT 1 FROM app.b088_time_responses tr WHERE tr.org_id=e.org_id AND tr.id=e.source_id
-   AND tr.occurred_at>clock_timestamp()-freshness_window)
  ELSE true END;
 END $$;
 REVOKE ALL ON FUNCTION app.b120_repair_fresh(app.b120_handoff_events) FROM PUBLIC,anon,authenticated,service_role;
@@ -148,8 +146,8 @@ BEGIN
    CASE WHEN k IN ('payment_confirmed','vendor_time_confirmed','vendor_acceptance_recorded','report_version_recorded') THEN 'handoff_result' ELSE 'handoff_action' END
   FROM public.contacts c WHERE c.org_id=p_org AND c.archived_at IS NULL AND (actor IS NULL OR app.b033_contact_user(c.org_id,c.id,persona) IS DISTINCT FROM actor)
   AND ((persona='vendor' AND c.is_vendor AND c.id=contact) OR (persona='owner' AND c.is_owner AND c.id=contact) OR (persona='tenant' AND c.is_tenant
-   AND (contact IS NULL OR c.id=contact) AND EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=p_org
-    AND lp.lease_id=l AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant'))))
+   AND (contact IS NULL OR c.id=contact) AND (k='visit_proposed' OR EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=p_org
+    AND lp.lease_id=l AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant')))))
   ORDER BY coalesce(app.b033_contact_user(c.org_id,c.id,persona),c.id),c.id ON CONFLICT DO NOTHING;
  END IF;
  INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id)
@@ -201,8 +199,8 @@ BEGIN
   IF p_outbound AND EXISTS(SELECT 1 FROM app.b120_handoff_preferences p WHERE p.org_id=p_org AND p.persona=r.persona
    AND (p.contact_id=r.contact_id OR (r.principal_id IS NOT NULL AND p.principal_id=r.principal_id))
    AND NOT CASE r.preference_key WHEN 'handoff_action' THEN p.handoff_action ELSE p.handoff_result END) THEN RETURN false; END IF;
-  IF r.persona='tenant' AND (NOT c.is_tenant OR NOT EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=p_org
-   AND lp.lease_id=e.lease_id AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant'))) THEN RETURN false; END IF;
+  IF r.persona='tenant' AND (NOT c.is_tenant OR (e.kind<>'visit_proposed' AND NOT EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=p_org
+   AND lp.lease_id=e.lease_id AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant')))) THEN RETURN false; END IF;
  END IF;
  IF e.kind='payment_confirmed' THEN
   RETURN app.b120_flag(p_org,'payment_results_v2') AND EXISTS(SELECT 1 FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='confirmed' AND p.payer_contact_id=r.contact_id);
@@ -215,18 +213,16 @@ BEGIN
     JOIN public.repair_vendor_jobs j ON j.org_id=a.org_id AND j.id=a.repair_vendor_job_id
     CROSS JOIN LATERAL app.b088_time_state(mt.org_id,mt.id) st
     WHERE mt.org_id=p_org AND mt.id=e.ticket_id AND mt.lease_id=e.lease_id
-     AND l.status='active' AND l.terminated_on IS NULL
-     AND l.start_date<=(clock_timestamp() AT TIME ZONE p.timezone)::date
-     AND (l.end_date IS NULL OR l.end_date>=(clock_timestamp() AT TIME ZONE p.timezone)::date)
-     AND NOT EXISTS(SELECT 1 FROM public.leases newer
-      WHERE newer.org_id=l.org_id AND newer.unit_id=l.unit_id AND newer.id<>l.id
-       AND (newer.target_room_id IS NULL OR l.target_room_id IS NULL OR newer.target_room_id=l.target_room_id)
-       AND newer.status='active' AND newer.terminated_on IS NULL
-       AND newer.start_date<= (clock_timestamp() AT TIME ZONE p.timezone)::date
-       AND (newer.end_date IS NULL OR newer.end_date>=(clock_timestamp() AT TIME ZONE p.timezone)::date)
-       AND (newer.start_date,newer.created_at)>(l.start_date,l.created_at)
-       AND NOT EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=newer.org_id
-        AND lp.lease_id=newer.id AND lp.contact_id=r.contact_id AND lp.role IN ('primary','co_tenant')))
+     AND EXISTS(SELECT 1 FROM public.lease_parties lp
+      WHERE lp.org_id=p_org AND lp.contact_id=r.contact_id AND lp.role IN ('primary','co_tenant')
+       AND lp.lease_id=(SELECT current_lease.id FROM public.leases current_lease
+        WHERE current_lease.org_id=l.org_id AND current_lease.unit_id=l.unit_id
+         AND (current_lease.target_room_id IS NULL OR l.target_room_id IS NULL OR current_lease.target_room_id=l.target_room_id)
+         AND current_lease.status='active' AND current_lease.terminated_on IS NULL
+         AND current_lease.start_date<=(clock_timestamp() AT TIME ZONE p.timezone)::date
+         AND (current_lease.end_date IS NULL OR current_lease.end_date>=(clock_timestamp() AT TIME ZONE p.timezone)::date)
+         AND (current_lease.start_date,current_lease.created_at)>=(l.start_date,l.created_at)
+        ORDER BY current_lease.start_date DESC,current_lease.created_at DESC,current_lease.id DESC LIMIT 1))
      AND mt.reported_by_contact_id=r.contact_id AND mt.status NOT IN ('closed','cancelled')
      AND a.id=e.source_id AND st.state='question' AND st.appointment_id=a.id
      AND j.active AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp()
@@ -523,10 +519,20 @@ REVOKE ALL ON FUNCTION app.b120_context(uuid,uuid,boolean) FROM PUBLIC,anon,auth
 GRANT EXECUTE ON FUNCTION app.b120_context(uuid,uuid,boolean) TO service_role;
 
 -- Settle expired pending rows even though authorization excludes them from the send page.
-UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='repair_handoff_stale',attempted_at=clock_timestamp()
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+DO $$
+DECLARE settled_count bigint;
+BEGIN
+ UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='repair_handoff_stale',attempted_at=clock_timestamp()
 FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
 WHERE d.org_id=r.org_id AND d.recipient_id=r.id AND d.status='pending'
  AND app.b120_repair_fresh(e) IS NOT TRUE;
+ GET DIAGNOSTICS settled_count = ROW_COUNT;
+ RAISE NOTICE 'b120 stale repair handoffs settled: %', settled_count;
+END $$;
+SET LOCAL lock_timeout = DEFAULT;
+SET LOCAL statement_timeout = DEFAULT;
 
 CREATE OR REPLACE FUNCTION app.b120_pending(p_org uuid,p_env_v2 boolean,p_limit integer DEFAULT 25)
 RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$

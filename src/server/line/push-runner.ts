@@ -171,7 +171,7 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
         visited++;
         if (lane === "handoff") {
           // B-137 P0.1: B-120 payment and approved repair handoffs, LINE only: no expiry run.
-          const result = await linePushRunners.handoff(orgId, { transport, resolveRecipient: resolvers.rent, env, limit, origin: origin ?? undefined, lineOnlyKinds: origin ? P01_HANDOFF_KINDS : new Set(["payment_confirmed", "visit_proposed"]) });
+          const result = await linePushRunners.handoff(orgId, { transport, resolveRecipient: resolvers.rent, env, limit, origin: origin ?? undefined, lineOnlyKinds: P01_HANDOFF_KINDS });
           statuses.push(...result.filter(r => r.status !== "not_in_scope").map(r => r.status));
         } else if (lane === "v3Rent") {
           // B-137 P0.1: 3.0 rent (B-136). No Email fallback exists on this lane; no recipient leaves the claim open.
