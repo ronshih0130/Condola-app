@@ -92,6 +92,7 @@ export function PartnerConsentScreen({
               name="consenterName"
               defaultValue={name}
               autoComplete="name"
+              maxLength={200}
               required
               aria-invalid={error === "name"}
               aria-describedby={error === "name" ? "partner-consenter-name-error" : undefined}
