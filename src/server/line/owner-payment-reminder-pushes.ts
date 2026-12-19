@@ -18,7 +18,7 @@ type Context =
   | { status: "suppressed" | "no_recipient" | "retry" }
   | { status: "ready"; contactId: string; stage: Stage; channelId: string; linkId: string;
       providerId: string; providerHash: string; propertyLabel: string; month: number; amountMinor: string };
-type Outcome = "delivered" | "pre_send_failure" | "suppressed";
+type Outcome = "delivered" | "pre_send_failure" | "suppressed" | "unknown";
 type Status = "sent" | "no_recipient" | "suppressed" | "retry" | "unknown";
 type Admission = "reserved" | "suppressed" | "no_recipient" | "retry";
 type Ready = Extract<Context, { status: "ready" }>;
@@ -30,7 +30,8 @@ export function ownerReminderPropertyLabel(label: string): string | null {
   if (typeof label !== "string") return null;
   const normalized = label.normalize("NFKC");
   if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff{}]|https?:\/\//i.test(normalized)
-      || /\d{6,}|[A-Z][12]\d{8}|[^\s@]@[^\s@]|(?:\d[ .()+-]*){6}/i.test(normalized)) return null;
+      || /\d{6,}|[A-Z][12]\d{8}|[^\s@]@[^\s@]|(?:\d[ .()+-]*){6}/i.test(normalized)
+      || (/[路街段巷弄號樓]/.test(normalized) && /\d/.test(normalized))) return null;
   return label.trim() || null;
 }
 
@@ -99,8 +100,21 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
     const finishRefusal = (status: Exclude<Admission, "reserved">) =>
       close(status === "retry" ? "pre_send_failure" : "suppressed", status);
     try {
-      claim = await transaction(async c => (await c.query<Claim>(
-        "SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [orgId, id])).rows[0]);
+      // The due gateway also admits expired/closed holds. Reconciliation
+      // locks and rechecks the same stage before releasing both counters.
+      const next = await transaction(async c => {
+        const reconciled = (await c.query<{ done: boolean }>(
+          "SELECT app.owner_payment_reminder_line_reconcile($1,$2) AS done", [orgId, id])).rows[0]?.done === true;
+        if (reconciled) return { reconciled: true } as const;
+        const claimed = (await c.query<Claim>(
+          "SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [orgId, id])).rows[0];
+        return { reconciled: false, claim: claimed } as const;
+      });
+      if (next.reconciled) {
+        results.push("suppressed");
+        continue;
+      }
+      claim = next.claim;
       if (!claim) continue;
       claimed++;
       const args = [orgId, claim.stage_id, claim.payment_id, claim.claim_id];
@@ -142,9 +156,14 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         messages: [{ type: "text", text: message }], headers: { "X-Line-Retry-Key": claim.stage_id } };
       // The live transport prepares the channel credential without performing
       // HTTP. Test-only captured transports require no credential resolution.
-      const submit = transport.preparePush ? await transport.preparePush(request) : () => transport.push(request);
-      if (!liveLineTransportReady(env) || !submit) {
+      const prepared = transport.preparePush ? await transport.preparePush(request)
+        : { status: "ready" as const, submit: () => transport.push(request) };
+      if (!liveLineTransportReady(env) || prepared.status === "suppressed") {
         await finishRefusal("suppressed");
+        continue;
+      }
+      if (prepared.status === "pre_send_failure") {
+        await finishRefusal("retry");
         continue;
       }
       if (Date.now() >= deadline) {
@@ -167,30 +186,33 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         await finishRefusal("retry");
         continue;
       }
-      // A stage ID survives report replacement and every definite pre-send
-      // retry. Never resubmit after an uncertain provider result.
+      // A stage ID survives report replacement and every definite failure
+      // retry. Unknown attempts await hold reconciliation.
       // TODO(F14): authorize both owner reminder stages through the centralized
       // first-release persona/event allowlist before activation.
       attempted = true;
-      const outcome = await submit();
+      const outcome = await prepared.submit();
       if (outcome.status === "accepted" || outcome.status === "duplicateAccepted") {
         await close("delivered", "sent");
       } else if (outcome.status === "failed") {
         // The live adapter groups definitive permanent HTTP rejections with
         // local failures. Do not turn those into an unlimited retry loop.
         await finishRefusal("suppressed");
+      } else if (outcome.status === "retryable") {
+        await finishRefusal("retry");
       } else {
-        results.push("unknown");
+        await close("unknown", "unknown");
       }
     } catch {
       // Retry only the known settlement once, never transport. An exception
       // before any push or known refusal is a definite pre-send failure.
       // If settlement is still unavailable, keep the durable claim.
       const closing = settlement.requested;
-      if (!claim || (attempted && !closing)) results.push("unknown");
+      if (!claim) results.push("unknown");
       else {
         try {
           if (closing) await close(closing.outcome, closing.status);
+          else if (attempted) await close("unknown", "unknown");
           else await close("pre_send_failure", "retry");
         } catch { results.push("unknown"); }
       }

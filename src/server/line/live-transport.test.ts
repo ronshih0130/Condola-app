@@ -137,12 +137,12 @@ for (const [code, pushStatus, replyStatus] of [
   [200, "accepted", "accepted"], [201, "accepted", "accepted"], [204, "accepted", "accepted"], [299, "accepted", "accepted"],
   [409, "duplicateAccepted", "failed"],
   [400, "failed", "failed"], [401, "failed", "failed"], [403, "failed", "failed"], [404, "failed", "failed"],
-  [429, "timeout", "timeout"], [500, "timeout", "timeout"], [502, "timeout", "timeout"], [503, "timeout", "timeout"], [599, "timeout", "timeout"],
+  [429, "retryable", "timeout"], [500, "retryable", "timeout"], [502, "retryable", "timeout"], [503, "retryable", "timeout"], [599, "retryable", "timeout"],
   [302, "timeout", "failed"], [418, "timeout", "failed"],
 ] as const) {
   test(`HTTP ${code}: push ${pushStatus}, reply ${replyStatus}`, async () => {
     const transport = live(async () => new Response(null, { status: code }));
-    assert.deepEqual(await both(transport), [{ status: pushStatus }, { status: replyStatus }]);
+    assert.deepEqual(await both(transport), [{ status: pushStatus }, { status: replyStatus }], "OPR_HTTP_CLASSIFICATION: unexpected provider outcome");
   });
 }
 
@@ -196,11 +196,11 @@ test("B-137 prepared push resolves credentials before caller authorization and s
     return token;
   } });
   assert.ok(transport.preparePush);
-  const submit = await transport.preparePush(push);
-  assert.ok(submit);
+  const prepared = await transport.preparePush(push);
+  assert.ok(prepared?.status === "ready", "OPR_PREPARE_RESULT: expected a prepared request");
   assert.deepEqual(events, ["credentials"]);
   events.push("authorized");
-  const outcome = submit();
+  const outcome = prepared.submit();
   assert.deepEqual(events, ["credentials", "authorized", "http"], "HTTP starts synchronously after final authorization");
   assert.deepEqual(await outcome, { status: "accepted" });
 });
@@ -210,19 +210,38 @@ test("B-137 prepared push is closed by a later live switch change, invalid crede
   const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
   const transport = live(fetchImpl, { env });
   assert.ok(transport.preparePush);
-  const submit = await transport.preparePush(push);
-  assert.ok(submit);
+  const prepared = await transport.preparePush(push);
+  assert.ok(prepared?.status === "ready", "OPR_PREPARE_RESULT: expected a prepared request");
   env.LINE_LIVE_TRANSPORT = "false";
-  assert.deepEqual(await submit(), { status: "failed" });
-  assert.equal(await transport.preparePush(push), null);
+  assert.deepEqual(await prepared.submit(), { status: "failed" });
+  assert.deepEqual(await transport.preparePush(push), { status: "suppressed" }, "OPR_PREPARE_RESULT: switch off must suppress");
   const invalid = live(fetchImpl, { resolveAccessToken: () => "invalid header\n" });
-  assert.equal(await invalid.preparePush!(push), null);
+  assert.deepEqual(await invalid.preparePush!(push), { status: "pre_send_failure" }, "OPR_PREPARE_RESULT: invalid credentials must retry");
   let resolveLate: ((value: string) => void) | undefined;
   const timedOut = live(fetchImpl, { timeoutMs: 5, resolveAccessToken: () => new Promise(resolve => { resolveLate = resolve; }) });
-  assert.equal(await timedOut.preparePush!(push), null);
+  assert.deepEqual(await timedOut.preparePush!(push), { status: "pre_send_failure" }, "OPR_PREPARE_RESULT: credential deadline must retry");
   resolveLate!(token);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
+test("OPR-AC5: credential failure remains distinguishable from a closed live gate", async t => {
+  const env = { ...enabled };
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  let lookups = 0;
+  const transport = live(fetchImpl, { env, resolveAccessToken: async () => {
+    if (++lookups === 1) throw new Error("synthetic transient credential failure");
+    return token;
+  } });
+  assert.deepEqual(await transport.preparePush!(push), { status: "pre_send_failure" }, "OPR_PREPARE_RESULT: credential exception must retry");
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  const prepared = await transport.preparePush!(push);
+  assert.ok(prepared?.status === "ready");
+  assert.deepEqual(await prepared.submit(), { status: "accepted" });
+  assert.equal(fetchImpl.mock.callCount(), 1);
+  env.LINE_LIVE_TRANSPORT = "false";
+  assert.deepEqual(await transport.preparePush!(push), { status: "suppressed" });
+  assert.equal(lookups, 2);
 });
 
 test("missing/empty token or resolver error returns failed with no fetch; unbound reply also fails", async t => {

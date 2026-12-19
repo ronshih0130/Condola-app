@@ -11,6 +11,7 @@ export { resolveLineRecipient } from "./recipient";
 import { reminderClock, type ReminderClock } from "../reminder-foundation";
 import { portalInviteOrigin } from "../portal-invite";
 import { runOwnerPaymentReminderPushes } from "./owner-payment-reminder-pushes";
+import { svc } from "../db";
 
 /** Explicit null resolver for tests. */
 export const noRecipientResolver: LineRecipientResolver = async () => null;
@@ -26,7 +27,7 @@ export const linePushRunners = {
 };
 
 type RunnerName = keyof typeof linePushRunners;
-type SkipReason = "platform_off" | "guard_not_ready" | "allowlist_required" | "flag_off" | "origin_unset" | "budget_exhausted";
+type SkipReason = "platform_off" | "guard_not_ready" | "allowlist_required" | "flag_off" | "origin_unset" | "budget_exhausted" | "lane_error";
 type RunnerResult =
   | { runner: RunnerName; skipped: SkipReason }
   | { runner: RunnerName; orgs: number; processed: number; sent: number; noRecipient: number; outcomes: Record<string, number> };
@@ -55,10 +56,11 @@ export type LinePushRunOptions = {
  * (app.b033_push_enabled) plus the lane flag (line_rent_push / line_repair_push / line_dispatch_push), its
  * allowlist and B-120's legacy scope. The P0.1 lanes (v3Rent, handoff) use granted 3.0 reads; see enabledOrgs. */
 type Lane = RunnerName;
+type OtherLane = Exclude<Lane, "ownerPaymentReminder">;
 
-/** Orgs on the line_push allowlist, with each lane's gate evaluated by its own SQL function. */
+/** Orgs on the line_push allowlist, with OPR's due lookup deferred to its lane. */
 async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, string[]>> {
-  const rows = await handoffTransaction(env)(null, async c => (await c.query<{ org_id: string } & Record<Lane, boolean | null>>(
+  const rows = await handoffTransaction(env)(null, async c => (await c.query<{ org_id: string } & Record<OtherLane, boolean | null>>(
     `SELECT o.id::text AS org_id, app.b037_enabled(o.id) AS "legacyRent", app.b038_repair_enabled(o.id) AS repair,
        app.b039_dispatch_push_enabled(o.id) AS dispatch,
        -- B-137 P0.1 (3.0 rent, B-136): the gate helpers are not granted to service_role (no migration
@@ -68,16 +70,26 @@ async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, st
        EXISTS(SELECT 1 FROM app.b136_pending_line(o.id,$1::timestamptz,1)) AS "v3Rent",
        -- B-137 P0.1 (B-120 payment_confirmed): line_push + notification_delivery_v2, then b120_pending, which is
        -- granted and applies b120_enabled (3.0 brand + live org + handoff_notifications_v3).
-       (app.b033_push_enabled(o.id) IS TRUE AND EXISTS(SELECT 1 FROM app.b120_pending(o.id,$2::boolean,1))) AS handoff,
-       -- OPR: the restricted due gateway includes 3A, B-137 and O-PAY admission.
-       EXISTS(SELECT 1 FROM app.owner_payment_reminder_line_due(o.id,1)) AS "ownerPaymentReminder"
+       (app.b033_push_enabled(o.id) IS TRUE AND EXISTS(SELECT 1 FROM app.b120_pending(o.id,$2::boolean,1))) AS handoff
      FROM public.organizations o JOIN public.platform_settings f ON f.key='line_push'
      WHERE o.environment='live' AND (f.value->'enabled'='true'::jsonb) IS TRUE
        AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE
        AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE
      ORDER BY o.id`, [instant.toISOString(), env.BRAND_V2 === "true"])).rows);
-  const pick = (lane: Lane) => rows.filter(row => row[lane] === true).map(row => row.org_id);
-  return { legacyRent: pick("legacyRent"), v3Rent: pick("v3Rent"), repair: pick("repair"), dispatch: pick("dispatch"), handoff: pick("handoff"), ownerPaymentReminder: pick("ownerPaymentReminder") };
+  const pick = (lane: OtherLane) => rows.filter(row => row[lane] === true).map(row => row.org_id);
+  return { legacyRent: pick("legacyRent"), v3Rent: pick("v3Rent"), repair: pick("repair"),
+    dispatch: pick("dispatch"), handoff: pick("handoff"), ownerPaymentReminder: rows.map(row => row.org_id) };
+}
+
+/** Isolate OPR discovery from the shared discovery transaction and run it
+ * after the other lanes. The due gateway also admits expired/closed holds. */
+async function ownerReminderDueOrgs(env: LineEnv, orgIds: string[]): Promise<string[]> {
+  return svc(null, async c => {
+    await c.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(env.BRAND_V2 === "true")]);
+    return (await c.query<{ org_id: string }>(
+      `SELECT org_id::text AS org_id FROM unnest($1::uuid[]) AS allowed(org_id)
+       WHERE EXISTS(SELECT 1 FROM app.owner_payment_reminder_line_due(org_id,1)) ORDER BY org_id`, [orgIds])).rows.map(row => row.org_id);
+  }, { errorLog: "caller" });
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -161,7 +173,17 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
 
   for (const runner of names) {
     const lane = runner as Lane;
-    if (orgs[lane].length === 0) { run.runners.push({ runner, skipped: "flag_off" }); continue; }
+    let laneOrgs = orgs[lane];
+    if (lane === "ownerPaymentReminder" && laneOrgs.length > 0) {
+      if (Date.now() >= deadline) { run.runners.push({ runner, skipped: "budget_exhausted" }); continue; }
+      try { laneOrgs = await ownerReminderDueOrgs(env, laneOrgs); }
+      catch {
+        console.warn("owner_payment_reminder_due_query_failed");
+        run.runners.push({ runner, skipped: "lane_error" });
+        continue;
+      }
+    }
+    if (laneOrgs.length === 0) { run.runners.push({ runner, skipped: "flag_off" }); continue; }
     if ((lane === "dispatch" && !origin) || (lane === "ownerPaymentReminder" && !ownerPaymentOrigin.startsWith("https://"))) {
       run.runners.push({ runner, skipped: "origin_unset" }); continue;
     }
@@ -175,14 +197,19 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
       statuses.push(...result.results.map(r => r.outcome));
       visited = orgs.legacyRent.length;
     } else {
-      for (const orgId of orgs[lane]) {
+      for (const orgId of laneOrgs) {
         if (Date.now() >= deadline) break;
         visited++;
         if (lane === "ownerPaymentReminder") {
-          const result = await linePushRunners.ownerPaymentReminder(orgId, { env, transport,
-            resolveRecipient: resolvers.rent, origin: ownerPaymentOrigin, limit, deadline });
-          run.claimed += result.claimed;
-          statuses.push(...result.results);
+          try {
+            const result = await linePushRunners.ownerPaymentReminder(orgId, { env, transport,
+              resolveRecipient: resolvers.rent, origin: ownerPaymentOrigin, limit, deadline });
+            run.claimed += result.claimed;
+            statuses.push(...result.results);
+          } catch {
+            console.warn("owner_payment_reminder_runner_failed");
+            statuses.push("error");
+          }
         } else if (lane === "handoff") {
           // B-137 P0.1: B-120 payment_confirmed only, LINE only: no B-120 Email, no expiry run.
           const result = await linePushRunners.handoff(orgId, { transport, resolveRecipient: resolvers.rent, env, limit, lineOnlyKinds: P01_HANDOFF_KINDS });

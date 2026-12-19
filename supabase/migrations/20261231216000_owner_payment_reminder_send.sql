@@ -20,8 +20,13 @@ ALTER TABLE app.owner_payment_reminders
  ADD COLUMN line_quota_claim_id uuid,
  ADD COLUMN line_quota_channel_id uuid,
  ADD COLUMN line_quota_month date,
+ ADD COLUMN line_quota_unknown boolean NOT NULL DEFAULT false,
  ADD CONSTRAINT owner_payment_reminder_line_quota_check CHECK (
-  num_nonnulls(line_quota_claim_id,line_quota_channel_id,line_quota_month) IN (0,3)) NOT VALID;
+  num_nonnulls(line_quota_claim_id,line_quota_channel_id,line_quota_month) IN (0,3)
+  AND (line_quota_claim_id IS NULL OR attempted_at IS NOT NULL)
+  AND (NOT line_quota_unknown OR line_quota_claim_id IS NOT NULL)) NOT VALID;
+CREATE INDEX owner_payment_reminder_line_hold_idx ON app.owner_payment_reminders(org_id,attempted_at,id)
+ WHERE line_quota_claim_id IS NOT NULL;
 
 CREATE FUNCTION app.owner_payment_reminder_line_enabled(p_org uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -37,9 +42,19 @@ REVOKE ALL ON FUNCTION app.owner_payment_reminder_line_enabled(uuid) FROM PUBLIC
 
 CREATE FUNCTION app.owner_payment_reminder_line_due(p_org uuid,p_limit integer) RETURNS SETOF uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE v_limit integer:=least(greatest(coalesce(p_limit,0),0),100); v_reconcile integer;
 BEGIN
- IF app.owner_payment_reminder_line_enabled(p_org) IS NOT TRUE THEN RETURN; END IF;
- RETURN QUERY SELECT * FROM app.owner_payment_reminder_due(p_org,p_limit);
+ -- Include closed holds and expired unknown/abandoned attempts even when
+ -- new OPR sends are disabled. Discovery is read-only and org scoped.
+ RETURN QUERY SELECT q.id FROM app.owner_payment_reminders q
+ WHERE q.org_id=p_org AND q.line_quota_claim_id IS NOT NULL
+  AND (q.attempted_at<=clock_timestamp()-interval '24 hours'
+   OR (q.state='suppressed' AND (q.line_quota_unknown OR q.attempted_at<=clock_timestamp()-interval '5 minutes')))
+ ORDER BY q.attempted_at,q.id LIMIT v_limit;
+ GET DIAGNOSTICS v_reconcile=ROW_COUNT;
+ IF v_reconcile<v_limit AND app.owner_payment_reminder_line_enabled(p_org) IS TRUE THEN
+  RETURN QUERY SELECT * FROM app.owner_payment_reminder_due(p_org,v_limit-v_reconcile);
+ END IF;
 END $$;
 REVOKE ALL ON FUNCTION app.owner_payment_reminder_line_due(uuid,integer) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_line_due(uuid,integer) TO service_role;
@@ -155,14 +170,14 @@ BEGIN
  PERFORM 1 FROM app.b033_org_push_budgets b
   WHERE b.line_channel_id=v_channel AND b.org_id=p_org AND b.period_month=v_month
   AND b.used+b.reserved<b.budget FOR UPDATE;
- IF NOT FOUND THEN RETURN 'suppressed'; END IF;
+ IF NOT FOUND THEN RETURN 'retry'; END IF;
  INSERT INTO public.line_push_usage(line_channel_id,period_month) VALUES(v_channel,v_month) ON CONFLICT DO NOTHING;
  UPDATE public.line_push_usage u SET reserved_count=u.reserved_count+1,updated_at=now()
   WHERE u.line_channel_id=v_channel AND u.period_month=v_month AND u.pushed_count+u.reserved_count<p_limit
   RETURNING u.pushed_count+u.reserved_count INTO v_total;
  IF NOT FOUND THEN
   PERFORM app.b033_quota_alert_once(v_channel,v_month);
-  RETURN 'suppressed';
+  RETURN 'retry';
  END IF;
  UPDATE app.b033_org_push_budgets b SET reserved=b.reserved+1
   WHERE b.line_channel_id=v_channel AND b.org_id=p_org AND b.period_month=v_month;
@@ -178,7 +193,10 @@ BEGIN
    WHERE u.line_channel_id=v_channel AND u.period_month=v_month;
   RETURN CASE v_context->>'status' WHEN 'ready' THEN 'retry' ELSE v_context->>'status' END;
  END IF;
- UPDATE app.owner_payment_reminders SET line_quota_claim_id=p_claim,line_quota_channel_id=v_channel,line_quota_month=v_month
+ -- Start the hold's reconciliation clock at reservation, immediately before
+ -- bounded transport. Preserve the stable logical stage ID across retries.
+ UPDATE app.owner_payment_reminders SET line_quota_claim_id=p_claim,line_quota_channel_id=v_channel,
+  line_quota_month=v_month,line_quota_unknown=false,attempted_at=clock_timestamp()
   WHERE org_id=p_org AND id=p_id;
  IF v_total>=p_limit THEN PERFORM app.b033_quota_alert_once(v_channel,v_month); END IF;
  RETURN 'reserved';
@@ -188,16 +206,28 @@ GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_line_reserve(uuid,uuid,uuid
 
 -- Preserve 3A's exact outcomes and retry policy. Settle the B-033 hold in
 -- the same transaction, even if the business lifecycle closed the stage.
--- Unknown delivery never calls finish: the claim and hold await reconciliation.
+-- Unknown delivery marks the hold without reopening the stage. A business
+-- closure that already happened can release a now-finished unknown attempt.
 CREATE OR REPLACE FUNCTION app.owner_payment_reminder_finish(p_org uuid,p_id uuid,p_claim uuid,p_outcome text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE r app.owner_payment_reminders; quota_settled boolean:=false;
 BEGIN
- IF p_claim IS NULL OR p_outcome IS NULL OR p_outcome NOT IN ('delivered','pre_send_failure','suppressed') THEN RETURN false; END IF;
+ IF p_claim IS NULL OR p_outcome IS NULL OR p_outcome NOT IN ('delivered','pre_send_failure','suppressed','unknown','unknown_expired') THEN RETURN false; END IF;
  SELECT * INTO r FROM app.owner_payment_reminders q WHERE q.org_id=p_org AND q.id=p_id FOR UPDATE;
  IF NOT FOUND THEN RETURN false; END IF;
+ IF p_outcome='unknown' THEN
+  IF r.line_quota_claim_id IS DISTINCT FROM p_claim THEN RETURN false; END IF;
+  IF r.state='claimed' AND r.claim_id=p_claim THEN
+   UPDATE app.owner_payment_reminders SET line_quota_unknown=true WHERE org_id=p_org AND id=p_id;
+   RETURN true;
+  END IF;
+  IF r.state<>'suppressed' THEN RETURN false; END IF;
+  -- The request already ended and the payment closed during transport.
+  p_outcome:='suppressed';
+ END IF;
  IF r.line_quota_claim_id IS NOT NULL THEN
   IF r.line_quota_claim_id IS DISTINCT FROM p_claim THEN RETURN false; END IF;
+  IF r.line_quota_unknown AND p_outcome='pre_send_failure' THEN RETURN false; END IF;
   UPDATE app.b033_org_push_budgets b SET reserved=b.reserved-1,
    used=b.used+CASE WHEN p_outcome='delivered' THEN 1 ELSE 0 END
   WHERE b.line_channel_id=r.line_quota_channel_id AND b.org_id=p_org AND b.period_month=r.line_quota_month;
@@ -206,7 +236,7 @@ BEGIN
    pushed_count=u.pushed_count+CASE WHEN p_outcome='delivered' THEN 1 ELSE 0 END,updated_at=now()
   WHERE u.line_channel_id=r.line_quota_channel_id AND u.period_month=r.line_quota_month;
   IF NOT FOUND THEN RAISE EXCEPTION 'owner reminder quota usage missing'; END IF;
-  UPDATE app.owner_payment_reminders q SET line_quota_claim_id=NULL,line_quota_channel_id=NULL,line_quota_month=NULL
+  UPDATE app.owner_payment_reminders q SET line_quota_claim_id=NULL,line_quota_channel_id=NULL,line_quota_month=NULL,line_quota_unknown=false
   WHERE q.org_id=p_org AND q.id=p_id;
   quota_settled:=true;
  END IF;
@@ -224,6 +254,44 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION app.owner_payment_reminder_finish(uuid,uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_finish(uuid,uuid,uuid,text) TO service_role;
+
+-- A recorded unknown means the HTTP attempt has ended. Release its hold
+-- when the business lifecycle closes the report, even if the LINE runner is
+-- disabled. A still in-flight attempt retains its hold for its actual outcome.
+CREATE FUNCTION app.owner_payment_reminder_release_closed_hold() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ PERFORM app.owner_payment_reminder_finish(NEW.org_id,NEW.id,NEW.line_quota_claim_id,'suppressed');
+ RETURN NEW;
+EXCEPTION WHEN OTHERS THEN
+ -- Keep payment decisions independent of quota availability. The runner
+ -- discovers the still-held closed stage and retries cleanup later.
+ RAISE WARNING 'owner reminder closed quota cleanup deferred';
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.owner_payment_reminder_release_closed_hold() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER owner_payment_reminder_release_closed_hold AFTER UPDATE OF state ON app.owner_payment_reminders
+ FOR EACH ROW WHEN (OLD.state='claimed' AND NEW.state='suppressed' AND NEW.line_quota_unknown)
+ EXECUTE FUNCTION app.owner_payment_reminder_release_closed_hold();
+
+-- The runner's bounded candidate loop owns reconciliation. A row lock and
+-- the exact stored hold ID prevent double release across concurrent runs.
+-- Choose release at the 24-hour key boundary: a resend could duplicate an
+-- already accepted push. Closed reports need no new transport attempt.
+CREATE FUNCTION app.owner_payment_reminder_line_reconcile(p_org uuid,p_id uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+DECLARE r app.owner_payment_reminders;
+BEGIN
+ SELECT * INTO r FROM app.owner_payment_reminders q WHERE q.org_id=p_org AND q.id=p_id
+  AND q.line_quota_claim_id IS NOT NULL
+  AND (q.attempted_at<=clock_timestamp()-interval '24 hours'
+   OR (q.state='suppressed' AND (q.line_quota_unknown OR q.attempted_at<=clock_timestamp()-interval '5 minutes')))
+ FOR UPDATE SKIP LOCKED;
+ IF NOT FOUND THEN RETURN false; END IF;
+ RETURN app.owner_payment_reminder_finish(p_org,p_id,r.line_quota_claim_id,'unknown_expired');
+END $$;
+REVOKE ALL ON FUNCTION app.owner_payment_reminder_line_reconcile(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.owner_payment_reminder_line_reconcile(uuid,uuid) TO service_role;
 COMMIT;
 
 -- Validate once the ADD CONSTRAINT table lock has been released.

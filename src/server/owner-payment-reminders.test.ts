@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { ownerReminderPropertyLabel } from "./line/owner-payment-reminder-pushes";
+import { Client } from "pg";
+import { ownerReminderPropertyLabel, runOwnerPaymentReminderPushes } from "./line/owner-payment-reminder-pushes";
+import { createLiveLineTransport } from "./line/live-transport";
+import { providerUserHash } from "./line/identity-hash";
 
 const sql = readFileSync(new URL("../../supabase/migrations/20261231184000_owner_payment_reminders.sql", import.meta.url), "utf8");
 
@@ -30,3 +33,65 @@ test("OPR-AC1/AC2 F15: use only a safe property display label", () => {
     assert.equal(ownerReminderPropertyLabel(label), null, "OPR_UNSAFE_PROPERTY: unsafe label must be suppressed");
   }
 });
+
+test("OPR-AC1/AC2 F15: reject address-like display labels", () => {
+  for (const label of ["信義路五段7號3樓", "7號", "大安街１２", "２樓花園", "5巷", "3弄"]) {
+    assert.equal(ownerReminderPropertyLabel(label), null, "OPR_ADDRESS_LABEL: address-like label must be suppressed");
+  }
+  assert.equal(ownerReminderPropertyLabel("信義大樓"), "信義大樓");
+  assert.equal(ownerReminderPropertyLabel("測試公寓 3G"), "測試公寓 3G");
+});
+
+for (const [scenario, expected, expectedResult, http] of [
+  ["credential failure", "pre_send_failure", "retry", false],
+  ["switch off", "suppressed", "suppressed", false],
+  [429, "pre_send_failure", "retry", true],
+  [503, "pre_send_failure", "retry", true],
+  ["timeout", "unknown", "unknown", true],
+  [200, "delivered", "sent", true],
+] as const) {
+  test(`OPR-AC5: runner records ${expected} for ${scenario} with the proper reservation order`, async t => {
+    const env = { LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
+    const claim = { stage_id: "stage", payment_id: "payment", owner_contact_id: "owner", claim_id: "claim", stage: "reported" };
+    const to = "U" + "a".repeat(32), identityPepper = "synthetic-pepper";
+    const context = { status: "ready", contactId: "owner", stage: "reported", channelId: "channel", linkId: "link",
+      providerId: "provider", providerHash: providerUserHash("provider", to, identityPepper), propertyLabel: "測試公寓", month: 12, amountMinor: "10000" };
+    const events: string[] = [];
+    t.mock.method(Client.prototype, "connect", async () => {});
+    t.mock.method(Client.prototype, "end", async () => {});
+    t.mock.method(Client.prototype, "query", async (query: string, args: unknown[]) => {
+      if (query.includes("owner_payment_reminder_line_due")) return { rows: [{ id: claim.stage_id }] };
+      if (query.includes("owner_payment_reminder_line_reconcile")) return { rows: [{ done: false }] };
+      if (query.includes("owner_payment_reminder_claim")) return { rows: [claim] };
+      if (query.includes("owner_payment_reminder_line_context")) return { rows: [{ context }] };
+      if (query.includes("owner_payment_reminder_line_reserve")) {
+        events.push("reserve");
+        return { rows: [{ status: "reserved" }] };
+      }
+      if (query.includes("owner_payment_reminder_finish")) {
+        events.push(String(args[3]));
+        return { rows: [{ ok: true }] };
+      }
+      return { rows: [] };
+    });
+    const transport = createLiveLineTransport({ env, timeoutMs: 10,
+      resolveAccessToken() {
+        events.push("credentials");
+        if (scenario === "credential failure") throw new Error("synthetic credentials unavailable");
+        if (scenario === "switch off") env.LINE_LIVE_TRANSPORT = "false";
+        return "synthetic-token";
+      },
+      async fetchImpl(_url, init) {
+        events.push("http");
+        assert.equal(new Headers(init?.headers).get("X-Line-Retry-Key"), claim.stage_id);
+        if (scenario === "timeout") return new Promise<never>(() => {});
+        return new Response(null, { status: typeof scenario === "number" ? scenario : 200 });
+      },
+    });
+    const result = await runOwnerPaymentReminderPushes("org", { env, transport, origin: "https://staging.condola.app",
+      resolveRecipient: async () => ({ to, identityPepper }), limit: 1, deadline: Date.now() + 1000 });
+    assert.deepEqual(events, http ? ["credentials", "reserve", "http", expected] : ["credentials", expected],
+      "OPR_RUNNER_OUTCOME: reservation or settlement order is wrong");
+    assert.deepEqual(result, { claimed: 1, results: [expectedResult] });
+  });
+}

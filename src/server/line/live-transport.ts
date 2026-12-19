@@ -93,14 +93,16 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
       if (status >= 200 && status < 300) return { status: "accepted" };
       if (status === 409) return { status: "duplicateAccepted" };
       if ([400, 401, 403, 404].includes(status)) return { status: "failed" };
+      if (status === 429 || (status >= 500 && status < 600)) return { status: "retryable" };
     }
     return { status: "timeout" };
   }
 
   // 2xx and push 409 settle the existing reservation (same retry key).
-  // Explicit 400/401/403/404 rejections are safe for fallback. Rate limiting,
-  // server errors and uncertain outcomes keep the reservation unknown so the
-  // dispatcher can retry the SAME key. Other push statuses are also uncertain.
+  // Explicit 400/401/403/404 rejections are safe for fallback. 429/5xx are
+  // retryable non-acceptance; OPR releases its hold and retries the same key.
+  // The shared B-033 dispatcher retains its existing unknown/retry policy.
+  // Network errors, deadlines and other push statuses remain uncertain.
   // Reply has no retry key: 2xx accepts, uncertainty times out, others fail.
   return {
     push(req) {
@@ -109,7 +111,7 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
     async preparePush(req) {
       const { channelId, to, messages } = req;
       const retryKey = req.headers["X-Line-Retry-Key"];
-      if (!liveLineTransportReady(deps.env) || !channelId || !HEADER_SAFE.test(retryKey ?? "")) return null;
+      if (!liveLineTransportReady(deps.env) || !channelId || !HEADER_SAFE.test(retryKey ?? "")) return { status: "suppressed" };
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         // Credential resolution has its own bounded wait and cannot start HTTP.
@@ -118,9 +120,10 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
           deps.resolveAccessToken(channelId),
           new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); }),
         ]);
-        if (typeof token !== "string" || !HEADER_SAFE.test(token) || !liveLineTransportReady(deps.env)) return null;
-        return () => pushWithToken(channelId, { to, messages }, retryKey, token);
-      } catch { return null; }
+        if (!liveLineTransportReady(deps.env)) return { status: "suppressed" };
+        if (typeof token !== "string" || !HEADER_SAFE.test(token)) return { status: "pre_send_failure" };
+        return { status: "ready", submit: () => pushWithToken(channelId, { to, messages }, retryKey, token) };
+      } catch { return { status: liveLineTransportReady(deps.env) ? "pre_send_failure" : "suppressed" }; }
       finally { if (timer !== undefined) clearTimeout(timer); }
     },
     async reply(replyToken, messages) {

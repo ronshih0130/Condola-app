@@ -52,6 +52,36 @@ test("B-137 phase 0: explicit null test resolver returns null", async () => {
   assert.equal(await noRecipientResolver({ orgId: "", channelId: "", linkId: "", contactId: "" }), null);
 });
 
+for (const failure of ["discovery", "per-org"] as const) {
+  test(`OPR-AC5: ${failure} due query failure leaves other LINE lanes running`, async t => {
+    const org = "10000000-0000-4000-8000-000000000001";
+    const contact = "10000000-0000-4000-8000-000000000002";
+    const warn = t.mock.method(console, "warn", () => {});
+    t.mock.method(Client.prototype, "connect", async () => {});
+    t.mock.method(Client.prototype, "end", async () => {});
+    t.mock.method(Client.prototype, "query", async (sql: string) => {
+      if (sql.includes("owner_payment_reminder_line_due") &&
+          (failure === "discovery" || sql.includes(" AS id"))) throw new Error("synthetic due query failure");
+      if (sql.includes("allowed_contact_ids")) return { rows: [{ ids: [contact] }] };
+      if (sql.includes("SELECT o.id::text AS org_id")) return { rows: [{
+        org_id: org, legacyRent: true, v3Rent: false, repair: false, dispatch: false, handoff: false, ownerPaymentReminder: true,
+      }] };
+      if (sql.includes("owner_payment_reminder_line_due")) return { rows: [{ org_id: org }] };
+      return { rows: [] };
+    });
+    const legacy = t.mock.method(linePushRunners, "legacyRent", async () => ({ claimed: 1,
+      results: [{ claimId: "synthetic", outcome: "sent" as const }] }));
+    const transport = createCapturedLineTransport({ mode: "accepted" });
+    await assert.doesNotReject(async () => {
+      const result = await runLinePushes({ env: ready, transport, resolver: noRecipientResolver, origin: "https://staging.condola.app" });
+      assert.equal(result.sent, 1);
+      assert.equal(legacy.mock.callCount(), 1);
+      assert.equal(transport.calls.length, 0);
+      assert.equal(warn.mock.callCount(), 1);
+    }, "OPR_LANE_ISOLATION: due query failure must not abort other lanes");
+  });
+}
+
 test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs nothing; response has counts only", async t => {
   const keys = ["CRON_SECRET", "DEMO_MODE", "LINE_PLATFORM_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT"] as const;
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
