@@ -47,8 +47,8 @@ async function enqueueFixture(age: number, attempts: number): Promise<string> {
   const ticket = (await db.query("SELECT id,reported_by_contact_id,lease_id FROM maintenance_tickets WHERE org_id=$1 AND ticket_number=1001",[ORG_ID])).rows[0];
   const id = randomUUID();
   await db.query(`INSERT INTO notifications(id,org_id,event_type,template_key,recipient_contact_id,lease_id,locale,payload,related_table,related_id,dedupe_key)
-    VALUES($1,$2,'b038_repair','line_repair.ticket_status',$3,$4,'en','{"kind":"ticket_status"}','maintenance_tickets',$5,$1::text)`,
-  [id,ORG_ID,ticket.reported_by_contact_id,ticket.lease_id,ticket.id]);
+    VALUES($1,$2,'b038_repair','line_repair.ticket_status',$3,$4,'en','{"kind":"ticket_status"}','maintenance_tickets',$5,$6)`,
+  [id,ORG_ID,ticket.reported_by_contact_id,ticket.lease_id,ticket.id,id]);
   await db.query(`INSERT INTO app.b038_repair_pushes(notification_id,org_id,source_kind,source_id,ticket_id,persona,recipient_contact_id,created_at,attempts)
     VALUES($1,$2,'ticket_status',$3,$4,'tenant',$5,now()-make_interval(mins=>$6),$7)`,
   [id,ORG_ID,randomUUID(),ticket.id,ticket.reported_by_contact_id,age,attempts]);
