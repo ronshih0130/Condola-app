@@ -40,13 +40,13 @@ test("OWN-38-AC1 one row and stable deep link",()=>{
 });
 test("OWN-38-AC2 readonly report and cancel",()=>{
   const html=drawer(row);
-  assert.match(html,/確認已收到這筆租金/);
+  assert.match(html,/確認已收到此筆租金/); // Spec-Change: r16 tone (CoS 12/19) 這筆→此筆
   assert.match(html,/55102/); assert.match(html,/2026-12-04/); assert.match(html,/取消/);
   assert.doesNotMatch(html,/<input|<textarea/);
 });
 test("OWN-38-AC3 allocation preview",()=>{
   const html=drawer(row);
-  assert.match(html,/這筆會沖抵/); assert.match(html,/部分已繳/); assert.match(html,/還差 NT\$10,000/);
+  assert.match(html,/此筆會沖抵/); assert.match(html,/部分已繳/); assert.match(html,/還差 NT\$10,000/); // Spec-Change: r16 tone (CoS 12/19) 這筆→此筆
 });
 test("OWN-38-AC4 stale link has no details or mutation button",()=>{
   const html=drawer();
@@ -129,7 +129,7 @@ test("OWN-38-AC4 AC5 AC9 mounted owner drawer decisions and scope", async t => {
   await page.evaluate(()=>{const w=window as unknown as Harness;w.result={ok:true};w.mount(true);});
   await page.locator('[data-generation="3"]').waitFor();
   await confirm.click();
-  await page.getByRole("status").filter({hasText:"已記下你確認收到這筆租金。"}).waitFor();
+  await page.getByRole("status").filter({hasText:"已記錄你確認收到此筆租金。"}).waitFor(); // Spec-Change: r16 tone (CoS 12/19)
   assert.equal(await page.getByRole("link",{name:"看款項紀錄"}).getAttribute("href"),"/o?paymentRecords=1");
   assert.equal(await page.getByText("待確認繳款",{exact:true}).count(),0);
   assert.deepEqual(await page.evaluate(()=> (window as unknown as Harness).calls),Array(3).fill({kind:"confirm",body:{paymentId:row.id,version:row.preview!.version}}));
