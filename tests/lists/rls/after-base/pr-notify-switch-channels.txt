@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/notification-channels.integration.test.ts

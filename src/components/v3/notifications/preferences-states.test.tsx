@@ -8,10 +8,10 @@ const prefs = { handoffAction: false, handoffResult: true };
 const channels: Channels = { email: null, phone: null, company: "測試公司", line: "unlinked", friendId: "@synthetic", orgId: "synthetic" };
 
 test("PLT-55 G-LOAD: five skeleton rows and no interactive switches or loading text", () => {
-  const html = renderToStaticMarkup(<NotificationPreferencesPanel locale="zh-TW" persona="owner" />);
+  const html = renderToStaticMarkup(<NotificationPreferencesPanel locale="zh-TW" persona="owner" orgId="synthetic" />);
   assert.match(html, /aria-busy="true"/);
   assert.equal((html.match(/class="v3k-skel-row"/g) ?? []).length, 5);
-  assert.doesNotMatch(html, /role="switch"|<button|載入中/);
+  assert.doesNotMatch(html, /role="switch"|<button|載入中|LINE／Email 通知|App 裡的鈴鐺/);
 });
 
 test("PLT-55 initial read failure: title, retry and bell line stay inside the card", () => {
@@ -65,7 +65,7 @@ test("PLT-55 retry re-reads failed data and PATCH rollback works with failed cha
     stdin: { contents: `
       import React from 'react'; import {createRoot} from 'react-dom/client';
       import {NotificationPreferencesPanel} from './src/components/v3/notifications/preferences';
-      createRoot(document.getElementById('root')).render(<NotificationPreferencesPanel locale="zh-TW" persona="owner" />);
+      createRoot(document.getElementById('root')).render(<NotificationPreferencesPanel locale="zh-TW" persona="owner" orgId="synthetic" />);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
   });
@@ -76,6 +76,10 @@ test("PLT-55 retry re-reads failed data and PATCH rollback works with failed cha
   let channelReads = 0;
   await page.route("**/*", async route => {
     const path = new URL(route.request().url()).pathname;
+    if (path === "/api/notifications/preferences" || path === "/api/notifications/channels") {
+      assert.equal(route.request().headers()["x-notification-persona"], "owner");
+      assert.equal(route.request().headers()["x-notification-org"], "synthetic");
+    }
     if (path === "/api/notifications/preferences") {
       if (route.request().method() === "PATCH") {
         assert.deepEqual(route.request().postDataJSON(), { handoffAction: true });

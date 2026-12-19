@@ -1,4 +1,4 @@
-import { admitNotificationPreferences } from "@/server/notification-preferences";
+import { admitNotificationPreferences, matchesNotificationPage } from "@/server/notification-preferences";
 import { svc } from "@/server/db";
 
 export const dynamic = "force-dynamic";
@@ -9,14 +9,16 @@ async function channels(request: Request, agree: boolean) {
     return new Response(null, { status: 404, headers });
   try {
     const identity = await admitNotificationPreferences(request).catch(() => null);
-    if (!identity || (agree && identity.persona !== "vendor"))
+    if (!identity || !matchesNotificationPage(request, identity) || (agree && identity.persona !== "vendor"))
       return new Response(null, { status: 404, headers });
     const data = await svc(null, async c => (await c.query(
       "SELECT app.b120_self_channels($1,$2,$3,$4) AS channels",
       [identity.hash, identity.orgId, identity.persona, agree])).rows[0].channels);
     return Response.json(data, { headers });
-  } catch {
-    return new Response(null, { status: 500, headers });
+  } catch (error) {
+    const e = error as { code?: string; cause?: { code?: string }; message?: string };
+    const denied = e.code === "42501" || e.cause?.code === "42501" || e.message === "errors.forbidden";
+    return new Response(null, { status: denied ? 404 : 500, headers });
   }
 }
 

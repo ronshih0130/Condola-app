@@ -2,6 +2,9 @@ import type { Locale } from "../index";
 import { brandV3AssignCopy } from "./brand-v3-assign";
 import { brandV3NotifyCopy } from "./brand-v3-r5-notify";
 
+// Version recorded by app.b120_self_channels when the sentence below is accepted.
+export const VENDOR_LINE_CONSENT_TEXT_KEY = "line.notification.vendor.v1";
+
 const copy = {
   "zh-TW": {
     pageTitle: "通知", title: "LINE／Email 通知", action: "輪到我", result: "有結果了",

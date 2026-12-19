@@ -54,7 +54,7 @@ export function PreferenceCard({ locale, persona, prefs, channels, busy = false,
     <p role="alert" className="v3-notify-error">{c.readFailed}</p>
     <Button variant="text" onClick={retry}>{c.retry}</Button>
   </div>;
-  return <Card title={c.title} className="v3-self-notify" data-testid="self-notify">
+  return <Card title={prefs === undefined ? undefined : c.title} className="v3-self-notify" data-testid="self-notify">
     {prefs === undefined ? <SkeletonRegion>
       <Skeleton kind="rows" rows={3} columns={2} />
       <Skeleton kind="rows" rows={2} columns={2} />
@@ -72,20 +72,21 @@ export function PreferenceCard({ locale, persona, prefs, channels, busy = false,
           busy={busy} onToggle={() => toggle?.(field)} />
       </div>)}
     </>}
-    <p className="v3-notify-foot">{c.footer}</p>
-    {failed && <p role="alert" className="v3-notify-error">{c.saveFailed}</p>}
+    {prefs !== undefined && <p className="v3-notify-foot">{c.footer}</p>}
+    {failed && !consentOpen && <p role="alert" className="v3-notify-error">{c.saveFailed}</p>}
     {persona === "vendor" && channels && prefs && <dialog ref={sheet} className="v-token-sheet v3-self-consent" aria-labelledby={`${id}-consent`}
       onCancel={event => { event.preventDefault(); if (!busy) closeConsent?.(); }}>
       <h2 id={`${id}-consent`}>{c.consentTitle}</h2>
       <p>{c.consentBody.replace("{company}", channels.company)}</p>
-      {failed && <p role="alert" className="v3-notify-error">{c.saveFailed}</p>}
+      {failed && consentOpen && <p role="alert" className="v3-notify-error">{c.saveFailed}</p>}
       <Button block busy={busy} onClick={agree}>{c.consentConfirm}</Button>
       <Button block variant="text" disabled={busy} onClick={closeConsent}>{c.cancel}</Button>
     </dialog>}
   </Card>;
 }
 
-export function NotificationPreferencesPanel({ locale, persona }: { locale: Locale; persona: Persona }) {
+export function NotificationPreferencesPanel({ locale, persona, orgId }: { locale: Locale; persona: Persona; orgId: string }) {
+  const pageHeaders = React.useMemo(() => ({ "x-notification-persona": persona, "x-notification-org": orgId }), [persona, orgId]);
   const [prefs, setPrefs] = useState<NotificationPreferences | null | undefined>(undefined);
   const [channels, setChannels] = useState<Channels | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
@@ -96,12 +97,12 @@ export function NotificationPreferencesPanel({ locale, persona }: { locale: Loca
   useEffect(() => {
     let active = true;
     if (readRequest.channelsOnly) {
-      json<Channels>(channelsEndpoint).then(
+      json<Channels>(channelsEndpoint, { headers: pageHeaders }).then(
         result => { if (active) setChannels(result); },
         () => { if (active) setChannels(null); },
       );
     } else {
-      Promise.allSettled([json<NotificationPreferences>(endpoint), json<Channels>(channelsEndpoint)]).then(([p, c]) => {
+      Promise.allSettled([json<NotificationPreferences>(endpoint, { headers: pageHeaders }), json<Channels>(channelsEndpoint, { headers: pageHeaders })]).then(([p, c]) => {
         if (active) {
           setPrefs(p.status === "fulfilled" ? p.value : null);
           setChannels(c.status === "fulfilled" ? c.value : null);
@@ -109,7 +110,7 @@ export function NotificationPreferencesPanel({ locale, persona }: { locale: Loca
       });
     }
     return () => { active = false; };
-  }, [readRequest]);
+  }, [readRequest, pageHeaders]);
   function retry() {
     if (prefs === undefined || channels === undefined) return;
     setChannels(undefined);
@@ -121,13 +122,15 @@ export function NotificationPreferencesPanel({ locale, persona }: { locale: Loca
     lock.current = true; setBusy(true); setFailed(false);
     const saved = prefs;
     setPrefs({ ...saved, [field]: !saved[field] });
-    const next = await savePreference(saved, field);
+    const next = await savePreference(saved, field, changes => json<NotificationPreferences>(endpoint, {
+      method: "PATCH", headers: { ...pageHeaders, "Content-Type": "application/json" }, body: JSON.stringify(changes),
+    }));
     setPrefs(next.prefs); setFailed(next.failed); setBusy(false); lock.current = false;
   }
   async function agree() {
     if (lock.current) return;
     lock.current = true; setBusy(true); setFailed(false);
-    try { setChannels(await json<Channels>(channelsEndpoint, { method: "POST" })); setConsentOpen(false); }
+    try { setChannels(await json<Channels>(channelsEndpoint, { method: "POST", headers: pageHeaders })); setConsentOpen(false); }
     catch { setFailed(true); }
     finally { setBusy(false); lock.current = false; }
   }

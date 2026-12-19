@@ -30,7 +30,7 @@ export async function NotificationsV3Route({ session, party, query, empty }: {
   }
   if (admission === "busy" || query.busy === "1") return <><NotificationStyles /><NotificationErrorV3 locale={session.locale} party={party} retryHref={retryHref} /></>;
   return <><NotificationStyles />
-    {party !== "m" && <NotificationPreferencesPanel key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} persona={party === "t" ? "tenant" : "owner"} />}
+    {party !== "m" && <NotificationPreferencesPanel key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} orgId={session.orgId} persona={party === "t" ? "tenant" : "owner"} />}
     <Suspense fallback={<NotificationLoadingV3 locale={session.locale} party={party} />}>
       <NotificationsV3Content session={session} party={party} cursor={query.cursor} retryHref={retryHref}
         empty={empty ?? <NotificationEmptyV3 locale={session.locale} party={party === "m" ? "o" : party} />} />

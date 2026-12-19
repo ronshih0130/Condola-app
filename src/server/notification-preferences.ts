@@ -46,6 +46,14 @@ export async function admitNotificationPreferences(request: Request): Promise<Id
   return { hash: sessionTokenHash(credential), orgId: vendor.scope.orgId, persona: "vendor" };
 }
 
+/** Page context is a consistency check on the cookie-selected identity. */
+export function matchesNotificationPage(request: Request, identity: Identity): boolean {
+  const persona = request.headers.get("x-notification-persona");
+  const org = request.headers.get("x-notification-org");
+  // Preserve the PR 1 account-cookie API for callers without page context.
+  return (persona === null && org === null) || (persona === identity.persona && org === identity.orgId);
+}
+
 async function read(identity: Identity): Promise<NotificationPreferences> {
   return svc(null, async c => (await c.query<{ prefs: NotificationPreferences }>(
     "SELECT app.b120_self_preferences_read($1,$2,$3) AS prefs",
@@ -68,7 +76,7 @@ export async function notificationPreferenceRequest(request: Request, method: "G
   if (method === "PATCH" && request.headers.get("origin") !== new URL(request.url).origin) return empty(404);
   try {
     const identity = await deps.admit(request).catch(() => null);
-    if (!identity) return empty(404);
+    if (!identity || !matchesNotificationPage(request, identity)) return empty(404);
     if (method === "GET") return Response.json(await deps.read(identity), { headers });
     if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return empty(415);
     const body = await readCappedJson(request);

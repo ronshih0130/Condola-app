@@ -63,3 +63,10 @@ test("PLT-55 AC10 approved EN copy renders with locale parity", () => {
   assert.match(html, /Not linked/);
   assert.match(html, /Not set/);
 });
+
+test("PLT-55 AC12 failed LINE consent shows one error inside the sheet", () => {
+  const html = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="vendor" prefs={prefs}
+    channels={{ ...channels, line: "notAgreed" }} consentOpen failed />);
+  assert.equal(html.split("沒有存成功，請再試一次。").length - 1, 1);
+  assert.match(html, /<dialog[^>]*>.*沒有存成功，請再試一次。.*<\/dialog>/);
+});

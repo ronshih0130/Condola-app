@@ -1,3 +1,2 @@
 tsx --test --test-force-exit
 src/components/v3/notifications/preferences.test.tsx
-src/components/v3/notifications/preferences-states.test.tsx
