@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { loopLagMonitor, phaseClock, redact, watchdog, wranglerLogTail, writeLineSync } from "./id-worker-diagnostics";
+import { dirStats, loopLagMonitor, phaseClock, redact, watchdog, withDeadline, wranglerLogTail, writeLineSync } from "./id-worker-diagnostics";
 
 test("IDW_DIAG_REDACT: key material, tokens and connection strings never reach the CI log", () => {
   const hex = "ab".repeat(32);
@@ -146,4 +146,33 @@ test("IDW_DIAG_WRITE_SYNC: whole newline-terminated line to fd 2 across short wr
   writeLineSync("stuck", () => { calls += 1; return 0; });
   assert.equal(calls, 1, "IDW_DIAG_WRITE_SYNC stops on a zero-byte write");
   assert.doesNotThrow(() => writeLineSync("c", () => { throw Object.assign(new Error("EAGAIN"), { code: "EAGAIN" }); }), "IDW_DIAG_WRITE_SYNC ignores errors");
+});
+
+test("IDW_DIAG_DEADLINE: done in time, timeout when late, rejections pass through, timer unref'd and cleared", async () => {
+  const handles: Array<{ fn: () => void; cleared: boolean; unrefd: boolean }> = [];
+  const timers = {
+    setTimeout: (fn: () => void) => { const h = { fn, cleared: false, unrefd: false, unref: () => { h.unrefd = true; } }; handles.push(h); return h; },
+    clearTimeout: (timer: never) => { (timer as { cleared: boolean }).cleared = true; },
+  };
+  assert.equal(await withDeadline(Promise.resolve(1), 30_000, timers), "done", "IDW_DIAG_DEADLINE done");
+  let release: () => void = () => undefined;
+  const late = withDeadline(new Promise<void>((resolve) => { release = resolve; }), 30_000, timers);
+  handles[1].fn();
+  assert.equal(await late, "timeout", "IDW_DIAG_DEADLINE timeout");
+  release();
+  await assert.rejects(withDeadline(Promise.reject(new Error("stop failed")), 30_000, timers), /stop failed/, "IDW_DIAG_DEADLINE rejection");
+  assert.ok(handles.every((h) => h.unrefd && h.cleared), "IDW_DIAG_DEADLINE unref + clear");
+});
+
+test("IDW_DIAG_DIR_STATS: counts files and bytes recursively; a missing dir reports its error code", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "idw-stats-"));
+  try {
+    mkdirSync(path.join(dir, "a", "b"), { recursive: true });
+    writeFileSync(path.join(dir, "one"), "12345");
+    writeFileSync(path.join(dir, "a", "b", "two"), "123");
+    assert.deepEqual(dirStats(dir), { files: 2, bytes: 8 }, "IDW_DIAG_DIR_STATS");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.deepEqual(dirStats(dir), { files: 0, bytes: 0, error: "ENOENT" }, "IDW_DIAG_DIR_STATS missing");
 });

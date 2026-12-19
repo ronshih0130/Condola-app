@@ -1,9 +1,10 @@
 import "./load-local-env";
 // Before "wrangler": sets WRANGLER_LOG_PATH so a slow or hung run can dump the wrangler log (CoS 12/15).
-import { loopLagMonitor, phaseClock, removeOwnLogDir, watchdog, wranglerLogTail, writeLineSync } from "./id-worker-diagnostics";
+import { dirStats, loopLagMonitor, phaseClock, removeOwnLogDir, watchdog, withDeadline, wranglerLogTail, writeLineSync } from "./id-worker-diagnostics";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -24,6 +25,8 @@ const PER_PHOTO_MS = 2000;
 // Just under the 180 s test timeout, so the dump prints before the runner cancels the test.
 const WATCHDOG_MS = 170_000;
 const LOOP_BEAT_MS = 5_000;
+// Teardown runs after every assert has passed; a slow step is logged and skipped, never waited on past this.
+const TEARDOWN_STEP_MS = 30_000;
 
 function keyMaterial(name: string) {
   const current = process.env[name]?.trim() ?? "";
@@ -242,9 +245,20 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
   } finally {
     // The watchdog stays armed through teardown so a hang in worker.stop() is reported too; t.after cancels it.
     clock.phase("teardown");
-    await worker?.stop();
-    rmSync(configDir, { recursive: true, force: true });
+    if (worker && (await withDeadline(worker.stop(), TEARDOWN_STEP_MS)) === "timeout") {
+      report(`[id-worker] teardown: worker.stop() still pending after ${TEARDOWN_STEP_MS}ms; continuing`);
+    }
+    clock.phase("teardown:stop-resolved");
+    const config = dirStats(configDir);
+    report(`[id-worker] teardown: configDir ${configDir} files=${config.files} bytes=${config.bytes}${config.error ? ` error=${config.error}` : ""}`);
+    // Async delete: a synchronous recursive rm blocks the event loop (no beats, no watchdog) on a busy disk.
+    if ((await withDeadline(rm(configDir, { recursive: true, force: true }), TEARDOWN_STEP_MS)) === "timeout") {
+      report(`[id-worker] teardown: removing configDir still pending after ${TEARDOWN_STEP_MS}ms; continuing`);
+    }
+    clock.phase("teardown:config-removed");
     await withDb((client) => client.query(`DELETE FROM auth_sessions WHERE token_hash = $1`, [tokenHash])).catch(() => undefined);
+    clock.phase("teardown:sessions-deleted");
     await clearLease(lease).catch(() => undefined);
+    clock.phase("teardown:lease-cleared");
   }
 });

@@ -2,7 +2,7 @@
 // Import it BEFORE "wrangler": wrangler fixes its debug-log path when its module first loads, so the
 // WRANGLER_LOG_PATH default below has to be an import side effect (ES imports run before any test code).
 // Nothing here retries or catches assertion failures; it only reports where the time went.
-import { closeSync, existsSync, openSync, readSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -169,4 +169,46 @@ export function loopLagMonitor(
   }, ms);
   timer.unref?.();
   return () => timers.clearInterval(timer as never);
+}
+
+/**
+ * Resolves "done" when `work` settles in time, or "timeout" after `ms` (the work keeps running unobserved).
+ * A rejection of `work` is passed through unchanged, so teardown errors still fail the test as before.
+ * The timer is unref'd and cleared, so it never keeps the process alive.
+ */
+export function withDeadline(
+  work: Promise<unknown>,
+  ms: number,
+  timers: { setTimeout: (fn: () => void, ms: number) => { unref?: () => unknown }; clearTimeout: (timer: never) => void } =
+    globalThis as never,
+): Promise<"done" | "timeout"> {
+  let timer: { unref?: () => unknown } | undefined;
+  const deadline = new Promise<"timeout">((resolve) => {
+    timer = timers.setTimeout(() => resolve("timeout"), ms);
+    timer.unref?.();
+  });
+  return Promise.race([work.then(() => "done" as const), deadline]).finally(() => timers.clearTimeout(timer as never));
+}
+
+/** File count and total bytes under `dir` (lstat walk; links are counted, not followed). Never throws. */
+export function dirStats(dir: string): { files: number; bytes: number; error?: string } {
+  let files = 0;
+  let bytes = 0;
+  try {
+    const walk = (current: string) => {
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const file = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          walk(file);
+          continue;
+        }
+        files += 1;
+        bytes += lstatSync(file).size;
+      }
+    };
+    walk(dir);
+    return { files, bytes };
+  } catch (error) {
+    return { files, bytes, error: (error as NodeJS.ErrnoException).code ?? "error" };
+  }
 }
