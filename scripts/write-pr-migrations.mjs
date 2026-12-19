@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231185000_privacy_e_esign_dispose.sql": {
     addOnly: false,
-    reason: "Privacy E: one-year case retention metadata rewrite, guarded invitation-safe disposal batching and permanent aggregate receipt counts. No historical deletion or flag activation.",
+    reason: "Privacy E: five-year actual-tenancy-end case retention metadata rewrite, guarded invitation-safe disposal batching and permanent aggregate receipt counts. No historical deletion or flag activation.",
   },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,

@@ -637,6 +637,9 @@ test("Privacy E invitation FK blocks only the linked case", async () => {
     const blocked = await f.send(admin.session, { leaseId: linked.id, foreign: [pending.id] });
     await f.tenant(free.id);
     const eligible = await f.send(admin.session, { leaseId: free.id });
+    for (const lease of [linked, free]) {
+      await f.c.query("UPDATE leases SET status='ended', moved_out_on='1991-01-01' WHERE id=$1", [lease.id]);
+    }
     assert.equal((await f.c.query("SELECT signing_version_id=$2 AS ok FROM invitations WHERE id=$1", [invitation, blocked.versionId])).rows[0].ok, true);
     const count = async () => (await f.c.query("SELECT count(*)::int AS n FROM esign_audit_events WHERE case_id=$1", [blocked.caseId])).rows[0].n;
     const before = await count();

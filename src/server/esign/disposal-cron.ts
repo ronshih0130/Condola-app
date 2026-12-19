@@ -1,6 +1,7 @@
 import { svc } from "../db";
 import { secretsMatch } from "../cron-auth";
 
+// The database owns the five-year actual-tenancy-end horizon and eligibility.
 export function disposalMode(value: string | undefined): "off" | "preview" | "execute" {
   return value === "execute" || value === "preview" ? value : "off";
 }
