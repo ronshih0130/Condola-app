@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
+    addOnly: false,
+    reason: "Privacy D: service-only contractual lease expiry function, guarded provenance reconciliation and status backfill. Ron exact-SHA GO required.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
