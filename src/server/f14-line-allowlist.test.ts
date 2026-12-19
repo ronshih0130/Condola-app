@@ -402,3 +402,17 @@ test("F14 suppression SQL batches are bounded and legacy expiry filters the over
       "F14 legacy expiry can still select denied rows awaiting suppression");
   }
 });
+
+test("F14 replacements retain the legacy gateway search path pins", () => {
+  const sql = readFileSync("supabase/migrations/20261231213000_f14_line_event_allowlist.sql", "utf8");
+  for (const [name, searchPath] of [
+    ["b033_push_expire", "pg_catalog,public,app"],
+    ["b038_repair_claim", "pg_catalog,public,app,pg_temp"],
+    ["b120_expire", "pg_catalog,public,app"],
+  ]) {
+    const definition = sql.split(`CREATE OR REPLACE FUNCTION app.${name}(`)[1]?.split("AS $$")[0];
+    assert.ok(definition, name);
+    assert.match(definition, new RegExp(`SECURITY DEFINER SET search_path=${searchPath}(?: SET |$)`),
+      `F14 changed legacy gateway search_path for ${name}`);
+  }
+});

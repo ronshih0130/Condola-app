@@ -5,6 +5,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { svc } from "./db";
+import { sqlStateForLog } from "./errors";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, USERS } from "./ids";
 import { submitEstimate } from "./repair-approval";
@@ -17,6 +18,7 @@ import { runHandoffPushes } from "./line/handoff-pushes";
 import { createCapturedLineTransport } from "./line/transport";
 import { createCaptureAdapter, enqueueDelivery, runDeliveryAttempts } from "./notification-delivery";
 const FIRST_RELEASE_LINE_DENIED = "first_release_event_denied";
+const scopeDenied = (error: unknown) => sqlStateForLog(error) === "42501";
 
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 let org: string, contact: string, channel: string;
@@ -68,7 +70,7 @@ test("F14 a LINE send for a kind outside the first-release allowlist is refused 
   await assert.rejects(svc(null, async c => {
     await c.query("SELECT set_config('app.active_org_id',$1,true)", [randomUUID()]);
     await c.query("SELECT app.f14_suppress_line_claim($1,$2,$3)", [org, claim, notification]);
-  }), { code: "42501" });
+  }), scopeDenied);
 });
 
 test("F14 generic LINE attempt becomes terminal with one suppression event and no retry", async () => {
@@ -84,19 +86,31 @@ test("F14 generic LINE attempt becomes terminal with one suppression event and n
 });
 
 test("F14 suppression gateways are service-only and use a pinned search path", async () => {
-  for (const signature of ["app.f14_suppress_line_claim(uuid,uuid,uuid)", "app.f14_suppress_repair_queue(uuid,jsonb)",
-    "app.f14_suppress_handoff_queue(uuid,boolean,jsonb)", "app.f14_suppress_expiring_pushes(uuid,jsonb)",
-    "app.f14_b120_pending(uuid,boolean,integer)", "app.f14_email_fallback_scope(uuid,uuid,text)", "app.f14_suppress_delivery_attempt(uuid,uuid,text)",
-    "app.b033_push_expire(uuid)", "app.b038_repair_claim(uuid,integer,integer,uuid[])", "app.b120_expire(uuid,boolean)"]) {
+  const searchPaths = {
+    "app.f14_suppress_line_claim(uuid,uuid,uuid)": "pg_catalog, pg_temp",
+    "app.f14_suppress_repair_queue(uuid,jsonb)": "pg_catalog, pg_temp",
+    "app.f14_suppress_handoff_queue(uuid,boolean,jsonb)": "pg_catalog, pg_temp",
+    "app.f14_suppress_expiring_pushes(uuid,jsonb)": "pg_catalog, pg_temp",
+    "app.f14_b120_pending(uuid,boolean,integer)": "pg_catalog, pg_temp",
+    "app.f14_email_fallback_scope(uuid,uuid,text)": "pg_catalog, pg_temp",
+    "app.f14_suppress_delivery_attempt(uuid,uuid,text)": "pg_catalog, pg_temp",
+    "app.b033_push_expire(uuid)": "pg_catalog, public, app",
+    "app.b038_repair_claim(uuid,integer,integer,uuid[])": "pg_catalog, public, app, pg_temp",
+    "app.b120_expire(uuid,boolean)": "pg_catalog, public, app",
+  };
+  for (const [signature, searchPath] of Object.entries(searchPaths)) {
     const result = (await db.query(`SELECT has_function_privilege('anon',$1,'EXECUTE') anon,
       has_function_privilege('authenticated',$1,'EXECUTE') authenticated,
       has_function_privilege('service_role',$1,'EXECUTE') service,prosecdef,
+      EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a
+        WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute,
       proconfig FROM pg_proc WHERE oid=$1::regprocedure`, [signature])).rows[0];
     assert.equal(result.anon, false);
     assert.equal(result.authenticated, false);
+    assert.equal(result.public_execute, false);
     assert.equal(result.service, true);
     assert.equal(result.prosecdef, true);
-    assert.ok(result.proconfig.includes("search_path=pg_catalog, pg_temp"));
+    assert.ok(result.proconfig.includes(`search_path=${searchPath}`), signature);
   }
   const privatePredicate = (await db.query(`SELECT has_function_privilege('service_role','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') service,
     has_function_privilege('anon','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') anon,
@@ -179,7 +193,7 @@ test("F14 suppression rejects cross-org claim/notification swaps and same-org wr
     [org, a.claim, b.notification], [org, b.claim, a.notification],
     [otherOrg, a.claim, b.notification], [org, a.claim, sameOrgOtherRecipient.notification],
     [org, randomUUID(), b.notification],
-  ]) await assert.rejects(suppress(targetOrg, claim, notice), { code: "42501" });
+  ]) await assert.rejects(suppress(targetOrg, claim, notice), scopeDenied);
   assert.deepEqual((await db.query("SELECT claim_id,state,reason FROM app.b038_repair_pushes WHERE claim_id=ANY($1::uuid[]) ORDER BY claim_id",
     [[a.claim, b.claim, sameOrgOtherRecipient.claim]])).rows, before);
   assert.equal((await db.query("SELECT count(*)::int n FROM public.deliveries WHERE notification_id=ANY($1::uuid[])",
@@ -213,13 +227,17 @@ test("F14 legacy Email uses the exact persisted recipient, rejects cross-org and
   assert.deepEqual((await db.query("SELECT DISTINCT status,failure_code FROM app.b028_delivery_attempts WHERE id=ANY($1::uuid[])", [[wrong, foreign]])).rows,
     [{ status: "failed", failure_code: FIRST_RELEASE_LINE_DENIED }]);
   // The generic legacy LINE fallback also binds the exact contact key.
-  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'payment_confirmed','fixture','en') RETURNING id",
+  // ticket_status is allowlisted for tenants and supports this lease-less fixture.
+  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'ticket_status','fixture','en') RETURNING id",
     [org, contact])).rows[0].id;
   const wrongFallback = await enqueueDelivery(org, "line_notification", notice, `contact:${otherContact}`, "email");
   assert.equal(await runDeliveryAttempts(org, email, 10, { env }), 1);
   assert.equal(email.captures.length, 1);
   assert.deepEqual((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1", [wrongFallback])).rows,
     [{ status: "failed", failure_code: FIRST_RELEASE_LINE_DENIED }]);
+  const correctFallback = await enqueueDelivery(org, "line_notification", notice, `contact:${contact}`, "email");
+  assert.equal(await runDeliveryAttempts(org, email, 10, { env }), 1);
+  assert.deepEqual(email.captures.map(r => r.attemptId), [correct, correctFallback]);
 });
 
 test("F14 repair suppression is bounded, skips locked rows and leaves overflow safe from legacy expiry", async () => {

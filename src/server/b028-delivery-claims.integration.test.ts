@@ -264,10 +264,12 @@ test("privilege catalog, RLS without policies, immutable audit and input constra
 
 test("two delayed runners never dispatch the same attempt (claim-before-dispatch, bounded adapter)", async () => {
   const source = randomUUID();
-  for (let i = 0; i < 4; i++) await enqueueDelivery(ORG_ID, "rent_due", source, `contact:delay-${i}`, "line");
+  // F14: B-028 generic claims lack a verified LINE event/recipient pair; the
+  // independently permitted Email adapter exercises the same claim protocol.
+  for (let i = 0; i < 4; i++) await enqueueDelivery(ORG_ID, "rent_due", source, `contact:delay-${i}`, "email");
   const seen: string[] = [];
   const slow = (name: string) => ({
-    channel: "line" as const,
+    channel: "email" as const,
     async deliver(req: { attemptId: string }) {
       seen.push(`${name}:${req.attemptId}`);
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -277,15 +279,16 @@ test("two delayed runners never dispatch the same attempt (claim-before-dispatch
   const [a, b] = await Promise.all([runDeliveryAttempts(ORG_ID, slow("A"), 4), runDeliveryAttempts(ORG_ID, slow("B"), 4)]);
   assert.equal(a + b, 4);
   const ids = seen.map((entry) => entry.split(":")[1]);
+  assert.equal(ids.length, 4);
   assert.equal(new Set(ids).size, ids.length, "each attempt dispatched exactly once across both workers");
   assert.deepEqual(await deliveryStatus(ORG_ID, "rent_due", source), { queued: 0, claimed: 0, captured: 4, accepted: 0, failed: 0, unknown: 0 });
 });
 
 test("a timed-out adapter is recorded unknown, never re-dispatched, and a late acceptance changes nothing", async () => {
   const source = randomUUID();
-  await enqueueDelivery(ORG_ID, "rent_due", source, "contact:late", "line");
+  await enqueueDelivery(ORG_ID, "rent_due", source, "contact:late", "email");
   let calls = 0, release: ((value: { result: "accepted" }) => void) | undefined;
-  const late = { channel: "line" as const, deliver: () => { calls++; return new Promise<{ result: "accepted" }>((resolve) => { release = resolve; }); } };
+  const late = { channel: "email" as const, deliver: () => { calls++; return new Promise<{ result: "accepted" }>((resolve) => { release = resolve; }); } };
   assert.equal(await runDeliveryAttempts(ORG_ID, late, 1, { adapterTimeoutMs: 50 }), 1);
   const row = (await admin.query("SELECT id,status,failure_code,attempt FROM app.b028_delivery_attempts WHERE recipient_key='contact:late'")).rows[0];
   assert.deepEqual([row.status, row.failure_code, row.attempt], ["unknown", "adapter_timeout", 1]);
@@ -299,6 +302,37 @@ test("a timed-out adapter is recorded unknown, never re-dispatched, and a late a
   assert.deepEqual([after.status, after.attempt], ["unknown", 1]);
   assert.equal((await admin.query("SELECT count(*)::int n FROM app.b028_delivery_attempt_events WHERE attempt_id=$1", [row.id])).rows[0].n, events);
   assert.equal((await deliveryStatus(ORG_ID, "rent_due", source)).unknown, 1);
+});
+
+test("F14 generic rent_due label without a verified recipient cannot dispatch LINE", async () => {
+  const attempt = await enqueueDelivery(ORG_ID, "rent_due", randomUUID(), "contact:unverified", "line");
+  const line = createCaptureAdapter("line");
+  assert.equal(await runDeliveryAttempts(ORG_ID, line, 10), 1);
+  assert.equal(line.captures.length, 0, "F14 generic rent_due label reached LINE adapter");
+  assert.equal(await runDeliveryAttempts(ORG_ID, line, 10), 0);
+  assert.deepEqual((await admin.query("SELECT status,attempt,failure_code FROM app.b028_delivery_attempts WHERE id=$1", [attempt])).rows,
+    [{ status: "failed", attempt: 1, failure_code: "first_release_event_denied" }]);
+});
+
+test("F14 in-app-only legacy owner event is denied even when legacy Email ownership permits it", async () => {
+  const owner = (await admin.query("INSERT INTO contacts(org_id,is_owner,display_name) VALUES($1,true,'F14 fixture owner') RETURNING id", [ORG_ID])).rows[0].id;
+  const source = randomUUID(), version = randomUUID();
+  const event = (await admin.query(`INSERT INTO app.b028_notification_events(org_id,family,kind,source_table,source_id,source_version,offset_key,source_row_table,source_row_id,occurred_at)
+    VALUES($1,'repair','repair_approval_requested','maintenance_tickets',$2,$3::uuid::text,'approval','b013_estimate_versions',$3::uuid,now()) RETURNING id`,
+    [ORG_ID, source, version])).rows[0].id;
+  const recipientKey = `owner:${owner}`;
+  await admin.query(`INSERT INTO app.b028_notification_event_recipients(org_id,event_id,source_table,source_id,source_version,offset_key,persona,recipient_key,contact_id,locale)
+    VALUES($1,$2,'maintenance_tickets',$3,$4,'approval','owner',$5,$6,'en')`, [ORG_ID, event, source, version, recipientKey, owner]);
+  const attempt = await enqueueDelivery(ORG_ID, "b028_event", event, recipientKey, "email");
+  assert.equal((await admin.query("SELECT app.b120_legacy_email_allowed($1,$2,false) AS ok", [ORG_ID, attempt])).rows[0].ok, true);
+  const email = createCaptureAdapter("email");
+  assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 1);
+  assert.equal(email.captures.length, 0, "F14 in-app-only legacy event reached Email adapter");
+  assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 0);
+  assert.deepEqual((await admin.query("SELECT status,attempt,failure_code FROM app.b028_delivery_attempts WHERE id=$1", [attempt])).rows,
+    [{ status: "failed", attempt: 1, failure_code: "first_release_event_denied" }]);
+  assert.equal((await admin.query(`SELECT count(*)::int n FROM app.b028_delivery_attempt_events
+    WHERE attempt_id=$1 AND failure_code='first_release_event_denied'`, [attempt])).rows[0].n, 1);
 });
 
 test("an expired lease is reclaimed by another worker with a new token; the first worker's late completion is rejected", async () => {

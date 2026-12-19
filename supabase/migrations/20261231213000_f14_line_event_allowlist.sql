@@ -296,8 +296,9 @@ END $$;
 -- Keep legacy expiry and repair-claim eligibility guarded at selection time.
 -- A missing transaction-local central policy admits no candidate. These are
 -- the existing B-136/B-038/B-120 bodies with the F14 predicate before LIMIT.
+-- Retain the original gateway search-path pins and ownership on replacement.
 CREATE OR REPLACE FUNCTION app.b033_push_expire(p_org uuid) RETURNS int
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='2s' AS $$
 DECLARE r app.b033_push_reservations%ROWTYPE; v_contact uuid; v_email uuid; v_count int:=0; v_state text; v_existing uuid; v_kind text;
 BEGIN
  IF p_org IS NULL OR (nullif(current_setting('app.active_org_id',true),'') IS NOT NULL
@@ -374,7 +375,7 @@ END $$;
 CREATE OR REPLACE FUNCTION app.b038_repair_claim(p_org uuid, p_limit int, p_ttl_seconds int, p_exclude uuid[] DEFAULT '{}')
 RETURNS TABLE(notification_id uuid, claim_id uuid, token text, persona text, recipient_contact_id uuid,
  source_kind text, channel_id uuid)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp SET lock_timeout='2s' AS $$
 DECLARE r app.b038_repair_pushes%ROWTYPE; v_token text; v_n int:=0; v_state text; v_email uuid; v_reason text;
 BEGIN
  IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100 OR p_ttl_seconds IS NULL OR p_ttl_seconds NOT BETWEEN 1 AND 600 THEN
@@ -432,7 +433,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION app.b120_expire(p_org uuid,p_env_v2 boolean) RETURNS integer
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='2s' AS $$
 DECLARE r app.b033_push_reservations;n integer:=0;
 BEGIN
  IF NOT app.b120_enabled(p_org,p_env_v2) THEN RETURN 0; END IF;

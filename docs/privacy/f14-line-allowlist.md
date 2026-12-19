@@ -43,6 +43,10 @@ The non-additive migration (Ron’s migration GO required under RULES.md rule 12
 
 Previously queued LINE-triggered Email fallback claims also check the persisted event and recipient before provider start. Legacy B-028 notification-event Email checks the persisted event and exact recipient key before the B-120 ownership gate. A suppressed B-120 occurrence cannot restore eligibility for an in-app-only event. Staff Email and transactional invitation Email retain their existing admission and rendering checks. B-120 fallback requires the canonical delivery attempt and exact handoff recipient key. B-033 fallback requires the persisted contact key, including agreement with any owning source claim.
 
+B-028's generic delivery claim carries a source label, source UUID and recipient key. Even an allowlisted label such as `rent_due` cannot establish an approved LINE recipient or substitute for the B-037/B-136 push admission. The generic LINE adapter remains denied for that label. B-028's existing independently admitted Email path retains its claim exclusivity, bounded adapter, unknown-outcome and late-completion guarantees. Cross-org and mismatched claim/notification pairs must raise SQLSTATE `42501`. Service transactions preserve that SQLSTATE in the mapped error's cause. A persisted notification must also satisfy the existing lease-context constraint for its kind.
+
+The three redefined legacy gateways retain their existing catalog search-path pins, ownership and service-only execution grants. B-033 and B-120 use `pg_catalog, public, app`, and B-038 uses `pg_catalog, public, app, pg_temp`. Newly introduced F14 functions use `pg_catalog, pg_temp` with qualified application objects.
+
 ## Migration classification
 
 RULES.md rule 12 requires Ron’s migration GO. The manifest marks this migration `addOnly: false`. It creates the service-role gateways `f14_suppress_line_claim`, `f14_suppress_repair_queue`, `f14_suppress_handoff_queue`, `f14_suppress_expiring_pushes`, `f14_b120_pending`, `f14_email_fallback_scope` and `f14_suppress_delivery_attempt`, plus the private predicate `f14_reservation_allowed`. It replaces `b033_push_expire`, `b038_repair_claim` and `b120_expire`, with prior-body checks. All privileged functions have a pinned search path and explicit EXECUTE revocation; only the seven F14 service gateways and three existing service gateways receive service-role EXECUTE.
@@ -159,3 +163,34 @@ PR spec references:
 - Spec-Change: `src/server/f14-line-allowlist.integration.test.ts:283` — Replace the nonexistent estimate with an actual current above-threshold estimate; assert authorization and deliverability before suppression and close both previously queued Email attempts. Additional locked/overflow and scope tests provide positive and negative controls.
 
 Fixture-only adaptations for this review: the B-033 login-link push fixture at line 547 uses tenant/vendor events, the PLT-57 mocked legacy claim at `src/server/b129-email-copy.test.ts:247` supplies persisted invitation scope, and the repair worker mocks at `src/server/line/review-r1.test.ts:52` and `:185` allow the transaction policy binding. No hub files or production settings were edited in this local worktree.
+
+### DB proof2b follow-up at a71ceab0
+
+- Spec-Change: `20-build/specs/B-028.md` — claim ownership and truthful terminal outcomes. Tests 18/19 at `src/server/b028-delivery-claims.integration.test.ts:265` and `:287` retain the `rent_due` source kind and exercise the independently permitted Email adapter. Four dispatches, four captures, one timed-out dispatch, terminal unknown and the unchanged late-completion event count are required. Separate F14 regressions cover a generic LINE attempt with the allowlisted label and a persisted in-app-only legacy owner Email event.
+- Spec-Change: `decisions-1219.md` — F14 / Round 53 AC14. `src/server/f14-line-allowlist.integration.test.ts:73` and `:196` assert the exact SQLSTATE through `svc`'s mapped error. Test 7's positive controls also close the local rows required for the later bounded repair test. At `:230`, use an allowlisted `ticket_status` notification valid without a lease and assert the correct-contact Email can reach capture.
+- Spec-Change: `docs/privacy/f14-line-allowlist.md` — F14 gateway catalog contract. `src/server/f14-line-allowlist.integration.test.ts:89` asserts each gateway's exact existing or new search-path pin and explicitly checks PUBLIC EXECUTE denial. The B-033 and B-038 catalog tests retain their original assertions. The migration restores the three inherited search paths while retaining SECURITY DEFINER, service-only grants and existing ownership via CREATE OR REPLACE.
+
+The proof2b transcripts show SQLSTATE `42501` for the refused calls, which is wrapped under `Error.cause`, and `23514` for the lease-less payment notification. The later repair batch left four of its 27 local rows queued because test 7 stopped before suppressing its two local positive-control claims. The B-028 adapter failures report `first_release_event_denied`. Round 2 used `pg_catalog, pg_temp` in place of both inherited catalog pins.
+
+Red-on-base expect strings for the next verification run:
+
+| Base | Test file | Expect |
+| --- | --- | --- |
+| `1120aefc` or `9cd352cb` | `src/server/b028-delivery-claims.integration.test.ts` | `F14 in-app-only legacy event reached Email adapter` |
+| `1120aefc` | `src/server/b028-delivery-claims.integration.test.ts` | `F14 generic rent_due label reached LINE adapter` |
+| `a71ceab0` | `src/server/f14-line-allowlist.test.ts` | `F14 changed legacy gateway search_path for b033_push_expire` |
+
+The new B-028 integration cases make the DB proof exercise the actual F14 denial paths. Their DB results are pending. The new search-path unit test reproduced the expected regression locally with the original a71ceab0 migration and passed after its in-place correction. The red-on-base script itself requires committed test bytes and was not invoked for this uncommitted local run.
+
+Local verification for this follow-up:
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | PASS |
+| ESLint on the three changed TypeScript test files | PASS |
+| `node --import tsx --test src/server/f14-line-allowlist.test.ts` | 18 passed |
+| `npm run test:unit` | All 489 files attempted. 456 passed, 32 failed on environment restrictions, one timed out. Two CI-tool files hit socket `EPERM` and 30 mounted UI files could not launch Chromium (Mach-port permission denied). The F14 file passed. |
+| Isolated `vendor-receipt-pdf.test.ts` retry with the same runner timeout | 8 passed in 28 seconds |
+| DB integration suites, DB red-on-base and independent reviewer pass | Pending. No DB tests run by request. |
+
+The full unit output and isolated retry are in `.tmp/f14-proof2b-unit.out` and `.tmp/f14-proof2b-pdf-retry.out` in this worktree. HEAD remains `a71ceab0` and changes are uncommitted.
