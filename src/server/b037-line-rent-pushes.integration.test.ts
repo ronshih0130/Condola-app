@@ -356,17 +356,24 @@ test("B136 v3 source admits both available channels in one stable occurrence", a
  assert.deepEqual(await claims(event),[]);
 });
 
-test("B136 v3 explicit personal action OFF withholds admission, preserving legacy local ownership", async () => {
+test("PLT-55-AC11 B136 OFF persists suppression without sending or back-filling", async () => {
  await enableAll();
  await setFlag("handoff_notifications_v3", { enabled: true, allowed_org_ids: [ORG_ID] });
  await setFlag("line_tenant_portal", { enabled: true, allowed_org_ids: [ORG_ID] });
  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
  await link(rent.contact, rent.user);
- await db.query("UPDATE contacts SET email=NULL WHERE org_id=$1 AND id=$2",[ORG_ID,rent.contact]);
+ await db.query("UPDATE contacts SET email='tenant@example.invalid' WHERE org_id=$1 AND id=$2",[ORG_ID,rent.contact]);
  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",
   [ORG_ID,rent.contact,rent.user]);
  const event = await schedule(-3);
- assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows[0].n, 0);
+ // Spec-Change: PLT-55-AC11, stories.md (approved 2026-12-18).
+ assert.deepEqual((await db.query("SELECT suppression_reason,email_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows,
+  [{suppression_reason:"suppressed_by_preference",email_planned:true}]);
+ await db.query("UPDATE app.b120_handoff_preferences SET handoff_action=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+ const transport=capture();
+ await runV3RentPushes(ORG_ID,at(-3),transport,resolver,{...env,BRAND_V2:"true"});
+ assert.equal(transport.calls.length,0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts d JOIN app.b136_rent_admissions a ON a.org_id=d.org_id AND a.id=d.source_id WHERE a.event_id=$1",[event])).rows[0].n,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_event_owners WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows[0].n, 1);
  await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1",[ORG_ID]);
  assert.equal(await claimRentPushes(at(-3), env), 0);
