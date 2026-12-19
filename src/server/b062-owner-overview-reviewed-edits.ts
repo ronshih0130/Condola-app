@@ -46,7 +46,7 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
   "src/app/o/page.tsx": [
     // OWN-38-AC1…AC9: exact additional owner-payment host edits.
     ["", 'import { PaymentRecords } from "@/components/v3/owner/payment-records";\nimport { ownerPaymentRecords } from "@/server/b062-owner-payments";\nimport { ownerPaymentsEnabled, isOwnerPaymentPersona } from "@/server/b062-owner-payment-context";\nimport { ownerPendingPaymentsAction } from "@/server/b062-owner-payment-actions";\n'],
-    ["", '  const paymentEnabled = isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session);\n  if (paymentEnabled && params.paymentRecords === "1") return <PaymentRecords rows={await ownerPaymentRecords(session)} />;\n  const payments = paymentEnabled ? await ownerPendingPaymentsAction() : undefined;\n'],
+    ["", '  const paymentEnabled = isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session);\n  if (paymentEnabled && params.paymentRecords === "1") return <PaymentRecords locale={session.locale} rows={await ownerPaymentRecords(session)} />;\n  const payments = paymentEnabled ? await ownerPendingPaymentsAction() : undefined;\n'],
     ["", 'payments={payments} payment={typeof params.payment === "string" ? params.payment : undefined}\n      '],
 
     // Spec-Change: B-094 RO-RENEW R1, OWN-36-AC1…AC3 — reverse the exact renewal-only host additions first.

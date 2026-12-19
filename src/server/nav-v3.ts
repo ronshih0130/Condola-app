@@ -1,3 +1,4 @@
+import { ownerPaymentCopy } from "../i18n/lanes/brand-v3-owner-payment";
 import { payeePageTitle } from "./mgt176-copy";
 import { receiptTitleCopy } from "../i18n/owner-finance-replies";
 import { ownerRepairCopy } from "../i18n/lanes/repair-owner-policy";
@@ -164,7 +165,7 @@ export function ownerNavigationV3(session: Session, properties: { id: string; na
   // Exactly NotificationCenterEntry's admission rule, including its busy/retry destination.
   if (admission !== "disabled" && admission !== "denied") areas.push({ id: "notifications", href: "/o/notifications", label: centerCopy(session.locale).title, icon: "bell" });
   const more: OwnerEntryV3[] = [
-    ...(paymentRecordsAvailable ? [{id:"payment-records",href:"/o?paymentRecords=1",label:"款項紀錄",icon:"doc" as const}] : []),
+    ...(paymentRecordsAvailable ? [{id:"payment-records",href:"/o?paymentRecords=1",label:ownerPaymentCopy(session.locale).records,icon:"doc" as const}] : []),
     ...(payeeAvailable ? [{id:"payee",href:"/o/payee",label:payeePageTitle,icon:"doc" as const}] : []),
     // RO-MORE: 授權規則 then 核准紀錄 at the top of 更多 (B-094 / B-093); each hidden until its page is live.
     ...(rulesAvailable ? [{ id: "rules", href: "/o/rules", label: brandV3OwnerRulesCopy(session.locale).title, icon: "tool" as const }] : []),

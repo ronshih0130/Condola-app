@@ -29,7 +29,7 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
   await requireCurrentConsent(session, "page", path || "/o");
   // B-062 (B-071 S2 precedent): static 總覽 route identity before any layout data read; OFF → the page alone (its 404).
   if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;
-  if ((path === "/o/payee" || path === "/o/payee/") && (!(await brandV3EnabledForOrg(session.orgId)) || !(await m176Enabled(session), isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session)))) return children;
+  if ((path === "/o/payee" || path === "/o/payee/") && (!(await brandV3EnabledForOrg(session.orgId)) || !(await m176Enabled(session)))) return children;
   const properties = await ownerPropertyNames(session);
   const repairPolicyIds = await ownerRepairPolicyEntryIds(session, properties.map(property => property.id));
   if (await brandV3EnabledForOrg(session.orgId)) {

@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import ts from "typescript";
 import * as i18n from "../i18n";
+import * as paymentCopy from "../i18n/lanes/brand-v3-owner-payment";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as repairCopy from "../i18n/repair-approval";
 import * as rules from "./repair-approval-rules";
@@ -36,7 +37,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
 }
 const row: EstimateRow = { ticketId: "11111111-1111-4111-8111-111111111111", versionId: "22222222-2222-4222-8222-222222222222", requestId: "33333333-3333-4333-8333-333333333333", version: "2", property: "松山公寓", item: "水龍頭", amount: "NT$5,200", vendor: "水務廠商", scope: "更換進水零件", managementExplanation: "請依這個範圍施工", emergency: null };
 const emergency = compile(source("src/app/o/approvals/emergency.tsx"), { "@/server/repair-approval-rules": rules });
-const uiMocks = { "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
+const uiMocks = { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
   "../../../server/repair-approval-rules": rules, "../../../app/o/approvals/decision-request": wire,
   "../../../app/o/approvals/emergency": emergency, "../illustrations": { Illustration }, "../wait-mark": { WaitMark },
   "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,
@@ -258,6 +259,23 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
   };
 }
 const pageFunction = (text: string, mocks: Record<string, unknown>) => compile(text, mocks).default as (props?: unknown) => Promise<React.ReactNode>;
+test("OWN-38-AC8 home records route requires owner persona and enabled payment flag", async () => {
+  for (const [persona, enabled] of [[true,true],[true,false],[false,true]] as const) {
+    let reads = 0;
+    const page = pageFunction(source("src/app/o/page.tsx"), {
+      ...pageMocks(true),
+      "@/server/b062-owner-payment-context": {isOwnerPaymentPersona:()=>persona,ownerPaymentsEnabled:async()=>enabled},
+      "@/server/b062-owner-payments": {ownerPaymentRecords:async()=>{reads++;return [];}},
+      "@/server/b062-owner-payment-actions": {ownerPendingPaymentsAction:async()=>assert.fail("unexpected pending read")},
+      "@/components/v3/owner/payment-records": {PaymentRecords:()=> <h1>款項紀錄</h1>},
+    });
+    const html = renderToStaticMarkup(await page({searchParams:Promise.resolve({paymentRecords:"1"})}));
+    assert.equal(html.includes("<h1>款項紀錄</h1>"),persona && enabled);
+    assert.equal(reads,persona && enabled ? 1 : 0);
+  }
+});
+
+
 test("O-HOME / OQ-055: OFF /o and approvals HTML equal baseline; ON preserves exact privacy table", async () => {
   for (const path of ["src/app/o/page.tsx", "src/app/o/approvals/page.tsx", "src/app/o/approvals/[ticketId]/page.tsx"]) {
     const before = execFileSync("git", ["show", `7adc7c343dd3f408655a815cf19b49b669e9f6ad:${path}`], { encoding: "utf8" });

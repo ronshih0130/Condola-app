@@ -2,7 +2,7 @@
 BEGIN;
 CREATE FUNCTION app.b062_payment_records(p_org uuid,p_live uuid,p_env text,p_session uuid)
 RETURNS TABLE(id uuid,property text,amount_minor text,currency text,months text[],actor_role text,actor_name text,confirmed_at text)
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF p_live IS NULL OR app.b062_owner_admitted(p_org,p_env,p_session,p_live) IS NOT TRUE THEN
    RAISE EXCEPTION 'Payment result unavailable' USING ERRCODE='42501';

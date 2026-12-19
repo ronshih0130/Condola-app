@@ -8,6 +8,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as i18n from "../i18n";
+import * as paymentCopy from "../i18n/lanes/brand-v3-owner-payment";
 import * as copy from "../i18n/lanes/brand-v3";
 import { receiptTitleCopy } from "../i18n/owner-finance-replies";
 import * as repairCopy from "../i18n/lanes/repair-owner-policy";
@@ -160,6 +161,35 @@ test("OV-SH-ORG / OV-SH-NOTI: ON uses session firm and actual admission; read fa
   }
 });
 
+test("MGT-176 payee renders owner shell with owner payments OFF", async () => {
+  const path = "/o/payee";
+  const ui = components("zh-TW", path, "more");
+  const Layout = compile(source("src/app/o/layout.tsx"), {
+    "next/headers": { headers: async () => ({ get: () => path }) },
+    "next/navigation": { redirect: () => assert.fail("owner admitted") },
+    "@/server/session": { getSession: async () => owner },
+    "@/server/brand-v2": { brandV2EnabledForOrg: async () => false },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/queries": { ownerPropertyNames: async () => properties },
+    "@/server/repair-owner-policy": { ownerRepairPolicyEntryIds: async () => [] },
+    "@/server/auth": { ownerPrivacy: async () => ({ name: "安居代管" }) },
+    "@/server/notification-center": { centerSessionAdmission: async () => "disabled" },
+    "@/server/owner-finance-replies": { ownerReceiptTitleView: async () => null },
+    "@/server/repair-approval": { repairApprovalsEnabled: async () => false },
+    "@/server/b094-owner-rules": { ownerRulesAvailable: async () => false },
+    "@/server/b062-owner-overview": { ownerHomeV1EnabledForOrg: async () => false, ownerOverviewLayoutBypass: async () => false },
+    "@/server/mgt176-payee": { m176Enabled: async () => true },
+    "@/server/b062-owner-payment-context": { isOwnerPaymentPersona: () => true, ownerPaymentsEnabled: async () => false },
+    "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
+  }).default as (p: { children: React.ReactNode }) => Promise<React.ReactNode>;
+  const html = renderToStaticMarkup(await Layout({ children: <p>payee content</p> }));
+  assert.match(html, /v3-owner-shell/);
+  assert.match(html, /payee content/);
+  assert.match(html, /href="\/o\/payee"/);
+  assert.doesNotMatch(html, /paymentRecords=1/);
+});
+
 test("OV-SH-PHONE / OV-SH-DESK / OV-SH-ORG / PLT-44: shared markup, plain context and nested current area", () => {
   for (const path of ["/o", "/o/statements", "/o/statements/statement-id", "/o/notifications", "/o/repair-policy/allowed"]) {
     const html = renderOwner({ path });
@@ -292,7 +322,7 @@ function ownerHome() {
   const runtime = { "react": React, "react/jsx-runtime": requireHere("react/jsx-runtime"), "node:crypto": requireHere("node:crypto") };
   const load = (file: string, mocks: Record<string, unknown>) => compile(source(file), { ...runtime, ...mocks });
   const emergency = load("src/app/o/approvals/emergency.tsx", { "@/server/repair-approval-rules": rules });
-  return load("src/components/v3/owner/home.tsx", { "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": approvalCopy,
+  return load("src/components/v3/owner/home.tsx", { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": approvalCopy,
     "../../../server/repair-approval-rules": rules, "../../../app/o/approvals/decision-request": wire, "../../../app/o/approvals/emergency": emergency,
     "../illustrations": { Illustration }, "../wait-mark": { WaitMark }, "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
     "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,

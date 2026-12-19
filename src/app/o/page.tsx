@@ -78,7 +78,7 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   const overview = await ownerHomeV1EnabledForOrg(session.orgId);
   const params = (await searchParams) ?? {};
   const paymentEnabled = isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session);
-  if (paymentEnabled && params.paymentRecords === "1") return <PaymentRecords rows={await ownerPaymentRecords(session)} />;
+  if (paymentEnabled && params.paymentRecords === "1") return <PaymentRecords locale={session.locale} rows={await ownerPaymentRecords(session)} />;
   const payments = paymentEnabled ? await ownerPendingPaymentsAction() : undefined;
   // B-064 notification landing (via=n only): N-DEEP, O-EST, the unit page, or 首頁 with the PLT-43-AC8 line.
   const landing = await ownerLanding(session, params, state.status === "ready" ? state.rows.map(row => row.ticketId) : null, privacy.name);
