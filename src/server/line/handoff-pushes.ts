@@ -51,26 +51,31 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
  const rows = await transaction(null, async c => (await c.query<{ claim_id: string; recipient_id: string }>(
   "SELECT * FROM app.b120_pending($1,$2,100)", [orgId, envV2])).rows);
  const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
+ let skippedMissingOrigin = 0;
  for (const row of rows) {
   if (results.filter(r => r.status !== "not_in_scope").length >= limit) break;
   try {
    const decided = await transaction(null, async c => {
     await c.query("SAVEPOINT b137_p01");
-    const undo = async (status: "not_in_scope" | "no_recipient") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
+    const undo = async (status: "not_in_scope" | "no_recipient" | "origin_unset") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
     const ctx = await enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
      "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2);
     const content = ctx && handoffContent(ctx);
     if (!ctx || !content || !kinds.has(ctx.kind)) return undo("not_in_scope");
     const { persona, channelId, linkId, liffId, contactId } = ctx;
     if (persona === "vendor" && !deps.origin) {
-     console.error("b120_vendor_push_origin_unset");
-     return undo("not_in_scope");
+     return undo("origin_unset");
     }
     if (persona === "staff" || !channelId || !linkId || !liffId || !contactId) return undo("no_recipient");
     const target = await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
     if (!target?.to) return undo("no_recipient");
     return { status: "send" as const, ctx, content, persona, channelId, liffId, target };
    });
+   if (decided.status === "origin_unset") {
+    skippedMissingOrigin++;
+    results.push({ claimId: row.claim_id, status: "not_in_scope" });
+    continue;
+   }
    if (decided.status !== "send") { results.push({ claimId: row.claim_id, status: decided.status }); continue; }
    const { ctx, content, persona, channelId, liffId, target } = decided;
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
@@ -92,6 +97,7 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
    results.push({ claimId: row.claim_id, status: outcome.status });
   } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
  }
+ if (skippedMissingOrigin > 0) console.error("b120_vendor_push_origin_unset", skippedMissingOrigin);
  if (rows.length === 100 && results.every(r => r.status === "not_in_scope")) console.error("b137_handoff_page_out_of_scope");
  return results;
 }
