@@ -95,6 +95,19 @@ only the summary fields when authorized), `b038_repair_withhold(...)` and `b038_
 7. `accepted` → done; durable fallback (with Email claim) → done with reason; deferred/busy/unknown → requeue
    with the same claim id. A lost claim (42501) in completion is caught and does not abort the run.
 
+### 4A — Restricted runner no-recipient edge case
+
+The opt-in `skipWithoutRecipient` runner claims rows through a service-only
+`b038_repair_claim_line` gateway. It leases eligible rows even past five minutes
+or eight attempts, without running the legacy SLA fallback or organization-wide
+B-033 expiry before target resolution. After the existing context checks, an
+unresolved target closes with outcome and reason both `skipped_no_recipient`,
+clears the claim lease and records completion, without a dispatcher or Email
+attempt. The completion gateway requires that exact reason for this outcome.
+Legacy callers retain their existing claim and fallback behavior. Previously
+initiated B-033 deliveries remain subject to their existing settlement and
+expiry lifecycle; this correction does not cancel an in-flight provider attempt.
+
 Replay: same source → same dedupe key → no new notification; settled/fallback claims never re-push.
 New version (new comment row / estimate version / outbox row) → new notification.
 

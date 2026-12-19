@@ -1,0 +1,117 @@
+// PR 4A — B-038 truthful terminal outcome and restricted SLA claim.
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import { ORG_ID, ORG2_ID } from "./ids";
+import { svc } from "./db";
+import { resetAndSeed } from "./seed";
+import { runLineRepairPushes } from "./line/repair-push";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
+const originalFetch = globalThis.fetch;
+let fetchCalls = 0;
+const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
+
+test.before(async () => {
+  globalThis.fetch = (async () => { fetchCalls++; throw new Error("network disabled in B-038 tests"); }) as typeof fetch;
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
+  try {
+    process.env.DEMO_MODE = "true";
+    process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    await resetAndSeed();
+  } finally {
+    if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
+    if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
+  }
+  for (const key of ["line_platform", "line_push", "notification_delivery_v2", "line_repair_push"]) {
+    await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID,key]);
+    await db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key,ORG_ID]);
+  }
+  const channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
+  await svc(null,c => c.query("SELECT app.b033_channel_verify($1)",[channel]));
+});
+test.after(async () => {
+  globalThis.fetch = originalFetch;
+  try { await db?.end(); } finally { await clone?.cleanup(); }
+  assert.equal(fetchCalls, 0);
+});
+
+async function enqueueFixture(age: number, attempts: number): Promise<string> {
+  const ticket = (await db.query("SELECT id,reported_by_contact_id,lease_id FROM maintenance_tickets WHERE org_id=$1 AND ticket_number=1001",[ORG_ID])).rows[0];
+  const id = randomUUID();
+  await db.query(`INSERT INTO notifications(id,org_id,event_type,template_key,recipient_contact_id,lease_id,locale,payload,related_table,related_id,dedupe_key)
+    VALUES($1,$2,'b038_repair','line_repair.ticket_status',$3,$4,'en','{"kind":"ticket_status"}','maintenance_tickets',$5,$1::text)`,
+  [id,ORG_ID,ticket.reported_by_contact_id,ticket.lease_id,ticket.id]);
+  await db.query(`INSERT INTO app.b038_repair_pushes(notification_id,org_id,source_kind,source_id,ticket_id,persona,recipient_contact_id,created_at,attempts)
+    VALUES($1,$2,'ticket_status',$3,$4,'tenant',$5,now()-make_interval(mins=>$6),$7)`,
+  [id,ORG_ID,randomUUID(),ticket.id,ticket.reported_by_contact_id,age,attempts]);
+  return id;
+}
+async function outcome(id: string) {
+  return (await db.query(`SELECT state,outcome,reason,completed_at IS NOT NULL completed,
+      claim_token_hash IS NULL AND claim_expires_at IS NULL released
+    FROM app.b038_repair_pushes WHERE notification_id=$1`,[id])).rows[0];
+}
+async function assertNoFallback(id: string) {
+  for (const [table,column] of [["app.b033_push_reservations","notification_id"],["app.b033_push_fallbacks","notification_id"],["app.b028_delivery_attempts","source_id"],["public.deliveries","notification_id"]]) {
+    assert.equal(Number((await db.query(`SELECT count(*) n FROM ${table} WHERE ${column}=$1`,[id])).rows[0].n),0);
+  }
+}
+const terminal = { state:"done", outcome:"skipped_no_recipient", reason:"skipped_no_recipient", completed:true, released:true };
+
+test("B038_NO_RECIPIENT_TRUE_OUTCOME", async () => {
+  const id = await enqueueFixture(0,0);
+  const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim($1,1,120)",[ORG_ID]))).rows[0];
+  assert.equal(claim.notification_id,id);
+  const complete = (org: string, token: string, reason: string | null) => svc(null,c => c.query(
+    "SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient',$4)",[org,id,token,reason]));
+  await assert.rejects(complete(ORG_ID,claim.token,null),{code:"22023"});
+  await assert.rejects(complete(ORG_ID,claim.token,"line_guard"),{code:"22023"});
+  await assert.rejects(complete(ORG2_ID,claim.token,"skipped_no_recipient"),{code:"42501"});
+  await assert.rejects(complete(ORG_ID,"0".repeat(64),"skipped_no_recipient"),{code:"42501"});
+  await complete(ORG_ID,claim.token,"skipped_no_recipient");
+  assert.deepEqual(await outcome(id),terminal);
+  await assert.rejects(complete(ORG_ID,claim.token,"skipped_no_recipient"),{code:"42501"});
+  await assertNoFallback(id);
+});
+
+test("B038_AGED_NO_RECIPIENT_NO_EMAIL", async () => {
+  const ids = [await enqueueFixture(6,0),await enqueueFixture(0,8)];
+  let pushes = 0;
+  const run = () => runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,resolveTarget:async()=>null,
+    transport:{push:async()=>{pushes++; throw new Error("unexpected push");}}});
+  const results = await Promise.all([run(),run()]);
+  for (const id of ids) {
+    assert.deepEqual(results.flatMap(r => r.results).filter(r => r.notificationId === id),
+      [{ notificationId: id, status: "skipped_no_recipient" }]);
+  }
+  const replay = await run();
+  assert.equal(replay.results.filter(r => ids.includes(r.notificationId)).length, 0);
+  assert.equal(pushes,0);
+  for (const id of ids) {
+    assert.deepEqual(await outcome(id),terminal);
+    await assertNoFallback(id);
+  }
+});
+
+test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
+  for (const role of ["anon", "authenticated"]) {
+    await db.query("BEGIN");
+    try {
+      await db.query(`SET LOCAL ROLE ${role}`);
+      await assert.rejects(db.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID]),{code:"42501"});
+    } finally { await db.query("ROLLBACK"); }
+  }
+  const rows = await svc(null,async c => {
+    await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG2_ID]);
+    return (await c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID])).rows;
+  });
+  assert.equal(rows.length,0);
+});

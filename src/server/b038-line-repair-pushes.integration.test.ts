@@ -183,11 +183,14 @@ test("private tables: RLS on, no direct grants or policies; definer gateways pin
     has_function_privilege('anon',p.oid,'EXECUTE') anon,has_function_privilege('authenticated',p.oid,'EXECUTE') auth
     FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname='app' AND p.proname LIKE 'b038_%'`);
   const gateways = ["b038_repair_enabled", "b038_repair_enqueue", "b038_repair_claim", "b038_repair_context", "b038_repair_authorize",
-    "b038_repair_withhold", "b038_repair_complete"];
-  assert.equal(fns.length, 12);
+    "b038_repair_withhold", "b038_repair_complete", "b038_repair_claim_line"];
+  // Spec-Change: 20-build/specs/B-038-design.md, 4A restricted runner gateway.
+  assert.equal(fns.length, 13);
   for (const f of fns) {
     assert.equal(f.prosecdef, true, f.proname);
-    assert.ok((f.proconfig as string[]).includes("search_path=pg_catalog, public, app, pg_temp"), f.proname);
+    const searchPath = ["b038_repair_claim_line", "b038_repair_complete"].includes(f.proname)
+      ? "search_path=pg_catalog, pg_temp" : "search_path=pg_catalog, public, app, pg_temp";
+    assert.ok((f.proconfig as string[]).includes(searchPath), f.proname);
     assert.equal(f.anon, false); assert.equal(f.auth, false);
     assert.equal(f.svc, gateways.includes(f.proname), f.proname);
   }

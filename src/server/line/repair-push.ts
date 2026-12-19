@@ -39,7 +39,7 @@ async function boundedTarget(resolve: RepairTargetResolver, input: Parameters<Re
 }
 
 /** A lost/expired claim (42501) means another worker owns the row now; never abort the run. */
-async function finish(orgId: string, claim: Claim, outcome: "accepted" | "fallback" | "requeue", reason: string | null = null) {
+async function finish(orgId: string, claim: Claim, outcome: "accepted" | "fallback" | "requeue" | "skipped_no_recipient", reason: string | null = null) {
   try {
     await svc(null, c => c.query("SELECT app.b038_repair_complete($1,$2,$3,$4,$5)",
       [orgId, claim.notification_id, claim.token, outcome, reason]));
@@ -56,6 +56,8 @@ async function finish(orgId: string, claim: Claim, outcome: "accepted" | "fallba
  */
 export async function runLineRepairPushes(orgId: string, options: {
   transport: Pick<LineTransport, "push">; resolveTarget: RepairTargetResolver; env?: LineEnv; limit?: number; timeoutMs?: number;
+  /** Restricted runner: unresolved targets close without LINE or Email. */
+  skipWithoutRecipient?: boolean;
   beforeDispatch?: (notificationId: string) => Promise<void>;
 }) {
   const env = options.env ?? process.env;
@@ -76,7 +78,9 @@ export async function runLineRepairPushes(orgId: string, options: {
     let claim: Claim | undefined;
     try {
       claim = (await svc(null, async c => (await c.query<Claim>(
-        "SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])", [orgId, REPAIR_PUSH_CLAIM_TTL_SECONDS, handled])).rows))[0];
+        options.skipWithoutRecipient
+          ? "SELECT * FROM app.b038_repair_claim_line($1,1,$2,$3::uuid[])"
+          : "SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])", [orgId, REPAIR_PUSH_CLAIM_TTL_SECONDS, handled])).rows))[0];
     } catch { results.push({ notificationId: "", status: "claim_error" }); break; }
     if (!claim) break;
     handled.push(claim.notification_id);
@@ -105,6 +109,10 @@ export async function runLineRepairPushes(orgId: string, options: {
           "SELECT * FROM app.b038_repair_withhold($1,$2,$3,$4)", [orgId, claim.notification_id, claim.token, reason])).rows))[0];
         push(row?.state ?? "unknown", row?.reason); continue;
       }
+      if (!target?.to && options.skipWithoutRecipient) {
+        const completed = await finish(orgId, claim, "skipped_no_recipient", "skipped_no_recipient");
+        push(completed ? "skipped_no_recipient" : "error"); continue;
+      }
       // Built in memory only after the authority recheck; never persisted.
       const text = lineRepairMessage(lineRepairLocale(ctx.locale), { kind: ctx.kind, ticketNumber: Number(ctx.ticket_number ?? 0),
         status: ctx.status_to, versionNo: ctx.version_no === null ? null : Number(ctx.version_no),
@@ -120,7 +128,7 @@ export async function runLineRepairPushes(orgId: string, options: {
       if (outcome.status === "accepted") await finish(orgId, claim, "accepted");
       // Only a durable B-033 fallback (with its Email claim) is terminal. A disabled dispatcher,
       // deferred/busy owner or unknown provider result keeps the same claim id for a later run;
-      // past the SLA the claim gateway closes it with the deduplicated Email fallback.
+      // legacy claims past the SLA close with the deduplicated Email fallback.
       else if (outcome.status === "skipped" && outcome.emailClaim) await finish(orgId, claim, "fallback", outcome.reason ?? null);
       else await finish(orgId, claim, "requeue");
       push(outcome.status, outcome.reason);
