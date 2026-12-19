@@ -639,6 +639,33 @@ test("PLT-55 queued Email and LINE are suppressed after switching OFF",async()=>
  assert.equal(email.captures.length,0);
 });
 
+// CoS F6 / PLT-55-AC11: durable suppression at admission is rent-only.
+for (const enabledAtSend of [false, true]) {
+ test(`PLT-55 F6: payment result created while OFF ${enabledAtSend ? 'sends after ON before worker' : 'is suppressed when worker runs while OFF'}`, async () => {
+  const resolveRecipient = await linked();
+  await switches(true, false);
+  const payment = await confirmationSource();
+  const delivery = async () => (await db.query(`SELECT d.status,d.reason FROM app.b120_handoff_deliveries d
+   JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+   JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+   WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='payment_confirmed'
+    AND r.contact_id=$3 AND r.preference_key='handoff_result'`, [ORG_ID, payment, contact])).rows;
+  assert.deepEqual(await delivery(), [{status: 'pending', reason: null}]);
+
+  if (enabledAtSend) await switches(true, true);
+  const line = createCapturedLineTransport({mode: 'accepted'});
+  const email = createCaptureAdapter('email');
+  await runHandoffPushes(ORG_ID, {transport: line, resolveRecipient, env});
+  await runDeliveryAttempts(ORG_ID, email, 100, {env});
+
+  assert.equal(line.calls.filter(c => c.method === 'push').length, enabledAtSend ? 1 : 0);
+  assert.equal(email.captures.length, 0);
+  assert.deepEqual(await delivery(), [enabledAtSend
+   ? {status: 'sent', reason: null}
+   : {status: 'suppressed', reason: 'suppressed_by_preference'}]);
+ });
+}
+
 test("PLT-55 invitation Email exempt with both switches OFF",async()=>{
  await switches(false,false);
  await flag('notification_events_v2');
