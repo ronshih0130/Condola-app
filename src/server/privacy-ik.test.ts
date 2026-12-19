@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const sql = readFileSync("supabase/migrations/20261231180000_privacy_ik_contact_audit.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261231181500_privacy_ik_contact_audit.sql", "utf8");
 const expected = ["id","org_id","user_id","is_owner","is_tenant","is_vendor","preferred_channel","archived_at","created_at","updated_at","phone_e164"];
 
 function fields(variable: string) {

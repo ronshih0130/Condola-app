@@ -95,7 +95,7 @@ test("Privacy IK historical scrub preserves metadata and privileges and reruns w
   const before = await events();
   const eventCount = async () => (await db.query("SELECT count(*)::text AS count FROM audit_log")).rows[0].count;
   const beforeCount = await eventCount();
-  const migration = readFileSync("supabase/migrations/20261231180000_privacy_ik_contact_audit.sql", "utf8");
+  const migration = readFileSync("supabase/migrations/20261231181500_privacy_ik_contact_audit.sql", "utf8");
   const scrub = migration.split("-- BEGIN PRIVACY IK SCRUB")[1].split("-- END PRIVACY IK SCRUB")[0];
   await db.query(scrub);
   const after = await events();
