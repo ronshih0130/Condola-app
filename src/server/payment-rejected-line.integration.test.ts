@@ -45,16 +45,16 @@ test.beforeEach(async () => {
 });
 test.after(async()=>{ assert.equal(fetchCalls,0);globalThis.fetch=oldFetch;if(savedV2===undefined)delete process.env.BRAND_V2;else process.env.BRAND_V2=savedV2;await db?.end();await clone?.cleanup(); });
 
-async function linked() {
+async function linked(targetContact = contact, userId: string = USERS.tenant) {
  for(const key of ['line_platform','line_push','line_tenant_portal']) await flag(key);
  await db.query("SELECT app.b033_liff_configure($1,'b120-test-tenant','b120-test-vendor','b120-test-owner')",[channel]);
  await db.query("SELECT app.b033_channel_verify($1)",[channel]);
  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)",[channel,ORG_ID]);
  const to='U'+randomBytes(16).toString('hex'),pepper='b120-synthetic-pepper';
  const provider=(await db.query("SELECT line_provider_id FROM line_channels WHERE id=$1",[channel])).rows[0].line_provider_id;
- const identity=(await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state) VALUES($1,$2,$3,'tenant',true) RETURNING id",[channel,providerUserHash(provider,to,pepper),USERS.tenant])).rows[0].id;
- await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,contact]);
- await db.query("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','tenant')",[ORG_ID,contact,channel,identity]);
+ const identity=(await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state) VALUES($1,$2,$3,'tenant',true) RETURNING id",[channel,providerUserHash(provider,to,pepper),userId])).rows[0].id;
+ await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,targetContact]);
+ await db.query("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','tenant')",[ORG_ID,targetContact,channel,identity]);
  return async()=>({to,identityPepper:pepper});
 }
 async function sessionFor(userId: string, role: Session["role"], kind: Session["kind"] = "staff"): Promise<Session> {
@@ -64,12 +64,25 @@ async function sessionFor(userId: string, role: Session["role"], kind: Session["
 }
 
 for (const result of ["rejected", "confirmed"] as const) {
- for (const bound of [true, false]) test(`TEN-53 payment ${result}: ${bound ? "one payer LINE" : "one fallback Email"}, one bell, no co-tenant delivery`, async () => {
+ for (const { bound, locale, coBound } of [
+  {bound:true,locale:"zh-TW",coBound:false},
+  {bound:false,locale:"zh-TW",coBound:false},
+  {bound:true,locale:"en",coBound:false},
+  {bound:true,locale:"zh-TW",coBound:true},
+ ]) test(`TEN-53 payment ${result}${locale==="en"?" (en)":""}: ${bound ? "one payer LINE" : "one fallback Email"}, one bell, no ${coBound?"LINE-bound ":""}co-tenant delivery`, async () => {
   for (const key of ["payment_results_v2", "notification_events_v2", "line_rent_push"]) await flag(key);
-  const resolveRecipient = bound ? await linked() : async () => null;
+  await db.query("UPDATE contacts SET locale=$2 WHERE id=$1",[contact,locale]);
+  if (!bound) await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,contact]);
+  const payerTarget = bound ? await linked() : async () => null;
   const company = (await db.query("SELECT name FROM organizations WHERE id=$1",[ORG_ID])).rows[0].name;
   const co = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1",[ORG_ID,USERS.tenant2])).rows[0].id;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant') ON CONFLICT DO NOTHING",[ORG_ID,lease,co]);
+  const coTarget = coBound ? await linked(co, USERS.tenant2) : async () => null;
+  const resolveRecipient = async (target: {contactId: string}) => {
+   if (target.contactId === contact) return payerTarget();
+   if (target.contactId === co) return coTarget();
+   return null;
+  };
   const period = new Date().toISOString().slice(0,7)+"-01";
   const invoice = (await db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD',$6,$6,'open') RETURNING id",[ORG_ID,property,lease,contact,randomUUID(),period])).rows[0].id;
   await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic result',1000,1000)",[ORG_ID,invoice]);
@@ -103,9 +116,34 @@ for (const result of ["rejected", "confirmed"] as const) {
    : (await db.query("SELECT to_char(min(i.period_start),'YYYY-MM') AS month FROM payment_allocations a JOIN invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id WHERE a.payment_id=$1",[payment])).rows[0].month;
   const month = Number(actualPeriod.slice(5));
   const expected = result==="rejected" ? `${company}未能確認你 ${month} 月的繳款回報，請查看原因。` : `${company}已確認你 ${month} 月的繳款 NT$10。`;
-  if (bound) assert.equal(pushes[0].request.messages[0].text.split("\n")[0],expected);
+  if (bound) {
+   const monthName = new Intl.DateTimeFormat("en", {month:"long",timeZone:"UTC"}).format(new Date(Date.UTC(2000,month-1,1)));
+   const english = result==="rejected" ? `${company} couldn't confirm your payment report for ${monthName}. Please check the reason.` : `${company} has confirmed your ${monthName} payment of NT$10.`;
+   assert.equal(pushes[0].request.messages[0].text.split("\n")[0],locale==="en"?english:expected);
+   assert.equal(pushes[0].request.to,(await payerTarget())?.to);
+  }
   else assert.ok(email.captures[0].message?.text.includes(expected));
   const bells = (await db.query("SELECT r.contact_id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences o ON o.org_id=e.org_id AND o.id=e.neutral_source_id WHERE e.org_id=$1 AND o.payment_id=$2 AND e.kind=$3",[ORG_ID,payment,kind])).rows;
   assert.deepEqual(bells,[{contact_id:contact}]);
  });
 }
+
+test("TEN-53 payment rejected: no bill month, payer bell only", async () => {
+ for (const key of ["payment_results_v2", "notification_events_v2", "line_rent_push"]) await flag(key);
+ const resolveRecipient = await linked();
+ const unit = (await db.query("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,$3) RETURNING id",[ORG_ID,property,randomUUID()])).rows[0].id;
+ const emptyLease = (await db.query("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2090-01-01','2090-12-31','TWD',0) RETURNING id",[ORG_ID,property,unit])).rows[0].id;
+ await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,emptyLease,contact]);
+ const payment = (await db.query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',1000,'2090-03-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id",[ORG_ID,property,emptyLease,contact,USERS.tenant])).rows[0].id;
+ await rejectPayment(await sessionFor(USERS.manager,"manager"),payment,"Synthetic reason",{quiet:true,bell:true});
+ assert.deepEqual((await db.query("SELECT status::text,rejected_row_invoice_id FROM payments WHERE id=$1",[payment])).rows,[{status:"rejected",rejected_row_invoice_id:null}]);
+ assert.equal((await db.query("SELECT id FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2",[ORG_ID,payment])).rowCount,0);
+ const line = createCapturedLineTransport({mode:"accepted"});
+ const email = createCaptureAdapter("email");
+ await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env});
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(line.calls.length,0);
+ assert.equal(email.captures.length,0);
+ const bells = (await db.query("SELECT r.contact_id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences o ON o.org_id=e.org_id AND o.id=e.neutral_source_id WHERE e.org_id=$1 AND o.payment_id=$2 AND e.kind='payment_rejected'",[ORG_ID,payment])).rows;
+ assert.deepEqual(bells,[{contact_id:contact}]);
+});

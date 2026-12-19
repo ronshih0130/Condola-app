@@ -2,6 +2,36 @@
 -- The stored rejected bill row supplies the approved sentence's month; no guessed month.
 -- Keep the existing neutral bell and B037 quiet-source exclusions. No backfill or flag activation.
 BEGIN;
+SET LOCAL lock_timeout='5s';
+
+DO $preflight$
+BEGIN
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_emit(uuid,text,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM '8b096ddd13f0d970a7405e2027879001' THEN
+  RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_emit changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_bell_emit(uuid,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM '32bd1aa1647041536502a22cd2e3469b' THEN
+  RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_bell_emit changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_recipient_current(uuid,uuid,boolean,boolean)'::regprocedure)
+   IS DISTINCT FROM '031f46f7f26bda84da07e8fe7a735693' THEN
+  RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_recipient_current changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_deliverable(uuid,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM 'd8b6188b9f64b36a57ed9d6de7895ff8' THEN
+  RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_deliverable changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_context(uuid,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM 'c3a9b34f7bc27a9affdb200510fa16da' THEN
+  RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_context changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_source_hook()'::regprocedure)
+   IS DISTINCT FROM '85cf0b4aeb272edab053f00e5d23c0ef' THEN
+  RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_source_hook changed' USING ERRCODE='23514';
+ END IF;
+END $preflight$;
+
 ALTER TABLE app.b120_handoff_events DROP CONSTRAINT b120_handoff_events_kind_check;
 ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_kind_check CHECK(kind IN ('payment_confirmed','payment_rejected','handover_published','repair_approval_requested',
  'payment_report_edited','payment_report_withdrawn','tenant_joined','dispatch_assigned','vendor_time_confirmed','vendor_acceptance_recorded','report_version_recorded','vendor_case_reopened'));
@@ -287,7 +317,8 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
- IF locale IS DISTINCT FROM 'zh-TW' THEN RETURN false; END IF;
+ IF locale IS DISTINCT FROM 'zh-TW' AND NOT (locale IS NOT DISTINCT FROM 'en' AND r.persona='tenant'
+  AND e.kind IN ('payment_confirmed','payment_rejected')) THEN RETURN false; END IF;
  IF e.kind='payment_confirmed' THEN
   SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
    count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
@@ -364,7 +395,7 @@ BEGIN
  END IF;
  -- Same required-value/control-character rule as renderB120Copy; no guessed copy.
  IF required IS NULL OR EXISTS(SELECT 1 FROM unnest(required) v WHERE nullif(v,'') IS NULL OR v ~ '[\x01-\x1f]') THEN RETURN false; END IF;
- IF email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
+ IF locale='zh-TW' AND email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
  IF r.persona='staff' OR NOT app.b033_push_enabled(p_org) OR NOT app.b033_portal_enabled(p_org,r.persona)
   OR (e.kind IN ('payment_confirmed','payment_rejected') AND NOT app.b120_flag(p_org,'line_rent_push'))
   OR (e.kind IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded') AND NOT app.b120_flag(p_org,'line_repair_push'))
