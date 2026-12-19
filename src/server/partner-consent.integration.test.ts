@@ -13,6 +13,7 @@ import { partnerTestRuntime } from "./partner-consent-test-fixture";
 import { createFirm } from "./signup";
 import type { Session } from "./types";
 import { FlowError } from "./errors";
+import { asApiRole } from "./esign/line-source-guard.test";
 
 const migration = readFileSync(new URL("../../supabase/migrations/20261030151300_partner_agreement_consents.sql", import.meta.url), "utf8");
 const attestationMigration = readFileSync(new URL("../../supabase/migrations/20261030151301_partner_consent_attestation.sql", import.meta.url), "utf8");
@@ -35,10 +36,14 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
   await withClient(async (client) => {
     await client.query("BEGIN");
     try {
+      // Historical migration replay must not replace the current retention guard.
+      await client.query("SAVEPOINT historical_partner_migrations");
       await client.query(migration);
       await client.query(migration);
       await client.query(attestationMigration);
       await client.query(attestationMigration);
+      await client.query("ROLLBACK TO SAVEPOINT historical_partner_migrations");
+      await client.query("RELEASE SAVEPOINT historical_partner_migrations");
       const own = randomUUID();
       const otherUser = randomUUID();
       const ownOrg = randomUUID();
@@ -57,6 +62,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
         [ownOrg, own, otherOrg, otherUser],
       );
       await client.query("INSERT INTO profiles (id, display_name, email) VALUES ($1, 'Signer', $2)", [own, own + "@partner.example.com"]);
+      await client.query("INSERT INTO profiles (id, display_name, email) VALUES ($1, 'Other Signer', $2)", [otherUser, otherUser + "@partner.example.com"]);
       const docs = (await import("./partner-consent")).verifiedPartnerDocuments;
       const selected = (await docs("en", runtime))!;
       await insertPartnerDocumentsOn(client, ownOrg, own, selected, { ip: "203.0.113.7", ua: "x".repeat(700) });
@@ -101,7 +107,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       async function asRole<T>(role: "authenticated" | "service_role" | "anon", run: (db: Client) => Promise<T>) {
         await client.query("SAVEPOINT partner_role");
         try {
-          await client.query("SET LOCAL ROLE " + role);
+          await asApiRole(client, role);
           await client.query("SELECT set_config('request.jwt.claim.sub', $1, true)", [own]);
           await client.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: own, role })]);
           await client.query("SELECT set_config('app.active_org_id', $1, true), set_config('app.env', 'live', true)", [ownOrg]);
@@ -153,7 +159,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       await client.query("DELETE FROM auth.users WHERE id = $1", [own]);
       assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 2);
       await client.query("DELETE FROM organizations WHERE id = $1", [ownOrg]);
-      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 0);
+      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id IS NULL AND company_id_snapshot = $1", [ownOrg])).rowCount, 2);
     } finally {
       await client.query("ROLLBACK");
     }
@@ -164,8 +170,6 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
   await withClient(async (client) => {
     const execute = client.query.bind(client);
     await execute("BEGIN");
-    await execute(migration);
-    await execute(attestationMigration);
 
     // Production helpers open their own clients and transactions. Keep their
     // real SQL on this connection, using savepoints for their transaction
@@ -180,7 +184,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
         case "BEGIN":
           return execute("SAVEPOINT partner_signup_operation");
         case "COMMIT":
-          // A real COMMIT ends SET LOCAL ROLE. Restore that boundary while
+          // A real COMMIT ends the transaction-local role. Restore that boundary while
           // keeping successful writes inside the rollback-owned transaction.
           await execute("RESET ROLE");
           return execute("RELEASE SAVEPOINT partner_signup_operation");
@@ -373,7 +377,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
       `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
       [user],
     );
-    await a.query("SET LOCAL ROLE service_role");
+    await asApiRole(a, "service_role");
   }
   async function count(expected: number) {
     const rows = await observer.query(
@@ -491,7 +495,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
       if (pending) await pending;
       if (connected.includes(observer)) {
         await observer.query("BEGIN");
-        // Parent deletion is the append-only trigger's permitted cascade.
+        // Parent deletion detaches immutable partner evidence.
         await observer.query("DELETE FROM organizations WHERE id = $1", [org]);
         await observer.query("DELETE FROM org_members WHERE user_id = $1", [user]);
         await observer.query("DELETE FROM profiles WHERE id = $1", [user]);

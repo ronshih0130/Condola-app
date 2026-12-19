@@ -318,15 +318,15 @@ test("AC7 settings renders immutable consenter snapshot, versions and Taipei tim
   const html = render(React.createElement(PartnerConsentHistoryView, {
     locale: "zh-TW", rows: [
       { doc_type: "privacy", version: "v2@2026-10-27", consented_at: date, consenter: "Stored Signer" },
-      { doc_type: "partner_agreement", version: "v0.1", consented_at: date, consenter: "retained-user-id" },
+      { doc_type: "partner_agreement", version: "v0.1", consented_at: date, consenter: "—" },
     ],
   }));
-  for (const text of ["合規同意紀錄", "v2@2026-10-27", "v0.1", formatTaipei(date), "Stored Signer", "retained-user-id"]) {
+  for (const text of ["合規同意紀錄", "v2@2026-10-27", "v0.1", formatTaipei(date), "Stored Signer", "—"]) {
     assert.ok(html.includes(text));
   }
   assert.doesNotMatch(html, /<(?:form|input|button)\b/);
   const history = readFileSync(new URL("./partner-consent.ts", import.meta.url), "utf8");
-  assert.match(history, /coalesce\(c\.consenter_name,/);
+  assert.match(history, /coalesce\(c\.consenter_name, '—'\)/);
 });
 
 test("AC8 new UI copy avoids prohibited terms and uses company terminology", () => {

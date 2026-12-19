@@ -200,13 +200,15 @@ export async function insertPartnerDocumentsOn(
   );
   if (member.rows[0]?.role !== "admin") throw new FlowError("errors.consentRequired");
   const profile = await client.query<{ consenter: string }>(
-    `SELECT left(coalesce(nullif(btrim(display_name), ''),
-                          nullif(btrim(email::text), ''), $1::uuid::text), 200) AS consenter
+    `SELECT display_name AS consenter
        FROM public.profiles WHERE id = $1::uuid FOR SHARE`,
     [userId],
   );
   const actorRole = member.rows[0].is_billing_owner ? "owner" : "admin";
-  const consenter = profile.rows[0]?.consenter || userId;
+  const consenter = profile.rows[0]?.consenter;
+  if (!consenter?.trim() || Array.from(consenter).length > 200) {
+    throw new FlowError("errors.consentRequired");
+  }
   await client.query(
     `INSERT INTO public.partner_agreement_consents
        (company_id, user_id, doc_type, version, locale, document_sha256, ip_address, user_agent,
@@ -259,11 +261,8 @@ export async function partnerConsentHistory(session: Session): Promise<PartnerHi
   return tx(session.userId, async (client) => {
     const rows = await client.query<PartnerHistoryRow>(
       `SELECT DISTINCT ON (c.doc_type) c.doc_type, c.version, c.consented_at,
-              coalesce(c.consenter_name,
-                       nullif(concat_ws(' · ', nullif(p.display_name, ''), p.email::text), ''),
-                       c.user_id::text) AS consenter
+              coalesce(c.consenter_name, '—') AS consenter
          FROM public.partner_agreement_consents c
-         LEFT JOIN public.profiles p ON p.id = c.user_id
         WHERE c.company_id = $1
         ORDER BY c.doc_type, c.consented_at DESC, c.recorded_at DESC, c.id DESC`,
       [session.liveOrgId],
