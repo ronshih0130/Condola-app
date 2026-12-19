@@ -73,6 +73,16 @@ test("F09 purge and deletion minimize historical audit payloads without deleting
     const review = (await db.query(`INSERT INTO audit_log(org_id,table_name,row_id,action,event_type,new_row)
       VALUES ($1,'auth_events','id_document_checked','insert','id_document_checked',
         jsonb_build_object('documentId',$2::text,'contactId',$3::text)) RETURNING id`, [org, doc, contact])).rows[0].id;
+    const snakeReview = (await db.query(`INSERT INTO audit_log(org_id,table_name,row_id,action,event_type,new_row)
+      VALUES ($1,'auth_events','id_document_returned','insert','id_document_returned',
+        jsonb_build_object('document_id',$2::text)) RETURNING id`, [org, doc])).rows[0].id;
+    const mixedReview = (await db.query(`INSERT INTO audit_log(org_id,table_name,row_id,action,event_type,new_row,old_row)
+      VALUES ($1,'auth_events','id_document_checked','insert','id_document_checked',
+        jsonb_build_object('document_id',$2::text),jsonb_build_object('documentId',gen_random_uuid()))
+      RETURNING id`, [org, doc])).rows[0].id;
+    const orphan = (await db.query(`INSERT INTO audit_log(org_id,table_name,row_id,action,event_type,new_row)
+      VALUES ($1,'auth_events','id_document_checked','insert','id_document_checked',
+        '{"document_id":"invalid"}') RETURNING id`, [org])).rows[0].id;
     if (exists.rowCount) await db.query("ALTER TABLE audit_log ENABLE TRIGGER f09_id_audit_insert");
     await db.query(`INSERT INTO platform_settings(key,value) VALUES ('ID_PURGE_ENABLED','"on"')
       ON CONFLICT (key) DO UPDATE SET value=excluded.value`);
@@ -82,6 +92,12 @@ test("F09 purge and deletion minimize historical audit payloads without deleting
     const purged = await minimalEvents(db, org, doc);
     assert.ok(purged.some(row => row.id === legacy));
     assert.ok(purged.some(row => row.id === review));
+    assert.ok(purged.some(row => row.id === snakeReview));
+    assert.ok(purged.some(row => row.id === mixedReview));
+    const unresolved = await db.query(`SELECT id FROM audit_log a
+      WHERE org_id=$1 AND public.f09_is_id_audit(a)
+        AND (public.f09_minimal_id_audit(a)).row_id IS NULL`, [org]);
+    assert.deepEqual(unresolved.rows, [{ id: orphan }]);
     assert.ok(purged.some(row => row.event_type === "id_document_purged"));
     await db.query("DELETE FROM identity_documents WHERE id=$1", [doc]);
     const deleted = await minimalEvents(db, org, doc);
@@ -98,8 +114,8 @@ test("F09 parent cascade scrubs legacy access audit and preserves non-ID append-
       AND tgrelid='public.audit_log'::regclass`);
     if (exists.rowCount) await db.query("ALTER TABLE audit_log DISABLE TRIGGER f09_id_audit_insert");
     const legacy = (await db.query(`INSERT INTO audit_log(org_id,table_name,row_id,action,new_row)
-      VALUES ($1,'identity_document_access_log',$2,'insert',jsonb_build_object('id',$2::text,'document_id',$3::text))
-      RETURNING id`, [org, access, doc])).rows[0].id;
+      VALUES ($1,'identity_document_access_log',$2,'insert',jsonb_build_object('id',$2::text))
+      RETURNING id`, [org, access])).rows[0].id;
     if (exists.rowCount) await db.query("ALTER TABLE audit_log ENABLE TRIGGER f09_id_audit_insert");
     await db.query("SAVEPOINT reject_change");
     await assert.rejects(db.query(`UPDATE audit_log SET new_row=NULL
@@ -109,5 +125,27 @@ test("F09 parent cascade scrubs legacy access audit and preserves non-ID append-
     const events = await minimalEvents(db, org, doc);
     assert.ok(events.some(row => row.id === legacy && row.event_type === "id_document_access"));
     assert.ok(events.some(row => row.action === "delete"));
+  });
+});
+
+test("F09 legacy document audit lookup uses a document-specific index in a large history", async () => {
+  await fixture(async (db, org, _contact, doc) => {
+    await db.query("ALTER TABLE audit_log DISABLE TRIGGER f09_id_audit_insert");
+    await db.query(`INSERT INTO audit_log(org_id,table_name,row_id,action,event_type,new_row)
+      SELECT $1,'auth_events','id_document_checked','insert','id_document_checked',
+        jsonb_build_object('documentId',gen_random_uuid())
+      FROM generate_series(1,20000)`, [org]);
+    await db.query(`INSERT INTO audit_log(org_id,table_name,row_id,action,event_type,new_row)
+      VALUES ($1,'auth_events','id_document_checked','insert','id_document_checked',
+        jsonb_build_object('document_id',$2::text))`, [org, doc]);
+    await db.query("ALTER TABLE audit_log ENABLE TRIGGER f09_id_audit_insert");
+    await db.query("ANALYZE audit_log");
+    const plan = await db.query(`EXPLAIN (COSTS OFF) SELECT a.* FROM public.audit_log a
+      WHERE a.org_id = $1
+        AND (a.table_name = 'identity_document_access_log'
+          OR (a.table_name = 'auth_events' AND a.event_type IN ('id_document_checked', 'id_document_returned')))
+        AND lower(left(coalesce(a.new_row->>'document_id', a.old_row->>'document_id',
+          a.new_row->>'documentId', a.old_row->>'documentId'), 37)) = $2`, [org, doc]);
+    assert.match(plan.rows.map(row => row["QUERY PLAN"]).join("\n"), /(?:Index Scan using|Bitmap Index Scan on) f09_legacy_document_audit_idx/);
   });
 });

@@ -1,4 +1,5 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- F09: one canonical representation for generic, RPC and application audit
 -- writers, including older review events written under auth_events.
@@ -20,18 +21,24 @@ BEGIN
     document_id := coalesce(a.new_row->>'document_id', a.old_row->>'document_id',
       a.new_row->>'documentId', a.old_row->>'documentId');
     IF document_id IS NULL THEN
-      SELECT l.document_id::text INTO document_id
-      FROM public.identity_document_access_log l
-      WHERE l.org_id = a.org_id AND l.id::text = a.row_id;
+      BEGIN
+        SELECT l.document_id::text INTO document_id
+        FROM public.identity_document_access_log l
+        WHERE l.org_id = a.org_id AND l.id = a.row_id::bigint;
+      EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN
+        RETURN NULL;
+      END;
     END IF;
   ELSE
-    document_id := coalesce(a.new_row->>'documentId', a.old_row->>'documentId');
+    document_id := coalesce(a.new_row->>'document_id', a.old_row->>'document_id',
+      a.new_row->>'documentId', a.old_row->>'documentId');
   END IF;
-  -- Reject an unresolvable event rather than retain an access-log row ID.
+  -- Historical malformed or missing references have no canonical reduction.
+  -- Keep the same canonical UUID format used by the document-specific lookup.
+  IF document_id IS NULL OR document_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    RETURN NULL;
+  END IF;
   a.row_id := document_id::uuid::text;
-  IF a.row_id IS NULL THEN
-    RAISE EXCEPTION 'F09 identity audit has no document reference' USING ERRCODE = '23514';
-  END IF;
   a.table_name := 'identity_documents';
   a.old_row := NULL;
   a.new_row := NULL;
@@ -52,6 +59,9 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF public.f09_is_id_audit(NEW) THEN
     NEW := public.f09_minimal_id_audit(NEW);
+    IF NEW.row_id IS NULL THEN
+      RAISE EXCEPTION 'F09 identity audit has no document reference' USING ERRCODE = '23514';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
@@ -81,35 +91,65 @@ DROP TRIGGER trg_audit_log_append_only ON public.audit_log;
 CREATE TRIGGER trg_audit_log_append_only BEFORE UPDATE OR DELETE ON public.audit_log
 FOR EACH ROW EXECUTE FUNCTION public.f09_audit_guard();
 
+-- Direct document rows and access-log row IDs already have
+-- audit_log_record_keyset_idx. Legacy JSON references need a narrow partial
+-- index because auth_events.row_id is an event name, not a document ID.
+-- Limit the indexed text to one character beyond a canonical UUID so malformed
+-- historical payloads cannot exceed the btree index-entry size limit.
+CREATE INDEX f09_legacy_document_audit_idx ON public.audit_log
+  (org_id, lower(left(coalesce(new_row->>'document_id', old_row->>'document_id',
+    new_row->>'documentId', old_row->>'documentId'), 37)))
+  WHERE table_name = 'identity_document_access_log'
+    OR (table_name = 'auth_events' AND event_type IN ('id_document_checked', 'id_document_returned'));
+
+CREATE INDEX f09_access_document_idx ON public.identity_document_access_log (org_id, document_id);
+
 CREATE FUNCTION public.f09_scrub_document_audit() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  candidate public.audit_log;
+  minimal public.audit_log;
 BEGIN
   -- BEFORE DELETE keeps access-log references resolvable even during cascades.
-  -- BEFORE UPDATE runs for the existing retention purge and soft deletion.
-  UPDATE public.audit_log a SET
-    table_name = 'identity_documents', row_id = OLD.id::text,
-    event_type = CASE WHEN a.table_name = 'identity_document_access_log'
-      THEN coalesce(a.event_type, 'id_document_access') ELSE a.event_type END,
-    old_row = NULL, new_row = NULL, changed_cols = NULL, reason = NULL,
-    request_id = NULL, active_role = NULL, context_revision = NULL,
-    session_id = NULL, auth_method = NULL, auth_owner_id = NULL, context_targets = NULL
-  WHERE a.org_id = OLD.org_id AND public.f09_is_id_audit(a)
-    AND (
-      (a.table_name = 'identity_documents' AND a.row_id = OLD.id::text)
-      OR (a.table_name <> 'identity_documents' AND (
-        a.new_row->>'document_id' = OLD.id::text OR a.old_row->>'document_id' = OLD.id::text
-        OR a.new_row->>'documentId' = OLD.id::text OR a.old_row->>'documentId' = OLD.id::text
-        OR (a.table_name = 'identity_document_access_log' AND EXISTS (
-          SELECT 1 FROM public.identity_document_access_log l
-          WHERE l.org_id = OLD.org_id AND l.document_id = OLD.id AND l.id::text = a.row_id
-        ))
-      ))
-    )
-    AND (a.table_name <> 'identity_documents' OR a.old_row IS NOT NULL
-      OR a.new_row IS NOT NULL OR a.changed_cols IS NOT NULL OR a.reason IS NOT NULL
-      OR a.request_id IS NOT NULL OR a.active_role IS NOT NULL
-      OR a.context_revision IS NOT NULL OR a.session_id IS NOT NULL
-      OR a.auth_method IS NOT NULL OR a.auth_owner_id IS NOT NULL OR a.context_targets IS NOT NULL);
+  -- Each branch seeks by document or access-log ID; only matching events
+  -- reach the minimizer. Already-minimized rows require no write.
+  FOR candidate IN
+    SELECT a.* FROM public.audit_log a
+    WHERE a.org_id = OLD.org_id AND a.table_name = 'identity_documents'
+      AND a.row_id = OLD.id::text
+      AND (a.old_row IS NOT NULL OR a.new_row IS NOT NULL OR a.changed_cols IS NOT NULL
+        OR a.reason IS NOT NULL OR a.request_id IS NOT NULL OR a.active_role IS NOT NULL
+        OR a.context_revision IS NOT NULL OR a.session_id IS NOT NULL OR a.auth_method IS NOT NULL
+        OR a.auth_owner_id IS NOT NULL OR a.context_targets IS NOT NULL)
+    UNION ALL
+    SELECT a.* FROM public.audit_log a
+    WHERE a.org_id = OLD.org_id
+      AND (a.table_name = 'identity_document_access_log'
+        OR (a.table_name = 'auth_events' AND a.event_type IN ('id_document_checked', 'id_document_returned')))
+      AND lower(left(coalesce(a.new_row->>'document_id', a.old_row->>'document_id',
+        a.new_row->>'documentId', a.old_row->>'documentId'), 37)) = OLD.id::text
+    UNION ALL
+    SELECT a.* FROM public.identity_document_access_log l
+    JOIN public.audit_log a ON a.org_id = l.org_id
+      AND a.table_name = 'identity_document_access_log' AND a.row_id = l.id::text
+    WHERE l.org_id = OLD.org_id AND l.document_id = OLD.id
+      AND coalesce(a.new_row->>'document_id', a.old_row->>'document_id',
+        a.new_row->>'documentId', a.old_row->>'documentId') IS NULL
+  LOOP
+    minimal := public.f09_minimal_id_audit(candidate);
+    IF minimal.row_id = OLD.id::text AND to_jsonb(candidate) IS DISTINCT FROM to_jsonb(minimal) THEN
+      UPDATE public.audit_log SET
+        table_name = minimal.table_name, row_id = minimal.row_id,
+        event_type = minimal.event_type,
+        old_row = minimal.old_row, new_row = minimal.new_row,
+        changed_cols = minimal.changed_cols, reason = minimal.reason,
+        request_id = minimal.request_id, active_role = minimal.active_role,
+        context_revision = minimal.context_revision, session_id = minimal.session_id,
+        auth_method = minimal.auth_method, auth_owner_id = minimal.auth_owner_id,
+        context_targets = minimal.context_targets
+      WHERE id = candidate.id;
+    END IF;
+  END LOOP;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END $$;

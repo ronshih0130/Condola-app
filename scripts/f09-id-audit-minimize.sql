@@ -1,5 +1,5 @@
 -- Historical cleanup only: run as audit_log table owner AFTER separate GO.
--- Any unresolvable document reference aborts the transaction.
+-- Unresolvable references are skipped and reported by f09-id-audit-count.sql.
 BEGIN;
 WITH targets AS MATERIALIZED (
   SELECT a.id, public.f09_minimal_id_audit(a) AS minimal
@@ -13,5 +13,5 @@ UPDATE public.audit_log a SET
   request_id = NULL, active_role = NULL, context_revision = NULL,
   session_id = NULL, auth_method = NULL, auth_owner_id = NULL, context_targets = NULL
 FROM targets t
-WHERE a.id = t.id AND to_jsonb(a) IS DISTINCT FROM to_jsonb(t.minimal);
+WHERE a.id = t.id AND (t.minimal).row_id IS NOT NULL AND to_jsonb(a) IS DISTINCT FROM to_jsonb(t.minimal);
 COMMIT;

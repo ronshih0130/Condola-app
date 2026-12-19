@@ -11,3 +11,9 @@ authority; execute the update only after the separate historical cleanup GO.
 
 Count-only: scripts/f09-id-audit-count.sql.
 Exact later-GO update: scripts/f09-id-audit-minimize.sql.
+
+Legacy review payloads may use either documentId or document_id. Purge uses
+document-specific index lookups, including legacy access-log references.
+Missing or malformed document references are skipped by purge and counted
+separately for operator follow-up. New ID audit inserts still require a valid
+document reference. Historical cleanup also skips unresolved references.
