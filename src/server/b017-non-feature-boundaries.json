@@ -205,7 +205,7 @@
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "34af0fe1e8e52c8992239c501f374df8132f8f37137c5e4740af2389751a5fda"
+    "sha256": "f05c5de334e557d58949a1db256c70cac2b2f29d14406b69ea516fa90161515f"
   },
   "src/server/auth-actions.ts#actionAccept": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
