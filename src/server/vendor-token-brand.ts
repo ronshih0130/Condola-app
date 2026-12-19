@@ -5,7 +5,7 @@ import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 export type VendorTokenBrand = { name: string; company: string; property: string; status: string };
 
 /** Called only after loadVendorJob admitted this bearer. No member session or list reader. */
-export async function vendorTokenBrand(token: string, sharingApproved: boolean): Promise<VendorTokenBrand | null> {
+export async function vendorTokenBrand(token: string, sharingApproved: boolean, requireVendorAccounts = false): Promise<VendorTokenBrand | null> {
   if (!vendorTokenAcceptable(token)) return null;
   try {
     return await svc(null, async client => {
@@ -25,7 +25,8 @@ export async function vendorTokenBrand(token: string, sharingApproved: boolean):
            JOIN organizations o ON o.id = j.org_id
            JOIN maintenance_tickets t ON t.id = j.ticket_id AND t.org_id = j.org_id
            JOIN properties p ON p.id = t.property_id AND p.org_id = t.org_id
-          WHERE j.job_id = $2 AND j.org_id = $3 AND j.ticket_id = $4`,
+          WHERE j.job_id = $2 AND j.org_id = $3 AND j.ticket_id = $4
+          ${requireVendorAccounts ? "AND app.b026_accounts_enabled(j.org_id)" : ""}`,
         [hash, job.job_id, job.org_id, job.ticket_id, sharingApproved],
       );
       return context.rows[0] ?? null;

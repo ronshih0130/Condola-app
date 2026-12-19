@@ -16,6 +16,9 @@ import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { VendorTokenShell } from "../components/v3/vendor/token-shell";
 import type { VendorReopenFacts } from "./b097-vendor-close";
 import type { VendorJobPage } from "./vendor-repair";
+import { NotificationCenter, NotificationCenterBusy } from "../components/notification-center";
+import { TokenNotificationSignIn } from "../components/v3/notifications/preferences";
+import type { CenterPage } from "./notification-center";
 import type { VendorTokenBrand } from "./vendor-token-brand";
 
 const requireHere = createRequire(import.meta.url);
@@ -223,6 +226,67 @@ test("server brand reader: org comes only from bearer gateway; exact job/org/tic
   assert.equal(await reader(token, true), null, "re-admission failure does not return stale metadata");
 });
 
+// PLT-55-AC13, CoS 12/19: the B-026 gate must be ON before replacing the token list.
+for (const accountsEnabled of [true, false]) {
+  test(`PLT-55 AC13 brand_v3 ON, vendor accounts ${accountsEnabled ? "ON shows sign-in prompt" : "OFF preserves token notification list"}`, async () => {
+    const calls: string[] = [];
+    const items: CenterPage = { items: [{ recipient_id: "recipient-a", kind: "vendor_job_assigned",
+      occurred_at: "2026-12-19T00:00:00Z", read_at: "2026-12-19T01:00:00Z" }], continuation: null };
+    const brandReader = compile(source("src/server/vendor-token-brand.ts"), {
+      "./db": { svc: async (actor: unknown, work: (client: unknown) => unknown) => {
+        assert.equal(actor, null);
+        return work({ query: async (query: string, params: unknown[]) => {
+          if (query.includes("AS property")) {
+            assert.match(query, /AND app\.b026_accounts_enabled\(j\.org_id\)/);
+            assert.deepEqual(params, [rules.hashVendorToken(token), "job-a", "org-a", "ticket-a", false]);
+            calls.push("account gate");
+            return { rows: accountsEnabled ? [context] : [] };
+          }
+          assert.deepEqual(params, [rules.hashVendorToken(token)]);
+          return { rows: [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] };
+        } });
+      } },
+      "./brand-v3": { brandV3EnabledForOrg: async (org: string) => {
+        assert.equal(org, "org-a"); return true;
+      } },
+      "./vendor-repair-rules": rules,
+    });
+    const render = compile(source("src/app/v/[token]/notifications/page.tsx"), {
+      "@/server/vendor-token-brand": brandReader,
+      "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/server/repair-rules": { isUuid: () => false },
+      "next/navigation": { notFound: () => assert.fail("unexpected 404") },
+      "@/components/notification-center": { NotificationCenter, NotificationCenterBusy },
+      "@/components/v3/vendor/token-shell": { VendorTokenShell },
+      "@/components/v3/notifications/preferences": { TokenNotificationSignIn },
+      "@/server/notification-center": {
+        centerVendorAdmission: async (value: string) => {
+          assert.equal(value, token); calls.push("legacy admission"); return "enabled";
+        },
+        centerVendorItems: async (value: string, mark: unknown, cursor: unknown) => {
+          assert.equal(value, token); assert.equal(mark, null); assert.equal(cursor, undefined);
+          calls.push("legacy items"); return items;
+        },
+      },
+    }).default as (props: { params: Promise<{ token: string }>; searchParams: Promise<object> }) => Promise<React.ReactNode>;
+    const html = renderToStaticMarkup(await render({ params: Promise.resolve({ token }), searchParams: Promise.resolve({}) }));
+    if (accountsEnabled) {
+      assert.match(html, /登入後才能設定通知。/);
+      assert.match(html, /href="\/login\?next=%2Fvendor-account%2Fnotifications"/);
+      assert.doesNotMatch(html, /data-testid="notification-center"|role="switch"/);
+      assert.deepEqual(calls, ["account gate"]);
+    } else {
+      assert.equal(html, renderToStaticMarkup(<div style={{maxWidth:560,margin:"24px auto"}}>
+        <NotificationCenter page={items} locale="zh-TW" kind="vendor" />
+      </div>));
+      assert.match(html, /維修案件更新/);
+      assert.match(html, /已讀/);
+      assert.doesNotMatch(html, /登入後才能設定通知。/);
+      assert.deepEqual(calls, ["account gate", "legacy admission", "legacy items"]);
+    }
+  });
+}
+
 test("server brand reader failure falls back to legacy without a new error or fabricated empty list", async () => {
   const reader = compile(source("src/server/vendor-token-brand.ts"), {
     "./db": { svc: async () => { throw new Error("unavailable"); } }, "./brand-v3": {}, "./vendor-repair-rules": rules,
@@ -238,7 +302,17 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    const actual = file === "src/server/vendor-repair.ts" ? withoutReopenDispatchClock(source(file)) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutReopenDispatchClock(source(file)) : source(file);
+    // Spec-Change: PLT-55-AC13, CoS 12/19. Only the gated prompt may differ from the legacy token list.
+    if (file === "src/app/v/[token]/notifications/page.tsx") {
+      for (const addition of [
+        '\nimport { vendorTokenBrand } from "@/server/vendor-token-brand";\nimport { VendorTokenShell } from "@/components/v3/vendor/token-shell";\nimport { TokenNotificationSignIn } from "@/components/v3/notifications/preferences";\n',
+        '  const brand = await vendorTokenBrand(token, false, true);\n  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly\n    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;\n',
+      ]) {
+        assert.equal(actual.split(addition).length, 2);
+        actual = actual.replace(addition, "");
+      }
+    }
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
   }
 });

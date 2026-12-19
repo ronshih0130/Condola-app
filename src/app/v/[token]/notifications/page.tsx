@@ -16,7 +16,7 @@ export default async function Page({params,searchParams}:{params:Promise<{token:
   if(query.cursor && !isUuid(query.cursor)) notFound();
   const base=`/v/${encodeURIComponent(token)}/notifications`;
   const retryHref=query.cursor ? `${base}?cursor=${encodeURIComponent(query.cursor)}` : base;
-  const brand = await vendorTokenBrand(token, false);
+  const brand = await vendorTokenBrand(token, false, true);
   if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly
     caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;
   const admission=await centerVendorAdmission(token);
