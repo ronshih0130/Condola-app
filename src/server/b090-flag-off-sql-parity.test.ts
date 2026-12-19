@@ -284,7 +284,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
 // component recorded with its arguments. The only difference allowed is the one flag lookup, now right after consent and
 // session. Slice 3 changes no shared reader: every reader these pages call (tenantLeases, tenantRepairs, ticketDetail,
 // ticketPhotoRecovery, tenantLeaseMoney, tenantSignedLeasePdfs, loadLeaseIdCheck, identityRequiredForSigningFor) sits in
-// a file that is byte-identical to origin/main's, so its SQL text and parameters are origin/main's.
+// a file pinned to origin/main with the reviewed edits below, including the F06/F07 upload date projection.
 const S3_BASE = "df2478e433b09a5c705acd0169111421e47ed32e"; // origin/main before B-090 slice 3 (re-land), after #254
 const S3_PAGES = { repair: "src/app/t/repair/page.tsx", lease: "src/app/t/lease/page.tsx" } as const;
 const s3V3Modules = ["@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair", "@/components/v3/notifications/tenant-landing"]; // B-064: the notification landing (via=n) is v3-only
@@ -427,11 +427,44 @@ test("PR-043 / OQ-107 (B-090 slice 3): brand_v3 OFF /t/lease makes origin/main's
   await compareS3(S3_PAGES.lease, S3_BASE, cases, [{}]);
 });
 
+test("PR-043 (B-090 slice 3): the extracted ID check reader changes only the F06/F07 upload date", () => {
+  // Spec-Change: docs/id-photo-legal-audit.md F02/F03 — separate the shared status reader
+  // from the upload and photo access operations. The reader and its SQL move verbatim.
+  const original = show(S3_BASE, "src/server/id-docs.ts");
+  const readerImports = [
+    'import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";',
+    'import { DEFAULT_RETENTION_DAYS, type IdCheckView, type IdDocType, type IdReviewStatus, type IdSlot } from "@/lib/idv";',
+    'import { maybe, tx } from "./db";',
+    'import { requireOrgScope } from "./org-guard";',
+    'import type { Session } from "./types";',
+  ].join("\n") + "\n\n";
+  // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md. Both brands show the accepted revision date.
+  const helpers = original.slice(original.indexOf("type CheckRow ="), original.indexOf("export async function loadFirmNoticeContact("))
+    .replace("d.number_masked, d.created_at::text AS uploaded_at", "d.number_masked, coalesce(d.accepted_upload_at, d.consent_accepted_at, d.created_at)::text AS uploaded_at");
+  const reader = original.slice(original.indexOf("export async function loadLeaseIdCheck("), original.indexOf("/**\n * A lease can be signed"));
+  assert.equal(readFileSync("src/server/id-docs-reader.ts", "utf8"), readerImports + helpers + reader.trimEnd() + "\n");
+  assert.match(readFileSync("src/server/id-docs.ts", "utf8"), /^export \{ loadLeaseIdCheck \} from "\.\/id-docs-reader";$/m);
+});
+
+test("PR-043 (B-090 slice 3): ID document operations change only the F06/F07 locks and replacement clocks", () => {
+  // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md.
+  // F02/F03 already extracted the reader and added consent and access auditing.
+  // Pin the lease-before-document lock order and replacement-clock writes against that exact source.
+  const idPhotoBase = "ea99707e4fa36fd061fae7c9dbb80c799e59f351";
+  const file = "src/server/id-docs.ts";
+  const expected = show(idPhotoBase, file)
+    .replace("  const digest = hashIdNumber(input.number, input.orgId);\n  const existing", "  const digest = hashIdNumber(input.number, input.orgId);\n  if (input.leaseId) {\n    await client.query(\"SELECT id FROM leases WHERE id = $1 AND org_id = $2 FOR SHARE\", [input.leaseId, input.orgId]);\n  }\n  const existing")
+    .replace("is_sample = $6, consent_accepted_at = now(), consent_notice_sha256 = $7,", "is_sample = $6, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,")
+    .replace(/(async function commitTenantId\([\s\S]*?WHERE l\.id = \$1 AND c\.user_id = \$2)`/, "$1 FOR SHARE OF l`")
+    .replace("is_sample = false, consent_accepted_at = now(), consent_notice_sha256 = $8,", "is_sample = false, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,");
+  assert.equal(readFileSync(file, "utf8"), expected);
+});
+
 test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我的租約 routes call the slice-3 view", () => {
   // Every file whose code the OFF pages run (readers, helpers, components) is origin/main's, byte for byte.
   // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
   // Statement-only BigInt formatting lives in statement-format.ts; format.ts stays pinned, without an exception.
-  for (const file of ["src/server/queries.ts", "src/server/upload-recovery.ts", "src/server/id-docs.ts", "src/server/id-sign-gate.ts", "src/server/repair-rules.ts",
+  for (const file of ["src/server/queries.ts", "src/server/upload-recovery.ts", "src/server/id-sign-gate.ts", "src/server/repair-rules.ts",
     "src/lib/tenant-lease.ts", "src/lib/repair-labels.ts", "src/components/repair-thread.tsx", "src/components/ui.tsx", "src/components/pdf-download-button.tsx",
     "src/components/first-period-summary.tsx", "src/components/v3/illustrations.tsx", "src/server/brand-v3.ts", "src/server/session.ts", "src/server/consent-gate.ts",
     "src/server/actions.ts", "src/server/format.ts", "src/server/sandbox-data.ts", "src/i18n/tenant-signed-pdf.ts", "src/server/paper-lease-history-time.ts"]) {
@@ -439,15 +472,6 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): ui.tsx statusKey also labels the two B-117 statuses (one edit).
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
-      // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md.
-      // The accepted-revision date applies to both brands. Pin the exact projection,
-      // lease-before-document lock order and replacement-clock writes; all other bytes must match.
-      : file === "src/server/id-docs.ts" ? show(S3_BASE, file)
-        .replace("d.number_masked, d.created_at::text AS uploaded_at", "d.number_masked, coalesce(d.accepted_upload_at, d.consent_accepted_at, d.created_at)::text AS uploaded_at")
-        .replace("  const digest = hashIdNumber(input.number, input.orgId);\n  const existing", "  const digest = hashIdNumber(input.number, input.orgId);\n  if (input.leaseId) {\n    await client.query(\"SELECT id FROM leases WHERE id = $1 AND org_id = $2 FOR SHARE\", [input.leaseId, input.orgId]);\n  }\n  const existing")
-        .replace("is_sample = $6, consent_accepted_at = now(), consent_notice_sha256 = $7,", "is_sample = $6, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,")
-        .replace(/(async function commitTenantId\([\s\S]*?WHERE l\.id = \$1 AND c\.user_id = \$2)`/, "$1 FOR SHARE OF l`")
-        .replace("is_sample = false, consent_accepted_at = now(), consent_notice_sha256 = $8,", "is_sample = false, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,")
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')

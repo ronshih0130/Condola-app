@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "Privacy F06/F07: revision upload retention and fail-closed lease origin; no data backfill.",
   },
+  "supabase/migrations/20261231203000_id_photo_consent_audit.sql": {
+    addOnly: false,
+    reason: "Legal audit F02/F03: private RLS acknowledgement table scoped to user, lease and notice hash; scoped immutable access-audit trigger on audit_log. No flag or outbound change.",
+  },
   "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
     addOnly: false,
     reason: "Privacy D: service-only contractual lease expiry function, guarded provenance reconciliation and status backfill. Ron exact-SHA GO required.",

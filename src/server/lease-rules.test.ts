@@ -403,6 +403,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231183000_privacy_d_lease_expiry.sql",
+    "20261231203000_id_photo_consent_audit.sql", // Legal audit F02/F03
     "20261231204000_privacy_id_retention_clock.sql",
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
