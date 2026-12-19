@@ -230,8 +230,13 @@ function parsePrefix(prefix) {
   return { direct: [...direct, "--test-reporter=tap"], concurrency };
 }
 
-export function poolSize(prefix, parallelism = availableParallelism) {
-  const size = parsePrefix(prefix).concurrency ?? Math.max(1, parallelism() - 1);
+// TEST_UNIT_POOL (optional, 1-9999) replaces the default pool of available
+// parallelism minus one; a chunk's own --test-concurrency still wins. The Mac
+// CI lane sets it to leave headroom for timing asserts (Ron 12/18 「4」).
+export function poolSize(prefix, parallelism = availableParallelism, env = process.env) {
+  const pool = env.TEST_UNIT_POOL;
+  if (pool !== undefined && pool !== "" && !/^[1-9]\d{0,3}$/.test(pool)) throw new Error("test-chunks: invalid TEST_UNIT_POOL");
+  const size = parsePrefix(prefix).concurrency ?? (pool ? Number(pool) : Math.max(1, parallelism() - 1));
   if (!Number.isSafeInteger(size) || size < 1) throw new Error("test-chunks: invalid test concurrency");
   return size;
 }

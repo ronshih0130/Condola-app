@@ -26,6 +26,16 @@ test("splitCommand preserves both runner prefixes and their file order", () => {
   assert.throws(() => splitCommand(["node", "a.test.ts", "--test"]), /expected a command prefix/);
 });
 
+test("poolSize: TEST_UNIT_POOL replaces the default pool, never a chunk's own concurrency", () => {
+  assert.equal(poolSize(["tsx", "--test"], () => 10, { TEST_UNIT_POOL: "5" }), 5);
+  assert.equal(poolSize(["tsx", "--test"], () => 10, { TEST_UNIT_POOL: "" }), 9);
+  assert.equal(poolSize(["tsx", "--test"], () => 10, {}), 9);
+  assert.equal(poolSize(["node", "--test-concurrency=1"], () => 10, { TEST_UNIT_POOL: "5" }), 1);
+  for (const bad of ["0", "-1", "2.5", "five", " 5", "10000"]) {
+    assert.throws(() => poolSize(["tsx", "--test"], () => 10, { TEST_UNIT_POOL: bad }), /invalid TEST_UNIT_POOL/);
+  }
+});
+
 test("poolSize uses the chunk concurrency or available parallelism minus one, with a floor of one", () => {
   assert.equal(poolSize(["node", "--test-concurrency=1"], () => 24), 1);
   assert.equal(poolSize(["tsx", "--test-concurrency=3"], () => 24), 3);
