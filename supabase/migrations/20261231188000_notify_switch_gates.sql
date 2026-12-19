@@ -8,11 +8,11 @@ ALTER TABLE app.b037_rent_push_claims ADD COLUMN suppression_reason text CHECK (
 
 CREATE FUNCTION app.b120_category_allowed(p_org uuid,p_persona text,p_contact uuid,p_category text) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT coalesce(p_contact IS NOT NULL AND p_persona IN ('tenant','owner','vendor')
- AND p_category IN ('handoff_action','handoff_result')
- AND NOT EXISTS (SELECT 1 FROM app.b120_handoff_preferences p
+ SELECT NOT EXISTS (SELECT 1 FROM app.b120_handoff_preferences p
   WHERE p.org_id=p_org AND p.persona=p_persona AND p.contact_id=p_contact
-   AND NOT CASE p_category WHEN 'handoff_action' THEN p.handoff_action ELSE p.handoff_result END),false);
+   AND p_persona IN ('tenant','owner','vendor')
+   AND CASE p_category WHEN 'handoff_action' THEN p.handoff_action IS FALSE
+    WHEN 'handoff_result' THEN p.handoff_result IS FALSE ELSE false END);
 $$;
 REVOKE ALL ON FUNCTION app.b120_category_allowed(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b120_category_allowed(uuid,text,uuid,text) TO service_role;
@@ -23,13 +23,12 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT CASE WHEN EXISTS (SELECT 1 FROM app.b037_rent_push_claims rc
    JOIN app.b136_rent_admissions a ON a.org_id=rc.org_id AND a.event_id=rc.event_id AND a.contact_id=rc.recipient_contact_id
    WHERE rc.org_id=p_org AND rc.notification_id=p_notification AND a.suppression_reason IS NOT NULL) THEN false
-  WHEN h.id IS NOT NULL AND h.persona='staff' THEN EXISTS(SELECT 1 FROM public.org_members m WHERE m.org_id=p_org AND m.id=h.member_id AND m.email_prefs->h.preference_key IS DISTINCT FROM 'false'::jsonb)
+  WHEN h.id IS NOT NULL AND h.persona='staff' THEN NOT EXISTS(SELECT 1 FROM public.org_members m WHERE m.org_id=p_org AND m.id=h.member_id AND m.email_prefs->h.preference_key = 'false'::jsonb)
   WHEN h.id IS NOT NULL THEN app.b120_category_allowed(p_org,h.persona,h.contact_id,h.preference_key)
   WHEN n.event_type::text IN ('rent_due','rent_overdue','rent_manual') THEN app.b120_category_allowed(p_org,'tenant',n.recipient_contact_id,'handoff_action')
   WHEN n.event_type::text IN ('payment_confirmed','payment_rejected','payment_reversed') THEN app.b120_category_allowed(p_org,'tenant',n.recipient_contact_id,'handoff_result')
-  -- Keep legacy repair/dispatch ownership bell-only (AC14). Other sources
-  -- have no PLT-55 category and retain their existing delivery policy.
-  WHEN app.b120_legacy_notification(p_org,n.id) THEN false
+  -- Legacy ownership remains governed by b120_legacy_allowed.
+  WHEN app.b120_legacy_notification(p_org,n.id) THEN true
   ELSE true END
  FROM public.notifications n LEFT JOIN app.b120_handoff_deliveries d ON d.org_id=n.org_id AND d.notification_id=n.id
  LEFT JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
@@ -43,7 +42,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE r app.b033_push_reservations%ROWTYPE;
 BEGIN
  SELECT * INTO r FROM app.b033_push_reservations x WHERE x.org_id=p_org AND x.notification_id=p_notification
-  AND x.claim_id=p_claim AND x.line_channel_id=p_channel FOR UPDATE;
+  AND x.claim_id=p_claim AND x.line_channel_id=p_channel FOR UPDATE NOWAIT;
  IF FOUND AND r.status='reserved' AND NOT r.has_unknown THEN
   UPDATE app.b033_org_push_budgets SET reserved=reserved-1 WHERE org_id=r.org_id AND line_channel_id=r.line_channel_id AND period_month=r.period_month;
   UPDATE public.line_push_usage SET reserved_count=reserved_count-1,updated_at=now() WHERE line_channel_id=r.line_channel_id AND period_month=r.period_month;
@@ -306,8 +305,10 @@ BEGIN
    claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
    WHERE d.id IN (SELECT a.id FROM app.b028_delivery_attempts a
     WHERE a.org_id=p_org AND a.channel=p_channel AND a.status IN ('queued','claimed')
-     AND a.b120_provider_started_at IS NULL AND (
-      (a.source_kind='line_notification' AND NOT app.b120_notification_allowed(p_org,a.source_id))
+     AND a.b120_provider_started_at IS NULL
+     AND (
+      (a.source_kind='line_notification' AND (a.status='queued' OR a.claim_expires_at<=clock_timestamp())
+       AND NOT app.b120_notification_allowed(p_org,a.source_id))
       OR (a.source_kind='b120_handoff' AND EXISTS(SELECT 1 FROM app.b120_handoff_recipients r
        WHERE r.org_id=p_org AND r.id=a.source_id AND r.persona<>'staff'
         AND NOT app.b120_category_allowed(p_org,r.persona,r.contact_id,r.preference_key))))
@@ -340,10 +341,12 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION app.b136_pending_line(p_org uuid,p_instant timestamptz,p_limit int DEFAULT 25)
-RETURNS TABLE(admission_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $$
+RETURNS TABLE(admission_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp SET lock_timeout='2s' AS $$
  BEGIN
  UPDATE app.b136_rent_admissions a SET suppression_reason='suppressed_by_preference'
- WHERE a.org_id=p_org AND a.suppression_reason IS NULL AND NOT app.b120_category_allowed(p_org,'tenant',a.contact_id,'handoff_action');
+ WHERE a.id IN (SELECT r.id FROM app.b136_rent_admissions r
+  WHERE r.org_id=p_org AND r.suppression_reason IS NULL AND NOT app.b120_category_allowed(p_org,'tenant',r.contact_id,'handoff_action')
+  FOR UPDATE OF r SKIP LOCKED);
  RETURN QUERY SELECT a.id FROM app.b136_rent_admissions a LEFT JOIN app.b037_rent_push_claims c
   ON c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind
  WHERE a.org_id=p_org AND p_limit BETWEEN 1 AND 100 AND p_instant IS NOT NULL AND a.line_planned AND a.suppression_reason IS NULL
@@ -480,11 +483,19 @@ DECLARE r app.b033_push_reservations%ROWTYPE; f app.b033_push_fallbacks%ROWTYPE;
  v_contact uuid; v_email uuid; v_status public.delivery_status:='skipped';
 BEGIN
  IF NOT app.b120_notification_allowed(p_org,p_notification) THEN
-  PERFORM app.b120_release_suppressed(p_org,p_notification,p_claim,p_channel,p_owner);
-  UPDATE app.b037_rent_push_claims x SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
-   WHERE x.org_id=p_org AND x.notification_id=p_notification AND x.claim_id=p_claim AND x.state='claimed';
-  UPDATE app.b120_handoff_deliveries x SET status='suppressed',reason='suppressed_by_preference'
-   WHERE x.org_id=p_org AND x.claim_id=p_claim AND x.notification_id=p_notification AND x.status='pending';
+  BEGIN
+   PERFORM 1 FROM app.b037_rent_push_claims x WHERE x.org_id=p_org AND x.notification_id=p_notification
+    AND x.claim_id=p_claim FOR UPDATE NOWAIT;
+   PERFORM 1 FROM app.b120_handoff_deliveries x WHERE x.org_id=p_org AND x.notification_id=p_notification
+    AND x.claim_id=p_claim FOR UPDATE NOWAIT;
+   PERFORM app.b120_release_suppressed(p_org,p_notification,p_claim,p_channel,p_owner);
+   UPDATE app.b037_rent_push_claims x SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
+    WHERE x.org_id=p_org AND x.notification_id=p_notification AND x.claim_id=p_claim AND x.state='claimed';
+   UPDATE app.b120_handoff_deliveries x SET status='suppressed',reason='suppressed_by_preference'
+    WHERE x.org_id=p_org AND x.claim_id=p_claim AND x.notification_id=p_notification AND x.status='pending';
+  EXCEPTION WHEN lock_not_available THEN
+   RETURN QUERY SELECT 'busy'::text,NULL::uuid,NULL::text; RETURN;
+  END;
   RETURN QUERY SELECT 'suppressed'::text,NULL::uuid,'suppressed_by_preference'::text; RETURN;
  END IF;
  IF app.b120_legacy_allowed(p_org) IS NOT TRUE AND app.b120_legacy_notification(p_org,p_notification) THEN
@@ -530,14 +541,6 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp 
 DECLARE r app.b033_push_reservations%ROWTYPE; f app.b033_push_fallbacks%ROWTYPE; v_existing uuid;
  v_contact uuid; v_status public.delivery_status:='skipped'; v_state text; v_kind text;
 BEGIN
- IF NOT app.b120_notification_allowed(p_org,p_notification) THEN
-  PERFORM app.b120_release_suppressed(p_org,p_notification,p_claim,p_channel,p_owner);
-  UPDATE app.b037_rent_push_claims x SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
-   WHERE x.org_id=p_org AND x.notification_id=p_notification AND x.claim_id=p_claim AND x.state='claimed';
-  UPDATE app.b120_handoff_deliveries x SET status='suppressed',reason='suppressed_by_preference'
-   WHERE x.org_id=p_org AND x.claim_id=p_claim AND x.notification_id=p_notification AND x.status='pending';
-  RETURN QUERY SELECT 'suppressed'::text,NULL::uuid,'suppressed_by_preference'::text; RETURN;
- END IF;
  BEGIN
   SELECT c.state,c.kind INTO v_state,v_kind FROM app.b037_rent_push_claims c
    WHERE c.claim_id=p_claim AND c.org_id=p_org AND c.notification_id=p_notification FOR SHARE NOWAIT;
@@ -546,6 +549,22 @@ BEGIN
   RETURN QUERY SELECT 'busy'::text,NULL::uuid,NULL::text; RETURN;
  END;
  IF v_state IS NULL THEN RAISE EXCEPTION 'Claim unavailable' USING ERRCODE='42501'; END IF;
+ IF NOT app.b120_notification_allowed(p_org,p_notification) THEN
+  BEGIN
+   PERFORM 1 FROM app.b037_rent_push_claims x WHERE x.org_id=p_org AND x.notification_id=p_notification
+    AND x.claim_id=p_claim FOR UPDATE NOWAIT;
+   PERFORM 1 FROM app.b120_handoff_deliveries x WHERE x.org_id=p_org AND x.notification_id=p_notification
+    AND x.claim_id=p_claim FOR UPDATE NOWAIT;
+   PERFORM app.b120_release_suppressed(p_org,p_notification,p_claim,p_channel,p_owner);
+   UPDATE app.b037_rent_push_claims x SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
+    WHERE x.org_id=p_org AND x.notification_id=p_notification AND x.claim_id=p_claim AND x.state='claimed';
+   UPDATE app.b120_handoff_deliveries x SET status='suppressed',reason='suppressed_by_preference'
+    WHERE x.org_id=p_org AND x.claim_id=p_claim AND x.notification_id=p_notification AND x.status='pending';
+  EXCEPTION WHEN lock_not_available THEN
+   RETURN QUERY SELECT 'busy'::text,NULL::uuid,NULL::text; RETURN;
+  END;
+  RETURN QUERY SELECT 'suppressed'::text,NULL::uuid,'suppressed_by_preference'::text; RETURN;
+ END IF;
  IF ((app.b120_legacy_allowed(p_org) IS NOT TRUE OR app.b136_owned_claim(p_org,p_claim) IS TRUE)
   AND app.b136_line_scope(p_org,p_claim) IS NOT TRUE) THEN
   RETURN QUERY SELECT 'disabled'::text,NULL::uuid,NULL::text; RETURN;
@@ -588,15 +607,23 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION app.b120_push_fallback(p_channel uuid,p_claim uuid,p_org uuid,p_notification uuid,p_reason text,p_owner uuid DEFAULT NULL)
-RETURNS TABLE(state text,email_claim uuid,reason text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+RETURNS TABLE(state text,email_claim uuid,reason text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='2s' AS $$
 DECLARE d app.b120_handoff_deliveries;r app.b033_push_reservations;a uuid;env_v2 boolean:=current_setting('app.b120_env_v2',true)='true';
 BEGIN
  IF NOT app.b120_notification_allowed(p_org,p_notification) THEN
-  PERFORM app.b120_release_suppressed(p_org,p_notification,p_claim,p_channel,p_owner);
-  UPDATE app.b037_rent_push_claims x SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
-   WHERE x.org_id=p_org AND x.notification_id=p_notification AND x.claim_id=p_claim AND x.state='claimed';
-  UPDATE app.b120_handoff_deliveries x SET status='suppressed',reason='suppressed_by_preference'
-   WHERE x.org_id=p_org AND x.claim_id=p_claim AND x.notification_id=p_notification AND x.status='pending';
+  BEGIN
+   PERFORM 1 FROM app.b037_rent_push_claims x WHERE x.org_id=p_org AND x.notification_id=p_notification
+    AND x.claim_id=p_claim FOR UPDATE NOWAIT;
+   PERFORM 1 FROM app.b120_handoff_deliveries x WHERE x.org_id=p_org AND x.notification_id=p_notification
+    AND x.claim_id=p_claim FOR UPDATE NOWAIT;
+   PERFORM app.b120_release_suppressed(p_org,p_notification,p_claim,p_channel,p_owner);
+   UPDATE app.b037_rent_push_claims x SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
+    WHERE x.org_id=p_org AND x.notification_id=p_notification AND x.claim_id=p_claim AND x.state='claimed';
+   UPDATE app.b120_handoff_deliveries x SET status='suppressed',reason='suppressed_by_preference'
+    WHERE x.org_id=p_org AND x.claim_id=p_claim AND x.notification_id=p_notification AND x.status='pending';
+  EXCEPTION WHEN lock_not_available THEN
+   RETURN QUERY SELECT 'busy'::text,NULL::uuid,NULL::text; RETURN;
+  END;
   RETURN QUERY SELECT 'suppressed'::text,NULL::uuid,'suppressed_by_preference'::text; RETURN;
  END IF;
  SELECT * INTO d FROM app.b120_handoff_deliveries WHERE org_id=p_org AND claim_id=p_claim AND notification_id=p_notification;
@@ -702,11 +729,15 @@ BEGIN
   AND status IN ('reserved','dispatching','unknown') AND (notification_deadline<=now() OR retry_until<=now())
   ORDER BY notification_deadline LIMIT 25 FOR UPDATE SKIP LOCKED LOOP
   IF NOT app.b120_notification_allowed(p_org,r.notification_id) THEN
-   PERFORM app.b120_release_suppressed(p_org,r.notification_id,r.claim_id,r.line_channel_id,NULL);
-   UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now()
-    WHERE claim_id=r.claim_id AND status IN ('dispatching','unknown');
-   UPDATE app.b037_rent_push_claims SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
-    WHERE org_id=p_org AND claim_id=r.claim_id AND state='claimed';
+   BEGIN
+    PERFORM 1 FROM app.b037_rent_push_claims x WHERE x.org_id=p_org AND x.claim_id=r.claim_id FOR UPDATE NOWAIT;
+    PERFORM app.b120_release_suppressed(p_org,r.notification_id,r.claim_id,r.line_channel_id,NULL);
+    UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now()
+     WHERE claim_id=r.claim_id AND status IN ('dispatching','unknown');
+    UPDATE app.b037_rent_push_claims SET state='suppressed',reason='suppressed_by_preference',suppression_reason='suppressed_by_preference'
+     WHERE org_id=p_org AND claim_id=r.claim_id AND state='claimed';
+   EXCEPTION WHEN lock_not_available THEN CONTINUE;
+   END;
    v_count:=v_count+1; CONTINUE;
   END IF;
   -- B-120 owns expiry even when LINE is now disabled; no legacy fallback or new retry key.
@@ -771,12 +802,15 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION app.b120_pending(p_org uuid,p_env_v2 boolean,p_limit integer DEFAULT 25)
-RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='2s' AS $$
 BEGIN
  IF NOT app.b120_enabled(p_org,p_env_v2) THEN RETURN; END IF;
  UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='suppressed_by_preference'
- FROM app.b120_handoff_recipients r WHERE d.org_id=p_org AND r.org_id=d.org_id AND r.id=d.recipient_id
- AND d.status='pending' AND r.persona<>'staff' AND NOT app.b120_category_allowed(p_org,r.persona,r.contact_id,r.preference_key);
+ WHERE d.claim_id IN (SELECT x.claim_id FROM app.b120_handoff_deliveries x
+ JOIN app.b120_handoff_recipients r ON r.org_id=x.org_id AND r.id=x.recipient_id
+ WHERE x.org_id=p_org AND x.status='pending' AND r.persona<>'staff'
+ AND NOT app.b120_category_allowed(p_org,r.persona,r.contact_id,r.preference_key)
+ FOR UPDATE OF x SKIP LOCKED);
  RETURN QUERY SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d
  JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id

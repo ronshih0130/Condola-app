@@ -36,13 +36,15 @@ test("PLT-55-AC14 tenant reminder checks action at provider start, fails closed"
       assert.equal(released, false);
     }
   }
+  let releasedOnError = false;
   await deliverReminders([plan], {
     claim: async () => "claim",
     complete: async () => assert.fail("unexpected completion"),
-    release: async () => assert.fail("suppressed occurrence must remain claimed"),
+    release: async () => { releasedOnError = true; },
     preferenceAllowed: async () => { throw new Error("synthetic"); },
     send: async () => assert.fail("preference read failure must stop transport"),
   });
+  assert.equal(releasedOnError, true);
 });
 
 test("PLT-55-AC9/11 migration keeps exact contact and durable suppression", () => {
@@ -83,4 +85,45 @@ test("PLT-55 legacy tenant reminder queued ON then OFF before provider start", a
     release: async () => assert.fail("suppressed occurrence must remain claimed"),
     send: async () => assert.fail("transport must not start"),
   }), 0);
+});
+
+test("PLT-55 suppressed primary and failed co-tenant release the shared claim for retry", async () => {
+  const second = { ...plan.messages[0], contactId: "00000000-0000-4000-8000-000000000004", to: "other@example.invalid" };
+  let claimed = false;
+  let fail = true;
+  const sent: string[] = [];
+  const io = {
+    claim: async () => { if (claimed) return null; claimed = true; return "claim"; },
+    release: async () => { claimed = false; },
+    complete: async () => {},
+    preferenceAllowed: async (_org: string, contact: string) => contact === second.contactId,
+    send: async (mail: { to: string }) => {
+      sent.push(mail.to);
+      return fail ? { ok: false as const, skipped: true as const, reason: "synthetic" }
+        : { ok: true as const, messageId: "accepted", provider: "cloudflare" as const };
+    },
+  };
+  const plans = [{ ...plan, messages: [plan.messages[0], second] }];
+  assert.equal(await deliverReminders(plans, io), 0);
+  assert.equal(claimed, false);
+  fail = false;
+  assert.equal(await deliverReminders(plans, io), 1);
+  assert.deepEqual(sent, [second.to, second.to]);
+});
+
+test("PLT-55 a claim that delivered to one recipient is completed when a later recipient fails (no duplicate on retry)", async () => {
+  const second = { ...plan.messages[0], contactId: "00000000-0000-4000-8000-000000000005", to: "co@example.invalid" };
+  const completed: string[] = [];
+  let calls = 0;
+  const count = await deliverReminders([{ ...plan, messages: [plan.messages[0], second] }], {
+    claim: async () => "claim",
+    preferenceAllowed: async () => true,
+    complete: async (_id, messageId) => { completed.push(messageId); },
+    release: async () => assert.fail("a delivered recipient must not be re-sent on retry"),
+    send: async () => (++calls === 1
+      ? { ok: true, provider: "cloudflare", messageId: "synthetic-first" }
+      : { ok: false, provider: "cloudflare", error: "synthetic-failure" }) as never,
+  });
+  assert.equal(count, 1);
+  assert.deepEqual(completed, ["synthetic-first"]);
 });

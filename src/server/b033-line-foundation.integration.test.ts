@@ -7,6 +7,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc, tx } from "./db";
+import { legacyReminderStore } from "./reminders";
 import { createCaptureAdapter, enqueueDelivery, runDeliveryAttempts } from "./notification-delivery";
 import type { PushOutcome } from "./line/transport";
 import { createWebhookPost, providerUserHash } from "./line/webhook";
@@ -691,5 +692,39 @@ test("PLT-55-AC8/14 preference suppression skips locked rent attempts and preser
   } finally {
     await holder.query("ROLLBACK");
     await holder.end();
+  }
+});
+
+test("PLT-55 suppression sweep preserves an unexpired claimed LINE fallback Email", async () => {
+  const rent = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+    SELECT org_id,contact_id,lease_id,'rent_due','local-test','en' FROM lease_parties
+    WHERE org_id=$1 AND role='primary' ORDER BY lease_id LIMIT 1 RETURNING id,recipient_contact_id`, [ORG_ID])).rows[0];
+  await enqueueDelivery(ORG_ID, "line_notification", rent.id, `contact:${rent.recipient_contact_id}`, "email");
+  const claim = () => svc(null, c => c.query("SELECT * FROM app.b028_delivery_claim($1,'email',1,300)", [ORG_ID]));
+  assert.equal((await claim()).rowCount, 1);
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
+    VALUES($1,'tenant',$2,false)`, [ORG_ID, rent.recipient_contact_id]);
+  assert.equal((await claim()).rowCount, 0);
+  assert.deepEqual((await db.query("SELECT status,suppression_reason FROM app.b028_delivery_attempts WHERE source_id=$1", [rent.id])).rows,
+    [{ status: "claimed", suppression_reason: null }]);
+  await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second' WHERE source_id=$1", [rent.id]);
+  assert.equal((await claim()).rowCount, 0);
+  assert.deepEqual((await db.query("SELECT status,suppression_reason FROM app.b028_delivery_attempts WHERE source_id=$1", [rent.id])).rows,
+    [{ status: "failed", suppression_reason: "suppressed_by_preference" }]);
+});
+
+test("PLT-55 legacy reminder preference gate executes under service_role", async t => {
+  const contact = (await db.query("SELECT contact_id FROM lease_parties WHERE org_id=$1 AND role='primary' LIMIT 1", [ORG_ID])).rows[0].contact_id;
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
+    VALUES($1,'tenant',$2,false)`, [ORG_ID, contact]);
+  const spy = t.mock.method(Client.prototype, "query");
+  try {
+    assert.equal(await legacyReminderStore().preferenceAllowed!(ORG_ID, contact), false);
+    const calls = spy.mock.calls;
+    const gate = calls.findIndex(call => String(call.arguments[0]).includes("app.b120_category_allowed"));
+    assert.ok(gate >= 0);
+    assert.ok(calls.slice(0, gate).some(call => call.this === calls[gate].this && call.arguments[0] === "SET LOCAL ROLE service_role"));
+  } finally {
+    spy.mock.restore();
   }
 });

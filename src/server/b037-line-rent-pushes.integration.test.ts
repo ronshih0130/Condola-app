@@ -992,3 +992,36 @@ test("PLT-55 B136 queued while ON then OFF before either provider starts",async(
  assert.equal(emailRequests.length,0);assert.equal(line.calls.length,0);
  assert.equal((await db.query("SELECT suppression_reason FROM app.b136_rent_admissions WHERE id=$1",[admission.id])).rows[0].suppression_reason,"suppressed_by_preference");
 });
+
+test("PLT-55 suppressed expiry skips a claim locked by a concurrent prepare", async () => {
+ await enableAll();
+ await link(rent.contact, rent.user);
+ const event = await schedule(0);
+ await claimRentPushes(at(0), env);
+ const [claim] = await claims(event);
+ assert.ok(claim);
+ await dispatchRentPush(ORG_ID, claim.claim_id, at(0), capture(["timeout"]), resolver, env);
+ await forceDeadline(claim.claim_id);
+ await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+  VALUES($1,'tenant',$2,$3,false)`, [ORG_ID,rent.contact,rent.user]);
+ const holder = new Client({ connectionString: process.env.DATABASE_URL });
+ await holder.connect();
+ try {
+  await holder.query("BEGIN");
+  await holder.query("SELECT 1 FROM app.b037_rent_push_claims WHERE claim_id=$1 FOR UPDATE", [claim.claim_id]);
+  const start = Date.now();
+  const expired = await svc(null, async c => {
+   await c.query("SET LOCAL statement_timeout='750ms'");
+   return (await c.query("SELECT app.b033_push_expire($1) AS n", [ORG_ID])).rows[0].n;
+  });
+  assert.equal(expired, 0);
+  assert.ok(Date.now() - start < 1500);
+  assert.equal((await db.query("SELECT status FROM app.b033_push_reservations WHERE claim_id=$1", [claim.claim_id])).rows[0].status, "unknown");
+  await holder.query("ROLLBACK");
+  assert.equal(await expireLinePushes(ORG_ID, env), 1);
+  assert.equal((await claims(event))[0].state, "suppressed");
+ } finally {
+  await holder.query("ROLLBACK");
+  await holder.end();
+ }
+});

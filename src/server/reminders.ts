@@ -1,5 +1,6 @@
 import { publicSiteOrigin } from "./signup-gotrue";
-import { query } from "./db";
+import { query, svc } from "./db";
+import { logServerError } from "./errors";
 import { mailReady, replyToAddress, sendMail, type MailMessage, type MailResult } from "./mail";
 import {
   contactMethod,
@@ -389,23 +390,41 @@ export async function deliverReminders(plans: ReminderPlan[], io: ClaimStore) {
     if (!id) continue;
     const ids: string[] = [];
     let suppressed = false;
+    let failed = false;
     for (const message of plan.messages) {
-      if (plan.kind === "lease_expiry_tenant" || plan.kind === "rent_overdue_tenant") {
-        const allowed = message.contactId && io.preferenceAllowed
-          && await io.preferenceAllowed(plan.orgId, message.contactId).catch(() => false);
-        if (!allowed) {
+      try {
+        if ((plan.kind === "lease_expiry_tenant" || plan.kind === "rent_overdue_tenant")
+          && message.contactId && io.preferenceAllowed
+          && !await io.preferenceAllowed(plan.orgId, message.contactId)) {
           suppressed = true;
           continue;
         }
+      } catch (error) {
+        logServerError("reminder_preference_read_failed", error);
+        failed = true;
+        break;
       }
       const { contactId: _contactId, ...mail } = message;
-      const result = await io.send(mail);
-      if (!result.ok) break;
-      ids.push(result.messageId);
-      sent += 1;
+      try {
+        const result = await io.send(mail);
+        if (!result.ok) {
+          failed = true;
+          break;
+        }
+        ids.push(result.messageId);
+        sent += 1;
+      } catch (error) {
+        logServerError("reminder_send_failed", error);
+        failed = true;
+        break;
+      }
     }
-    if (ids.length === 0 && !suppressed) await io.release(id);
-    else if (ids.length) await io.complete(id, ids.join(","));
+    // As on main, a claim that delivered to anyone is completed, so a later
+    // run never re-sends to a recipient who already got it. Release only
+    // when nothing was sent and either a send/read failed (retry) or nothing
+    // was suppressed; an all-suppressed cycle keeps its claim (PLT-55).
+    if (ids.length) await io.complete(id, ids.join(","));
+    else if (failed || !suppressed) await io.release(id);
   }
   return sent;
 }
@@ -625,9 +644,13 @@ export function legacyReminderStore(execute: typeof query = query, send: ClaimSt
       await execute(`DELETE FROM email_log WHERE id = $1 AND message_id IS NULL`, [id]);
     },
     async preferenceAllowed(orgId, contactId) {
-      return (await execute<{ allowed: boolean }>(
-        "SELECT app.b120_category_allowed($1,'tenant',$2,'handoff_action') AS allowed",
-        [orgId, contactId])).rows[0]?.allowed === true;
+      const sql = "SELECT app.b120_category_allowed($1,'tenant',$2,'handoff_action') AS allowed";
+      const params = [orgId, contactId];
+      // Injected executors use the integration test's transaction and role.
+      const result = execute === query
+        ? await svc(null, client => client.query<{ allowed: boolean }>(sql, params))
+        : await execute<{ allowed: boolean }>(sql, params);
+      return result.rows[0]?.allowed === true;
     },
     send,
   };
