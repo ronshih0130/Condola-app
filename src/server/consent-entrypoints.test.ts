@@ -281,6 +281,11 @@ function guarded(body: ts.Node, route: boolean, label: string, typeChecker = che
     const source = target.getSourceFile();
     const admission = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === "admitNotificationPreferences");
     assert.ok(admission && ts.isFunctionDeclaration(admission) && admission.body);
+    assert.match(admission.body.getText(), /await withClient\(readPortalSessionOn\)/);
+    const portalSession = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === "readPortalSessionOn");
+    assert.ok(portalSession && ts.isFunctionDeclaration(portalSession) && portalSession.body);
+    assert.match(portalSession.body.getText(), /await readSessionOn\(client, \{ touch: false \}\)/);
+    assert.match(portalSession.body.getText(), /loaded.session\?\.kind === "staff" \? \{ session: null, seedSample: false \} : loaded/);
     assert.match(admission.body.getText(), /if \(!consentCoversCurrent\(session.consent \?\? null\)\) return null/);
     assert.match(admission.body.getText(), /await vendorNotificationAccess\(credential,/);
     assert.match(admission.body.getText(), /if \(vendor.state !== "on"\) return null/);

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Client } from "pg";
 import { SESSION_COOKIE } from "./auth";
 import { ORG_COOKIE } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
@@ -23,11 +24,16 @@ export function parsePreferencePatch(value: unknown): PreferencePatch | null {
   return Object.fromEntries(entries);
 }
 
+async function readPortalSessionOn(client: Client) {
+  const loaded = await readSessionOn(client, { touch: false });
+  return loaded.session?.kind === "staff" ? { session: null, seedSample: false } : loaded;
+}
+
 export async function admitNotificationPreferences(request: Request): Promise<Identity | null> {
   const credential = cookieFrom(request, SESSION_COOKIE);
   if (!credential || credential.length > 512) return null;
   const selectedVendor = cookieFrom(request, PORTAL_ROLE_COOKIE) === "vendor";
-  const session = selectedVendor ? null : (await withClient(c => readSessionOn(c, { touch: false, portalOnly: true }))).session;
+  const session = selectedVendor ? null : (await withClient(readPortalSessionOn)).session;
   if (session) {
     if (session.kind !== "tenant" && session.kind !== "owner") return null;
     if (!consentCoversCurrent(session.consent ?? null)) return null;
