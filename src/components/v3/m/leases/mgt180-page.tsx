@@ -218,8 +218,6 @@ async function LeaseHistory({ viewer, id, title, after, tab }: { viewer: Session
   const c = brandV3AuditCopy("zh-TW");
   const base = `/m/leases/${encodeURIComponent(id)}?${tab === "summary" ? "" : `tab=${tab}&`}history=1`;
   return <section className="v3-audit v3-lease-history" id="lease-history" data-testid="mgt180-history-panel" aria-label={`${mgt169Copy("zh-TW").history}${c.sep}${title}`}>
-    {/* eslint-disable-next-line @next/next/no-css-tags */}
-    <link rel="stylesheet" href="/brand/v3/settings-audit.css" />
     <div className="v3-audit-card">
       <h2>{mgt169Copy("zh-TW").history}</h2>
       <Link className="btn txt" href={`/m/leases/${encodeURIComponent(id)}${tab === "summary" ? "" : `?tab=${tab}`}`} scroll={false}>{makeT("zh-TW")("i_close")}</Link>

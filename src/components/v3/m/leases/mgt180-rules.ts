@@ -124,7 +124,7 @@ export function mgt180BillOrder<T extends Pick<Mgt180Bill, "month">>(bills: read
   return [...bills].sort((a, b) => b.month.localeCompare(a.month));
 }
 
-/** AC4 row link: 已回報・待確認 opens the confirm panel with pay.record; every other row opens that month's 收款 row. */
+/** AC4 row link: 已回報・待確認 opens the confirm panel with pay.record; every other row opens that month's money-page row. */
 export function mgt180BillHref(bill: Pick<Mgt180Bill, "month" | "status" | "leaseId" | "reportId">, payRecord: boolean): string {
   const month = encodeURIComponent(bill.month);
   if (bill.status === "reported" && payRecord && bill.reportId) return `/m/payments?month=${month}&tab=yours&confirm=${encodeURIComponent(bill.reportId)}`;

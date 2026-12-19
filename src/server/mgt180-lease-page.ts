@@ -106,11 +106,11 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
   }
 }
 
-/** A 收款 month row of this lease (MoneyMonthBill's shape, so 收款's own status and lease-end helpers render it). */
+/** A money-page month row of this lease (MoneyMonthBill's shape, so the money page's own status and lease-end helpers render it). */
 export type Mgt180Bill = MoneyMonthBill & { reportId: string | null };
 export type Mgt180Bills = { state: "forbidden" | "unavailable" } | { state: "ready"; currentMonth: string | null; months: Mgt180Bill[] };
 
-/** MGT-180-AC4: every bill month of THIS lease (stmt.view, as 收款), newest first, with 收款's own status projection. */
+/** MGT-180-AC4: every bill month of THIS lease (stmt.view, as on the money page), newest first, with the money page's own status projection. */
 export async function readMgt180Bills(session: Session, leaseId: string, deps: Deps = {}): Promise<Mgt180Bills> {
   try {
     const admitted = await guardEffectiveSession(session, "stmt.view");

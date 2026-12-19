@@ -282,7 +282,7 @@ function anchored(sql: string, from: string, to: string) {
   if (sql.split(from).length !== 2) throw new Error(`B-124 money-month anchor missing: ${from.slice(0, 48)}`);
   return sql.replace(from, () => to);
 }
-// 收款's month rule for ended leases: only months that still hold a collectible or a stopped bill. Named so the
+// The money page's month rule for ended leases: only months that still hold a collectible or a stopped bill. Named so the
 // lease page (MGT-180-AC4), which lists every bill of its one lease, can drop exactly this clause.
 const B124_COLLECTIBLE_MONTH =
     "     AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n" +
@@ -667,19 +667,19 @@ SELECT i.id::text AS invoice_id
 /**
  * MGT-180-AC4 (the lease page 繳款 tab): EVERY month of ONE lease, newest first, from the same effective population as
  * the money month page (the TENANT_MONTHS projection above without its six-month window), so a row's status word is
- * exactly 收款's. The caller applies moneyMonthStatus to counted rows and the same lease_end_invoices decision as the
+ * exactly the money page's. The caller applies moneyMonthStatus to counted rows and the same lease_end_invoices decision as the
  * page; with it ON, a month whose every bill was stopped carries its latest stop kind (R11-STOPPED-ROW) and a counted
  * month carries its stop chip (R11-ROW-MIXED). "reportId" is the month's first attached pending report (as
  * mgt175CurrentMonthSql), for the confirm panel. $1 org, $2 any first-of-month (unused parts), $3 captured instant,
  * $4 the one lease id. Every predicate on $4 is this lease only (PLT-60-AC14).
  */
-// AC4 lists EVERY bill of this lease, so unlike 收款 the population is this one lease in any signed state, and with
+// AC4 lists EVERY bill of this lease, so unlike the money page the population is this one lease in any signed state, and with
 // lease_end_invoices ON a fully paid month of an ended lease stays (B124_COLLECTIBLE_MONTH dropped). Exact anchors:
 // a missing one fails at load, and the money page's own text is untouched.
 const ONE_LEASE_FROM = "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active')\n";
 const ONE_LEASE_TO = "   WHERE l.org_id = $1 AND l.id = $4::uuid AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n";
 // The rent roll's space eligibility (a non-archived room or property; a by-room unit's whole-unit lease only while the
-// unit has no live room) decides who is in 收款, not which bills a lease has: an ended lease whose room or property was
+// unit has no live room) decides who is in the rent roll, not which bills a lease has: an ended lease whose room or property was
 // archived since keeps its history here (Codex r4). The lease still resolves to exactly one unit and property.
 const leasePageSpaces = (sql: string) => [
   ["    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1 AND r.archived_at IS NULL\n",
@@ -730,7 +730,7 @@ SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_cou
  ORDER BY 2 DESC`;
 
 /** MGT-180-AC4: one lease-page month's lease-end facts (lease_end_invoices ON only), parsed as strictly as the money
- * page's rows. The lease page is read only here (「寄提醒」 and 「不再收這筆」 stay on 收款), so it carries no stop bills. */
+ * page's rows. The lease page is read only here (「寄提醒」 and 「不再收這筆」 stay on the money page), so it carries no stop bills. */
 export function leaseMonthEnd(row: { counted: boolean; leaseEnded: boolean | null; leaseEndDate: string | null;
   stopCount: number | null; stopAmount: string | null; stopKind: string | null; stopItems: unknown }): MoneyLeaseEnd {
   const stop = row.stopCount ? { count: row.stopCount, amountMinor: String(row.stopAmount), kind: row.stopKind as StopKind,

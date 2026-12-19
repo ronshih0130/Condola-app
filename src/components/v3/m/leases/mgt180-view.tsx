@@ -110,7 +110,7 @@ export function Mgt180TermsCard({ id, lease, lessor, room, edit, locked, deposit
   </section>;
 }
 
-/** AC4 繳款: one card, every bill of this lease, newest month first: month (link) | amount due | 收款's status word. */
+/** AC4 繳款: one card, every bill of this lease, newest month first: month (link) | amount due | the money page's status word. */
 export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signingLink }: {
   id: string; bills: Mgt180Bill[]; payRecord: boolean; signingComplete: boolean; signingLink: boolean;
 }) {

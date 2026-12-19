@@ -1,3 +1,4 @@
+@import url("./settings-audit.css");
 /* MGT-180 (Round 50) — the Brand 3.0 lease page (lease-1214 frames). Loaded only in the 3.0 branch of /m/leases/[id]. */
 html[data-brand="v2"][data-brand-v3] .v3-lease { display:grid; gap:12px; min-width:0; }
 html[data-brand="v2"][data-brand-v3] .v3-lease-crumb { color:var(--c-text-2); font-size:14px; overflow-wrap:anywhere; }
