@@ -180,13 +180,12 @@ test("identity photos stay private, masked, audited, and are purged only after t
   assert.equal(reason, "查看租客 張雅文 的身分證件照片");
   assert.equal(issued.logged, reason);
   assert.equal(issued.shots.length, 3);
-  const audit = await query<{ reason: string; new_row: { contactId?: string; tenant?: string } }>(
+  const audit = await query<{ reason: string | null; new_row: null }>(
     `SELECT reason, new_row FROM audit_log WHERE event_type = 'id_document_view' AND row_id = $1`,
     [zhang.rows[0].id],
   );
   assert.ok(audit.rows.length >= 1);
-  assert.ok(audit.rows.every((row) => row.reason === "staff_view" && !row.new_row.tenant && !JSON.stringify(row.new_row).includes("張")));
-  assert.ok(audit.rows.some((row) => Boolean(row.new_row.contactId)));
+  assert.ok(audit.rows.every((row) => row.reason === null && row.new_row === null));
   await issuePhotoUrls(session(USERS.tenant, null, "tenant"), zhang.rows[0].id);
   await assert.rejects(
     () => issuePhotoUrls(session(USERS.tenant2, null, "tenant"), zhang.rows[0].id),

@@ -42,6 +42,10 @@ const added = {
     addOnly: true,
     reason: "CALC-S1 / #523: one non-unique index on payment_allocations (org_id, invoice_id) for prior invoice consumption. No constraints, data or privilege changes.",
   },
+  "supabase/migrations/20261231205000_f09_id_audit_minimize.sql": {
+    addOnly: false,
+    reason: "F09 / privacy v2.1 §4.3.5: minimize ID audit inserts and document-specific history on purge or deletion; preserve event rows and non-ID append-only guard. Separate GO for historical cleanup; no migration backfill or flag activation.",
+  },
   "supabase/migrations/20261231090000_rm_reopen.sql": {
     addOnly: false,
     reason: "Spec-Change: CoS 2026-12-11 RM-REOPEN bell and expired-link rulings (a) and (b). MGT-146-AC3/4/5, VEN-29-AC2/5 and PLT-55-AC5. MD5-pinned B097, B120/F1 and B064 changes use the existing center and delivery paths for the initial reopen. A private deferred dispatch trigger admits a bell-only event for a same-contact post-reopen job and preserves one immutable event per completion. The staff reader reports link availability and the vendor reader returns the latest eligible reopen with the property timezone. Keeps the shared B-062 source hook, the tenant visit logic and existing function ACLs. No backfill, flag activation or new outbound sender.",
