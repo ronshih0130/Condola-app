@@ -37,11 +37,11 @@ check_count "$RLS_SHARDS"
 check_socket_paths "$RLS_SHARDS"
 export RLS_SHARDS CONDOLA_RLS_DISPOSABLE=YES DEMO_MODE=true
 if [ -n "${PG_BIN:-}" ]; then export PATH="$PG_BIN:$PATH"; fi
-version="$(initdb --version)"
-case "$version" in
-    *" 17."*) ;;
-    *) die 'PostgreSQL 17 required on PATH (or PG_BIN)' ;;
-esac
+for tool in initdb pg_ctl psql; do
+    pg_out="$("$tool" --version)" || die "PostgreSQL 17 required on PATH (or PG_BIN): $tool --version failed"
+    version="$(printf '%s' "$pg_out" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
+    [ "${version%%.*}" = "17" ] || die "PostgreSQL 17 required on PATH (or PG_BIN): $tool reported $pg_out"
+done
 for ((k=0; k<RLS_SHARDS; k++)); do
     port_free "$((RLS_PORT_BASE+k))" || die "Port $((RLS_PORT_BASE+k)) is occupied"
 done

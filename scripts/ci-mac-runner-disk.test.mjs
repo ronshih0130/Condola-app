@@ -64,6 +64,7 @@ exit "$DF_STATUS"
 `, { mode: 0o755 });
   const pgLog = join(root, 'pg.log');
   writeFileSync(join(bin, 'pg_ctl'), `#!/bin/bash
+if [ "$1" = --version ]; then echo 'pg_ctl (PostgreSQL) 17.12 (Homebrew)'; exit 0; fi
 printf '%s\\n' "$*" >> "$PG_LOG"
 if [ "\${!#}" = stop ]; then rm -f "$2/postmaster.pid"; fi
 exit 0
@@ -870,6 +871,7 @@ for (const mode of ['cleanup', 'shard stop', 'Pre-job cleanup', 'Post-job cleanu
       }
       writeFileSync(join(workspace, 'debris'), 'remove');
       writeFileSync(join(bin, 'pg_ctl'), `#!/bin/bash
+if [ "$1" = --version ]; then echo 'pg_ctl (PostgreSQL) 17.12 (Homebrew)'; exit 0; fi
 printf '%s\\n' "$*" >> "$PG_LOG"
 if [ "$3" = status ]; then
   [ "\${2##*/}" = condola-pg16-data-s1 ] || exit 4

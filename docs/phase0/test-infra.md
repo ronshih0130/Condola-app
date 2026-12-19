@@ -1,4 +1,4 @@
-# Phase 0 — Test infrastructure (local Mac, disposable PG16, QA-STANDARD gates)
+# Phase 0 — Test infrastructure (local Mac, disposable PG17, QA-STANDARD gates)
 
 | | |
 |---|---|
@@ -37,7 +37,7 @@ Pins live in `ops/toolchain.json`; `.nvmrc` carries the Node 20 pin.
 |---|---|---|
 | Node 20 | **20.20.2** (npm **10.8.2**) | `npm ci`, typecheck, lint, unit, copy check, schema/seed, `test:fn-priv`, `test:rls`, `next build`, Playwright e2e |
 | Node 22 | **22.23.5** | wrangler lane only: `npm run cf:build`, `npm run test:worker` |
-| PostgreSQL | **major 16** (`gate.sh` accepts 16 or 17; CI and shadow use 16) | disposable DB |
+| PostgreSQL | **major 17** (`gate.sh`, hosted CI and Mac shadow require 17) | disposable DB |
 | Playwright | `@playwright/test` ^1.64.1, Chromium, `headless: true`, `workers: 1` | `playwright.config.ts` |
 | PDF raster | poppler (`pdftoppm`) | PDF tests |
 
@@ -52,29 +52,32 @@ The shadow job never installs tools; it fails fast if the pinned versions are no
 
 ---
 
-## 3. Disposable PostgreSQL 16 on the Mac
+## 3. Disposable PostgreSQL 17 on the Mac
 
-`scripts/db-setup.sh` uses `sudo service postgresql` and `sudo -u postgres` (Linux-style) — do not use it on the Mac. Mirror the shadow job instead (`ci-shadow.yml`, step "Start disposable PostgreSQL 16").
+`scripts/db-setup.sh` uses `sudo service postgresql` and `sudo -u postgres` (Linux-style) — do not use it on the Mac. Mirror the shadow job instead (`ci-shadow.yml`, step "Start disposable PostgreSQL 17").
 
 The recipe below is a **wrapper script**, not lines to paste into an interactive shell: it must stop at the first failure. Save it **outside the repo** (a temp dir; `gate.sh` needs a checkout with no untracked files) and run it from the worktree root with Node 20 active, passing the command to run against the disposable database:
 
-`bash <path>/disposable-pg16.sh npm run test:rls`
+`bash <path>/disposable-pg17.sh npm run test:rls`
 
-Status of this script: on 2026-11-13 the start / ownership-proof / cleanup steps (1–4 and 6) were dry-run on the Mac on a spare port (25499), including the port-in-use refusal and a failing command; the schema, migration and seed steps (5) were **not** run. A full end-to-end run is still owed (T1).
+Status of the original PG16 script: on 2026-11-13 the start / ownership-proof / cleanup steps (1–4 and 6) were dry-run on the Mac on a spare port (25499), including the port-in-use refusal and a failing command; the schema, migration and seed steps (5) were **not** run. A full end-to-end run is still owed (T1).
 
 ```bash
 #!/usr/bin/env bash
-# disposable-pg16.sh — throwaway PG16 cluster in a temp dir, loopback only.
+# disposable-pg17.sh — throwaway PG17 cluster in a temp dir, loopback only.
 # Starts its own cluster, proves the server on the port IS that cluster, applies
 # schema + seed, runs the command given as arguments, then stops and deletes
 # only the cluster it started.
 set -euo pipefail
 
-PG_BIN="${PG_BIN:-/opt/homebrew/opt/postgresql@16/bin}"    # or the Postgres.app 16 bin dir
+PG_BIN="${PG_BIN:-/opt/homebrew/opt/postgresql@17/bin}"    # or the Postgres.app 17 bin dir
 PGPORT="${PGPORT:-25432}"                                    # ci-shadow uses 25432 too (see notes)
 DBNAME=condola
 for b in initdb pg_ctl psql; do
   [ -x "$PG_BIN/$b" ] || { echo "missing $PG_BIN/$b (do not install; ask Ron/CEO)" >&2; exit 1; }
+  pg_out="$("$PG_BIN/$b" --version)" || exit 1
+  pg_ver="$(printf '%s' "$pg_out" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
+  [ "${pg_ver%%.*}" = "17" ] || { echo "expected PostgreSQL 17 for $b, got $pg_out" >&2; exit 1; }
 done
 
 # 1. Refuse to continue if anything already listens on the port.
@@ -117,8 +120,8 @@ if [ -z "$ID_OWNED" ] || [ "$ID_OWNED" != "$ID_TCP" ]; then
 fi
 SV="$("$PG_BIN/psql" -h "$PGSOCK" -p "$PGPORT" -U condola -d postgres -v ON_ERROR_STOP=1 -tAc 'SHOW server_version_num')"
 case "$SV" in
-  16*) ;;
-  *) echo "expected PostgreSQL 16, got server_version_num=$SV" >&2; exit 1 ;;
+  17[0-9][0-9][0-9][0-9]) ;;
+  *) echo "expected PostgreSQL 17, got server_version_num=$SV" >&2; exit 1 ;;
 esac
 
 "$PG_BIN/psql" -h "$PGSOCK" -p "$PGPORT" -U condola -d postgres -v ON_ERROR_STOP=1 \
@@ -206,13 +209,13 @@ Test inventory at `1e0a8ab` (glob count): **357** files matching `*.test.*` unde
 ### 5.1 One-shot: `scripts/gate.sh`
 
 ```bash
-# Node 20 active; disposable PG16 running; env from §3 exported; checkout clean and at the candidate SHA.
+# Node 20 active; disposable PG17 running; env from §3 exported; checkout clean and at the candidate SHA.
 bash scripts/gate.sh            # npm ci, typecheck, lint, test:unit, copy:check, PG check, test:rls, flag-expiry
 bash scripts/gate.sh --release  # adds build, test:worker, test:e2e; forbids an RLS waiver
 ```
 
 - Requires a **completely clean checkout** (no untracked files) with `HEAD` equal to the candidate SHA; it re-checks at the end.
-- Verifies exact Node/npm pins from `ops/toolchain.json`, a local named database, and PostgreSQL 16/17.
+- Verifies exact Node/npm pins from `ops/toolchain.json`, a local named database, and PostgreSQL 17.
 - Writes a summary to `e2e/results/gate-<full-sha>.md` and raw logs to a private directory under the Git common dir. Raw logs are unreviewed — sanitize before sharing.
 - `--skip-rls "<reason>"` yields `PASS_WITH_RLS_WAIVER`, which **cannot** support a release or a schema/RLS PR.
 - The gate does **not** run `test:fn-priv` or `cf:build`. Run those separately (5.2).
@@ -258,7 +261,7 @@ QA-STANDARD items that have **no dedicated script** and must be covered by tests
 
 | | Hosted `ci.yml` | `ci-shadow.yml` (Mac mini) |
 |---|---|---|
-| Runner | GitHub `ubuntu-latest`, `postgres:16` service on 5432 | self-hosted `condola-macmini`, PG16 via `initdb` on 25432 |
+| Runner | GitHub `ubuntu-latest`, `postgres:17` service on 5432 | self-hosted `condola-macmini`, PG17 via `initdb` on 25432 |
 | Triggers | push to any branch, pull_request, workflow_dispatch | push to `main`, workflow_dispatch only — **never** `pull_request*` on self-hosted |
 | Node | `.nvmrc` (Node 20) for every step | Node 20, then Node 22 for `cf:build` / `test:worker`, then Node 20 |
 | Steps | typecheck, lint, copy, unit, schema+seed, fn-priv, `test:rls`, `cf:build`, `test:worker` | same, with fail-fast toolchain checks and pre/post cleanup |
