@@ -2,7 +2,34 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
--- Privacy J2 (TEN-06): fail closed on audit failure; only last-five metadata.
+-- Privacy J2 (TEN-06): fail closed on audit failure; bank and last-five metadata.
+-- Historical events retain NULL bank metadata. Snapshot only the two bank
+-- identifiers at insert time, including inserts from older gateway writers.
+ALTER TABLE app.payee_access_log
+  ADD COLUMN bank_code text CHECK (bank_code ~ '^[0-9]{1,3}$'),
+  ADD COLUMN bank_name text CHECK (char_length(bank_name) <= 200);
+
+CREATE FUNCTION app.payee_log_bank_snapshot() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, app AS $$
+DECLARE
+  v_bank_code text;
+  v_bank_name text;
+BEGIN
+  IF NEW.bank_account_id IS NOT NULL AND (NEW.bank_code IS NULL OR NEW.bank_name IS NULL) THEN
+    SELECT b.bank_code, b.bank_name INTO v_bank_code, v_bank_name
+      FROM public.bank_accounts b
+      WHERE b.id = NEW.bank_account_id AND b.org_id = NEW.org_id;
+    -- bank_accounts has no format rules of its own: copy only values the log's CHECKs accept, so an
+    -- unusual legacy value leaves NULL instead of failing the (fail-closed) audit insert.
+    NEW.bank_code := coalesce(NEW.bank_code, CASE WHEN v_bank_code ~ '^[0-9]{1,3}$' THEN v_bank_code END);
+    NEW.bank_name := coalesce(NEW.bank_name, CASE WHEN char_length(v_bank_name) <= 200 THEN v_bank_name END);
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.payee_log_bank_snapshot() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER payee_log_bank_snapshot BEFORE INSERT ON app.payee_access_log
+  FOR EACH ROW EXECUTE FUNCTION app.payee_log_bank_snapshot();
+
 -- Private implementation carries the outer attempt explicitly, without trusting
 -- caller JSON or session settings for attempt correlation.
 CREATE OR REPLACE FUNCTION app.m176_gateway_internal(p_org uuid,p_live uuid,p_env text,p_session uuid,p_persona text,p_op text,p_kind text,p_target uuid,p_input jsonb,p_attempt uuid)

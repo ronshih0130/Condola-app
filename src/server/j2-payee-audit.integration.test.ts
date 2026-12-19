@@ -19,6 +19,19 @@ test.after(async () => {
 });
 
 const number = "0000012345";
+const bankCode = "013";
+const bankName = "Synthetic bank";
+
+async function assertBankAudit(q: (sql: string, args?: unknown[]) => Promise<QueryResult>, attempt: string) {
+  const { rows } = await q("SELECT * FROM app.payee_access_log WHERE attempt_id=$1", [attempt]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].bank_code, bankCode);
+  assert.equal(rows[0].bank_name, bankName);
+  assert.equal(rows[0].account_last5, number.slice(-5));
+  assert.ok(!JSON.stringify(rows).includes(number), "all audit columns omit full number");
+  assert.ok(!("branch_code" in rows[0]));
+  assert.ok(!("holder_name" in rows[0]));
+}
 
 async function fixture(run: (f: {
   org: string; lease: string; account: string;
@@ -38,7 +51,7 @@ async function fixture(run: (f: {
     await q("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Synthetic unit')", [unit, org, property]);
     await q("INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'active',current_date-60,current_date+365,'TWD',100000)", [lease, org, property, unit]);
     await q("INSERT INTO lease_parties(org_id,lease_id,contact_id) VALUES($1,$2,$3)", [org, lease, contact]);
-    await q("INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,is_default_payee,show_to_tenants,account_last5) VALUES($1,$2,'Synthetic company','Synthetic company','Synthetic bank','013','1234','TW','TWD',true,true,'12345')", [account, org]);
+    await q("INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,is_default_payee,show_to_tenants,account_last5) VALUES($1,$2,'Synthetic company','Synthetic company',$3,$4,'1234','TW','TWD',true,true,'12345')", [account, org, bankName, bankCode]);
     await q("INSERT INTO payee_account_numbers(org_id,bank_account_id,account_number) VALUES($1,$2,$3)", [org, account, number]);
     for (const key of ["payee_details", "mgt176_payee_s1"]) {
       await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text),'expires_at','2027-02-01T07:59:59Z')) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, org]);
@@ -80,6 +93,7 @@ test("J2 direct full account disclosure adds exactly one access event", async ()
     outcome: "allowed", reason: "ok",
   });
   assert.ok(!JSON.stringify(rows).includes(number), "audit omits full number");
+  await assertBankAudit(f.q, rows.at(-1).attempt_id);
 }));
 
 test("J2 wrapped full account preserves attempt and logs once", async () => fixture(async f => {
@@ -91,6 +105,33 @@ test("J2 wrapped full account preserves attempt and logs once", async () => fixt
   assert.equal(rows.length, 1);
   assert.equal(rows[0].attempt_id, attempt);
   assert.equal(rows[0].bank_account_id, f.account);
+  await assertBankAudit(f.q, attempt);
+}));
+
+test("J2 legacy settings writer snapshots bank metadata", async () => fixture(async f => {
+  const session = randomUUID();
+  const attempt = randomUUID();
+  await f.q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [f.org, USERS.admin]);
+  await f.q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [session, USERS.admin, randomUUID()]);
+  await f.q("UPDATE organizations SET feature_flags=feature_flags||'{\"mgt176_payee_s1\":false}' WHERE id=$1", [f.org]);
+  await f.q("SET LOCAL ROLE service_role");
+  const result = await f.q("SELECT app.payee_gateway($1,$2,$3,'live',$4,'settings',NULL,'{}') AS result", [session, USERS.admin, f.org, attempt]);
+  await f.q("RESET ROLE");
+  assert.equal(result.rows[0].result.ok, true);
+  assert.equal(result.rows[0].result.data.accounts[0].account_number, number);
+  await assertBankAudit(f.q, attempt);
+}));
+
+test("J2 audit insert with missing or cross-org account leaves bank metadata NULL", async () => fixture(async f => {
+  for (const [org, account] of [[f.org, randomUUID()], [randomUUID(), f.account]]) {
+    const attempt = randomUUID();
+    const { rows } = await f.q("INSERT INTO app.payee_access_log(attempt_id,operation,org_id,bank_account_id,outcome,reason) VALUES($1,'assign',$2,$3,'denied','invalid_input') RETURNING bank_code,bank_name", [attempt, org, account]);
+    assert.deepEqual(rows, [{ bank_code: null, bank_name: null }]);
+  }
+  // bank_accounts has no format rules: an out-of-format legacy value is skipped, never a failed (fail-closed) insert.
+  await f.q("UPDATE public.bank_accounts SET bank_code='X12', bank_name=repeat('名', 201) WHERE id=$1", [f.account]);
+  const { rows } = await f.q("INSERT INTO app.payee_access_log(attempt_id,operation,org_id,bank_account_id,outcome,reason) VALUES($1,'assign',$2,$3,'denied','invalid_input') RETURNING bank_code,bank_name", [randomUUID(), f.org, f.account]);
+  assert.deepEqual(rows, [{ bank_code: null, bank_name: null }], "J2_BANK_OUT_OF_FORMAT_SKIPPED");
 }));
 
 test("J2 two direct disclosures have distinct attempts", async () => fixture(async f => {
@@ -155,4 +196,5 @@ test("J2 private attempt correlation is inaccessible and legacy reads retain one
   assert.equal(rows.length, 1);
   assert.equal(rows[0].attempt_id, attempt);
   assert.equal(rows[0].outcome, "allowed");
+  await assertBankAudit(f.q, attempt);
 }));
