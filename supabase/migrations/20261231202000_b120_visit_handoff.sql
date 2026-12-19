@@ -11,6 +11,24 @@ ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_source_ta
  'b117_report_changes','invitations','unit_bindings','repair_vendor_jobs','b088_time_responses','b119_vendor_acceptance_events',
  'owner_statements','b014_statement_versions','b097_completions','b013_repair_appointments'));
 
+-- Repair handoffs expire at the source deadline, including deliveries queued before ship.
+CREATE FUNCTION app.b120_repair_fresh(e app.b120_handoff_events) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE freshness_window CONSTANT interval := interval '72 hours';
+BEGIN
+ RETURN CASE e.kind
+ WHEN 'visit_proposed' THEN EXISTS(SELECT 1 FROM app.b013_repair_appointments a
+  WHERE a.org_id=e.org_id AND a.id=e.source_id AND a.proposed_start>clock_timestamp())
+ WHEN 'dispatch_assigned' THEN e.admitted_at>clock_timestamp()-freshness_window
+  AND EXISTS(SELECT 1 FROM public.repair_vendor_jobs j WHERE j.org_id=e.org_id AND j.id=e.source_id
+   AND j.created_at>clock_timestamp()-freshness_window)
+ WHEN 'vendor_time_confirmed' THEN e.admitted_at>clock_timestamp()-freshness_window
+  AND EXISTS(SELECT 1 FROM app.b088_time_responses tr WHERE tr.org_id=e.org_id AND tr.id=e.source_id
+   AND tr.occurred_at>clock_timestamp()-freshness_window)
+ ELSE true END;
+END $$;
+REVOKE ALL ON FUNCTION app.b120_repair_fresh(app.b120_handoff_events) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE OR REPLACE FUNCTION app.b120_emit(p_org uuid,p_source text,p_id uuid,p_env_v2 boolean) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE s record;k text;e uuid;l uuid;t uuid;u uuid;actor uuid;contact uuid;persona text;permission text;reopen_job uuid;
@@ -154,6 +172,7 @@ BEGIN
  SELECT * INTO r FROM app.b120_handoff_recipients WHERE org_id=p_org AND id=p_recipient;
  IF NOT FOUND THEN RETURN false; END IF;
  SELECT * INTO e FROM app.b120_handoff_events WHERE org_id=p_org AND id=r.event_id;
+ IF p_outbound AND app.b120_repair_fresh(e) IS NOT TRUE THEN RETURN false; END IF;
  IF p_outbound AND e.admitted_at < (SELECT max(became_on_at) FROM app.b120_admission_epochs WHERE org_id=p_org) THEN RETURN false; END IF;
  IF e.actor_id IS NOT NULL AND r.principal_id=e.actor_id THEN RETURN false; END IF;
  IF r.persona='staff' THEN
@@ -190,10 +209,24 @@ BEGIN
  ELSIF e.kind='visit_proposed' THEN
   RETURN r.persona='tenant' AND app.b088_enabled(p_org,p_env_v2)
    AND EXISTS(SELECT 1 FROM public.maintenance_tickets mt
+    JOIN public.leases l ON l.org_id=mt.org_id AND l.id=mt.lease_id AND l.unit_id=mt.unit_id
+    JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
     JOIN app.b013_repair_appointments a ON a.org_id=mt.org_id AND a.ticket_id=mt.id
     JOIN public.repair_vendor_jobs j ON j.org_id=a.org_id AND j.id=a.repair_vendor_job_id
     CROSS JOIN LATERAL app.b088_time_state(mt.org_id,mt.id) st
     WHERE mt.org_id=p_org AND mt.id=e.ticket_id AND mt.lease_id=e.lease_id
+     AND l.status='active' AND l.terminated_on IS NULL
+     AND l.start_date<=(clock_timestamp() AT TIME ZONE p.timezone)::date
+     AND (l.end_date IS NULL OR l.end_date>=(clock_timestamp() AT TIME ZONE p.timezone)::date)
+     AND NOT EXISTS(SELECT 1 FROM public.leases newer
+      WHERE newer.org_id=l.org_id AND newer.unit_id=l.unit_id AND newer.id<>l.id
+       AND (newer.target_room_id IS NULL OR l.target_room_id IS NULL OR newer.target_room_id=l.target_room_id)
+       AND newer.status='active' AND newer.terminated_on IS NULL
+       AND newer.start_date<= (clock_timestamp() AT TIME ZONE p.timezone)::date
+       AND (newer.end_date IS NULL OR newer.end_date>=(clock_timestamp() AT TIME ZONE p.timezone)::date)
+       AND (newer.start_date,newer.created_at)>(l.start_date,l.created_at)
+       AND NOT EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=newer.org_id
+        AND lp.lease_id=newer.id AND lp.contact_id=r.contact_id AND lp.role IN ('primary','co_tenant')))
      AND mt.reported_by_contact_id=r.contact_id AND mt.status NOT IN ('closed','cancelled')
      AND a.id=e.source_id AND st.state='question' AND st.appointment_id=a.id
      AND j.active AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp()
@@ -211,19 +244,24 @@ BEGIN
    AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE (SELECT timezone FROM public.organizations WHERE id=p_org))::date)
    AND NOT EXISTS(SELECT 1 FROM app.b013_estimate_decisions d WHERE d.org_id=v.org_id AND d.version_id=v.id));
  ELSIF e.kind IN ('dispatch_assigned','vendor_time_confirmed') THEN
-  RETURN c.is_vendor AND app.vendor_dispatch_enabled(p_org)
+  RETURN r.persona='vendor' AND c.is_vendor AND app.vendor_dispatch_enabled(p_org)
    AND (e.kind<>'vendor_time_confirmed' OR app.b088_enabled(p_org,p_env_v2))
    AND EXISTS(SELECT 1 FROM public.repair_vendor_jobs j
    JOIN public.maintenance_tickets t ON t.org_id=j.org_id AND t.id=j.ticket_id
    WHERE j.org_id=p_org AND j.ticket_id=e.ticket_id AND j.vendor_contact_id=r.contact_id AND j.active
    AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp() AND j.sharing_approved_at IS NOT NULL
    AND j.scope='case_collaboration' AND t.assigned_vendor_contact_id=r.contact_id AND t.status NOT IN ('closed','cancelled')
-   AND ((e.kind='dispatch_assigned' AND j.id=e.source_id) OR EXISTS(SELECT 1 FROM app.b088_time_responses tr
+   AND NOT EXISTS(SELECT 1 FROM app.b105_vendor_job_decisions d
+    WHERE d.org_id=j.org_id AND d.vendor_job_id=j.id AND d.decision='declined')
+   AND ((e.kind='dispatch_assigned' AND j.id=e.source_id) OR (e.kind='vendor_time_confirmed' AND EXISTS(SELECT 1 FROM app.b088_time_responses tr
     JOIN app.b013_repair_appointments a ON a.org_id=tr.org_id AND a.id=tr.appointment_id
     JOIN app.b013_estimate_heads h ON h.org_id=a.org_id AND h.ticket_id=a.ticket_id AND h.current_version_id=a.version_id
     WHERE tr.org_id=p_org AND tr.id=e.source_id AND tr.response='accepted' AND a.repair_vendor_job_id=j.id
-    AND NOT EXISTS(SELECT 1 FROM app.b013_repair_appointments newer WHERE newer.org_id=a.org_id
-     AND newer.ticket_id=a.ticket_id AND newer.event_kind='vendor_proposed' AND newer.occurred_at>a.occurred_at))));
+    -- The accepted response is the agreement identity (UNIQUE appointment_id,response).
+    AND EXISTS(SELECT 1 FROM app.b088_time_state(a.org_id,a.ticket_id) st
+     WHERE st.state='agreed' AND st.appointment_id=a.id)
+    AND NOT EXISTS(SELECT 1 FROM app.b088_time_responses newer WHERE newer.org_id=tr.org_id
+     AND newer.appointment_id=tr.appointment_id AND (newer.occurred_at,newer.id)>(tr.occurred_at,tr.id)))));
  ELSIF e.kind='vendor_case_reopened' THEN
   RETURN r.persona='vendor' AND c.is_vendor AND app.vendor_dispatch_enabled(p_org)
    AND EXISTS(SELECT 1 FROM public.repair_vendor_jobs j
@@ -263,7 +301,7 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $
 DECLARE r app.b120_handoff_recipients;e app.b120_handoff_events;s record;
  locale text;email text;company text;required text[]:='{}';channel uuid;
 BEGIN
- IF NOT app.b120_authorized(p_org,p_recipient,p_env_v2) THEN RETURN false; END IF;
+ IF app.b120_authorized(p_org,p_recipient,p_env_v2) IS NOT TRUE THEN RETURN false; END IF;
  IF NOT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.recipient_id=p_recipient
   AND d.status IN ('pending','email','sent')) THEN RETURN false; END IF;
  SELECT * INTO r FROM app.b120_handoff_recipients WHERE org_id=p_org AND id=p_recipient;
@@ -370,8 +408,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE r app.b120_handoff_recipients;e app.b120_handoff_events;d app.b120_handoff_deliveries;
  s record;company text;locale text;email text;vars jsonb:='{}';dest text;channel uuid;link uuid;liff text;n uuid;
 BEGIN
- IF NOT app.b120_authorized(p_org,p_recipient,p_env_v2) THEN RETURN NULL; END IF;
- IF NOT app.b120_deliverable(p_org,p_recipient,p_env_v2) THEN
+ IF app.b120_authorized(p_org,p_recipient,p_env_v2) IS NOT TRUE THEN RETURN NULL; END IF;
+ IF app.b120_deliverable(p_org,p_recipient,p_env_v2) IS NOT TRUE THEN
   PERFORM app.b120_withhold(p_org,p_recipient,p_env_v2);RETURN NULL;
  END IF;
  SELECT * INTO r FROM app.b120_handoff_recipients WHERE org_id=p_org AND id=p_recipient;
@@ -484,9 +522,33 @@ REVOKE ALL ON FUNCTION app.b120_context(uuid,uuid,boolean) FROM PUBLIC,anon,auth
 
 GRANT EXECUTE ON FUNCTION app.b120_context(uuid,uuid,boolean) TO service_role;
 
+-- Settle expired pending rows even though authorization excludes them from the send page.
+UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='repair_handoff_stale',attempted_at=clock_timestamp()
+FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+WHERE d.org_id=r.org_id AND d.recipient_id=r.id AND d.status='pending'
+ AND app.b120_repair_fresh(e) IS NOT TRUE;
+
+CREATE OR REPLACE FUNCTION app.b120_pending(p_org uuid,p_env_v2 boolean,p_limit integer DEFAULT 25)
+RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF app.b120_enabled(p_org,p_env_v2) IS NOT TRUE THEN RETURN; END IF;
+ UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='repair_handoff_stale',attempted_at=clock_timestamp()
+ FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+ WHERE d.org_id=p_org AND d.org_id=r.org_id AND d.recipient_id=r.id AND d.status='pending'
+  AND app.b120_repair_fresh(e) IS NOT TRUE;
+ RETURN QUERY SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d
+ JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+ JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+ WHERE d.org_id=p_org AND d.status='pending' AND app.b120_authorized(p_org,r.id,p_env_v2) IS TRUE
+ ORDER BY d.attempted_at NULLS FIRST,e.admitted_at,d.claim_id LIMIT greatest(1,least(p_limit,100));
+END $$;
+REVOKE ALL ON FUNCTION app.b120_pending(uuid,boolean,integer) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.b120_pending(uuid,boolean,integer) TO service_role;
+
 CREATE FUNCTION app.b120_visit_proposed() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
+ IF app.b120_enabled(NEW.org_id,current_setting('app.b120_env_v2',true)='true') IS NOT TRUE THEN RETURN NULL; END IF;
  BEGIN
   PERFORM app.b120_emit(NEW.org_id,'b013_repair_appointments',NEW.appointment_id,current_setting('app.b120_env_v2',true)='true');
  EXCEPTION WHEN query_canceled OR OTHERS THEN RAISE LOG 'b120_visit_source_skip sqlstate=%',SQLSTATE;

@@ -62,6 +62,7 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
     const content = ctx && handoffContent(ctx);
     if (!ctx || !content || !kinds.has(ctx.kind)) return undo("not_in_scope");
     const { persona, channelId, linkId, liffId, contactId } = ctx;
+    if (persona === "vendor" && !deps.origin) return undo("not_in_scope");
     if (persona === "staff" || !channelId || !linkId || !liffId || !contactId) return undo("no_recipient");
     const target = await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
     if (!target?.to) return undo("no_recipient");
@@ -71,7 +72,7 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
    const { ctx, content, persona, channelId, liffId, target } = decided;
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
     channelId, persona, entry: { liffId, mode: ctx.liffMode ?? "legacy" }, to: target.to, identityPepper: target.identityPepper,
-    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode))}` }] },
+    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode))}` }] },
    deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
     if (persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
     const flags = ctx.kind === "payment_confirmed" ? ["line_rent_push"]
@@ -118,10 +119,13 @@ export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
    if (!readLineConfig(env).platformEnabled || ctx.persona === "staff" || !ctx.channelId || !ctx.linkId || !ctx.liffId || !ctx.contactId) {
     await email(); results.push({ claimId: row.claim_id, status: "email_or_bell" }); continue;
    }
+   if (ctx.persona === "vendor" && !deps.origin) {
+    results.push({ claimId: row.claim_id, status: "origin_unset" }); continue;
+   }
    const target = await deps.resolveRecipient({ orgId, channelId: ctx.channelId, linkId: ctx.linkId, contactId: ctx.contactId }).catch(() => null);
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
     channelId: ctx.channelId, persona: ctx.persona, entry: { liffId: ctx.liffId, mode: ctx.liffMode ?? "legacy" }, to: target?.to ?? "", identityPepper: target?.identityPepper ?? "",
-    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode))}` }] },
+    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode))}` }] },
    deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
     if (ctx.persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
     return (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off"; } });

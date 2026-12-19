@@ -36,7 +36,8 @@ let lease: { id: string; property: string; unit: string | null; room: string | n
 const brandEnv = process.env.BRAND_V2;
 // Spec-Change B118: the original S1 question tests explicitly use outside
 // slot hours; their acceptance/change/concurrency assertions remain intact.
-const T1 = "2026-12-05T14:00:00.000Z";
+const T1 = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10) + "T14:00:00.000Z";
+const T2 = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10) + "T14:00:00.000Z";
 type Fixture = { ticket: string; job: string; token: string; contact: string; version: string | null };
 
 async function setPlatform(key: string, value: unknown, client: Q = db) {
@@ -74,7 +75,7 @@ test.before(async () => {
     FROM public.leases l JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
     JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id AND c.is_tenant AND c.archived_at IS NULL
      AND c.phone_e164 IS NOT NULL AND c.user_id IS NOT NULL
-    WHERE l.org_id=$1 AND l.status::text<>'draft' ORDER BY l.id LIMIT 1`, [ORG_ID])).rows[0];
+    WHERE l.org_id=$1 AND l.status='active' AND l.start_date<=current_date AND (l.end_date IS NULL OR l.end_date>=current_date) ORDER BY l.id LIMIT 1`, [ORG_ID])).rows[0];
   assert.ok(row, "a seeded lease with a signed-up primary tenant who has a phone");
   lease = { id: row.id, property: row.property_id, unit: row.unit_id, room: row.target_room_id, contact: row.contact, user: row.uid,
     phone: row.phone_e164, name: row.display_name };
@@ -107,7 +108,7 @@ async function vendorContact(org = ORG_ID) {
 /** A repair on the seeded lease reported by its tenant, with an assigned vendor's accepted case-collaboration job, a current
  * estimate version (under the owner threshold unless `amount` says otherwise) and a 在家 visit choice. */
 async function fixture(opts: { choice?: "home" | "authorised_entry" | null; accept?: "accepted" | "declined" | null; estimate?: boolean;
-  amount?: number; org?: string } = {}): Promise<Fixture> {
+  amount?: number; org?: string; oldDispatch?: boolean } = {}): Promise<Fixture> {
   const org = opts.org ?? ORG_ID;
   const ticket = randomUUID(), job = randomUUID(), token = newVendorToken();
   const contact = await vendorContact(org);
@@ -125,9 +126,9 @@ async function fixture(opts: { choice?: "home" | "authorised_entry" | null; acce
   await db.query("SELECT set_config('app.b120_env_v2','true',false)");
   await db.query(`INSERT INTO public.repair_vendor_jobs
     (id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by,
-     scope,sharing_approved_at,sharing_approved_by,shared_description,vendor_contact_id)
+     scope,sharing_approved_at,sharing_approved_by,shared_description,vendor_contact_id,created_at)
     VALUES($1,$2,$3,'B-095 vendor','+886900000095','平日白天',$4,clock_timestamp()+interval '1 day',$6,
-     'case_collaboration',clock_timestamp(),NULL,'廚房水龍頭漏水',$5)`, [job, org, ticket, hashVendorToken(token), contact, USERS.admin]);
+     'case_collaboration',clock_timestamp(),NULL,'廚房水龍頭漏水',$5,clock_timestamp()-CASE WHEN $7 THEN interval '4 days' ELSE interval '0' END)`, [job, org, ticket, hashVendorToken(token), contact, USERS.admin, opts.oldDispatch ?? false]);
   await db.query("INSERT INTO public.repair_vendor_secrets(job_id,token) VALUES($1,$2)", [job,token]);
   const decision = opts.accept === undefined ? "accepted" : opts.accept;
   if (decision) await db.query("INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id) VALUES($1,$2,$3,$4,$5)",
@@ -177,7 +178,7 @@ async function bindVendor(contact: string) {
   targets.set(contact, await linkContact(contact,user,"vendor"));
 }
 
-test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance; status update stays bell-only", async () => {
+test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance; status update stays bell-only", async t => {
   const flags = ["line_platform","line_push","notification_delivery_v2","line_repair_push","line_dispatch_push",
     "line_tenant_portal","line_vendor_portal","notification_center_v2","handoff_notifications_v3","vendor_account"];
   for (const key of flags) await setPlatform(key, ON);
@@ -193,6 +194,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     [ORG_ID,lease.contact,lease.user,lease.id])).rows[0];
   assert.ok(other);
   targets.set(other.id, await linkContact(other.id,other.user_id,"tenant"));
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID,lease.id,other.id]);
   targets.set(lease.contact, await linkContact(lease.contact,lease.user,"tenant"));
   const f=await fixture();
   await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=ANY($1::uuid[])", [[f.contact,lease.contact,other.id]]);
@@ -200,9 +202,9 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   const labels=(await db.query(`SELECT o.name company,p.name property,to_char($2::timestamptz AT TIME ZONE p.timezone,'YYYY-MM-DD') date,
     to_char($2::timestamptz AT TIME ZONE p.timezone,'HH24:MI') time FROM organizations o JOIN properties p ON p.org_id=o.id
     WHERE p.id=$1`,[lease.property,T1])).rows[0];
-  const run=async () => {
+  const run=async (origin: string | null = "https://example.invalid") => {
     const transport=createCapturedLineTransport({mode:"accepted"});
-    await runLinePushes({env:ready,transport,resolver,origin:"https://example.invalid"});
+    await runLinePushes({env:ready,transport,resolver,origin:origin ?? undefined});
     return transport.calls;
   };
   function expectPush(calls: Awaited<ReturnType<typeof run>>, contact: string, sentence: string, message: string) {
@@ -211,8 +213,37 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     assert.ok(call.method==="push");
     assert.equal(call.request.to,targets.get(contact)!.to);
     assert.equal(call.request.messages[0].type,"text");
-    assert.equal((call.request.messages[0] as {text:string}).text.split("\n")[0],sentence);
+    const messageText = (call.request.messages[0] as {text:string}).text;
+    const lastBreak = messageText.lastIndexOf("\n");
+    assert.equal(messageText.slice(0,lastBreak), sentence + "\n開啟租多啦");
+    assert.match(messageText.slice(lastBreak+1), /^https:\/\//);
   }
+  const prepare = async (opts: Parameters<typeof fixture>[0] = {}) => {
+    const next = await fixture(opts);
+    await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1",[next.contact]);
+    await setPlatform("line_push", {...ON,allowed_contact_ids:[...targets.keys()]});
+    return next;
+  };
+  const propose = async (next: Fixture, start = T1) => {
+    const result = await proposeVendorVisit(next.token,{requestId:randomUUID(),start,reason:null});
+    assert.equal(result.status,"recorded");
+    assert.ok("appointmentId" in result);
+    return result.appointmentId;
+  };
+  const respond = async (next: Fixture, appointmentId: string, response: "accepted" | "change_requested") => {
+    await db.query("BEGIN");
+    try {
+      await asApiRole(db,"service_role");
+      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[lease.user]);
+      const result = (await db.query("SELECT app.b088_respond_time($1,$1,'live',$2,true,$3,$4,$5,$6,$7::text[]) r",
+        [ORG_ID,tenantSession,next.ticket,randomUUID(),appointmentId,response,response==="accepted"?[]:["weekday_evening"]])).rows[0].r;
+      assert.equal(result.status,"recorded");
+      await db.query("COMMIT");
+    } catch(error) { await db.query("ROLLBACK"); throw error; }
+  };
+  const retire = async (next: Fixture) => {
+    await db.query("UPDATE repair_vendor_jobs SET active=false,revoked_at=clock_timestamp() WHERE id=$1",[next.job]);
+  };
   // On the old head the proposal is never admitted, independent of runner behavior.
   const proposal=await proposeVendorVisit(f.token,{requestId:randomUUID(),start:T1,reason:null});
   assert.equal(proposal.status,"recorded");
@@ -242,4 +273,91 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   await saveRepairRecord(admin,f.ticket,{status:"in_progress",note:"Synthetic status change",internal:false,vendorName:"",
     estimated:"",finalCost:"",costBearer:"undecided",scheduledOn:"",completedOn:"",postExpense:false});
   assert.equal((await run()).length,0,"PLT55 status-only update");
+  await t.test("no origin skips vendor dispatch", async () => {
+    const next=await prepare();
+    assert.equal((await run(null)).length,0);
+    assert.equal((await run()).length,1);
+    await retire(next);
+  });
+  await t.test("old pending dispatch is suppressed", async () => {
+    const next=await prepare({oldDispatch:true});
+    assert.equal((await run()).length,0);
+    const delivery=(await db.query(`SELECT d.status,d.reason FROM app.b120_handoff_deliveries d
+      JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+      JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+      WHERE e.source_id=$1 AND e.kind='dispatch_assigned'`,[next.job])).rows[0];
+    assert.deepEqual(delivery,{status:"suppressed",reason:"repair_handoff_stale"});
+    await retire(next);
+  });
+  await t.test("declined and reassigned jobs cannot dispatch", async () => {
+    const declined=await prepare({accept:"declined"});
+    assert.equal((await run()).length,0);
+    await retire(declined);
+    const proxy=await prepare({accept:null});
+    const event=(await db.query(`INSERT INTO app.b119_vendor_acceptance_events
+      (org_id,ticket_id,vendor_job_id,vendor_contact_id,kind,actor_user_id,source,request_id)
+      VALUES($1,$2,$3,$4,'staff_proxy_accepted',$5,'phone',$6) RETURNING id`,
+      [ORG_ID,proxy.ticket,proxy.job,proxy.contact,USERS.admin,randomUUID()])).rows[0].id;
+    await db.query(`INSERT INTO app.b105_vendor_job_decisions
+      (org_id,ticket_id,vendor_job_id,decision,request_id,acceptance_origin,proxy_event_id,superseded_at)
+      VALUES($1,$2,$3,'declined',$4,'staff_proxy',$5,clock_timestamp())`,
+      [ORG_ID,proxy.ticket,proxy.job,randomUUID(),event]);
+    assert.equal((await run()).length,0,"decline after staff proxy acceptance");
+    await retire(proxy);
+    const reassigned=await prepare();
+    await db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1",[reassigned.ticket,await vendorContact()]);
+    assert.equal((await run()).length,0);
+    await retire(reassigned);
+  });
+  await t.test("past proposal cannot push", async () => {
+    const next=await prepare();
+    assert.equal((await run()).length,1);
+    await propose(next,new Date(Date.now()-86400000).toISOString().slice(0,10)+"T14:00:00.000Z");
+    assert.equal((await run()).length,0);
+    await retire(next);
+  });
+  await t.test("re-proposal sends only the latest question; accept-change suppresses confirmation; final agreement sends once", async () => {
+    const next=await prepare();
+    assert.equal((await run()).length,1);
+    await propose(next);
+    const second=await propose(next,T2);
+    const calls=await run();
+    assert.equal(calls.length,1);
+    const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
+    expectPush(calls,lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「廚房水龍頭漏水」，請確認是否方便。`,"latest proposal only");
+    await respond(next,second,"accepted");
+    await respond(next,second,"change_requested");
+    assert.equal((await run()).length,0);
+    const final=await propose(next,T1);
+    assert.equal((await run()).length,1);
+    await respond(next,final,"accepted");
+    expectPush(await run(),next.contact,`${labels.property}的到場時間 ${labels.date} ${labels.time} 已確認。`,"final agreement");
+    assert.equal((await run()).length,0);
+    await retire(next);
+  });
+  await t.test("ended reporting lease suppresses pending question", async () => {
+    const next=await prepare();
+    assert.equal((await run()).length,1);
+    await propose(next);
+    await db.query("UPDATE leases SET status='ended' WHERE id=$1",[lease.id]);
+    assert.equal((await run()).length,0);
+    await retire(next);
+    await db.query("UPDATE leases SET status='active' WHERE id=$1",[lease.id]);
+  });
+
+  await t.test("new active lease for another tenant suppresses old reporting tenant", async () => {
+    const next=await prepare();
+    assert.equal((await run()).length,1);
+    await propose(next);
+    // The exclusion constraint requires non-overlapping terms even when both rows remain active.
+    await db.query("UPDATE leases SET end_date=current_date-1 WHERE id=$1",[lease.id]);
+    const replacement=(await db.query(`INSERT INTO public.leases
+      (org_id,property_id,unit_id,target_unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor)
+      SELECT org_id,property_id,unit_id,target_unit_id,target_room_id,'active',current_date,NULL,currency,rent_amount_minor
+      FROM public.leases WHERE id=$1 RETURNING id`,[lease.id])).rows[0].id;
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,replacement,other.id]);
+    assert.equal((await run()).length,0,"no push to the previous tenant or the replacement tenant");
+    await retire(next);
+  });
+
 });
