@@ -296,6 +296,28 @@ function guarded(body: ts.Node, route: boolean, label: string, typeChecker = che
     assert.ok(implementation.indexOf("await deps.admit") < implementation.indexOf("await deps.patch"));
     return;
   }
+  if (route && label.startsWith("app/api/notifications/channels/route.ts#")) {
+    const method = label.split("#")[1];
+    assert.ok(method === "GET" || method === "POST");
+    assert.ok(ts.isBlock(body) && body.statements.length === 1);
+    const statement = body.statements[0];
+    assert.ok(ts.isReturnStatement(statement) && statement.expression && ts.isCallExpression(statement.expression));
+    const call = statement.expression;
+    assert.deepEqual(call.arguments.map(a => a.getText()), ["request", String(method === "POST")]);
+    const symbol = typeChecker.getSymbolAtLocation(call.expression);
+    assert.ok(symbol);
+    const target = unalias(symbol, typeChecker).valueDeclaration;
+    assert.ok(target && ts.isFunctionDeclaration(target) && target.body);
+    const admission = nodes(target.body).find(node => ts.isCallExpression(node) && node.expression.getText() === "admitNotificationPreferences");
+    assert.ok(admission && ts.isCallExpression(admission));
+    const admitSymbol = typeChecker.getSymbolAtLocation(admission.expression);
+    assert.ok(admitSymbol && unalias(admitSymbol, typeChecker).valueDeclaration?.getSourceFile().fileName.endsWith("/server/notification-preferences.ts"));
+    const implementation = target.body.getText();
+    assert.match(implementation, /const identity = await admitNotificationPreferences\(request\)\.catch\(\(\) => null\);/);
+    assert.match(implementation, /if \(!identity \|\| \(agree && identity.persona !== "vendor"\)\)\s*return new Response\(null, \{ status: 404, headers \}\)/);
+    assert.ok(implementation.indexOf("await admitNotificationPreferences") < implementation.indexOf("await svc"));
+    return;
+  }
   const payee = route ? label === "app/api/payee/[leaseId]/route.ts#POST"
     : ["server/payee-actions.ts#actionSavePayee", "server/payee-actions.ts#actionSetLeasePayee"].includes(label);
   if (payee) {

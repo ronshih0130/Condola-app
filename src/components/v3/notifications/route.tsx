@@ -7,6 +7,8 @@ import { isUuid } from "../../../server/repair-rules";
 import type { Session } from "../../../server/types";
 import { NotificationDeniedV3, NotificationEmptyV3, NotificationErrorV3, NotificationListV3, NotificationLoadingV3, NotificationStyles } from "./notifications";
 
+import { NotificationPreferencesPanel } from "./preferences";
+
 type Query = { cursor?: string; denied?: string; busy?: string };
 
 /**
@@ -28,6 +30,7 @@ export async function NotificationsV3Route({ session, party, query, empty }: {
   }
   if (admission === "busy" || query.busy === "1") return <><NotificationStyles /><NotificationErrorV3 locale={session.locale} party={party} retryHref={retryHref} /></>;
   return <><NotificationStyles />
+    {party !== "m" && <NotificationPreferencesPanel key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} persona={party === "t" ? "tenant" : "owner"} />}
     <Suspense fallback={<NotificationLoadingV3 locale={session.locale} party={party} />}>
       <NotificationsV3Content session={session} party={party} cursor={query.cursor} retryHref={retryHref}
         empty={empty ?? <NotificationEmptyV3 locale={session.locale} party={party === "m" ? "o" : party} />} />

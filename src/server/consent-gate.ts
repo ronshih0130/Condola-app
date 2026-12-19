@@ -61,7 +61,7 @@ export async function resolveEntryLocation(next: string | null, session: { userI
   if (!session) {
     // Vendor accounts have authentication but no staff/owner/tenant persona.
     // Reuse the identity and acceptance flow already used by /consent.
-    if (safe.split("?")[0] !== "/vendor-account") return safe;
+    if (!["/vendor-account", "/vendor-account/notifications"].includes(safe.split("?")[0])) return safe;
     const { readSignupIdentity } = await import("./signup");
     const identity = await readSignupIdentity();
     if (!identity?.confirmed) return `/login?next=${encodeURIComponent(safe)}`;

@@ -39,6 +39,18 @@ const ROWS: Record<NotifyBlock, { field: NotifyField; label: Key; sub: Key }[]> 
   me: [{ field: "leaseExpiry", label: "mineLease", sub: "mineLeaseSub" }, { field: "rentOverdue", label: "mineOverdue", sub: "mineOverdueSub" }],
   tenant: [{ field: "leaseExpiry", label: "tenantLease", sub: "tenantLeaseSub" }, { field: "rentOverdue", label: "tenantOverdue", sub: "tenantOverdueSub" }],
 };
+/** Shared Brand 3.0 switch control, used by staff and self notification pages. */
+export function NotificationSwitch({ checked, labelledBy, describedBy, busy, onToggle, block, field }: {
+  checked: boolean; labelledBy: string; describedBy: string; busy?: boolean;
+  onToggle?: () => void; block?: string; field?: string;
+}) {
+  return <button type="button" role="switch" className="v3-notify-switch" data-block={block} data-field={field}
+    aria-checked={checked} aria-labelledby={labelledBy} aria-describedby={describedBy}
+    aria-disabled={busy ? true : undefined} onClick={busy ? undefined : onToggle}>
+    <span className="v3-notify-knob" aria-hidden="true" />
+  </button>;
+}
+
 /** One block's two switches (role="switch", aria-checked). While a save runs they are aria-disabled and ignore taps. */
 export function NotifySwitchRows({ locale, block, state, onToggle }: { locale: Locale; block: NotifyBlock; state: NotifyState; onToggle?: (field: NotifyField) => void }) {
   const copy = brandV3NotifyCopy(locale);
@@ -50,11 +62,8 @@ export function NotifySwitchRows({ locale, block, state, onToggle }: { locale: L
           <b id={id}>{copy[label] as string}</b>
           <span className="v3-notify-sub" id={`${id}-sub`}>{copy[sub] as string}</span>
         </span>
-        <button type="button" role="switch" className="v3-notify-switch" data-block={block} data-field={field}
-          aria-checked={state.shown[field]} aria-labelledby={id} aria-describedby={`${id}-sub`}
-          aria-disabled={state.saving ? true : undefined} onClick={onToggle ? () => onToggle(field) : undefined}>
-          <span className="v3-notify-knob" aria-hidden="true" />
-        </button>
+        <NotificationSwitch checked={state.shown[field]} labelledBy={id} describedBy={`${id}-sub`}
+          busy={Boolean(state.saving)} block={block} field={field} onToggle={onToggle ? () => onToggle(field) : undefined} />
       </div>;
     })}
     {state.error && <p className="v3-notify-error" role="alert">{copy.saveFailed}</p>}

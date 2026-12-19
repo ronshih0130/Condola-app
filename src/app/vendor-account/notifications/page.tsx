@@ -8,6 +8,8 @@ import { isUuid } from "@/server/repair-rules";
 import { requestPrefs } from "@/server/session";
 import type { Locale } from "@/i18n";
 
+import { NotificationPreferencesPanel } from "@/components/v3/notifications/preferences";
+
 export const dynamic = "force-dynamic";
 
 /**
@@ -29,7 +31,7 @@ export default async function VendorNotificationsPage({ searchParams }: { search
     <VendorNotificationsContent credential={access.credential} scope={scope} locale={locale} cursor={query.cursor} />
   </Suspense>;
   return <VendorShellV3 locale={locale} name={scope.name} company={scope.company} notifications>
-    <NotificationStyles />{body}
+    <NotificationStyles />{!query.denied && !query.busy && <NotificationPreferencesPanel key={scope.orgId} locale={locale} persona="vendor" />}{body}
   </VendorShellV3>;
 }
 

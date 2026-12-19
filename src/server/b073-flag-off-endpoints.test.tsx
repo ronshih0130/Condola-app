@@ -3293,6 +3293,14 @@ test("PLT-55 preference GET and PATCH: existing portal flag OFF or failed lookup
       "./db": { svc: async () => assert.fail("preference gateway while OFF"), withClient: async (fn: (c: unknown) => unknown) => fn({}) },
       "./read-capped-json": { readCappedJson: async () => assert.fail("body while OFF") },
     });
+    const channelRoute = compile(read("src/app/api/notifications/channels/route.ts"), {
+      "@/server/notification-preferences": mod,
+      "@/server/db": { svc: async () => assert.fail("channel gateway while OFF") },
+    });
+    for (const method of ["GET", "POST"] as const) {
+      const handler = channelRoute[method] as (request: Request) => Promise<Response>;
+      assert.equal((await handler(new Request(URL + "/api/notifications/channels", { method, headers: { origin: URL } }))).status, 404);
+    }
     const route = compile(read("src/app/api/notifications/preferences/route.ts"), { "@/server/notification-preferences": mod });
     for (const method of ["GET", "PATCH"] as const) {
       const handler = route[method] as (request: Request) => Promise<Response>;
