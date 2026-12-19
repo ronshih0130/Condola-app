@@ -606,7 +606,11 @@ for (const category of ['action','result'] as const)
   }
   assert.equal(line.calls.filter(c=>c.method==='push').length,allowed&&route==='LINE'?1:0);
   assert.equal(email.captures.length,allowed&&route!=='LINE'?1:0);
-  const bell=await db.query("SELECT r.id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b120_handoff_events h ON h.id=e.b120_event_id AND h.org_id=e.org_id WHERE h.org_id=$1 AND h.source_id=$2 AND r.principal_user_id=$3",[ORG_ID,source,USERS.tenant]);
+  // Payment confirmation already owns its neutral B010/B017 center bell.
+  // B120 deliberately emits no duplicate payment-confirmation bell.
+  const bell=category==='result'
+   ? await db.query("SELECT r.id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences n ON n.org_id=e.org_id AND n.id=e.neutral_source_id WHERE e.org_id=$1 AND n.payment_id=$2 AND e.kind='payment_confirmed' AND r.principal_user_id=$3 AND r.contact_id=$4 AND r.persona='tenant'",[ORG_ID,source,USERS.tenant,contact])
+   : await db.query("SELECT r.id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b120_handoff_events h ON h.id=e.b120_event_id AND h.org_id=e.org_id WHERE h.org_id=$1 AND h.source_id=$2 AND r.principal_user_id=$3",[ORG_ID,source,USERS.tenant]);
   assert.ok(bell.rowCount,"personal switch must preserve bell");
   const fallback=await db.query("SELECT f.claim_id FROM app.b033_push_fallbacks f JOIN app.b120_handoff_deliveries d ON d.claim_id=f.claim_id AND d.org_id=f.org_id JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2",[ORG_ID,source]);
   assert.equal(fallback.rowCount,allowed&&route==='fallback'?1:0);
