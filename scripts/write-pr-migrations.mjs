@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231211000_f12_consent_retention.sql": {
+    addOnly: false,
+    reason: "F12 / Ron 2026-12-19: replaces the partner consent organization FK with ON DELETE SET NULL and preserves the original company ID, adjusts attestation constraints and the hash-pinned append-only guard, and adds a default-OFF service-only minimization gateway. No evidence deletion or historical row rewrite.",
+  },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,
     reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",

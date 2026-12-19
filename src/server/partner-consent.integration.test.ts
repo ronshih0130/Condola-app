@@ -13,10 +13,17 @@ import { partnerTestRuntime } from "./partner-consent-test-fixture";
 import { createFirm } from "./signup";
 import type { Session } from "./types";
 import { FlowError } from "./errors";
+import { cloneTestDatabase } from "./test-database-clone";
 
 const migration = readFileSync(new URL("../../supabase/migrations/20261030151300_partner_agreement_consents.sql", import.meta.url), "utf8");
 const attestationMigration = readFileSync(new URL("../../supabase/migrations/20261030151301_partner_consent_attestation.sql", import.meta.url), "utf8");
 const runtime = partnerTestRuntime();
+
+// F12 retains the concurrency test's evidence after fixture organization deletion.
+// Keep all of this file's fixtures in a disposable clone.
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+test.before(async () => { clone = await cloneTestDatabase(); });
+test.after(async () => { await clone?.cleanup(); });
 
 function session(userId: string, companyId: string): Session {
   return {
@@ -35,10 +42,15 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
   await withClient(async (client) => {
     await client.query("BEGIN");
     try {
+      // Check the historical migrations' replay without replacing the current
+      // F12 guard for the behavioral checks that follow.
+      await client.query("SAVEPOINT historical_partner_migrations");
       await client.query(migration);
       await client.query(migration);
       await client.query(attestationMigration);
       await client.query(attestationMigration);
+      await client.query("ROLLBACK TO SAVEPOINT historical_partner_migrations");
+      await client.query("RELEASE SAVEPOINT historical_partner_migrations");
       const own = randomUUID();
       const otherUser = randomUUID();
       const ownOrg = randomUUID();
@@ -153,7 +165,9 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       await client.query("DELETE FROM auth.users WHERE id = $1", [own]);
       assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 2);
       await client.query("DELETE FROM organizations WHERE id = $1", [ownOrg]);
+      // Spec-Change: docs/privacy/f12-consent-retention.md — detachment retains evidence.
       assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 0);
+      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE retained_company_id = $1 AND company_id IS NULL", [ownOrg])).rowCount, 2);
     } finally {
       await client.query("ROLLBACK");
     }
@@ -164,8 +178,6 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
   await withClient(async (client) => {
     const execute = client.query.bind(client);
     await execute("BEGIN");
-    await execute(migration);
-    await execute(attestationMigration);
 
     // Production helpers open their own clients and transactions. Keep their
     // real SQL on this connection, using savepoints for their transaction
@@ -491,7 +503,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
       if (pending) await pending;
       if (connected.includes(observer)) {
         await observer.query("BEGIN");
-        // Parent deletion is the append-only trigger's permitted cascade.
+        // Parent deletion detaches the live reference and retains the evidence in the clone.
         await observer.query("DELETE FROM organizations WHERE id = $1", [org]);
         await observer.query("DELETE FROM org_members WHERE user_id = $1", [user]);
         await observer.query("DELETE FROM profiles WHERE id = $1", [user]);
