@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -1009,6 +1010,67 @@ test("PLT-55 B136 queued while ON then OFF before either provider starts",async(
  assert.equal(emailRequests.length,0);assert.equal(line.calls.length,0);
  assert.equal((await db.query("SELECT suppression_reason FROM app.b136_rent_admissions WHERE id=$1",[admission.id])).rows[0].suppression_reason,"suppressed_by_preference");
 });
+
+// A preference change must preserve the evidence of earlier rent outcomes.
+for (const gate of ["patch", "email sweep", "LINE sweep"] as const)
+ for (const outcome of ["failed", "accepted", "unknown", "no_channel", "queued"] as const)
+  test(`PLT-55 AC11 ${gate} preserves rent history (${outcome})`, async () => {
+   await enableAll();
+   await setFlag("handoff_notifications_v3", {enabled:true,allowed_org_ids:[ORG_ID]});
+   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+   await db.query("DELETE FROM line_account_links WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+   await db.query("UPDATE contacts SET email=$2,locale='zh-TW' WHERE id=$1",
+    [rent.contact,outcome==="no_channel"?null:"synthetic@example.invalid"]);
+   rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+3
+    FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice])).rows[0].due_date;
+   const event=await schedule(-3);
+   const history=async()=> (await db.query(`SELECT a.suppression_reason AS admission_reason,a.email_planned,a.line_planned,
+    d.status,d.failure_code,d.provider_ref,d.suppression_reason AS attempt_reason
+    FROM app.b136_rent_admissions a LEFT JOIN app.b028_delivery_attempts d
+     ON d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id
+    WHERE a.org_id=$1 AND a.event_id=$2 AND a.contact_id=$3`,[ORG_ID,event,rent.contact])).rows[0];
+   const requests:DeliveryRequest[]=[];
+   const adapter:DeliveryAdapter={channel:"email",async deliver(req){
+    requests.push(req);
+    return outcome==="accepted"?{result:"accepted",providerRef:"synthetic"}:
+     {result:outcome==="unknown"?"unknown":"failed",failureCode:"synthetic_provider_failure"};
+   }};
+   const runEnv={...env,BRAND_V2:"true"};
+   if(outcome!=="queued"&&outcome!=="no_channel") {
+    await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv,origin:"https://example.invalid"});
+    assert.equal(requests.length,1);
+   }
+   const before=await history();
+   assert.ok(before);
+   assert.equal(before.status,outcome==="no_channel"?null:outcome);
+   assert.equal(before.admission_reason,null);
+   assert.equal(before.attempt_reason,null);
+   if(outcome==="failed"||outcome==="unknown") assert.equal(before.failure_code,"synthetic_provider_failure");
+   if(outcome==="accepted") assert.equal(before.provider_ref,"synthetic");
+   if(outcome==="no_channel") assert.equal(before.email_planned||before.line_planned,false);
+   const token=randomBytes(32).toString("hex");
+   await db.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",[rent.user,token]);
+   if(gate!=="patch") await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+    VALUES($1,'tenant',$2,$3,false)`,[ORG_ID,rent.contact,rent.user]);
+   await db.query("BEGIN");
+   try {
+    await asApiRole(db,"service_role");
+    if(gate==="patch") await db.query("SELECT app.b120_self_preferences_patch($1,$2,'tenant',false,NULL,$3)",[token,ORG_ID,randomUUID()]);
+    else if(gate==="email sweep") await db.query("SELECT * FROM app.b028_delivery_claim($1,'email',10,300)",[ORG_ID]);
+    else await db.query("SELECT * FROM app.b136_pending_line($1,$2,10)",[ORG_ID,at(-3).toISOString()]);
+    await db.query("COMMIT");
+   } catch(error) { await db.query("ROLLBACK"); throw error; }
+   const after=await history();
+   if(outcome==="queued") {
+    assert.equal(after.admission_reason,"suppressed_by_preference");
+    // Re-enable before the next worker: this occurrence must stay suppressed.
+    await db.query("UPDATE app.b120_handoff_preferences SET handoff_action=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+    await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv});
+    assert.deepEqual(await history(),{...before,admission_reason:"suppressed_by_preference",
+     status:"failed",attempt_reason:"suppressed_by_preference"});
+    assert.equal(requests.length,0);
+   } else assert.deepEqual(after,before);
+  });
 
 test("PLT-55 suppressed expiry skips a claim locked by a concurrent prepare", async () => {
  await enableAll();
