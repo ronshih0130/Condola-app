@@ -4,6 +4,8 @@ Privacy v2.1 §4.3 and draft v3 §4.3: a formed lease requires signed_at or full
 
 Legacy accepted-upload timestamps are deliberately left NULL. The historical consent acceptance timestamp, where present, is the existing upload evidence; otherwise the original creation timestamp is the compatibility fallback. Legacy unknown origin remains blocked even where signature evidence is missing.
 
+For a nonlegacy unlinked document, a recent accepted upload controls the 90-day deadline even when the creation date is old. If the document is subsequently linked to a formed fixed-term lease with known origin, the B-002 lease deadline applies. Terminating or cancelling an unformed lease preserves a preset end date or fills a missing date for lease bookkeeping. Its nonlegacy document still follows the accepted-upload clock.
+
 ## Later reconciliation (requires GO)
 
 1. Run the count-only audit under authorized read-only access; record aggregate reasons and counts.

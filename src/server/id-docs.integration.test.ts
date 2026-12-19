@@ -425,7 +425,16 @@ test("identity photos stay private, masked, audited, and are purged only after t
     [orphanId],
   );
   assert.equal(seven.rows[0].delete_after, expectedOrphan.rows[0].due);
-  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days', accepted_upload_at = now() - interval '400 days' WHERE id = $1`, [orphanId]);
+  // F06: simulate an old document with a freshly accepted photo revision.
+  // Recompute the deadline without aging the current accepted upload.
+  const revisedOrphan = await query<{ delete_after: string }>(
+    `UPDATE identity_documents
+        SET created_at = now() - interval '400 days', accepted_upload_at = accepted_upload_at
+      WHERE id = $1
+      RETURNING delete_after::text`,
+    [orphanId],
+  );
+  assert.equal(revisedOrphan.rows[0].delete_after, expectedOrphan.rows[0].due);
   await query(
     `UPDATE leases
         SET deposit_settled_at = now() - interval '400 days',
@@ -484,12 +493,13 @@ test("identity photos stay private, masked, audited, and are purged only after t
   );
   assert.equal(orphan.rows[0].deleted_at, null);
 
+  // The B-002 deadline for the linked document requires a formed lease.
   const linked = await query<{ id: string }>(
     `INSERT INTO leases (
-       org_id, property_id, unit_id, target_unit_id, target_room_id, status,
+       org_id, property_id, unit_id, target_unit_id, target_room_id, status, signed_at,
        start_date, end_date, currency, rent_amount_minor, deposit_amount_minor, created_by
      )
-     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'ended',
+     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'ended', now() - interval '40 days',
             current_date - 40, current_date - 10, currency, rent_amount_minor, 0, $2
        FROM leases WHERE id = $1
      RETURNING id::text`,
@@ -1429,23 +1439,22 @@ test("a missing display name watermarks the email local part", async () => {
 });
 
 test("terminating or cancelling a lease fills a null end date and leaves one that is already set", async () => {
-  const room = await query<{ property_id: string; unit_id: string; target_unit_id: string; target_room_id: string }>(
-    `SELECT property_id::text, unit_id::text, target_unit_id::text, target_room_id::text
+  const room = await query<{ property_id: string; unit_id: string }>(
+    `SELECT property_id::text, unit_id::text
        FROM leases
       WHERE org_id = $1
         AND target_room_id IS NOT NULL
-        AND target_room_id NOT IN (
-          SELECT open_lease.target_room_id
-            FROM leases open_lease
-           WHERE open_lease.status IN ('pending_signature', 'active')
-             AND open_lease.end_date IS NULL
-             AND open_lease.target_room_id IS NOT NULL
-        )
       LIMIT 1`,
     [ORG_ID],
   );
   const base = room.rows[0];
   assert.ok(base);
+  const freshRoom = await query<{ id: string }>(
+    `INSERT INTO rooms (org_id, unit_id, label)
+     VALUES ($1, $2, 'end-date-' || substr(gen_random_uuid()::text, 1, 8))
+     RETURNING id::text`,
+    [ORG_ID, base.unit_id],
+  );
   const taipei = async () => {
     const row = await query<{ day: string }>(`SELECT (timezone('Asia/Taipei', now()))::date::text AS day`);
     return row.rows[0].day;
@@ -1459,7 +1468,7 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
          $1, $2, $3, $4, $5, $6::lease_status, $7::esign_status, $8::date, $9::date, 'TWD', 1, 0, $10
        )
        RETURNING id::text, end_date::text`,
-      [ORG_ID, base.property_id, base.unit_id, base.target_unit_id, base.target_room_id, status, esign, start, end, USERS.admin],
+      [ORG_ID, base.property_id, base.unit_id, null, freshRoom.rows[0].id, status, esign, start, end, USERS.admin],
     );
     return row.rows[0];
   };
@@ -1520,8 +1529,21 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
   await query(`UPDATE leases SET terminated_on=$2::date WHERE id=$1`, [openDraft.id, today]);
   assert.equal((await due(openDoc)).delete_after, closed.rows[0].delete_after);
 
-  const keptEnd = "2027-04-01";
-  const preset = await insertLease("draft", "not_sent", "2026-01-01", keptEnd);
+  const futureEnd = await query<{ day: string }>(`SELECT ((timezone('Asia/Taipei', now()))::date + 100)::text AS day`);
+  const keptEnd = futureEnd.rows[0].day;
+  const unsignedPreset = await insertLease("draft", "not_sent", "2026-01-01", keptEnd);
+  const unsignedDoc = await save(unsignedPreset.id, "UN12SG78");
+  const unsignedBeforeClose = await due(unsignedDoc);
+  assert.equal(unsignedBeforeClose.delete_after, unsignedBeforeClose.upload);
+  const unsignedClosed = await query<{ end_date: string }>(
+    `UPDATE leases SET status = 'terminated' WHERE id = $1 RETURNING end_date::text`,
+    [unsignedPreset.id],
+  );
+  assert.equal(unsignedClosed.rows[0].end_date, keptEnd);
+  assert.equal((await due(unsignedDoc)).delete_after, unsignedBeforeClose.upload);
+
+  // A formed fixed-term lease keeps the B-002 contractual-end clock on close.
+  const preset = await insertLease("active", "fully_signed", "2026-01-01", keptEnd);
   assert.equal(preset.end_date, keptEnd);
   const presetDoc = await save(preset.id, "PR12ES78");
   await query(`UPDATE leases SET status = 'terminated' WHERE id = $1`, [preset.id]);
@@ -1562,15 +1584,6 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
 
   const stillOpen = await insertLease("draft", "not_sent", "2021-01-01", null);
   assert.equal(stillOpen.end_date, null);
-  const freshRoom = await query<{ id: string }>(
-    `INSERT INTO rooms (org_id, unit_id, label)
-     SELECT $1, unit_id, 'end-date-' || substr(gen_random_uuid()::text, 1, 8)
-       FROM leases
-      WHERE org_id = $1 AND target_room_id IS NOT NULL
-      LIMIT 1
-     RETURNING id::text`,
-    [ORG_ID],
-  );
   const activeStart = await query<{ day: string }>(`SELECT (current_date + 2000)::text AS day`);
   const active = await query<{ end_date: string | null }>(
     `INSERT INTO leases (
