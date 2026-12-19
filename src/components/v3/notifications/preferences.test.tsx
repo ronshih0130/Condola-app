@@ -42,7 +42,9 @@ test("PLT-55 AC11 failed PATCH rolls back the displayed pair", async () => {
 test("PLT-55 AC12 vendor consent sheet uses the approved company-specific copy", () => {
   const html = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="vendor" prefs={prefs}
     channels={{ ...channels, line: "notAgreed" }} consentOpen />);
-  for (const value of ["未同意", "同意接收", "用 LINE 接收通知", "我同意透過 LINE 接收測試公司的服務通知。", "同意並開啟", "取消"])
+  const copy = notificationSwitchCopy("zh-TW");
+  // Spec-Change: PLT-55-AC12 — verify the i18n lane and the company interpolation.
+  for (const value of [copy.notAgreed, copy.agree, copy.consentTitle, copy.consentBody.replace("{company}", channels.company), copy.consentConfirm, copy.cancel])
     assert.ok(html.includes(value));
   assert.match(html, /<dialog/);
 });
@@ -64,7 +66,7 @@ test("PLT-55 AC10 approved EN copy renders with locale parity", () => {
   assert.match(html, /Not set/);
 });
 
-test("PLT-55 AC12 failed LINE consent shows one error inside the sheet", () => {
+test("PLT-55 AC12 failed channel consent shows one error inside the sheet", () => {
   const html = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="vendor" prefs={prefs}
     channels={{ ...channels, line: "notAgreed" }} consentOpen failed />);
   assert.equal(html.split("沒有存成功，請再試一次。").length - 1, 1);

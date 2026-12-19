@@ -2,21 +2,26 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { notificationSwitchCopy } from "../../../i18n/lanes/brand-v3-notification-switch";
 import { PreferenceCard, NotificationPreferencesPanel, savePreference, type Channels } from "./preferences";
 
+const copy = notificationSwitchCopy("zh-TW");
 const prefs = { handoffAction: false, handoffResult: true };
 const channels: Channels = { email: null, phone: null, company: "測試公司", line: "unlinked", friendId: "@synthetic", orgId: "synthetic" };
 
 test("PLT-55 G-LOAD: five skeleton rows and no interactive switches or loading text", () => {
   const html = renderToStaticMarkup(<NotificationPreferencesPanel locale="zh-TW" persona="owner" orgId="synthetic" />);
   assert.match(html, /aria-busy="true"/);
-  assert.equal((html.match(/class="v3k-skel-row"/g) ?? []).length, 5);
-  assert.doesNotMatch(html, /role="switch"|<button|載入中|LINE／Email 通知|App 裡的鈴鐺/);
+  // Spec-Change: PLT-55 G-LOAD — page-owned skeleton markup and lane copy.
+  assert.equal((html.match(/class="v3-self-skeleton-row"/g) ?? []).length, 5);
+  assert.doesNotMatch(html, /role="switch"|<button|載入中/);
+  assert.doesNotMatch(html.replace(/<[^>]+>/g, ""), /\S/, "loading has no visible copy");
 });
 
 test("PLT-55 initial read failure: title, retry and bell line stay inside the card", () => {
   const html = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="owner" prefs={null} channels={null} retry={() => {}} />);
-  assert.match(html, /<section[^>]*data-testid="self-notify"[^>]*>.*LINE／Email 通知.*目前無法載入，請再試一次。.*<button[^>]*v3k-btn-text[^>]*>再試一次<\/button>.*App 裡的鈴鐺照樣會有。.*<\/section>/);
+  // Spec-Change: PLT-55 read failure — keep the same ordered content within the page-owned card.
+  assert.match(html, new RegExp(`<section[^>]*data-testid="self-notify"[^>]*>.*${copy.title}.*${copy.readFailed}.*<button[^>]*v3-self-action[^>]*>${copy.retry}</button>.*${copy.footer}.*</section>`));
   assert.doesNotMatch(html, /role="switch"|<dl/);
   const en = renderToStaticMarkup(<PreferenceCard locale="en" persona="owner" prefs={null} channels={channels} />);
   assert.match(en, /We couldn&#x27;t load this\. Please try again\./);
@@ -43,7 +48,7 @@ test("PLT-55 AC11 failed save after channel read failure: revert and show approv
   assert.match(html, /That didn&#x27;t save\. Please try again\./);
 });
 
-test("PLT-55 AC10 owner missing Email and mobile have no setup action; LINE destinations stay", () => {
+test("PLT-55 AC10 owner missing Email and mobile have no setup action; messaging destinations stay", () => {
   for (const line of ["unlinked", "notFriend"] as const) {
     const html = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="owner" prefs={prefs} channels={{ ...channels, line }} />);
     assert.match(html, /<dt>Email<\/dt><dd data-tone="mute">未設定<\/dd>/);

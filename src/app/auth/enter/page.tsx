@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { resolveEntryLocation } from "@/server/consent-gate";
+import { resolveEntryLocationForNotifications } from "@/server/notification-entry-location";
 import { readSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -12,5 +12,5 @@ export const dynamic = "force-dynamic";
 export default async function EnterPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   const params = await searchParams;
   const session = await readSession();
-  redirect(await resolveEntryLocation(params.next ?? null, session));
+  redirect(await resolveEntryLocationForNotifications(params.next ?? null, session));
 }

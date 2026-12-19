@@ -4,9 +4,6 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { notificationSwitchCopy } from "../../../i18n/lanes/brand-v3-notification-switch";
 import type { NotificationPreferences } from "../../../server/notification-preferences";
-import { Card } from "../kit/card";
-import { Button } from "../kit/button";
-import { Skeleton, SkeletonRegion } from "../kit/skeleton";
 import { NotificationSwitch } from "../m/settings/notify";
 
 export type Persona = "tenant" | "owner" | "vendor";
@@ -29,6 +26,16 @@ export async function savePreference(saved: NotificationPreferences, field: keyo
   catch { return { prefs: saved, failed: true }; }
 }
 
+function PreferenceSkeleton({ rows }: { rows: number }) {
+  return <div aria-busy="true">
+    <div className="v3-self-skeleton" aria-hidden="true">
+      {Array.from({ length: rows }, (_, row) => <div key={row} className="v3-self-skeleton-row">
+        <span /><span />
+      </div>)}
+    </div>
+  </div>;
+}
+
 export function PreferenceCard({ locale, persona, prefs, channels, busy = false, failed = false, toggle, agree, consentOpen = false, openConsent, closeConsent, retry }: {
   locale: Locale; persona: Persona; prefs: NotificationPreferences | null | undefined; channels: Channels | null | undefined;
   busy?: boolean; failed?: boolean; toggle?: (field: keyof NotificationPreferences) => void;
@@ -44,22 +51,20 @@ export function PreferenceCard({ locale, persona, prefs, channels, busy = false,
   const account = persona === "tenant" ? "/t/account" : persona === "vendor" ? "/vendor-account/account" : undefined;
   const lineHref = channels?.orgId ? `/${persona === "tenant" ? "t" : persona === "owner" ? "o" : "v"}/liff?org=${encodeURIComponent(channels.orgId)}` : undefined;
   const rows = channels ? [
-    { label: c.email, value: channels.email ?? c.unset, action: !channels.email && account ? <Button variant="text" href={account}>{c.setup}</Button> : null },
-    { label: c.line, value: c[channels.line], action: channels.line === "notAgreed" ? <Button variant="text" onClick={openConsent}>{c.agree}</Button>
-      : channels.line === "notFriend" && channels.friendId && /^@[a-zA-Z0-9_-]+$/.test(channels.friendId) ? <Button variant="text" href={`https://line.me/R/ti/p/${encodeURIComponent(channels.friendId)}`}>{c.addFriend}</Button>
-      : channels.line === "unlinked" && lineHref ? <Button variant="text" href={lineHref}>{c.link}</Button> : null },
-    { label: c.mobile, value: channels.phone ?? c.unset, action: !channels.phone && account ? <Button variant="text" href={account}>{c.setup}</Button> : null },
+    { label: c.email, value: channels.email ?? c.unset, action: !channels.email && account ? <a className="v3-self-action" href={account}>{c.setup}</a> : null },
+    { label: c.line, value: c[channels.line], action: channels.line === "notAgreed" ? <button type="button" className="v3-self-action" onClick={openConsent}>{c.agree}</button>
+      : channels.line === "notFriend" && channels.friendId && /^@[a-zA-Z0-9_-]+$/.test(channels.friendId) ? <a className="v3-self-action" href={`https://line.me/R/ti/p/${encodeURIComponent(channels.friendId)}`}>{c.addFriend}</a>
+      : channels.line === "unlinked" && lineHref ? <a className="v3-self-action" href={lineHref}>{c.link}</a> : null },
+    { label: c.mobile, value: channels.phone ?? c.unset, action: !channels.phone && account ? <a className="v3-self-action" href={account}>{c.setup}</a> : null },
   ] : [];
   const readError = <div>
     <p role="alert" className="v3-notify-error">{c.readFailed}</p>
-    <Button variant="text" onClick={retry}>{c.retry}</Button>
+    <button type="button" className="v3-self-action" onClick={retry}>{c.retry}</button>
   </div>;
-  return <Card title={prefs === undefined ? undefined : c.title} className="v3-self-notify" data-testid="self-notify">
-    {prefs === undefined ? <SkeletonRegion>
-      <Skeleton kind="rows" rows={3} columns={2} />
-      <Skeleton kind="rows" rows={2} columns={2} />
-    </SkeletonRegion> : prefs === null ? readError : <>
-      {channels === undefined ? <SkeletonRegion><Skeleton kind="rows" rows={3} columns={2} /></SkeletonRegion>
+  return <section className="v3-self-notify" data-testid="self-notify" aria-labelledby={prefs === undefined ? undefined : `${id}-title`}>
+    {prefs !== undefined && <h2 id={`${id}-title`}>{c.title}</h2>}
+    {prefs === undefined ? <PreferenceSkeleton rows={5} /> : prefs === null ? readError : <>
+      {channels === undefined ? <PreferenceSkeleton rows={3} />
         : channels === null ? readError : <dl className="v3-self-channels">
         {rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd data-tone="mute">{row.value}{row.action}</dd></div>)}
       </dl>}
@@ -74,15 +79,15 @@ export function PreferenceCard({ locale, persona, prefs, channels, busy = false,
     </>}
     {prefs !== undefined && <p className="v3-notify-foot">{c.footer}</p>}
     {failed && !consentOpen && <p role="alert" className="v3-notify-error">{c.saveFailed}</p>}
-    {persona === "vendor" && channels && prefs && <dialog ref={sheet} className="v-token-sheet v3-self-consent" aria-labelledby={`${id}-consent`}
+    {persona === "vendor" && channels && prefs && <dialog ref={sheet} className="v3-self-consent" aria-labelledby={`${id}-consent`}
       onCancel={event => { event.preventDefault(); if (!busy) closeConsent?.(); }}>
       <h2 id={`${id}-consent`}>{c.consentTitle}</h2>
       <p>{c.consentBody.replace("{company}", channels.company)}</p>
       {failed && consentOpen && <p role="alert" className="v3-notify-error">{c.saveFailed}</p>}
-      <Button block busy={busy} onClick={agree}>{c.consentConfirm}</Button>
-      <Button block variant="text" disabled={busy} onClick={closeConsent}>{c.cancel}</Button>
+      <button type="button" className="v3-self-action v3-self-confirm" aria-busy={busy || undefined} onClick={busy ? undefined : agree}>{c.consentConfirm}</button>
+      <button type="button" className="v3-self-action" aria-disabled={busy || undefined} onClick={busy ? undefined : closeConsent}>{c.cancel}</button>
     </dialog>}
-  </Card>;
+  </section>;
 }
 
 export function NotificationPreferencesPanel({ locale, persona, orgId }: { locale: Locale; persona: Persona; orgId: string }) {
@@ -134,7 +139,7 @@ export function NotificationPreferencesPanel({ locale, persona, orgId }: { local
     catch { setFailed(true); }
     finally { setBusy(false); lock.current = false; }
   }
-  return <><link rel="stylesheet" href="/brand/v3/components.css" /><link rel="stylesheet" href="/brand/v3/settings-notify.css" /><link rel="stylesheet" href="/brand/v3/notification-switch.css" />
+  return <><link rel="stylesheet" href="/brand/v3/notification-switch.css" />
     <PreferenceCard {...{ locale, persona, prefs, channels, busy, failed, toggle, agree, consentOpen, retry }}
       openConsent={() => { setFailed(false); setConsentOpen(true); }} closeConsent={() => { setFailed(false); setConsentOpen(false); }} /></>;
 }

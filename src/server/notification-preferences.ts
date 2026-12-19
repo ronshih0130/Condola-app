@@ -76,7 +76,8 @@ export async function notificationPreferenceRequest(request: Request, method: "G
   if (method === "PATCH" && request.headers.get("origin") !== new URL(request.url).origin) return empty(404);
   try {
     const identity = await deps.admit(request).catch(() => null);
-    if (!identity || !matchesNotificationPage(request, identity)) return empty(404);
+    if (!identity) return empty(404);
+    if (!matchesNotificationPage(request, identity)) return empty(404);
     if (method === "GET") return Response.json(await deps.read(identity), { headers });
     if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return empty(415);
     const body = await readCappedJson(request);

@@ -9,8 +9,9 @@ async function channels(request: Request, agree: boolean) {
     return new Response(null, { status: 404, headers });
   try {
     const identity = await admitNotificationPreferences(request).catch(() => null);
-    if (!identity || !matchesNotificationPage(request, identity) || (agree && identity.persona !== "vendor"))
+    if (!identity || (agree && identity.persona !== "vendor"))
       return new Response(null, { status: 404, headers });
+    if (!matchesNotificationPage(request, identity)) return new Response(null, { status: 404, headers });
     const data = await svc(null, async c => (await c.query(
       "SELECT app.b120_self_channels($1,$2,$3,$4) AS channels",
       [identity.hash, identity.orgId, identity.persona, agree])).rows[0].channels);

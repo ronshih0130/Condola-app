@@ -165,11 +165,11 @@ test("ON: exact token job only; existing photo, report and appointment forms sur
   assert.doesNotMatch(html, /legacy-notifications|line-entry|href="\/login|Other job|History job/);
 });
 
-test("ON token page: no bell and 通知 opens V-TOKEN-TABS whatever the legacy admission (VEN-16-AC6)", async () => {
+test("ON token page: no header bell and 通知 links to the token notifications page (VEN-16-AC6 / PLT-55-AC13)", async () => {
   // Spec-Change: hub 07-brand/brand-3.0-1113/stories.md § Round 10 batch 2 (VEN-16-AC6, Q33) and Grill 5 = A
-  // (10-product/workbench-four-party-1112/screens.md:107): a single-job token has no notification page, so the
-  // 3.0 token page shows no bell and its 通知 tab opens V-TOKEN-TABS like the other two. The legacy (OFF) page keeps
-  // its notification entry exactly as before.
+  // (10-product/workbench-four-party-1112/screens.md:107): the header has no bell.
+  // Spec-Change: PLT-55-AC13, CoS 12/19 (66c704db): the notification tab opens the token page;
+  // the other two tabs retain their sheet, and the legacy entry stays as before.
   for (const admission of ["enabled", "busy", "disabled", "denied"] as const) {
     for (const fixture of [job, ...[false, true].flatMap(sharingApproved =>
       (["write", "read_only"] as const).map(capability => ({ ...job, vendorLink: { capability, sharingApproved, typeFields: [] } })))]) {
@@ -178,8 +178,10 @@ test("ON token page: no bell and 通知 opens V-TOKEN-TABS whatever the legacy a
       const legacyHref = legacy.match(/data-testid="notification-center-entry" href="([^"]+)"/)?.[1];
       if ((!fixture.vendorLink || fixture.vendorLink.sharingApproved) && (admission === "enabled" || admission === "busy")) assert.equal(legacyHref, `/v/${encodeURIComponent(token)}/notifications`);
       else assert.equal(legacyHref, undefined);
-      assert.doesNotMatch(html, /class="v-token-bell"|href="[^"]*\/notifications"/);
-      assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3);
+      assert.doesNotMatch(html, /class="v-token-bell"/);
+      assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 2);
+      assert.equal(html.split(`href="/v/${encodeURIComponent(token)}/notifications"`).length, 2);
+      assert.match(html, /<nav class="v-token-tabs"[^>]*>.*<a href="[^"]*\/notifications">.*<span>通知<\/span><\/a><\/nav>/);
     }
   }
 });
@@ -303,19 +305,23 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
     let actual = file === "src/server/vendor-repair.ts" ? withoutPlt55Pr3(withoutReopenDispatchClock(source(file))) : source(file);
-    // Spec-Change: PLT-55-AC13, CoS 12/19. Only the gated prompt may differ from the legacy token list.
-    if (file === "src/app/v/[token]/notifications/page.tsx") {
-      for (const addition of [
-        '\nimport { vendorTokenBrand } from "@/server/vendor-token-brand";\nimport { VendorTokenShell } from "@/components/v3/vendor/token-shell";\nimport { TokenNotificationSignIn } from "@/components/v3/notifications/preferences";\n',
-        '  const brand = await vendorTokenBrand(token, false, true);\n  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly\n    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;\n',
-      ]) {
-        assert.equal(actual.split(addition).length, 2);
-        actual = actual.replace(addition, "");
-      }
-    }
+    actual = withoutPlt55Pr4(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
   }
 });
+
+// Spec-Change: PLT-55-AC13, CoS 12/19. Strip only the gated token prompt additions.
+function withoutPlt55Pr4(file: string, text: string) {
+  if (file !== "src/app/v/[token]/notifications/page.tsx") return text;
+  for (const addition of [
+    '\nimport { vendorTokenBrand } from "@/server/vendor-token-brand";\nimport { VendorTokenShell } from "@/components/v3/vendor/token-shell";\nimport { TokenNotificationSignIn } from "@/components/v3/notifications/preferences";\n',
+    '  const brand = await vendorTokenBrand(token, false, true);\n  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly\n    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;\n',
+  ]) {
+    assert.equal(text.split(addition).length, 2, addition);
+    text = text.replace(addition, "");
+  }
+  return text;
+}
 
 function withoutReopenDispatchClock(text: string) {
   for (const [from, to] of [
@@ -412,7 +418,9 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
   assert.match(html, /data-testid="vendor-case" data-stage="accept">Property A\|Company A</);
   for (const marker of ["vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete", "vendor-photo", "existing-error"]) assert.ok(!html.includes(marker), marker);
   assert.doesNotMatch(html, /v-token-warning|>回報進度</);
-  assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3, "V-TOKEN-TABS stay");
+  // Spec-Change: PLT-55-AC13 — case view retains all three tabs; 通知 is a link.
+  assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 2, "workbench and collection sheets stay");
+  assert.match(html, /<nav class="v-token-tabs"[^>]*>.*<a href="[^"]*\/notifications">.*<span>通知<\/span><\/a><\/nav>/);
   const unavailable = await page(pageSource, { enabled: true, job: shared, vendorCase: { state: "unavailable" } }).html();
   assert.match(unavailable, /data-stage="unavailable"/);
   const legacy = page(pageSource, { enabled: true, vendorCase: { state: "ready", value } });

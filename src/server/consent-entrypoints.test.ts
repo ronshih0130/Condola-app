@@ -291,6 +291,9 @@ function guarded(body: ts.Node, route: boolean, label: string, typeChecker = che
     assert.match(admission.body.getText(), /if \(vendor.state !== "on"\) return null/);
     const implementation = target.body.getText();
     assert.match(implementation, /const identity = await deps.admit\(request\).catch\(\(\) => null\);\s*if \(!identity\) return empty\(404\)/);
+    assert.match(implementation, /if \(!matchesNotificationPage\(request, identity\)\) return empty\(404\)/);
+    assert.ok(implementation.indexOf("matchesNotificationPage") < implementation.indexOf("await deps.read"));
+    assert.ok(implementation.indexOf("matchesNotificationPage") < implementation.indexOf("await readCappedJson"));
     assert.ok(implementation.indexOf("await deps.admit") < implementation.indexOf("await deps.read"));
     assert.ok(implementation.indexOf("await deps.admit") < implementation.indexOf("await readCappedJson"));
     assert.ok(implementation.indexOf("await deps.admit") < implementation.indexOf("await deps.patch"));
@@ -315,6 +318,8 @@ function guarded(body: ts.Node, route: boolean, label: string, typeChecker = che
     const implementation = target.body.getText();
     assert.match(implementation, /const identity = await admitNotificationPreferences\(request\)\.catch\(\(\) => null\);/);
     assert.match(implementation, /if \(!identity \|\| \(agree && identity.persona !== "vendor"\)\)\s*return new Response\(null, \{ status: 404, headers \}\)/);
+    assert.match(implementation, /if \(!matchesNotificationPage\(request, identity\)\) return new Response\(null, \{ status: 404, headers \}\)/);
+    assert.ok(implementation.indexOf("matchesNotificationPage") < implementation.indexOf("await svc"));
     assert.ok(implementation.indexOf("await admitNotificationPreferences") < implementation.indexOf("await svc"));
     return;
   }
