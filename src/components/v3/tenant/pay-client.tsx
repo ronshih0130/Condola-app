@@ -18,37 +18,49 @@ export function PayCopyButton({ value, label }: { value: string; label: string }
 type Values = { amount: string; paidOn: string; last5: string; note: string };
 type Labels = { amount: string; max: string; paidOn: string; last5: string; required: string; lastUsed: string; note: string; notePlaceholder: string; submit: string; saving: string; cancel: string; retry: string; errorItem: string };
 
-/**
- * Per-tab draft of the report form (TEN-53-AC6 「失敗保留內容」). Bound to the signed-in tenant, the org and the lease, in
- * both the key and the payload; only the four form values are stored. Written on send, read back once after a failed
- * send, removed after that, and swept whenever 繳款 renders (so after a successful send) or another account's form opens.
- * There is no client sign-out hook (sign-out is a plain form post), so the sweep is what clears a previous account's draft.
+/** F22 / TEN-53-AC6: recover amount and date after a failed send within this tab.
+ * Account digits and free text must be re-entered. Legacy drafts are invalid.
+ * B-117 edit drafts are additionally bound to the report they edit.
  */
-/** B-117: an edit (修改) form's draft is also bound to the report it edits (reportId), so it never restores elsewhere. */
 export type DraftOwner = { userId: string; orgId: string; leaseId: string; reportId?: string };
 const DRAFT_PREFIX = "condola:b090-report:";
+export const REPORT_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+type DraftValues = Pick<Values, "amount" | "paidOn">;
 export const reportDraftKey = (o: DraftOwner) => `${DRAFT_PREFIX}${o.userId}:${o.orgId}:${o.leaseId}${o.reportId ? `:edit:${o.reportId}` : ""}`;
-export function writeDraft(o: DraftOwner, values: Values): string {
-  return JSON.stringify({ v: 1, userId: o.userId, orgId: o.orgId, leaseId: o.leaseId, ...(o.reportId ? { reportId: o.reportId } : {}),
-    values: { amount: values.amount, paidOn: values.paidOn, last5: values.last5, note: values.note } });
+export function writeDraft(o: DraftOwner, values: Values, now = Date.now()): string {
+  return JSON.stringify({ v: 2, userId: o.userId, orgId: o.orgId, leaseId: o.leaseId, ...(o.reportId ? { reportId: o.reportId } : {}),
+    expiresAt: now + REPORT_DRAFT_TTL_MS, values: { amount: values.amount, paidOn: values.paidOn } });
 }
-export function readDraft(raw: string | null, o: DraftOwner): Values | null {
+export function readDraft(raw: string | null, o: DraftOwner, now = Date.now()): DraftValues | null {
   if (!raw) return null;
   try {
-    const d = JSON.parse(raw) as { v?: unknown; userId?: unknown; orgId?: unknown; leaseId?: unknown; reportId?: unknown; values?: Record<string, unknown> };
-    if (d.v !== 1 || d.userId !== o.userId || d.orgId !== o.orgId || d.leaseId !== o.leaseId || (d.reportId ?? undefined) !== o.reportId
+    const d = JSON.parse(raw) as { v?: unknown; userId?: unknown; orgId?: unknown; leaseId?: unknown; reportId?: unknown; expiresAt?: unknown; values?: Record<string, unknown> };
+    if (d.v !== 2 || d.userId !== o.userId || d.orgId !== o.orgId || d.leaseId !== o.leaseId || (d.reportId ?? undefined) !== o.reportId
+      || typeof d.expiresAt !== "number" || !Number.isFinite(d.expiresAt) || d.expiresAt <= now || d.expiresAt > now + REPORT_DRAFT_TTL_MS
       || !d.values || typeof d.values !== "object") return null;
-    const keys = ["amount", "paidOn", "last5", "note"] as const;
-    if (!keys.every(k => typeof d.values![k] === "string" && (d.values![k] as string).length <= 500)) return null;
-    const v = d.values as Values;
-    return { amount: v.amount, paidOn: v.paidOn, last5: v.last5, note: v.note };
+    const { amount, paidOn } = d.values;
+    if (typeof amount !== "string" || amount.length > 500 || typeof paidOn !== "string" || paidOn.length > 500) return null;
+    return { amount, paidOn };
   } catch { return null; }
 }
 /** Removes every report draft in this tab except `keep` (the current owner's key, when one is about to be read). */
-export function sweepDrafts(storage: Pick<Storage, "length" | "key" | "removeItem">, keep: string | null) {
+export function sweepDrafts(storage: Pick<Storage, "length" | "key" | "removeItem">, keep: string | null, accountPrefix?: string) {
   const keys: string[] = [];
-  for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k?.startsWith(DRAFT_PREFIX) && k !== keep) keys.push(k); }
+  for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k?.startsWith(DRAFT_PREFIX) && k !== keep && !(accountPrefix && k.startsWith(accountPrefix))) keys.push(k); }
   for (const k of keys) storage.removeItem(k);
+}
+
+/** Consume once, including invalid or expired drafts. */
+export function consumeDraft(storage: Storage, owner: DraftOwner, now = Date.now()) {
+  const key = reportDraftKey(owner);
+  sweepDrafts(storage, key);
+  const raw = storage.getItem(key);
+  storage.removeItem(key);
+  return readDraft(raw, owner, now);
+}
+
+export function saveReportDraft(owner: DraftOwner, values: Values) {
+  sessionStorage.setItem(reportDraftKey(owner), writeDraft(owner, values));
 }
 
 /** 繳款 (RT-PAY) renders this: no form is open, so no draft is needed (covers the redirect after a successful send). */
@@ -110,12 +122,10 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
   // Mount: sweep other drafts, read this owner's draft once, restore it only after a failed send, then announce the
   // server's refusal (field or form) and focus its field.
   useEffect(() => {
-    const me = { userId, orgId, leaseId, reportId }, key = reportDraftKey(me);
+    const me = { userId, orgId, leaseId, reportId };
     try {
-      sweepDrafts(sessionStorage, key);
-      const draft = readDraft(sessionStorage.getItem(key), me);
-      sessionStorage.removeItem(key);
-      if (serverError && draft) setValues(draft);
+      const draft = consumeDraft(sessionStorage, me);
+      if (serverError && draft) setValues({ ...draft, last5: "", note: "" });
     } catch { /* storage blocked: the prefilled values stay */ }
     if (serverError) {
       const n = errorNotice(serverError.field ? { [serverError.field]: serverError.message } : {}, labels, serverError.field ? null : serverError.message);
@@ -153,7 +163,7 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
     setProblems({});
     setAnnounced("");
     setSending(true);
-    try { sessionStorage.setItem(reportDraftKey(owner), writeDraft(owner, values)); } catch { /* no draft: values still go to the server */ }
+    try { saveReportDraft(owner, values); } catch { /* no draft: values still go to the server */ }
   }
   const minor = parseAmountMinor(values.amount, currency);
   const err = (f: ReportField) => problems[f] ? <small className="t-pay-err" id={`report-${f}-err`}>{problems[f]}</small> : null;
