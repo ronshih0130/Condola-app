@@ -35,10 +35,13 @@ BEGIN
     RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501';
   END IF;
   IF v_previous IS DISTINCT FROM to_jsonb(p_enabled) THEN
+    PERFORM set_config('app.qr_applicant_retention_instruction',
+      jsonb_build_object('org_id', p_org, 'enabled', p_enabled)::text, true);
     UPDATE public.organizations
     SET settings = jsonb_set(settings, '{qr_applicant_retention_enabled}', to_jsonb(p_enabled), true)
     WHERE id = p_org AND jsonb_typeof(settings) = 'object';
     IF NOT FOUND THEN RAISE EXCEPTION 'invalid organization settings' USING ERRCODE = '22023'; END IF;
+    PERFORM set_config('app.qr_applicant_retention_instruction', '', true);
     INSERT INTO public.audit_log(org_id, actor_user_id, actor_role, table_name, row_id, action, event_type, old_row, new_row)
     VALUES (p_org, v_actor, 'admin', 'organizations', p_org::text, 'update', 'qr_applicant_retention_instruction_changed',
       jsonb_build_object('qr_applicant_retention_enabled', coalesce(v_previous, 'false'::jsonb)),
@@ -51,16 +54,19 @@ $$;
 REVOKE ALL ON FUNCTION app.set_qr_applicant_retention(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.set_qr_applicant_retention(uuid, uuid, boolean) TO service_role;
 
--- Invoker trigger: the audited gateway executes as its owner. Ordinary app
--- roles cannot bypass it with a direct UPDATE or an INSERT containing the key.
+-- Invoker trigger: only the exact write marked by the audited command is
+-- allowed. The owner check also prevents callers from forging a custom GUC.
 CREATE FUNCTION app.applicant_retention_protect_setting() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_previous jsonb;
 BEGIN
   IF TG_OP = 'UPDATE' THEN v_previous := OLD.settings->'qr_applicant_retention_enabled'; END IF;
   IF NEW.settings->'qr_applicant_retention_enabled' IS DISTINCT FROM v_previous
-    AND current_user <> pg_get_userbyid((SELECT proowner FROM pg_proc
-      WHERE oid = 'app.set_qr_applicant_retention(uuid,uuid,boolean)'::regprocedure)) THEN
+    AND (TG_OP <> 'UPDATE'
+      OR current_user <> pg_get_userbyid((SELECT proowner FROM pg_proc
+        WHERE oid = 'app.set_qr_applicant_retention(uuid,uuid,boolean)'::regprocedure))
+      OR current_setting('app.qr_applicant_retention_instruction', true) IS DISTINCT FROM
+        jsonb_build_object('org_id', NEW.id, 'enabled', NEW.settings->'qr_applicant_retention_enabled')::text) THEN
     RAISE EXCEPTION 'applicant retention instruction requires audited admin command' USING ERRCODE = '42501';
   END IF;
   RETURN NEW;
@@ -82,6 +88,135 @@ COMMENT ON COLUMN public.pricing_apply_requests.last_correspondence_at IS
 COMMENT ON COLUMN app.b005_unit_qr_applicants.last_correspondence_at IS
   'Latest actual applicant submission or correspondence; NULL means legacy fallback.';
 
+-- Audit only the correspondence clock, without copying submitted PII or
+-- message bodies into permanent audit evidence. The trigger also covers the
+-- automatic message/status writers and no-op retries do not add audit rows.
+CREATE FUNCTION app.applicant_retention_audit_correspondence() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  INSERT INTO public.audit_log(org_id, actor_user_id, actor_role, table_name, row_id, action, event_type, old_row, new_row, changed_cols)
+  VALUES (NEW.org_id, auth.uid(), coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), current_user::text),
+    TG_TABLE_NAME, NEW.id::text, 'update', 'applicant_correspondence_recorded',
+    jsonb_build_object('last_correspondence_at', OLD.last_correspondence_at),
+    jsonb_build_object('last_correspondence_at', NEW.last_correspondence_at), ARRAY['last_correspondence_at']);
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION app.applicant_retention_audit_correspondence() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER applicant_retention_audit_qr_correspondence AFTER UPDATE ON app.b005_unit_qr_applicants
+FOR EACH ROW WHEN (OLD.last_correspondence_at IS DISTINCT FROM NEW.last_correspondence_at)
+EXECUTE FUNCTION app.applicant_retention_audit_correspondence();
+CREATE TRIGGER applicant_retention_audit_plan_correspondence AFTER UPDATE ON public.pricing_apply_requests
+FOR EACH ROW WHEN (OLD.last_correspondence_at IS DISTINCT FROM NEW.last_correspondence_at)
+EXECUTE FUNCTION app.applicant_retention_audit_correspondence();
+
+-- Trusted service maintenance records an actual exchange against exactly one
+-- applicant in the pinned live organization. The unscoped platform queue is
+-- distinct: NULL org is allowed only for an org-less website plan request.
+CREATE FUNCTION app.applicant_record_correspondence(
+  p_org uuid, p_source text, p_application uuid, p_corresponded_at timestamptz
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '3s' AS $$
+DECLARE
+  v_created timestamptz;
+  v_previous timestamptz;
+BEGIN
+  IF p_source IS NULL OR p_source NOT IN ('qr', 'plan') OR p_application IS NULL
+    OR p_corresponded_at IS NULL OR NOT isfinite(p_corresponded_at)
+    OR p_corresponded_at > clock_timestamp()
+  THEN
+    RAISE EXCEPTION 'invalid applicant correspondence' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_org IS NULL THEN
+    IF p_source <> 'plan' OR nullif(current_setting('app.active_org_id', true), '') IS NOT NULL
+      OR coalesce(nullif(current_setting('app.env', true), ''), 'live') <> 'live'
+    THEN
+      RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501';
+    END IF;
+  ELSE
+    PERFORM app.b011_scope(p_org, p_org, 'live');
+  END IF;
+
+  IF p_source = 'qr' THEN
+    SELECT a.created_at, a.last_correspondence_at INTO v_created, v_previous
+    FROM app.b005_unit_qr_applicants a WHERE a.org_id = p_org AND a.id = p_application FOR UPDATE;
+  ELSE
+    SELECT p.created_at, p.last_correspondence_at INTO v_created, v_previous
+    FROM public.pricing_apply_requests p
+    WHERE p.org_id IS NOT DISTINCT FROM p_org AND p.id = p_application FOR UPDATE;
+  END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501'; END IF;
+  IF p_corresponded_at < v_created THEN
+    RAISE EXCEPTION 'invalid applicant correspondence' USING ERRCODE = '22023';
+  END IF;
+  IF v_previous IS NOT NULL AND p_corresponded_at <= v_previous THEN RETURN; END IF;
+
+  -- The table's clock-change trigger writes the audit in the same transaction.
+  IF p_source = 'qr' THEN
+    UPDATE app.b005_unit_qr_applicants SET last_correspondence_at = p_corresponded_at
+    WHERE org_id = p_org AND id = p_application;
+  ELSE
+    UPDATE public.pricing_apply_requests SET last_correspondence_at = p_corresponded_at
+    WHERE org_id IS NOT DISTINCT FROM p_org AND id = p_application;
+  END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION app.applicant_record_correspondence(uuid, text, uuid, timestamptz) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.applicant_record_correspondence(uuid, text, uuid, timestamptz) TO service_role;
+
+-- The existing plan queue's contacted state records an actual exchange.
+-- A transition can supply its historical correspondence time explicitly; an
+-- ordinary transition uses the time of contact. Other edits do not advance it.
+CREATE FUNCTION app.applicant_retention_plan_contacted() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_at timestamptz := clock_timestamp();
+BEGIN
+  IF NEW.last_correspondence_at IS DISTINCT FROM OLD.last_correspondence_at
+    AND NEW.last_correspondence_at IS NOT NULL THEN
+    v_at := NEW.last_correspondence_at;
+  END IF;
+  IF NOT isfinite(v_at) OR v_at < NEW.created_at OR v_at > clock_timestamp() THEN
+    RAISE EXCEPTION 'invalid applicant correspondence' USING ERRCODE = '22023';
+  END IF;
+  NEW.last_correspondence_at := greatest(OLD.last_correspondence_at, v_at);
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION app.applicant_retention_plan_contacted() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER applicant_retention_plan_contacted BEFORE UPDATE OF status ON public.pricing_apply_requests
+FOR EACH ROW WHEN (NEW.status = 'contacted' AND OLD.status IS DISTINCT FROM NEW.status)
+EXECUTE FUNCTION app.applicant_retention_plan_contacted();
+
+-- Existing lease threads carry the unit relationship. Require the actual
+-- applicant sender and active contact participation in that exact org/thread;
+-- a general property announcement, staff/system message, or edit is not an
+-- application exchange. Never advance a different unit's or org's application.
+CREATE FUNCTION app.applicant_retention_message_correspondence() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_at timestamptz := least(NEW.created_at, clock_timestamp());
+BEGIN
+  UPDATE app.b005_unit_qr_applicants a SET last_correspondence_at = v_at
+  FROM public.message_threads t
+  JOIN public.leases l ON l.org_id = t.org_id AND l.id = t.lease_id
+  WHERE t.org_id = NEW.org_id AND t.id = NEW.thread_id AND t.kind = 'lease'
+    AND a.org_id = t.org_id AND a.unit_id = l.unit_id
+    AND a.contact_id = NEW.sender_contact_id AND a.user_id = NEW.sender_user_id
+    AND (auth.uid() IS NULL OR auth.uid() = NEW.sender_user_id)
+    AND EXISTS (SELECT 1 FROM public.thread_participants tp
+      WHERE tp.org_id = t.org_id AND tp.thread_id = t.id AND tp.contact_id = a.contact_id AND tp.left_at IS NULL)
+    AND v_at >= a.created_at AND (a.last_correspondence_at IS NULL OR v_at > a.last_correspondence_at);
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION app.applicant_retention_message_correspondence() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER applicant_retention_message_correspondence AFTER INSERT ON public.messages
+FOR EACH ROW WHEN (NEW.sender_contact_id IS NOT NULL AND NEW.sender_user_id IS NOT NULL
+  AND NEW.sender_member_id IS NULL AND NEW.deleted_at IS NULL)
+EXECUTE FUNCTION app.applicant_retention_message_correspondence();
+
 -- Ordered candidate discovery and targeted relationship/audit lookups. In
 -- particular, do not materialize every historical lease party or protected user.
 CREATE INDEX applicant_retention_qr_created_idx ON app.b005_unit_qr_applicants(created_at, id);
@@ -91,7 +226,10 @@ CREATE INDEX applicant_retention_qr_user_idx ON app.b005_unit_qr_applicants(user
 CREATE INDEX applicant_retention_qr_contact_idx ON app.b005_unit_qr_applicants(contact_id);
 CREATE INDEX applicant_retention_form_context_idx ON app.b005_unit_qr_forms(context_id);
 CREATE INDEX applicant_retention_selection_context_idx ON app.b005_unit_qr_selections(context_id);
-CREATE INDEX applicant_retention_plan_created_idx ON public.pricing_apply_requests(created_at, id);
+-- Paid/activated plans are permanently retained; exclude them from the
+-- ordered discovery index, and filter paid trial references before LIMIT.
+CREATE INDEX applicant_retention_plan_created_idx ON public.pricing_apply_requests(created_at, id)
+  WHERE status <> 'activated' AND paid_received_on IS NULL;
 CREATE INDEX applicant_retention_trial_request_idx ON app.b056_org_trials(paid_apply_request_id)
   WHERE paid_apply_request_id IS NOT NULL;
 CREATE INDEX applicant_retention_vendor_user_idx ON app.b026_vendor_accounts(user_id);
@@ -107,6 +245,8 @@ CREATE INDEX applicant_retention_audit_old_user_idx ON public.audit_log((old_row
   WHERE table_name = 'contacts';
 CREATE INDEX applicant_retention_audit_new_user_idx ON public.audit_log((new_row->>'user_id'))
   WHERE table_name = 'contacts';
+CREATE INDEX applicant_retention_audit_contact_creator_idx ON public.audit_log(actor_user_id)
+  WHERE table_name = 'contacts' AND action = 'insert';
 CREATE INDEX applicant_retention_payment_payer_idx ON public.payments(org_id, payer_contact_id);
 CREATE INDEX applicant_retention_repair_reporter_idx ON public.maintenance_tickets(org_id, reported_by_contact_id);
 CREATE INDEX applicant_retention_repair_vendor_idx ON public.maintenance_tickets(org_id, assigned_vendor_contact_id);
@@ -117,6 +257,10 @@ CREATE INDEX applicant_retention_expense_contact_idx ON public.expenses(org_id, 
 CREATE INDEX applicant_retention_bank_owner_idx ON public.bank_accounts(org_id, owner_contact_id);
 CREATE INDEX applicant_retention_meter_reader_idx ON public.meter_readings(org_id, submitted_by_contact_id);
 CREATE INDEX applicant_retention_payment_event_idx ON app.b017_occurrences(org_id, payer_contact_id);
+CREATE INDEX applicant_retention_invitation_contact_idx ON public.invitations(org_id, contact_id)
+  WHERE status = 'pending';
+CREATE INDEX applicant_retention_participant_contact_idx ON public.thread_participants(org_id, contact_id);
+CREATE INDEX applicant_retention_message_contact_idx ON public.messages(org_id, sender_contact_id);
 
 -- Organization-specific instructions are required for both previews and
 -- deletion, including anonymous QR metadata. No global standing assumption.
@@ -175,12 +319,18 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
     OR EXISTS (SELECT 1 FROM public.management_agreements m WHERE m.org_id = p_org AND m.owner_contact_id = p_contact)
     OR EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id = p_org AND s.owner_contact_id = p_contact)
     OR EXISTS (SELECT 1 FROM public.bank_accounts b WHERE b.org_id = p_org AND b.owner_contact_id = p_contact)
-    OR EXISTS (SELECT 1 FROM public.meter_readings m WHERE m.org_id = p_org AND m.submitted_by_contact_id = p_contact);
+    OR EXISTS (SELECT 1 FROM public.meter_readings m WHERE m.org_id = p_org AND m.submitted_by_contact_id = p_contact)
+    OR EXISTS (SELECT 1 FROM public.invitations i WHERE i.org_id = p_org AND i.contact_id = p_contact AND i.status = 'pending')
+    OR EXISTS (SELECT 1 FROM app.unit_bindings b WHERE b.org_id = p_org AND b.contact_id = p_contact AND b.status = 'pending')
+    OR EXISTS (SELECT 1 FROM public.thread_participants t WHERE t.org_id = p_org AND t.contact_id = p_contact)
+    OR EXISTS (SELECT 1 FROM public.messages m WHERE m.org_id = p_org AND m.sender_contact_id = p_contact)
+    OR EXISTS (SELECT 1 FROM public.contact_channels ch WHERE ch.org_id = p_org AND ch.contact_id = p_contact);
 $$;
 REVOKE ALL ON FUNCTION app.applicant_retention_converted_contact(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- A real role or lease history protects the identity across organizations,
--- including private QR mappings and historical contact-to-account bindings.
+-- A real role or lease history protects the contact identity across
+-- organizations, including private QR mappings and historical contact-to-
+-- account bindings. It does not protect expired application data.
 CREATE FUNCTION app.applicant_retention_protected_user(p_user uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
   SELECT p_user IS NOT NULL AND (
@@ -195,6 +345,13 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
     OR EXISTS (SELECT 1 FROM public.audit_log a WHERE a.table_name = 'contacts'
       AND (a.old_row->>'user_id' = p_user::text OR a.new_row->>'user_id' = p_user::text)
       AND app.applicant_retention_lease_contact(a.row_id))
+    -- The B-005 completion gateway creates generated contacts as the applicant
+    -- actor. Its existing audit survives application/mapping deletion, so a
+    -- later batch can still recognize a business user without retaining new PII.
+    OR EXISTS (SELECT 1 FROM public.audit_log a
+      JOIN app.b005_unit_qr_contacts m ON m.contact_id::text = a.row_id
+      WHERE a.table_name = 'contacts' AND a.action = 'insert' AND a.actor_user_id = p_user
+      AND (app.applicant_retention_protected_contact(m.contact_id) OR app.applicant_retention_lease_contact(a.row_id)))
   );
 $$;
 REVOKE ALL ON FUNCTION app.applicant_retention_protected_user(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -286,7 +443,6 @@ BEGIN
       AND a.created_at <= p_now - interval '90 days'
       AND greatest(a.created_at, a.last_correspondence_at, activity.latest_at) <= p_now - interval '90 days'
       AND app.applicant_retention_qr_authorized(a.org_id)
-      AND NOT app.applicant_retention_protected_user(a.user_id)
     ORDER BY a.created_at, a.id LIMIT p_limit
   ), plan_eligible AS MATERIALIZED (
     SELECT p.id, p.last_correspondence_at IS NULL AS used_fallback
@@ -296,7 +452,6 @@ BEGIN
       AND greatest(p.created_at, coalesce(p.last_correspondence_at, p.paid_received_set_at)) <= p_now - interval '1 year'
       AND p.status <> 'activated' AND p.paid_received_on IS NULL
       AND NOT EXISTS (SELECT 1 FROM app.b056_org_trials t WHERE t.paid_apply_request_id = p.id)
-      AND NOT app.applicant_retention_protected_user(p.user_id)
     ORDER BY p.created_at, p.id LIMIT p_limit
   ), context_eligible AS MATERIALIZED (
     SELECT x.id, x.org_id, num_nonnulls(x.scanned_at, x.completed_at) = 0 AS used_fallback
@@ -306,7 +461,6 @@ BEGIN
       AND x.created_at <= p_now - interval '90 days'
       AND greatest(x.created_at, x.scanned_at, x.completed_at) <= p_now - interval '90 days'
       AND app.applicant_retention_qr_authorized(x.org_id)
-      AND NOT app.applicant_retention_protected_user(x.user_id)
       AND (
         EXISTS (SELECT 1 FROM qr_eligible q WHERE q.org_id = x.org_id AND q.unit_id = x.unit_id AND q.user_id = x.user_id)
         OR NOT EXISTS (SELECT 1 FROM app.b005_unit_qr_applicants a WHERE a.org_id = x.org_id AND a.unit_id = x.unit_id AND a.user_id = x.user_id)
@@ -323,12 +477,15 @@ BEGIN
     ORDER BY x.created_at, x.id LIMIT p_limit
   ), contact_candidates AS MATERIALIZED (
     SELECT c.*,
-      app.applicant_retention_converted_contact(c.org_id, c.id) AS business_contact,
+      (app.applicant_retention_converted_contact(c.org_id, c.id)
+        OR app.applicant_retention_protected_user(q.user_id)
+        OR EXISTS (SELECT 1 FROM app.unit_bindings b WHERE b.org_id = c.org_id
+          AND b.user_id = q.user_id AND b.status = 'pending')) AS business_contact,
       EXISTS (SELECT 1 FROM public.audit_log a WHERE a.table_name = 'contacts' AND a.row_id = c.id::text
         AND a.action = 'update' AND 'display_name' = ANY(a.changed_cols)) AS name_edited,
       EXISTS (SELECT 1 FROM public.audit_log a WHERE a.table_name = 'contacts' AND a.row_id = c.id::text
         AND a.action = 'update' AND 'phone_e164' = ANY(a.changed_cols)) AS phone_edited
-    FROM (SELECT DISTINCT q.contact_id FROM qr_eligible q) q
+    FROM (SELECT DISTINCT q.contact_id, q.user_id FROM qr_eligible q) q
     JOIN public.contacts c ON c.id = q.contact_id
     JOIN app.b005_unit_qr_contacts m ON m.contact_id = c.id
     WHERE p_inspect_contacts
@@ -462,7 +619,9 @@ BEGIN
       'public.invoices'::regclass, 'public.ledger_entries'::regclass,
       'public.maintenance_tickets'::regclass, 'public.repair_vendor_jobs'::regclass, 'public.expenses'::regclass,
       'public.property_owners'::regclass, 'public.management_agreements'::regclass,
-      'public.owner_statements'::regclass, 'public.bank_accounts'::regclass, 'public.meter_readings'::regclass
+      'public.owner_statements'::regclass, 'public.bank_accounts'::regclass, 'public.meter_readings'::regclass,
+      'public.invitations'::regclass, 'public.thread_participants'::regclass, 'public.messages'::regclass,
+      'public.contact_channels'::regclass
     ]) AS rel(id) WHERE row_security_active(rel.id::oid)
   ) THEN
     RAISE EXCEPTION 'applicant purge requires unfiltered access' USING ERRCODE = '42501';
@@ -486,20 +645,24 @@ BEGIN
     IF v_batch.qr_count + v_batch.qr_context_count + v_batch.qr_anonymous_context_count > 0 THEN
       LOCK TABLE public.organizations IN SHARE MODE NOWAIT;
     END IF;
-    IF v_batch.qr_count + v_batch.qr_context_count + v_batch.plan_count > 0 THEN
+    IF v_batch.qr_count > 0 THEN
       -- Missing cross-org relationships must also be protected (row locks on
       -- existing relationships alone cannot fence a new membership or binding).
       LOCK TABLE public.contacts, public.lease_parties, public.org_members,
         app.b005_unit_qr_applicants, app.unit_bindings, app.b026_vendor_accounts
         IN SHARE ROW EXCLUSIVE MODE NOWAIT;
     END IF;
+    IF v_batch.qr_count = 0 AND v_batch.qr_context_count > 0 THEN
+      LOCK TABLE app.b005_unit_qr_applicants IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+    END IF;
     IF v_batch.qr_count + v_batch.qr_context_count + v_batch.qr_anonymous_context_count > 0 THEN
       LOCK TABLE app.b005_unit_qr_contexts IN SHARE ROW EXCLUSIVE MODE NOWAIT;
     END IF;
     IF v_batch.qr_count > 0 THEN
       LOCK TABLE app.b005_unit_qr_contacts, app.b026_vendor_link_events IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-      -- The dispatch contact reference has no FK; fence its writers directly.
-      LOCK TABLE public.repair_vendor_jobs IN SHARE MODE NOWAIT;
+      -- The dispatch contact reference has no FK; changing an invitation's
+      -- pending status need not reacquire its contact FK. Fence both writers.
+      LOCK TABLE public.repair_vendor_jobs, public.invitations IN SHARE MODE NOWAIT;
       -- Parent key locks fence concurrent business-reference inserts and
       -- directory dependencies, including references added by future schema.
       PERFORM 1 FROM public.contacts c

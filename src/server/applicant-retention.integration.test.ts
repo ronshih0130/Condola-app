@@ -244,20 +244,20 @@ test("APPLICANT retention deletes QR applicants after 90 days and plan applicant
   await flag("off");
 });
 
-test("APPLICANT retention preserves current and historical lease parties, cross-org members, owners, vendors and successful plans", async () => {
+test("APPLICANT retention deletes expired applications while preserving current and historical lease parties, cross-org members, owners, vendors and successful plans", async () => {
   const before = await purge();
   const org = await orgFixture();
   const other = await orgFixture();
   const direct = await qrFixture(org, "120 days");
-  await leaseParty(org, direct.contactId);
+  const directParty = await leaseParty(org, direct.contactId);
   const former = await qrFixture(org, "120 days");
   const formerParty = await leaseParty(org, former.contactId);
   await query(`DELETE FROM public.lease_parties WHERE id=$1`, [formerParty]);
   const crossOrg = await qrFixture(org, "120 days");
-  await leaseParty(other, await contactFixture(other, { userId: crossOrg.userId }));
+  const crossParty = await leaseParty(other, await contactFixture(other, { userId: crossOrg.userId }));
   const detached = await qrFixture(org, "120 days");
   const detachedContact = await contactFixture(other, { userId: detached.userId });
-  await leaseParty(other, detachedContact);
+  const detachedParty = await leaseParty(other, detachedContact);
   await query(`UPDATE public.contacts SET user_id=NULL WHERE id=$1`, [detachedContact]);
   const member = await qrFixture(org, "120 days");
   await query(`INSERT INTO public.org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','removed')`, [other.org, member.userId]);
@@ -266,9 +266,21 @@ test("APPLICANT retention preserves current and historical lease parties, cross-
   const eligible = await qrFixture(org, "120 days");
 
   const protectedQr = [direct, former, crossOrg, detached, member, owner, vendor];
-  const protectedPlans = [];
-  for (const applicant of protectedQr) protectedPlans.push(await planFixture("2 years", { userId: applicant.userId }));
-  protectedPlans.push(await planFixture("2 years", { status: "activated" }));
+  const expiredPlans = [];
+  const profiles = new Map<string, string>();
+  for (const applicant of protectedQr) {
+    expiredPlans.push(await planFixture("2 years", { userId: applicant.userId }));
+    await query(`INSERT INTO public.profiles(id,display_name,email) VALUES($1,'Shared profile',$2)
+      ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,email=excluded.email`,
+      [applicant.userId, `${applicant.userId}@example.invalid`]);
+    profiles.set(applicant.userId, (await query(`SELECT md5(to_jsonb(p)::text) AS digest FROM public.profiles p WHERE id=$1`,
+      [applicant.userId])).rows[0].digest);
+  }
+  // The normal logged-in staff submission carries both org_id and user_id.
+  const staffPlan = await svc(org.actor, async db => (await db.query(
+    `SELECT app.submit_pricing_apply($1,$2,'Staff plan fixture','+12025550101',2,NULL,NULL) AS id`, [org.org, org.actor])).rows[0].id);
+  await query(`UPDATE public.pricing_apply_requests SET created_at=now()-interval '2 years',last_correspondence_at=now()-interval '2 years' WHERE id=$1`, [staffPlan]);
+  const protectedPlans = [await planFixture("2 years", { status: "activated" })];
   protectedPlans.push(await planFixture("2 years", { paid: true }));
   const paidRef = await planFixture("2 years", { orgId: other.org });
   await query(`INSERT INTO app.b056_org_trials(org_id,paid_plan,paid_activated_at,paid_apply_request_id,paid_request_created_at)
@@ -277,18 +289,73 @@ test("APPLICANT retention preserves current and historical lease parties, cross-
   const eligiblePlan = await planFixture("2 years");
 
   const counts = await purge();
-  assert.deepEqual(extra(counts, before), expected({ qr_count: 1, plan_count: 1, qr_context_count: 1, qr_contact_count: 1,
-    plan_fallback_count: 1 }));
+  // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (CoS ruling on expired business applicants).
+  assert.deepEqual(extra(counts, before), expected({ qr_count: 8, plan_count: 9, qr_context_count: 8, qr_contact_count: 1,
+    plan_fallback_count: 8 }), "expired business applicants must be counted for disposal");
   await flag("on");
   assert.deepEqual(await purge(false), counts);
   for (const applicant of protectedQr) {
-    assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), true);
+    // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (business conversion preserves identity only).
+    assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), false);
     assert.equal(await present("public.contacts", applicant.contactId), true);
-    assert.equal(await present("app.b005_unit_qr_contexts", applicant.context!.id), true);
+    // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (expired contexts are disposed of too).
+    assert.equal(await present("app.b005_unit_qr_contexts", applicant.context!.id), false);
+    assert.equal(await present("auth.users", applicant.userId), true);
+    assert.equal((await query(`SELECT md5(to_jsonb(p)::text) AS digest FROM public.profiles p WHERE id=$1`, [applicant.userId])).rows[0].digest,
+      profiles.get(applicant.userId));
+    assert.deepEqual((await query(`SELECT display_name,phone_e164 FROM public.contacts WHERE id=$1`, [applicant.contactId])).rows[0],
+      { display_name: "Applicant fixture", phone_e164: "+12025550100" });
+    assert.equal(await present("app.b005_unit_qr_forms", applicant.context!.form), false);
   }
+  // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (expired plans from business users and staff are disposed of).
+  for (const id of [...expiredPlans, staffPlan]) assert.equal(await present("public.pricing_apply_requests", id), false);
   for (const id of protectedPlans) assert.equal(await present("public.pricing_apply_requests", id), true);
+  for (const party of [directParty, crossParty, detachedParty]) assert.equal(await present("public.lease_parties", party), true);
+  assert.equal(await present("public.lease_parties", formerParty), false);
+  assert.equal(await present("public.contacts", detachedContact), true);
+  assert.equal((await query(`SELECT status FROM public.org_members WHERE org_id=$1 AND user_id=$2`, [other.org, member.userId])).rows[0].status, "removed");
+  assert.equal(await present("auth.users", org.actor), true);
+  assert.equal((await query(`SELECT role FROM public.org_members WHERE org_id=$1 AND user_id=$2`, [org.org, org.actor])).rows[0].role, "admin");
   assert.equal(await present("app.b005_unit_qr_applicants", eligible.id), false);
   assert.equal(await present("public.pricing_apply_requests", eligiblePlan), false);
+  await flag("off");
+});
+
+test("APPLICANT retention preserves lease-party contact identity after a previous application batch", async () => {
+  const before = await purge();
+  const org = await orgFixture();
+  const other = await orgFixture(false);
+  const userId = await user();
+  const contactId = randomUUID();
+  // Reproduce B-005's generated-contact provenance and actor audit without
+  // retaining any extra applicant identity after its application is purged.
+  await withClient(async db => {
+    await db.query("BEGIN");
+    try {
+      await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`, [userId]);
+      await db.query(`INSERT INTO app.b005_unit_qr_contacts(contact_id) VALUES($1)`, [contactId]);
+      await db.query(`INSERT INTO public.contacts(id,org_id,display_name,phone_e164,is_tenant)
+        VALUES($1,$2,'Applicant fixture','+12025550100',true)`, [contactId, org.org]);
+      await db.query("COMMIT");
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    }
+  });
+  const party = await leaseParty(org, contactId);
+  const converted = await qrFixture(org, "120 days", { userId, contactId });
+  const waiting = await qrFixture(other, "120 days", { userId });
+  await flag("on");
+  assert.deepEqual(extra(await purge(false), before), expected({ qr_count: 1, qr_context_count: 1 }));
+  assert.equal(await present("app.b005_unit_qr_applicants", converted.id), false);
+  assert.equal(await present("public.lease_parties", party), true);
+  await instruction(other.org, other.actor, true);
+  assert.deepEqual(extra(await purge(false), before), expected({ qr_count: 1, qr_context_count: 1 }),
+    "historical business identity must survive removal of the private QR mapping");
+  assert.equal(await present("app.b005_unit_qr_applicants", waiting.id), false);
+  assert.deepEqual((await query(`SELECT display_name,phone_e164 FROM public.contacts WHERE id=$1`, [waiting.contactId])).rows[0],
+    { display_name: "Applicant fixture", phone_e164: "+12025550100" });
+  assert.equal(await present("auth.users", userId), true);
   await flag("off");
 });
 
@@ -365,6 +432,56 @@ test("APPLICANT retention preserves converted business records and removes unsuc
   await flag("off");
 });
 
+test("APPLICANT retention deletes day-95 invited applications without redacting in-use contacts", async () => {
+  const before = await purge();
+  const org = await orgFixture();
+  const invited = await qrFixture(org, "96 days");
+  const pending = await qrFixture(org, "96 days");
+  const pendingUser = await qrFixture(org, "96 days");
+  const participant = await qrFixture(org, "96 days");
+  const sender = await qrFixture(org, "96 days");
+  const channel = await qrFixture(org, "96 days");
+
+  const invitation = randomUUID();
+  await query(`INSERT INTO public.invitations(id,org_id,kind,contact_id,target_unit_id,code_hash,invited_by,created_at,expires_at)
+    VALUES($1,$2,'tenant',$3,$4,$5,$6,now()-interval '1 day',now()+interval '6 days')`,
+    [invitation, org.org, invited.contactId, org.unit, randomBytes(32).toString("hex"), org.actor]);
+  const bindings = [randomUUID(), randomUUID()];
+  await query(`INSERT INTO app.unit_bindings(id,org_id,unit_id,contact_id,user_id,line_identity_hash,status)
+    VALUES($1,$2,$3,$4,$5,$6,'pending'),($7,$2,$3,NULL,$8,$9,'pending')`,
+    [bindings[0], org.org, org.unit, pending.contactId, pending.userId, randomBytes(32).toString("hex"),
+      bindings[1], pendingUser.userId, randomBytes(32).toString("hex")]);
+  const thread = randomUUID();
+  await query(`INSERT INTO public.message_threads(id,org_id,kind,property_id) VALUES($1,$2,'announcement',$3)`, [thread, org.org, org.property]);
+  const participation = randomUUID();
+  await query(`INSERT INTO public.thread_participants(id,org_id,thread_id,contact_id) VALUES($1,$2,$3,$4)`,
+    [participation, org.org, thread, participant.contactId]);
+  const message = randomUUID();
+  await query(`INSERT INTO public.messages(id,org_id,thread_id,sender_contact_id,sender_user_id,body)
+    VALUES($1,$2,$3,$4,$5,'Existing message')`, [message, org.org, thread, sender.contactId, sender.userId]);
+  const channelId = randomUUID();
+  await query(`INSERT INTO public.contact_channels(id,org_id,contact_id,channel,address) VALUES($1,$2,$3,'sms','+12025550100')`,
+    [channelId, org.org, channel.contactId]);
+
+  const counts = await purge();
+  assert.deepEqual(extra(counts, before), expected({ qr_count: 6, qr_context_count: 6 }),
+    "in-use contacts must not be counted for deletion or redaction");
+  await flag("on");
+  assert.deepEqual(await purge(false), counts);
+  for (const applicant of [invited, pending, pendingUser, participant, sender, channel]) {
+    assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), false);
+    assert.equal(await present("app.b005_unit_qr_contexts", applicant.context!.id), false);
+    assert.deepEqual((await query(`SELECT display_name,phone_e164 FROM public.contacts WHERE id=$1`, [applicant.contactId])).rows[0],
+      { display_name: "Applicant fixture", phone_e164: "+12025550100" });
+  }
+  assert.equal(await present("public.invitations", invitation), true);
+  for (const id of bindings) assert.equal(await present("app.unit_bindings", id), true);
+  assert.equal(await present("public.thread_participants", participation), true);
+  assert.equal(await present("public.messages", message), true);
+  assert.equal(await present("public.contact_channels", channelId), true);
+  await flag("off");
+});
+
 test("APPLICANT retention restricts all purge entrypoints and refuses a concurrent membership writer", async () => {
   const grants = await query(`SELECT
     EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
@@ -417,11 +534,16 @@ test("APPLICANT retention restricts all purge entrypoints and refuses a concurre
   } finally {
     await writer.end();
   }
-  assert.deepEqual(extra(before, await purge()), expected({ qr_count: 1, plan_count: 1, qr_context_count: 1, qr_contact_count: 1,
-    plan_fallback_count: 1 }));
+  // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (membership protects the contact, not application eligibility).
+  assert.deepEqual(extra(before, await purge()), expected({ qr_contact_count: 1 }));
   await purge(false);
   assert.equal(await present("public.contacts", applicant.contactId), true);
-  assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), true);
+  // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (expired application is deleted after conversion).
+  assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), false);
+  assert.equal(await present("app.b005_unit_qr_contexts", applicant.context!.id), false);
+  assert.equal(await present("public.pricing_apply_requests", plan), false);
+  assert.equal(await present("auth.users", applicant.userId), true);
+  assert.equal((await query(`SELECT count(*)::int AS n FROM public.org_members WHERE org_id=$1 AND user_id=$2`, [org.org, applicant.userId])).rows[0].n, 1);
   await flag("off");
 });
 
@@ -469,7 +591,10 @@ test("APPLICANT retention requires managing organization instructions and separa
     }
   }
   for (const malformed of ["true", { enabled: true }, 1]) {
-    await query(`UPDATE public.organizations SET settings=jsonb_set(settings,ARRAY[$2::text],$3::jsonb) WHERE id=$1`, [denied.org, instructionKey, JSON.stringify(malformed)]);
+    // Spec-Change: docs/privacy/applicant-retention.md#operational-records-and-activation (only the audited command may change the key).
+    // The migration owner can no longer seed a malformed instruction through an ordinary UPDATE.
+    await assert.rejects(query(`UPDATE public.organizations SET settings=jsonb_set(settings,ARRAY[$2::text],$3::jsonb) WHERE id=$1`, [denied.org, instructionKey, JSON.stringify(malformed)]),
+      error => sqlStateForLog(error) === "42501");
     assert.deepEqual(extra(await purge(), before), counts);
   }
   assert.deepEqual(extra(await purge(), before), counts);
@@ -499,6 +624,34 @@ test("APPLICANT retention requires managing organization instructions and separa
   await instruction(denied.org, denied.actor, false);
   assert.deepEqual(await purge(false), before);
   await flag("off");
+});
+
+test("APPLICANT retention settings marker is cleared and cannot authorize a direct application-role write", async () => {
+  const org = await orgFixture(false);
+  const session = await sessionFixture(org.actor);
+  const writer = new Client({ connectionString: clone.url });
+  await writer.connect();
+  try {
+    await writer.query("BEGIN");
+    await writer.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [org.actor, org.org]);
+    // Execute the audited command as the migration owner to verify that the
+    // marker is also required and cleared for an owner-executing path.
+    await writer.query(`SELECT app.set_qr_applicant_retention($1,$2,true)`, [org.org, session]);
+    assert.equal((await writer.query(`SELECT current_setting('app.qr_applicant_retention_instruction',true) AS marker`)).rows[0].marker, "");
+    await assert.rejects(writer.query(`UPDATE public.organizations SET settings=settings||'{"qr_applicant_retention_enabled":false}'::jsonb WHERE id=$1`, [org.org]), { code: "42501" });
+    await writer.query("ROLLBACK");
+
+    await writer.query("BEGIN");
+    await writer.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [org.actor, org.org]);
+    await asApiRole(writer, "service_role");
+    await writer.query(`SELECT set_config('app.qr_applicant_retention_instruction',jsonb_build_object('org_id',$1::uuid,'enabled',true)::text,true)`, [org.org]);
+    await assert.rejects(writer.query(`UPDATE public.organizations SET settings=settings||'{"qr_applicant_retention_enabled":true}'::jsonb WHERE id=$1`, [org.org]), { code: "42501" });
+    await writer.query("ROLLBACK");
+  } finally {
+    await writer.end();
+  }
+  assert.equal((await orgReport()).find(row => row.org_id === org.org)?.instructed, false);
+  assert.equal((await query(`SELECT count(*)::int AS n FROM public.audit_log WHERE org_id=$1 AND event_type='qr_applicant_retention_instruction_changed'`, [org.org])).rows[0].n, 0);
 });
 
 test("APPLICANT retention instructions require effective settings.edit and an unpaused native admin", async () => {
@@ -570,6 +723,153 @@ test("APPLICANT retention records a real plan submission and keeps its clock on 
   assert.deepEqual((await query(`SELECT created_at,last_correspondence_at FROM public.pricing_apply_requests WHERE id=$1`, [id])).rows[0], stamp);
 });
 
+async function recordCorrespondence(orgId: string | null, source: "qr" | "plan", id: string, at: Date | null,
+  actor: string | null = null, activeOrg = orgId) {
+  return svc(actor, async db => {
+    if (activeOrg !== null) {
+      await db.query(`SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)`, [activeOrg]);
+    }
+    await db.query(`SELECT app.applicant_record_correspondence($1,$2,$3,$4)`, [orgId, source, id, at]);
+  });
+}
+
+test("APPLICANT retention records audited correspondence at month 11 and retains the plan at month 12", async () => {
+  const before = await purge();
+  const org = await orgFixture();
+  const other = await orgFixture();
+  const qr = await qrFixture(org, "120 days");
+  const plan = await planFixture("1 year", { orgId: org.org });
+  const anonymous = await planFixture("1 year");
+  const monthEleven = (await query(`SELECT now()-interval '1 month' AS stamp`)).rows[0].stamp as Date;
+  const recent = (await query(`SELECT now()-interval '1 day' AS stamp`)).rows[0].stamp as Date;
+  const older = (await query(`SELECT now()-interval '2 months' AS stamp`)).rows[0].stamp as Date;
+  const tooOld = (await query(`SELECT now()-interval '3 years' AS stamp`)).rows[0].stamp as Date;
+  const future = (await query(`SELECT now()+interval '1 day' AS stamp`)).rows[0].stamp as Date;
+  for (const attempt of [
+    () => recordCorrespondence(other.org, "qr", qr.id, recent, other.actor),
+    () => recordCorrespondence(org.org, "qr", qr.id, recent, org.actor, other.org),
+    () => recordCorrespondence(other.org, "plan", plan, recent, other.actor),
+    () => recordCorrespondence(org.org, "plan", anonymous, recent, org.actor),
+    () => recordCorrespondence(null, "plan", plan, recent),
+    () => recordCorrespondence(null, "qr", qr.id, recent),
+  ]) await assert.rejects(attempt, error => sqlStateForLog(error) === "42501");
+  for (const invalid of [null, tooOld, future]) {
+    await assert.rejects(recordCorrespondence(org.org, "qr", qr.id, invalid, org.actor), error => sqlStateForLog(error) === "22023");
+  }
+
+  const grants = await query(`SELECT
+    EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+      WHERE p.oid='app.applicant_record_correspondence(uuid,text,uuid,timestamptz)'::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE') AS pub,
+    has_function_privilege('anon','app.applicant_record_correspondence(uuid,text,uuid,timestamptz)','execute') AS anon,
+    has_function_privilege('authenticated','app.applicant_record_correspondence(uuid,text,uuid,timestamptz)','execute') AS authenticated,
+    has_function_privilege('service_role','app.applicant_record_correspondence(uuid,text,uuid,timestamptz)','execute') AS service`);
+  assert.deepEqual(grants.rows[0], { pub: false, anon: false, authenticated: false, service: true });
+  const client = new Client({ connectionString: clone.url });
+  await client.connect();
+  try {
+    for (const role of ["anon", "authenticated"] as const) {
+      await client.query("BEGIN");
+      try {
+        await asApiRole(client, role);
+        await assert.rejects(client.query(`SELECT app.applicant_record_correspondence($1,'qr',$2,$3)`, [org.org, qr.id, recent]), { code: "42501" });
+      } finally {
+        await client.query("ROLLBACK");
+      }
+    }
+  } finally {
+    await client.end();
+  }
+
+  await recordCorrespondence(org.org, "qr", qr.id, recent, org.actor);
+  await recordCorrespondence(org.org, "plan", plan, monthEleven, org.actor);
+  await recordCorrespondence(null, "plan", anonymous, monthEleven);
+  await recordCorrespondence(org.org, "plan", plan, older, org.actor);
+  await recordCorrespondence(org.org, "plan", plan, monthEleven, org.actor);
+  assert.deepEqual((await query(`SELECT last_correspondence_at FROM public.pricing_apply_requests WHERE id=$1`, [plan])).rows[0].last_correspondence_at, monthEleven);
+  assert.deepEqual((await query(`SELECT last_correspondence_at FROM app.b005_unit_qr_applicants WHERE id=$1`, [qr.id])).rows[0].last_correspondence_at, recent);
+  const audit = await query(`SELECT row_id,org_id,actor_user_id,old_row,new_row FROM public.audit_log
+    WHERE event_type='applicant_correspondence_recorded' AND row_id=ANY($1::text[]) ORDER BY row_id`, [[qr.id, plan, anonymous]]);
+  assert.equal(audit.rowCount, 3);
+  for (const id of [qr.id, plan]) {
+    const entry = audit.rows.find(row => row.row_id === id);
+    assert.ok(entry);
+    assert.equal(entry.org_id, org.org);
+    assert.equal(entry.actor_user_id, org.actor);
+    assert.deepEqual(Object.keys(entry.new_row), ["last_correspondence_at"]);
+  }
+  const anonymousAudit = audit.rows.find(row => row.row_id === anonymous);
+  assert.ok(anonymousAudit);
+  assert.equal(anonymousAudit.org_id, null);
+  assert.deepEqual(await purge(), before);
+  await flag("on");
+  assert.deepEqual(await purge(false), before);
+  assert.equal(await present("public.pricing_apply_requests", plan), true);
+  assert.equal(await present("public.pricing_apply_requests", anonymous), true);
+  assert.equal(await present("app.b005_unit_qr_applicants", qr.id), true);
+  await flag("off");
+});
+
+test("APPLICANT retention automatically records a contacted plan transition and ignores other edits", async () => {
+  const plan = await planFixture("11 months");
+  await query(`UPDATE public.pricing_apply_requests SET status='contacted' WHERE id=$1`, [plan]);
+  const stamp = (await query(`SELECT last_correspondence_at FROM public.pricing_apply_requests WHERE id=$1`, [plan])).rows[0].last_correspondence_at;
+  assert.ok(stamp, "contacted plan transition must record correspondence");
+  // One month after the contact event, the original submission is a year old.
+  const atMonthTwelve = await query(`SELECT plan_count::int FROM app.applicant_retention_batch(
+    now()+interval '1 month 1 day',NULL,ARRAY[]::uuid[],ARRAY[$1]::uuid[],ARRAY[]::uuid[],ARRAY[]::uuid[],false)`, [plan]);
+  assert.equal(atMonthTwelve.rows[0].plan_count, 0);
+  await query(`UPDATE public.pricing_apply_requests SET note='Edited',status='contacted' WHERE id=$1`, [plan]);
+  await query(`UPDATE public.pricing_apply_requests SET status='closed' WHERE id=$1`, [plan]);
+  assert.deepEqual((await query(`SELECT last_correspondence_at FROM public.pricing_apply_requests WHERE id=$1`, [plan])).rows[0].last_correspondence_at, stamp);
+  assert.equal((await query(`SELECT count(*)::int AS n FROM public.audit_log WHERE row_id=$1 AND event_type='applicant_correspondence_recorded'`, [plan])).rows[0].n, 1);
+});
+
+test("APPLICANT retention records applicant messages only for the matching org and unit lease thread", async () => {
+  const before = await purge();
+  const org = await orgFixture();
+  const other = await orgFixture();
+  const applicant = await qrFixture(org, "120 days");
+  const unit2 = randomUUID();
+  await query(`INSERT INTO public.units(id,org_id,property_id,label) VALUES($1,$2,$3,'Other')`, [unit2, org.org, org.property]);
+  const sibling = await qrFixture({ ...org, unit: unit2 }, "120 days", { userId: applicant.userId, contactId: applicant.contactId });
+  const acrossOrg = await qrFixture(other, "120 days", { userId: applicant.userId });
+  const partyId = await leaseParty(org, applicant.contactId);
+  const leaseId = (await query(`SELECT lease_id FROM public.lease_parties WHERE id=$1`, [partyId])).rows[0].lease_id;
+  const thread = randomUUID();
+  await query(`INSERT INTO public.message_threads(id,org_id,kind,lease_id,property_id) VALUES($1,$2,'lease',$3,$4)`,
+    [thread, org.org, leaseId, org.property]);
+  await query(`INSERT INTO public.thread_participants(org_id,thread_id,contact_id) VALUES($1,$2,$3)`, [org.org, thread, applicant.contactId]);
+  const clock = async (id: string) => (await query(`SELECT last_correspondence_at FROM app.b005_unit_qr_applicants WHERE id=$1`, [id])).rows[0].last_correspondence_at;
+  const original = await clock(applicant.id);
+  const siblingOriginal = await clock(sibling.id);
+  const acrossOriginal = await clock(acrossOrg.id);
+  const staffMessage = randomUUID();
+  await query(`INSERT INTO public.messages(id,org_id,thread_id,sender_user_id,sender_member_id,body)
+    SELECT $1,$2,$3,$4,m.id,'Staff message' FROM public.org_members m WHERE m.org_id=$2 AND m.user_id=$4`,
+    [staffMessage, org.org, thread, org.actor]);
+  assert.deepEqual(await clock(applicant.id), original);
+  await svc(org.actor, db => db.query(`INSERT INTO public.messages(org_id,thread_id,sender_user_id,sender_contact_id,body)
+    VALUES($1,$2,$3,$4,'Staff-authored fixture')`, [org.org, thread, applicant.userId, applicant.contactId]));
+  assert.deepEqual(await clock(applicant.id), original);
+  const message = randomUUID();
+  const actual = (await query(`INSERT INTO public.messages(id,org_id,thread_id,sender_user_id,sender_contact_id,body)
+    VALUES($1,$2,$3,$4,$5,'Applicant reply') RETURNING created_at`,
+    [message, org.org, thread, applicant.userId, applicant.contactId])).rows[0].created_at;
+  assert.deepEqual(await clock(applicant.id), actual, "applicant message must record correspondence");
+  assert.deepEqual(await clock(sibling.id), siblingOriginal);
+  assert.deepEqual(await clock(acrossOrg.id), acrossOriginal);
+  await query(`UPDATE public.messages SET body='Edited reply',edited_at=now() WHERE id=$1`, [message]);
+  assert.deepEqual(await clock(applicant.id), actual);
+  const counts = await purge();
+  assert.deepEqual(extra(counts, before), expected({ qr_count: 2, qr_context_count: 2 }), "only unrelated applications are due");
+  await flag("on");
+  assert.deepEqual(await purge(false), counts);
+  for (const id of [sibling.id, acrossOrg.id]) assert.equal(await present("app.b005_unit_qr_applicants", id), false);
+  assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), true);
+  assert.equal(await present("public.messages", message), true);
+  await flag("off");
+});
+
 test("APPLICANT retention uses actual activity and legacy fallback without resetting on administrative edits", async () => {
   const before = await purge();
   const org = await orgFixture();
@@ -591,7 +891,10 @@ test("APPLICANT retention uses actual activity and legacy fallback without reset
   const historicReply = await planFixture("2 years");
   const recentPaymentStamp = await planFixture("2 years");
   const previousStamp = (await query(`SELECT last_correspondence_at FROM public.pricing_apply_requests WHERE id=$1`, [adminEdited])).rows[0];
-  await query(`UPDATE public.pricing_apply_requests SET status='contacted',note='Administrative correction' WHERE id=$1`, [adminEdited]);
+  // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (contacted represents correspondence).
+  // A transition to contacted now records correspondence. Closing an old request
+  // and correcting its notes alone are administrative changes.
+  await query(`UPDATE public.pricing_apply_requests SET status='closed',note='Administrative correction' WHERE id=$1`, [adminEdited]);
   assert.deepEqual((await query(`SELECT last_correspondence_at FROM public.pricing_apply_requests WHERE id=$1`, [adminEdited])).rows[0], previousStamp);
   await query(`UPDATE public.pricing_apply_requests SET last_correspondence_at=now()-interval '2 days' WHERE id=$1`, [externalReply]);
   await query(`UPDATE public.pricing_apply_requests SET last_correspondence_at=now()-interval '1 year 1 day', paid_received_set_at=now()-interval '2 days' WHERE id=$1`, [historicReply]);
@@ -647,20 +950,31 @@ test("APPLICANT retention preserves vendor accounts, lease bindings, payment and
   const plans = [await planFixture("2 years", { userId: vendor.userId }), await planFixture("2 years", { userId: bound.userId })];
 
   const counts = await purge();
-  assert.deepEqual(extra(counts, before), expected({ qr_count: 4, qr_context_count: 4, qr_contact_count: 1 }));
+  // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (vendor accounts and lease bindings protect contact only).
+  assert.deepEqual(extra(counts, before), expected({ qr_count: 6, plan_count: 2, qr_context_count: 6, qr_contact_count: 1, plan_fallback_count: 2 }));
   await flag("on");
   assert.deepEqual(await purge(false), counts);
   for (const applicant of [vendor, bound]) {
-    assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), true);
-    assert.equal(await present("app.b005_unit_qr_contexts", applicant.context!.id), true);
+    // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (dispose of expired application and context).
+    assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), false);
+    // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (dispose of expired application and context).
+    assert.equal(await present("app.b005_unit_qr_contexts", applicant.context!.id), false);
     assert.equal(await present("public.contacts", applicant.contactId), true);
+    assert.equal(await present("auth.users", applicant.userId), true);
+    assert.deepEqual((await query(`SELECT display_name,phone_e164 FROM public.contacts WHERE id=$1`, [applicant.contactId])).rows[0],
+      { display_name: "Applicant fixture", phone_e164: "+12025550100" });
   }
   for (const applicant of [payer, reporter, dispatched]) {
     assert.equal(await present("app.b005_unit_qr_applicants", applicant.id), false);
     assert.equal(await present("app.b005_unit_qr_contexts", applicant.context!.id), false);
     assert.equal(await present("public.contacts", applicant.contactId), true);
   }
-  for (const id of plans) assert.equal(await present("public.pricing_apply_requests", id), true);
+  // Spec-Change: docs/privacy/applicant-retention.md#acceptance-criteria (expired plan requests are disposed of regardless of roles).
+  for (const id of plans) assert.equal(await present("public.pricing_apply_requests", id), false);
+  assert.equal(await present("app.b026_vendor_accounts", vendor.userId, "user_id"), true);
+  assert.equal(await present("app.unit_bindings", bound.userId, "user_id"), true);
+  assert.equal(await present("public.contacts", vendorContact), true);
+  assert.equal(await present("public.leases", lease), true);
   assert.equal(await present("public.payments", payment), true);
   assert.equal(await present("public.maintenance_tickets", ticket), true);
   assert.equal(await present("public.repair_vendor_jobs", job), true);
@@ -691,6 +1005,10 @@ test("APPLICANT retention previews all due records and caps destructive batches 
     [org.org, org.unit, org.actor]);
   await query(`INSERT INTO public.pricing_apply_requests(company_name,phone,units,created_at,last_correspondence_at)
     SELECT 'Batch fixture','+12025550101',2,now()-interval '2 years',NULL FROM generate_series(1,101)`);
+  const permanentlyKept = (await query<{ id: string }>(`INSERT INTO public.pricing_apply_requests(company_name,phone,units,status,paid_received_on,created_at,last_correspondence_at)
+    SELECT 'Kept fixture','+12025550101',2,CASE WHEN n%2=0 THEN 'activated' ELSE 'submitted' END,
+      CASE WHEN n%2=0 THEN NULL ELSE current_date END,now()-interval '3 years',NULL
+    FROM generate_series(1,101) AS n RETURNING id`)).rows.map(row => row.id);
   const batchCounts = (n: number) => expected({ qr_count: n, plan_count: n, qr_context_count: n,
     qr_anonymous_context_count: n, qr_contact_count: n, plan_fallback_count: n, qr_anonymous_context_fallback_count: n });
   assert.deepEqual(extra(await purge(), before), batchCounts(101));
@@ -710,6 +1028,7 @@ test("APPLICANT retention previews all due records and caps destructive batches 
   assert.deepEqual(extra(await purge(), before), batchCounts(1));
   assert.deepEqual(await purge(false), batchCounts(1));
   assert.deepEqual(await purge(), before);
+  assert.equal((await query(`SELECT count(*)::int AS n FROM public.pricing_apply_requests WHERE id=ANY($1::uuid[])`, [permanentlyKept])).rows[0].n, 101);
   await flag("off");
 });
 
@@ -721,8 +1040,11 @@ test("APPLICANT retention rechecks organization withdrawal and a concurrent busi
   const writer = new Client({ connectionString: clone.url });
   await writer.connect();
   try {
+    const session = await sessionFixture(org.actor);
     await writer.query("BEGIN");
-    await writer.query(`UPDATE public.organizations SET settings=jsonb_set(settings,'{qr_applicant_retention_enabled}','false') WHERE id=$1`, [org.org]);
+    await writer.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [org.actor, org.org]);
+    await asApiRole(writer, "service_role");
+    await writer.query(`SELECT app.set_qr_applicant_retention($1,$2,false)`, [org.org, session]);
     await assert.rejects(purge(false), error => sqlStateForLog(error) === "55P03");
     assert.equal(await present("app.b005_unit_qr_applicants", withdrawing.id), true);
     await writer.query("COMMIT");
@@ -760,6 +1082,24 @@ test("APPLICANT retention rechecks organization withdrawal and a concurrent busi
     assert.deepEqual(extra(await purge(false), before), expected({ qr_count: 1, qr_context_count: 1 }));
     assert.equal(await present("app.b005_unit_qr_applicants", dispatched.id), false);
     assert.equal(await present("public.repair_vendor_jobs", job), true);
+
+    // An existing invitation can become pending without changing the contact FK.
+    // Its status writer must also be fenced before deciding on contact redaction.
+    const invited = await qrFixture(org, "96 days");
+    const invite = randomUUID();
+    await query(`INSERT INTO public.invitations(id,org_id,kind,contact_id,target_unit_id,code_hash,status,invited_by)
+      VALUES($1,$2,'tenant',$3,$4,$5,'revoked',$6)`,
+      [invite, org.org, invited.contactId, org.unit, randomBytes(32).toString("hex"), org.actor]);
+    await writer.query("BEGIN");
+    await writer.query(`UPDATE public.invitations SET status='pending' WHERE id=$1`, [invite]);
+    await assert.rejects(purge(false), error => sqlStateForLog(error) === "55P03");
+    assert.equal(await present("app.b005_unit_qr_applicants", invited.id), true);
+    await writer.query("COMMIT");
+    assert.deepEqual(extra(await purge(false), before), expected({ qr_count: 1, qr_context_count: 1 }));
+    assert.equal(await present("app.b005_unit_qr_applicants", invited.id), false);
+    assert.deepEqual((await query(`SELECT display_name,phone_e164 FROM public.contacts WHERE id=$1`, [invited.contactId])).rows[0],
+      { display_name: "Applicant fixture", phone_e164: "+12025550100" });
+    assert.equal(await present("public.invitations", invite), true);
   } finally {
     await writer.end();
     await flag("off");
