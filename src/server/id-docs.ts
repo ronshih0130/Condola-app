@@ -21,7 +21,7 @@ import {
   type IdSlot,
 } from "@/lib/idv";
 import { acceptIdJpeg, acceptIdPng, sniffIdImage, stripJpegMetadata } from "@/lib/jpeg-size";
-import { ID_NOTICE_PATH, ID_NOTICE_SHA256, fullNoticeSha256Subtle, resolveFirmContact, uploadPageSha256Subtle } from "@/lib/id-notice";
+import { ID_NOTICE_PATH, resolveFirmContact, type IdNoticeAcceptance } from "@/lib/id-notice";
 import { writeAudit } from "./audit";
 import { maybe, svc, tx, withDeferredClient } from "./db";
 import { runIdPurge } from "../../id-purge-cron.mjs";
@@ -30,6 +30,8 @@ import { FlowError, logServerError } from "./errors";
 import { copySlotCiphertext, readCiphertext, writeCiphertext, writeUploadSlot } from "./id-bytes";
 import {
   ENCRYPTION_KEY_REF,
+  createIdNoticeAcceptance,
+  matchesIdNoticeAcceptance,
   acceptUploadBytes,
   decryptBytes,
   encryptBytes,
@@ -380,39 +382,31 @@ async function insertIdCheck(
   return documentId;
 }
 
-async function shownNotice(firm: { name: string; contact: string }) {
+async function shownNotice(
+  firm: { name: string; contact: string },
+  scope: { userId: string; orgId: string; contactId: string; leaseId: string },
+  submitted: IdNoticeAcceptance,
+) {
   const vars = { firmName: firm.name, firmContact: firm.contact, fullNoticeUrl: ID_NOTICE_PATH };
-  return {
-    noticeSha: ID_NOTICE_SHA256,
-    fullTextSha: await fullNoticeSha256Subtle(vars),
-    uploadTextSha: await uploadPageSha256Subtle(vars),
-  };
+  const rendered = await createIdNoticeAcceptance(scope, vars);
+  if (!matchesIdNoticeAcceptance(rendered, submitted)) throw new FlowError("errors.idNoticeStale");
+  return { noticeSha: rendered.noticeSha, fullTextSha: rendered.fullTextSha, uploadTextSha: rendered.uploadTextSha };
 }
 
-/** Capture the accepted projection while the upload transaction still owns the document. */
+/** Capture the freshly accepted revision while the upload transaction still owns the document. */
 async function appendIdConsent(
   client: Client,
-  input: { documentId: string; orgId: string; contactId: string; leaseId: string; userId: string },
+  input: { documentId: string; orgId: string; contactId: string; leaseId: string },
 ) {
-  const inserted = await client.query(
-    `INSERT INTO public.id_document_consents (
-       org_id, document_id, contact_id, lease_id, accepted_by,
-       notice_sha256, full_notice_sha256, upload_page_sha256, accepted_at
-     )
-     SELECT d.org_id, d.id, d.contact_id, d.lease_id, d.created_by,
-            d.consent_notice_sha256, d.consent_full_text_sha256, d.consent_upload_text_sha256, d.consent_accepted_at
-       FROM public.identity_documents d
-      WHERE d.id = $1 AND d.org_id = $2 AND d.contact_id = $3 AND d.lease_id = $4
-        AND d.created_by = $5 AND d.consent_notice_sha256 = $6
-        AND d.deleted_at IS NULL AND NOT d.is_sample`,
-    [input.documentId, input.orgId, input.contactId, input.leaseId, input.userId, ID_NOTICE_SHA256],
-  );
-  if (inserted.rowCount !== 1) throw new FlowError("errors.generic");
+  await client.query(`SELECT app.f25_append_id_consent($1,$2,$3,$4)`,
+    [input.documentId, input.orgId, input.contactId, input.leaseId]);
 }
+
+type TenantIdSubmission = IdNoticeAcceptance & { leaseId: string; docType: string; number: string; consent: boolean };
 
 export async function submitTenantId(
   session: Session,
-  input: { leaseId: string; docType: string; number: string; consent: boolean; photos: Record<string, { mime: string; bytes: Buffer }> },
+  input: TenantIdSubmission & { photos: Record<string, { mime: string; bytes: Buffer }> },
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
@@ -433,14 +427,17 @@ export async function submitTenantId(
       client,
       `SELECT c.id::text AS contact_id, l.org_id::text
          FROM leases l
-         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-         JOIN contacts c ON c.id = lp.contact_id
-        WHERE l.id = $1 AND c.user_id = $2`,
-      [input.leaseId, session.userId],
+         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary'
+         JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+        WHERE l.id = $1 AND c.user_id = $2 AND l.org_id = $3
+          AND c.is_tenant AND c.archived_at IS NULL`,
+      [input.leaseId, session.userId, session.orgId],
     );
     if (!party) throw new FlowError("errors.notFound");
     const firm = await firmNoticeContact(client, party.org_id);
-    const notice = await shownNotice(firm);
+    const notice = await shownNotice(firm, {
+      userId: session.userId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId,
+    }, input);
     const documentId = await saveIdCheck(client, {
       orgId: party.org_id,
       contactId: party.contact_id,
@@ -453,7 +450,7 @@ export async function submitTenantId(
       ...notice,
     });
     await appendIdConsent(client, {
-      documentId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId, userId: session.userId,
+      documentId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId,
     });
     await client.query(
       `INSERT INTO identity_document_access_log (org_id, document_id, accessed_by, purpose)
@@ -521,10 +518,11 @@ export async function storeIdPhoto(
       client,
       `SELECT c.id::text AS contact_id, l.org_id::text
          FROM leases l
-         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-         JOIN contacts c ON c.id = lp.contact_id
-        WHERE l.id = $1 AND c.user_id = $2`,
-      [input.leaseId, session.userId],
+         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary'
+         JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+        WHERE l.id = $1 AND c.user_id = $2 AND l.org_id = $3
+          AND c.is_tenant AND c.archived_at IS NULL`,
+      [input.leaseId, session.userId, session.orgId],
     );
     if (!party) throw new FlowError("errors.notFound");
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [`${session.userId}:${input.leaseId}`]);
@@ -595,7 +593,7 @@ export async function abandonIdUpload(session: Session, leaseId: string) {
 /** Copy staged photos onto one document row. A second call after success does not insert another. */
 export async function finalizeTenantId(
   session: Session,
-  input: { leaseId: string; docType: string; number: string; consent: boolean },
+  input: TenantIdSubmission,
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   try {
@@ -615,7 +613,7 @@ export async function finalizeTenantId(
 
 async function commitTenantId(
   session: Session,
-  input: { leaseId: string; docType: string; number: string; consent: boolean },
+  input: TenantIdSubmission,
 ) {
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
   if (!allowIdUpload(session.userId)) throw new FlowError("errors.forbidden");
@@ -628,13 +626,18 @@ async function commitTenantId(
       client,
       `SELECT c.id::text AS contact_id, l.org_id::text
          FROM leases l
-         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-         JOIN contacts c ON c.id = lp.contact_id
-        WHERE l.id = $1 AND c.user_id = $2`,
-      [input.leaseId, session.userId],
+         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary'
+         JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+        WHERE l.id = $1 AND c.user_id = $2 AND l.org_id = $3
+          AND c.is_tenant AND c.archived_at IS NULL`,
+      [input.leaseId, session.userId, session.orgId],
     );
     if (!party) throw new FlowError("errors.notFound");
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [`${session.userId}:${input.leaseId}`]);
+    const firm = await firmNoticeContact(client, party.org_id);
+    const notice = await shownNotice(firm, {
+      userId: session.userId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId,
+    }, input);
     const existing = await liveIdDocument(client, party.org_id, party.contact_id, input.leaseId);
     if (idLocked(existing?.review_status)) {
       await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);
@@ -651,8 +654,6 @@ async function commitTenantId(
     if (documentIds.size !== 1) throw new FlowError("errors.idPhoto");
     const documentId = staged.rows[0]?.document_id ?? "";
     if (existing && existing.id !== documentId) throw new FlowError("errors.idPhoto");
-    const firm = await firmNoticeContact(client, party.org_id);
-    const notice = await shownNotice(firm);
     const masked = maskIdNumber(input.number);
     const digest = await hashIdNumberSubtle(input.number, party.org_id);
     const frontPath = `${party.org_id}/${documentId}/front`;
@@ -744,7 +745,7 @@ async function commitTenantId(
       });
     }
     await appendIdConsent(client, {
-      documentId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId, userId: session.userId,
+      documentId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId,
     });
     await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);
     await client.query(
@@ -1294,6 +1295,5 @@ export async function previewDueIdDocuments(limit = 500, maxBatches = 40) {
     wouldDelete: result.wouldDelete,
     byBucket: result.byBucket,
     uploadSlotsWouldDelete: result.uploadSlotsWouldDelete,
-    consentRowsWouldDelete: result.consentRowsWouldDelete,
   };
 }

@@ -12,8 +12,8 @@ import { fullNoticeSha256, ID_NOTICE_PATH, ID_NOTICE_SHA256, resolveFirmContact,
 import { embedIdWatermarkMark, MAX_PHOTO_BYTES } from "../lib/jpeg-size";
 import { FlowError } from "./errors";
 import { copySlotCiphertext, readCiphertext, writeUploadSlot } from "./id-bytes";
-import { ENCRYPTION_KEY_REF, decryptBytes, hashIdNumber } from "./id-crypto";
-import { attachSampleId, finalizeTenantId, issuePhotoUrls, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
+import { ENCRYPTION_KEY_REF, createIdNoticeAcceptance, decryptBytes, hashIdNumber } from "./id-crypto";
+import { attachSampleId, finalizeTenantId, issuePhotoUrls, loadFirmNoticeContact, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
 import { query, svc, tx, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -42,6 +42,12 @@ function session(userId: string, role: Session["role"], kind: Session["kind"] = 
     calendar: "gregorian",
     leaseId: null,
   };
+}
+
+async function renderAcceptance(actor: Session, leaseId: string, contactId: string) {
+  const firm = await loadFirmNoticeContact(actor);
+  return createIdNoticeAcceptance({ userId: actor.userId, orgId: actor.orgId, leaseId, contactId },
+    { firmName: firm.name, firmContact: firm.contact, fullNoticeUrl: ID_NOTICE_PATH });
 }
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -215,13 +221,16 @@ test("identity photos stay private, masked, audited, and are purged only after t
   );
   const manager = session(USERS.manager, "manager");
   await reviewIdCheck(manager, documentId, "returned", "反光看不清");
+  const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
+  const acceptance = await renderAcceptance(tenant, wang.lease_id, wang.contact_id);
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
   await assert.rejects(
     () =>
       submitTenantId(
-        { ...session(USERS.tenant2, "manager"), kind: "tenant", name: "王小美" },
+        tenant,
         {
           leaseId: wang.lease_id,
+          ...acceptance,
           docType: "tw_national_id",
           number: "A123456789",
           consent: true,
@@ -234,11 +243,11 @@ test("identity photos stay private, masked, audited, and are purged only after t
       ),
     (error: unknown) => error instanceof FlowError && error.key === "errors.idPhotoType",
   );
-  const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
   await assert.rejects(
     () =>
       finalizeTenantId(tenant, {
         leaseId: wang.lease_id,
+        ...acceptance,
         docType: "tw_national_id",
         number: "A123456789",
         consent: true,
@@ -256,12 +265,14 @@ test("identity photos stay private, masked, audited, and are purged only after t
   }
   await finalizeTenantId(tenant, {
     leaseId: wang.lease_id,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,
   });
   await finalizeTenantId(tenant, {
     leaseId: wang.lease_id,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,
@@ -1214,6 +1225,7 @@ test("a failed finalize deletes staged ciphertext and leaves the saved document"
     () =>
       finalizeTenantId(tenant, {
         leaseId,
+        noticeSha: "", fullTextSha: "", uploadTextSha: "", noticeBinding: "",
         docType: "tw_national_id",
         number: "A123456789",
         consent: true,
@@ -1299,6 +1311,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
     contact.rows[0].id,
   ]);
   const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
+  const acceptance = await renderAcceptance(tenant, leaseId, contact.rows[0].id);
   const failedId = randomUUID();
   await svc(USERS.tenant2, async (client) => {
     for (const slot of ["front", "back", "selfie"] as const) {
@@ -1318,6 +1331,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
     () =>
       finalizeTenantId(tenant, {
         leaseId,
+        ...acceptance,
         docType: "tw_national_id",
         number: "not-an-id",
         consent: true,
@@ -1336,6 +1350,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
   }
   await finalizeTenantId(tenant, {
     leaseId,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,
@@ -1345,6 +1360,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
   }
   await finalizeTenantId(tenant, {
     leaseId,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,

@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231215000_f25_id_consent_row.sql": {
     addOnly: false,
-    reason: "F25 / TEN-02: append-only ID-upload consent evidence with ADR-112 scoped reader and MD5-pinned replacement of the existing ID retention purge to dispose of due revisions with receipts. No backfill or flag activation.",
+    reason: "F25 / TEN-02: append-only ID-upload consent evidence with ADR-112 scoped reader and validated service-only append. Evidence survives photo purge; no evidence disposal, backfill or flag activation.",
   },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,

@@ -49,7 +49,6 @@ const worker = {
             removed: Number(body.removed) || 0,
             wouldDelete: Number(body.wouldDelete) || 0,
             uploadSlotsWouldDelete: Number(body.uploadSlotsWouldDelete) || 0,
-            consentRowsWouldDelete: Number(body.consentRowsWouldDelete) || 0,
           }));
         }
       } catch (error) {

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { fullNoticeSha256, ID_NOTICE_PATH, ID_NOTICE_SHA256, uploadPageSha256 } from "../lib/id-notice";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { embedIdWatermarkMark } from "../lib/jpeg-size";
 import { query, svc, tx, withClient } from "./db";
-import { sqlStateForLog } from "./errors";
-import { finalizeTenantId, loadFirmNoticeContact, reviewIdCheck, runDueIdDocuments, storeIdPhoto, submitTenantId } from "./id-docs";
+import { FlowError, sqlStateForLog } from "./errors";
+import { asApiRole } from "./esign/line-source-guard.test";
+import { createIdNoticeAcceptance } from "./id-crypto";
+import { finalizeTenantId, loadFirmNoticeContact, reviewIdCheck, runDueIdDocuments, saveIdCheck, storeIdPhoto, submitTenantId } from "./id-docs";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -32,10 +34,16 @@ function session(userId: string, orgId: string, role: Session["role"] = null): S
 
 const photo = () => ({ mime: "image/jpeg", bytes: Buffer.from(SAMPLE_JPEG_BASE64, "base64") });
 const slots = ["front", "back", "selfie"] as const;
-const submission = (leaseId: string) => ({
-  leaseId, docType: "tw_national_id", number: "A123456789", consent: true,
-  photos: { front: photo(), back: photo(), selfie: photo() },
-});
+async function submission(actor: Session, own: { lease_id: string; contact_id: string }) {
+  const firm = await loadFirmNoticeContact(actor);
+  const notice = await createIdNoticeAcceptance({
+    userId: actor.userId, orgId: actor.orgId, contactId: own.contact_id, leaseId: own.lease_id,
+  }, { firmName: firm.name, firmContact: firm.contact, fullNoticeUrl: ID_NOTICE_PATH });
+  return {
+    leaseId: own.lease_id, docType: "tw_national_id", number: "A123456789", consent: true, ...notice,
+    photos: { front: photo(), back: photo(), selfie: photo() },
+  };
+}
 
 async function stagePhotos(actor: Session, leaseId: string) {
   const marked = embedIdWatermarkMark(photo().bytes);
@@ -70,6 +78,7 @@ type Evidence = {
   contact_id: string;
   lease_id: string;
   document_id: string;
+  document_sha256: string;
   accepted_by: string;
   notice_sha256: string;
   full_notice_sha256: string;
@@ -79,7 +88,7 @@ type Evidence = {
 
 async function evidence(documentId: string) {
   return (await query<Evidence>(
-    `SELECT id::text, org_id::text, contact_id::text, lease_id::text, document_id::text,
+    `SELECT id::text, org_id::text, contact_id::text, lease_id::text, document_id::text, document_sha256,
             accepted_by::text, notice_sha256, full_notice_sha256, upload_page_sha256, accepted_at::text
        FROM public.id_document_consents WHERE document_id = $1 ORDER BY accepted_at, id`, [documentId],
   )).rows;
@@ -96,14 +105,18 @@ async function assertProjection(row: Evidence, actor: Session, contactId: string
   const projection = await query<{ matches: boolean }>(
     `SELECT consent_notice_sha256 = $2 AND consent_notice_sha = $2
          AND consent_full_text_sha256 = $3 AND consent_upload_text_sha256 = $4
-         AND consent_accepted_at = $5::timestamptz AND consented_at = $5::timestamptz AS matches
+         AND consent_accepted_at = $5::timestamptz AND consented_at = $5::timestamptz
+         AND sha256_ciphertext = $6 AS matches
        FROM identity_documents WHERE id = $1`,
-    [documentId, row.notice_sha256, row.full_notice_sha256, row.upload_page_sha256, row.accepted_at],
+    [documentId, row.notice_sha256, row.full_notice_sha256, row.upload_page_sha256, row.accepted_at, row.document_sha256],
   );
   assert.equal(projection.rows[0]?.matches, true, "existing consent columns match accepted revision exactly");
 }
 
-const denied = (error: unknown) => sqlStateForLog(error) === "42501";
+const denied = (error: unknown) => {
+  assert.equal(sqlStateForLog(error), "42501", "expected PostgreSQL insufficient_privilege");
+  return true;
+};
 
 async function visibleCount(actor: Session, documentId: string) {
   return tx(actor.userId, async client => Number((await client.query<{ count: string }>(
@@ -123,7 +136,7 @@ async function auditCount() {
 test("F25 each ID upload writes one immutable consent row per accepted revision (F25-AC1/2)", async t => {
   const tenant = session(USERS.tenant2, ORG_ID);
   const own = await party(tenant.userId, tenant.orgId);
-  const input = submission(own.lease_id);
+  let input = await submission(tenant, own);
   await stagePhotos(tenant, own.lease_id);
   await finalizeTenantId(tenant, input);
   const documentId = await document(own.lease_id);
@@ -140,12 +153,22 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
 
   await reviewIdCheck(session(USERS.manager, ORG_ID, "manager"), documentId, "returned", "Resubmit test");
   await query(`UPDATE organizations SET name = 'F25 revised test firm' WHERE id = $1`, [ORG_ID]);
+  const stale = (error: unknown) => error instanceof FlowError && error.key === "errors.idNoticeStale";
+  await assert.rejects(() => submitTenantId(tenant, input), stale);
+  await stagePhotos(tenant, own.lease_id);
+  await assert.rejects(() => finalizeTenantId(tenant, input), stale);
+  assert.deepEqual(await evidence(documentId), first, "stale rendered wording cannot change evidence");
+  input = await submission(tenant, own);
+  await assert.rejects(() => submitTenantId(tenant, { ...input, noticeBinding: "" }), stale);
+  await assert.rejects(() => submitTenantId(tenant, { ...input, noticeSha: "0".repeat(64) }), stale);
+  await assert.rejects(() => submitTenantId(tenant, { ...input, uploadTextSha: "0".repeat(64) }), stale);
+  await assert.rejects(() => submitTenantId(tenant, { ...input, fullTextSha: "0".repeat(64) }), stale);
   await assert.rejects(() => submitTenantId(tenant, { ...input, consent: false }));
   await assert.rejects(() => submitTenantId(tenant, {
     ...input, photos: { ...input.photos, selfie: { mime: "image/jpeg", bytes: Buffer.from("invalid image") } },
   }));
   assert.ok(JSON.stringify(await evidence(documentId)) === JSON.stringify(first), "failed submission preserves prior evidence");
-  await assert.rejects(() => finalizeTenantId(tenant, { leaseId: own.lease_id, docType: input.docType, number: input.number, consent: true }));
+  await assert.rejects(() => finalizeTenantId(tenant, input), error => error instanceof FlowError && error.key === "errors.idPhoto");
   assert.equal((await evidence(documentId)).length, 1);
 
   await stagePhotos(tenant, own.lease_id);
@@ -159,6 +182,7 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
   const second = stagedRevisions.find(row => row.id !== first[0].id)!;
   assert.ok(second);
   assert.notEqual(second.upload_page_sha256, first[0].upload_page_sha256);
+  assert.notEqual(second.document_sha256, first[0].document_sha256);
   await assertProjection(second, tenant, own.contact_id, own.lease_id, documentId);
 
   await reviewIdCheck(session(USERS.manager, ORG_ID, "manager"), documentId, "returned", "Direct resubmit test");
@@ -203,33 +227,114 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
     assert.equal(await visibleCount(session(USERS.admin, ORG_ID, "admin"), documentId), revisions.length);
   });
 
-  await t.test("F25-AC4: authenticated and service_role cannot modify, delete or truncate evidence", async () => {
+  await t.test("F25-AC4: authenticated and service_role cannot insert, modify, delete or truncate evidence directly", async () => {
     const acl = await query<{ denied: boolean }>(
       `SELECT NOT has_table_privilege('anon','public.id_document_consents','SELECT')
           AND NOT has_function_privilege('anon','app.f25_id_consent_rows(uuid)','EXECUTE')
           AND NOT has_table_privilege('authenticated','public.id_document_consents','SELECT')
-          AND NOT has_table_privilege('authenticated','public.id_document_consents','INSERT')
-          AND (SELECT relrowsecurity FROM pg_class WHERE oid='public.id_document_consents'::regclass) AS denied`,
+          AND NOT has_table_privilege('authenticated','public.id_document_consents','INSERT,UPDATE,DELETE,TRUNCATE')
+          AND NOT has_table_privilege('service_role','public.id_document_consents','INSERT,UPDATE,DELETE,TRUNCATE')
+          AND NOT has_any_column_privilege('authenticated','public.id_document_consents','INSERT,UPDATE')
+          AND NOT has_any_column_privilege('service_role','public.id_document_consents','INSERT,UPDATE')
+          AND NOT has_function_privilege('anon','app.f25_append_id_consent(uuid,uuid,uuid,uuid)','EXECUTE')
+          AND NOT has_function_privilege('authenticated','app.f25_append_id_consent(uuid,uuid,uuid,uuid)','EXECUTE')
+          AND has_function_privilege('service_role','app.f25_append_id_consent(uuid,uuid,uuid,uuid)','EXECUTE')
+          AND (SELECT relrowsecurity AND pg_get_userbyid(relowner) NOT IN ('anon','authenticated','service_role')
+                 FROM pg_class WHERE oid='public.id_document_consents'::regclass) AS denied`,
     );
     assert.equal(acl.rows[0].denied, true);
+    const row = revisions[0];
+    const forged = `INSERT INTO public.id_document_consents
+        (org_id, document_id, document_sha256, contact_id, lease_id, accepted_by,
+         notice_sha256, full_notice_sha256, upload_page_sha256, accepted_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`;
+    const forgedValues = [row.org_id, row.document_id, randomBytes(32).toString("hex"), row.contact_id,
+      row.lease_id, row.accepted_by, row.notice_sha256, row.full_notice_sha256, row.upload_page_sha256, row.accepted_at];
     const mutations = [
-      `UPDATE public.id_document_consents SET accepted_at = now() WHERE document_id = $1`,
-      `DELETE FROM public.id_document_consents WHERE document_id = $1`,
+      { sql: `UPDATE public.id_document_consents SET accepted_at = now() WHERE document_id = $1`, params: [documentId] },
+      { sql: `DELETE FROM public.id_document_consents WHERE document_id = $1`, params: [documentId] },
+      { sql: `UPDATE public.id_document_consents SET accepted_at = now() WHERE false`, params: [] },
+      { sql: `DELETE FROM public.id_document_consents WHERE false`, params: [] },
+      { sql: `TRUNCATE public.id_document_consents`, params: [] },
     ];
-    for (const sql of mutations) {
-      await assert.rejects(() => tx(USERS.admin, client => client.query(sql, [documentId]), { orgId: ORG_ID }), denied);
-      await assert.rejects(() => svc(USERS.admin, client => client.query(sql, [documentId])), denied);
-      // Exercise the trigger independently of API ACLs, using the clone's owner.
-      await assert.rejects(() => query(sql, [documentId]), denied);
+    // Inspect the original SQLSTATE at the statement, before tx/svc can map it
+    // to a FlowError. Roll back each probe even if a mutation unexpectedly succeeds.
+    for (const role of ["authenticated", "service_role", "owner"] as const) {
+      const probes = role === "owner" ? mutations : [...mutations, { sql: forged, params: forgedValues }];
+      for (const { sql, params } of probes) {
+        await withClient(async client => {
+          await client.query("BEGIN");
+          try {
+            if (role !== "owner") {
+              await asApiRole(client, role);
+              await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true),
+                                         set_config('request.jwt.claim.role', $2, true)`, [USERS.admin, role]);
+              assert.equal((await client.query(`SELECT current_user AS role`)).rows[0].role, role);
+            }
+            await assert.rejects(() => client.query(sql, params), denied, `${role}: ${sql}`);
+          } finally {
+            await client.query("ROLLBACK");
+          }
+        });
+      }
     }
-    await assert.rejects(() => tx(USERS.admin, client => client.query(`TRUNCATE public.id_document_consents`)), denied);
-    await assert.rejects(() => svc(USERS.admin, client => client.query(`TRUNCATE public.id_document_consents`)), denied);
-    await assert.rejects(() => query(`TRUNCATE public.id_document_consents`), denied);
+    await assert.rejects(() => svc(tenant.userId, client => client.query(
+      `SELECT app.f25_append_id_consent($1,$2,$3,$4)`, [documentId, ORG_ID, own.contact_id, own.lease_id])),
+      error => sqlStateForLog(error) === "23514");
+    // Refreshing only the mutable acceptance timestamps cannot manufacture a new photo revision.
+    await assert.rejects(() => svc(tenant.userId, async client => {
+      await client.query(`UPDATE identity_documents SET consent_accepted_at = now(), consented_at = now() WHERE id = $1`, [documentId]);
+      await client.query(`SELECT app.f25_append_id_consent($1,$2,$3,$4)`, [documentId, ORG_ID, own.contact_id, own.lease_id]);
+    }), error => sqlStateForLog(error) === "23514");
     assert.ok(JSON.stringify(await evidence(documentId)) === JSON.stringify(revisions), "all denied mutations leave the evidence intact");
   });
 
   const otherTenant = session(USERS.tenant, ORG2_ID);
   const otherParty = await party(otherTenant.userId, otherTenant.orgId);
+  const otherInput = await submission(otherTenant, otherParty);
+  await t.test("F25-AC4: validated append rejects inconsistent and duplicate accepted revisions", async () => {
+    // Exercise the function in the real acceptance transaction, where freshness alone cannot reject a bad append.
+    const append = `SELECT app.f25_append_id_consent($1,$2,$3,$4)`;
+    await assert.rejects(() => svc(otherTenant.userId, async client => {
+      const id = await saveIdCheck(client, {
+        orgId: otherTenant.orgId, contactId: otherParty.contact_id, leaseId: otherParty.lease_id,
+        createdBy: otherTenant.userId, docType: "tw_national_id", number: otherInput.number,
+        photos: slots.map(slot => ({ slot, ...photo() })),
+        noticeSha: otherInput.noticeSha, fullTextSha: otherInput.fullTextSha, uploadTextSha: otherInput.uploadTextSha,
+      });
+      const args = [id, otherTenant.orgId, otherParty.contact_id, otherParty.lease_id];
+      for (const [index, wrong] of [[1, ORG_ID], [2, own.contact_id], [3, own.lease_id]] as const) {
+        await client.query("SAVEPOINT mismatch");
+        const inconsistent = [...args];
+        inconsistent[index] = wrong;
+        await assert.rejects(() => client.query(append, inconsistent), error => sqlStateForLog(error) === "23514");
+        await client.query("ROLLBACK TO SAVEPOINT mismatch");
+        await client.query("RELEASE SAVEPOINT mismatch");
+      }
+      await client.query("SAVEPOINT invalid_actor");
+      await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [USERS.tenant2]);
+      await assert.rejects(() => client.query(append, args), error => sqlStateForLog(error) === "23514");
+      await client.query("ROLLBACK TO SAVEPOINT invalid_actor");
+      await client.query("RELEASE SAVEPOINT invalid_actor");
+      await client.query("SAVEPOINT invalid_projection");
+      await client.query(`UPDATE identity_documents SET consent_notice_sha = NULL WHERE id = $1`, [id]);
+      await assert.rejects(() => client.query(append, args), error => sqlStateForLog(error) === "23514");
+      await client.query("ROLLBACK TO SAVEPOINT invalid_projection");
+      await client.query("RELEASE SAVEPOINT invalid_projection");
+      await client.query("SAVEPOINT incomplete_revision");
+      await client.query(`DELETE FROM identity_document_photos WHERE document_id = $1 AND slot = 'selfie'`, [id]);
+      await assert.rejects(() => client.query(append, args), error => sqlStateForLog(error) === "23514");
+      await client.query("ROLLBACK TO SAVEPOINT incomplete_revision");
+      await client.query("RELEASE SAVEPOINT incomplete_revision");
+      await client.query(append, args);
+      const created = await client.query(`SELECT id FROM public.id_document_consents WHERE document_id = $1`, [id]);
+      assert.equal(created.rows.length, 1);
+      // Unique revision key rejects a second call even within the same transaction.
+      await client.query(append, args);
+    }), error => sqlStateForLog(error) === "23505");
+    const rolledBack = await query(`SELECT id FROM public.id_document_consents WHERE lease_id = $1`, [otherParty.lease_id]);
+    assert.equal(rolledBack.rows.length, 0);
+  });
   await t.test("F25-AC2: failed evidence insert rolls back a new document and photos", async () => {
     // Fail the actual evidence append after the upload has written its document and bytes.
     const photoCounts = async () => (await query(
@@ -245,7 +350,7 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
                    FOR EACH ROW EXECUTE FUNCTION app.f25_test_reject_evidence()`);
       try {
         await stagePhotos(otherTenant, otherParty.lease_id);
-        await assert.rejects(() => finalizeTenantId(otherTenant, submission(otherParty.lease_id)),
+        await assert.rejects(() => finalizeTenantId(otherTenant, otherInput),
           error => sqlStateForLog(error) === "23514");
       } finally {
         await query(`DROP TRIGGER f25_test_reject_evidence ON public.id_document_consents`);
@@ -262,10 +367,11 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
     }
   });
 
-  await t.test("F25-AC5: flagged retention disposes only due revisions, with one audit per row; preview writes nothing", async () => {
-    await submitTenantId(otherTenant, submission(otherParty.lease_id));
+  await t.test("F25-AC5: due photo purge and hard document deletion preserve consent evidence", async () => {
+    await submitTenantId(otherTenant, otherInput);
     const kept = await document(otherParty.lease_id);
-    assert.equal((await evidence(kept)).length, 1);
+    const keptEvidence = await evidence(kept);
+    assert.equal(keptEvidence.length, 1);
     await query(`UPDATE leases SET status = 'ended', start_date = current_date - 800,
                  end_date = current_date - 400, terminated_on = current_date - 400, deposit_settled_at = NULL
                  WHERE id = $1`, [own.lease_id]);
@@ -274,43 +380,45 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
     assert.equal((await runDueIdDocuments()).disabled, true);
     await assert.rejects(() => svc(null, client => client.query(`SELECT * FROM public.purge_due_identity_documents(1000)`)), denied);
     assert.equal(await auditCount(), beforeAudit);
-    assert.equal((await evidence(documentId)).length, revisions.length);
+    assert.deepEqual(await evidence(documentId), revisions);
 
     await setPurgeMode("dry_run");
     const beforePreview = await auditCount();
     const preview = await runDueIdDocuments(1000);
     assert.equal(preview.dryRun, true);
     assert.ok(preview.wouldDelete >= 1);
-    assert.equal(preview.consentRowsWouldDelete, revisions.length);
     await assert.rejects(() => svc(null, client => client.query(`SELECT * FROM public.purge_due_identity_documents(1000)`)), denied);
-    assert.equal(await auditCount(), beforePreview);
-    assert.equal((await evidence(documentId)).length, revisions.length);
+    assert.equal(await auditCount(), beforePreview + 1, "main's preview writes its counts-only summary");
+    assert.deepEqual(await evidence(documentId), revisions);
 
     await setPurgeMode("on");
     const beforeExplicit = await auditCount();
     const explicitPreview = await runDueIdDocuments(1000, 1, true);
     assert.equal(explicitPreview.dryRun, true);
-    assert.equal(explicitPreview.consentRowsWouldDelete, revisions.length);
-    assert.equal(await auditCount(), beforeExplicit);
-    await assert.rejects(() => query(`DELETE FROM public.id_document_consents WHERE document_id = $1`, [documentId]), denied);
-    assert.equal((await evidence(documentId)).length, revisions.length);
+    assert.equal(await auditCount(), beforeExplicit + 1);
     const purged = await runDueIdDocuments(1000);
     assert.ok(purged.documents >= 1);
-    assert.equal((await evidence(documentId)).length, 0);
-    assert.equal((await evidence(kept)).length, 1);
-    const receipts = await query<{ count: string }>(
-      `SELECT count(*)::text AS count FROM audit_log
-        WHERE org_id = $1 AND table_name = 'id_document_consents' AND action = 'delete'
-          AND event_type = 'id_document_consent_purged' AND row_id = ANY($2::text[])
-          AND new_row = jsonb_build_object('documentId',$3::uuid,'purpose','retention_purge')`,
-      [ORG_ID, revisions.map(row => row.id), documentId],
-    );
-    assert.equal(receipts.rows[0].count, String(revisions.length));
+    const photosGone = await query<{ gone: boolean }>(
+      `SELECT NOT EXISTS (SELECT 1 FROM identity_document_photos WHERE document_id = $1)
+          AND NOT EXISTS (SELECT 1 FROM id_document_objects WHERE path LIKE '%' || $1::text || '/%')
+          AND NOT EXISTS (SELECT 1 FROM id_document_wm_objects WHERE path LIKE '%' || $1::text || '/%') AS gone`, [documentId]);
+    assert.equal(photosGone.rows[0].gone, true, "due photo data was actually purged");
+    assert.deepEqual(await evidence(documentId), revisions, "photo purge must preserve each accepted revision");
+    assert.deepEqual(await evidence(kept), keptEvidence);
     await runDueIdDocuments(1000);
-    const rerun = await query<{ count: string }>(
-      `SELECT count(*)::text AS count FROM audit_log WHERE event_type = 'id_document_consent_purged' AND row_id = ANY($1::text[])`,
-      [revisions.map(row => row.id)],
-    );
-    assert.equal(rerun.rows[0].count, String(revisions.length));
+    assert.deepEqual(await evidence(documentId), revisions);
+    await withClient(async client => {
+      await client.query("BEGIN");
+      try {
+        await client.query(`SELECT set_config('app.allow_id_access_log_delete', $1, true)`, [documentId]);
+        await client.query(`DELETE FROM identity_documents WHERE id = $1`, [documentId]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      }
+    });
+    assert.equal((await query(`SELECT id FROM identity_documents WHERE id = $1`, [documentId])).rows.length, 0);
+    assert.deepEqual(await evidence(documentId), revisions, "hard document deletion preserves every evidence field");
   });
 });

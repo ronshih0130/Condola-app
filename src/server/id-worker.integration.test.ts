@@ -178,10 +178,20 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     });
 
     clock.phase("warmup");
-    const cookie = `condola_session=${token}; condola_portal_role=tenant`;
+    const cookie = `condola_session=${token}; condola_portal_role=tenant; condola_lease=${lease}`;
     const warmup = await worker.fetch("http://127.0.0.1/login");
     await warmup.arrayBuffer();
     assert.ok(warmup.status < 500, `worker warmup failed: ${warmup.status}`);
+
+    clock.phase("render-notice");
+    const noticePage = await worker.fetch("http://127.0.0.1/t/id", { headers: { cookie } });
+    const html = await noticePage.text();
+    assert.equal(noticePage.status, 200);
+    const noticeAcceptance = Object.fromEntries(["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(name => {
+      const field = html.match(new RegExp(`<input\\b(?=[^>]*\\bname="${name}")(?=[^>]*\\bvalue="([0-9a-f]{64})")[^>]*>`));
+      assert.ok(field, `rendered ID notice field missing: ${name}`);
+      return [name, field[1]];
+    }));
 
     for (const slot of SLOTS) {
       clock.phase(`upload:${slot}`);
@@ -207,7 +217,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     const finalized = await worker.fetch("http://127.0.0.1/api/id-documents/finalize", {
       method: "POST",
       headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ leaseId: lease, docType: "passport", number: "E1234567", consent: true }),
+      body: JSON.stringify({ leaseId: lease, docType: "passport", number: "E1234567", consent: true, ...noticeAcceptance }),
     });
     const finalizeMs = performance.now() - started;
     const finalizeBody = await finalized.text();

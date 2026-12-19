@@ -75,7 +75,7 @@ Export `CLOUDFLARE_API_TOKEN` for the deploy. Export `CLOUDFLARE_ACCOUNT_ID` onl
 
 Owner: PE. Retain as a long-lived kill switch; review quarterly under PRINCIPLES section 5.
 This is a `public.platform_settings` JSON string, not a Worker env var/secret.
-Flag configuration needs no migration. F25 extends the existing purge function to cover consent revisions.
+No migration is needed; the existing 20261030151200 migration stays unchanged.
 Fresh service-role read on every invocation before purge transactions; no cache.
 Only exact `"dry_run"` or `"on"` enables work. Missing, invalid, `"off"` or
 read failure returns disabled and emits one structured log, with zero DB writes.
@@ -88,9 +88,8 @@ cron route, direct route requests, `npm run id:purge`, preview helpers and
 `purgeDueIdDocumentsUntilDone`. Explicit `--dry-run` / `?dry_run=1` can reduce
 ON to preview, never bypass OFF. Mode `dry_run` makes an ordinary scheduled
 request preview automatically and returns/logs its counts. Preview examines
-one bounded batch (default 500 documents), its ID-consent revisions, and expired
-upload slots. F25 count-only preview performs zero database writes, including
-audit writes. Real purge logs each removed consent revision with its document.
+one bounded batch (default 500 documents) plus expired upload slots and writes
+at most one counts-only audit row under the existing lane rule; no deletes.
 Counts are bounded, not a whole-backlog total. Match expectations at that limit.
 Mode `on` permits the existing bounded destructive run. A flip affects the next
 invocation; an already authorized run can finish. Quiesce/drain for an immediate
@@ -123,7 +122,7 @@ deploy; collect T+0/T+15 evidence and QA's one-line OK after T+15; set dry_run;
 observe the first scheduled counts-only run and match expected bounded counts;
 only then set on under release authorization. Keep operator/reason/time and
 QA/count evidence in release records. Configuration changes need no redeploy.
-The run itself writes nothing while OFF or in count-only mode. Operator config writes are separate.
+The run itself writes nothing while OFF; operator config writes are separate.
 
 Worker rollback to b71fc68/5d8b002 restores the old UNFLAGGED purge already
 live in production. OFF cannot contain those Workers. Prefer a forward fix or

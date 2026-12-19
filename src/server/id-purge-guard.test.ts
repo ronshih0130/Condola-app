@@ -66,7 +66,7 @@ test("runner clamps bounds and rolls back a whole invalid returned batch", async
   assert.equal(calls.filter((call) => call.sql.includes("INSERT INTO public.audit_log")).length, 1);
 });
 
-test("dry-run calls preview once and performs no persistent writes", async () => {
+test("dry-run calls preview once and performs no deletion", async () => {
   const calls: { sql: string; params?: unknown[] }[] = [];
   const client = {
     async query(sql: string, params?: unknown[]) {
@@ -74,10 +74,7 @@ test("dry-run calls preview once and performs no persistent writes", async () =>
       if (sql.includes("FROM public.platform_settings")) return { rows: [{ value: "on" }] };
       return {
         rows: sql.includes("FROM public.preview_due_identity_documents")
-          ? [
-              { document_id: "one", storage_bucket: ID_PURGE_BUCKET, storage_path: "ok/front", consent_rows_would_delete: "3" },
-              { document_id: "one", storage_bucket: ID_PURGE_BUCKET, storage_path: "ok/back", consent_rows_would_delete: "3" },
-            ]
+          ? [{ document_id: "one", storage_bucket: ID_PURGE_BUCKET, storage_path: "ok/front" }]
           : [],
       };
     },
@@ -90,7 +87,6 @@ test("dry-run calls preview once and performs no persistent writes", async () =>
   });
   assert.equal(result.dryRun, true);
   assert.equal(result.wouldDelete, 1);
-  assert.equal(result.consentRowsWouldDelete, 3);
   assert.deepEqual(result.byBucket, { [ID_PURGE_BUCKET]: 1 });
   assert.equal(calls.some((call) => /\bDELETE\b/.test(call.sql)), false);
   assert.equal(calls.some((call) => call.sql.includes("FROM public.purge_due_identity_documents")), false);
@@ -98,8 +94,7 @@ test("dry-run calls preview once and performs no persistent writes", async () =>
     calls.find((call) => call.sql.includes("FROM public.preview_due_identity_documents"))?.params,
     [1],
   );
-  // F25-AC5: the count-only mode writes no run summary either.
-  assert.equal(calls.some((call) => /\b(INSERT|UPDATE|DELETE)\b/.test(call.sql)), false);
+  assert.equal(calls.filter((call) => call.sql.includes("INSERT INTO public.audit_log")).length, 1);
 });
 
 test("global OFF, missing, invalid and read-error do no work or DB writes", async (t) => {
@@ -154,8 +149,14 @@ test("fresh DB modes select scheduled dry-run and real purge without a bypass", 
   assert.equal(dry.dryRun, true);
   assert.equal(dry.wouldDelete, 1);
   assert.equal(calls.some(({ sql }) => /\bDELETE\b|FROM public.purge_due_identity_documents/.test(sql)), false);
-  // F25-AC5: scheduled dry-run is also strictly read-only.
-  assert.equal(calls.some(({ sql }) => /\b(INSERT|UPDATE|DELETE)\b/.test(sql)), false);
+  const audits = calls.filter(({ sql }) => sql.includes("INSERT INTO public.audit_log"));
+  assert.equal(audits.length, 1);
+  const summary = JSON.parse(String(audits[0].params?.[0]));
+  assert.equal(summary.mode, "dry_run");
+  assert.deepEqual(Object.keys(summary).sort(), [
+    "batches", "finished_at", "limit", "mode", "started_at", "storage_failed",
+    "upload_slots_would_delete", "would_delete",
+  ]);
   calls.length = 0;
   value = "on";
   const real = await runIdPurge(client);
@@ -163,18 +164,4 @@ test("fresh DB modes select scheduled dry-run and real purge without a bypass", 
   assert.equal(real.dryRun, false);
   assert.equal(calls.some(({ sql }) => sql.includes("FROM public.purge_due_identity_documents")), true);
   assert.equal(calls.some(({ sql }) => sql.includes("DELETE FROM id_upload_slots")), true);
-});
-
-test("F25 count-only failure does not write a run-summary audit", async () => {
-  const calls: string[] = [];
-  const client = {
-    async query(sql: string) {
-      calls.push(sql);
-      if (sql.includes("FROM public.platform_settings")) return { rows: [{ value: "dry_run" }] };
-      if (sql.includes("FROM public.preview_due_identity_documents")) throw new Error("preview unavailable");
-      return { rows: [] };
-    },
-  };
-  await assert.rejects(() => runIdPurge(client), /preview unavailable/);
-  assert.equal(calls.some(sql => /\b(INSERT|UPDATE|DELETE)\b/.test(sql)), false);
 });
