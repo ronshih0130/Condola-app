@@ -402,7 +402,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231180000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
-    "20261231184000_owner_payment_reminders.sql", // OPR-AC1–AC6 private two-stage schedule
+    "20261231184000_owner_payment_reminders.sql", // 3A: owner payment-confirmation reminders
     "20261231216000_owner_payment_reminder_send.sql", // OPR-AC1–AC6 B-137 owner delivery and quota
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
