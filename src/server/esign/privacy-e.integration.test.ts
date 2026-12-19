@@ -125,7 +125,7 @@ test("PRIVACY-E-FIVE-YEAR: actual end boundaries, holdover, and existing case ba
       await c.query("ALTER TABLE esign_cases DISABLE TRIGGER esign_case_retention_update");
       await c.query("UPDATE esign_cases SET retention_until='infinity' WHERE id=ANY($1::uuid[])", [cases]);
       await c.query("UPDATE esign_cases SET retention_until='2006-01-01' WHERE id=ANY($1::uuid[])", [[holdover.caseId, recent.caseId]]);
-      const migration = readFileSync(new URL("../../../supabase/migrations/20261231185000_privacy_e_esign_dispose.sql", import.meta.url), "utf8");
+      const migration = readFileSync(new URL("../../../supabase/migrations/20261231204500_privacy_e_esign_dispose.sql", import.meta.url), "utf8");
       const backfill = migration.match(/UPDATE public\.esign_cases c\nSET retention_until[\s\S]*?END;/);
       assert.ok(backfill, "Privacy E backfill statement missing");
       await c.query(backfill[0]);

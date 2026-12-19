@@ -2,7 +2,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { IdvFlow } from "@/components/idv-flow";
 import { ErrorBanner } from "@/components/ui";
 import { makeT } from "@/i18n";
-import { checkboxLabel, ID_NOTICE_PATH, shortNotice } from "@/lib/id-notice";
+import { checkboxLabel, ID_NOTICE_PATH, ID_NOTICE_SHA256, shortNotice } from "@/lib/id-notice";
 import { selectedLease } from "@/lib/tenant-lease";
 import { demoModeEnabled } from "@/server/demo";
 import { issuePhotoUrls, loadFirmNoticeContact, loadLeaseIdCheck } from "@/server/id-docs";
@@ -36,6 +36,7 @@ export default async function TenantIdPage({ searchParams }: { searchParams: Pro
         notice={shortNotice(noticeVars)}
         agreeLabel={checkboxLabel()}
         noticeUrl={ID_NOTICE_PATH}
+        noticeSha={ID_NOTICE_SHA256}
       />
     </>
   );

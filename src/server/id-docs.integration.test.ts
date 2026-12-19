@@ -10,14 +10,16 @@ import { encode as encodeJpeg } from "jpeg-js";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { fullNoticeSha256, ID_NOTICE_PATH, ID_NOTICE_SHA256, resolveFirmContact, uploadPageSha256 } from "../lib/id-notice";
 import { embedIdWatermarkMark, MAX_PHOTO_BYTES } from "../lib/jpeg-size";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { copySlotCiphertext, readCiphertext, writeUploadSlot } from "./id-bytes";
 import { ENCRYPTION_KEY_REF, decryptBytes, hashIdNumber } from "./id-crypto";
-import { attachSampleId, finalizeTenantId, issuePhotoUrls, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
+import { abandonIdUpload, acknowledgeIdUpload, attachSampleId, finalizeTenantId, issuePhotoUrls, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
 import { query, svc, tx, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import type { Session } from "./types";
+import type { Client } from "pg";
+import { asApiRole } from "./esign/line-source-guard.test";
 
 const photo = () => ({ bytes: Buffer.from(SAMPLE_JPEG_BASE64, "base64"), mime: "image/jpeg" });
 
@@ -61,6 +63,13 @@ test.before(async () => {
       stdio: "pipe",
     });
   }
+  const acknowledgementTable = await query<{ present: boolean }>(
+    `SELECT to_regclass('public.id_upload_acknowledgements') IS NOT NULL AS present`,
+  );
+  if (!acknowledgementTable.rows[0].present) {
+    execFileSync("psql", [databaseUrl, "-v", "ON_ERROR_STOP=1", "-f",
+      path.join(root, "supabase/migrations/20261231203000_id_photo_consent_audit.sql")], { stdio: "pipe" });
+  }
   await resetAndSeed();
   await query(
     `INSERT INTO platform_settings (key, value) VALUES ('ID_PURGE_ENABLED', '"on"')
@@ -75,6 +84,170 @@ test.after(async () => {
   } finally {
     await clone.cleanup();
   }
+});
+
+test("F02 ID upload requires a committed current acknowledgement for this tenant and lease", async () => {
+  const tenant = session(USERS.tenant2, null, "tenant");
+  const lease = await query<{ id: string }>(
+    `SELECT l.id::text FROM leases l JOIN lease_parties lp ON lp.lease_id = l.id
+       JOIN contacts c ON c.id = lp.contact_id
+      WHERE lp.role = 'primary' AND c.user_id = $1 AND l.org_id = $2 LIMIT 1`,
+    [tenant.userId, ORG_ID],
+  );
+  const leaseId = lease.rows[0].id;
+  const input = { leaseId, slot: "front", ...markedPhoto() };
+  const rejected = (error: unknown) => error instanceof FlowError && error.key === "errors.consentRequired";
+  const slots = async () => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM id_upload_slots WHERE lease_id = $1`, [leaseId],
+  )).rows[0].n);
+  const objects = async () => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM id_document_objects`,
+  )).rows[0].n);
+  const before = await objects();
+  await assert.rejects(() => storeIdPhoto(tenant, input), rejected, "F02 unacknowledged photo upload was accepted");
+  assert.equal(await slots(), 0);
+  assert.equal(await objects(), before);
+  await assert.rejects(() => acknowledgeIdUpload(tenant, { leaseId, consent: false, noticeSha: ID_NOTICE_SHA256 }), rejected);
+  await assert.rejects(
+    () => acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: "0".repeat(64) }),
+    (error: unknown) => error instanceof FlowError && error.key === "errors.idNoticeStale",
+  );
+  await assert.rejects(() => storeIdPhoto(tenant, input), rejected);
+  // A mismatched user's persisted acknowledgement cannot satisfy the tenant's lookup.
+  await svc(null, async (client) => {
+    await client.query(
+      `INSERT INTO id_upload_acknowledgements (user_id, lease_id, notice_sha256) VALUES ($1,$2,$3), ($4,$2,$5)`,
+      [USERS.tenant, leaseId, ID_NOTICE_SHA256, tenant.userId, "0".repeat(64)],
+    );
+  });
+  try {
+    // Even a persisted acknowledgement of an obsolete notice is insufficient.
+    await assert.rejects(() => storeIdPhoto(tenant, input), rejected);
+    await abandonIdUpload(tenant, leaseId);
+    // Now only the other user's current acknowledgement remains.
+    await assert.rejects(() => storeIdPhoto(tenant, input), rejected);
+    assert.equal(await slots(), 0);
+    assert.equal(await objects(), before);
+    await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
+    await storeIdPhoto(tenant, input);
+    assert.equal(await slots(), 1);
+    assert.equal(await objects(), before);
+  } finally {
+    await abandonIdUpload(tenant, leaseId);
+    await abandonIdUpload(session(USERS.tenant, null, "tenant"), leaseId);
+  }
+  assert.equal(await slots(), 0);
+});
+
+test("F02 acknowledgement is lease-specific and expires after 24 hours", async () => {
+  const tenant = session(USERS.tenant2, null, "tenant");
+  const source = await query<{ id: string; contact_id: string }>(
+    `SELECT l.id::text, c.id::text AS contact_id FROM leases l
+       JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
+       JOIN contacts c ON c.id = lp.contact_id
+      WHERE c.user_id = $1 AND l.org_id = $2 LIMIT 1`,
+    [tenant.userId, ORG_ID],
+  );
+  const leaseA = source.rows[0].id;
+  const created = await query<{ id: string }>(
+    `INSERT INTO leases (org_id, property_id, unit_id, target_unit_id, target_room_id, status,
+       start_date, end_date, currency, rent_amount_minor, deposit_amount_minor, created_by)
+     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'draft',
+            current_date + 10000, current_date + 10300, currency, rent_amount_minor, 0, $2
+       FROM leases WHERE id = $1 RETURNING id::text`,
+    [leaseA, USERS.admin],
+  );
+  const leaseB = created.rows[0].id;
+  const rejected = (error: unknown) => error instanceof FlowError && error.key === "errors.consentRequired";
+  try {
+    await query(`INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1,$2,$3,'primary')`,
+      [ORG_ID, leaseB, source.rows[0].contact_id]);
+    await acknowledgeIdUpload(tenant, { leaseId: leaseA, consent: true, noticeSha: ID_NOTICE_SHA256 });
+    await assert.rejects(() => storeIdPhoto(tenant, { leaseId: leaseB, slot: "front", ...markedPhoto() }), rejected);
+    await svc(null, async (client) => {
+      const expired = await client.query(`UPDATE id_upload_acknowledgements SET acknowledged_at = clock_timestamp() - interval '25 hours'
+        WHERE user_id = $1 AND lease_id = $2`, [tenant.userId, leaseA]);
+      assert.equal(expired.rowCount, 1);
+    });
+    await assert.rejects(() => storeIdPhoto(tenant, { leaseId: leaseA, slot: "front", ...markedPhoto() }), rejected);
+  } finally {
+    await abandonIdUpload(tenant, leaseA);
+    await query(`DELETE FROM leases WHERE id = $1`, [leaseB]);
+  }
+});
+
+async function assertPhotoAuditBeforeDisclosure(onReturn: () => void = () => {}) {
+  const manager = session(USERS.manager, "manager");
+  const document = await query<{ id: string }>(
+    `SELECT d.id::text FROM identity_documents d JOIN contacts c ON c.id = d.contact_id
+      WHERE c.user_id = $1 AND d.org_id = $2 AND d.deleted_at IS NULL LIMIT 1`,
+    [USERS.tenant, ORG_ID],
+  );
+  const id = document.rows[0].id;
+  const count = async (event: string) => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM audit_log WHERE row_id = $1 AND event_type = $2`, [id, event],
+  )).rows[0].n);
+  const accessCount = async (purpose: string) => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM identity_document_access_log WHERE document_id = $1 AND purpose = $2`, [id, purpose],
+  )).rows[0].n);
+  const accessViewBefore = await accessCount("staff_view");
+  const accessDownloadBefore = await accessCount("download");
+  const viewBefore = await count("id_document_view");
+  const issued = await issuePhotoUrls(manager, id);
+  onReturn();
+  assert.equal(await count("id_document_view"), viewBefore + 1);
+  assert.equal(await accessCount("staff_view"), accessViewBefore + 1);
+  const token = new URL(issued.shots[0].url, "http://127.0.0.1").searchParams.get("token")!;
+  const downloadBefore = await count("id_document_download");
+  const photo = await openSignedPhoto(manager, token);
+  onReturn();
+  assert.ok(photo.bytes.length > 0);
+  assert.equal(await count("id_document_download"), downloadBefore + 1);
+  assert.equal(await accessCount("download"), accessDownloadBefore + 1);
+
+  // Spec-Change: docs/id-photo-legal-audit.md F03 — svc wraps the database error;
+  // the same SQLSTATEs must still prove that the service-role write is denied.
+  await assert.rejects(
+    () => svc(manager.userId, (client) => client.query(`UPDATE audit_log SET reason = 'changed' WHERE row_id = $1 AND event_type = 'id_document_view'`, [id])),
+    (error: unknown) => ["55000", "42501"].includes(sqlStateForLog(error) ?? ""),
+  );
+
+  // The audit statement must abort both inserts if the audit_log write fails.
+  await query(`CREATE FUNCTION public.test_id_photo_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'F03 injected audit failure'; END $$`);
+  await query(`CREATE TRIGGER test_id_photo_audit_failure BEFORE INSERT ON audit_log FOR EACH ROW
+    WHEN (NEW.event_type IN ('id_document_view', 'id_document_download'))
+    EXECUTE FUNCTION public.test_id_photo_audit_failure()`);
+  try {
+    await assert.rejects(() => issuePhotoUrls(manager, id), /F03 injected audit failure/);
+    await assert.rejects(() => openSignedPhoto(manager, token), /F03 injected audit failure/);
+    onReturn();
+    assert.equal(await count("id_document_view"), viewBefore + 1);
+    assert.equal(await count("id_document_download"), downloadBefore + 1);
+    assert.equal(await accessCount("staff_view"), accessViewBefore + 1);
+    assert.equal(await accessCount("download"), accessDownloadBefore + 1);
+  } finally {
+    await query("DROP TRIGGER test_id_photo_audit_failure ON audit_log");
+    await query("DROP FUNCTION public.test_id_photo_audit_failure()");
+  }
+}
+
+test("F03 photo authorization and delivery commit one audit event and fail closed on audit failure", async () => {
+  await assertPhotoAuditBeforeDisclosure();
+});
+
+test("F03 Worker dropped waitUntil cannot defer photo audit or disclose on failure", async (t) => {
+  const key = Symbol.for("__cloudflare-context__");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+  const waitUntil = t.mock.fn((_work: Promise<unknown>) => {});
+  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: { ctx: { waitUntil } } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, key, previous);
+    else delete (globalThis as Record<symbol, unknown>)[key];
+  });
+  await assertPhotoAuditBeforeDisclosure(() => {
+    assert.equal(waitUntil.mock.callCount(), 0, "photo audit must commit before returning to the Worker");
+  });
 });
 
 test("identity photos stay private, masked, audited, and are purged only after the clock", async () => {
@@ -215,11 +388,13 @@ test("identity photos stay private, masked, audited, and are purged only after t
   );
   const manager = session(USERS.manager, "manager");
   await reviewIdCheck(manager, documentId, "returned", "反光看不清");
+  const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
+  await acknowledgeIdUpload(tenant, { leaseId: wang.lease_id, consent: true, noticeSha: ID_NOTICE_SHA256 });
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
   await assert.rejects(
     () =>
       submitTenantId(
-        { ...session(USERS.tenant2, "manager"), kind: "tenant", name: "王小美" },
+        tenant,
         {
           leaseId: wang.lease_id,
           docType: "tw_national_id",
@@ -234,7 +409,6 @@ test("identity photos stay private, masked, audited, and are purged only after t
       ),
     (error: unknown) => error instanceof FlowError && error.key === "errors.idPhotoType",
   );
-  const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
   await assert.rejects(
     () =>
       finalizeTenantId(tenant, {
@@ -251,6 +425,7 @@ test("identity photos stay private, masked, audited, and are purged only after t
   );
   assert.equal(stillReturned.rows[0]?.review_status, "returned");
   const marked = markedPhoto();
+  await acknowledgeIdUpload(tenant, { leaseId: wang.lease_id, consent: true, noticeSha: ID_NOTICE_SHA256 });
   for (const slot of ["front", "back", "selfie"] as const) {
     await storeIdPhoto(tenant, { leaseId: wang.lease_id, slot, ...marked });
   }
@@ -423,7 +598,16 @@ test("identity photos stay private, masked, audited, and are purged only after t
     [orphanId],
   );
   assert.equal(seven.rows[0].delete_after, expectedOrphan.rows[0].due);
-  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days' WHERE id = $1`, [orphanId]);
+  // F06: simulate an old document with a freshly accepted photo revision.
+  // Recompute the deadline without aging the current accepted upload.
+  const revisedOrphan = await query<{ delete_after: string }>(
+    `UPDATE identity_documents
+        SET created_at = now() - interval '400 days', accepted_upload_at = accepted_upload_at
+      WHERE id = $1
+      RETURNING delete_after::text`,
+    [orphanId],
+  );
+  assert.equal(revisedOrphan.rows[0].delete_after, expectedOrphan.rows[0].due);
   await query(
     `UPDATE leases
         SET deposit_settled_at = now() - interval '400 days',
@@ -482,12 +666,13 @@ test("identity photos stay private, masked, audited, and are purged only after t
   );
   assert.equal(orphan.rows[0].deleted_at, null);
 
+  // The B-002 deadline for the linked document requires a formed lease.
   const linked = await query<{ id: string }>(
     `INSERT INTO leases (
-       org_id, property_id, unit_id, target_unit_id, target_room_id, status,
+       org_id, property_id, unit_id, target_unit_id, target_room_id, status, signed_at,
        start_date, end_date, currency, rent_amount_minor, deposit_amount_minor, created_by
      )
-     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'ended',
+     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'ended', now() - interval '40 days',
             current_date - 40, current_date - 10, currency, rent_amount_minor, 0, $2
        FROM leases WHERE id = $1
      RETURNING id::text`,
@@ -639,7 +824,7 @@ test("one statement can erase several identity documents, and a live access log 
       );
       await client.query("ROLLBACK TO SAVEPOINT spoof_guc");
       await client.query("SAVEPOINT spoof_role");
-      await client.query("SET LOCAL ROLE service_role");
+      await asApiRole(client, "service_role");
       await client.query(`SELECT set_config('app.allow_id_access_log_delete', $1, true)`, [liveId]);
       await assert.rejects(
         () => client.query(`DELETE FROM identity_document_access_log WHERE document_id = $1`, [liveId]),
@@ -758,7 +943,7 @@ test("a document with no move-out date becomes due from the upload date", async 
       ],
     }),
   );
-  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days' WHERE id = $1`, [documentId]);
+  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days', accepted_upload_at = now() - interval '400 days' WHERE id = $1`, [documentId]);
   await query(`UPDATE identity_documents SET lease_id = NULL WHERE id = $1`, [documentId]);
   const due = await query<{ delete_after: string; expected: string }>(
     `SELECT d.delete_after::text,
@@ -794,13 +979,13 @@ test("a document with no move-out date becomes due from the upload date", async 
   assert.equal(purgeAudit.rows[0].event_type, "id_document_purged");
 });
 
-test("clearing a formed lease end date waits, a later end date is kept, and duplicate live rows collapse to the newest", async () => {
+test("clearing a formed lease end date is refused, a later end date is kept, and duplicate live rows collapse to the newest", async () => {
   const base = await query<{ id: string }>(
     `INSERT INTO leases (
-       org_id, property_id, unit_id, target_unit_id, target_room_id, status,
+       org_id, property_id, unit_id, target_unit_id, target_room_id, status,signed_at,
        start_date, end_date, currency, rent_amount_minor, deposit_amount_minor, created_by
      )
-     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'active',
+     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'active', now(),
             current_date + 5000, current_date + 5030, currency, rent_amount_minor, 0, $2
        FROM leases WHERE org_id = $1
       LIMIT 1
@@ -834,12 +1019,17 @@ test("clearing a formed lease end date waits, a later end date is kept, and dupl
   );
   const plusYear = await query<{ due: string }>(`SELECT (current_date + 5030 + id_document_keep_days())::text AS due`);
   assert.equal(scheduled.rows[0].delete_after, plusYear.rows[0].due);
-  await query(`UPDATE leases SET end_date = NULL, terminated_on = NULL WHERE id = $1`, [base.rows[0].id]);
+  await svc(USERS.admin, async (client) => {
+    await asApiRole(client, "service_role");
+    await client.query("SAVEPOINT unresolved");
+    await assert.rejects(client.query(`UPDATE leases SET end_date = NULL, terminated_on = NULL WHERE id = $1`, [base.rows[0].id]), { code: "23514" });
+    await client.query("ROLLBACK TO SAVEPOINT unresolved");
+  });
   const stillOpen = await query<{ delete_after: string }>(
     `SELECT delete_after::text FROM identity_documents WHERE id = $1`,
     [documentId],
   );
-  assert.equal(stillOpen.rows[0].delete_after, "9999-12-31");
+  assert.equal(stillOpen.rows[0].delete_after, plusYear.rows[0].due);
   await query(`UPDATE leases SET end_date = current_date + 5020 WHERE id = $1`, [base.rows[0].id]);
   const moved = await query<{ delete_after: string; expected: string }>(
     `SELECT d.delete_after::text,
@@ -1331,6 +1521,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
   ]);
   assert.equal(failedObjects.rows[0]?.n, "0");
   const marked = markedPhoto();
+  await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
   for (const slot of ["front", "back", "selfie"] as const) {
     await storeIdPhoto(tenant, { leaseId, slot, ...marked });
   }
@@ -1340,6 +1531,11 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
     number: "A123456789",
     consent: true,
   });
+  await assert.rejects(
+    () => storeIdPhoto(tenant, { leaseId, slot: "front", ...marked }),
+    (error: unknown) => error instanceof FlowError && error.key === "errors.consentRequired",
+  );
+  await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
   for (const slot of ["front", "back", "selfie"] as const) {
     await storeIdPhoto(tenant, { leaseId, slot, ...marked });
   }
@@ -1422,23 +1618,22 @@ test("a missing display name watermarks the email local part", async () => {
 });
 
 test("terminating or cancelling a lease fills a null end date and leaves one that is already set", async () => {
-  const room = await query<{ property_id: string; unit_id: string; target_unit_id: string; target_room_id: string }>(
-    `SELECT property_id::text, unit_id::text, target_unit_id::text, target_room_id::text
+  const room = await query<{ property_id: string; unit_id: string }>(
+    `SELECT property_id::text, unit_id::text
        FROM leases
       WHERE org_id = $1
         AND target_room_id IS NOT NULL
-        AND target_room_id NOT IN (
-          SELECT open_lease.target_room_id
-            FROM leases open_lease
-           WHERE open_lease.status IN ('pending_signature', 'active')
-             AND open_lease.end_date IS NULL
-             AND open_lease.target_room_id IS NOT NULL
-        )
       LIMIT 1`,
     [ORG_ID],
   );
   const base = room.rows[0];
   assert.ok(base);
+  const freshRoom = await query<{ id: string }>(
+    `INSERT INTO rooms (org_id, unit_id, label)
+     VALUES ($1, $2, 'end-date-' || substr(gen_random_uuid()::text, 1, 8))
+     RETURNING id::text`,
+    [ORG_ID, base.unit_id],
+  );
   const taipei = async () => {
     const row = await query<{ day: string }>(`SELECT (timezone('Asia/Taipei', now()))::date::text AS day`);
     return row.rows[0].day;
@@ -1452,7 +1647,7 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
          $1, $2, $3, $4, $5, $6::lease_status, $7::esign_status, $8::date, $9::date, 'TWD', 1, 0, $10
        )
        RETURNING id::text, end_date::text`,
-      [ORG_ID, base.property_id, base.unit_id, base.target_unit_id, base.target_room_id, status, esign, start, end, USERS.admin],
+      [ORG_ID, base.property_id, base.unit_id, null, freshRoom.rows[0].id, status, esign, start, end, USERS.admin],
     );
     return row.rows[0];
   };
@@ -1479,7 +1674,7 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
   const due = async (documentId: string) => {
     const row = await query<{ delete_after: string; upload: string }>(
       `SELECT d.delete_after::text,
-              ((d.created_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS upload
+              ((d.accepted_upload_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS upload
          FROM identity_documents d WHERE d.id = $1`,
       [documentId],
     );
@@ -1505,7 +1700,7 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
   const afterClose = await due(openDoc);
   // The legacy normalizer still fills end_date, but an automatic date is not
   // evidence of actual termination/move-out under the current retention policy.
-  assert.equal(afterClose.delete_after, "9999-12-31");
+  assert.equal(afterClose.delete_after, afterClose.upload);
   const origin = await query<{ id_retention_auto_end: boolean }>(
     `SELECT id_retention_auto_end FROM leases WHERE id=$1`, [openDraft.id],
   );
@@ -1513,8 +1708,21 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
   await query(`UPDATE leases SET terminated_on=$2::date WHERE id=$1`, [openDraft.id, today]);
   assert.equal((await due(openDoc)).delete_after, closed.rows[0].delete_after);
 
-  const keptEnd = "2027-04-01";
-  const preset = await insertLease("draft", "not_sent", "2026-01-01", keptEnd);
+  const futureEnd = await query<{ day: string }>(`SELECT ((timezone('Asia/Taipei', now()))::date + 100)::text AS day`);
+  const keptEnd = futureEnd.rows[0].day;
+  const unsignedPreset = await insertLease("draft", "not_sent", "2026-01-01", keptEnd);
+  const unsignedDoc = await save(unsignedPreset.id, "UN12SG78");
+  const unsignedBeforeClose = await due(unsignedDoc);
+  assert.equal(unsignedBeforeClose.delete_after, unsignedBeforeClose.upload);
+  const unsignedClosed = await query<{ end_date: string }>(
+    `UPDATE leases SET status = 'terminated' WHERE id = $1 RETURNING end_date::text`,
+    [unsignedPreset.id],
+  );
+  assert.equal(unsignedClosed.rows[0].end_date, keptEnd);
+  assert.equal((await due(unsignedDoc)).delete_after, unsignedBeforeClose.upload);
+
+  // A formed fixed-term lease keeps the B-002 contractual-end clock on close.
+  const preset = await insertLease("active", "fully_signed", "2026-01-01", keptEnd);
   assert.equal(preset.end_date, keptEnd);
   const presetDoc = await save(preset.id, "PR12ES78");
   await query(`UPDATE leases SET status = 'terminated' WHERE id = $1`, [preset.id]);
@@ -1555,15 +1763,6 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
 
   const stillOpen = await insertLease("draft", "not_sent", "2021-01-01", null);
   assert.equal(stillOpen.end_date, null);
-  const freshRoom = await query<{ id: string }>(
-    `INSERT INTO rooms (org_id, unit_id, label)
-     SELECT $1, unit_id, 'end-date-' || substr(gen_random_uuid()::text, 1, 8)
-       FROM leases
-      WHERE org_id = $1 AND target_room_id IS NOT NULL
-      LIMIT 1
-     RETURNING id::text`,
-    [ORG_ID],
-  );
   const activeStart = await query<{ day: string }>(`SELECT (current_date + 2000)::text AS day`);
   const active = await query<{ end_date: string | null }>(
     `INSERT INTO leases (
@@ -1578,4 +1777,94 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
     [ORG_ID, freshRoom.rows[0].id, activeStart.rows[0].day, USERS.admin],
   );
   assert.equal(active.rows[0].end_date, null);
+});
+
+test("F06 replaces legacy photos on an unsigned active lease through both accepted-upload writers", async () => {
+  for (const writer of ["staff", "tenant"] as const) {
+    const fixture = await withClient(async (client) => {
+      await client.query("BEGIN");
+      try {
+        const unit = (await client.query(`INSERT INTO units(org_id,property_id,label,rental_mode)
+          SELECT org_id,id,$2,'whole_unit' FROM properties WHERE org_id=$1 LIMIT 1 RETURNING id`,
+          [ORG_ID, "Clock " + writer])).rows[0].id;
+        const leaseId = (await client.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,created_by)
+          SELECT u.org_id,u.property_id,u.id,u.id,'active','not_sent',current_date,p.currency,0,$3
+          FROM units u JOIN properties p ON p.id=u.property_id WHERE u.org_id=$1 AND u.id=$2 RETURNING id`,
+          [ORG_ID, unit, USERS.admin])).rows[0].id;
+        const contactId = (await client.query(`SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 LIMIT 1`,
+          [ORG_ID, USERS.tenant2])).rows[0].id;
+        await client.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')`,
+          [ORG_ID, leaseId, contactId]);
+        // The cloned DB has already applied migrations and resetAndSeed runs
+        // afterwards. Only fixture insertion bypasses the admission trigger.
+        await client.query("ALTER TABLE identity_documents DISABLE TRIGGER trg_id_document_delete_after");
+        const documentId = (await client.query(`INSERT INTO identity_documents
+          (org_id,contact_id,lease_id,doc_type,storage_path,encryption_key_ref,review_status,return_reason,created_at,delete_after,retention_legacy_row)
+          VALUES ($1,$2,$3,'passport',$4,$5,'returned','fixture',now()-interval '200 days',DATE '9999-12-31',true) RETURNING id`,
+          [ORG_ID, contactId, leaseId, ORG_ID + "/clock-" + writer, ENCRYPTION_KEY_REF])).rows[0].id;
+        await client.query("ALTER TABLE identity_documents ENABLE TRIGGER trg_id_document_delete_after");
+        await client.query("COMMIT");
+        return { contactId, leaseId, documentId };
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      }
+    });
+    const { contactId, leaseId, documentId } = fixture;
+    const asService = async (fn: (client: Client) => Promise<void>) => {
+      await withClient(async (client) => {
+        await client.query("BEGIN");
+        try {
+          await client.query("SELECT set_config('request.jwt.claim.role','service_role',true), set_config('request.jwt.claim.sub',$1,true)", [USERS.admin]);
+          await asApiRole(client, "service_role");
+          await fn(client);
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        }
+      });
+    };
+    await asService(async (client) => {
+      const before = (await client.query(`SELECT retention_legacy_row AS legacy,
+        app.id_revision_delete_after(d)=DATE '9999-12-31' AS open
+        FROM identity_documents d WHERE id=$1`, [documentId])).rows[0];
+      assert.deepEqual(before, { legacy: true, open: true });
+      await client.query("UPDATE leases SET end_date=current_date+60 WHERE id=$1", [leaseId]);
+      await client.query("UPDATE leases SET end_date=NULL WHERE id=$1", [leaseId]);
+      assert.equal((await client.query("SELECT delete_after::text AS due FROM identity_documents WHERE id=$1", [documentId])).rows[0].due, "9999-12-31");
+      for (const assignment of ["retention_legacy_row=false", "retention_legacy_row=false, accepted_upload_at=NULL"]) {
+        await client.query("SAVEPOINT marker");
+        await assert.rejects(client.query(`UPDATE identity_documents SET ${assignment} WHERE id=$1`, [documentId]), { code: "23514" });
+        await client.query("ROLLBACK TO SAVEPOINT marker");
+      }
+      if (writer === "staff") {
+        const resubmitted = await saveIdCheck(client, {
+          orgId: ORG_ID, contactId, leaseId, createdBy: USERS.admin,
+          docType: "passport", number: "AB12CD7", photos: [{ slot: "front", ...photo() }, { slot: "selfie", ...photo() }],
+        });
+        assert.equal(resubmitted, documentId);
+      }
+    });
+    if (writer === "tenant") {
+      const tenant = session(USERS.tenant2, null, "tenant");
+      // F02 (la-idphoto): a tenant upload needs a current acknowledgement for this lease.
+      await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
+      for (const slot of ["front", "selfie"] as const) {
+        await storeIdPhoto(tenant, { leaseId, slot, ...markedPhoto() });
+      }
+      await finalizeTenantId(tenant, { leaseId, docType: "passport", number: "AB12CD7", consent: true });
+    }
+    await asService(async (client) => {
+      const after = (await client.query(`SELECT NOT retention_legacy_row AS replaced,
+        accepted_upload_at IS NOT NULL AS accepted,
+        delete_after = timezone('Asia/Taipei',accepted_upload_at)::date+90 AS revised_deadline,
+        review_status = 'pending_review' AS pending
+        FROM identity_documents d WHERE id=$1`, [documentId])).rows[0];
+      assert.deepEqual(after, { replaced: true, accepted: true, revised_deadline: true, pending: true });
+      await client.query("SAVEPOINT marker");
+      await assert.rejects(client.query("UPDATE identity_documents SET retention_legacy_row=true, accepted_upload_at=now() WHERE id=$1", [documentId]), { code: "23514" });
+      await client.query("ROLLBACK TO SAVEPOINT marker");
+    });
+  }
 });

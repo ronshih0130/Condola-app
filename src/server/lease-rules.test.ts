@@ -399,9 +399,13 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231110000_calc_s1_payment_allocations_invoice_idx.sql", // CALC-S1 / #523 prior consumption
     "20261231120000_b3_staff_proxy_decline.sql", // Spec-Change: 20-build/specs/BRAND-3.0-batch3b-repairs-spec.md Q-M2
     "20261231130000_stmt_v1b_version_details.sql", // MGT-27 / OWN-02
+    "20261231140000_j32_a1_set_based_full_bill_plan.sql", // MGT-169-AC6 amended / MGT-170
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
-    "20261231185000_privacy_e_esign_dispose.sql", // Privacy E: actual tenancy end and evidence disposal
+    "20261231183000_privacy_d_lease_expiry.sql", // Privacy D: contractual lease expiry
+    "20261231203000_id_photo_consent_audit.sql", // Legal audit F02/F03
+    "20261231204000_privacy_id_retention_clock.sql",
+    "20261231204500_privacy_e_esign_dispose.sql", // Privacy E: actual tenancy end and evidence disposal
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

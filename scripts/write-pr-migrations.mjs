@@ -14,9 +14,25 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261231185000_privacy_e_esign_dispose.sql": {
+  "supabase/migrations/20261231204500_privacy_e_esign_dispose.sql": {
     addOnly: false,
     reason: "Privacy E: not add-only because it backfills existing case retention metadata to five years after actual tenancy end (infinity for unconfirmed ends), replaces retention and immutability triggers and existing disposal functions, and changes function EXECUTE privileges. Adds nullable evidence counts to disposal receipts and a service-only aggregate batch function; internal helpers have no API-role EXECUTE. Disposal excludes invitation-linked cases and deletes eligible evidence only on execution behind the existing esign_disposal_enabled flag. No deletion during migration, flag activation or outbound change.",
+  },
+  "supabase/migrations/20261231204000_privacy_id_retention_clock.sql": {
+    addOnly: false,
+    reason: "Privacy F06/F07: revision upload retention and fail-closed lease origin; no data backfill.",
+  },
+  "supabase/migrations/20261231203000_id_photo_consent_audit.sql": {
+    addOnly: false,
+    reason: "Legal audit F02/F03: private RLS acknowledgement table scoped to user, lease and notice hash; scoped immutable access-audit trigger on audit_log. No flag or outbound change.",
+  },
+  "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
+    addOnly: false,
+    reason: "Privacy D: creates a SECURITY DEFINER contractual lease expiry function with pinned search_path, revokes EXECUTE from PUBLIC and client roles, and grants EXECUTE only to service_role. Backfills eligible active leases to ended using known contractual provenance and departure evidence, with the existing retention trigger refreshing cached dates. No new constraints or triggers, flag changes or outbound change. Ron exact-SHA GO required.",
+  },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
   },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
