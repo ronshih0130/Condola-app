@@ -7,7 +7,7 @@ import { USERS } from "./ids";
 import { BILLABLE_ACTIVE_LEASE } from "./billing";
 import { planOverdueReminders } from "./reminders";
 
-test("Privacy D: yesterday's formed lease ends after maintenance; retention and access boundaries remain intact", async () => {
+test("Privacy D: yesterday's formed lease ends after maintenance; retention and access boundaries remain intact", async (t) => {
   const clone = await cloneTestDatabase();
   const db = new Client({ connectionString: clone.url });
   await db.connect();
@@ -40,11 +40,15 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     const moved = await lease(1);
     const movingToday = await lease(1);
     const holdover = await lease(1);
+    const movedHoldover = await lease(1);
+    const movedWithoutRenewal = await lease(1);
     const undecided = await lease(1);
     const offered = await lease(1);
     await db.query("UPDATE leases SET renewal_status='declined' WHERE id=ANY($1::uuid[])", [[yesterday, inclusive, extended, open, earlyMarker, day89, day90, movingToday]]);
     await db.query("UPDATE leases SET moved_out_on=end_date WHERE id=$1", [moved]);
     await db.query("UPDATE leases SET moved_out_on=end_date+1 WHERE id=$1", [movingToday]);
+    await db.query("UPDATE leases SET renewal_status='month_to_month', moved_out_on=end_date-1 WHERE id=$1", [movedHoldover]);
+    await db.query("UPDATE leases SET renewal_status='none', moved_out_on=end_date-1 WHERE id=$1", [movedWithoutRenewal]);
     await db.query("UPDATE leases SET renewal_status='offered' WHERE id=$1", [offered]);
     await db.query("UPDATE leases SET renewal_status='month_to_month', start_date='2019-01-01', end_date='2020-01-01', rent_amount_minor=3000000 WHERE id=$1", [holdover]);
     await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')", [org, holdover, contact]);
@@ -86,6 +90,12 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     assert.equal(await status(day90), "ended");
     assert.equal(await status(moved), "ended");
     assert.equal(await status(holdover), "active", "Privacy D maintenance must preserve holdover");
+    await t.test("Privacy D: month-to-month lease stays active despite past moved_out_on", async () => {
+      assert.equal(await status(movedHoldover), "active");
+    });
+    await t.test("Privacy D: past moved_out_on ends expired lease with renewal_status none", async () => {
+      assert.equal(await status(movedWithoutRenewal), "ended");
+    });
     for (const id of [undecided, offered, movingToday]) {
       assert.equal(await status(id), "active", "Privacy D ambiguous or ongoing tenancy must stay active");
     }
