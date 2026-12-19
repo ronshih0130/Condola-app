@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231184000_owner_payment_reminders.sql": {
+    addOnly: false,
+    reason: "OPR-AC1–AC6: private RLS schedule, payment lifecycle trigger, default-OFF setting and restricted claim/final-authorization gateways. No outbound transport or backfill.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
