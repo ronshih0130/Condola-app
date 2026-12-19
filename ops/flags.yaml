@@ -949,6 +949,6 @@ flags:
     expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.CONSENT_RETENTION_ENABLED must be the exact JSON string on for actual minimization; missing or malformed is OFF; count-only is independent"
+    global_kill: "platform_settings.CONSENT_RETENTION_ENABLED must be the exact JSON string on for reduction at organization deletion and deletion after five years; missing or malformed is OFF; count-only is independent"
     org_override: "none; service-role-only retention of detached company consent evidence"
     activation: "F12 / Ron 2026-12-19: OFF; inspect count-only output, obtain separate activation approval, then invoke the retention gateway during a low-traffic window"

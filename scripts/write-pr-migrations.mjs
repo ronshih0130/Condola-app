@@ -16,7 +16,11 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231211000_f12_consent_retention.sql": {
     addOnly: false,
-    reason: "F12 / Ron 2026-12-19: replaces the partner consent organization FK with ON DELETE SET NULL and preserves the original company ID, adjusts attestation constraints and the hash-pinned append-only guard, and adds a default-OFF service-only minimization gateway. No evidence deletion or historical row rewrite.",
+    reason: "F12 / Ron 2026-12-19 decision 7A: replaces the partner consent organization FK with ON DELETE SET NULL NOT VALID, preserves the original company ID, adjusts the shape and legacy attestation constraints and append-only guard, and creates a default-OFF service-only gateway for reduction at organization deletion and deletion after five years. No migration-time evidence deletion or historical row rewrite.",
+  },
+  "supabase/migrations/20261231211100_f12_consent_retention_validate.sql": {
+    addOnly: false,
+    reason: "F12 / decision 7A: validates the replacement FK and retention shape in a separate transaction and builds the partial detached-candidate index.",
   },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,

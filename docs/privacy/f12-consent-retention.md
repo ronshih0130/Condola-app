@@ -1,37 +1,44 @@
-# F12 — consent evidence retention
+# F12 — partner consent evidence retention
 
-The decision sources are legal audit `audit-1219-findings.md` F12, `decisions-1219.md` question 7 (Ron, 2026-12-19, CoS relay), and Ron's F12 implementation brief. Keep the evidence during the partnership and for five years afterward. After that period minimize the evidence row as specified in the brief.
+Decision source: `decisions-1219.md` §7A (Ron, 2026-12-19, CoS relay), legal audit `audit-1219-findings.md` F12 and the CoS clarifications of 2026-12-19. Retain partner consent evidence during the partnership. At the end reduce the evidence to the approved fields, then delete the record five calendar years after the end. Counsel question #21 (sufficiency of the evidence and retention period) is pending. Activation remains OFF.
 
-## Scope and rule
+## Scope and partnership end
 
-- `public.partner_agreement_consents` records the company's partner privacy and partner agreement acceptances. Its `company_id` currently cascades on organization deletion. Its immutable acceptance includes document type, version, locale, full-text SHA-256, timestamp, subject ID, representative name, authority declaration, actor role, IP address and user agent.
-- `public.consents` records general terms and privacy acceptances at account level. Privacy F already preserves these events on auth-user deletion by clearing `user_id`. There is no organization ID, and an account can have relationships with multiple organizations. F12 cannot safely attribute these acceptances to a particular partnership. They remain outside the eligible set.
+- `public.partner_agreement_consents` records the company's partner privacy and partner agreement acceptances. Preserve the full acceptance while the organization exists.
+- `public.consents` records account-level terms and privacy acceptances. It has no partnership link. Privacy F preserves these events after account deletion. V1 retains them with no purge (counsel question #8 remains pending).
 
-### Partnership end
+The CoS decision defines partnership end in v1 as recorded organization deletion. The `organizations` schema has no closure field. `trg_organizations_audit` in `20261018120000_schema.sql` records the deletion in the append-only `audit_log`, which survives organization deletion. Subscription cancellation (including the mock B-030 lifecycle), trial expiry, consent age and changes to access flags are insufficient evidence of partnership termination.
 
-Use the recorded hard deletion of the organization as the conservative partnership-end boundary. `trg_organizations_audit` in `20261018120000_schema.sql` writes an `audit_log` event on actual organization deletion. The existing fields are `table_name`, `row_id`, `action`, `old_row`, `new_row` and `occurred_at`. The event survives the parent deletion because `audit_log` has no organization FK. The latest matching deletion event must be finite, at or after both consent and recording timestamps, and strictly earlier than five calendar years before the current statement timestamp in UTC. The original organization must be absent.
+The organization must be absent and there must be exactly one deletion event for that ID, with the expected organization-delete shape, a finite timestamp at or after the consent and recording timestamps and at or before the evaluation time. Multiple deletion events, evidence of organization-ID reuse (multiple creation events or creation after deletion), missing or malformed evidence, or a still-existing organization make a record ineligible for either stage. The gateway never changes audit history.
 
-Organization deletion detaches the live `company_id` FK using `ON DELETE SET NULL` and preserves the original ID in `retained_company_id`. The acceptance itself and its identifying evidence survive detachment. Existing membership policies, partner consent readers and consent gates continue to use the live FK, so a detached acceptance cannot satisfy a live company's gate. This preservation applies even when minimization is disabled.
+Organization deletion detaches the live `company_id` FK using `ON DELETE SET NULL` and preserves the original ID in `retained_company_id`, even with retention OFF. Existing membership policies, readers and partner consent gates use the live FK. Detached acceptance evidence is outside company membership access and cannot satisfy a recreated company's consent gate.
 
-`organizations` has no partnership-end timestamp. `app.b030_subscriptions.provider_occurred_at` belongs to the mock provider lifecycle (B-030); cancellation there is insufficient evidence of actual partnership termination. Trial expiry, disabled live access, partner override expiry, consent age, and the absence of an organization without a matching deletion event are insufficient. Missing, ambiguous or non-finite deletion evidence leaves the record untouched.
+## Two stages
 
-### Minimum retained evidence
+1. **Reduce at partnership end.** For a detached, unreduced record with confirmed deletion evidence, retain only these evidence fields:
+   - Organization ID (`retained_company_id`).
+   - Document version (`version`) and full-text hash (`document_sha256`).
+   - Consent time (`consented_at`).
+   - Representative name (`consenter_name`) and authority declaration (`authority_attested`).
 
-After five years, retain the row ID, original company ID (`retained_company_id`), document type/version/locale and full-text hash, consent timestamp and recorded timestamp. Preserve the authority declaration and actor role. Replace the raw `user_id` with `subject_hash`, a domain-separated SHA-256 of the original company and subject UUIDs, and clear `consenter_name`, `ip_address`, and `user_agent`. Name snapshots can contain email or other identifiers. This table has no separate email or phone columns. The company-scoped hash pseudonymizes the subject. The retained evidence remains subject to privacy controls.
+   Clear `user_id`, `doc_type`, `locale`, `recorded_at`, `actor_role`, `ip_address` and `user_agent`. The table has no separate email or phone columns. The prior writer could use email or the subject UUID in the name field. Clear recognizable legacy email/phone or UUID fallback values from that field too, without inventing a representative name. Legacy rows may have missing attestation or name evidence. The existing primary key `id` survives as the technical row identifier. A NULL `user_id` marks reduction. No subject hash is introduced.
+2. **Delete after five years.** Delete the detached record when the evaluation time is strictly later than the organization deletion time plus five calendar years (UTC). At five years minus one day and at the exact anniversary the reduced evidence remains. At five years plus one day the record is eligible for deletion. If an unreduced record is already past the deadline, it is reduced and deleted in the same batch.
 
 ## Acceptance criteria
 
-- Given a company with partner privacy and agreement acceptances, when its organization is deleted, then the original evidence rows survive with the original company ID retained, and their live FK is detached.
-- Given detached evidence with a confirmed deletion older than five calendar years, when the service runs a count-only request, then it returns the eligible count by table without modifying evidence, settings or audit records, regardless of the flag.
-- Given the same evidence and an explicit non-count-only request, when the flag is missing, OFF, malformed or in dry-run mode, then the request fails closed without writes. When the flag is ON, exactly the eligible rows are minimized in place and a retry returns zero additional changes.
-- Given current organizations, recent deletions, or missing deletion evidence, when the job runs, then their consent evidence remains untouched. General terms/privacy consents without a partnership attribution remain untouched.
-- Given a client or an ordinary service SQL writer, when it attempts to mutate or delete acceptance evidence or forge a detached acceptance, then existing privilege and append-only restrictions deny it. Only the retention gateway may perform the defined minimization through the service-role grant. A normal acceptance still requires a live referenced company, subject, and valid attestation.
+- Given an active organization, when either stage runs, then its evidence is unchanged, including if its subscription is canceled.
+- Given an organization deletion, when its evidence is detached, then the original records survive and remain hidden from company membership. Once the gateway runs with activation ON, exactly the approved evidence fields remain (plus the technical primary key).
+- Given reduced evidence, when the five-year anniversary is reached, then it survives through that anniversary and is deleted once the anniversary has passed.
+- Given missing, malformed or ambiguous deletion evidence, or an organization ID reused after deletion, when either stage runs, then the records are untouched.
+- Given a count-only invocation with either flag state, when the gateway runs, then it returns numeric counts for each stage and writes nothing to consent, organization, setting or audit records. An overdue unreduced record counts in both stages.
+- Given a non-count-only invocation with missing, OFF, malformed or dry-run flag state, then it fails closed. With ON, it processes at most 100 candidate records per transaction and retries make no duplicate changes. Account-level consents remain untouched.
+- Given any client (including a tenant) or ordinary service SQL writer, when it attempts to change or delete evidence or forge a detached acceptance, then privileges and append-only guards deny it. Only the service-role retention gateway may perform the authorized two stages. Both gateway arguments, including the as-of override, are service-only. New live acceptances still require a live referenced company, subject and valid attestation.
 
 ## Gateway and operation
 
-The database gateway is `public.purge_due_consent_records(p_count_only boolean DEFAULT true)`. Only `service_role` is granted EXECUTE among API roles. Omitting the argument runs count-only. It returns a JSON object with numeric counts for `partner_agreement_consents` and `consents`. The second count is zero eligible rows under the current rules. Actual mode returns the number of newly minimized rows. There are no subject identifiers in the result.
+`public.purge_due_consent_records(p_count_only boolean DEFAULT true, p_as_of timestamptz DEFAULT now())` returns `{"reduced": N, "deleted": N, "consents": 0}`. Count-only returns the complete eligible counts and runs in a read-only transaction. Actual mode returns the changes in one batch. There are no record identifiers in the result. Only `service_role` has EXECUTE among API roles. The optional as-of time supports disposable-clone boundary tests and must never be supplied by product code. Normal operations use the default.
 
-`CONSENT_RETENTION_ENABLED` in `public.platform_settings` defaults to JSON string `"off"`. Only exact JSON string `"on"` allows actual mode. The gateway serializes actual runs, locks the enabled setting and serializes the eligibility check against organization changes. Actual mode requires a READ COMMITTED transaction so the check sees a fresh snapshot after acquiring locks. Count-only works in a read-only transaction and takes no write locks. Real mode should be invoked by the trusted operator during a low-traffic window after reviewing count-only output and obtaining the required activation approval. The setting remains OFF on deployment. The `ops/flags.yaml` entry assigns ownership to Ron and uses the existing quarterly expiry of 2027-03-31 PT. The gateway supports manual invocation.
+`CONSENT_RETENTION_ENABLED` in `public.platform_settings` defaults to the JSON string `"off"`. Only the exact JSON string `"on"` allows writes. The gateway serializes actual runs, locks the enabled setting and selects a batch. A partial index supports detached-candidate selection. It takes the organization SHARE lock only for the bounded write phase and rechecks eligibility after that lock to guard against recreation. Actual mode requires READ COMMITTED and a caller-set statement timeout of at most 30 seconds and idle-in-transaction timeout of at most 5 seconds. These settings must be set before the invocation so PostgreSQL arms the execution and idle timers. The lock acquisition timeout is five seconds. Commit each batch immediately and repeat until a fresh count-only call shows zero eligible records. Run during a low-traffic window only after reviewing the counts and obtaining separate activation approval. The flag remains OFF on deployment and expires per `ops/flags.yaml` on 2027-03-31 PT.
 
 Count-only invocation (service-role transaction):
 
@@ -42,12 +49,15 @@ SELECT public.purge_due_consent_records(true);
 Actual invocation (service-role transaction, after flag activation):
 
 ```sql
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL statement_timeout = '30s';
+SET LOCAL idle_in_transaction_session_timeout = '5s';
 SELECT public.purge_due_consent_records(false);
+COMMIT;
 ```
 
-## Open questions
+## Deployment and legal follow-up
 
-- What authoritative timestamp should represent a partnership ending without organization deletion? Confirm how a cancellation or termination is recorded and whether it can be reversed. Until decided, these organizations are ineligible.
-- General `public.consents` has no organization attribution. Confirm the account-level retention rule (decisions-1219 lawyer question #8) and whether future events need a separate partnership relationship. Current memberships or contacts cannot establish historical attribution.
-- Confirm with counsel (question #21) that the minimized evidence meets the necessary evidentiary standard, including the requested subject hash in place of the representative's name and retention of document hashes and authority declaration.
-- Evidence already lost through the old organization cascade cannot be recovered by this migration. If deletion audit evidence is missing or removed under a future audit retention policy, confirm an authoritative replacement before minimizing such records.
+- Apply the in-place F12 schema/guard migration `20261231211000_f12_consent_retention.sql` and then `20261231211100_f12_consent_retention_validate.sql`. The replacement FK and retention-shape CHECK are installed `NOT VALID` and validated in the separate transaction. Legacy attestation checks remain `NOT VALID` to accommodate older records. Neither migration rewrites historical evidence or activates retention.
+- Counsel #21 must confirm that the reduced fields and five-year period provide sufficient evidence. Counsel #8 must decide the account-level consent period. V1 has no account-level purge.
+- Evidence already lost through the old organization cascade cannot be recovered. Only test users existed at the time (CoS 2026-12-19). If deletion audit evidence is removed in a future audit retention policy, an authoritative replacement must be established before either retention stage can run for those records.
