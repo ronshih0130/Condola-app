@@ -440,9 +440,11 @@ test("MGT-180-AC2 renewal tab drops the renewal page's own heading and lead (the
   assert.match(screen, /<header className="v3-rnw-head" data-testid="renewal-lead">/, "MGT180_AC2_RENEWAL_HEAD_CLASS");
   // Codex r4: the comparison header (with 建立續約租約) also carries .v3-rnw-head; no hiding rule may reach it.
   assert.match(screen, /className="v3-rnw-head v3-rnw-cmp-head"[\s\S]{0,400}data-testid="renewal-create"/, "MGT180_AC2_RENEWAL_CREATE_IN_CMP_HEAD");
-  for (const rule of css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*\{[^}]*display:none[^}]*\}/g) ?? []) {
+  // Codex r5: any spacing of display:none, and every selector of a group (or of an :is() list) counts on its own:
+  // each .v3-rnw-head a hiding rule names must be the renewal-lead one.
+  for (const rule of css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*\{[^}]*display\s*:\s*none[^}]*\}/g) ?? []) {
     const selector = rule.slice(0, rule.indexOf("{"));
     assert.ok(!/v3-rnw-cmp-head|renewal-create/.test(selector), `MGT180_AC2_RENEWAL_CREATE_VISIBLE ${selector.trim()}`);
-    if (/\.v3-rnw-head(?![-\w])/.test(selector)) assert.match(selector, /\.v3-rnw-head\[data-testid="renewal-lead"\]/, "MGT180_AC2_RENEWAL_HEAD_NARROW");
+    assert.ok(!/\.v3-rnw-head(?![-\w])(?!\[data-testid="renewal-lead"\])/.test(selector), `MGT180_AC2_RENEWAL_HEAD_NARROW ${selector.trim()}`);
   }
 });
