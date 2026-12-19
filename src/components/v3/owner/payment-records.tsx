@@ -14,7 +14,7 @@ export function PaymentRecords({ rows, locale = "zh-TW" }: { rows: OwnerPaymentR
         const first = row.months[0], last = row.months[row.months.length-1];
         const period = first ? first === last ? ownerPaymentMonth(Number(first.slice(5)), locale) : ownerPaymentMonth(Number(first.slice(5)), locale) + "–" + ownerPaymentMonth(Number(last.slice(5)), locale) : "—";
         return <React.Fragment key={row.id}>
-          {(index === 0 || rows[index-1].confirmed_at.slice(0,7) !== month) && <h2>{locale === "en" ? ownerPaymentMonth(Number(month.slice(5)), locale) + " " + month.slice(0,4) : month.slice(0,4) + " 年 " + Number(month.slice(5)) + " 月"}</h2>}
+          {(index === 0 || rows[index-1].confirmed_at.slice(0,7) !== month) && <h2>{copy.recordMonth(month.slice(0,4), Number(month.slice(5)))}</h2>}
           <div className="owner-task-card"><b>{copy.row(row.property, period, moneyLabel(row.amount_minor, row.currency, locale))}</b>
             <p>{copy.attribution(roles[row.actor_role ?? ""] ? t(roles[row.actor_role ?? ""]) : "—", row.actor_name ?? "—", row.confirmed_at)}</p></div>
         </React.Fragment>;

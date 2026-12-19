@@ -62,6 +62,14 @@ test("OWN-38 EN renders proposed month names and records copy", () => {
   assert.match(renderToStaticMarkup(<PaymentRecords rows={[]} locale="en"/>), /No payment records yet/);
 });
 
+test("OWN-38-AC7 EN groups records under March 2026 by confirmation month", () => {
+  const records = renderToStaticMarkup(<PaymentRecords locale="en" rows={[{
+    id: row.id, property: row.property, amount_minor: row.amountMinor, currency: row.currency,
+    months: ["2026-02"], actor_role: "owner", actor_name: "林小姐", confirmed_at: "2026-03-01 00:15",
+  }]}/>);
+  assert.match(records, /<h2>March 2026<\/h2>/);
+});
+
 test("OWN-38 EN renders drawer title, intro and payment record", () => {
   const html = renderToStaticMarkup(<Drawer row={row} locale="en" onClose={()=>{}} onDone={()=>{}} />);
   assert.match(html, /<h2[^>]*>Confirm you received this rent<\/h2>/);

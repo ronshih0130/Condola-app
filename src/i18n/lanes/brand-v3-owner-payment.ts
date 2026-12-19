@@ -25,6 +25,8 @@ export function ownerPaymentCopy(locale: Locale) {
     viewRecords: en ? "View payment records" : "看款項紀錄",
     duplicate: en ? "This item is already confirmed and can't be confirmed again." : "此筆已確認，無法重複操作。",
     records: en ? "Payment records" : "款項紀錄",
+    // Hub #508: the confirmation month is already in the org's local time.
+    recordMonth: (year: string, month: number) => en ? `${ownerPaymentMonth(month, locale)} ${year}` : `${year} 年 ${month} 月`,
     attribution: (role: string, name: string, date: string) => en ? `Confirmed received by ${role} ${name} on ${date}` : `${role}${name}於 ${date} 確認收到`,
     empty: en ? "No payment records yet." : "尚無款項紀錄。",
     saveFailed: en ? "That didn't save. Please try again." : "沒有存成功，請再試一次。",
