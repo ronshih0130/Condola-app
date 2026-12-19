@@ -18,6 +18,7 @@ import { query, svc, tx, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import type { Session } from "./types";
+import type { Client } from "pg";
 import { asApiRole } from "./esign/line-source-guard.test";
 
 const photo = () => ({ bytes: Buffer.from(SAMPLE_JPEG_BASE64, "base64"), mime: "image/jpeg" });
@@ -795,7 +796,7 @@ test("a document with no move-out date becomes due from the upload date", async 
   assert.equal(purgeAudit.rows[0].event_type, "id_document_purged");
 });
 
-test("clearing a formed lease end date waits, a later end date is kept, and duplicate live rows collapse to the newest", async () => {
+test("clearing a formed lease end date is refused, a later end date is kept, and duplicate live rows collapse to the newest", async () => {
   const base = await query<{ id: string }>(
     `INSERT INTO leases (
        org_id, property_id, unit_id, target_unit_id, target_room_id, status,signed_at,
@@ -835,12 +836,17 @@ test("clearing a formed lease end date waits, a later end date is kept, and dupl
   );
   const plusYear = await query<{ due: string }>(`SELECT (current_date + 5030 + id_document_keep_days())::text AS due`);
   assert.equal(scheduled.rows[0].delete_after, plusYear.rows[0].due);
-  await query(`UPDATE leases SET end_date = NULL, terminated_on = NULL WHERE id = $1`, [base.rows[0].id]);
+  await svc(USERS.admin, async (client) => {
+    await asApiRole(client, "service_role");
+    await client.query("SAVEPOINT unresolved");
+    await assert.rejects(client.query(`UPDATE leases SET end_date = NULL, terminated_on = NULL WHERE id = $1`, [base.rows[0].id]), { code: "23514" });
+    await client.query("ROLLBACK TO SAVEPOINT unresolved");
+  });
   const stillOpen = await query<{ delete_after: string }>(
     `SELECT delete_after::text FROM identity_documents WHERE id = $1`,
     [documentId],
   );
-  assert.equal(stillOpen.rows[0].delete_after, "infinity");
+  assert.equal(stillOpen.rows[0].delete_after, plusYear.rows[0].due);
   await query(`UPDATE leases SET end_date = current_date + 5020 WHERE id = $1`, [base.rows[0].id]);
   const moved = await query<{ delete_after: string; expected: string }>(
     `SELECT d.delete_after::text,
@@ -1581,39 +1587,90 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
   assert.equal(active.rows[0].end_date, null);
 });
 
-test("F06 resubmitting a returned legacy ID via saveIdCheck advances the accepted upload clock", async () => {
-  await withClient(async (client) => {
-    await client.query("BEGIN");
-    try {
-      const contactId = (await client.query(`INSERT INTO contacts(org_id,is_tenant,display_name)
-        VALUES ($1,true,'Clock resubmission fixture') RETURNING id`, [ORG_ID])).rows[0].id;
-      // Emulate a returned pre-migration upload with no accepted timestamp.
-      await client.query("ALTER TABLE identity_documents DISABLE TRIGGER trg_id_document_delete_after");
-      const documentId = (await client.query(`INSERT INTO identity_documents
-        (org_id,contact_id,doc_type,storage_path,encryption_key_ref,review_status,return_reason,created_at,delete_after,retention_legacy_row)
-        VALUES ($1,$2,'passport',$3,$4,'returned','fixture',now()-interval '200 days',
-          (timezone('Asia/Taipei',now()-interval '200 days'))::date+90,true) RETURNING id`,
-        [ORG_ID, contactId, ORG_ID + "/clock-fixture", ENCRYPTION_KEY_REF])).rows[0].id;
-      await client.query("ALTER TABLE identity_documents ENABLE TRIGGER trg_id_document_delete_after");
-      await client.query("SELECT set_config('request.jwt.claim.role','service_role',true), set_config('request.jwt.claim.sub',$1,true)", [USERS.admin]);
-      await asApiRole(client, "service_role");
-      const before = (await client.query(`SELECT accepted_upload_at IS NULL AS legacy,
-        app.id_revision_delete_after(d) < timezone('Asia/Taipei',now())::date AS expired
-        FROM identity_documents d WHERE id=$1`, [documentId])).rows[0];
-      assert.deepEqual(before, { legacy: true, expired: true });
-      const resubmitted = await saveIdCheck(client, {
-        orgId: ORG_ID, contactId, leaseId: null, createdBy: USERS.admin,
-        docType: "passport", number: "AB12CD7", photos: [{ slot: "front", ...photo() }, { slot: "selfie", ...photo() }],
+test("F06 replaces legacy photos on an unsigned active lease through both accepted-upload writers", async () => {
+  for (const writer of ["staff", "tenant"] as const) {
+    const fixture = await withClient(async (client) => {
+      await client.query("BEGIN");
+      try {
+        const unit = (await client.query(`INSERT INTO units(org_id,property_id,label,rental_mode)
+          SELECT org_id,id,$2,'whole_unit' FROM properties WHERE org_id=$1 LIMIT 1 RETURNING id`,
+          [ORG_ID, "Clock " + writer])).rows[0].id;
+        const leaseId = (await client.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,created_by)
+          SELECT u.org_id,u.property_id,u.id,u.id,'active','not_sent',current_date,p.currency,0,$3
+          FROM units u JOIN properties p ON p.id=u.property_id WHERE u.org_id=$1 AND u.id=$2 RETURNING id`,
+          [ORG_ID, unit, USERS.admin])).rows[0].id;
+        const contactId = (await client.query(`SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 LIMIT 1`,
+          [ORG_ID, USERS.tenant2])).rows[0].id;
+        await client.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')`,
+          [ORG_ID, leaseId, contactId]);
+        // The cloned DB has already applied migrations and resetAndSeed runs
+        // afterwards. Only fixture insertion bypasses the admission trigger.
+        await client.query("ALTER TABLE identity_documents DISABLE TRIGGER trg_id_document_delete_after");
+        const documentId = (await client.query(`INSERT INTO identity_documents
+          (org_id,contact_id,lease_id,doc_type,storage_path,encryption_key_ref,review_status,return_reason,created_at,delete_after,retention_legacy_row)
+          VALUES ($1,$2,$3,'passport',$4,$5,'returned','fixture',now()-interval '200 days',DATE '9999-12-31',true) RETURNING id`,
+          [ORG_ID, contactId, leaseId, ORG_ID + "/clock-" + writer, ENCRYPTION_KEY_REF])).rows[0].id;
+        await client.query("ALTER TABLE identity_documents ENABLE TRIGGER trg_id_document_delete_after");
+        await client.query("COMMIT");
+        return { contactId, leaseId, documentId };
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      }
+    });
+    const { contactId, leaseId, documentId } = fixture;
+    const asService = async (fn: (client: Client) => Promise<void>) => {
+      await withClient(async (client) => {
+        await client.query("BEGIN");
+        try {
+          await client.query("SELECT set_config('request.jwt.claim.role','service_role',true), set_config('request.jwt.claim.sub',$1,true)", [USERS.admin]);
+          await asApiRole(client, "service_role");
+          await fn(client);
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        }
       });
-      assert.equal(resubmitted, documentId);
-      const after = (await client.query(`SELECT accepted_upload_at = now() AS accepted_now,
+    };
+    await asService(async (client) => {
+      const before = (await client.query(`SELECT retention_legacy_row AS legacy,
+        app.id_revision_delete_after(d)=DATE '9999-12-31' AS open
+        FROM identity_documents d WHERE id=$1`, [documentId])).rows[0];
+      assert.deepEqual(before, { legacy: true, open: true });
+      await client.query("UPDATE leases SET end_date=current_date+60 WHERE id=$1", [leaseId]);
+      await client.query("UPDATE leases SET end_date=NULL WHERE id=$1", [leaseId]);
+      assert.equal((await client.query("SELECT delete_after::text AS due FROM identity_documents WHERE id=$1", [documentId])).rows[0].due, "9999-12-31");
+      for (const assignment of ["retention_legacy_row=false", "retention_legacy_row=false, accepted_upload_at=NULL"]) {
+        await client.query("SAVEPOINT marker");
+        await assert.rejects(client.query(`UPDATE identity_documents SET ${assignment} WHERE id=$1`, [documentId]), { code: "23514" });
+        await client.query("ROLLBACK TO SAVEPOINT marker");
+      }
+      if (writer === "staff") {
+        const resubmitted = await saveIdCheck(client, {
+          orgId: ORG_ID, contactId, leaseId, createdBy: USERS.admin,
+          docType: "passport", number: "AB12CD7", photos: [{ slot: "front", ...photo() }, { slot: "selfie", ...photo() }],
+        });
+        assert.equal(resubmitted, documentId);
+      }
+    });
+    if (writer === "tenant") {
+      const tenant = session(USERS.tenant2, null, "tenant");
+      for (const slot of ["front", "selfie"] as const) {
+        await storeIdPhoto(tenant, { leaseId, slot, ...markedPhoto() });
+      }
+      await finalizeTenantId(tenant, { leaseId, docType: "passport", number: "AB12CD7", consent: true });
+    }
+    await asService(async (client) => {
+      const after = (await client.query(`SELECT NOT retention_legacy_row AS replaced,
+        accepted_upload_at IS NOT NULL AS accepted,
         delete_after = timezone('Asia/Taipei',accepted_upload_at)::date+90 AS revised_deadline,
-        app.id_revision_delete_after(d) > app.id_document_legacy_delete_after(lease_id,org_id,created_at) AS advanced,
         review_status = 'pending_review' AS pending
         FROM identity_documents d WHERE id=$1`, [documentId])).rows[0];
-      assert.deepEqual(after, { accepted_now: true, revised_deadline: true, advanced: true, pending: true });
-    } finally {
-      await client.query("ROLLBACK");
-    }
-  });
+      assert.deepEqual(after, { replaced: true, accepted: true, revised_deadline: true, pending: true });
+      await client.query("SAVEPOINT marker");
+      await assert.rejects(client.query("UPDATE identity_documents SET retention_legacy_row=true, accepted_upload_at=now() WHERE id=$1", [documentId]), { code: "23514" });
+      await client.query("ROLLBACK TO SAVEPOINT marker");
+    });
+  }
 });

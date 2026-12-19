@@ -7,7 +7,7 @@ ALTER TABLE public.identity_documents ADD COLUMN retention_legacy_row boolean NO
 ALTER TABLE public.identity_documents ALTER COLUMN retention_legacy_row SET DEFAULT false;
 ALTER TABLE public.identity_documents ADD COLUMN accepted_upload_at timestamptz;
 ALTER TABLE public.identity_documents ADD CONSTRAINT id_revision_no_unresolved_deadline
-  CHECK (accepted_upload_at IS NULL OR delete_after <> DATE '9999-12-31') NOT VALID;
+  CHECK (retention_legacy_row OR delete_after NOT IN (DATE '9999-12-31', DATE 'infinity')) NOT VALID;
 COMMENT ON COLUMN public.identity_documents.accepted_upload_at IS 'Current accepted photo revision upload time; NULL means historical evidence requires reconciliation.';
 
 -- Retain the pre-migration formula from 20261031100203_b002_retention_boundary.sql (f8131297).
@@ -112,7 +112,7 @@ GRANT EXECUTE ON FUNCTION app.id_revision_candidate_delete_after(public.identity
 
 -- Invariant: "never earlier than before". The pre-migration readers used
 -- created_at, even after consent or photo replacement. Preserve their formula
--- for every existing row, including after a subsequent accepted upload.
+-- only while the existing photo revision retains its legacy marker.
 CREATE FUNCTION app.id_revision_delete_after(d public.identity_documents)
 RETURNS date LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE WHEN d.retention_legacy_row THEN
@@ -130,12 +130,16 @@ BEGIN
     NEW.retention_legacy_row := false;
     NEW.accepted_upload_at := now();
   ELSIF NEW.retention_legacy_row IS DISTINCT FROM OLD.retention_legacy_row THEN
-    RAISE EXCEPTION 'ID retention legacy marker is immutable' USING ERRCODE = '23514';
+    IF NOT (OLD.retention_legacy_row AND NOT NEW.retention_legacy_row
+        AND NEW.accepted_upload_at IS NOT NULL
+        AND NEW.accepted_upload_at IS DISTINCT FROM OLD.accepted_upload_at) THEN
+      RAISE EXCEPTION 'ID retention legacy marker is immutable' USING ERRCODE = '23514';
+    END IF;
   ELSIF OLD.accepted_upload_at IS NOT NULL AND NEW.accepted_upload_at IS NULL THEN
     RAISE EXCEPTION 'Accepted ID upload timestamp required' USING ERRCODE = '23514';
   END IF;
   NEW.delete_after := app.id_revision_delete_after(NEW);
-  IF NEW.accepted_upload_at IS NOT NULL AND NEW.delete_after = DATE '9999-12-31' THEN
+  IF NOT NEW.retention_legacy_row AND NEW.delete_after IN (DATE '9999-12-31', DATE 'infinity') THEN
     RAISE EXCEPTION 'Unresolved ID retention origin' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
@@ -149,8 +153,8 @@ CREATE OR REPLACE FUNCTION public.fn_lease_refresh_id_delete_after() RETURNS tri
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.identity_documents d WHERE d.lease_id=NEW.id
-      AND d.deleted_at IS NULL AND d.accepted_upload_at IS NOT NULL
-      AND app.id_revision_delete_after(d)=DATE '9999-12-31') THEN
+      AND d.deleted_at IS NULL AND NOT d.retention_legacy_row
+      AND app.id_revision_delete_after(d) IN (DATE '9999-12-31', DATE 'infinity')) THEN
     RAISE EXCEPTION 'Unresolved ID retention origin' USING ERRCODE = '23514';
   END IF;
   UPDATE public.identity_documents d SET delete_after=app.id_revision_delete_after(d)

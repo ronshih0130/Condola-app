@@ -314,7 +314,7 @@ async function insertIdCheck(
       `UPDATE identity_documents
           SET doc_type = $2::id_doc_type, number_masked = $3, number_hash = $4, storage_path = $5,
               review_status = 'pending_review', return_reason = NULL, reviewed_by = NULL, reviewed_at = NULL,
-              is_sample = $6, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,
+              is_sample = $6, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,
               consent_full_text_sha256 = $8, consent_upload_text_sha256 = $9,
               consent_notice_sha = $7,
               consented_at = CASE WHEN $7::text IS NULL THEN NULL ELSE now() END,
@@ -672,7 +672,7 @@ async function commitTenantId(
             SET doc_type = $2::id_doc_type, number_masked = $3, number_hash = $4, storage_path = $5,
                 encryption_key_ref = $6, sha256_ciphertext = $7,
                 review_status = 'pending_review', return_reason = NULL, reviewed_by = NULL, reviewed_at = NULL,
-                is_sample = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,
+                is_sample = false, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,
                 consent_full_text_sha256 = $9, consent_upload_text_sha256 = $10,
                 consent_notice_sha = $8, consented_at = now(), created_by = $11
           WHERE id = $1`,
