@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231213000_f14_line_event_allowlist.sql": {
     addOnly: false,
-    reason: "F14 / Round 53 AC14: creates privileged f14_suppress_line_claim, f14_suppress_repair_queue, f14_suppress_handoff_queue, f14_suppress_expiring_pushes, f14_b120_pending, f14_email_fallback_scope, f14_suppress_delivery_attempt and private f14_reservation_allowed; replaces b033_push_expire, b038_repair_claim and b120_expire and changes EXECUTE grants. RULES.md rule 12 requires Ron migration GO.",
+    reason: "F14 / Round 53 AC14: creates privileged f14_suppress_line_claim, f14_suppress_repair_queue, f14_suppress_handoff_queue, f14_suppress_expiring_pushes, f14_b120_pending, f14_email_fallback_scope, f14_suppress_delivery_attempt and private f14_reservation_allowed; replaces b033_push_expire, b038_repair_claim, b120_expire and b028_claim_manual; extends B-028 attempt/claim checks for skipped:preference and changes EXECUTE grants. RULES.md rule 12 requires Ron migration GO.",
   },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,

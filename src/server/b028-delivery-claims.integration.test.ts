@@ -88,7 +88,7 @@ test("two_workers_one_attempt_and_truthful_results", async () => {
     await complete(a, first);
     assert.deepEqual(await claim(b), []);
     await assert.rejects(complete(a, first), denied);
-    assert.deepEqual(await deliveryStatus(ORG_ID, "rent_due", source), { queued: 0, claimed: 0, captured: 1, accepted: 0, failed: 0, unknown: 0 });
+    assert.deepEqual(await deliveryStatus(ORG_ID, "rent_due", source), { queued: 0, claimed: 0, captured: 1, accepted: 0, failed: 0, unknown: 0, skipped: 0 });
     assert.deepEqual((await admin.query("SELECT status FROM app.b028_delivery_attempt_events ORDER BY created_at,id")).rows.map(r => r.status), ["queued", "claimed", "captured"]);
   } finally { await a.query("ROLLBACK"); await a.end(); await b.end(); }
 });
@@ -200,7 +200,7 @@ test("service runner captures locally, records adapter exceptions, and returns d
     for (let i = 0; i < 5; i++) await complete(c, (await claim(c, "line"))[0], "failed");
     await enqueue(c, source, "contact:claimed", "line");
     await claim(c, "line");
-    assert.deepEqual(await deliveryStatus(ORG_ID, "rent_due", source), { queued: 1, claimed: 1, captured: 1, accepted: 1, failed: 1, unknown: 0 });
+    assert.deepEqual(await deliveryStatus(ORG_ID, "rent_due", source), { queued: 1, claimed: 1, captured: 1, accepted: 1, failed: 1, unknown: 0, skipped: 0 });
     assert.equal((await admin.query("SELECT provider_ref FROM app.b028_delivery_attempts WHERE status='accepted'")).rows[0].provider_ref, "local-provider-ref");
   } finally { await c.end(); }
 });
@@ -281,7 +281,7 @@ test("two delayed runners never dispatch the same attempt (claim-before-dispatch
   const ids = seen.map((entry) => entry.split(":")[1]);
   assert.equal(ids.length, 4);
   assert.equal(new Set(ids).size, ids.length, "each attempt dispatched exactly once across both workers");
-  assert.deepEqual(await deliveryStatus(ORG_ID, "rent_due", source), { queued: 0, claimed: 0, captured: 4, accepted: 0, failed: 0, unknown: 0 });
+  assert.deepEqual(await deliveryStatus(ORG_ID, "rent_due", source), { queued: 0, claimed: 0, captured: 4, accepted: 0, failed: 0, unknown: 0, skipped: 0 });
 });
 
 test("a timed-out adapter is recorded unknown, never re-dispatched, and a late acceptance changes nothing", async () => {

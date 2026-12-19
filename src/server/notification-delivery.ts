@@ -8,10 +8,10 @@ import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
 import { svc } from "./db";
 import { readLineConfig } from "./line/config";
-import { bindFirstReleaseLinePolicy, isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
 
 export type DeliveryChannel = "email" | "line";
-export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown";
+export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown" | "skipped";
 export type DeliveryResult = {
   result: "captured" | "accepted" | "failed" | "unknown";
   providerRef?: string;
@@ -61,12 +61,11 @@ export async function enqueueDelivery(orgId: string, sourceKind: string, sourceI
 
 type Claim = { attempt_id: string; token: string; source_kind: string; source_id: string; recipient_key: string; attempt: number };
 
-/** B-028's own Email recipients, as admitted by b028_produce_event and the
- * existing bill claim path. AC14 excludes the in-app-only approval event. */
-function isLegacyEventEmail(kind: string, persona: string): boolean {
+/** B-028 event Email recipients admitted by b028_produce_event. Bill Email
+ * has its own B-010 claims, and AC14 excludes the in-app-only approval event. */
+export function isLegacyEventEmail(kind: string, persona: string): boolean {
   if (kind === "invite_issued") return persona === "tenant" || persona === "owner";
-  if (["rent_due", "rent_overdue"].includes(kind)) return persona === "tenant" || persona === "staff";
-  if (["rent_manual", "payment_confirmed", "payment_rejected", "payment_reversed", "handover_published"].includes(kind)) return persona === "tenant";
+  if (["payment_confirmed", "payment_rejected", "payment_reversed", "handover_published"].includes(kind)) return persona === "tenant";
   if (["report_version_recorded", "repair_emergency_notice"].includes(kind)) return persona === "owner";
   return kind === "repair_decision_recorded" && persona === "staff";
 }
@@ -149,7 +148,8 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     // Generic adapter claims lack a verified notification kind and recipient persona.
     // Approved LINE events use the dedicated push workers and shared dispatcher.
     if (adapter.channel === "line" && !isFirstReleaseLineEvent(claim.source_kind, null)) {
-      await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
+      await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3,$4)",
+        [orgId, claim.attempt_id, claim.token, FIRST_RELEASE_LINE_DENIED]));
       processed++;
       continue;
     }
@@ -160,7 +160,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       // policy applies only to a LINE-derived fallback, not a legacy event.
       const scope = await deliverySvc(orgId, async c => {
         if (claim.source_kind === "line_notification") await bindFirstReleaseLinePolicy(c);
-        return (await c.query<{ kind: string; personas: string[] }>(
+        return (await c.query<{ kind: string; personas: string[]; preference_suppressed: boolean }>(
           "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0];
       });
       const emailAllowed = scope?.personas?.some(persona => {
@@ -168,8 +168,10 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
         if (claim.source_kind === "b120_handoff" && (persona === "staff" || isLegacyHandoverEmail(scope.kind, persona))) return true;
         return isFirstReleaseLineEvent(scope.kind, persona);
       });
-      if (!emailAllowed) {
-        await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
+      if (!emailAllowed || scope?.preference_suppressed) {
+        const reason = emailAllowed ? "preference" : FIRST_RELEASE_LINE_DENIED;
+        await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3,$4)",
+          [orgId, claim.attempt_id, claim.token, reason]));
         processed++;
         continue;
       }
@@ -238,7 +240,7 @@ export async function deliveryStatus(orgId: string, sourceKind: string, sourceId
   const rows = await deliverySvc(orgId, async (client) => (await client.query<{ status: DeliveryStatus; count: string }>(
     "SELECT * FROM app.b028_delivery_status($1,$2,$3)", [orgId, sourceKind, sourceId],
   )).rows);
-  const counts = { queued: 0, claimed: 0, captured: 0, accepted: 0, failed: 0, unknown: 0 };
+  const counts = { queued: 0, claimed: 0, captured: 0, accepted: 0, failed: 0, unknown: 0, skipped: 0 };
   for (const row of rows) counts[row.status] = Number(row.count);
   return counts;
 }

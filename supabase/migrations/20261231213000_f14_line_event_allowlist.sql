@@ -18,6 +18,21 @@ BEGIN
   RAISE EXCEPTION 'F14 preflight: b028_claim_manual changed' USING ERRCODE='23514'; END IF;
 END $f14_preflight$;
 
+-- B-028's private ledgers previously had no skipped outcome. Extend their
+-- existing state and reason columns so a personal opt-out is durable and terminal.
+ALTER TABLE app.b028_delivery_attempts
+ DROP CONSTRAINT b028_delivery_attempts_status_check,
+ ADD CONSTRAINT b028_delivery_attempts_status_check CHECK (status IN ('queued','claimed','captured','accepted','failed','unknown','skipped'));
+ALTER TABLE app.b028_delivery_attempt_events
+ DROP CONSTRAINT b028_delivery_attempt_events_status_check,
+ ADD CONSTRAINT b028_delivery_attempt_events_status_check CHECK (status IN ('queued','claimed','captured','accepted','failed','unknown','skipped'));
+ALTER TABLE app.b028_recipient_claims
+ DROP CONSTRAINT b028_recipient_claims_state_check,
+ ADD CONSTRAINT b028_recipient_claims_state_check CHECK (state IN ('queued','claimed','captured','failed','skipped')),
+ DROP CONSTRAINT b028_recipient_claims_failure_code_check,
+ ADD CONSTRAINT b028_recipient_claims_failure_code_check CHECK (failure_code IS NULL OR failure_code IN ('capture_failed','claim_expired','preference'));
+COMMENT ON COLUMN app.b028_delivery_attempts.status IS 'queued|claimed|captured|accepted|failed|unknown|skipped; unknown and skipped are never auto-retried';
+
 CREATE FUNCTION app.f14_suppress_line_claim(p_org uuid,p_claim uuid,p_notification uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE v_notification uuid; v_owner_org uuid; v_owned int; v_contact uuid; r app.b033_push_reservations%ROWTYPE;
@@ -261,7 +276,7 @@ $$;
 -- start or rendering, including independently produced legacy B-028 events. A
 -- mismatched recipient key or cross-org source returns no scope and fails closed.
 CREATE FUNCTION app.f14_email_fallback_scope(p_org uuid,p_attempt uuid,p_token text)
-RETURNS TABLE(kind text,personas text[])
+RETURNS TABLE(kind text,personas text[],preference_suppressed boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  WITH claim AS (
   SELECT a.source_kind,a.source_id,a.recipient_key FROM app.b028_delivery_attempts a
@@ -295,27 +310,28 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   ) owned ON true
   WHERE a.source_kind='line_notification' AND a.recipient_key='contact:'||n.recipient_contact_id::text
  )
- SELECT e.kind,ARRAY[h.persona] FROM claim a
+ SELECT e.kind,ARRAY[h.persona],false FROM claim a
  JOIN app.b120_handoff_recipients h ON h.org_id=p_org AND h.id=a.source_id
  JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
  JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id AND d.email_attempt_id=p_attempt
  WHERE a.source_kind='b120_handoff' AND a.recipient_key='handoff:'||h.id::text
  UNION ALL
- SELECT e.kind,ARRAY[r.persona] FROM claim a
+ -- Return the persisted scope even when the personal switch is off. Only
+ -- independently admitted tenant handover and owner statement-version Email
+ -- honour these switches here; reversal and emergency Email are mandatory.
+ SELECT e.kind,ARRAY[r.persona],CASE
+  WHEN (e.kind='handover_published' AND r.persona='tenant') OR (e.kind='report_version_recorded' AND r.persona='owner') THEN EXISTS(
+   SELECT 1 FROM app.b120_handoff_preferences pref
+    WHERE pref.org_id=r.org_id AND pref.persona=r.persona
+     AND (pref.contact_id=r.contact_id OR (r.principal_user_id IS NOT NULL AND pref.principal_id=r.principal_user_id))
+     AND NOT CASE e.kind WHEN 'handover_published' THEN pref.handoff_action ELSE pref.handoff_result END)
+  ELSE false END
+ FROM claim a
  JOIN app.b028_notification_events e ON e.org_id=p_org AND e.id=a.source_id
  JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
  WHERE a.source_kind='b028_event'
- -- Independent legacy Email is scoped by its persisted B-028 recipient. The
- -- restored kinds obey the same personal action/result switches as B-120;
- -- a switch turned off after admission still prevents the adapter call.
- AND NOT EXISTS(SELECT 1 FROM app.b120_handoff_preferences pref
-  WHERE pref.org_id=r.org_id AND pref.persona=r.persona
-   AND (pref.contact_id=r.contact_id OR (r.principal_user_id IS NOT NULL AND pref.principal_id=r.principal_user_id))
-   AND CASE WHEN e.kind IN ('rent_manual','handover_published') THEN NOT pref.handoff_action
-    WHEN e.kind IN ('payment_reversed','report_version_recorded','repair_emergency_notice') THEN NOT pref.handoff_result
-    ELSE false END)
  UNION ALL
- SELECT s.kind,ARRAY[s.persona] FROM line_scope s WHERE s.candidates=1 AND s.eligible IS TRUE
+ SELECT s.kind,ARRAY[s.persona],false FROM line_scope s WHERE s.candidates=1 AND s.eligible IS TRUE
 $$;
 
 -- Manual rent retains B-010's sole Email claim owner. Apply the personal
@@ -351,24 +367,30 @@ BEGIN
     OR EXISTS (SELECT 1 FROM public.email_log x WHERE x.org_id=p_org AND x.target_id=v_invoice AND x.kind IN ('rent_overdue_admin','rent_overdue_tenant')) THEN
     RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501';
   END IF;
-  SELECT c.id INTO v_claim FROM app.b028_recipient_claims c JOIN public.contacts ct ON ct.id=c.contact_id AND ct.org_id=c.org_id
-    JOIN public.lease_parties lp ON lp.contact_id=ct.id AND lp.org_id=ct.org_id AND lp.lease_id=p_lease AND lp.role IN ('primary','co_tenant')
-    WHERE c.org_id=p_org AND c.event_id=p_event AND NOT (c.id=ANY(coalesce(p_exclude,'{}'::uuid[]))) AND (c.state IN ('queued','failed') OR (c.state='claimed' AND c.claimed_until<=clock_timestamp())) AND ct.archived_at IS NULL
-      AND ct.user_id IS NOT DISTINCT FROM c.principal_user_id AND ct.email IS NOT NULL AND btrim(ct.email::text)<>''
-      AND NOT EXISTS(SELECT 1 FROM app.b120_handoff_preferences pref WHERE pref.org_id=c.org_id AND pref.persona='tenant'
-        AND (pref.contact_id=c.contact_id OR (c.principal_user_id IS NOT NULL AND pref.principal_id=c.principal_user_id))
-        AND NOT pref.handoff_action)
-    ORDER BY c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED;
-  IF v_claim IS NULL THEN RETURN; END IF;
-  PERFORM 1 FROM public.contacts ct JOIN app.b028_recipient_claims c ON c.contact_id=ct.id AND c.org_id=ct.org_id
-    JOIN public.lease_parties lp ON lp.contact_id=ct.id AND lp.org_id=ct.org_id AND lp.lease_id=p_lease AND lp.role IN ('primary','co_tenant')
-    WHERE c.id=v_claim AND ct.user_id IS NOT DISTINCT FROM c.principal_user_id AND ct.archived_at IS NULL
-      AND ct.email IS NOT NULL AND btrim(ct.email::text)<>''
-      AND NOT EXISTS(SELECT 1 FROM app.b120_handoff_preferences pref WHERE pref.org_id=c.org_id AND pref.persona='tenant'
-        AND (pref.contact_id=c.contact_id OR (c.principal_user_id IS NOT NULL AND pref.principal_id=c.principal_user_id))
-        AND NOT pref.handoff_action)
-    FOR SHARE OF ct,lp NOWAIT;
-  IF NOT FOUND THEN RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501'; END IF;
+  LOOP
+    SELECT c.id INTO v_claim FROM app.b028_recipient_claims c JOIN public.contacts ct ON ct.id=c.contact_id AND ct.org_id=c.org_id
+      JOIN public.lease_parties lp ON lp.contact_id=ct.id AND lp.org_id=ct.org_id AND lp.lease_id=p_lease AND lp.role IN ('primary','co_tenant')
+      WHERE c.org_id=p_org AND c.event_id=p_event AND NOT (c.id=ANY(coalesce(p_exclude,'{}'::uuid[]))) AND (c.state IN ('queued','failed') OR (c.state='claimed' AND c.claimed_until<=clock_timestamp())) AND ct.archived_at IS NULL
+        AND ct.user_id IS NOT DISTINCT FROM c.principal_user_id AND ct.email IS NOT NULL AND btrim(ct.email::text)<>''
+      ORDER BY c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED;
+    IF v_claim IS NULL THEN RETURN; END IF;
+    PERFORM 1 FROM public.contacts ct JOIN app.b028_recipient_claims c ON c.contact_id=ct.id AND c.org_id=ct.org_id
+      JOIN public.lease_parties lp ON lp.contact_id=ct.id AND lp.org_id=ct.org_id AND lp.lease_id=p_lease AND lp.role IN ('primary','co_tenant')
+      WHERE c.org_id=p_org AND c.id=v_claim AND ct.user_id IS NOT DISTINCT FROM c.principal_user_id AND ct.archived_at IS NULL
+        AND ct.email IS NOT NULL AND btrim(ct.email::text)<>''
+      FOR SHARE OF ct,lp NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Reminder unavailable' USING ERRCODE='42501'; END IF;
+    IF EXISTS(SELECT 1 FROM app.b028_recipient_claims c
+      JOIN app.b120_handoff_preferences pref ON pref.org_id=c.org_id AND pref.persona='tenant'
+       AND (pref.contact_id=c.contact_id OR (c.principal_user_id IS NOT NULL AND pref.principal_id=c.principal_user_id))
+      WHERE c.org_id=p_org AND c.id=v_claim AND NOT pref.handoff_action) THEN
+      UPDATE app.b028_recipient_claims SET state='skipped',failure_code='preference',
+        claim_token=NULL,claimed_until=NULL,completed_at=clock_timestamp()
+        WHERE org_id=p_org AND id=v_claim;
+      CONTINUE;
+    END IF;
+    EXIT;
+  END LOOP;
   v_token:=gen_random_uuid();
   UPDATE app.b028_recipient_claims SET state='claimed',claim_token=v_token,claimed_until=clock_timestamp()+interval '2 minutes',attempt=attempt+1,failure_code=NULL WHERE id=v_claim;
   RETURN QUERY SELECT c.id,v_token,ct.email::text,ct.display_name,ct.locale,i.due_date::text,i.balance_minor::text,i.currency::text,o.name
@@ -377,21 +399,28 @@ BEGIN
 END $$;
 
 -- Generic B-028 adapter claims have no approved LINE event/recipient contract.
--- A suppressed claim is terminal in its existing failed state, with a distinct
--- reason; the normal failed-provider completion would requeue it.
-CREATE FUNCTION app.f14_suppress_delivery_attempt(p_org uuid,p_attempt uuid,p_token text) RETURNS void
+-- F14 denials close as failed; a personal preference suppression closes as
+-- skipped. Both bypass the normal failed-provider completion (which requeues).
+CREATE FUNCTION app.f14_suppress_delivery_attempt(p_org uuid,p_attempt uuid,p_token text,p_reason text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 BEGIN
  IF current_setting('app.active_org_id',true) IS DISTINCT FROM p_org::text
-  OR app.b028_delivery_enabled(p_org) IS NOT TRUE THEN RAISE EXCEPTION 'F14 delivery scope' USING ERRCODE='42501'; END IF;
- UPDATE app.b028_delivery_attempts a SET status='failed',failure_code='first_release_event_denied',
+  OR app.b028_delivery_enabled(p_org) IS NOT TRUE
+  OR p_reason IS NULL OR p_reason NOT IN ('first_release_event_denied','preference') THEN
+  RAISE EXCEPTION 'F14 delivery scope' USING ERRCODE='42501'; END IF;
+ UPDATE app.b028_delivery_attempts a SET status=CASE WHEN p_reason='preference' THEN 'skipped' ELSE 'failed' END,failure_code=p_reason,
   claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
   WHERE a.org_id=p_org AND a.id=p_attempt AND a.status='claimed'
    AND (a.channel='line' OR (a.channel='email' AND a.source_kind IN ('line_notification','b120_handoff','b028_event') AND a.b120_provider_started_at IS NULL))
+   AND (p_reason='first_release_event_denied' OR (a.channel='email' AND a.source_kind='b028_event'
+    AND EXISTS(SELECT 1 FROM app.b028_notification_events e
+     JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
+     WHERE e.org_id=a.org_id AND e.id=a.source_id
+      AND ((e.kind='handover_published' AND r.persona='tenant') OR (e.kind='report_version_recorded' AND r.persona='owner')))))
    AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex');
  IF NOT FOUND THEN RAISE EXCEPTION 'F14 delivery unavailable' USING ERRCODE='42501'; END IF;
  UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='first_release_event_denied',attempted_at=clock_timestamp()
-  FROM app.b028_delivery_attempts a WHERE d.org_id=p_org AND d.email_attempt_id=p_attempt AND d.status='email'
+  FROM app.b028_delivery_attempts a WHERE p_reason='first_release_event_denied' AND d.org_id=p_org AND d.email_attempt_id=p_attempt AND d.status='email'
    AND a.org_id=d.org_id AND a.id=p_attempt AND a.source_kind='b120_handoff'
    AND a.source_id=d.recipient_id AND a.recipient_key='handoff:'||d.recipient_id::text;
 END $$;
@@ -559,8 +588,8 @@ GRANT EXECUTE ON FUNCTION app.b033_push_expire(uuid),app.b038_repair_claim(uuid,
 
 REVOKE ALL ON FUNCTION app.f14_suppress_line_claim(uuid,uuid,uuid),app.f14_suppress_repair_queue(uuid,jsonb),
  app.f14_suppress_handoff_queue(uuid,boolean,jsonb),app.f14_suppress_expiring_pushes(uuid,jsonb),
- app.f14_b120_pending(uuid,boolean,integer),app.f14_email_fallback_scope(uuid,uuid,text),app.f14_suppress_delivery_attempt(uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
+ app.f14_b120_pending(uuid,boolean,integer),app.f14_email_fallback_scope(uuid,uuid,text),app.f14_suppress_delivery_attempt(uuid,uuid,text,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.f14_suppress_line_claim(uuid,uuid,uuid),app.f14_suppress_repair_queue(uuid,jsonb),
  app.f14_suppress_handoff_queue(uuid,boolean,jsonb),app.f14_suppress_expiring_pushes(uuid,jsonb),
- app.f14_b120_pending(uuid,boolean,integer),app.f14_email_fallback_scope(uuid,uuid,text),app.f14_suppress_delivery_attempt(uuid,uuid,text) TO service_role;
+ app.f14_b120_pending(uuid,boolean,integer),app.f14_email_fallback_scope(uuid,uuid,text),app.f14_suppress_delivery_attempt(uuid,uuid,text,text) TO service_role;
 COMMIT;

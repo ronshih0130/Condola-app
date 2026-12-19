@@ -749,42 +749,69 @@ async function setNoticePreference(recipient: PreferenceRecipient, key: "handoff
       key === "handoff_result" ? enabled : !enabled]);
 }
 
+async function prepareManualPreferenceReminder() {
+  await reset();
+  const ctx = await bill.prepare();
+  await control("notification_events_v2", true);
+  await control("notification_delivery_v2", true);
+  const event = await queueManualReminder(ctx.manager, ctx.lease, ctx.invoice, ctx.request);
+  const recipients = (await db.query<PreferenceRecipient & { id: string }>(`SELECT id,contact_id,principal_user_id,'tenant' AS persona
+    FROM app.b028_recipient_claims WHERE org_id=$1 AND event_id=$2 AND channel='email' ORDER BY contact_id`, [ORG_ID, event])).rows;
+  assert.ok(recipients.length > 0, "the real manual reminder must admit an Email claim");
+  return { ctx, event, recipients };
+}
+
 test("F14 legacy Email preference contract: tenant rent_manual", async () => {
   for (const enabled of [true, false]) {
-    await reset();
-    const ctx = await bill.prepare();
-    await control("notification_events_v2", true);
-    await control("notification_delivery_v2", true);
-    const event = await queueManualReminder(ctx.manager, ctx.lease, ctx.invoice, ctx.request);
-    const recipients = (await db.query<PreferenceRecipient & { id: string }>(`SELECT id,contact_id,principal_user_id,'tenant' AS persona
-      FROM app.b028_recipient_claims WHERE org_id=$1 AND event_id=$2 AND channel='email' ORDER BY contact_id`, [ORG_ID, event])).rows;
-    assert.ok(recipients.length > 0, "the real manual reminder must admit an Email claim");
+    const { ctx, event, recipients } = await prepareManualPreferenceReminder();
     for (const [index, recipient] of recipients.entries()) await setNoticePreference(recipient, "handoff_action", enabled && index === 0);
     const captures: typeof ctx.local = [];
     await captureManualReminders(ctx.manager, ctx.lease, event, message => captures.push(message));
     await captureManualReminders(ctx.manager, ctx.lease, event, message => captures.push(message));
     assert.equal(captures.length, enabled ? 1 : 0, `F14 legacy Email preference contract: tenant rent_manual switch=${enabled}`);
-    assert.equal((await db.query("SELECT state FROM app.b028_recipient_claims WHERE id=$1", [recipients[0].id])).rows[0].state, enabled ? "captured" : "queued");
+    const claims = (await db.query(`SELECT id,state,failure_code FROM app.b028_recipient_claims
+      WHERE org_id=$1 AND event_id=$2 ORDER BY contact_id`, [ORG_ID, event])).rows;
+    assert.deepEqual(claims, recipients.map((recipient, index) => ({
+      id: recipient.id, state: enabled && index === 0 ? "captured" : "skipped",
+      failure_code: enabled && index === 0 ? null : "preference",
+    })));
     assert.equal((await db.query(`SELECT count(*)::int AS n FROM app.b028_delivery_attempts WHERE source_kind='b028_event'`)).rows[0].n, 0,
       "B-010 remains the sole Email owner for a manual reminder");
   }
 });
 
+test("F14 legacy Email preference contract: manual opt-out is terminal after re-enabling", async () => {
+  const { ctx, event, recipients } = await prepareManualPreferenceReminder();
+  for (const recipient of recipients) await setNoticePreference(recipient, "handoff_action", false);
+  const captures: typeof ctx.local = [];
+  assert.equal(await captureManualReminders(ctx.manager, ctx.lease, event, message => captures.push(message)), 0);
+  const claims = async () => (await db.query(`SELECT state,failure_code,attempt,claim_token,claimed_until,completed_at IS NOT NULL AS completed
+    FROM app.b028_recipient_claims WHERE org_id=$1 AND event_id=$2 ORDER BY contact_id`, [ORG_ID, event])).rows;
+  const expected = recipients.map(() => ({ state: "skipped", failure_code: "preference", attempt: 0,
+    claim_token: null, claimed_until: null, completed: true }));
+  assert.deepEqual(await claims(), expected);
+  for (const recipient of recipients) await setNoticePreference(recipient, "handoff_action", true);
+  assert.equal(await queueManualReminder(ctx.manager, ctx.lease, ctx.invoice, ctx.request), event);
+  assert.equal(await captureManualReminders(ctx.manager, ctx.lease, event, message => captures.push(message)), 0);
+  assert.deepEqual(captures, []);
+  assert.deepEqual(await claims(), expected);
+});
+
 const legacyEmailCases = [
-  { kind: "payment_reversed", persona: "tenant", preference: "handoff_result", async prepare() {
+  { kind: "payment_reversed", persona: "tenant", preference: "handoff_result", mandatory: true, async prepare() {
     const ctx = await payment.prepare();
     await confirmPayment(ctx.admin, ctx.confirmed);
     return () => reversePayment(ctx.admin, ctx.confirmed, "Synthetic reversal");
   } },
-  { kind: "handover_published", persona: "tenant", preference: "handoff_action", async prepare() {
+  { kind: "handover_published", persona: "tenant", preference: "handoff_action", mandatory: false, async prepare() {
     const ctx = await handover.prepare();
     return () => handover.run(ctx);
   } },
-  { kind: "report_version_recorded", persona: "owner", preference: "handoff_result", async prepare() {
+  { kind: "report_version_recorded", persona: "owner", preference: "handoff_result", mandatory: false, async prepare() {
     const ctx = await report.prepare();
     return () => report.run(ctx);
   } },
-  { kind: "repair_emergency_notice", persona: "owner", preference: "handoff_result", async prepare() {
+  { kind: "repair_emergency_notice", persona: "owner", preference: "handoff_result", mandatory: true, async prepare() {
     const ctx = await repair.prepare();
     const estimate = await submitEstimate(ctx.admin, { requestId: randomUUID(), ticketId: ctx.ticket, expectedHeadId: null,
       amountMinor: 600000, currency: ctx.currency, minorUnit: ctx.minorUnit, workScope: "Replace damaged pipe", evidence: [] });
@@ -796,7 +823,7 @@ const legacyEmailCases = [
     };
   } },
 ] as const;
-for (const { prepare, kind, persona, preference } of legacyEmailCases) {
+for (const { prepare, kind, persona, preference, mandatory } of legacyEmailCases) {
   test(`F14 legacy Email preference contract: ${persona} ${kind}`, async () => {
     for (const enabled of [true, false]) {
       await reset();
@@ -815,13 +842,24 @@ for (const { prepare, kind, persona, preference } of legacyEmailCases) {
         WHERE a.org_id=$1 AND a.source_kind='b028_event' AND a.channel='email' AND a.status='queued' AND e.kind=$2 AND r.persona=$3
         ORDER BY a.id`, [ORG_ID, kind, persona])).rows;
       assert.ok(attempts.length > 0, `the real ${kind} producer must queue Email`);
+      if (mandatory) assert.equal(attempts.length, 1, "the mandatory notice has one designated recipient");
       for (const [index, recipient] of attempts.entries()) await setNoticePreference(recipient, preference, enabled && index === 0);
       const adapter = createCaptureAdapter("email");
       await runDeliveryAttempts(ORG_ID, adapter, 100);
       await runDeliveryAttempts(ORG_ID, adapter, 100);
-      assert.equal(adapter.captures.length, enabled ? 1 : 0, `F14 legacy Email preference contract: ${persona} ${kind} switch=${enabled}`);
-      assert.deepEqual(adapter.captures.map(c => c.attemptId), enabled ? [attempts[0].id] : []);
-      assert.equal((await db.query("SELECT status FROM app.b028_delivery_attempts WHERE id=$1", [attempts[0].id])).rows[0].status, enabled ? "captured" : "failed");
+      const sends = mandatory || enabled;
+      assert.equal(adapter.captures.length, sends ? 1 : 0, `F14 legacy Email preference contract: ${persona} ${kind} switch=${enabled}`);
+      assert.deepEqual(adapter.captures.map(c => c.attemptId), sends ? [attempts[0].id] : []);
+      const expected = attempts.map((recipient, index) => ({
+        id: recipient.id, status: sends && index === 0 ? "captured" : "skipped",
+        failure_code: sends && index === 0 ? null : "preference",
+      }));
+      assert.deepEqual((await db.query(`SELECT id,status,failure_code FROM app.b028_delivery_attempts
+        WHERE org_id=$1 AND id=ANY($2::uuid[]) ORDER BY id`, [ORG_ID, attempts.map(a => a.id)])).rows, expected);
+      // The immutable attempt ledger records the terminal result exactly once.
+      assert.deepEqual((await db.query(`SELECT attempt_id AS id,status,failure_code FROM app.b028_delivery_attempt_events
+        WHERE org_id=$1 AND attempt_id=ANY($2::uuid[]) AND status IN ('captured','skipped','failed') ORDER BY attempt_id`,
+        [ORG_ID, attempts.map(a => a.id)])).rows, expected);
     }
   });
 }

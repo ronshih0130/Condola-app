@@ -370,15 +370,16 @@ for (const source of ["b120_handoff", "line_notification"]) test(`F14 queued ${s
 });
 
 test("F14 legacy in-app-only event cannot reach Email after handoff suppression", async () => {
-  let calls = 0, suppressed = 0;
-  const query = async (sql: string) => {
+  let calls = 0;
+  const reasons: unknown[] = [];
+  const query = async (sql: string, params?: unknown[]) => {
     if (sql.includes("set_config")) return rows();
     if (sql.includes("b028_delivery_claim")) return rows([{ attempt_id: "attempt", token: "fixture",
       source_kind: "b028_event", source_id: "event", recipient_key: "owner:contact", attempt: 1 }]);
     if (sql.includes("f14_email_fallback_scope")) return rows([{ kind: "repair_approval_requested", personas: ["owner"] }]);
     // B-120 no longer owns the Email once its delivery was suppressed.
     if (sql.includes("b120_legacy_email_allowed")) return rows([{ ok: true }]);
-    if (sql.includes("f14_suppress_delivery_attempt")) { suppressed++; return rows(); }
+    if (sql.includes("f14_suppress_delivery_attempt")) { reasons.push(params?.[3]); return rows(); }
     return rows();
   };
   const mod = load<typeof import("./notification-delivery")>("notification-delivery", {
@@ -388,33 +389,106 @@ test("F14 legacy in-app-only event cannot reach Email after handoff suppression"
   });
   await mod.runDeliveryAttempts("org", { channel: "email", deliver: async () => { calls++; return { result: "captured" }; } }, 1, { env });
   assert.equal(calls, 0, "F14 in-app-only legacy event reached Email adapter");
-  assert.equal(suppressed, 1);
+  assert.deepEqual(reasons, ["first_release_event_denied"]);
 });
 
-test("F14 independent legacy Email does not depend on the LINE allowlist", async () => {
+test("F14 legacy Email preference contract: independent events and opt-outs", async () => {
   const cases = [
-    ["rent_manual", "tenant"], ["payment_reversed", "tenant"], ["handover_published", "tenant"],
-    ["report_version_recorded", "owner"], ["repair_emergency_notice", "owner"],
+    { kind: "payment_reversed", persona: "tenant", honoursPreference: false },
+    { kind: "handover_published", persona: "tenant", honoursPreference: true },
+    { kind: "report_version_recorded", persona: "owner", honoursPreference: true },
+    { kind: "repair_emergency_notice", persona: "owner", honoursPreference: false },
   ];
-  for (const [kind, persona] of cases) {
-    let calls = 0;
-    const query = async (sql: string) => {
-      if (sql.includes("set_config")) return rows();
-      if (sql.includes("b028_delivery_claim")) return rows([{ attempt_id: "attempt", token: "fixture",
-        source_kind: "b028_event", source_id: "event", recipient_key: `${persona}:contact`, attempt: 1 }]);
-      if (sql.includes("f14_email_fallback_scope")) return rows([{ kind, personas: [persona] }]);
-      if (sql.includes("b120_legacy_email_allowed")) return rows([{ ok: true }]);
-      if (sql.includes("f14_suppress_delivery_attempt") || sql.includes("b028_delivery_complete")) return rows();
-      if (sql.includes("b001s3a_generic_invite_suppressed")) return rows([{ suppressed: false }]);
-      assert.fail("F14 unexpected legacy Email query");
-    };
-    const mod = load<typeof import("./notification-delivery")>("notification-delivery", {
-      ...workerMocks(query), "./line/config": { readLineConfig: () => ({ platformEnabled: false }) },
-      "./b129-invitation-mail": { prepareInvitationMail: async () => ({ state: "not_applicable" }) },
-    });
-    await mod.runDeliveryAttempts("org", { channel: "email", deliver: async () => { calls++; return { result: "captured" }; } }, 1, { env });
-    assert.equal(calls, 1, `F14 legacy Email preference contract: ${persona} ${kind}`);
+  for (const { kind, persona, honoursPreference } of cases) {
+    for (const enabled of [true, false]) {
+      const preferenceSuppressed = honoursPreference && !enabled;
+      let calls = 0;
+      const reasons: unknown[] = [];
+      const query = async (sql: string, params?: unknown[]) => {
+        if (sql.includes("set_config")) return rows();
+        if (sql.includes("b028_delivery_claim")) return rows([{ attempt_id: "attempt", token: "fixture",
+          source_kind: "b028_event", source_id: "event", recipient_key: `${persona}:contact`, attempt: 1 }]);
+        if (sql.includes("f14_email_fallback_scope")) return rows([{ kind, personas: [persona], preference_suppressed: preferenceSuppressed }]);
+        if (sql.includes("b120_legacy_email_allowed")) return rows([{ ok: true }]);
+        if (sql.includes("f14_suppress_delivery_attempt")) { reasons.push(params?.[3]); return rows(); }
+        if (sql.includes("b028_delivery_complete")) return rows();
+        if (sql.includes("b001s3a_generic_invite_suppressed")) return rows([{ suppressed: false }]);
+        assert.fail("F14 unexpected legacy Email query");
+      };
+      const mod = load<typeof import("./notification-delivery")>("notification-delivery", {
+        ...workerMocks(query), "./line/config": { readLineConfig: () => ({ platformEnabled: false }) },
+        "./b129-invitation-mail": { prepareInvitationMail: async () => ({ state: "not_applicable" }) },
+      });
+      await mod.runDeliveryAttempts("org", { channel: "email", deliver: async () => { calls++; return { result: "captured" }; } }, 1, { env });
+      assert.equal(calls, preferenceSuppressed ? 0 : 1, `${persona} ${kind} switch=${enabled}`);
+      assert.deepEqual(reasons, preferenceSuppressed ? ["preference"] : []);
+    }
   }
+});
+
+test("F14 legacy Email preference contract: kind/persona table matches the B-028 producer", async () => {
+  const sql = readFileSync("supabase/migrations/20261107080000_b028_notification_event_producers.sql", "utf8");
+  // Read the latest producer body, so a later replacement cannot silently
+  // introduce a kind that the original migration did not account for.
+  const definitions = readdirSync("supabase/migrations").filter(file => file.endsWith(".sql")).sort()
+    .flatMap(file => [...readFileSync(path.join("supabase/migrations", file), "utf8")
+      .matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.b028_produce_event\([\s\S]*?AS \$\$([\s\S]*?)END \$\$;/g)]);
+  const producer = definitions.at(-1)?.[1];
+  assert.ok(producer, "B-028 producer definition missing");
+  const quoted = (value: string) => [...value.matchAll(/'([a-z_]+)'/g)].map(match => match[1]);
+  // Derive kinds from the actual producer: literal assignments, payment status
+  // expansion, and B-010 source kinds (which emit events but own their Email).
+  const literalKinds = [...producer.matchAll(/v_kind:='([a-z_]+)';/g)].map(match => match[1]);
+  const bills = quoted(producer.match(/e\.kind IN \(([^)]+)\)/)![1]);
+  const payments = quoted(producer.match(/p\.status::text IN \(([^)]+)\)/)![1]).map(status => `payment_${status}`);
+  assert.match(producer, /v_kind:=r\.kind;/);
+  assert.match(producer, /v_kind:='payment_' \|\| r\.status;/);
+  assert.match(producer, /IF v_family <> 'bill' AND app\.b028_events_flag/);
+  assert.equal([...producer.matchAll(/v_kind\s*:=/g)].length, literalKinds.length + 2,
+    "a new producer kind assignment needs explicit coverage");
+  // Recipients are resolved by these family/kind branches in the producer.
+  // Pin the persona expressions too, including the dynamic invitation kind.
+  assert.match(producer, /i\.kind::text IN \('owner','tenant'\)/);
+  assert.match(producer, /IF v_family='invite' THEN[\s\S]*?v_offset,v_offset \|\| ':'/);
+  assert.match(producer, /ELSIF v_family IN \('payment','handover'\) THEN[\s\S]*?v_offset,'tenant','tenant:'/);
+  assert.match(producer, /ELSIF v_family='report' OR v_kind IN \('repair_approval_requested','repair_emergency_notice'\) THEN[\s\S]*?v_offset,'owner','owner:'/);
+  assert.match(producer, /ELSIF v_kind='repair_decision_recorded' THEN[\s\S]*?v_offset,'staff','staff:'/);
+  const expected: Record<string, string[]> = {
+    invite_issued: ["tenant", "owner"],
+    rent_due: [], rent_overdue: [], rent_manual: [],
+    payment_confirmed: ["tenant"], payment_rejected: ["tenant"], payment_reversed: ["tenant"],
+    handover_published: ["tenant"], report_version_recorded: ["owner"],
+    repair_approval_requested: [], repair_emergency_notice: ["owner"], repair_decision_recorded: ["staff"],
+  };
+  assert.deepEqual([...literalKinds, ...bills, ...payments].sort(), Object.keys(expected).sort());
+  // The CHECK bounds all kinds, including any future producer not yet represented
+  // by these three assignment forms. The table must account for every one.
+  assert.deepEqual(quoted(sql.match(/kind text NOT NULL CHECK \(kind IN \(([^)]+)\)/)![1]).sort(), Object.keys(expected).sort());
+  const { isLegacyEventEmail } = await import("./notification-delivery");
+  assert.equal(typeof isLegacyEventEmail, "function");
+  for (const [kind, allowed] of Object.entries(expected)) {
+    for (const persona of ["tenant", "owner", "staff", "vendor", "unknown"]) {
+      assert.equal(isLegacyEventEmail(kind, persona), allowed.includes(persona), `${kind}/${persona}`);
+    }
+  }
+  assert.equal(isLegacyEventEmail("unknown", "tenant"), false);
+});
+
+test("F14 legacy Email preference contract: SQL switch split and terminal claims", () => {
+  const sql = readFileSync("supabase/migrations/20261231213000_f14_line_event_allowlist.sql", "utf8");
+  const scope = sql.split("CREATE FUNCTION app.f14_email_fallback_scope(")[1].split("$$;")[0];
+  const preferenceCase = scope.split("SELECT e.kind,ARRAY[r.persona],")[1]?.split("FROM claim a")[0];
+  assert.ok(preferenceCase);
+  assert.doesNotMatch(preferenceCase, /payment_reversed|repair_emergency_notice|rent_manual/);
+  assert.match(scope, /preference_suppressed boolean/);
+  assert.match(preferenceCase, /WHEN \(e.kind='handover_published' AND r.persona='tenant'\) OR \(e.kind='report_version_recorded' AND r.persona='owner'\) THEN EXISTS/);
+  assert.match(preferenceCase, /WHEN 'handover_published' THEN pref.handoff_action ELSE pref.handoff_result END/);
+  assert.match(preferenceCase, /ELSE false END/);
+  const manual = sql.split("CREATE OR REPLACE FUNCTION app.b028_claim_manual(")[1].split("END $$;")[0];
+  assert.match(manual, /state='skipped'[\s\S]*?failure_code='preference'/);
+  assert.match(manual, /state IN \('queued','failed'\)/);
+  const suppress = sql.split("CREATE FUNCTION app.f14_suppress_delivery_attempt(")[1].split("END $$;")[0];
+  assert.match(suppress, /WHEN p_reason='preference' THEN 'skipped'/);
 });
 
 test("F14 suppression SQL batches are bounded and legacy expiry filters the overflow", () => {

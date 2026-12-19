@@ -25,7 +25,7 @@ An unlisted event or recipient persona is suppressed before transport, recipient
 
 The last two identifiers are provisional and disabled in the executable mapping until their canonical producer and scheduling are confirmed. Ron confirmed this choice in the December 19 architect-review fix. The three `visit_*` keys are existing copy keys. This change does not add producers or authorize new sends.
 
-**AC14 clarification (CoS, tier 2, December 19).** The first-release allowlist restricts LINE pushes and their LINE-triggered fallback. Independently admitted legacy Email retains the existing B-028 recipient rules. Tenant `rent_manual`, `payment_reversed`, `handover_published` and owner `report_version_recorded`, `repair_emergency_notice` remain Email-eligible, subject to their personal PLT-55-AC5 switch. `rent_manual` and `handover_published` use the action switch, and payment reversal, statement version and emergency result notices use the result switch. Existing B-010 reminder claim ownership and B-120 handover Email admission still apply. An independent legacy event for an AC14 in-app-only kind (such as `repair_approval_requested`) remains barred from Email even when the B-120 ownership gate would release it.
+**AC14 clarification (CoS, tier 2, December 19).** The first-release allowlist restricts LINE pushes and their LINE-triggered fallback. Independently admitted legacy Email retains the existing B-028 recipient rules. Tenant `payment_reversed` and owner `repair_emergency_notice` retain mandatory legacy Email regardless of the personal PLT-55-AC5 switches, as on origin/main. Tenant `rent_manual` and `handover_published` honour the action switch, and owner `report_version_recorded` honours the result switch. In v1, `handover_published` goes by Email (including the independent B-120 Email path). Preference-suppressed legacy Email is recorded as terminal `skipped` with reason `preference`. An opted-out manual reminder claim closes at claim time, so re-enabling the switch cannot send that reminder later. Existing B-010 reminder claim ownership and B-120 handover Email admission still apply. An independent legacy event for an AC14 in-app-only kind (such as `repair_approval_requested`) remains barred from Email even when the B-120 ownership gate would release it.
 
 ## Enforcement and durable suppression
 
@@ -45,9 +45,11 @@ An exception in `dispatchLinePush` before the persisted event passes the allowli
 | B-120 handoff | `suppressed` with the F14 reason for denied in-app-only claims, including rows that have no notification ID yet. Existing tenant handover can proceed through its independent Email claim. |
 | B-033 shared delivery record | `skipped` (or `failed` for a prior uncertain attempt), one row per claim/channel |
 | B-028 generic LINE attempt or denied event Email | terminal `failed` with the F14 reason, recorded once by the existing attempt-event trigger |
+| B-028 legacy event Email suppressed by preference | terminal `skipped` with `failure_code='preference'`, recorded once by the existing attempt-event trigger |
+| B-010 manual rent Email suppressed by preference | terminal `skipped` claim with `failure_code='preference'` and completion time |
 | Webhook Reply API | B-039 AC16: fresh signed user-initiated events reply once, including at full push quota |
 
-Previously queued LINE-triggered Email fallback claims also check the persisted event and recipient before provider start. Legacy B-028 notification-event Email checks the persisted event, exact recipient key and restored kinds’ personal switches before the B-120 ownership gate. The B-028 kind/persona test uses its own existing producer rules. B-120 tenant handover keeps its existing authorization, context and Email provider-start fence, including when LINE is enabled. Its pending Email remains eligible after closure of a previously denied LINE reservation. Manual rent reminders retain their B-010 claimant and recheck the action switch before capture. A suppressed B-120 occurrence cannot restore eligibility for an in-app-only event. Staff Email and transactional invitation Email retain their existing admission and rendering checks. B-120 fallback requires the canonical delivery attempt and exact handoff recipient key. B-033 fallback requires the persisted contact key, including agreement with any owning source claim.
+Previously queued LINE-triggered Email fallback claims also check the persisted event and recipient before provider start. Legacy B-028 notification-event Email checks the persisted event and exact recipient key before the B-120 ownership gate. It separately checks the action switch for tenant handover and the result switch for owner statement versions; reversal and emergency notices keep their original Email admission. The B-028 kind/persona test uses its own existing producer rules. B-120 tenant handover keeps its existing authorization, context and Email provider-start fence, including when LINE is enabled. Its pending Email remains eligible after closure of a previously denied LINE reservation. Manual rent reminders retain their B-010 claimant and close opted-out claims as `skipped:preference` before capture. A suppressed B-120 occurrence cannot restore eligibility for an in-app-only event. Staff Email and transactional invitation Email retain their existing admission and rendering checks. B-120 fallback requires the canonical delivery attempt and exact handoff recipient key. B-033 fallback requires the persisted contact key, including agreement with any owning source claim.
 
 For `line_notification`, exactly one unambiguous event/recipient scope is required. If an owning outbox exists, its persisted kind, contact and persona must match the notification and the central event/persona mapping. Multiple owning rows are refused even if one would match. For an unowned legacy notification, the mapped persona must be present on the persisted contact, and only that persona is returned. A contact with both tenant and owner roles receives a `ticket_status` scope of tenant only. Missing policy or a mismatched mapped role returns no scope.
 
@@ -59,7 +61,7 @@ The four redefined legacy gateways retain their existing catalog search-path pin
 
 ## Migration classification
 
-RULES.md rule 12 requires Ron’s migration GO. The manifest marks this migration `addOnly: false`. It creates the service-role gateways `f14_suppress_line_claim`, `f14_suppress_repair_queue`, `f14_suppress_handoff_queue`, `f14_suppress_expiring_pushes`, `f14_b120_pending`, `f14_email_fallback_scope` and `f14_suppress_delivery_attempt`, plus the private predicate `f14_reservation_allowed`. It replaces `b033_push_expire`, `b038_repair_claim`, `b120_expire` and `b028_claim_manual`, with prior-body checks. All privileged functions have a pinned search path and explicit EXECUTE revocation in their defining migrations. The seven F14 service gateways and four existing service gateways retain service-role EXECUTE.
+RULES.md rule 12 requires Ron’s migration GO. The manifest marks this migration `addOnly: false`. It creates the service-role gateways `f14_suppress_line_claim`, `f14_suppress_repair_queue`, `f14_suppress_handoff_queue`, `f14_suppress_expiring_pushes`, `f14_b120_pending`, `f14_email_fallback_scope` and `f14_suppress_delivery_attempt`, plus the private predicate `f14_reservation_allowed`. It replaces `b033_push_expire`, `b038_repair_claim`, `b120_expire` and `b028_claim_manual`, with prior-body checks. It extends the existing B-028 attempt, immutable attempt-event and recipient-claim CHECK constraints to represent `skipped:preference`. All privileged functions have a pinned search path and explicit EXECUTE revocation in their defining migrations. The seven F14 service gateways and four existing service gateways retain service-role EXECUTE.
 
 ## Open questions
 
@@ -263,3 +265,30 @@ A pure runner regression was observed red on `487de9a0` before the implementatio
 | Independent reviewer | Pending |
 
 Local logs are `.tmp/f14-email-red.out`, `.tmp/f14-email-focused.out`, `.tmp/f14-email-typecheck.out`, `.tmp/f14-email-lint.out` and `.tmp/f14-email-unit.out`. HEAD remains `487de9a0` and the migration is edited in place with uncommitted local changes.
+
+### CoS tier-2 preference split at 2e4df53d (December 19)
+
+- Spec-Change: `decisions-1219.md` — F14 / Round 53 AC14, December 19 CoS tier-2 ruling: reversal and emergency Email remain mandatory; v1 tenant handover uses Email.
+- Spec-Change: `07-brand/brand-3.0-1113/stories.md` — PLT-55-AC5 action/result preferences for manual reminders, tenant handover and owner statement versions.
+- Spec-Change: `20-build/specs/B-028.md` — the existing B-010 manual Email claimant closes opted-out reminders; legacy event attempts and their immutable ledger record a terminal preference skip.
+- Spec-Change: `docs/privacy/f14-line-allowlist.md` — the AC14 clarification and terminal outcome table govern the updated preference assertions in the event-family suite, the F14 scope/privilege tests, and B-028 status and label assertions.
+
+The new real-producer tests cover both switch positions for each of the five kinds, including one Email capture for mandatory notices with the result switch OFF. Preference-suppressed claims and event attempts are terminal `skipped:preference`. The manual replay test re-enables the switch and captures the same source again, expecting zero Email and an unchanged terminal claim. The pure test derives the kind/persona contract from the B-028 producer SQL, including the bill-family exclusion.
+
+Red-on-base expect string (base `2e4df53d`):
+
+```
+not ok [0-9]+ - F14 legacy Email preference contract
+```
+
+Three focused pure regressions failed on the original production files before implementation. The new DB regressions are written and pending DB execution.
+
+| Local verification | Result |
+| --- | --- |
+| Focused pure regressions against original production files | 3 expected failures |
+| Focused pure suites after the fix | 182 passed |
+| `npm run typecheck` | PASS |
+| ESLint on the eight changed TypeScript files | PASS |
+| `npm run test:unit` | All 489 files attempted. 457 files passed; 32 files failed on the two socket restrictions and 30 Chromium launch restrictions. TAP: 5,364 pass, 145 fail, 1 skipped. |
+| DB suites, DB red-on-base and live catalog verification | Excluded by Ron's instruction. Migration unapplied. |
+| Independent reviewer | Pending |

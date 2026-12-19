@@ -1354,7 +1354,7 @@ test("F14 inventories all eight functions and restricts their execution privileg
     "f14_suppress_handoff_queue(uuid,boolean,jsonb)",
     "f14_b120_pending(uuid,boolean,integer)",
     "f14_email_fallback_scope(uuid,uuid,text)",
-    "f14_suppress_delivery_attempt(uuid,uuid,text)",
+    "f14_suppress_delivery_attempt(uuid,uuid,text,text)",
   ]) assert.ok(block.includes(`'app.${signature}'`), signature);
   assert.match(block, /count\(\*\)[\s\S]+?<>8/);
   assert.match(block, /signature::regprocedure/);

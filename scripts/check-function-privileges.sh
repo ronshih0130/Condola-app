@@ -674,7 +674,7 @@ BEGIN
   'app.f14_suppress_handoff_queue(uuid,boolean,jsonb)',
   'app.f14_b120_pending(uuid,boolean,integer)',
   'app.f14_email_fallback_scope(uuid,uuid,text)',
-  'app.f14_suppress_delivery_attempt(uuid,uuid,text)'
+  'app.f14_suppress_delivery_attempt(uuid,uuid,text,text)'
  ] LOOP
   SELECT * INTO STRICT f FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT f.prosecdef OR f.proowner<>'postgres'::regrole

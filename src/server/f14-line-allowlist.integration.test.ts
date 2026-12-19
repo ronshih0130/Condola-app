@@ -93,7 +93,7 @@ test("F14 suppression gateways are service-only and use a pinned search path", a
     "app.f14_suppress_expiring_pushes(uuid,jsonb)": "pg_catalog, pg_temp",
     "app.f14_b120_pending(uuid,boolean,integer)": "pg_catalog, pg_temp",
     "app.f14_email_fallback_scope(uuid,uuid,text)": "pg_catalog, pg_temp",
-    "app.f14_suppress_delivery_attempt(uuid,uuid,text)": "pg_catalog, pg_temp",
+    "app.f14_suppress_delivery_attempt(uuid,uuid,text,text)": "pg_catalog, pg_temp",
     "app.b033_push_expire(uuid)": "pg_catalog, public, app",
     "app.b038_repair_claim(uuid,integer,integer,uuid[])": "pg_catalog, public, app, pg_temp",
     "app.b120_expire(uuid,boolean)": "pg_catalog, public, app",
@@ -473,7 +473,7 @@ test("F14 legacy Email scope returns the mapped persona and refuses ambiguous ou
     await bindFirstReleaseLinePolicy(c);
     return (await c.query("SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [ORG_ID, attempt, token])).rows;
   });
-  const expected = [{ kind: "payment_confirmed", personas: ["tenant"] }];
+  const expected = [{ kind: "payment_confirmed", personas: ["tenant"], preference_suppressed: false }];
   assert.deepEqual(await scope(), expected, "F14 unowned fallback returned unrelated contact personas");
   await db.query("UPDATE public.contacts SET is_tenant=false WHERE id=$1", [dual]);
   assert.deepEqual(await scope(), [], "F14 unowned fallback admitted a contact without the mapped role");
