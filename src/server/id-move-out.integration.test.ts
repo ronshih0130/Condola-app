@@ -77,10 +77,10 @@ async function withLease(
       const unitId = unit.rows[0]!.id;
       const lease = await client.query<{ id: string; moved_out_on: string | null }>(
         `INSERT INTO leases (
-           org_id, property_id, unit_id, target_unit_id, status,
+           org_id, property_id, unit_id, target_unit_id, status,signed_at,
            start_date, currency, rent_amount_minor
          )
-         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', 'TWD', 0)
+         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', DATE '2020-01-01', 'TWD', 0)
          RETURNING id::text, moved_out_on::text`,
         [orgId, propertyId, unitId],
       );
@@ -98,7 +98,7 @@ async function withLease(
          RETURNING id::text, delete_after::text AS due`,
         [orgId, contact.rows[0]!.id, leaseId, `${orgId}/move-out/front`],
       );
-      assert.equal(doc.rows[0]!.due, "9999-12-31");
+      assert.equal(doc.rows[0]!.due, "infinity");
       await fn(client, leaseId, doc.rows[0]!.id);
     } finally {
       await client.query("ROLLBACK");
@@ -131,7 +131,7 @@ test("moved_out_on is nullable, has no default, and has a comment", async () => 
   });
 });
 
-test("open-ended active lease with no closing dates keeps the sentinel", async () => {
+test("open-ended active lease with no closing dates has no running deadline", async () => {
   await withLease(async (client, leaseId, documentId) => {
     const result = await client.query<{ due: string; calculated: string }>(
       `SELECT delete_after::text AS due,
@@ -139,8 +139,8 @@ test("open-ended active lease with no closing dates keeps the sentinel", async (
          FROM identity_documents WHERE id = $2`,
       [leaseId, documentId],
     );
-    assert.equal(result.rows[0]!.due, "9999-12-31");
-    assert.equal(result.rows[0]!.calculated, "9999-12-31");
+    assert.equal(result.rows[0]!.due, "infinity");
+    assert.equal(result.rows[0]!.calculated, "infinity");
   });
 });
 
@@ -211,7 +211,7 @@ for (const status of ["pending_signature", "cancelled"] as const) {
       );
       const after = await client.query<{ due: string; expected: string }>(
         `SELECT delete_after::text AS due,
-                (DATE '2025-01-02' + id_document_keep_days())::text AS expected
+                ((accepted_upload_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS expected
            FROM identity_documents WHERE id = $1`,
         [documentId],
       );

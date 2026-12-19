@@ -423,7 +423,7 @@ test("identity photos stay private, masked, audited, and are purged only after t
     [orphanId],
   );
   assert.equal(seven.rows[0].delete_after, expectedOrphan.rows[0].due);
-  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days' WHERE id = $1`, [orphanId]);
+  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days', accepted_upload_at = now() - interval '400 days' WHERE id = $1`, [orphanId]);
   await query(
     `UPDATE leases
         SET deposit_settled_at = now() - interval '400 days',
@@ -758,7 +758,7 @@ test("a document with no move-out date becomes due from the upload date", async 
       ],
     }),
   );
-  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days' WHERE id = $1`, [documentId]);
+  await query(`UPDATE identity_documents SET created_at = now() - interval '400 days', accepted_upload_at = now() - interval '400 days' WHERE id = $1`, [documentId]);
   await query(`UPDATE identity_documents SET lease_id = NULL WHERE id = $1`, [documentId]);
   const due = await query<{ delete_after: string; expected: string }>(
     `SELECT d.delete_after::text,
@@ -797,10 +797,10 @@ test("a document with no move-out date becomes due from the upload date", async 
 test("clearing a formed lease end date waits, a later end date is kept, and duplicate live rows collapse to the newest", async () => {
   const base = await query<{ id: string }>(
     `INSERT INTO leases (
-       org_id, property_id, unit_id, target_unit_id, target_room_id, status,
+       org_id, property_id, unit_id, target_unit_id, target_room_id, status,signed_at,
        start_date, end_date, currency, rent_amount_minor, deposit_amount_minor, created_by
      )
-     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'active',
+     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'active', now(),
             current_date + 5000, current_date + 5030, currency, rent_amount_minor, 0, $2
        FROM leases WHERE org_id = $1
       LIMIT 1
@@ -839,7 +839,7 @@ test("clearing a formed lease end date waits, a later end date is kept, and dupl
     `SELECT delete_after::text FROM identity_documents WHERE id = $1`,
     [documentId],
   );
-  assert.equal(stillOpen.rows[0].delete_after, "9999-12-31");
+  assert.equal(stillOpen.rows[0].delete_after, "infinity");
   await query(`UPDATE leases SET end_date = current_date + 5020 WHERE id = $1`, [base.rows[0].id]);
   const moved = await query<{ delete_after: string; expected: string }>(
     `SELECT d.delete_after::text,
@@ -1479,7 +1479,7 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
   const due = async (documentId: string) => {
     const row = await query<{ delete_after: string; upload: string }>(
       `SELECT d.delete_after::text,
-              ((d.created_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS upload
+              ((d.accepted_upload_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS upload
          FROM identity_documents d WHERE d.id = $1`,
       [documentId],
     );
@@ -1505,7 +1505,7 @@ test("terminating or cancelling a lease fills a null end date and leaves one tha
   const afterClose = await due(openDoc);
   // The legacy normalizer still fills end_date, but an automatic date is not
   // evidence of actual termination/move-out under the current retention policy.
-  assert.equal(afterClose.delete_after, "9999-12-31");
+  assert.equal(afterClose.delete_after, afterClose.upload);
   const origin = await query<{ id_retention_auto_end: boolean }>(
     `SELECT id_retention_auto_end FROM leases WHERE id=$1`, [openDraft.id],
   );

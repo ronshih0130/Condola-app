@@ -92,10 +92,10 @@ async function withLease(fn: (fixture: Fixture) => Promise<void>) {
       const unitId = unit.rows[0]!.id;
       const lease = await client.query<{ id: string }>(
         `INSERT INTO leases (
-           org_id, property_id, unit_id, target_unit_id, status,
+           org_id, property_id, unit_id, target_unit_id, status,signed_at,
            start_date, currency, rent_amount_minor
          )
-         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', 'TWD', 0)
+         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', DATE '2020-01-01', 'TWD', 0)
          RETURNING id::text`,
         [orgId, propertyId, unitId],
       );
@@ -112,7 +112,7 @@ async function withLease(fn: (fixture: Fixture) => Promise<void>) {
          RETURNING id::text, delete_after::text AS due`,
         [orgId, contact.rows[0]!.id, leaseId, `${orgId}/move-out-notice/front`],
       );
-      assert.equal(document.rows[0]!.due, "9999-12-31");
+      assert.equal(document.rows[0]!.due, "infinity");
 
       // Map the service transaction onto a savepoint so the outer fixture
       // transaction can roll back every inserted row, including audit rows.
@@ -269,7 +269,7 @@ test("move-out notice integration", { concurrency: false }, async (t) => {
            FROM identity_documents WHERE id = $1`,
         [documentId],
       );
-      assert.equal(document.rows[0]!.due, "9999-12-31");
+      assert.equal(document.rows[0]!.due, "infinity");
     });
   });
 });

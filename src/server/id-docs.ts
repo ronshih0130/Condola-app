@@ -127,7 +127,7 @@ function asCheck(row: CheckRow): IdCheckView {
 const CHECK_SQL = `SELECT l.id::text AS lease_id, c.id::text AS contact_id, c.display_name AS tenant_name,
             o.name AS firm_name,
             d.id::text AS document_id, d.review_status::text AS review_status, d.doc_type::text AS doc_type,
-            d.number_masked, d.created_at::text AS uploaded_at, d.return_reason, d.is_sample,
+            d.number_masked, coalesce(d.accepted_upload_at, d.consent_accepted_at, d.created_at)::text AS uploaded_at, d.return_reason, d.is_sample,
             (SELECT coalesce(array_agg(p.slot ORDER BY p.slot), '{}')
                FROM identity_document_photos p WHERE p.document_id = d.id) AS slots
        FROM leases l
@@ -260,6 +260,9 @@ async function insertIdCheck(
   }
   const masked = maskIdNumber(input.number);
   const digest = hashIdNumber(input.number, input.orgId);
+  if (input.leaseId) {
+    await client.query("SELECT id FROM leases WHERE id = $1 AND org_id = $2 FOR SHARE", [input.leaseId, input.orgId]);
+  }
   const existing = await maybe<{ id: string; review_status: IdReviewStatus }>(
     client,
     `SELECT id::text, review_status::text
@@ -311,7 +314,7 @@ async function insertIdCheck(
       `UPDATE identity_documents
           SET doc_type = $2::id_doc_type, number_masked = $3, number_hash = $4, storage_path = $5,
               review_status = 'pending_review', return_reason = NULL, reviewed_by = NULL, reviewed_at = NULL,
-              is_sample = $6, consent_accepted_at = now(), consent_notice_sha256 = $7,
+              is_sample = $6, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,
               consent_full_text_sha256 = $8, consent_upload_text_sha256 = $9,
               consent_notice_sha = $7,
               consented_at = CASE WHEN $7::text IS NULL THEN NULL ELSE now() END,
@@ -606,7 +609,7 @@ async function commitTenantId(
          FROM leases l
          JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
          JOIN contacts c ON c.id = lp.contact_id
-        WHERE l.id = $1 AND c.user_id = $2`,
+        WHERE l.id = $1 AND c.user_id = $2 FOR SHARE OF l`,
       [input.leaseId, session.userId],
     );
     if (!party) throw new FlowError("errors.notFound");
@@ -669,7 +672,7 @@ async function commitTenantId(
             SET doc_type = $2::id_doc_type, number_masked = $3, number_hash = $4, storage_path = $5,
                 encryption_key_ref = $6, sha256_ciphertext = $7,
                 review_status = 'pending_review', return_reason = NULL, reviewed_by = NULL, reviewed_at = NULL,
-                is_sample = false, consent_accepted_at = now(), consent_notice_sha256 = $8,
+                is_sample = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,
                 consent_full_text_sha256 = $9, consent_upload_text_sha256 = $10,
                 consent_notice_sha = $8, consented_at = now(), created_by = $11
           WHERE id = $1`,

@@ -1,0 +1,13 @@
+# F06/F07 — ID-photo retention edge cases
+
+Privacy v2.1 §4.3 and draft v3 §4.3: a formed lease requires signed_at or fully_signed evidence, excluding draft, cancelled, voided and declined leases. Each accepted replacement resets the upload clock for unformed leases. Failed or staged uploads do not reset it. Fixed-term and actual departure rules remain as in B-002. An ongoing indefinite lease has no running clock (SQL infinity). Unknown lease origin is an exception, with access and purge withheld.
+
+Legacy accepted-upload timestamps are deliberately left NULL. The historical consent acceptance timestamp, where present, is the existing upload evidence; otherwise the original creation timestamp is the compatibility fallback. Legacy unknown origin remains blocked even where signature evidence is missing.
+
+## Later reconciliation (requires GO)
+
+1. Run the count-only audit under authorized read-only access; record aggregate reasons and counts.
+2. Obtain a scoped GO for a private exception inventory. Assign the privacy operations owner and an explicit review deadline to each exception. Review contemporaneous signed contract, cancellation/void evidence, original agreed term, actual departure and upload/submit history; verify organization linkage.
+3. Propose exact evidence-backed corrections to upload timestamp and lease provenance/end facts. Keep unresolved exceptions blocked; escalate missing evidence to the privacy owner for a deletion decision. Never infer dates from a manufactured close date.
+4. Obtain separate GO for the pinned correction list and migration or repair transaction. Lock leases before documents, recheck evidence/current revision, and update only approved rows. Recompute deadlines and compare aggregate reason counts; record protected audit receipts.
+5. Dry-run deletion eligibility and verify storage targets, including original and watermark. Obtain separate deletion GO; confirm deletion and backup expiry under the approved policy. Keep remaining exceptions assigned and tracked to closure.

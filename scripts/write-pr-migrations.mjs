@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231204000_privacy_id_retention_clock.sql": {
+    addOnly: false,
+    reason: "Privacy F06/F07: revision upload retention and fail-closed lease origin; no data backfill.",
+  },
   "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
     addOnly: false,
     reason: "Privacy D: service-only contractual lease expiry function, guarded provenance reconciliation and status backfill. Ron exact-SHA GO required.",
