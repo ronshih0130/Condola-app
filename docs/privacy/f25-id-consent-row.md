@@ -1,0 +1,24 @@
+# F25 — Immutable ID-upload consent evidence
+
+Source: legal audit `audit-1219-findings.md`, F25 (2026-12-19), and Ron's decision in `decisions-1219.md` to record an immutable consent event for every upload. This corrects CAP-T-06 / TEN-02 without changing the upload UI or notice text.
+
+## Acceptance criteria
+
+- **F25-AC1** — Given a tenant accepts the ID notice and successfully submits the required photos, when either the single-request or staged upload commits, then one evidence row with its own revision ID is committed with that upload. The row stores the authenticated actor, organization, contact, lease, document ID, `ID_NOTICE_SHA256`, rendered full-notice and upload-page SHA-256 hashes, and the acceptance timestamp. The timestamp and hashes match the existing document projection.
+- **F25-AC2** — Given a document was returned, when the tenant resubmits, then a new evidence row is appended even though the document ID is reused. Existing evidence remains byte-for-byte unchanged. Locked retries, incomplete/abandoned uploads, rejected consent, failed transactions and sample documents create no evidence of acceptance.
+- **F25-AC3** — Given authenticated access, when a tenant reads a document's evidence, then only the original uploader with the corresponding contact can read it. A co-tenant cannot read it. Active organization staff with the native admin/manager ID-review authority and effective `leases.edit` permission can read their organization's evidence. Other organization staff, other roles and anonymous callers cannot read it.
+- **F25-AC4** — Given a committed evidence row, when any API role attempts to update, delete or truncate it, then the operation is refused. The table has RLS enabled, direct authenticated/anonymous table access is denied per ADR-112, and an authenticated, document-scoped SQL reader applies the same predicate as the SELECT policy. The service writer can append and inspect rows but has no mutation privileges on existing evidence. The trigger also rejects ordinary owner mutations outside the retention batch.
+- **F25-AC5** — Given a document is due under the existing retention rules, when the enabled retention purge commits its locked batch, then it deletes the associated immutable revisions and writes a minimal `id_document_consent_purged` audit event for every removed row in the same transaction. The audit event identifies the removed revision and document and records the retention purpose. The existing `ID_PURGE_ENABLED` setting is fail-closed unless explicitly `on`; `dry_run` and explicit count-only preview return counts and perform zero persistent writes, including audit writes. Non-due documents and their evidence stay intact.
+
+## Data and compatibility
+
+`public.id_document_consents` contains identifiers and hashes only, with no photo bytes, document number, contact name, network identifiers or raw notice text. Identifiers are immutable snapshots of the accepted submission. In particular, there is no cascading foreign key or `ON DELETE SET NULL` action that could silently delete or change evidence during a contact, lease, document or account deletion. No historical rows are fabricated from the mutable document columns. Existing `identity_documents.consent_*` columns remain the current-submission projection for all existing readers.
+
+The server derives the version and rendered hashes via the existing `shownNotice` calculation. Both submission paths append within their current service transaction, after successful document and photo writes. The upload's existing lock/retry behavior remains in effect. The independent evidence UUID identifies the accepted revision and is distinct from the reusable document UUID.
+
+The retention transaction uses the existing bounded, locked document batch, including the existing clock, flag and storage checks. No new scheduler or retention clock is introduced. The preview returns counts of due documents, temporary slots, and associated consent revisions (`consentRowsWouldDelete`, calculated from the same document preview). Consent revisions associated with each due document are disposed of with that document. The audit events enumerate the actual removed revisions. A failed deletion or audit insert rolls back the entire batch.
+
+## Open questions
+
+- Existing hard-deletion paths can remove a historical parent document before the photo-retention job sees it. Evidence is preserved in that case. A separate retention schedule and approved, logged disposal for detached ID-consent evidence, including account or organization erasure, requires a product/legal decision. The current change does not assign an invented deadline or backfill historical consent events.
+- Confirm with legal whether consent evidence must outlive the existing ID-photo retention clock. F25 uses the specified existing retention purge path and does not set a second retention period.

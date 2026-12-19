@@ -389,6 +389,27 @@ async function shownNotice(firm: { name: string; contact: string }) {
   };
 }
 
+/** Capture the accepted projection while the upload transaction still owns the document. */
+async function appendIdConsent(
+  client: Client,
+  input: { documentId: string; orgId: string; contactId: string; leaseId: string; userId: string },
+) {
+  const inserted = await client.query(
+    `INSERT INTO public.id_document_consents (
+       org_id, document_id, contact_id, lease_id, accepted_by,
+       notice_sha256, full_notice_sha256, upload_page_sha256, accepted_at
+     )
+     SELECT d.org_id, d.id, d.contact_id, d.lease_id, d.created_by,
+            d.consent_notice_sha256, d.consent_full_text_sha256, d.consent_upload_text_sha256, d.consent_accepted_at
+       FROM public.identity_documents d
+      WHERE d.id = $1 AND d.org_id = $2 AND d.contact_id = $3 AND d.lease_id = $4
+        AND d.created_by = $5 AND d.consent_notice_sha256 = $6
+        AND d.deleted_at IS NULL AND NOT d.is_sample`,
+    [input.documentId, input.orgId, input.contactId, input.leaseId, input.userId, ID_NOTICE_SHA256],
+  );
+  if (inserted.rowCount !== 1) throw new FlowError("errors.generic");
+}
+
 export async function submitTenantId(
   session: Session,
   input: { leaseId: string; docType: string; number: string; consent: boolean; photos: Record<string, { mime: string; bytes: Buffer }> },
@@ -430,6 +451,9 @@ export async function submitTenantId(
       photos,
       isSample: false,
       ...notice,
+    });
+    await appendIdConsent(client, {
+      documentId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId, userId: session.userId,
     });
     await client.query(
       `INSERT INTO identity_document_access_log (org_id, document_id, accessed_by, purpose)
@@ -719,6 +743,9 @@ async function commitTenantId(
         firm: firm.name,
       });
     }
+    await appendIdConsent(client, {
+      documentId, orgId: party.org_id, contactId: party.contact_id, leaseId: input.leaseId, userId: session.userId,
+    });
     await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);
     await client.query(
       `INSERT INTO identity_document_access_log (org_id, document_id, accessed_by, purpose)
@@ -1267,5 +1294,6 @@ export async function previewDueIdDocuments(limit = 500, maxBatches = 40) {
     wouldDelete: result.wouldDelete,
     byBucket: result.byBucket,
     uploadSlotsWouldDelete: result.uploadSlotsWouldDelete,
+    consentRowsWouldDelete: result.consentRowsWouldDelete,
   };
 }

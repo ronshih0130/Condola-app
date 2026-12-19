@@ -90,7 +90,7 @@ export async function runIdPurge(source, options = {}) {
       disabled: true, mode: "off", dryRun: false,
       wouldDelete: 0, byBucket: {}, batches: 0, documents: 0,
       files: 0, storageFailed: 0,
-      uploadSlotsDeleted: 0, uploadSlotsWouldDelete: 0,
+      uploadSlotsDeleted: 0, uploadSlotsWouldDelete: 0, consentRowsWouldDelete: 0,
     };
   }
 
@@ -103,22 +103,16 @@ export async function runIdPurge(source, options = {}) {
   let batches = 0;
   let documents = 0;
   let wouldDelete = 0;
+  let consentRowsWouldDelete = 0;
   let uploadSlots = 0;
   const byBucket = {};
 
-  const summary = (nextBatches, nextDocuments, nextWouldDelete, nextUploadSlots) => ({
-    mode: dryRun ? "dry_run" : "purge",
+  const summary = (nextBatches, nextDocuments, nextUploadSlots) => ({
+    mode: "purge",
     limit,
     batches: nextBatches,
-    ...(dryRun
-      ? {
-          would_delete: nextWouldDelete,
-          upload_slots_would_delete: nextUploadSlots,
-        }
-      : {
-          deleted: nextDocuments,
-          upload_slots_deleted: nextUploadSlots,
-        }),
+    deleted: nextDocuments,
+    upload_slots_deleted: nextUploadSlots,
     storage_failed: 0,
     started_at: startedAt,
     finished_at: new Date().toISOString(),
@@ -142,8 +136,18 @@ export async function runIdPurge(source, options = {}) {
       const batch = await transaction(async (client) => {
         const result = await client.query(
           dryRun
-            ? `SELECT document_id::text, storage_bucket, storage_path
-                 FROM public.preview_due_identity_documents($1)`
+            ? `WITH preview AS MATERIALIZED (
+                 SELECT document_id, storage_bucket, storage_path
+                   FROM public.preview_due_identity_documents($1)
+               ), consent_count AS (
+                 SELECT count(*)::text AS count
+                   FROM public.id_document_consents e
+                   JOIN public.identity_documents d ON d.id = e.document_id AND d.org_id = e.org_id
+                  WHERE EXISTS (SELECT 1 FROM preview p WHERE p.document_id = d.id)
+               )
+               SELECT p.document_id::text, p.storage_bucket, p.storage_path,
+                      c.count AS consent_rows_would_delete
+                 FROM preview p CROSS JOIN consent_count c`
             : `SELECT document_id::text, storage_bucket, storage_path
                  FROM public.purge_due_identity_documents($1)`,
           [limit],
@@ -195,14 +199,13 @@ export async function runIdPurge(source, options = {}) {
         }
 
         const done = dryRun || count < limit || batches + 1 === maxBatches;
-        if (done) {
+        if (done && !dryRun) {
           // The one successful-run summary commits with the final batch.
           await writeSummary(
             client,
             summary(
               batches + 1,
-              documents + (dryRun ? 0 : count),
-              dryRun ? count : 0,
+              documents + count,
               uploadSlots + slots,
             ),
           );
@@ -215,6 +218,7 @@ export async function runIdPurge(source, options = {}) {
       uploadSlots += batch.slots;
       if (dryRun) {
         wouldDelete = batch.count;
+        consentRowsWouldDelete = Number(batch.rows[0]?.consent_rows_would_delete ?? 0);
         for (const bucket of new Set(batch.rows.map((row) => row.storage_bucket))) {
           byBucket[bucket] = new Set(
             batch.rows
@@ -230,12 +234,14 @@ export async function runIdPurge(source, options = {}) {
   } catch (error) {
     // Record only committed progress after the failing batch has rolled back.
     // Failure to record this must not replace the original purge error.
-    try {
-      await transaction((client) =>
-        writeSummary(client, summary(batches, documents, wouldDelete, uploadSlots)),
-      );
-    } catch {
-      // Preserve the original purge error.
+    if (!dryRun) {
+      try {
+        await transaction((client) =>
+          writeSummary(client, summary(batches, documents, uploadSlots)),
+        );
+      } catch {
+        // Preserve the original purge error.
+      }
     }
     throw error;
   }
@@ -252,5 +258,6 @@ export async function runIdPurge(source, options = {}) {
     storageFailed: 0,
     uploadSlotsDeleted: dryRun ? 0 : uploadSlots,
     uploadSlotsWouldDelete: dryRun ? uploadSlots : 0,
+    consentRowsWouldDelete,
   };
 }

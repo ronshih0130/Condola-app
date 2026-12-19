@@ -644,19 +644,12 @@ test("ID purge dry-run, protected rows, bucket guard, missing objects, and rerun
       }
       assert.deepEqual(await accessRows(), oldAccess);
       const afterDryAudit = await auditRows();
-      assert.deepEqual(afterDryAudit.slice(0, oldAudit.length), oldAudit);
-      assert.equal(afterDryAudit.length, oldAudit.length + 1);
-      assert.equal(afterDryAudit.at(-1)?.event_type, "id_purge_run");
-      assert.equal(afterDryAudit.at(-1)?.action, "insert");
-      assert.equal(afterDryAudit.at(-1)?.table_name, "id_purge_runs");
-      assertSummary(afterDryAudit.at(-1)!, "dry_run");
-      assert.equal(afterDryAudit.at(-1)?.new_row.mode, "dry_run");
-      assert.equal(afterDryAudit.at(-1)?.new_row.would_delete, dry.wouldDelete);
+      // F25-AC5: preview returns counts without persistent writes, including audits.
+      assert.deepEqual(afterDryAudit, oldAudit);
       assert.ok(
         preview.rows.some((row) => row.document_id === due2.docId),
         "Dry-run would_delete includes the drivers_license document",
       );
-      assert.equal(afterDryAudit.at(-1)?.new_row.upload_slots_would_delete, expiredSlots);
 
       // The SQL entry point must reject direct purge when the mode is not on.
       for (const mode of ["off", "dry_run"]) {
