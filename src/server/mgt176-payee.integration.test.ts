@@ -382,8 +382,9 @@ test("MGT-176 AC1–AC10: disposable DB current account, tenant scope, role admi
      assert.equal((await portal(USERS.owner)).logs[0].staff,false);
      assert.equal((await bankGate()).data.account.id,accountA2,"all unpaid bills follow the owner change immediately");
    });
-   await scoped("B1 replaced B-010/B-014/payee functions retain base catalog pins",async()=>{
-     const expected:Record<string,string>={b010_payment_collector:"pg_catalog, public, app",b010_record_confirmation:"pg_catalog, public, app",b010_f1_panel_owner:"pg_catalog, pg_temp",b010_owner_collected_payments:"pg_catalog, public, app",b010_confirmation_audit:"pg_catalog, public, app",b014_payment_collectors:"pg_catalog, public, app",b010_authorize_owner_payment_confirm:"pg_catalog, public, app",b010_lock_owner_payment_context:"pg_catalog, public, app",b010_lock_payment_context:"pg_catalog, public",payee_gateway:"pg_catalog, public"};
+   await scoped("B1/F21 replaced B-010/B-014/payee functions have pinned catalog paths",async()=>{
+     // Spec-Change: docs/privacy/f21-account-read.md — the F21 gateway uses only qualified relations and a narrower search path.
+     const expected:Record<string,string>={b010_payment_collector:"pg_catalog, public, app",b010_record_confirmation:"pg_catalog, public, app",b010_f1_panel_owner:"pg_catalog, pg_temp",b010_owner_collected_payments:"pg_catalog, public, app",b010_confirmation_audit:"pg_catalog, public, app",b014_payment_collectors:"pg_catalog, public, app",b010_authorize_owner_payment_confirm:"pg_catalog, public, app",b010_lock_owner_payment_context:"pg_catalog, public, app",b010_lock_payment_context:"pg_catalog, public",payee_gateway:"pg_catalog, pg_temp"};
      const rows=(await q("SELECT proname,proconfig FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=ANY($1::text[]) AND NOT (proname='b010_confirmation_audit' AND pronargs=1)",[Object.keys(expected)])).rows;
      assert.equal(rows.length,Object.keys(expected).length);
      for(const row of rows)assert.deepEqual(row.proconfig,["search_path="+expected[row.proname]],row.proname);

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231214000_f21_audited_account_read.sql": {
+    addOnly: false,
+    reason: "Legal audit F21: MD5-pinned replacements consolidate full receiving-account reads and access logging, retire the unused historical reader, and keep internal functions private. No existing data rewrite, flag activation or outbound.",
+  },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,
     reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
