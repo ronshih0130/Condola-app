@@ -1848,6 +1848,8 @@ test("F06 replaces legacy photos on an unsigned active lease through both accept
     });
     if (writer === "tenant") {
       const tenant = session(USERS.tenant2, null, "tenant");
+      // F02 (la-idphoto): a tenant upload needs a current acknowledgement for this lease.
+      await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
       for (const slot of ["front", "selfie"] as const) {
         await storeIdPhoto(tenant, { leaseId, slot, ...markedPhoto() });
       }
