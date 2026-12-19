@@ -254,6 +254,7 @@ test("F21 every full receiving-account read writes exactly one access record", a
         "app.m176_account(uuid,uuid,boolean)",
         "app.f21_safe_last5(text)",
         "app.f21_mask_bank_audit()",
+        "app.payee_bank_guard()",
         "app.payee_number_sync()",
         "app.audit_payee_number()",
         "app.f21_read_account_number(uuid,uuid,uuid,text,uuid,text,uuid)",
@@ -376,11 +377,25 @@ test("F21 every full receiving-account read writes exactly one access record", a
       masked(staff.accounts?.find(account => account.id === addedAccount.id), addedAccount);
       masked(staff.company, company);
       assert.equal((await newLogs()).length, 0, "masked views need no full-read record");
-      // Simulate a pre-F21 cached suffix. Even before resyncing the cache,
-      // the protected-number metadata and full-reader audit must be safe.
+      // Even direct privileged writes must reject an unsafe cached suffix.
+      // Then simulate pre-F21 corruption on this disposable clone, retaining
+      // coverage of the independent masked-reader and audit defenses.
       if (ownerLast5.length < 5) {
         const unsafeSuffix = ownerNumber.slice(-5);
-        await db.query("UPDATE public.bank_accounts SET account_last5=$3 WHERE org_id=$1 AND id=$2", [org, addedAccount.id, unsafeSuffix]);
+        const overwriteCache = () => db.query("UPDATE public.bank_accounts SET account_last5=$3 WHERE org_id=$1 AND id=$2", [org, addedAccount.id, unsafeSuffix]);
+        await assert.rejects(overwriteCache(), { code: "42501" }, "F21_ACCOUNT_CACHE_GUARD");
+        const unchanged = (await db.query<{ suffix: string | null }>("SELECT account_last5 suffix FROM public.bank_accounts WHERE org_id=$1 AND id=$2", [org, addedAccount.id])).rows[0];
+        assertSuffix(unchanged.suffix, addedAccount);
+        await db.query("BEGIN");
+        try {
+          await db.query("ALTER TABLE public.bank_accounts DISABLE TRIGGER payee_bank_guard");
+          await overwriteCache();
+          await db.query("ALTER TABLE public.bank_accounts ENABLE TRIGGER payee_bank_guard");
+          await db.query("COMMIT");
+        } catch (error) {
+          await db.query("ROLLBACK");
+          throw error;
+        }
         const staleAudit = (await db.query<{ suffix: string | null }>(`SELECT new_row->>'account_last5' suffix
           FROM public.audit_log WHERE org_id=$1 AND row_id=$2 AND table_name='bank_accounts'
           ORDER BY id DESC LIMIT 1`, [org, addedAccount.id])).rows[0];
@@ -470,7 +485,7 @@ test("F21 every full receiving-account read writes exactly one access record", a
       mode: "owner", version: historicalVersion, accountId: sixDigitOwner.id, confirmed: true,
     });
     assert.equal(selection.status, "ok");
-    const newHistory = (await db.query<{ old_last5: string | null; new_last5: string | null; log_line: string; reason: string }>(`SELECT h.old_last5,h.new_last5,h.log_line,a.reason
+    const newHistory = (await db.query<{ id: string; old_last5: string | null; new_last5: string | null; log_line: string; reason: string }>(`SELECT h.id::text,h.old_last5,h.new_last5,h.log_line,a.reason
       FROM app.m176_selections h JOIN public.audit_log a ON a.org_id=h.org_id AND a.row_id=h.id::text AND a.event_type='m176_payee_change'
       WHERE h.org_id=$1 AND h.target_id=$2 ORDER BY h.id DESC LIMIT 1`, [org, owner])).rows[0];
     assertSuffix(newHistory.old_last5, fiveDigitOwner);
@@ -479,6 +494,52 @@ test("F21 every full receiving-account read writes exactly one access record", a
     assert.equal(newHistory.reason, newHistory.log_line);
     assert.equal((await m176("staff", "read", "owner", owner)).latest, newHistory.log_line);
     assert.equal((await newLogs()).length, 0);
+
+    // Move back to the company default, then simulate a legacy company default
+    // that caches five of a six-digit number without storing the number itself.
+    // A new selection must not certify that unverified cached suffix.
+    assert.equal((await m176("staff", "save", "owner", owner, {
+      mode: "company", version: newHistory.id, confirmed: true,
+    })).status, "ok");
+    const legacyVersion = (await db.query<{ id: string }>(`SELECT id::text FROM app.m176_selections
+      WHERE org_id=$1 AND kind='owner' AND target_id=$2 ORDER BY id DESC LIMIT 1`, [org, owner])).rows[0].id;
+    const legacyAccountId = randomUUID();
+    const legacyNumber = "817263";
+    const legacySuffix = legacyNumber.slice(-5);
+    await db.query("UPDATE public.bank_accounts SET is_default_payee=false WHERE org_id=$1 AND id=$2", [org, company.id]);
+    await db.query(`INSERT INTO public.bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,is_default_payee,account_last5)
+      VALUES($1,$2,'Synthetic legacy','Synthetic legacy','Synthetic bank','013','1234','TW','TWD',true,$3)`, [legacyAccountId, org, legacySuffix]);
+    await assert.rejects(db.query("UPDATE public.bank_accounts SET account_last5='11111' WHERE org_id=$1 AND id=$2", [org, legacyAccountId]),
+      { code: "42501" }, "F21_ACCOUNT_CACHE_GUARD");
+    const legacyCache = (await db.query<{ suffix: string; has_number: boolean }>(`UPDATE public.bank_accounts b SET nickname='Synthetic legacy edit'
+      WHERE b.org_id=$1 AND b.id=$2 RETURNING b.account_last5 suffix,
+      EXISTS(SELECT 1 FROM public.payee_account_numbers n WHERE n.org_id=b.org_id AND n.bank_account_id=b.id) has_number`, [org, legacyAccountId])).rows[0];
+    assert.deepEqual(legacyCache, { suffix: legacySuffix, has_number: false }, "legacy metadata remains editable with its cache unchanged");
+    assert.equal((await m176("staff", "save", "owner", owner, {
+      mode: "owner", version: legacyVersion, previousAccountId: legacyAccountId, accountId: sixDigitOwner.id, confirmed: true,
+    })).status, "ok");
+    const legacyChange = (await db.query<{ old_last5: string | null; new_last5: string | null; log_line: string; reason: string; f21_suffix_safe: boolean }>(`SELECT h.old_last5,h.new_last5,h.log_line,h.f21_suffix_safe,a.reason
+      FROM app.m176_selections h JOIN public.audit_log a ON a.org_id=h.org_id AND a.row_id=h.id::text AND a.event_type='m176_payee_change'
+      WHERE h.org_id=$1 AND h.target_id=$2 AND h.id>$3::bigint ORDER BY h.id DESC LIMIT 1`, [org, owner, legacyVersion])).rows[0];
+    assert.ok(legacyChange, "F21_LEGACY_SELECTION_SUFFIX");
+    assert.equal(legacyChange.f21_suffix_safe, true, "F21_LEGACY_SELECTION_SUFFIX");
+    assert.equal(legacyChange.old_last5, null, "F21_LEGACY_SELECTION_SUFFIX");
+    assertSuffix(legacyChange.new_last5, sixDigitOwner);
+    assert.equal(legacyChange.reason, legacyChange.log_line, "F21_LEGACY_SELECTION_SUFFIX");
+    for (const line of [legacyChange.log_line, legacyChange.reason]) {
+      // Check every ordered five-digit subsequence of the synthetic number.
+      for (let i = 0; i < legacyNumber.length; i++) {
+        assert.ok(!line.includes(legacyNumber.slice(0, i) + legacyNumber.slice(i + 1)), "F21_LEGACY_SELECTION_SUFFIX");
+      }
+      assert.match(line, /修改了匯款帳戶$/, "F21_LEGACY_SELECTION_SUFFIX");
+    }
+    assert.equal((await m176("staff", "read", "owner", owner)).latest, legacyChange.log_line);
+    assert.ok((await m176("owner", "portal", "", null)).logs?.some(log => log.line === legacyChange.log_line));
+    assert.equal((await newLogs()).length, 0);
+    for (const role of ["anon", "authenticated", "service_role"]) {
+      const { allowed } = (await db.query("SELECT has_function_privilege($1,'app.f21_stamp_payee_number()','EXECUTE') allowed", [role])).rows[0];
+      assert.equal(allowed, false, `${role}: app.f21_stamp_payee_number()`);
+    }
   } finally {
     try { await db.end(); } finally { await clone.cleanup(); }
   }

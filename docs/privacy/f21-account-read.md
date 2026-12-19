@@ -26,6 +26,15 @@ path with the existing restricted-table storage model.
   existing protected accounts, settings metadata, the flag-off tenant mask
   and suffixes in access and change audit records. Existing input validation
   remains in force.
+  Given a selection change whose previous account has only a legacy cached
+  suffix and no protected number, the new history row stores a null old
+  suffix. Its line and audit reason omit the suffix parenthetical whenever
+  either suffix is absent. When both are known, the existing wording is
+  exactly `修改了匯款帳戶（末碼 {舊} → {新}）`.
+  Given an existing bank account, a direct update must not set its cached
+  suffix to anything other than the safe suffix of its stored number. For a
+  legacy-only row, the existing cache may be retained but cannot be changed
+  by an update. The existing B-003 role-specific write restrictions apply.
   Existing B-003 attempt records for denied, missing, flag-off and write
   operations remain part of the B-003 audit contract.
 - Given an active native administrator, when their effective live-organization
@@ -71,13 +80,17 @@ The suffix rule counts decimal digits after removing other characters. With
 fewer than two digits, the suffix is null. The cached and access-log suffix
 columns accept one to five digits or null. The migration repairs cached
 suffixes for existing protected accounts, and the number-sync and audit
-triggers apply the rule to future writes. Legacy rows with only a supplied
+triggers apply the rule to future writes. The number-sync trigger updates the
+cache after the protected number is stored, so the bank-account guard can
+validate the cache against the stored number even during gateway writes.
+Legacy rows with only a supplied
 suffix and no protected number retain their existing bank metadata mask.
 Generic bank-account audit payloads omit suffixes that cannot be verified
 against the protected number. The dedicated number-change audit records the
 correct old and new suffixes. Historical MGT-176 selection lines omit their
 unverified suffixes when read by staff, owners or the audit screen.
-New selection lines use the sanitized projection with the label 末碼.
+New selection lines include the sanitized suffix pair with the label 末碼
+only when both sides have verified suffixes.
 Previously persisted append-only audit payloads remain intact.
 The ordinary settings gateway checks active native admin membership,
 `app.b056_member_paused` and `app.b017_effective` against the live organization.
@@ -91,10 +104,14 @@ privileges, and injects an insert failure to verify fail-closed behavior.
 It verifies exact suffix lengths for 5-, 6-, 10- and 14-digit numbers across
 both writers, cached metadata, staff/owner/flag-off tenant views, settings,
 access and number-change audits. It also checks masked selection history,
-formatted numbers and the zero-length suffix case.
+formatted numbers and the zero-length suffix case. It attempts an unsafe
+direct cache update on a protected short account and on a legacy-only row,
+and verifies that moving away from a legacy-only six-digit account creates
+safe history and audit text. The disposable clone's stale-cache fixture
+temporarily disables only the bank guard to simulate pre-F21 corruption.
 `src/server/b073-audit.test.tsx` checks both audit screen projections.
 
-The red-on-base expect string is `F21_FULL_READ_LOG_COUNT|F21_MASKED_SUFFIX_DISCLOSURE|F21_SETTINGS_PERMISSION`. The first disclosure is
+The red-on-base expect string is `F21_FULL_READ_LOG_COUNT|F21_MASKED_SUFFIX_DISCLOSURE|F21_SETTINGS_PERMISSION|F21_ACCOUNT_CACHE_GUARD|F21_LEGACY_SELECTION_SUFFIX`. The first disclosure is
 the existing independently callable MGT-176 tenant operation, whose successful
 result on base has zero corresponding access records.
 

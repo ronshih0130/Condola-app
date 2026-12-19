@@ -4,6 +4,11 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
+-- Acquire the final lock mode up front, in one order, before changing triggers,
+-- constraints or cached suffixes. Avoid lock upgrades during the migration.
+LOCK TABLE public.bank_accounts,public.payee_account_numbers,app.m176_selections,
+  public.audit_log,app.payee_access_log IN ACCESS EXCLUSIVE MODE;
+
 -- Pin the exact deployed bodies from MGT-176 S1 and the historical B-003 reader.
 DO $preflight$
 BEGIN
@@ -25,9 +30,6 @@ BEGIN
  END IF;
 END $preflight$;
 
--- Fence concurrent writers across the trigger replacement and cache repair.
-LOCK TABLE public.bank_accounts,public.payee_account_numbers IN SHARE ROW EXCLUSIVE MODE;
-
 -- CoS 2026-12-19: display at most half the digits, capped at five.
 -- Use text so short suffixes have no fixed-width padding.
 ALTER TABLE public.bank_accounts
@@ -46,19 +48,78 @@ LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.f21_safe_last5(text) FROM PUBLIC,anon,authenticated,service_role;
 
--- Both writers use the same cache sync trigger. Clear a stale suffix when
--- a longer number is replaced with a short one.
-CREATE OR REPLACE FUNCTION app.payee_number_sync() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+-- Preserve the B-1 nickname-only rule for protected rows and also enforce
+-- the cache invariant on trusted database/gateway writes. Legacy-only rows
+-- may retain their original suffix but cannot replace it by UPDATE.
+CREATE OR REPLACE FUNCTION app.payee_bank_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  safe_suffix text;
+BEGIN
+  IF current_user NOT IN ('anon','authenticated','service_role') THEN
+    IF TG_OP='UPDATE' THEN
+      SELECT app.f21_safe_last5(n.account_number) INTO safe_suffix
+        FROM public.payee_account_numbers n WHERE n.org_id=NEW.org_id AND n.bank_account_id=NEW.id;
+      IF NOT FOUND THEN safe_suffix:=OLD.account_last5; END IF;
+      IF NEW.account_last5 IS DISTINCT FROM safe_suffix THEN
+        RAISE EXCEPTION 'payee account suffix requires a matching stored number' USING ERRCODE='42501';
+      END IF;
+    END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+  END IF;
+  IF TG_OP='INSERT' THEN
+    IF NEW.is_default_payee OR NEW.holder_name IS NOT NULL OR NEW.country_code IS NOT NULL OR NEW.details<>'{}'::jsonb THEN
+      RAISE EXCEPTION 'payee account requires gateway' USING ERRCODE='42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF app.payee_bank_is_protected(OLD.org_id,OLD.id) OR OLD.is_default_payee OR OLD.holder_name IS NOT NULL THEN
+    IF TG_OP='DELETE' THEN
+      RAISE EXCEPTION 'payee account requires gateway' USING ERRCODE='42501';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM jsonb_each(to_jsonb(NEW)) AS n
+      WHERE n.value IS DISTINCT FROM (to_jsonb(OLD) -> n.key)
+        AND n.key NOT IN ('nickname','updated_at')
+    ) THEN
+      RAISE EXCEPTION 'payee account requires gateway' USING ERRCODE='42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  IF NEW.is_default_payee OR NEW.holder_name IS NOT NULL OR NEW.country_code IS DISTINCT FROM OLD.country_code
+    OR NEW.details IS DISTINCT FROM OLD.details OR NEW.account_last5 IS DISTINCT FROM OLD.account_last5 THEN
+    RAISE EXCEPTION 'payee account requires gateway' USING ERRCODE='42501';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.payee_bank_guard() FROM PUBLIC,anon,authenticated,service_role;
+
+-- Stamp the protected row before storing it, then synchronize its cache
+-- after storing it so the guard validates against the new persisted number.
+CREATE FUNCTION app.f21_stamp_payee_number() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
   NEW.updated_at := now();
   NEW.updated_by := auth.uid();
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.f21_stamp_payee_number() FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE OR REPLACE FUNCTION app.payee_number_sync() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
   UPDATE public.bank_accounts SET account_last5=app.f21_safe_last5(NEW.account_number)
     WHERE id=NEW.bank_account_id AND org_id=NEW.org_id
       AND account_last5::text IS DISTINCT FROM app.f21_safe_last5(NEW.account_number);
   RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION app.payee_number_sync() FROM PUBLIC,anon,authenticated,service_role;
+DROP TRIGGER payee_number_sync ON public.payee_account_numbers;
+CREATE TRIGGER f21_stamp_payee_number BEFORE INSERT OR UPDATE ON public.payee_account_numbers
+  FOR EACH ROW EXECUTE FUNCTION app.f21_stamp_payee_number();
+CREATE TRIGGER payee_number_sync AFTER INSERT OR UPDATE ON public.payee_account_numbers
+  FOR EACH ROW EXECUTE FUNCTION app.payee_number_sync();
 
 -- The number-change audit trigger previously used right(...,5) even for
 -- five or fewer digits. Apply the same rule to both historical values.
@@ -86,8 +147,9 @@ DECLARE
 BEGIN
   SELECT app.f21_safe_last5(n.account_number) INTO safe_suffix
     FROM public.payee_account_numbers n
-    WHERE n.org_id=NEW.org_id AND n.bank_account_id::text=NEW.row_id;
-  -- The number-sync trigger updates the cache before the new number is stored.
+    WHERE n.org_id=NEW.org_id AND n.bank_account_id=NEW.row_id::uuid;
+  -- The trigger WHEN clause limits this lookup to bank-account row images
+  -- (UUID row IDs); selection-history events have no row images.
   -- Keep only values proven against the currently stored number; the dedicated
   -- number-change audit records the exact old and new suffixes independently.
   IF NEW.old_row ? 'account_last5' AND (NEW.old_row->>'account_last5') IS DISTINCT FROM safe_suffix THEN
@@ -199,7 +261,7 @@ DECLARE
  actor uuid:=auth.uid(); role_name text; actor_name text; own uuid; org public.organizations;
  owners uuid[]; label text; month_start date; s app.m176_selections; old app.m176_selections;
  mode text; aid uuid; old_id uuid; old_account jsonb; new_account jsonb; accounts jsonb; rows jsonb; logs jsonb;
- old_owner uuid; new_owner uuid; line text; now_at timestamptz:=clock_timestamp(); lease public.leases;
+ old_owner uuid; new_owner uuid; old_suffix text; new_suffix text; line text; now_at timestamptz:=clock_timestamp(); lease public.leases;
  notice_month int; old_version bigint; affected record; affected_leases uuid[]; number_key text;
 BEGIN
  IF NOT app.m176_enabled(p_org) THEN RETURN jsonb_build_object('status','disabled'); END IF;
@@ -368,11 +430,19 @@ BEGIN
    PERFORM app.m176_lock(p_org,affected.id);
  END LOOP;
  now_at:=clock_timestamp();
+ -- History must only contain suffixes verified against protected numbers.
+ -- The metadata projection may otherwise include an unverified legacy cache.
+ SELECT app.f21_safe_last5(n.account_number) INTO old_suffix FROM public.payee_account_numbers n
+   WHERE n.org_id=p_org AND n.bank_account_id=(old_account->>'id')::uuid;
+ SELECT app.f21_safe_last5(n.account_number) INTO new_suffix FROM public.payee_account_numbers n
+   WHERE n.org_id=p_org AND n.bank_account_id=(new_account->>'id')::uuid;
  line:=CASE WHEN role_name='admin' THEN '管理員' ELSE '屋主' END||coalesce(actor_name,'')||'於 '||
-   to_char(now_at AT TIME ZONE org.timezone,'YYYY-MM-DD HH24:MI')||' 修改了匯款帳戶（末碼 '||
-   coalesce(old_account->>'account_last5','')||' → '||coalesce(new_account->>'account_last5','')||'）';
+   to_char(now_at AT TIME ZONE org.timezone,'YYYY-MM-DD HH24:MI')||' 修改了匯款帳戶';
+ IF old_suffix IS NOT NULL AND new_suffix IS NOT NULL THEN
+   line:=line||'（末碼 '||old_suffix||' → '||new_suffix||'）';
+ END IF;
  INSERT INTO app.m176_selections(org_id,kind,target_id,mode,account_id,actor_id,actor_role,actor_name,changed_at,old_last5,new_last5,owner_contact_id,previous_owner_contact_id,log_line,f21_suffix_safe)
- VALUES(p_org,p_kind,p_target,mode,aid,actor,role_name,coalesce(actor_name,''),now_at,old_account->>'account_last5',new_account->>'account_last5',new_owner,old_owner,line,true)
+ VALUES(p_org,p_kind,p_target,mode,aid,actor,role_name,coalesce(actor_name,''),now_at,old_suffix,new_suffix,new_owner,old_owner,line,true)
  RETURNING id INTO old_version;
  -- All unpaid periods now see the same lease account. Leave payments,
  -- allocations, invoices and existing B-010 confirmation rows untouched.
