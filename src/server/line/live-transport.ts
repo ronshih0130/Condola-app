@@ -9,18 +9,25 @@ const HEADER_SAFE = /^[\x21-\x7e]+$/;
 /** B-137: the live adapter performs HTTP only while every process-level switch is on:
  * LINE_LIVE_TRANSPORT exactly "true", the LINE platform enabled, and a ready quota guard
  * (LINE_PUSH_QUOTA_GUARD on AND an explicitly configured, valid LINE_PUSH_MONTHLY_LIMIT;
- * the config's implicit 180 default is not enough here). Per-push flag gates (line_push,
+ * the config's implicit 180 default is not enough here). Each check must validate the
+ * same limit value it found present. If a gate closes during token resolution, both
+ * push and reply must return "failed" without starting HTTP. Per-push flag gates (line_push,
  * notification_delivery_v2 and the lane flag) are rechecked by dispatchLinePush in its
  * decision transaction before the reservation, which is the only path that reaches push().
  */
 export function liveLineTransportReady(env: LineEnv): boolean {
-  const config = readLineConfig(env);
-  return env.LINE_LIVE_TRANSPORT === "true" && config.platformEnabled && config.guardReady
-    && env.LINE_PUSH_MONTHLY_LIMIT !== undefined && config.monthlyLimit !== null;
+  const rawLimit = env.LINE_PUSH_MONTHLY_LIMIT;
+  if (rawLimit === undefined) return false;
+  const config = readLineConfig({
+    LINE_PUSH_MONTHLY_LIMIT: rawLimit,
+    LINE_PLATFORM_ENABLED: env.LINE_PLATFORM_ENABLED,
+    LINE_PUSH_QUOTA_GUARD: env.LINE_PUSH_QUOTA_GUARD,
+  });
+  return env.LINE_LIVE_TRANSPORT === "true" && config.platformEnabled && config.guardReady;
 }
 
 type Dependencies = {
-  /** Read at every call; a closed gate returns "failed" before any token lookup or fetch. */
+  /** Checked before token lookup and again immediately before fetch. */
   env: LineEnv;
   fetchImpl: typeof fetch;
   resolveAccessToken: LineAccessTokenResolver;
@@ -63,7 +70,7 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
           // Untrimmed or control-character tokens fail closed here: fetch would reject the
           // header before sending, which must count as "definitely not delivered", not uncertain.
           if (typeof token !== "string" || !HEADER_SAFE.test(token)) return "failed" as const;
-          const response = await deps.fetchImpl(`https://api.line.me/v2/bot/message/${endpoint}`, {
+          const init: RequestInit = {
             method: "POST",
             headers: {
               Authorization: `Bearer ${token}`,
@@ -73,7 +80,10 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
             body: JSON.stringify(body),
             redirect: "manual",
             signal: controller.signal,
-          });
+          };
+          // B137_TRANSPORT_REFUSES_IN_FLIGHT: the gates may have closed while resolving the token.
+          if (!liveLineTransportReady(deps.env)) return "failed" as const;
+          const response = await deps.fetchImpl(`https://api.line.me/v2/bot/message/${endpoint}`, init);
           // Never parse, log or return the provider's response body; release it unread.
           void response.body?.cancel().catch(() => {});
           return controller.signal.aborted ? "timeout" as const : response.status;
