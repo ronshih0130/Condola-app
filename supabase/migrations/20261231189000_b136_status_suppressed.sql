@@ -28,11 +28,11 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $
   least(min(r.completed_at) FILTER (WHERE r.status='settled'),
         min(d.updated_at) FILTER (WHERE d.status='accepted')) AS accepted_at,
   -- A later switch OFF stamps the admission even for earlier failures.
-  -- Only suppression on the attempt or claim itself explains a terminal failure.
+  -- Include terminal outcomes without a preference hold, including other LINE suppression reasons.
   bool_or((d.status IN ('failed','unknown') AND d.suppression_reason IS NULL) IS TRUE
     OR ((c.state IN ('suppressed','fallback') OR r.status IN ('unknown','expired') OR r.has_unknown
          OR EXISTS(SELECT 1 FROM app.b033_push_fallbacks f WHERE f.org_id=c.org_id AND f.claim_id=c.claim_id))
-        AND c.suppression_reason IS NULL) IS TRUE) AS unsuppressed_failure,
+        AND c.suppression_reason IS NULL) IS TRUE) AS not_preference_held,
   a.admitted_at,e.local_date,a.suppression_reason
  FROM app.b136_rent_admissions a
  JOIN app.b010_source_events e ON e.org_id=a.org_id AND e.id=a.event_id
@@ -49,7 +49,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $
  SELECT line_sent,email_sent,line_bound,email_present,pending,
   CASE WHEN line_sent OR email_sent THEN 'sent'
        WHEN NOT line_bound AND NOT email_present THEN 'no_channel'
-       WHEN suppression_reason='suppressed_by_preference' AND NOT unsuppressed_failure THEN 'suppressed_preference'
+       WHEN suppression_reason='suppressed_by_preference' AND NOT not_preference_held THEN 'suppressed_preference'
        WHEN pending THEN 'pending'
        ELSE 'not_sent' END,
   accepted_at,admitted_at,local_date

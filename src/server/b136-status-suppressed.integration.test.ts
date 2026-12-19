@@ -135,6 +135,38 @@ for (const emailStatus of ["failed", "unknown", "queued"] as const) {
   }));
 }
 
+test("PLT-55 AC11 tenant OFF RPC suppresses queued rent due but preserves failed Email", async () => {
+  for (const emailStatus of ["queued", "failed"] as const) {
+    await inTransaction(async db => {
+      const local = (await db.query<Bill>(`
+        SELECT i.id AS invoice,i.lease_id AS lease,lp.contact_id AS contact
+        FROM public.invoices i
+        JOIN public.lease_parties lp ON lp.org_id=i.org_id AND lp.lease_id=i.lease_id AND lp.role='primary'
+        JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+        WHERE i.org_id=$1 AND c.user_id=$2 AND c.is_tenant AND c.archived_at IS NULL
+        ORDER BY i.id LIMIT 1
+      `, [ORG_ID, USERS.tenant])).rows[0];
+      assert.ok(local);
+      await admit(db, ORG_ID, local, "rent_due", true, emailStatus);
+      const hash = randomUUID().replaceAll("-", "").repeat(2);
+      await db.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [USERS.tenant, hash]);
+      await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+      await asApiRole(db, "service_role");
+      const read = () => readB136RentStatusOn(db, ORG_ID, local.invoice, local.contact, "rent_due");
+      const before = await db.query("SELECT app.b120_self_preferences_read($1,$2,'tenant') AS prefs", [hash, ORG_ID]);
+      assert.equal(before.rows[0].prefs.handoffAction, true);
+      if (emailStatus === "failed") assert.equal((await read())?.status, "not_sent");
+      const patched = await db.query("SELECT app.b120_self_preferences_patch($1,$2,'tenant',false,NULL,$3) AS prefs", [hash, ORG_ID, randomUUID()]);
+      assert.equal(patched.rows[0].prefs.handoffAction, false);
+      const outcome = await read();
+      assert.equal(outcome?.status, emailStatus === "queued" ? "suppressed_preference" : "not_sent", emailStatus);
+      assert.equal(outcome?.scheduledDate, "2026-06-01");
+      assert.equal(outcome?.acceptedAt, null);
+      assert.deepEqual(outcome?.channels, []);
+    });
+  }
+});
+
 test("PLT-55 AC11 contact switches are exact and staff cannot patch", async () => inTransaction(async db => {
   const local = await bill(db, ORG_ID);
   const foreign = await bill(db, ORG2_ID);
