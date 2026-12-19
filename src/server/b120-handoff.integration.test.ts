@@ -466,6 +466,30 @@ test('PLT-55 AC5: EN repair approval without LINE reaches the owner bell only',a
   [{contact_id:source.owner.owner_contact_id}]);
 });
 
+// CoS 2026-12-19: EN legacy Email denial is scoped to B-120 sending, independent of bell admission.
+for(const enabled of [true,false])test(`GAP1 EN denial only inside the B-120 rollout: ${enabled?'sending ON':'notification_center_v2 only, sending OFF'}`,async()=>{
+ await flag('notification_center_v2');await flag('handoff_notifications_v3',enabled);
+ assert.deepEqual((await db.query("SELECT app.b120_enabled($1,true) sending,app.b120_flag($1,'notification_center_v2') center",[ORG_ID])).rows,[{sending:enabled,center:true}]);
+ const source=await approvalFixture(USERS.admin,'en');
+ await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,source.owner.owner_contact_id]);
+ // Both rollout states admit the handoff recipient for the bell, alongside the legacy Email.
+ const legacy=(await db.query(`SELECT a.id,nr.locale FROM app.b028_delivery_attempts a
+  JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+  JOIN app.b028_notification_event_recipients nr ON nr.org_id=e.org_id AND nr.event_id=e.id AND nr.recipient_key=a.recipient_key
+  JOIN app.b120_handoff_events he ON he.org_id=e.org_id AND he.kind=e.kind AND he.source_table=e.source_row_table AND he.source_id=e.source_row_id
+  JOIN app.b120_handoff_recipients hr ON hr.org_id=he.org_id AND hr.event_id=he.id AND hr.persona=nr.persona AND hr.contact_id=nr.contact_id
+  WHERE a.org_id=$1 AND a.source_kind='b028_event' AND a.channel='email' AND e.kind='repair_approval_requested'
+   AND e.source_row_table='b013_estimate_versions' AND e.source_row_id=$2 AND nr.contact_id=$3`,[ORG_ID,source.version,source.owner.owner_contact_id])).rows;
+ assert.equal(legacy.length,1);
+ assert.equal(legacy[0].locale,'en');
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.deepEqual(email.captures.map(c=>({attemptId:c.attemptId,sourceKind:c.sourceKind})),
+  enabled?[]:[{attemptId:legacy[0].id,sourceKind:'b028_event'}]);
+ assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,
+  [enabled?{status:'failed',failure_code:'b120_policy_denied'}:{status:'captured',failure_code:null}]);
+});
+
 test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom role and pause before staff Email',async()=>{
  const source=await approvalFixture(USERS.manager);
  const decision=await decideEstimate(await sessionFor(source.owner.user_id,null,'owner'),{requestId:randomUUID(),versionId:source.version,decision:'approved'});assert.equal(decision.status,'recorded');

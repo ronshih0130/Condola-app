@@ -532,13 +532,13 @@ END $$;
 REVOKE ALL ON FUNCTION app.b120_context(uuid,uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b120_context(uuid,uuid,boolean) TO service_role;
 
--- CoS 2026-12-19: the recorded EN handoff recipient gets bell/approved LINE only.
+-- CoS 2026-12-19: within the B-120 sending rollout, the recorded EN handoff recipient gets bell/approved LINE only.
 -- Deny the competing legacy Email even if the handoff has no deliverable outbound channel.
 CREATE OR REPLACE FUNCTION app.b120_legacy_email_allowed(p_org uuid,p_attempt uuid,p_env_v2 boolean) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
  SELECT CASE WHEN a.source_kind='line_notification' AND app.b120_legacy_notification(p_org,a.source_id)
   THEN app.b120_brand(p_org,p_env_v2) IS FALSE
- WHEN a.source_kind='b028_event' AND a.channel='email' AND EXISTS(
+ WHEN a.source_kind='b028_event' AND a.channel='email' AND app.b120_enabled(p_org,p_env_v2) AND EXISTS(
    SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
     ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
    LEFT JOIN public.contacts ct ON ct.org_id=nr.org_id AND ct.id=nr.contact_id
