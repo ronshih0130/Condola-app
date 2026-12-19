@@ -105,10 +105,12 @@ unresolved target closes with outcome and reason both `skipped_no_recipient`,
 clears the claim lease and records completion, without a dispatcher or Email
 attempt. A null or undefined result is a confirmed absent target. The completion
 gateway requires that exact reason for this outcome.
-Resolver exceptions (including timeouts) and unexpected processing errors on an
-expired claim use the legacy, authority-checked, deduplicated Email expiry path.
-Unexpected processing errors on fresh claims requeue with a 30-second backoff;
-fresh resolver errors remain retryable.
+For the restricted runner, resolver exceptions (including timeouts) and unexpected
+processing errors on an expired claim use the legacy, authority-checked,
+deduplicated Email expiry path unless the target was confirmed absent before the
+error, in which case the expired claim closes as `skipped_no_recipient`.
+Unexpected processing errors on fresh restricted claims requeue with a 30-second
+backoff; fresh resolver errors remain retryable.
 Legacy callers retain their existing claim and fallback behavior. Previously
 initiated B-033 deliveries remain subject to their existing settlement and
 expiry lifecycle; this correction does not cancel an in-flight provider attempt.

@@ -86,6 +86,7 @@ export async function runLineRepairPushes(orgId: string, options: {
     handled.push(claim.notification_id);
     const push = (status: string, reason?: string | null) =>
       results.push({ notificationId: claim.notification_id, status, ...(reason ? { reason } : {}) });
+    let targetConfirmedAbsent = false;
     try {
       // Resolve the transient target first; both authority checks follow it.
       let target: Awaited<ReturnType<RepairTargetResolver>>;
@@ -97,6 +98,7 @@ export async function runLineRepairPushes(orgId: string, options: {
         else await finish(orgId, claim, "requeue", "target_resolution_error");
         push("error"); continue;
       }
+      targetConfirmedAbsent = claim.channel_id != null && target == null;
       const ctx = await svc(null, async c => {
         const row = (await c.query<Context>("SELECT * FROM app.b038_repair_context($1,$2,$3)", [orgId, claim.notification_id, claim.token])).rows[0];
         if (row?.authority === "ok") {
@@ -144,8 +146,12 @@ export async function runLineRepairPushes(orgId: string, options: {
       else await finish(orgId, claim, "requeue");
       push(outcome.status, outcome.reason);
     } catch {
-      if (claim.expired) await finish(orgId, claim, "expire");
-      else await finish(orgId, claim, "requeue", "repair_processing_error");
+      if (options.skipWithoutRecipient && claim.expired && targetConfirmedAbsent) {
+        const completed = await finish(orgId, claim, "skipped_no_recipient", "skipped_no_recipient");
+        push(completed ? "skipped_no_recipient" : "error"); continue;
+      }
+      if (options.skipWithoutRecipient && claim.expired) await finish(orgId, claim, "expire");
+      else await finish(orgId, claim, "requeue", options.skipWithoutRecipient ? "repair_processing_error" : null);
       push("error");
     }
   }

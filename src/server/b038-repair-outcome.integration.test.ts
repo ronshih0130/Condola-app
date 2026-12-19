@@ -19,7 +19,7 @@ const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
 test.before(async () => {
   globalThis.fetch = (async () => { fetchCalls++; throw new Error("network disabled in B-038 tests"); }) as typeof fetch;
   clone = await cloneTestDatabase();
-  db = new Client({ connectionString: process.env.DATABASE_URL });
+  db = new Client({ connectionString: clone.url });
   await db.connect();
   const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
   try {
@@ -166,26 +166,39 @@ test("B038_AGED_AND_CAPPED_RESOLVER_FAILURE_EXPIRES_ONCE", async () => {
 
 test("B038_CONTEXT_FAILURE_EXPIRES_AGED_AND_BACKS_OFF_FRESH", async () => {
   const aged = await enqueueFixture(600,0), fresh = await enqueueFixture(0,0);
+  // The function swap is confined to this file's unique disposable clone.
+  assert.equal(process.env.DATABASE_URL, clone.url);
   const original = (await db.query("SELECT pg_get_functiondef('app.b038_repair_context(uuid,uuid,text)'::regprocedure) def")).rows[0].def;
   let pushes = 0;
-  const run = () => runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,
-    resolveTarget:async()=>null,
+  const run = (skipWithoutRecipient = true, resolved = false) => runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient,
+    resolveTarget:async()=>resolved ? {to:"fixture",identityPepper:"fixture"} : null,
     transport:{push:async()=>{pushes++; throw new Error("unexpected push");}}});
+  let legacy: string;
   try {
     await db.query(`CREATE OR REPLACE FUNCTION app.b038_repair_context(p_org uuid,p_notification uuid,p_token text)
       RETURNS TABLE(authority text,channel_id uuid,liff_id text,locale text,kind text,ticket_number int,status_to text,version_no bigint)
       LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
       BEGIN RAISE EXCEPTION 'synthetic context failure' USING ERRCODE='57014'; END $$`);
     await run();
-    assert.deepEqual(await outcome(aged),{state:"done",outcome:"fallback",reason:"repair_push_expired",completed:true,released:true});
-    assert.equal(Number((await db.query("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'",[aged])).rows[0].n),1);
+    assert.deepEqual(await outcome(aged),terminal);
+    await assertNoFallback(aged);
     assert.deepEqual(await outcome(fresh),{state:"queued",outcome:null,reason:null,completed:false,released:true});
     assert.equal((await db.query("SELECT retry_after>now() backed_off FROM app.b038_repair_pushes WHERE notification_id=$1",[fresh])).rows[0].backed_off,true);
     await assertNoFallback(fresh);
+    const resolved = await enqueueFixture(600,0);
+    await run(true,true);
+    assert.deepEqual(await outcome(resolved),{state:"done",outcome:"fallback",reason:"repair_push_expired",completed:true,released:true});
+    assert.equal(Number((await db.query("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'",[resolved])).rows[0].n),1);
+    legacy = await enqueueFixture(0,0);
+    await run(false);
+    assert.deepEqual(await outcome(legacy),{state:"queued",outcome:null,reason:null,completed:false,released:true});
+    assert.equal((await db.query("SELECT retry_after FROM app.b038_repair_pushes WHERE notification_id=$1",[legacy])).rows[0].retry_after,null);
+    await assertNoFallback(legacy);
   } finally { await db.query(original); }
   await db.query("UPDATE app.b038_repair_pushes SET retry_after=now()-interval '1 second' WHERE notification_id=$1",[fresh]);
   await run();
   assert.deepEqual(await outcome(fresh),terminal);
+  assert.deepEqual(await outcome(legacy),terminal);
   assert.equal(pushes,0);
 });
 
