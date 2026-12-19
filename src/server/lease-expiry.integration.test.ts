@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { USERS } from "./ids";
 import { BILLABLE_ACTIVE_LEASE } from "./billing";
+import { planOverdueReminders } from "./reminders";
 
 test("Privacy D: yesterday's formed lease ends after maintenance; retention and access boundaries remain intact", async () => {
   const clone = await cloneTestDatabase();
@@ -36,6 +37,17 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     await db.query("UPDATE leases SET terminated_on=end_date-1 WHERE id=$1", [earlyMarker]);
     const day89 = await lease(89);
     const day90 = await lease(90);
+    const moved = await lease(1);
+    const movingToday = await lease(1);
+    const holdover = await lease(1);
+    const undecided = await lease(1);
+    const offered = await lease(1);
+    await db.query("UPDATE leases SET renewal_status='declined' WHERE id=ANY($1::uuid[])", [[yesterday, inclusive, extended, open, earlyMarker, day89, day90, movingToday]]);
+    await db.query("UPDATE leases SET moved_out_on=end_date WHERE id=$1", [moved]);
+    await db.query("UPDATE leases SET moved_out_on=end_date+1 WHERE id=$1", [movingToday]);
+    await db.query("UPDATE leases SET renewal_status='offered' WHERE id=$1", [offered]);
+    await db.query("UPDATE leases SET renewal_status='month_to_month', start_date='2019-01-01', end_date='2020-01-01', rent_amount_minor=3000000 WHERE id=$1", [holdover]);
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')", [org, holdover, contact]);
     await db.query(`UPDATE leases SET end_date=end_date+2 WHERE id=$1`, [extended]);
     await db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')`, [org, yesterday, contact]);
     const renewal = await lease(-365);
@@ -72,6 +84,24 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     assert.equal(await status(cancelled), "cancelled");
     assert.equal(await status(day89), "ended");
     assert.equal(await status(day90), "ended");
+    assert.equal(await status(moved), "ended");
+    assert.equal(await status(holdover), "active", "Privacy D maintenance must preserve holdover");
+    for (const id of [undecided, offered, movingToday]) {
+      assert.equal(await status(id), "active", "Privacy D ambiguous or ongoing tenancy must stay active");
+    }
+    assert.equal(planOverdueReminders({
+      orgId: org, invoiceId: "synthetic", environment: "live", dueDate: "2026-10-30",
+      periodStart: "2026-10-01", balanceMinor: 3000000, orgName: "Synthetic", contactEmail: null,
+      contactPhone: null, settings: {}, propertyName: "Synthetic", address: "", unitLabel: "A",
+      roomLabel: null, tenants: [{ name: "Tenant", email: "tenant@example.test" }],
+      staff: [{ name: "Admin", email: "admin@example.test", prefs: {} }],
+      origin: "https://app.condola.app", leaseStatus: await status(holdover),
+      orgToday: "2026-10-31", orgTimeZone: "Asia/Taipei",
+    }, "2026-10-31").length, 2, "B-124 holdover keeps overdue mail after expiry maintenance");
+    const plan = (await db.query("SELECT app.j32_full_bill_plan($1,$2,'2026-10-01','2026-10-31') AS plan", [org, holdover])).rows[0].plan;
+    assert.equal(plan?.state, "ready", "J32 holdover remains billable after expiry maintenance");
+    assert.equal(plan.pastEndDate, true);
+    assert.equal(plan.parts.find((part: { kind: string }) => part.kind === "rent").amountMinor, "3000000");
     assert.equal((await db.query(`SELECT public.expire_formed_leases(1000) AS count`)).rows[0].count, 0);
     assert.equal((await db.query(`SELECT app.b124_lease_ended(status::text,terminated_on,moved_out_on,(now() AT TIME ZONE 'Asia/Taipei')::date) AS ended FROM leases WHERE id=$1`, [yesterday])).rows[0].ended, true);
     await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`, [USERS.tenant]);
@@ -89,7 +119,7 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     // The extremes always straddle at least one local midnight. The very
     // same end date is inclusive in the western org, expired in the east.
     const midnight = await lease(1);
-    await db.query(`UPDATE leases SET end_date=(now() AT TIME ZONE 'Pacific/Pago_Pago')::date WHERE id=$1`, [midnight]);
+    await db.query(`UPDATE leases SET renewal_status='declined', end_date=(now() AT TIME ZONE 'Pacific/Pago_Pago')::date WHERE id=$1`, [midnight]);
     await db.query("UPDATE organizations SET timezone='Pacific/Pago_Pago' WHERE id=$1", [org]);
     await db.query("SET LOCAL TIME ZONE 'UTC'");
     await db.query("SELECT public.expire_formed_leases(1000)");
@@ -104,7 +134,7 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
   }
 });
 
-test("Privacy D: migration reconciles proven legacy provenance and keeps ambiguous sentinel", async () => {
+test("Privacy D: migration backfill ends proven declined renewal and preserves holdover and unknown provenance", async () => {
   const clone = await cloneTestDatabase();
   const db = new Client({ connectionString: clone.url });
   await db.connect();
@@ -124,6 +154,13 @@ test("Privacy D: migration reconciles proven legacy provenance and keeps ambiguo
     }
     const proven = await legacy("active");
     const ambiguous = await legacy("terminated");
+    const holdover = await legacy("active");
+    const unknown = await legacy("active");
+    const undecided = await legacy("active");
+    await db.query("UPDATE leases SET id_retention_auto_end=false, renewal_status='declined' WHERE id=$1", [proven]);
+    await db.query("UPDATE leases SET id_retention_auto_end=false, renewal_status='month_to_month' WHERE id=$1", [holdover]);
+    await db.query("UPDATE leases SET renewal_status='declined' WHERE id=$1", [unknown]);
+    await db.query("UPDATE leases SET id_retention_auto_end=false WHERE id=$1", [undecided]);
     await db.query("ALTER TABLE leases ENABLE TRIGGER aaa_b002_capture_end_origin");
     await db.query("COMMIT");
     await db.query("DROP FUNCTION public.expire_formed_leases(integer)");
@@ -132,7 +169,15 @@ test("Privacy D: migration reconciles proven legacy provenance and keeps ambiguo
       public.id_document_delete_after(id,org_id,now())::text AS due FROM leases WHERE id=$1`, [id])).rows[0];
     assert.deepEqual(await read(proven), { status: "ended", origin: false, due: "2021-04-01" });
     assert.deepEqual(await read(ambiguous), { status: "terminated", origin: null, due: "9999-12-31" });
+    assert.equal((await read(holdover)).status, "active", "Privacy D backfill must preserve holdover");
+    assert.equal((await read(unknown)).status, "active", "Privacy D backfill must preserve unknown origin");
+    assert.equal((await read(unknown)).origin, null);
+    assert.equal((await read(undecided)).status, "active");
+    await db.query("SELECT public.expire_formed_leases(1000)");
+    assert.equal((await read(unknown)).status, "active", "Privacy D scheduled expiry must preserve unknown origin");
+    assert.equal((await read(unknown)).origin, null);
     const extension = await legacy("active");
+    await db.query("UPDATE leases SET renewal_status='declined' WHERE id=$1", [extension]);
     const writer = new Client({ connectionString: clone.url });
     await writer.connect();
     try {

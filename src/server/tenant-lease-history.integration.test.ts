@@ -282,7 +282,7 @@ test('TEN-58 r1 REAL route: either flag OFF returns 404 without business reads o
 test("Privacy D: contractual expiry moves a tenant from active picker to authorized ended history", async () => {
  const actor=await tenant(), outsider=await tenant(), f=await fixture(actor.contact,ORG_ID,'active');
  await query(`UPDATE leases SET start_date=(now() AT TIME ZONE 'Asia/Taipei')::date-365,
-   end_date=(now() AT TIME ZONE 'Asia/Taipei')::date-1 WHERE id=$1`,[f.lease]);
+   end_date=(now() AT TIME ZONE 'Asia/Taipei')::date-1, renewal_status='declined' WHERE id=$1`,[f.lease]);
  assert.equal((await tenantLeases(actor.s)).some(row=>row.lease_id===f.lease),true);
  assert.equal((await tenantEndedLeaseDetail(actor.s,f.lease)).state,'unavailable');
  await query(`SELECT public.expire_formed_leases(1000)`);

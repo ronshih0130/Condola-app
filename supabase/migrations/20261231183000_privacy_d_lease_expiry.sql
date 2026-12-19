@@ -14,6 +14,7 @@ AS $$
 DECLARE
   v_ids uuid[];
   v_changed integer;
+  v_ambiguous bigint;
 BEGIN
   SELECT array_agg(candidate.id) INTO v_ids
   FROM (
@@ -24,7 +25,10 @@ BEGIN
      WHERE l.status = 'active'
        AND l.esign_status NOT IN ('voided', 'declined')
        AND l.terminated_on IS NULL
-       AND l.id_retention_auto_end IS DISTINCT FROM true
+       AND l.id_retention_auto_end IS FALSE
+       AND l.renewal_status <> 'month_to_month'
+       AND (l.moved_out_on < (now() AT TIME ZONE z.name)::date
+            OR (l.moved_out_on IS NULL AND l.renewal_status = 'declined'))
        AND l.end_date < (now() AT TIME ZONE z.name)::date
      ORDER BY l.end_date, l.id
      LIMIT greatest(1, least(1000, coalesce(p_limit, 500)))
@@ -44,9 +48,26 @@ BEGIN
      AND l.status = 'active'
      AND l.esign_status NOT IN ('voided', 'declined')
      AND l.terminated_on IS NULL
-     AND l.id_retention_auto_end IS DISTINCT FROM true
+     AND l.id_retention_auto_end IS FALSE
+     AND l.renewal_status <> 'month_to_month'
+     AND (l.moved_out_on < (now() AT TIME ZONE z.name)::date
+          OR (l.moved_out_on IS NULL AND l.renewal_status = 'declined'))
      AND l.end_date < (now() AT TIME ZONE z.name)::date;
   GET DIAGNOSTICS v_changed = ROW_COUNT;
+  -- Count-only receipt for past-end candidates withheld for lack of evidence.
+  SELECT count(*) INTO v_ambiguous
+    FROM public.leases l
+    JOIN public.organizations o ON o.id = l.org_id
+    JOIN pg_catalog.pg_timezone_names z ON z.name = o.timezone
+   WHERE l.status = 'active'
+     AND l.esign_status NOT IN ('voided', 'declined')
+     AND l.terminated_on IS NULL
+     AND l.end_date < (now() AT TIME ZONE z.name)::date
+     AND (l.id_retention_auto_end IS FALSE
+          AND l.renewal_status <> 'month_to_month'
+          AND (l.moved_out_on < (now() AT TIME ZONE z.name)::date
+               OR (l.moved_out_on IS NULL AND l.renewal_status = 'declined'))) IS NOT TRUE;
+  RAISE NOTICE 'Privacy D ambiguous or ongoing past-end lease count: %', v_ambiguous;
   RETURN v_changed;
 END $$;
 
@@ -54,30 +75,10 @@ REVOKE ALL ON FUNCTION public.expire_formed_leases(integer)
   FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.expire_formed_leases(integer) TO service_role;
 COMMENT ON FUNCTION public.expire_formed_leases(integer) IS
-  'Privacy D: bounded org-local contractual expiry; returns changed lease count only. No purge or deletion.';
+  'Privacy D: bounded org-local expiry with positive departure evidence; returns changed lease count only. No purge or deletion.';
 
--- Repeat the B-002 compatibility migration's proven fixed-term evidence.
--- Only the provenance capture trigger is suspended, under the table lock.
--- Mention status in SET to refresh existing cached document deadlines.
-ALTER TABLE public.leases DISABLE TRIGGER aaa_b002_capture_end_origin;
-DO $$
-DECLARE
-  v_reconciled integer;
-BEGIN
-  UPDATE public.leases
-     SET id_retention_auto_end = false, status = status
-   WHERE id_retention_auto_end IS NULL
-     AND end_date IS NOT NULL
-     AND terminated_on IS NULL
-     AND status NOT IN ('terminated', 'cancelled', 'draft')
-     AND esign_status NOT IN ('voided', 'declined')
-     AND (status IN ('active', 'ended')
-          OR signed_at IS NOT NULL OR esign_status = 'fully_signed');
-  GET DIAGNOSTICS v_reconciled = ROW_COUNT;
-  RAISE NOTICE 'Privacy D reconciled provenance count: %', v_reconciled;
-END $$;
-ALTER TABLE public.leases ENABLE TRIGGER aaa_b002_capture_end_origin;
-
+-- Backfill uses exactly the same evidence rules as scheduled maintenance.
+-- Unknown historical end-date origin is preserved (including for declined renewal).
 DO $$
 DECLARE
   v_batch integer;
