@@ -46,7 +46,7 @@ test("MGT-181 AC1/AC2: all unpaid statuses may show evidence; paid, stopped and 
   assert.ok(overviewFixture.payments?.state === "ready");
   const base = overviewFixture.payments.months[0];
   for (const status of ["partial", "overdue", "due_today", "future", "reported", "paid", "stopped"] as const) {
-    const data = { ...overviewFixture, payments: { ...overviewFixture.payments, months: [{ ...base, status }] } };
+    const data: TenantOverview = { ...overviewFixture, payments: { ...overviewFixture.payments, months: [{ ...base, status }] } };
     assert.equal(render([due], data).includes("帳單到期提醒"), status !== "paid" && status !== "stopped");
   }
   assert.equal(render([{ ...due, outcome: "pending" }, { ...overdue, outcome: "not_sent" }]), render([]));
@@ -188,9 +188,10 @@ test("MGT-181 AC5: page uses the tenant ID and existing payment reach; org-local
   const suspense = React.Children.toArray(element.props.children).find(child => React.isValidElement(child) && child.type === React.Suspense);
   assert.ok(React.isValidElement<{ children: React.ReactNode }>(suspense));
   const body = suspense.props.children;
-  assert.ok(React.isValidElement(body));
-  const renderBody = body.type as (props: typeof body.props) => Promise<React.ReactElement>;
-  assert.doesNotMatch(renderToStaticMarkup(await renderBody(body.props)), /帳單到期提醒|目前無法載入/);
+  if (!React.isValidElement<Record<string, unknown>>(body)) assert.fail("the Suspense child is an element");
+  const bodyProps = body.props;
+  const renderBody = body.type as (props: typeof bodyProps) => Promise<React.ReactElement>;
+  assert.doesNotMatch(renderToStaticMarkup(await renderBody(bodyProps)), /帳單到期提醒|目前無法載入/);
   assert.deepEqual(reads.pop(), [session, id]);
   assert.deepEqual(errors.splice(0), [["b3_tenant_reminder_evidence", readError]]);
   fail = false;
