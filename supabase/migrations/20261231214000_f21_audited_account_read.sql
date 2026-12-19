@@ -25,6 +25,95 @@ BEGIN
  END IF;
 END $preflight$;
 
+-- Fence concurrent writers across the trigger replacement and cache repair.
+LOCK TABLE public.bank_accounts,public.payee_account_numbers IN SHARE ROW EXCLUSIVE MODE;
+
+-- CoS 2026-12-19: display at most half the digits, capped at five.
+-- Use text so short suffixes have no fixed-width padding.
+ALTER TABLE public.bank_accounts
+  DROP CONSTRAINT bank_accounts_account_last5_check,
+  ALTER COLUMN account_last5 TYPE text USING account_last5::text,
+  ADD CONSTRAINT bank_accounts_account_last5_check CHECK (account_last5 ~ '^[0-9]{1,5}$');
+ALTER TABLE app.payee_access_log
+  DROP CONSTRAINT payee_access_log_account_last5_check,
+  ADD CONSTRAINT payee_access_log_account_last5_check CHECK (account_last5 ~ '^[0-9]{1,5}$');
+
+-- Count only decimal digits; a zero-length suffix is represented by NULL.
+CREATE FUNCTION app.f21_safe_last5(p_number text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp AS $$
+ SELECT nullif(right(digits,least(5,length(digits)/2)),'')
+ FROM (SELECT regexp_replace(p_number,'[^0-9]','','g') AS digits) n
+$$;
+REVOKE ALL ON FUNCTION app.f21_safe_last5(text) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Both writers use the same cache sync trigger. Clear a stale suffix when
+-- a longer number is replaced with a short one.
+CREATE OR REPLACE FUNCTION app.payee_number_sync() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  NEW.updated_at := now();
+  NEW.updated_by := auth.uid();
+  UPDATE public.bank_accounts SET account_last5=app.f21_safe_last5(NEW.account_number)
+    WHERE id=NEW.bank_account_id AND org_id=NEW.org_id
+      AND account_last5::text IS DISTINCT FROM app.f21_safe_last5(NEW.account_number);
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.payee_number_sync() FROM PUBLIC,anon,authenticated,service_role;
+
+-- The number-change audit trigger previously used right(...,5) even for
+-- five or fewer digits. Apply the same rule to both historical values.
+CREATE OR REPLACE FUNCTION app.audit_payee_number() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,
+    old_row,new_row,changed_cols,reason,request_id)
+  VALUES(NEW.org_id,auth.uid(),current_user,'payee_account_numbers',NEW.bank_account_id::text,lower(TG_OP)::public.audit_action,
+    CASE WHEN TG_OP='UPDATE' THEN jsonb_build_object('account_last5',app.f21_safe_last5(OLD.account_number)) END,
+    jsonb_build_object('account_last5',app.f21_safe_last5(NEW.account_number)),
+    ARRAY['account_number'],nullif(current_setting('app.change_reason',true),''),nullif(current_setting('app.request_id',true),''));
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.audit_payee_number() FROM PUBLIC,anon,authenticated,service_role;
+
+-- The generic bank-account audit also copies the old cached value. In
+-- particular, correcting a pre-F21 short account must not copy its full
+-- number into another audit row. A legacy-only cache likewise has no
+-- verifiable number length. Keep the normal audit event and changed columns.
+CREATE FUNCTION app.f21_mask_bank_audit() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  safe_suffix text;
+BEGIN
+  SELECT app.f21_safe_last5(n.account_number) INTO safe_suffix
+    FROM public.payee_account_numbers n
+    WHERE n.org_id=NEW.org_id AND n.bank_account_id::text=NEW.row_id;
+  -- The number-sync trigger updates the cache before the new number is stored.
+  -- Keep only values proven against the currently stored number; the dedicated
+  -- number-change audit records the exact old and new suffixes independently.
+  IF NEW.old_row ? 'account_last5' AND (NEW.old_row->>'account_last5') IS DISTINCT FROM safe_suffix THEN
+    NEW.old_row:=jsonb_set(NEW.old_row,'{account_last5}','null');
+  END IF;
+  IF NEW.new_row ? 'account_last5' AND (NEW.new_row->>'account_last5') IS DISTINCT FROM safe_suffix THEN
+    NEW.new_row:=jsonb_set(NEW.new_row,'{account_last5}','null');
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.f21_mask_bank_audit() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER f21_mask_bank_audit BEFORE INSERT ON public.audit_log FOR EACH ROW
+  WHEN (NEW.table_name='bank_accounts' AND (NEW.old_row ? 'account_last5' OR NEW.new_row ? 'account_last5'))
+  EXECUTE FUNCTION app.f21_mask_bank_audit();
+
+-- Repair every protected cache, including archived accounts. The ordinary
+-- flag-off mask and other bank metadata readers then need no number lookup.
+UPDATE public.bank_accounts b SET account_last5=app.f21_safe_last5(n.account_number)
+  FROM public.payee_account_numbers n WHERE n.org_id=b.org_id AND n.bank_account_id=b.id
+    AND b.account_last5::text IS DISTINCT FROM app.f21_safe_last5(n.account_number);
+
+-- Prior selection history has no proof of the length of the number at the
+-- time of the change. Preserve immutable history and omit its suffixes when
+-- projecting it in the masked staff and owner views.
+ALTER TABLE app.m176_selections ADD COLUMN f21_suffix_safe boolean NOT NULL DEFAULT false;
+
 -- Private, invoker-rights helper. Its callers are the authorized SECURITY
 -- DEFINER gateways, which hold the eligible bank-account lock. No app role
 -- can call this helper directly, including service_role.
@@ -43,7 +132,8 @@ BEGIN
     OR NOT coalesce((p_op='tenant' AND p_target IS NOT NULL) OR p_op='settings',false) THEN
     RAISE EXCEPTION 'invalid payee read context' USING ERRCODE='22023';
   END IF;
-  SELECT n.account_number,b.account_last5::text INTO v_number,v_last5
+  SELECT n.account_number,CASE WHEN n.bank_account_id IS NULL THEN b.account_last5::text
+    ELSE app.f21_safe_last5(n.account_number) END INTO v_number,v_last5
     FROM public.bank_accounts b
     LEFT JOIN public.payee_account_numbers n ON n.org_id=b.org_id AND n.bank_account_id=b.id
     WHERE b.org_id=p_org AND b.id=p_account AND b.archived_at IS NULL
@@ -69,9 +159,11 @@ REVOKE ALL ON FUNCTION app.f21_read_account_number(uuid,uuid,uuid,text,uuid,text
 CREATE OR REPLACE FUNCTION app.m176_account(p_org uuid,p_id uuid,p_full boolean) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
  SELECT jsonb_build_object('id',b.id,'holder_name',b.holder_name,'bank_name',b.bank_name,'bank_code',b.bank_code,
- 'branch_code',b.branch_code,'account_last5',b.account_last5,'owner_contact_id',b.owner_contact_id,
+ 'branch_code',b.branch_code,'account_last5',CASE WHEN n.bank_account_id IS NULL THEN b.account_last5::text
+   ELSE app.f21_safe_last5(n.account_number) END,'owner_contact_id',b.owner_contact_id,
  'account_number',NULL::text,'propertyId',b.property_id,'is_default_payee',b.is_default_payee,'details',b.details)
  FROM public.bank_accounts b
+ LEFT JOIN public.payee_account_numbers n ON n.org_id=b.org_id AND n.bank_account_id=b.id
  WHERE b.org_id=p_org AND b.id=p_id AND b.archived_at IS NULL AND b.show_to_tenants
 $$;
 REVOKE ALL ON FUNCTION app.m176_account(uuid,uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
@@ -179,7 +271,8 @@ BEGIN
    FROM public.properties p CROSS JOIN LATERAL app.m176_resolve(p_org,p.id,current_date) x
    JOIN public.bank_accounts b ON b.org_id=p.org_id AND b.id=x.account_id AND b.owner_contact_id=own
    WHERE p.org_id=p_org AND p.archived_at IS NULL AND x.mode='owner' AND own=ANY(app.m176_owners(p_org,p.id,current_date));
-   SELECT coalesce(jsonb_agg(jsonb_build_object('line',h.log_line,'staff',h.actor_role='admin') ORDER BY h.id DESC),'[]') INTO logs
+   SELECT coalesce(jsonb_agg(jsonb_build_object('line',CASE WHEN h.f21_suffix_safe THEN h.log_line
+     ELSE regexp_replace(h.log_line,'（末五碼 [0-9]* → [0-9]*）$','') END,'staff',h.actor_role='admin') ORDER BY h.id DESC),'[]') INTO logs
    FROM app.m176_selections h WHERE h.org_id=p_org AND (h.owner_contact_id=own OR h.previous_owner_contact_id=own);
    RETURN jsonb_build_object('status','ok','accounts',accounts,'rows',rows,'logs',logs,'ownerId',own,'country',org.country_code);
  END IF;
@@ -233,7 +326,8 @@ BEGIN
    WHERE b.org_id=p_org AND b.owner_contact_id=ANY(owners) AND b.archived_at IS NULL AND b.show_to_tenants
    AND (b.property_id IS NULL OR (p_kind='property' AND b.property_id=p_target));
    SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name) ORDER BY c.display_name),'[]') INTO rows FROM public.contacts c WHERE c.org_id=p_org AND c.id=ANY(owners);
-   SELECT jsonb_build_array(h.log_line) INTO logs FROM app.m176_selections h WHERE h.org_id=p_org AND h.kind=p_kind AND h.target_id=p_target ORDER BY h.id DESC LIMIT 1;
+   SELECT jsonb_build_array(CASE WHEN h.f21_suffix_safe THEN h.log_line
+     ELSE regexp_replace(h.log_line,'（末五碼 [0-9]* → [0-9]*）$','') END) INTO logs FROM app.m176_selections h WHERE h.org_id=p_org AND h.kind=p_kind AND h.target_id=p_target ORDER BY h.id DESC LIMIT 1;
    RETURN jsonb_build_object('status','ok','name',label,'canEdit',role_name='admin' AND coalesce('settings.edit'=ANY(app.b017_effective(p_live,actor)),false),'accounts',accounts,'owners',rows,
      'mode',coalesce(s.mode,CASE WHEN p_kind='property' THEN 'inherit' ELSE 'company' END),'accountId',old.account_id,
      'resolvedMode',old.mode,'version',old.id,'previous',old_account,'inherited',CASE WHEN cardinality(owners)=1 THEN app.m176_account(p_org,CASE WHEN (app.m176_selection(p_org,'owner',owners[1])).mode='owner' THEN (app.m176_selection(p_org,'owner',owners[1])).account_id ELSE app.m176_default(p_org) END,false) END,'latest',logs->>0,'country',org.country_code,
@@ -275,10 +369,10 @@ BEGIN
  END LOOP;
  now_at:=clock_timestamp();
  line:=CASE WHEN role_name='admin' THEN '管理員' ELSE '屋主' END||coalesce(actor_name,'')||'於 '||
-   to_char(now_at AT TIME ZONE org.timezone,'YYYY-MM-DD HH24:MI')||' 修改了匯款帳戶（末五碼 '||
+   to_char(now_at AT TIME ZONE org.timezone,'YYYY-MM-DD HH24:MI')||' 修改了匯款帳戶（末碼 '||
    coalesce(old_account->>'account_last5','')||' → '||coalesce(new_account->>'account_last5','')||'）';
- INSERT INTO app.m176_selections(org_id,kind,target_id,mode,account_id,actor_id,actor_role,actor_name,changed_at,old_last5,new_last5,owner_contact_id,previous_owner_contact_id,log_line)
- VALUES(p_org,p_kind,p_target,mode,aid,actor,role_name,coalesce(actor_name,''),now_at,old_account->>'account_last5',new_account->>'account_last5',new_owner,old_owner,line)
+ INSERT INTO app.m176_selections(org_id,kind,target_id,mode,account_id,actor_id,actor_role,actor_name,changed_at,old_last5,new_last5,owner_contact_id,previous_owner_contact_id,log_line,f21_suffix_safe)
+ VALUES(p_org,p_kind,p_target,mode,aid,actor,role_name,coalesce(actor_name,''),now_at,old_account->>'account_last5',new_account->>'account_last5',new_owner,old_owner,line,true)
  RETURNING id INTO old_version;
  -- All unpaid periods now see the same lease account. Leave payments,
  -- allocations, invoices and existing B-010 confirmation rows untouched.
@@ -323,6 +417,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_actor uuid;
   v_org public.organizations%ROWTYPE;
+  v_live_org uuid;
   v_role text := 'unknown';
   v_flag jsonb;
   v_reason text := 'ok';
@@ -385,8 +480,9 @@ BEGIN
     IF v_org.id IS NULL OR v_org.environment::text IS DISTINCT FROM p_env THEN
       v_reason := 'invalid_context';
     ELSE
+      v_live_org := CASE WHEN v_org.environment::text='sandbox' THEN v_org.live_org_id ELSE p_org END;
       SELECT m.role::text INTO v_role FROM public.org_members m
-        WHERE m.org_id = CASE WHEN v_org.environment::text = 'sandbox' THEN v_org.live_org_id ELSE p_org END
+        WHERE m.org_id = v_live_org
           AND m.user_id = v_actor AND m.status = 'active' FOR SHARE;
       v_role := coalesce(v_role, 'unknown');
       IF p_op = 'ingress' THEN
@@ -410,6 +506,7 @@ BEGIN
           IF NOT FOUND THEN v_reason := 'forbidden';
           ELSE
             v_role := 'tenant';
+            -- F21's repaired cache and sync trigger guarantee a safe suffix.
             -- No protected-number lookup when the flag is off.
             IF app.m176_enabled(p_org) THEN
               IF v_lease.status <> 'active' OR v_lease.start_date>current_date
@@ -432,7 +529,9 @@ BEGIN
         ELSE
           v_reason := 'disabled';
         END IF;
-      ELSIF p_op <> 'tenant' AND v_role <> 'admin' THEN
+      ELSIF p_op <> 'tenant' AND (v_role <> 'admin'
+        OR app.b056_member_paused(v_live_org,v_actor)
+        OR NOT coalesce('settings.edit'=ANY(app.b017_effective(v_live_org,v_actor)),false)) THEN
         v_reason := 'forbidden';
       END IF;
     END IF;
@@ -469,7 +568,7 @@ BEGIN
       END IF;
       IF v_reason='ok' AND v_data IS NULL THEN
       SELECT b.id, b.holder_name, b.bank_name, b.bank_code, b.branch_code,
-        b.account_last5::text AS account_last5, b.owner_contact_id, b.details
+        b.owner_contact_id, b.details
       INTO v_account FROM public.bank_accounts b
       WHERE b.org_id = p_org AND b.archived_at IS NULL AND b.show_to_tenants
         AND (b.property_id IS NULL OR b.property_id = v_lease.property_id)
@@ -483,13 +582,13 @@ BEGIN
         v_outcome := 'missing';
         v_data := jsonb_build_object('enabled', true, 'last5', NULL, 'account', NULL);
       ELSE
+        v_last5 := app.f21_safe_last5(v_number);
         v_data := jsonb_build_object('enabled', true, 'last5', NULL, 'account',
           jsonb_build_object('id',v_account.id,'holder_name',v_account.holder_name,'bank_name',v_account.bank_name,
             'bank_code',v_account.bank_code,'branch_code',v_account.branch_code,'account_number',v_number,
-            'account_last5',v_account.account_last5,'owner_contact_id',CASE WHEN v_account.owner_contact_id IS NULL THEN NULL ELSE 'owner' END,
+            'account_last5',v_last5,'owner_contact_id',CASE WHEN v_account.owner_contact_id IS NULL THEN NULL ELSE 'owner' END,
             'is_default_payee',false,'details',v_account.details));
         v_account_id := v_account.id;
-        v_last5 := v_account.account_last5;
         v_logged := true;
       END IF;
     END IF;
@@ -500,8 +599,9 @@ BEGIN
       FROM public.bank_accounts b
       WHERE b.org_id = p_org AND b.archived_at IS NULL ORDER BY b.created_at, b.id FOR SHARE OF b
     LOOP
-      v_accounts := v_accounts || jsonb_build_array(to_jsonb(v_row)||jsonb_build_object('account_number',
-        app.f21_read_account_number(p_org,v_row.id,p_attempt,p_op,v_actor,p_env,p_target)));
+      v_number := app.f21_read_account_number(p_org,v_row.id,p_attempt,p_op,v_actor,p_env,p_target);
+      v_accounts := v_accounts || jsonb_build_array(to_jsonb(v_row)||jsonb_build_object('account_number',v_number,
+        'account_last5',CASE WHEN v_number IS NULL THEN v_row.account_last5 ELSE app.f21_safe_last5(v_number) END));
       v_logged := true;
     END LOOP;
     SELECT jsonb_build_object('country',v_org.country_code,'accounts',v_accounts,
@@ -574,7 +674,7 @@ BEGIN
           v_m176_old_default:=app.m176_default(p_org);
           v_m176_old_account:=app.m176_account(p_org,p_target,false)-'is_default_payee';
           -- Compare the validated incoming value without retrieving a full
-          -- old number. A change with identical last five still needs a notice.
+          -- old number. A change with an identical suffix still needs a notice.
           v_m176_number_changed:=NOT EXISTS(
             SELECT 1 FROM public.payee_account_numbers n
             WHERE n.org_id=p_org AND n.bank_account_id=p_target AND n.account_number=v_number);
@@ -589,9 +689,8 @@ BEGIN
         END IF;
         INSERT INTO public.payee_account_numbers(bank_account_id,org_id,account_number,updated_by)
           VALUES(v_account_id,p_org,v_number,v_actor) ON CONFLICT(bank_account_id) DO UPDATE SET account_number=excluded.account_number,updated_by=v_actor;
-        v_number := regexp_replace(v_number,'[^0-9]','','g');
-        v_last5 := CASE WHEN length(v_number)>=5 THEN right(v_number,5) ELSE NULL END;
-        UPDATE public.bank_accounts SET account_last5=v_last5 WHERE id=v_account_id AND org_id=p_org;
+        -- payee_number_sync maintains the sanitized cached suffix for both writers.
+        v_last5 := app.f21_safe_last5(v_number);
         IF app.m176_enabled(p_org) THEN
           INSERT INTO app.m176_lease_changes(org_id,lease_id,changed_at)
           SELECT l.org_id,l.id,clock_timestamp() FROM public.leases l WHERE l.org_id=p_org AND (

@@ -251,7 +251,7 @@ test("MGT-176 AC1–AC10: disposable DB current account, tenant scope, role admi
      // fixtures for later explicit payment_results_v2 org-flag scenarios.
      await q("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[org,JSON.stringify(baselineFlags)]);
      await payeeFlag(true);
-     const r=await read("owner",ownerA);assert.match(r.latest,/管理員.*於 \d{4}-\d{2}-\d{2} \d{2}:\d{2} 修改了匯款帳戶（末五碼 11111 → 54321）/);
+     const r=await read("owner",ownerA);assert.match(r.latest,/管理員.*於 \d{4}-\d{2}-\d{2} \d{2}:\d{2} 修改了匯款帳戶（末碼 11111 → 54321）/);
      assert.equal((await portal(USERS.owner)).logs[0].staff,true);
      assert.deepEqual((await q("SELECT to_jsonb(c) AS row FROM app.b010_payment_confirmations c WHERE org_id=$1 AND payment_id=$2",[org,confirmedPayment])).rows[0].row,priorConfirmation);
      assert.equal((await q("SELECT count(*)::int n FROM audit_log WHERE org_id=$1 AND event_type='m176_payee_change'",[org])).rows[0].n,1);

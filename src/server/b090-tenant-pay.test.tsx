@@ -122,7 +122,7 @@ test("TEN-52-AC2: 「匯到這個帳戶」 with 戶名／銀行（代碼）／�
   assert.match(none, /<a class="t-pay-text" data-testid="tenant-pay-message" href="\/t\/messages">傳訊息<\/a>/, "the existing tenant messages route");
   assert.doesNotMatch(none, /t-pay-solid|<button/);
   // Spec-Change: copy audit Ruling 3, Z1
-  assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶帳號末五碼 12345租金請直接匯入屋主／管理方帳戶，租多啦 不經手任何款項。");
+  assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶帳號末碼 12345租金請直接匯入屋主／管理方帳戶，租多啦 不經手任何款項。");
   const failed = card({ kind: "error" });
   assert.match(failed, /role="alert" class="t-pay-alert"><p>目前無法載入，請再試一次。<\/p><a class="t-pay-outline" href="\/t\/pay">再試一次<\/a>/, "TEN-52-AC5 in place");
   // the card is absent when the existing payee rule hides it

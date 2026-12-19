@@ -93,7 +93,7 @@ export function validatePayee(country: string, input: PayeeInput): PayeeInput {
   return result;
 }
 
-/** Tenants need the complete number to pay; legacy rows expose only last five. */
+/** Tenants need the complete number to pay; masked projections supply the safe suffix. */
 export function payeeAccount(accountNumber: string | null, last5: string | null): string {
   return accountNumber || (last5 ? `…${last5}` : "");
 }

@@ -19,8 +19,18 @@ path with the existing restricted-table storage model.
   one access record with the settings attempt ID.
 - Given a masked MGT-176 staff or owner view, when the view is read, then it
   exposes only masked account information and writes no payee access record.
+  CoS 2026-12-19 requires all masked account projections to expose at most the
+  last `min(5, floor(len/2))` digits, where `len` counts decimal digits in the
+  account number. Five-, six-, ten- and fourteen-digit accounts expose exactly
+  two, three, five and five digits respectively. The same rule applies to
+  existing protected accounts, settings metadata, the flag-off tenant mask
+  and suffixes in access and change audit records. Existing input validation
+  remains in force.
   Existing B-003 attempt records for denied, missing, flag-off and write
   operations remain part of the B-003 audit contract.
+- Given an active native administrator, when their effective live-organization
+  permissions exclude `settings.edit` or their membership is paused, then the
+  ordinary settings gateway denies the read and returns no account information.
 - Given any authorized full read, when the access insert raises an error or
   is suppressed, then the statement cannot return the full number.
 - Given a client or application DB role, when it attempts to bypass the
@@ -50,12 +60,27 @@ delegated disclosure. A direct MGT-176 call creates its own attempt ID.
 The MGT-176 account metadata helper now always returns masked data. Company
 account saves compare the incoming number inside SQL as a boolean and compare
 masked metadata, preserving the current-month change notice even if the number
-changes while its last five digits stay the same.
+changes while its masked suffix stays the same.
 
 The obsolete `public.tenant_payee_account` has no app caller. Its signature
 is retained as a denied entry for compatibility, and its execute privileges
 remain revoked. No application role can directly select the protected table.
 The audit record uses the existing attribution and `account_last5` fields.
+
+The suffix rule counts decimal digits after removing other characters. With
+fewer than two digits, the suffix is null. The cached and access-log suffix
+columns accept one to five digits or null. The migration repairs cached
+suffixes for existing protected accounts, and the number-sync and audit
+triggers apply the rule to future writes. Legacy rows with only a supplied
+suffix and no protected number retain their existing bank metadata mask.
+Generic bank-account audit payloads omit suffixes that cannot be verified
+against the protected number. The dedicated number-change audit records the
+correct old and new suffixes. Historical MGT-176 selection lines omit their
+unverified suffixes when read by staff, owners or the audit screen.
+New selection lines use the sanitized projection with the label 末碼.
+Previously persisted append-only audit payloads remain intact.
+The ordinary settings gateway checks active native admin membership,
+`app.b056_member_paused` and `app.b017_effective` against the live organization.
 
 ## Verification
 
@@ -63,11 +88,17 @@ The audit record uses the existing attribution and `account_last5` fields.
 as service-role transactions on a disposable clone, checks row counts and
 attribution, tests the legacy and delegated paths, checks masked views and
 privileges, and injects an insert failure to verify fail-closed behavior.
+It verifies exact suffix lengths for 5-, 6-, 10- and 14-digit numbers across
+both writers, cached metadata, staff/owner/flag-off tenant views, settings,
+access and number-change audits. It also checks masked selection history,
+formatted numbers and the zero-length suffix case.
+`src/server/b073-audit.test.tsx` checks both audit screen projections.
 
-The red-on-base expect string is `F21_FULL_READ_LOG_COUNT`. The first disclosure is
+The red-on-base expect string is `F21_FULL_READ_LOG_COUNT|F21_MASKED_SUFFIX_DISCLOSURE|F21_SETTINGS_PERMISSION`. The first disclosure is
 the existing independently callable MGT-176 tenant operation, whose successful
 result on base has zero corresponding access records.
 
-## Open questions
-
-None for the decided F21 access-logging correction.
+The MGT-176 eligibility predicate reads `clock_timestamp()` with a hard cutoff
+at 2027-02-01 08:00 UTC. PostgreSQL's transaction timestamp cannot pin that
+wall clock. The integration fixture retains the production expiry of
+2027-02-01 07:59:59 UTC and requires a database clock before it.
