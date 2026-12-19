@@ -1,6 +1,8 @@
 import React, { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { brandTenantOne, tenantOverview, tenantReminderEvidence, type OverviewReach, type TenantOverview } from "../../../../server/b3-tenant-one";
+import { paperDateContext } from "../../../../server/paper-contract-ui";
+import { localReminderDate } from "../../../../server/reminder-foundation";
 import { FlowError, logServerError } from "../../../../server/errors";
 import type { Session } from "../../../../server/types";
 import { readSetupStep } from "../../../../server/onboarding-progress";
@@ -14,8 +16,17 @@ import { TenantOverviewLoading, TenantOverviewView } from "./tenant-overview";
 async function loadReminderEvidence(session: Session, id: string, data: TenantOverview): Promise<ReminderEvidence[]> {
   if (data.state !== "ready" || data.payments?.state !== "ready" || !data.payments.months.some(isUnpaidMonth)) return [];
   try {
-    return await tenantReminderEvidence(session, id);
-  } catch {
+    const evidence = await tenantReminderEvidence(session, id);
+    if (!evidence.length) return [];
+    // Reuse the session-scoped organization calendar reader after evidence admission.
+    const dates = await paperDateContext(session);
+    if (!dates) return [];
+    return evidence.map(item => ({
+      ...item,
+      acceptedDate: item.acceptedAt ? localReminderDate(item.acceptedAt, dates.timezone) : null,
+    }));
+  } catch (error) {
+    logServerError("b3_tenant_reminder_evidence", error);
     return [];
   }
 }

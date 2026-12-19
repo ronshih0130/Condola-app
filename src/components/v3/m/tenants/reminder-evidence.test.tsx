@@ -14,10 +14,10 @@ import { overviewFixture, accountantFixture, id, lease, name, managerReach } fro
 
 const due: ReminderEvidence = {
   invoiceId: "invoice", leaseId: "lease-id", month: "2026-11", kind: "rent_due",
-  outcome: "sent", acceptedAt: new Date("2026-11-02T18:00:00Z"), scheduledDate: "2026-11-01", channels: ["LINE", "Email"],
+  outcome: "sent", acceptedDate: "2026-11-03", acceptedAt: new Date("2026-11-02T18:00:00Z"), scheduledDate: "2026-11-01", channels: ["LINE", "Email"],
 };
 const overdue: ReminderEvidence = {
-  ...due, kind: "rent_overdue", outcome: "no_channel", acceptedAt: null,
+  ...due, kind: "rent_overdue", outcome: "no_channel", acceptedDate: null, acceptedAt: null,
   scheduledDate: "2026-11-06", channels: [],
 };
 const render = (evidence: ReminderEvidence[], data: TenantOverview = overviewFixture) =>
@@ -62,8 +62,32 @@ test("MGT-181: one no-channel line wins over a sent bill of the same kind and mo
   }
 });
 
+test("MGT-181: pending or not-sent bills hide sent evidence of the same kind and month", () => {
+  for (const kind of ["rent_due", "rent_overdue"] as const) {
+    for (const outcome of ["pending", "not_sent"] as const) {
+      const sent = { ...due, kind, channels: ["LINE"] };
+      const unsent = { ...overdue, kind, outcome, invoiceId: "unsent-invoice" };
+      for (const evidence of [[sent, unsent], [unsent, sent]]) {
+        const html = render(evidence);
+        assert.doesNotMatch(html, /已發送提醒|class="v3-tenant-reminder"/);
+      }
+    }
+  }
+});
+
+test("MGT-181: no-channel remains visible alongside pending or not-sent bills", () => {
+  for (const outcome of ["pending", "not_sent"] as const) {
+    const unsent = { ...overdue, outcome, invoiceId: "unsent-invoice" };
+    for (const evidence of [[overdue, unsent], [unsent, overdue]]) {
+      const html = render(evidence);
+      assert.equal((html.match(/class="v3-tenant-reminder"/g) ?? []).length, 1);
+      assert.match(html, /無法發送提醒：租客未綁定 LINE，也沒有 Email。/);
+    }
+  }
+});
+
 test("MGT-181: equal sent outcomes choose latest acceptance and only its channels, with invoice ID breaking ties", () => {
-  const latest = { ...due, invoiceId: "a-latest", acceptedAt: new Date("2026-11-08T18:00:00Z"), channels: ["Email"] };
+  const latest = { ...due, invoiceId: "a-latest", acceptedAt: new Date("2026-11-08T18:00:00Z"), acceptedDate: "2026-11-09", channels: ["Email"] };
   const tied = { ...latest, invoiceId: "z-latest", channels: ["LINE"] };
   for (const evidence of [[due, latest], [latest, due], [tied, latest], [latest, tied]]) {
     const html = render(evidence);
@@ -84,7 +108,7 @@ test("MGT-181 G4: English reminder copy renders both outcomes with localized cha
   assert.match(html, /v3-wide-danger[^>]*>.*Can(?:&#x27;|')t send reminder: the tenant hasn(?:&#x27;|')t linked LINE and has no email\./);
 });
 
-test("MGT-181 AC5: page uses the tenant ID and existing payment reach; error and co-tenant empty evidence preserve bills", async () => {
+test("MGT-181 AC5: page uses the tenant ID and existing payment reach; org-local acceptance date; logged errors and co-tenant empty evidence preserve bills", async () => {
   const file = resolve("src/components/v3/m/tenants/tenant-one-page.tsx");
   const load = createRequire(file);
   const code = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: {
@@ -94,6 +118,8 @@ test("MGT-181 AC5: page uses the tenant ID and existing payment reach; error and
   let fail = false;
   let announce = false;
   const reads: Array<[Session, string]> = [];
+  const errors: Array<[string, unknown]> = [];
+  const readError = new Error("synthetic read failure");
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((module: string) => {
     if (module === "../../../../server/b3-tenant-one") return {
@@ -103,9 +129,16 @@ test("MGT-181 AC5: page uses the tenant ID and existing payment reach; error and
       },
       tenantReminderEvidence: async (session: Session, contactId: string) => {
         reads.push([session, contactId]);
-        if (fail) throw new Error("synthetic read failure");
-        return contactId === id ? [due] : [];
+        if (fail) throw readError;
+        // 23:59 on November 2 in Los Angeles, already November 3 in Taipei.
+        return contactId === id ? [{ ...due, acceptedAt: new Date("2026-11-03T07:59:00Z") }] : [];
       },
+    };
+    if (module === "../../../../server/paper-contract-ui") return {
+      paperDateContext: async () => ({ timezone: "America/Los_Angeles", today: "2026-11-02" }),
+    };
+    if (module === "../../../../server/errors") return {
+      ...load(module), logServerError: (tag: string, error: unknown) => errors.push([tag, error]),
     };
     return load(module);
   }, exports);
@@ -115,7 +148,10 @@ test("MGT-181 AC5: page uses the tenant ID and existing payment reach; error and
   for (const role of ["admin", "manager", "accountant"] as const) {
     overview = role === "accountant" ? accountantFixture : overviewFixture;
     const actor = { ...session, role };
-    assert.match(renderToStaticMarkup(await page({ session: actor, id })), /帳單到期提醒/);
+    const html = renderToStaticMarkup(await page({ session: actor, id }));
+    assert.match(html, /帳單到期提醒/);
+    assert.match(html, /datetime="2026-11-02"/i);
+    assert.doesNotMatch(html, /datetime="2026-11-03"/i);
     assert.deepEqual(reads.pop(), [actor, id]);
   }
   overview = { ...overviewFixture, id: "co-tenant" };
@@ -129,6 +165,7 @@ test("MGT-181 AC5: page uses the tenant ID and existing payment reach; error and
   assert.match(failure, /部分已繳/);
   assert.doesNotMatch(failure, /帳單到期提醒|目前無法載入|synthetic read failure/);
   assert.deepEqual(reads.pop(), [session, id]);
+  assert.deepEqual(errors.splice(0), [["b3_tenant_reminder_evidence", readError]]);
   overview = { state: "ready", id, name, lease };
   const maintenance = renderToStaticMarkup(await page({ session: { ...session, role: "maintenance" }, id }));
   assert.doesNotMatch(maintenance, /繳款|帳單到期提醒/);
@@ -149,7 +186,11 @@ test("MGT-181 AC5: page uses the tenant ID and existing payment reach; error and
   const renderBody = body.type as (props: typeof body.props) => Promise<React.ReactElement>;
   assert.doesNotMatch(renderToStaticMarkup(await renderBody(body.props)), /帳單到期提醒|目前無法載入/);
   assert.deepEqual(reads.pop(), [session, id]);
+  assert.deepEqual(errors.splice(0), [["b3_tenant_reminder_evidence", readError]]);
   fail = false;
-  assert.match(renderToStaticMarkup(await renderBody(body.props)), /帳單到期提醒/);
+  const bodyHtml = renderToStaticMarkup(await renderBody(body.props));
+  assert.match(bodyHtml, /帳單到期提醒/);
+  assert.match(bodyHtml, /datetime="2026-11-02"/i);
+  assert.doesNotMatch(bodyHtml, /datetime="2026-11-03"/i);
   assert.deepEqual(reads.pop(), [session, id]);
 });

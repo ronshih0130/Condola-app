@@ -1,21 +1,20 @@
 import React from "react";
 import type { OverviewMonth, tenantReminderEvidence } from "../../../../server/b3-tenant-one";
-import { taipeiDate } from "../../../../lib/b071-renewal-ui";
 import type { Locale } from "../../../../i18n";
 import { centerCopy, reminderEvidenceCopy } from "../../../../i18n/lanes/notification-center";
 import { ManagerStatusTag } from "../status-tag";
 
-export type ReminderEvidence = Awaited<ReturnType<typeof tenantReminderEvidence>>[number];
+export type ReminderEvidence = Awaited<ReturnType<typeof tenantReminderEvidence>>[number] & { acceptedDate: string | null };
 type ReminderOutcome = ReminderEvidence["outcome"];
 
 const kinds = ["rent_due", "rent_overdue"] as const;
-// MGT-181 AC3 / G4. Only display accepted sends and no-channel evidence.
+// MGT-181 AC3 / G4. No-channel wins; pending or not-sent evidence hides sent evidence.
 const outcomeRank: Record<ReminderOutcome, number> = {
-  no_channel: 3,
-  // Rank 2 is reserved for suppression by preference (PR 3).
+  no_channel: 4,
+  // Rank 3 is reserved for suppression by preference (PR 3).
+  pending: 2,
+  not_sent: 2,
   sent: 1,
-  pending: 0,
-  not_sent: 0,
 };
 
 const statusText: Record<ReminderOutcome, (channels: string[], locale: Locale) => string | null> = {
@@ -52,7 +51,7 @@ export function ReminderEvidenceLines({ month, evidence, locale = "zh-TW" }: { m
     if (!item) return [];
     const label = statusText[item.outcome](item.channels, locale);
     const date = item.outcome === "sent"
-      ? item.acceptedAt && taipeiDate(item.acceptedAt)
+      ? item.acceptedDate
       : item.scheduledDate;
     const status = item.outcome === "no_channel" ? reminderEvidenceCopy["zh-TW"].no_channel : label;
     return label && date && status ? [{ kind, label, date, status }] : [];
