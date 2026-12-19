@@ -415,8 +415,9 @@ export async function acknowledgeIdUpload(
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
-  if (!input.consent || input.noticeSha !== ID_NOTICE_SHA256) throw new FlowError("errors.consentRequired");
-  await svc(session.userId, async (client) => {
+  if (!input.consent) throw new FlowError("errors.consentRequired");
+  if (input.noticeSha !== ID_NOTICE_SHA256) throw new FlowError("errors.idNoticeStale");
+  await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
     const party = await maybe<{ org_id: string }>(
       client,
       `SELECT l.org_id::text FROM leases l
@@ -436,7 +437,7 @@ export async function acknowledgeIdUpload(
          SET notice_sha256 = EXCLUDED.notice_sha256, acknowledged_at = EXCLUDED.acknowledged_at`,
       [session.userId, input.leaseId, input.noticeSha],
     );
-  });
+  }));
 }
 
 export async function submitTenantId(
@@ -669,6 +670,7 @@ async function commitTenantId(
     const existing = await liveIdDocument(client, party.org_id, party.contact_id, input.leaseId);
     if (idLocked(existing?.review_status)) {
       await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);
+      await client.query(`DELETE FROM id_upload_acknowledgements WHERE user_id = $1 AND lease_id = $2`, [session.userId, input.leaseId]);
       return;
     }
     await requireIdUploadAcknowledgementOn(client, session.userId, input.leaseId);
@@ -776,6 +778,7 @@ async function commitTenantId(
       });
     }
     await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);
+    await client.query(`DELETE FROM id_upload_acknowledgements WHERE user_id = $1 AND lease_id = $2`, [session.userId, input.leaseId]);
     await client.query(
       `INSERT INTO identity_document_access_log (org_id, document_id, accessed_by, purpose)
        VALUES ($1,$2,$3,'submit')`,

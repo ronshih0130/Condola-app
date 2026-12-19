@@ -17,6 +17,7 @@ import { NOTICE_LINK_LABEL, splitNoticeLink } from "@/lib/id-notice-display";
 import { idClientCompresses } from "@/lib/id-compress";
 import { ID_UPLOAD_ESTIMATE_SECONDS, idUploadShowsWaitNote } from "@/lib/id-upload-estimate";
 import { useLocale, useT } from "./locale";
+import { tenantAccountCopy } from "@/i18n/tenant-account";
 
 type Shot = { url: string; glare: boolean };
 
@@ -198,8 +199,8 @@ function Wizard({
     }).catch(() => undefined);
   }
 
-  function keepShots() {
-    setSubmitError(t("i_id_submit_retry"));
+  function keepShots(message = t("i_id_submit_retry")) {
+    setSubmitError(message);
     busyRef.current = false;
     setSubmitting(false);
   }
@@ -217,7 +218,8 @@ function Wizard({
         body: JSON.stringify({ action: "acknowledge", leaseId, consent: agreed, noticeSha }),
       });
       if (!acknowledged.ok) {
-        keepShots();
+        const result = await acknowledged.json().catch(() => null);
+        keepShots(result?.error === "errors.idNoticeStale" ? tenantAccountCopy(locale).unavailable : undefined);
         return;
       }
       for (const slot of requiredSlots(docType)) {
