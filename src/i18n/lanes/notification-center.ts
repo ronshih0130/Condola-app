@@ -17,11 +17,18 @@ export const reminderEvidenceCopy = {
   "zh-TW": {
     sent: "已發送提醒（{channels}）",
     no_channel: "無法發送提醒：租客未綁定 LINE，也沒有 Email。",
+    suppressed_preference: "未發送提醒：租客已關閉通知。",
     channelSeparator: "、",
   },
   en: {
     sent: "Reminder sent ({channels})",
     no_channel: "Can't send reminder: the tenant hasn't linked LINE and has no email.",
+    suppressed_preference: "Reminder not sent: the tenant has turned off notifications.",
     channelSeparator: ", ",
   },
-} as const satisfies Record<Locale, { sent: string; no_channel: string; channelSeparator: string }>;
+} as const satisfies Record<Locale, { sent: string; no_channel: string; suppressed_preference: string; channelSeparator: string }>;
+
+export const contactNotificationCopy = {
+  "zh-TW": { off: "通知：已關閉" },
+  en: { off: "Notifications: Off" },
+} as const satisfies Record<Locale, { off: string }>;

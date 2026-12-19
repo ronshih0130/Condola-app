@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231189000_b136_status_suppressed.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC11: dated B136 status reports durable preference suppression; existing overload ACL and owner preserved.",
+  },
   "supabase/migrations/20261231188000_notify_switch_gates.sql": {
     addOnly: false,
     reason: "PLT-55-AC8/9/11/14: exact contact delivery gates, durable suppression, and fallback rechecks.",

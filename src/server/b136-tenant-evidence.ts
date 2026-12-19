@@ -11,6 +11,7 @@ export type TenantReminderEvidence = {
   kind: Kind;
   outcome: Status["status"];
   acceptedAt: Date | null;
+  /** Civil date of the scheduled occurrence, including suppressed reminders. */
   scheduledDate: string;
   channels: string[];
 };
