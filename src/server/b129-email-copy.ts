@@ -1,5 +1,5 @@
 /** PLT-57-AC1/2/4/5/6. Pure renderers: callers supply server-resolved brand/data. */
-import { accountCopy, emailShared, eventCopy, invitationCopy } from '../i18n/lanes/brand-v3-email';
+import { accountCopy, emailShared, eventCopy, eventCopyEn, invitationCopy } from '../i18n/lanes/brand-v3-email';
 import { MAIL_FOOTER, passwordResetMail, renderTemplate, signupConfirmMail } from './mail-copy';
 
 function safeVars(vars: Record<string, string>): boolean {
@@ -56,7 +56,9 @@ export function invitationMail(row: InvitationMailRow, url: string, brandV3: boo
   { company: row.company, property: row.property ?? '', inviter: row.inviter ?? '', role: row.role ?? '', url: destination });
 }
 export function eventSentence(kind: string, locale: string, input: Record<string, string | undefined>) {
-  if (locale !== 'zh-TW' || !Object.hasOwn(eventCopy, kind)) return null;
+  const copy = locale === 'zh-TW' && Object.hasOwn(eventCopy, kind) ? eventCopy[kind as keyof typeof eventCopy]
+    : locale === 'en' && Object.hasOwn(eventCopyEn, kind) ? eventCopyEn[kind as keyof typeof eventCopyEn] : null;
+  if (!copy) return null;
   const vars: Record<string, string> = Object.fromEntries(Object.entries(input).map(([k,v]) => [k,v ?? '']));
   if (vars.amount_minor) {
     if (!/^\d{1,20}$/.test(vars.amount_minor)) return null;
@@ -67,12 +69,13 @@ export function eventSentence(kind: string, locale: string, input: Record<string
     if (vars.decision === 'more_information') return eventSentence('repair_more_information_requested', locale, input);
     vars.decision = vars.decision === 'approved' ? '核准' : vars.decision === 'rejected' ? '拒絕' : '';
   }
-  const copy = eventCopy[kind as keyof typeof eventCopy];
   const result = render(copy.subject, copy.body, vars);
   return result ? { title: result.subject, text: result.text.slice(0, -('\n\n' + MAIL_FOOTER).length) } : null;
 }
 export function eventMail(input: { kind: string; locale: string; vars: Record<string, string>; company: string;
   name: string; persona: 'staff' | 'tenant' | 'owner' | 'vendor'; url: string }) {
+  // Hub #509 supplies LINE copy only; Email still requires its approved locale.
+  if (input.locale !== 'zh-TW') return null;
   const sentence = eventSentence(input.kind, input.locale, { ...input.vars, company: input.company });
   const url = mailDestination(input.url);
   if (!sentence || !url || !input.name.trim()) return null;

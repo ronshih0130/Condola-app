@@ -309,7 +309,9 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
- IF locale IS DISTINCT FROM 'zh-TW' THEN RETURN false; END IF;
+ -- Hub #509: EN LINE copy exists only for these three repair handoffs.
+ IF locale IS DISTINCT FROM 'zh-TW' AND NOT (locale IS NOT DISTINCT FROM 'en'
+  AND e.kind IN ('visit_proposed','dispatch_assigned','vendor_time_confirmed')) THEN RETURN false; END IF;
  IF e.kind='payment_confirmed' THEN
   SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
    count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
@@ -385,7 +387,7 @@ BEGIN
  END IF;
  -- Same required-value/control-character rule as renderB120Copy; no guessed copy.
  IF required IS NULL OR EXISTS(SELECT 1 FROM unnest(required) v WHERE nullif(v,'') IS NULL OR v ~ '[\x01-\x1f]') THEN RETURN false; END IF;
- IF email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
+ IF locale='zh-TW' AND email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
  IF r.persona='staff' OR NOT app.b033_push_enabled(p_org) OR NOT app.b033_portal_enabled(p_org,r.persona)
   OR (e.kind='payment_confirmed' AND NOT app.b120_flag(p_org,'line_rent_push'))
   OR (e.kind IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded','visit_proposed') AND NOT app.b120_flag(p_org,'line_repair_push'))

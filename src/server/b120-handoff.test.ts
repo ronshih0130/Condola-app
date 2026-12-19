@@ -61,6 +61,22 @@ test("PLT-55 AC3: EN LINE handoff button is Open Condola on line 2", () => {
  assert.equal(handoffLineText("測試句子。", "zh-TW", url).split("\n")[1], "開啟租多啦");
 });
 
+// Hub #509, Design 2026-12-19: proposed EN repair handoff sentences.
+for (const [kind, persona, destination, sentence] of [
+ ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on 2026-12-20 at 14:00 to handle "Leaking tap". Please confirm whether that works for you.`],
+ ["dispatch_assigned", "vendor", "/v/synthetic", "Example Co has assigned you a repair job: Oak House · Leaking tap."],
+ ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
+] as const) test(`PLT-55 AC3: ${kind} full EN LINE text`, () => {
+ const content = handoffContent({ ...ctx, kind, persona, destination, locale: "en", company: "Example Co",
+  vars: { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Leaking tap" } });
+ assert.ok(content);
+ const url = `https://example.invalid${destination}`;
+ assert.equal(handoffLineText(content.text, "en", url), `${sentence}\nOpen Condola\n${url}`);
+});
+test("PLT-55 AC3: handover without EN still fails closed", () => {
+ assert.equal(handoffContent({ ...ctx, locale: "en" }), null);
+});
+
 test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect forgery denied", () => {
  const target = ctx.destination;
  assert.equal(handoffReturnPath("tenant", target), target);

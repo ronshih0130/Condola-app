@@ -273,6 +273,35 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   await saveRepairRecord(admin,f.ticket,{status:"in_progress",note:"Synthetic status change",internal:false,vendorName:"",
     estimated:"",finalCost:"",costBearer:"undecided",scheduledOn:"",completedOn:"",postExpense:false});
   assert.equal((await run()).length,0,"PLT55 status-only update");
+  await t.test("hub #509: all three repair handoffs reach EN LINE recipients", async () => {
+    const next=await prepare();
+    await db.query("UPDATE contacts SET locale='en' WHERE id=ANY($1::uuid[])", [[next.contact,lease.contact]]);
+    async function expectEnPush(contact: string, sentence: string) {
+      const calls=await run();
+      assert.equal(calls.length,1);
+      const call=calls[0];
+      assert.ok(call.method==="push");
+      assert.equal(call.request.to,targets.get(contact)!.to);
+      assert.equal(call.request.messages[0].type,"text");
+      const text=(call.request.messages[0] as {text:string}).text;
+      const lines=text.split("\n");
+      assert.equal(lines.length,3);
+      assert.equal(lines[0],sentence);
+      assert.equal(lines[1],"Open Condola");
+      assert.match(lines[2],/^https:\/\//);
+    }
+    try {
+      await expectEnPush(next.contact,`${labels.company} has assigned you a repair job: ${labels.property} · 廚房水龍頭漏水.`);
+      const appointmentId=await propose(next);
+      await expectEnPush(lease.contact,`${labels.company}'s technician would like to come on ${labels.date} at ${labels.time} to handle "廚房水龍頭漏水". Please confirm whether that works for you.`);
+      await respond(next,appointmentId,"accepted");
+      await expectEnPush(next.contact,`The arrival time for ${labels.property}, ${labels.date} at ${labels.time}, is confirmed.`);
+      assert.equal((await run()).length,0);
+    } finally {
+      await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1", [lease.contact]);
+      await retire(next);
+    }
+  });
   await t.test("no origin skips vendor dispatch and logs once", async t => {
     const next=await prepare();
     const second=await prepare();
