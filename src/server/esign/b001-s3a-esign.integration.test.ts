@@ -622,3 +622,31 @@ test("bind race (two connections): an archive that commits while the bind waits 
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);
   }
 });
+
+test("Privacy E invitation FK blocks only the linked case", async () => {
+  await rolledBack(async (f) => {
+    const admin = await f.member("admin");
+    const linked = await f.lease();
+    const free = await f.lease();
+    for (const lease of [linked, free]) {
+      await f.c.query("UPDATE leases SET start_date='1990-01-01',end_date='1991-01-01' WHERE id=$1", [lease.id]);
+    }
+    await f.tenant(linked.id);
+    const pending = await f.tenant(linked.id, false, "co_tenant");
+    const invitation = await f.invitation(pending.id, "tenant", linked.id);
+    const blocked = await f.send(admin.session, { leaseId: linked.id, foreign: [pending.id] });
+    await f.tenant(free.id);
+    const eligible = await f.send(admin.session, { leaseId: free.id });
+    assert.equal((await f.c.query("SELECT signing_version_id=$2 AS ok FROM invitations WHERE id=$1", [invitation, blocked.versionId])).rows[0].ok, true);
+    const count = async () => (await f.c.query("SELECT count(*)::int AS n FROM esign_audit_events WHERE case_id=$1", [blocked.caseId])).rows[0].n;
+    const before = await count();
+    const preview = (await f.c.query("SELECT * FROM public.esign_disposal_batch(true)")).rows[0];
+    assert.ok(preview.blocked >= 1);
+    await f.c.query("INSERT INTO platform_settings(key,value) VALUES('esign_disposal_enabled','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    const result = await f.c.query("SELECT * FROM public.esign_dispose_expired(false,10000)");
+    assert.ok(result.rows.some(r => r.case_id === eligible.caseId && r.disposed));
+    assert.ok(!result.rows.some(r => r.case_id === blocked.caseId));
+    assert.equal(await count(), before);
+    assert.equal((await f.c.query("SELECT count(*)::int AS n FROM esign_disposals WHERE case_id=$1", [blocked.caseId])).rows[0].n, 0);
+  });
+});

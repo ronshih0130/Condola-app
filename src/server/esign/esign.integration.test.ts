@@ -459,7 +459,7 @@ test("e-sign schema, service adapter, permissions and retained evidence", async 
 
         await asService(async () => {
           const retention = await client.query<{ ok: boolean }>(
-            `SELECT bool_and(retention_until = '2042-01-31T00:00:00Z'::timestamptz) AS ok
+            `SELECT bool_and(retention_until = '2028-01-31T00:00:00Z'::timestamptz) AS ok
              FROM (
                SELECT retention_until FROM esign_cases WHERE id=$1
                UNION ALL SELECT retention_until FROM esign_versions WHERE case_id=$1
@@ -677,7 +677,7 @@ test("mounted action service on PG: Email replay, permissions, atomic replacemen
           "SELECT to_jsonb(v) AS row FROM esign_versions v WHERE case_id=$1 ORDER BY id", [first.caseId],
         )).rows, retained.rows);
         assert.equal((await client.query<{ ok: boolean }>(
-          "SELECT bool_and(retention_until='2042-01-31T00:00:00Z'::timestamptz) AS ok FROM esign_versions WHERE case_id=$1", [first.caseId],
+          "SELECT bool_and(retention_until='2028-01-31T00:00:00Z'::timestamptz) AS ok FROM esign_versions WHERE case_id=$1", [first.caseId],
         )).rows[0].ok, true);
         assert.equal((await client.query(
           "SELECT id FROM esign_audit_events WHERE case_id=$1 AND payload::text LIKE $2", [first.caseId, "%" + firstCode + "%"],

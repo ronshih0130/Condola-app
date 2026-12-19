@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/esign/privacy-e.test.ts

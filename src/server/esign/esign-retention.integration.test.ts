@@ -148,7 +148,7 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
       assert.equal((await client.query(
         `SELECT count(*)::int AS n FROM public.esign_retention_extensions
          WHERE case_id=$1::uuid
-           AND retention_until='2045-01-31T00:00:00Z'::timestamptz
+           AND retention_until='2031-01-31T00:00:00Z'::timestamptz
            AND lease_end_date='2030-01-31'::date`,
         [extensionCase],
       )).rows[0].n, 1);
@@ -174,13 +174,13 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
         `INSERT INTO public.esign_retention_extensions(
            org_id,case_id,retention_until,lease_end_date
          ) VALUES
-           ($1::uuid,$2::uuid,'2044-01-31T00:00:00Z'::timestamptz,'2029-01-31'::date),
-           ($1::uuid,$2::uuid,'2050-01-31T00:00:00Z'::timestamptz,'2035-01-31'::date)`,
+           ($1::uuid,$2::uuid,'2030-01-31T00:00:00Z'::timestamptz,'2029-01-31'::date),
+           ($1::uuid,$2::uuid,'2036-01-31T00:00:00Z'::timestamptz,'2035-01-31'::date)`,
         [ORG_ID, extensionCase],
       );
       assert.equal((await client.query(
         `SELECT public.esign_effective_retention($1::uuid)
-                  ='2050-01-31T00:00:00Z'::timestamptz AS ok`,
+                  ='2036-01-31T00:00:00Z'::timestamptz AS ok`,
         [extensionCase],
       )).rows[0].ok, true);
 
@@ -209,13 +209,13 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
               `SELECT count(*)::int AS n
                FROM public.esign_retention_extensions
                WHERE org_id=$1::uuid AND case_id=$2::uuid
-                 AND retention_until='2055-01-31T00:00:00Z'::timestamptz
+                 AND retention_until='2041-01-31T00:00:00Z'::timestamptz
                  AND lease_end_date='2040-01-31'::date`,
               [ORG_ID, extensionCase],
             )).rows[0].n, 1);
             assert.equal((await client.query(
               `SELECT public.esign_effective_retention($1::uuid)
-                        ='2055-01-31T00:00:00Z'::timestamptz AS ok`,
+                        ='2041-01-31T00:00:00Z'::timestamptz AS ok`,
               [extensionCase],
             )).rows[0].ok, true);
 
@@ -558,7 +558,7 @@ for(const consumed of [false,true])test(`S3ALINE-AUTH-7 disposal purges ${consum
       assert.equal((await c.query("SELECT count(*)::int n FROM esign_cases WHERE id=$1",[f.caseId])).rows[0].n,0);
       const tomb=(await c.query("SELECT * FROM esign_disposals WHERE case_id=$1",[f.caseId])).rows[0];
       assert.equal(tomb.line_evidence_count,1);
-      assert.deepEqual(Object.keys(tomb).sort(),['case_id','org_id','lease_id','effective_retention','final_digests','disposed_at','disposed_by','line_evidence_count'].sort());
+      assert.deepEqual(Object.keys(tomb).sort(),['case_id','org_id','lease_id','effective_retention','final_digests','disposed_at','disposed_by','line_evidence_count','evidence_counts'].sort());
     } finally { await c.query("ROLLBACK"); }
   });
 });

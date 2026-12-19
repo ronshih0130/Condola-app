@@ -23,7 +23,7 @@
   // Secret values are not stored here. Set each name with:
   //   npx wrangler secret put <NAME> --env staging
   //   npx wrangler secret put <NAME> --env production
-  "vars": { "ESIGN_V3_MAIL_ENABLED": "false" },
+  "vars": { "ESIGN_V3_MAIL_ENABLED": "false", "ESIGN_DISPOSAL_MODE": "off" },
   "env": {
     "staging": {
       "compatibility_flags": ["nodejs_compat"],
@@ -39,7 +39,8 @@
         "DEMO_MODE": "false",
         "LINE_LOGIN_ENABLED": "false",
         "MAIL_PROVIDER": "cloudflare",
-        "ESIGN_V3_MAIL_ENABLED": "false"
+        "ESIGN_V3_MAIL_ENABLED": "false",
+        "ESIGN_DISPOSAL_MODE": "off"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
       "secrets": {
@@ -85,7 +86,8 @@
         "LINE_LOGIN_ENABLED": "false",
         "STAGING_AUTODEPLOY": "false",
         "MAIL_PROVIDER": "cloudflare",
-        "ESIGN_V3_MAIL_ENABLED": "false"
+        "ESIGN_V3_MAIL_ENABLED": "false",
+        "ESIGN_DISPOSAL_MODE": "off"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
       "secrets": {
