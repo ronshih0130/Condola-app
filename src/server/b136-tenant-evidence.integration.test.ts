@@ -111,7 +111,7 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
       { invoiceId: invoice, leaseId: local.lease, month, kind: "rent_overdue", outcome: "no_channel", acceptedAt: null, scheduledDate: "2026-06-05", channels: [] },
     ];
     for (const staff of [admin, manager, accountant]) {
-      assert.deepEqual(await reader.tenantReminderEvidence(staff, local.contact), expected, staff.role);
+      assert.deepEqual(await reader.tenantReminderEvidence(staff, local.contact), expected, staff.role ?? undefined);
     }
     assert.deepEqual(await reader.tenantReminderEvidence(maintenance, local.contact), [], "P-MNT denied");
     assert.deepEqual(await reader.tenantReminderEvidence(null, local.contact), [], "unauthenticated denied");
