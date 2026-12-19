@@ -36,7 +36,13 @@ test("MGT179_PREFILL rules: next letter only when every room name is one letter;
   assert.equal(mgt179NextRoomLabel(["C", "A"]), "D", "MGT179_PREFILL after the highest letter");
   assert.equal(mgt179NextRoomLabel([" B "]), "C", "MGT179_PREFILL trimmed");
   assert.equal(mgt179NextRoomLabel([]), "A", "MGT179_PREFILL a 戶 with no room starts at A");
-  for (const names of [["A", "B", "101"], ["房間 A"], ["a"], ["AB"], ["Z"]]) assert.equal(mgt179NextRoomLabel(names), "", `MGT179_PREFILL blank for ${names.join(",")}`);
+  for (const names of [["A", "B", "101"], ["a"], ["AB"], ["Z"]]) assert.equal(mgt179NextRoomLabel(names), "", `MGT179_PREFILL blank for ${names.join(",")}`);
+  // CoS tier-2 ruling 12/18 (option A): B-042b's 「房間 {letter}」 series continues; it never mixes with plain letters.
+  assert.equal(mgt179NextRoomLabel(["房間 A", "房間 B"]), "房間 C", "MGT179_PREFILL 房間 series (房間 A, 房間 B → 房間 C)");
+  assert.equal(mgt179NextRoomLabel(["房間 C", " 房間 A "]), "房間 D", "MGT179_PREFILL 房間 series after the highest letter, trimmed");
+  assert.equal(mgt179NextRoomLabel(["房間 A"]), "房間 B", "MGT179_PREFILL 房間 series from one room");
+  for (const names of [["A", "房間 B"], ["房間 Z"], ["房間A"], ["房間 a"], ["房間 AB"], ["房間 1"], ["客房 A"]]) assert.equal(mgt179NextRoomLabel(names), "", `MGT179_PREFILL 房間 series blank for ${names.join(",")}`);
+  assert.equal(mgt179PrefillLabel({ rooms: ["房間 A", "房間 B"], archived: ["房間 C"] }), "房間 D", "MGT179_PREFILL 房間 series counts archived names");
   assert.equal(mgt179UnitName("", "永和公寓"), "整戶", "MGT179_UNIT_WHOLE blank 單位號碼 reads 整戶");
   assert.equal(mgt179UnitName("永和公寓", "永和公寓"), "整戶", "MGT179_UNIT_WHOLE B-042b's blank (the property name) reads 整戶");
   assert.equal(mgt179UnitName(" 3F ", "永和公寓"), "3F");

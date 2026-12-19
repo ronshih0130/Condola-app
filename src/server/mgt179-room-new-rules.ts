@@ -37,13 +37,18 @@ export function mgt179PrefillLabel(unit: Pick<Mgt179Unit, "rooms" | "archived">)
   return mgt179NextRoomLabel(mgt179TakenNames(unit));
 }
 
-/** The series rule. MGT-179-AC2: the next letter when every name is a single letter A–Z (A, B, C…); otherwise blank.
- * No name starts at A; after Z there is no next letter. */
+/** The series rules. MGT-179-AC2: the next letter when every name is a single letter A–Z (A, B, C…), or — CoS tier-2
+ * ruling 12/18 (option A) — when every name is B-042b's 「房間 {letter}」 (b042bRoomLabels: 房間 A, 房間 B → 房間 C).
+ * The two series never mix; anything else is blank. No name starts at A; after Z there is no next letter. */
+const MGT179_SERIES = [{ pattern: /^([A-Z])$/, prefix: "" }, { pattern: /^房間 ([A-Z])$/, prefix: "房間 " }] as const;
+
 export function mgt179NextRoomLabel(rooms: readonly string[]) {
   const names = rooms.map(room => room.trim());
-  if (!names.every(name => /^[A-Z]$/.test(name))) return "";
-  const last = names.reduce((max, name) => Math.max(max, name.charCodeAt(0)), 64);
-  return last < 90 ? String.fromCharCode(last + 1) : "";
+  if (!names.length) return "A";
+  const series = MGT179_SERIES.find(({ pattern }) => names.every(name => pattern.test(name)));
+  if (!series) return "";
+  const last = names.reduce((max, name) => Math.max(max, (series.pattern.exec(name)?.[1] ?? "@").charCodeAt(0)), 64);
+  return last < 90 ? `${series.prefix}${String.fromCharCode(last + 1)}` : "";
 }
 
 /** MGT-179-AC2 (as MGT-178-AC4): 房號 empty →「請輸入房號。」; one of the 戶's taken names (mgt179TakenNames, archived
