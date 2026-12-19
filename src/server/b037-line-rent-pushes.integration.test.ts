@@ -1118,6 +1118,113 @@ async function lineOnlyAdmission(closed=false) {
  return admission.id as string;
 }
 
+async function rentPreferencePatch() {
+ const token=randomBytes(32).toString("hex");
+ await db.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",[rent.user,token]);
+ return (on:boolean)=>notifyGateRpc(()=>db.query("SELECT app.b120_self_preferences_patch($1,$2,'tenant',$3,NULL,$4)",
+  [token,ORG_ID,on,randomUUID()]));
+}
+
+async function admissionSuppression(admission:string) {
+ return (await db.query("SELECT suppression_reason FROM app.b136_rent_admissions WHERE id=$1",[admission])).rows[0].suppression_reason;
+}
+
+// b037_event_reason is a private helper, so inspect it through the fixture owner.
+async function admissionEventReason(admission:string) {
+ return (await db.query("SELECT app.b037_event_reason(org_id,event_id,clock_timestamp()) AS reason FROM app.b136_rent_admissions WHERE id=$1",
+  [admission])).rows[0].reason;
+}
+
+test("PLT-55 AC11 open-day unclaimed LINE stays suppressed after OFF then ON",async()=>{
+ const admission=await lineOnlyAdmission(false);
+ const patch=await rentPreferencePatch();
+ assert.deepEqual(await claims(),[]);
+ assert.equal(await admissionSuppression(admission),null);
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await patch(false);
+ assert.equal(await admissionSuppression(admission),"suppressed_by_preference");
+ await patch(true);
+ const line=capture();
+ await runV3RentPushes(ORG_ID,new Date(),line,resolver,{...env,BRAND_V2:"true"});
+ assert.equal(line.calls.length,0);
+ assert.equal(await admissionSuppression(admission),"suppressed_by_preference");
+});
+
+test("PLT-55 AC11 Email claim expired before OFF stays suppressed after ON",async()=>{
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await db.query("DELETE FROM line_account_links WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+ await db.query("UPDATE contacts SET email='synthetic@example.invalid',locale='zh-TW' WHERE id=$1",[rent.contact]);
+ rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+3
+  FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice])).rows[0].due_date;
+ const event=await schedule(-3);
+ const admission=(await db.query("SELECT id,email_planned,line_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2 AND contact_id=$3",
+  [ORG_ID,event,rent.contact])).rows[0];
+ assert.ok(admission.email_planned&&!admission.line_planned);
+ const attempt=(await db.query("SELECT id FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_kind='b136_rent' AND source_id=$2 AND channel='email'",
+  [ORG_ID,admission.id])).rows[0].id;
+ const claimed=await notifyGateRpc(async()=> (await db.query("SELECT * FROM app.b028_delivery_claim($1,'email',10,300)",[ORG_ID])).rows);
+ assert.ok(claimed.some(row=>row.attempt_id===attempt));
+ await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",[attempt]);
+ assert.deepEqual((await db.query("SELECT status,claim_expires_at<clock_timestamp() AS expired,b120_provider_started_at FROM app.b028_delivery_attempts WHERE id=$1",
+  [attempt])).rows[0],{status:"claimed",expired:true,b120_provider_started_at:null});
+ const patch=await rentPreferencePatch();
+ await patch(false);
+ assert.equal(await admissionSuppression(admission.id),"suppressed_by_preference");
+ await patch(true);
+ const requests:DeliveryRequest[]=[];
+ const adapter:DeliveryAdapter={channel:"email",async deliver(req){requests.push(req);return {result:"accepted",providerRef:"synthetic"};}};
+ await runDeliveryAttempts(ORG_ID,adapter,10,{env:{...env,BRAND_V2:"true"}});
+ assert.equal(requests.length,0);
+ assert.deepEqual((await db.query("SELECT status,suppression_reason FROM app.b028_delivery_attempts WHERE id=$1",[attempt])).rows[0],
+  {status:"failed",suppression_reason:"suppressed_by_preference"});
+});
+
+test("PLT-55 known limit: same-day OFF->ON while temporarily non-eligible may send",async()=>{
+ const admission=await lineOnlyAdmission(false);
+ const patch=await rentPreferencePatch();
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await setFlag("rent_reminders_v2",{enabled:false,allowed_org_ids:[]});
+ assert.equal(await admissionEventReason(admission),"source_disabled");
+ await patch(false);
+ assert.equal(await admissionSuppression(admission),null);
+ await setFlag("rent_reminders_v2",{enabled:true,allowed_org_ids:[ORG_ID]});
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await patch(true);
+ const line=capture();
+ await runV3RentPushes(ORG_ID,new Date(),line,resolver,{...env,BRAND_V2:"true"});
+ assert.equal(line.calls.length,1);
+});
+
+test("PLT-55 uncertain LINE reservation survives OFF prepare and retries once with the same key after ON",async()=>{
+ const admission=await lineOnlyAdmission(false);
+ const runEnv={...env,BRAND_V2:"true"};
+ const first=capture(["timeout"]);
+ const [result]=await runV3RentPushes(ORG_ID,new Date(),first,resolver,runEnv,{timeoutMs:50});
+ assert.equal(result.outcome,"retry");
+ assert.equal(first.calls.length,1);
+ const claim=result.claimId;
+ const reservation=async()=> (await db.query("SELECT id,status,attempt_count FROM app.b033_push_reservations WHERE claim_id=$1",[claim])).rows;
+ const [held]=await reservation();
+ assert.equal(held.status,"unknown");
+ const patch=await rentPreferencePatch();
+ await patch(false);
+ assert.equal(await admissionSuppression(admission),null);
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await notifyGateRpc(()=>db.query("SELECT * FROM app.b037_prepare($1,$2,$3)",[ORG_ID,claim,new Date().toISOString()]));
+ assert.deepEqual(await reservation(),[held]);
+ assert.equal((await claims()).find(c=>c.claim_id===claim)?.state,"claimed");
+ await patch(true);
+ const retry=capture(["duplicateAccepted"]);
+ await runV3RentPushes(ORG_ID,new Date(),retry,resolver,runEnv);
+ assert.equal(retry.calls.length,1);
+ assert.deepEqual([first.calls[0].headers["X-Line-Retry-Key"],retry.calls[0].headers["X-Line-Retry-Key"]],[claim,claim]);
+ assert.deepEqual(await reservation(),[{id:held.id,status:"settled",attempt_count:held.attempt_count+1}]);
+ await runV3RentPushes(ORG_ID,new Date(),retry,resolver,runEnv);
+ assert.equal(retry.calls.length,1);
+});
+
 test("PLT-55 AC11 patch preserves unclaimed LINE history after the local due window closes",async()=>{
  const admission=await lineOnlyAdmission(true);
  const token=randomBytes(32).toString("hex");
