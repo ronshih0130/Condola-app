@@ -1,6 +1,6 @@
 # Flag expiry review — 2026-12-31
 
-Reviewed against app base e81e633d. Each renewal preserves the original owner, time of day and all other fields. March 31 uses the Los Angeles daylight-saving offset (-07:00). The policy requires a unique name, owner, quoted PT timestamp and removal within 14 days of stable GA; it has no maximum renewal horizon. None of the renewed flag records establishes permanent GA or ON everywhere.
+Reviewed against app base e81e633d. Each of the 90 cohort renewals preserves the original owner, time of day and all other fields (the three earlier expiries below move to 23:59:59, matching the cohort). March 31 uses the Los Angeles daylight-saving offset (-07:00). The policy requires a unique name, owner, quoted PT timestamp and removal within 14 days of stable GA; it has no maximum renewal horizon. None of the renewed flag records establishes permanent GA or ON everywhere.
 
 ## Extended
 
