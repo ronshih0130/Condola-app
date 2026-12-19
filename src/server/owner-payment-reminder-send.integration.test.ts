@@ -14,7 +14,6 @@ import { noRecipientResolver, runLinePushes } from "./line/push-runner";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { createCapturedLineTransport, type PushOutcome } from "./line/transport";
-import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
@@ -31,15 +30,12 @@ const resolver = createLineRecipientResolver(env, async () => ({
 const site = "https://staging.condola.app";
 const originalFetch = globalThis.fetch;
 const originalSite = process.env.CONDOLA_SITE_URL, originalEnvironment = process.env.CONDOLA_ENV;
-let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
 let channel: string, provider: string;
 let fetchCalls = 0;
 
-test.before(async () => {
-  clone = await cloneTestDatabase();
-  db = new Client({ connectionString: process.env.DATABASE_URL });
-  await db.connect();
+test.before(() => {
   process.env.CONDOLA_SITE_URL = site;
   process.env.CONDOLA_ENV = "staging";
   globalThis.fetch = async () => {
@@ -49,15 +45,11 @@ test.before(async () => {
 });
 
 test.beforeEach(async () => {
-  const demo = process.env.DEMO_MODE, idKey = process.env.ID_DOC_ENCRYPTION_KEY;
-  try {
-    process.env.DEMO_MODE = "true";
-    process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
-    await resetAndSeed();
-  } finally {
-    if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
-    if (idKey === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = idKey;
-  }
+  // Every case starts from the seeded disposable database, including empty
+  // reminder and quota state. The suite can stay in staging mode throughout.
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: clone.url });
+  await db.connect();
   await setOwnerPaymentFlags(db, true);
   await setOwnerPaymentFlags(db, true, ["owner_payment_reminders", "brand_v2", "brand_v3", "tenant_report_edit",
     "line_platform", "line_push", "notification_delivery_v2", "line_owner_portal"]);
@@ -73,11 +65,17 @@ test.beforeEach(async () => {
   }
 });
 
-test.after(async () => {
+test.afterEach(async () => {
+  const completedClone = clone;
+  clone = undefined;
+  if (!completedClone) return;
+  try { await db.end(); } finally { await completedClone.cleanup(); }
+});
+
+test.after(() => {
   globalThis.fetch = originalFetch;
   if (originalSite === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = originalSite;
   if (originalEnvironment === undefined) delete process.env.CONDOLA_ENV; else process.env.CONDOLA_ENV = originalEnvironment;
-  try { await db?.end(); } finally { await clone?.cleanup(); }
   assert.equal(fetchCalls, 0, "OPR tests use captured transport only");
 });
 
