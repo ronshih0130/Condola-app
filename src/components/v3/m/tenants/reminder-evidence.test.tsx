@@ -8,13 +8,19 @@ import ts from "typescript";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "../../../../server/types";
 import type { OverviewReach, TenantOverview } from "../../../../server/b3-tenant-one";
+import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
+import { reminderEvidenceCopy } from "../../../../i18n/lanes/notification-center";
 import { TenantOverviewView } from "./tenant-overview";
 import { ReminderEvidenceLines, type ReminderEvidence } from "./reminder-evidence";
 import { overviewFixture, accountantFixture, id, lease, name, managerReach } from "./tenant-overview.fixtures";
 
+// The LINE channel label and reminder copy come from the i18n lanes (demo.test.ts flags hardcoded product names in components).
+const lineLabel = tenantsCopy("zh-TW").line;
+const noChannel = reminderEvidenceCopy["zh-TW"].no_channel;
+
 const due: ReminderEvidence = {
   invoiceId: "invoice", leaseId: "lease-id", month: "2026-11", kind: "rent_due",
-  outcome: "sent", acceptedDate: "2026-11-03", acceptedAt: new Date("2026-11-02T18:00:00Z"), scheduledDate: "2026-11-01", channels: ["LINE", "Email"],
+  outcome: "sent", acceptedDate: "2026-11-03", acceptedAt: new Date("2026-11-02T18:00:00Z"), scheduledDate: "2026-11-01", channels: [lineLabel, "Email"],
 };
 const overdue: ReminderEvidence = {
   ...due, kind: "rent_overdue", outcome: "no_channel", acceptedDate: null, acceptedAt: null,
@@ -28,9 +34,9 @@ test("MGT-181 AC1–AC4: matching unpaid month only, due/overdue separately, acc
   assert.equal((html.match(/帳單到期提醒/g) ?? []).length, 1);
   assert.equal((html.match(/帳單逾期提醒/g) ?? []).length, 1);
   assert.ok(html.indexOf("帳單到期提醒") < html.indexOf("帳單逾期提醒"));
-  assert.match(html, /已發送提醒（LINE、Email）/);
+  assert.match(html, new RegExp(`已發送提醒（${lineLabel}、Email）`));
   assert.match(html, /datetime="2026-11-03"/i);
-  assert.match(html, /v3-wide-danger[^>]*data-manager-status="無法發送提醒：租客未綁定 LINE，也沒有 Email。"/);
+  assert.match(html, new RegExp(`v3-wide-danger[^>]*data-manager-status="${noChannel}"`));
   assert.match(html, /datetime="2026-11-06"/i);
   assert.doesNotMatch(html, /<button|<form|重新發送/);
   assert.deepEqual(html.match(/href="[^"]+"/g), render([]).match(/href="[^"]+"/g));
@@ -40,12 +46,12 @@ test("MGT-181 AC1/AC2: all unpaid statuses may show evidence; paid, stopped and 
   assert.ok(overviewFixture.payments?.state === "ready");
   const base = overviewFixture.payments.months[0];
   for (const status of ["partial", "overdue", "due_today", "future", "reported", "paid", "stopped"] as const) {
-    const data = { ...overviewFixture, payments: { ...overviewFixture.payments, months: [{ ...base, status }] } };
+    const data: TenantOverview = { ...overviewFixture, payments: { ...overviewFixture.payments, months: [{ ...base, status }] } };
     assert.equal(render([due], data).includes("帳單到期提醒"), status !== "paid" && status !== "stopped");
   }
   assert.equal(render([{ ...due, outcome: "pending" }, { ...overdue, outcome: "not_sent" }]), render([]));
   assert.match(render([{ ...due, channels: ["Email"] }]), /已發送提醒（Email）/);
-  assert.match(render([{ ...due, channels: ["LINE"] }]), /已發送提醒（LINE）/);
+  assert.match(render([{ ...due, channels: [lineLabel] }]), new RegExp(`已發送提醒（${lineLabel}）`));
 });
 
 test("MGT-181: one no-channel line wins over a sent bill of the same kind and month", () => {
@@ -55,7 +61,7 @@ test("MGT-181: one no-channel line wins over a sent bill of the same kind and mo
     for (const evidence of [[sent, failed], [failed, sent]]) {
       const html = render(evidence);
       assert.equal((html.match(/class="v3-tenant-reminder"/g) ?? []).length, 1);
-      assert.match(html, /無法發送提醒：租客未綁定 LINE，也沒有 Email。/);
+      assert.match(html, new RegExp(noChannel));
       assert.match(html, /datetime="2026-11-06"/i);
       assert.doesNotMatch(html, /已發送提醒|datetime="2026-11-03"/i);
     }
@@ -65,7 +71,7 @@ test("MGT-181: one no-channel line wins over a sent bill of the same kind and mo
 test("MGT-181: pending or not-sent bills hide sent evidence of the same kind and month", () => {
   for (const kind of ["rent_due", "rent_overdue"] as const) {
     for (const outcome of ["pending", "not_sent"] as const) {
-      const sent = { ...due, kind, channels: ["LINE"] };
+      const sent = { ...due, kind, channels: [lineLabel] };
       const unsent = { ...overdue, kind, outcome, invoiceId: "unsent-invoice" };
       for (const evidence of [[sent, unsent], [unsent, sent]]) {
         const html = render(evidence);
@@ -81,20 +87,20 @@ test("MGT-181: no-channel remains visible alongside pending or not-sent bills", 
     for (const evidence of [[overdue, unsent], [unsent, overdue]]) {
       const html = render(evidence);
       assert.equal((html.match(/class="v3-tenant-reminder"/g) ?? []).length, 1);
-      assert.match(html, /無法發送提醒：租客未綁定 LINE，也沒有 Email。/);
+      assert.match(html, new RegExp(noChannel));
     }
   }
 });
 
 test("MGT-181: equal sent outcomes choose latest acceptance and only its channels, with invoice ID breaking ties", () => {
   const latest = { ...due, invoiceId: "a-latest", acceptedAt: new Date("2026-11-08T18:00:00Z"), acceptedDate: "2026-11-09", channels: ["Email"] };
-  const tied = { ...latest, invoiceId: "z-latest", channels: ["LINE"] };
+  const tied = { ...latest, invoiceId: "z-latest", channels: [lineLabel] };
   for (const evidence of [[due, latest], [latest, due], [tied, latest], [latest, tied]]) {
     const html = render(evidence);
     assert.equal((html.match(/class="v3-tenant-reminder"/g) ?? []).length, 1);
     assert.match(html, /已發送提醒（Email）/);
     assert.match(html, /datetime="2026-11-09"/i);
-    assert.doesNotMatch(html, /已發送提醒（LINE|datetime="2026-11-03"/i);
+    assert.doesNotMatch(html, new RegExp(`已發送提醒（${lineLabel}|datetime="2026-11-03"`, "i"));
   }
 });
 
@@ -103,9 +109,9 @@ test("MGT-181 G4: English reminder copy renders both outcomes with localized cha
   const month = overviewFixture.payments.months[0];
   const html = renderToStaticMarkup(<ReminderEvidenceLines month={month} evidence={[due, overdue]} locale="en" />);
   assert.match(html, /Bill due reminder/);
-  assert.match(html, /Reminder sent \(LINE, Email\)/);
+  assert.match(html, new RegExp(String.raw`Reminder sent \(${lineLabel}, Email\)`));
   assert.match(html, /Overdue bill reminder/);
-  assert.match(html, /v3-wide-danger[^>]*>.*Can(?:&#x27;|')t send reminder: the tenant hasn(?:&#x27;|')t linked LINE and has no email\./);
+  assert.match(html, new RegExp(`v3-wide-danger[^>]*>.*${reminderEvidenceCopy.en.no_channel.replaceAll("'", "(?:&#x27;|')").replace(".", String.raw`\.`)}`));
 });
 
 test("MGT-181 AC5: page uses the tenant ID and existing payment reach; org-local acceptance date; logged errors and co-tenant empty evidence preserve bills", async () => {
@@ -182,9 +188,10 @@ test("MGT-181 AC5: page uses the tenant ID and existing payment reach; org-local
   const suspense = React.Children.toArray(element.props.children).find(child => React.isValidElement(child) && child.type === React.Suspense);
   assert.ok(React.isValidElement<{ children: React.ReactNode }>(suspense));
   const body = suspense.props.children;
-  assert.ok(React.isValidElement(body));
-  const renderBody = body.type as (props: typeof body.props) => Promise<React.ReactElement>;
-  assert.doesNotMatch(renderToStaticMarkup(await renderBody(body.props)), /帳單到期提醒|目前無法載入/);
+  if (!React.isValidElement<Record<string, unknown>>(body)) assert.fail("the Suspense child is an element");
+  const bodyProps = body.props;
+  const renderBody = body.type as (props: typeof bodyProps) => Promise<React.ReactElement>;
+  assert.doesNotMatch(renderToStaticMarkup(await renderBody(bodyProps)), /帳單到期提醒|目前無法載入/);
   assert.deepEqual(reads.pop(), [session, id]);
   assert.deepEqual(errors.splice(0), [["b3_tenant_reminder_evidence", readError]]);
   fail = false;

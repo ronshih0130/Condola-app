@@ -27,8 +27,8 @@ const added = {
     reason: "PLT-55-AC8/9/11/13: service-only self preference gateways and private identity resolver, exact contact mapping and transactional audit. No table, flag activation or sender changes.",
   },
   "supabase/migrations/20261231186000_b136_status_dates.sql": {
-    addOnly: true,
-    reason: "MGT-181: adds a service-only versioned B136 status overload with admission/source dates and accepted timestamps. The existing four-argument function, ACLs and data remain unchanged.",
+    addOnly: false,
+    reason: "MGT-181: creates a SECURITY DEFINER B136 status overload with admission/source dates and accepted timestamps, revokes its execute privileges, grants execution to service_role, and aligns its owner with the legacy function. These function and privilege changes require non-add-only classification. The four-argument function and its ACLs remain unchanged. No constraints, triggers, data, flag or outbound changes.",
   },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
