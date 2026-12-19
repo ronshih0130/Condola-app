@@ -4,8 +4,8 @@
     "sha256": "f633c7eff3f9c19e4f93b30ff1bb6ec6052b73e612f19888f602357e000bd124"
   },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
-    "reason": "Cron secret; retention operation without member session",
-    "sha256": "b8a7f34810a2c792ae7421432a0a3ce2385387fe2e4909383853bab7dfb31668"
+    "reason": "Cron secret; retention and scheduled lease expiry operations without member session. Lease expiry runs only for maintenance requests that are not dry runs, before the existing purge-mode check.",
+    "sha256": "b60392b5789c31ca1e59e0fe921fe9bcfbe057e9c98c4b6b2293e5ebb8e38cfc"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
     "reason": "Cron secret; scheduled operation without member session",

@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
     addOnly: false,
-    reason: "Privacy D: service-only contractual lease expiry function, guarded provenance reconciliation and status backfill. Ron exact-SHA GO required.",
+    reason: "Privacy D: creates a SECURITY DEFINER contractual lease expiry function with pinned search_path, revokes EXECUTE from PUBLIC and client roles, and grants EXECUTE only to service_role. Backfills eligible active leases to ended using known contractual provenance and departure evidence, with the existing retention trigger refreshing cached dates. No new constraints or triggers, flag changes or outbound change. Ron exact-SHA GO required.",
   },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
