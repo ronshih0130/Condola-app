@@ -1,5 +1,6 @@
 import "server-only";
 import type { Client } from "pg";
+import { svc } from "./db";
 import { readB136RentStatusOn } from "./b136-rent-status";
 
 type Kind = "rent_due" | "rent_overdue";
@@ -15,18 +16,19 @@ export type TenantReminderEvidence = {
   channels: string[];
 };
 
-/** Called only inside the admitted tenant overview read-only snapshot.
- * Prove ownership as authenticated before elevating on the same connection. */
-export async function readTenantReminderEvidenceOn(
+type OwnedInvoice = Pick<TenantReminderEvidence, "invoiceId" | "leaseId" | "month">;
+
+/** Called only inside the admitted authenticated read-only snapshot. */
+export async function readOwnedReminderInvoicesOn(
   client: Client, orgId: string, contactId: string,
-): Promise<TenantReminderEvidence[]> {
+): Promise<OwnedInvoice[]> {
   const context = (await client.query<{ allowed: boolean }>(
     `SELECT current_user='authenticated'
        AND current_setting('transaction_read_only')='on'
        AND current_setting('app.active_org_id',true)=$1 AS allowed`, [orgId])).rows[0];
   if (!context?.allowed) return [];
   // Bound by six whole calendar months, including every eligible bill in each.
-  const owned = (await client.query<Pick<TenantReminderEvidence, "invoiceId" | "leaseId" | "month">>(`
+  return (await client.query<OwnedInvoice>(`
     WITH calendar AS (
       SELECT (now() AT TIME ZONE timezone)::date AS today
       FROM public.organizations WHERE id=$1
@@ -45,20 +47,28 @@ export async function readTenantReminderEvidenceOn(
       AND date_trunc('month', i.period_start)::date BETWEEN
         date_trunc('month', c_today.today)::date - interval '5 months' AND date_trunc('month', c_today.today)::date
     ORDER BY month DESC, "invoiceId"`, [orgId, contactId])).rows;
-  if (!owned.length) return [];
+}
 
-  await client.query("SET LOCAL ROLE service_role");
-  const evidence: TenantReminderEvidence[] = [];
-  for (const { invoiceId, leaseId, month } of owned) {
-    for (const kind of ["rent_due", "rent_overdue"] as const) {
-      const status = await readB136RentStatusOn(client, orgId, invoiceId, contactId, kind);
-      if (status) evidence.push({
-        invoiceId, leaseId, month, kind, outcome: status.status, acceptedAt: status.acceptedAt,
-        scheduledDate: status.scheduledDate, channels: status.channels,
-      });
+/** The authorized read selects the IDs; the service read discloses only
+ * app.b136_status's five evidence facts for those IDs. The nonempty list
+ * also proves the org and contact matched the ownership predicates. */
+export async function readTenantReminderEvidence(
+  userId: string, orgId: string, contactId: string, owned: readonly OwnedInvoice[],
+): Promise<TenantReminderEvidence[]> {
+  if (!owned.length) return [];
+  return svc(userId, async client => {
+    await client.query("SELECT set_config('app.active_org_id',$1,true)", [orgId]);
+    await client.query("SET LOCAL statement_timeout = '2s'");
+    const evidence: TenantReminderEvidence[] = [];
+    for (const { invoiceId, leaseId, month } of owned) {
+      for (const kind of ["rent_due", "rent_overdue"] as const) {
+        const status = await readB136RentStatusOn(client, orgId, invoiceId, contactId, kind);
+        if (status) evidence.push({
+          invoiceId, leaseId, month, kind, outcome: status.status, acceptedAt: status.acceptedAt,
+          scheduledDate: status.scheduledDate, channels: status.channels,
+        });
+      }
     }
-  }
-  // On query failure the enclosing tx rolls back; no further work runs elevated.
-  await client.query("SET LOCAL ROLE authenticated");
-  return evidence;
+    return evidence;
+  }, { readOnly: true });
 }
