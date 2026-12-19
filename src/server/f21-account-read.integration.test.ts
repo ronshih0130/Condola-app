@@ -30,7 +30,7 @@ test("F21 every full receiving-account read writes exactly one access record", a
   const db = new Client({ connectionString: clone.url });
   const org = randomUUID(), property = randomUUID(), unit = randomUUID(), lease = randomUUID();
   const tenant = randomUUID(), owner = randomUUID();
-  const company = { id: randomUUID(), number: "0000011111", last5: "11111" as string | null };
+  const company: { id: string; number: string; last5: string | null } = { id: randomUUID(), number: "0000011111", last5: "11111" };
   const ownerAccount = { id: randomUUID(), number: "0000054321", last5: "54321" };
   const tenantSession = randomUUID(), adminSession = randomUUID(), ownerSession = randomUUID();
   let lastLogId = "0";
@@ -196,7 +196,11 @@ test("F21 every full receiving-account read writes exactly one access record", a
     assert.equal((await db.query("SELECT app.b056_member_paused($1,$2) paused", [org, USERS.admin])).rows[0].paused, true);
     await deniedSettings();
     await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"pricing_trial":false,"custom_roles":true}' WHERE id=$1`, [org]);
-    await db.query(`UPDATE public.platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='custom_roles'`, [org]);
+    // B017 does not seed its platform flag on a fresh database.
+    await db.query(`INSERT INTO public.platform_settings(key,value)
+      VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [org]);
+    assert.equal((await db.query("SELECT app.b017_enabled($1) enabled", [org])).rows[0].enabled, true);
     const customRole = randomUUID();
     await db.query("BEGIN");
     try {
