@@ -134,6 +134,20 @@ test("J2 audit insert with missing or cross-org account leaves bank metadata NUL
   assert.deepEqual(rows, [{ bank_code: null, bank_name: null }], "J2_BANK_OUT_OF_FORMAT_SKIPPED");
 }));
 
+test("J2 bank snapshot omits bank names containing full account digits", async () => fixture(async f => {
+  const formattedNumber = "000-00 12345";
+  for (const storedNumber of [number, formattedNumber]) {
+    await f.q("UPDATE public.payee_account_numbers SET account_number=$1 WHERE bank_account_id=$2 AND org_id=$3", [storedNumber, f.account, f.org]);
+    for (const name of [`Synthetic bank ${number}`, `Synthetic bank ${formattedNumber}`, bankName]) {
+      await f.q("UPDATE public.bank_accounts SET bank_name=$1 WHERE id=$2 AND org_id=$3", [name, f.account, f.org]);
+      const attempt = randomUUID();
+      assert.equal((await f.wrapped(attempt)).ok, true);
+      const { rows } = await f.q("SELECT bank_code,bank_name,account_last5 FROM app.payee_access_log WHERE attempt_id=$1", [attempt]);
+      assert.deepEqual(rows, [{ bank_code: bankCode, bank_name: name === bankName ? bankName : null, account_last5: number.slice(-5) }]);
+    }
+  }
+}));
+
 test("J2 two direct disclosures have distinct attempts", async () => fixture(async f => {
   const before = (await f.logs()).length;
   for (let i = 0; i < 2; i++) assert.ok((await f.direct()).account?.account_number === number);

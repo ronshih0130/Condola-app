@@ -10,19 +10,27 @@ ALTER TABLE app.payee_access_log
   ADD COLUMN bank_name text CHECK (char_length(bank_name) <= 200);
 
 CREATE FUNCTION app.payee_log_bank_snapshot() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, app AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, app, pg_temp AS $$
 DECLARE
   v_bank_code text;
   v_bank_name text;
+  v_number_digits text;
 BEGIN
-  IF NEW.bank_account_id IS NOT NULL AND (NEW.bank_code IS NULL OR NEW.bank_name IS NULL) THEN
-    SELECT b.bank_code, b.bank_name INTO v_bank_code, v_bank_name
+  IF NEW.bank_account_id IS NOT NULL THEN
+    SELECT b.bank_code, b.bank_name, nullif(regexp_replace(n.account_number, '[^0-9]', '', 'g'), '')
+      INTO v_bank_code, v_bank_name, v_number_digits
       FROM public.bank_accounts b
+      LEFT JOIN public.payee_account_numbers n ON n.bank_account_id = b.id AND n.org_id = b.org_id
       WHERE b.id = NEW.bank_account_id AND b.org_id = NEW.org_id;
     -- bank_accounts has no format rules of its own: copy only values the log's CHECKs accept, so an
     -- unusual legacy value leaves NULL instead of failing the (fail-closed) audit insert.
     NEW.bank_code := coalesce(NEW.bank_code, CASE WHEN v_bank_code ~ '^[0-9]{1,3}$' THEN v_bank_code END);
     NEW.bank_name := coalesce(NEW.bank_name, CASE WHEN char_length(v_bank_name) <= 200 THEN v_bank_name END);
+    -- Direct staff edits can bypass gateway metadata validation. Never snapshot
+    -- the full account's digits, even if the number uses different separators.
+    IF strpos(regexp_replace(NEW.bank_name, '[^0-9]', '', 'g'), v_number_digits) > 0 THEN
+      NEW.bank_name := NULL;
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
