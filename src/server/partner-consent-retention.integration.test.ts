@@ -85,13 +85,12 @@ test("F12 organization deletion retains immutable partner evidence", () => fixtu
   await saved(db, () => assert.rejects(db.query("UPDATE partner_agreement_consents SET company_id = $2 WHERE id = ANY($1::uuid[])", [ids, org]), { code: "42501" }));
 }));
 
-test("F24 partner consent refuses absent representative name", () => fixture(async (db, org, user) => {
+test("F24 partner consent refuses absent or overlong submitted representative name", () => fixture(async (db, org, user) => {
   const docs = await documents();
-  for (const name of [null, "   ", "\t", "x".repeat(201)]) {
-    await db.query("UPDATE profiles SET display_name = $2 WHERE id = $1", [user, name]);
+  for (const name of [null, "", "   ", "\t", "x".repeat(201), "😀".repeat(201)]) {
     await saved(db, async () => {
       await asApiRole(db, "service_role");
-      await assert.rejects(insertPartnerDocumentsOn(db, org, user, docs, { ip: null, ua: null }),
+      await assert.rejects(insertPartnerDocumentsOn(db, org, user, docs, { ip: null, ua: null }, name),
         { message: "errors.partnerConsenterNameRequired" }, "F24_MISSING_NAME_ACCEPTED");
     });
     await saved(db, async () => {
@@ -103,6 +102,25 @@ test("F24 partner consent refuses absent representative name", () => fixture(asy
     });
   }
   assert.equal((await db.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [org])).rowCount, 0);
+}));
+
+test("F24 consent stores the submitted name while leaving the profile unchanged", () => fixture(async (db, org, user) => {
+  const docs = await documents();
+  for (const [profileName, submitted, expected] of [
+    ["", "  Typed Signer  ", "Typed Signer"],
+    ["Representative", "Representative", "Representative"],
+    ["", "😀".repeat(200), "😀".repeat(200)],
+  ]) {
+    await db.query("UPDATE profiles SET display_name = $2 WHERE id = $1", [user, profileName]);
+    const profileBefore = (await db.query("SELECT * FROM profiles WHERE id = $1", [user])).rows;
+    await saved(db, async () => {
+      await asApiRole(db, "service_role");
+      await insertPartnerDocumentsOn(db, org, user, docs, { ip: null, ua: null }, submitted);
+      const evidence = await db.query("SELECT consenter_name FROM partner_agreement_consents WHERE company_id = $1", [org]);
+      assert.deepEqual(evidence.rows, [{ consenter_name: expected }, { consenter_name: expected }]);
+      assert.deepEqual((await db.query("SELECT * FROM profiles WHERE id = $1", [user])).rows, profileBefore);
+    });
+  }
 }));
 
 test("F12 nested trigger cannot detach consent from a live organization", () => fixture(async (db, org, user) => {

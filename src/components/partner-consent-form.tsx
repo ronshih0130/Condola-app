@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import { makeT, type Locale } from "@/i18n";
-import { staffProfileCopy } from "@/i18n/staff-profile";
 import { partnerConsentCopy } from "@/i18n/lanes/partner-consent";
 import type { SelectedPartnerDocument } from "@/server/partner-consent-rules";
 import { PendingSubmit } from "./pending-submit";
@@ -57,11 +56,12 @@ export function PartnerConsentFields({ locale, documents, checked, authority, on
 }
 
 export function PartnerConsentScreen({
-  locale, documents, admin, action, logout, error,
+  locale, documents, admin, name, action, logout, error,
 }: {
   locale: Locale;
   documents: readonly SelectedPartnerDocument[];
   admin: boolean;
+  name: string;
   action(form: FormData): Promise<void>;
   logout(): Promise<void>;
   error?: string;
@@ -70,6 +70,7 @@ export function PartnerConsentScreen({
   const [checked, setChecked] = useState(false);
   const [authority, setAuthority] = useState(false);
   const ready = partnerConsentReady(checked, authority);
+  const t = makeT(locale);
   return (
     <main className="auth-wrap">
       <section className="card pad" data-testid={admin ? "partner-consent" : "partner-consent-waiting"}>
@@ -83,11 +84,20 @@ export function PartnerConsentScreen({
           >
             <input type="hidden" name="partnerConsentPage" value="1" />
             <PartnerConsentFields locale={locale} documents={documents} checked={checked} authority={authority} onChange={setChecked} onAuthorityChange={setAuthority} />
+            <label className="f" htmlFor="partner-consenter-name">{t("i_name")}</label>
+            <input
+              id="partner-consenter-name"
+              className="inp"
+              type="text"
+              name="consenterName"
+              defaultValue={name}
+              autoComplete="name"
+              required
+              aria-invalid={error === "name"}
+              aria-describedby={error === "name" ? "partner-consenter-name-error" : undefined}
+            />
             {error === "name" ? (
-              <p className="alert bad" role="alert">
-                {staffProfileCopy(locale).invalid}{" "}
-                <a href="/m/account">{makeT(locale)("i_account")}</a>
-              </p>
+              <p id="partner-consenter-name-error" className="alert bad" role="alert">{t("i_field_required")}</p>
             ) : error ? <p className="alert bad" role="alert">{copy.required}</p> : null}
             <PendingSubmit
               className="btn pri"

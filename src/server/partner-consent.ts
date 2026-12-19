@@ -185,6 +185,7 @@ export async function insertPartnerDocumentsOn(
   userId: string,
   docs: readonly SelectedPartnerDocument[],
   meta: PartnerRequestMeta,
+  submittedName?: string | null,
 ): Promise<void> {
   if (docs.length !== 2 || new Set(docs.map((doc) => doc.doc_type)).size !== 2) {
     throw new FlowError("errors.consentRequired");
@@ -199,13 +200,17 @@ export async function insertPartnerDocumentsOn(
     [companyId, userId],
   );
   if (member.rows[0]?.role !== "admin") throw new FlowError("errors.consentRequired");
-  const profile = await client.query<{ consenter: string }>(
-    `SELECT display_name AS consenter
-       FROM public.profiles WHERE id = $1::uuid FOR SHARE`,
-    [userId],
-  );
   const actorRole = member.rows[0].is_billing_owner ? "owner" : "admin";
-  const consenter = profile.rows[0]?.consenter;
+  let consenter = submittedName?.trim();
+  // Signup still snapshots the profile created inside its own transaction.
+  if (submittedName === undefined) {
+    const profile = await client.query<{ consenter: string }>(
+      `SELECT display_name AS consenter
+         FROM public.profiles WHERE id = $1::uuid FOR SHARE`,
+      [userId],
+    );
+    consenter = profile.rows[0]?.consenter;
+  }
   if (!consenter?.trim() || Array.from(consenter).length > 200) {
     throw new FlowError("errors.partnerConsenterNameRequired");
   }
@@ -233,6 +238,7 @@ export async function recordPartnerConsentOn(
   checked: boolean,
   authority: boolean,
   meta: PartnerRequestMeta,
+  submittedName: string,
   runtime: PartnerRuntime = partnerRuntime,
 ): Promise<void> {
   if (checked !== true || authority !== true || session.kind !== "staff" || !session.liveOrgId) {
@@ -244,7 +250,7 @@ export async function recordPartnerConsentOn(
   await client.query("SELECT id FROM public.organizations WHERE id = $1 FOR UPDATE", [session.liveOrgId]);
   const state = await readPartnerStateOn(client, session, runtime, flag);
   if (!state.active || !state.admin || state.documents.length !== 2) throw new FlowError("errors.consentRequired");
-  await insertPartnerDocumentsOn(client, session.liveOrgId, session.userId, state.documents, meta);
+  await insertPartnerDocumentsOn(client, session.liveOrgId, session.userId, state.documents, meta, submittedName);
 }
 
 export type PartnerHistoryRow = {

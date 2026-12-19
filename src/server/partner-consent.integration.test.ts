@@ -286,7 +286,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
           [created.orgId, person.id, status]);
         if (status !== "active") {
           await assert.rejects(svc(person.id, (client) =>
-            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, runtime)));
+            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
           assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 2);
         }
       }
@@ -294,7 +294,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
       // connection requires serial transactions; this is not a concurrency check.
       for (let attempt = 0; attempt < 2; attempt++) {
         await svc(person.id, (client) =>
-          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, runtime));
+          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, "Signer", runtime));
       }
       assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 2);
 
@@ -325,7 +325,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
 
       await query("UPDATE org_members SET role = 'manager', is_billing_owner = false WHERE org_id = $1 AND user_id = $2", [created.orgId, person.id]);
       await assert.rejects(svc(person.id, (client) =>
-        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, runtime)));
+        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
       const nonAdmin = await withClient((client) => readPartnerStateOn(client, current, bump));
       assert.equal(nonAdmin.admin, false);
       assert.equal(nonAdmin.required, true);
@@ -407,7 +407,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
     }
   }
   const sign = () => recordPartnerConsentOn(
-    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, runtime,
+    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, "Concurrency Signer", runtime,
   );
   const suspend = () => b.query(
     "UPDATE org_members SET status = 'suspended' WHERE org_id = $1 AND user_id = $2",
