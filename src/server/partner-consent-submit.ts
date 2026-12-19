@@ -17,6 +17,9 @@ export async function submitPartnerConsent(form: FormData): Promise<never> {
       recordPartnerConsentOn(client, session, form.get("partnerConsent") === "on",
         form.get("partnerAuthority") === "on", meta));
   } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.partnerConsenterNameRequired") {
+      redirect("/partner-consent?error=name");
+    }
     if (error instanceof FlowError && error.key === "errors.consentRequired") {
       redirect("/partner-consent?error=consent");
     }

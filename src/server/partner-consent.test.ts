@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Client } from "pg";
 import { PartnerConsentFields, PartnerConsentScreen } from "../components/partner-consent-form";
 import { PartnerConsentHistory, PartnerConsentHistoryView } from "../components/partner-consent-history";
+import { staffProfileCopy } from "../i18n/staff-profile";
 import { partnerConsentStrings } from "../i18n/lanes/partner-consent";
 import { partnerConsentReady } from "../lib/partner-consent-ready";
 import { buildStoredConsent } from "./consent";
@@ -43,7 +44,7 @@ function docs(runtime = partnerTestRuntime()) {
   return selectPartnerDocuments("en", runtime.config, runtime.privacyVersion);
 }
 function fake(options: {
-  role?: string; status?: string; billing?: boolean;
+  role?: string; status?: string; billing?: boolean; consenter?: string | null;
   evidence?: { doc_type: string; version: string }[];
 } = {}) {
   const statements: { sql: string; values: unknown[] }[] = [];
@@ -58,7 +59,7 @@ function fake(options: {
         { role: options.role ?? "admin", is_billing_owner: options.billing ?? false },
       ],
     };
-    if (sql.includes("FROM public.profiles")) return { rows: [{ consenter: "Stored Signer" }] };
+    if (sql.includes("FROM public.profiles")) return { rows: [{ consenter: options.consenter === undefined ? "Stored Signer" : options.consenter }] };
     if (sql.includes("SELECT doc_type, version")) return { rows: options.evidence ?? [] };
     return { rows: [] };
   } } as unknown as Client;
@@ -193,6 +194,25 @@ test("AC4 fresh active admin membership is locked; manager, suspended, removed a
     assert.equal(evidence.length, 2);
     assert.ok(evidence.every((entry: { sha256: string }) => /^[0-9a-f]{64}$/.test(entry.sha256)));
   }
+});
+
+test("F24 missing or overlong admin name has a separate consent error and account link", async () => {
+  for (const consenter of [null, "", "  ", "x".repeat(201)]) {
+    const db = fake({ consenter });
+    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, partnerTestRuntime()),
+      { message: "errors.partnerConsenterNameRequired" });
+    assert.ok(!db.statements.some(({ sql }) => sql.includes("INSERT")));
+  }
+  for (const locale of ["zh-TW", "en"] as const) {
+    const html = render(React.createElement(PartnerConsentScreen, {
+      locale, documents: docs(), admin: true, action: noop, logout: noop, error: "name",
+    }));
+    assert.ok(html.includes(staffProfileCopy(locale).invalid));
+    assert.match(html, /href="\/m\/account"/);
+    assert.ok(!html.includes(partnerConsentStrings[locale].required));
+  }
+  const submit = readFileSync(new URL("./partner-consent-submit.ts", import.meta.url), "utf8");
+  assert.match(submit, /errors\.partnerConsenterNameRequired[\s\S]*?\/partner-consent\?error=name/);
 });
 
 test("AC6 exact evidence versions and locale fallback; agreement pins match bundled files", async () => {

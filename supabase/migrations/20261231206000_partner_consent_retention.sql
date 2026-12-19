@@ -1,4 +1,5 @@
 -- F12 / F24: retain immutable partner evidence after organization deletion.
+-- Apply during low traffic with lock_timeout = '5s'. ALTER TABLE and the backfill hold an ACCESS EXCLUSIVE lock on partner_agreement_consents.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';

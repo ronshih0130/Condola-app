@@ -92,7 +92,7 @@ test("F24 partner consent refuses absent representative name", () => fixture(asy
     await saved(db, async () => {
       await asApiRole(db, "service_role");
       await assert.rejects(insertPartnerDocumentsOn(db, org, user, docs, { ip: null, ua: null }),
-        { message: "errors.consentRequired" }, "F24_MISSING_NAME_ACCEPTED");
+        { message: "errors.partnerConsenterNameRequired" }, "F24_MISSING_NAME_ACCEPTED");
     });
     await saved(db, async () => {
       await asApiRole(db, "service_role");
@@ -103,4 +103,27 @@ test("F24 partner consent refuses absent representative name", () => fixture(asy
     });
   }
   assert.equal((await db.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [org])).rowCount, 0);
+}));
+
+test("F12 nested trigger cannot detach consent from a live organization", () => fixture(async (db, org, user) => {
+  await insertPartnerDocumentsOn(db, org, user, await documents(), { ip: null, ua: null });
+  const before = (await db.query("SELECT * FROM partner_agreement_consents WHERE company_id = $1 ORDER BY id", [org])).rows;
+  assert.equal(before.length, 2);
+  await db.query(`CREATE TEMP TABLE partner_retention_scratch (company_id uuid, change_version boolean);
+    CREATE FUNCTION pg_temp.try_detach_partner_consent() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      UPDATE public.partner_agreement_consents
+        SET company_id = NULL, version = CASE WHEN NEW.change_version THEN 'forged' ELSE version END
+        WHERE company_id = NEW.company_id;
+      RETURN NEW;
+    END
+    $$;
+    CREATE TRIGGER try_detach_partner_consent AFTER INSERT ON partner_retention_scratch
+      FOR EACH ROW EXECUTE FUNCTION pg_temp.try_detach_partner_consent();`);
+  for (const changeVersion of [false, true]) {
+    await saved(db, () => assert.rejects(db.query(
+      "INSERT INTO partner_retention_scratch VALUES ($1, $2)", [org, changeVersion]), { code: "42501" }));
+  }
+  assert.deepEqual((await db.query("SELECT * FROM partner_agreement_consents WHERE company_id = $1 ORDER BY id", [org])).rows, before);
 }));

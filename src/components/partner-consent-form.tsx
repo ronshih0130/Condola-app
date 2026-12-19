@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import type { Locale } from "@/i18n";
+import { makeT, type Locale } from "@/i18n";
+import { staffProfileCopy } from "@/i18n/staff-profile";
 import { partnerConsentCopy } from "@/i18n/lanes/partner-consent";
 import type { SelectedPartnerDocument } from "@/server/partner-consent-rules";
 import { PendingSubmit } from "./pending-submit";
@@ -82,7 +83,12 @@ export function PartnerConsentScreen({
           >
             <input type="hidden" name="partnerConsentPage" value="1" />
             <PartnerConsentFields locale={locale} documents={documents} checked={checked} authority={authority} onChange={setChecked} onAuthorityChange={setAuthority} />
-            {error ? <p className="alert bad" role="alert">{copy.required}</p> : null}
+            {error === "name" ? (
+              <p className="alert bad" role="alert">
+                {staffProfileCopy(locale).invalid}{" "}
+                <a href="/m/account">{makeT(locale)("i_account")}</a>
+              </p>
+            ) : error ? <p className="alert bad" role="alert">{copy.required}</p> : null}
             <PendingSubmit
               className="btn pri"
               idle={copy.accept}

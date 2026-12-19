@@ -304,6 +304,21 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
       await query("UPDATE profiles SET display_name = 'Renamed', email = 'renamed@example.com' WHERE id = $1", [person.id]);
       const renamedHistory = await partnerConsentHistory({ ...current, partnerConsent: state });
       assert.ok(renamedHistory.every((row) => row.consenter === "Signer"));
+      // Simulate legacy evidence that predates the consenter-name constraint.
+      // The outer rollback owns the fixture and restores the schema.
+      await execute("SAVEPOINT legacy_partner_name");
+      try {
+        await execute("ALTER TABLE public.partner_agreement_consents DROP CONSTRAINT partner_consents_consenter_name_check");
+        await execute("ALTER TABLE public.partner_agreement_consents DISABLE TRIGGER partner_agreement_consents_append_only");
+        await execute("UPDATE public.partner_agreement_consents SET consenter_name = NULL WHERE company_id = $1 AND doc_type = 'privacy'", [created.orgId]);
+        const legacyHistory = await partnerConsentHistory({ ...current, partnerConsent: state });
+        assert.equal(legacyHistory.length, 2);
+        assert.equal(legacyHistory.find(row => row.doc_type === "privacy")?.consenter, "—");
+        assert.equal(legacyHistory.find(row => row.doc_type === "partner_agreement")?.consenter, "Signer");
+      } finally {
+        await execute("ROLLBACK TO SAVEPOINT legacy_partner_name");
+        await execute("RELEASE SAVEPOINT legacy_partner_name");
+      }
       const bump = partnerTestRuntime();
       bump.config.documents.partner_agreement.find((doc) => doc.locale === "en")!.version = "v0.2";
       assert.equal((await withClient((client) => readPartnerStateOn(client, current, bump))).required, true);

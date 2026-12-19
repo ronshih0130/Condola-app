@@ -207,7 +207,7 @@ export async function insertPartnerDocumentsOn(
   const actorRole = member.rows[0].is_billing_owner ? "owner" : "admin";
   const consenter = profile.rows[0]?.consenter;
   if (!consenter?.trim() || Array.from(consenter).length > 200) {
-    throw new FlowError("errors.consentRequired");
+    throw new FlowError("errors.partnerConsenterNameRequired");
   }
   await client.query(
     `INSERT INTO public.partner_agreement_consents
