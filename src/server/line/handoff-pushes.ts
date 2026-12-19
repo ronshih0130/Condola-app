@@ -50,8 +50,18 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
  const results: { claimId: string; status: string }[] = [];
  if (!readLineConfig(env).platformEnabled || kinds.size === 0) return results;
  const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
- const rows = await transaction(null, async c => (await c.query<{ claim_id: string; recipient_id: string }>(
-  "SELECT * FROM app.b120_pending_line($1,$2,$3,$4)", [orgId, envV2, [...kinds], limit])).rows);
+ const rows = await transaction(null, async c => {
+  await c.query("SAVEPOINT b120_discovery");
+  try {
+   return (await c.query<{ claim_id: string; recipient_id: string }>(
+    "SELECT * FROM app.b120_pending_line($1,$2,$3,$4)", [orgId, envV2, [...kinds], limit])).rows;
+  } catch (error) {
+   if ((error as { code?: string } | null)?.code !== "55P03") throw error;
+   await c.query("ROLLBACK TO SAVEPOINT b120_discovery");
+   console.warn("b120_discovery_lock_timeout skipped_orgs=1");
+   return [];
+  }
+ });
  for (const row of rows) {
   try {
    const decided = await transaction(null, async c => {

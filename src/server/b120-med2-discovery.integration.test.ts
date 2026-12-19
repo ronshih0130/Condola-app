@@ -115,14 +115,15 @@ const v3Env = { ...ready, BRAND_V2: "true" };
 
 // Synthetic older admissions with valid authorization sources. Use replica mode only
 // for fixture construction in the disposable clone, avoiding 101 real financial postings.
-async function backlog(kind: "payment_confirmed" | "payment_report_withdrawn", count = 101) {
+async function backlog(kind: "payment_confirmed" | "payment_report_withdrawn", count = 101, org = ORG_ID) {
   const other = (await db.query(`SELECT c.id contact,c.user_id principal,i.id invoice,i.lease_id lease,i.property_id property
     FROM invoices i JOIN lease_parties lp ON lp.org_id=i.org_id AND lp.lease_id=i.lease_id AND lp.role='primary'
     JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
-    WHERE i.org_id=$1 AND c.user_id=$2 AND c.id<>$3 ORDER BY i.id LIMIT 1`, [ORG_ID, USERS.tenant, rent.contact])).rows[0];
+    WHERE i.org_id=$1 AND c.user_id=$2 AND c.id<>$3 ORDER BY i.id LIMIT 1`, [org, USERS.tenant, rent.contact])).rows[0];
   assert.ok(other, "MED2 fixture: distinct unbound tenant");
   await db.query("UPDATE contacts SET email='unbound@example.invalid', locale='zh-TW' WHERE id=$1", [other.contact]);
   await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [other.contact]);
+  const actor = org === ORG_ID ? USERS.manager : USERS.coastAdmin;
   await db.query("BEGIN");
   try {
     await db.query("SET LOCAL session_replication_role=replica");
@@ -130,19 +131,19 @@ async function backlog(kind: "payment_confirmed" | "payment_report_withdrawn", c
       const payment = randomUUID(), event = randomUUID(), recipient = randomUUID();
       await db.query(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at)
         VALUES($1,$2,$3,$4,$5,'TWD',1,current_date,'bank_transfer','confirmed','tenant_portal',$6,$7,now())`,
-        [payment,ORG_ID,other.property,other.lease,other.contact,other.principal,USERS.manager]);
-      await db.query(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,1)`, [ORG_ID,payment,other.invoice]);
+        [payment,org,other.property,other.lease,other.contact,other.principal,actor]);
+      await db.query(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,1)`, [org,payment,other.invoice]);
       if (kind === "payment_report_withdrawn") await db.query(`INSERT INTO app.b117_report_changes(org_id,actor_id,request_id,payment_id,kind,digest)
-        VALUES($1,$2,$3,$4,'withdraw','synthetic')`, [ORG_ID,USERS.manager,randomUUID(),payment]);
+        VALUES($1,$2,$3,$4,'withdraw','synthetic')`, [org,actor,randomUUID(),payment]);
       await db.query(`INSERT INTO app.b120_handoff_events(id,org_id,kind,source_table,source_id,actor_id,lease_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7)`, [event,ORG_ID,kind,kind === "payment_confirmed" ? "payments" : "b117_report_changes",payment,USERS.manager,other.lease]);
+        VALUES($1,$2,$3,$4,$5,$6,$7)`, [event,org,kind,kind === "payment_confirmed" ? "payments" : "b117_report_changes",payment,actor,other.lease]);
       await db.query(`INSERT INTO app.b120_handoff_recipients(id,org_id,event_id,persona,contact_id,principal_id,preference_key)
-        VALUES($1,$2,$3,'tenant',$4,$5,'handoff_result')`, [recipient,ORG_ID,event,other.contact,other.principal]);
-      await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2)", [ORG_ID,recipient]);
+        VALUES($1,$2,$3,'tenant',$4,$5,'handoff_result')`, [recipient,org,event,other.contact,other.principal]);
+      await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2)", [org,recipient]);
     }
     await db.query("COMMIT");
   } catch (error) { await db.query("ROLLBACK"); throw error; }
-  const legacy = await db.query("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID]);
+  const legacy = await db.query("SELECT * FROM app.b120_pending($1,true,100)", [org]);
   assert.equal(legacy.rowCount, Math.min(count,100), "MED2 fixture: backlog is authorized");
   return other.contact as string;
 }
@@ -226,6 +227,38 @@ test("MED2_CONCURRENT_PAGES_WRAP_AND_LEGACY", async () => {
   assert.deepEqual((await db.query("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID])).rows, legacy);
 });
 
+test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", async () => {
+  await v3Org(); await confirmedPayment();
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
+  for (const key of ["line_platform", "line_push", "notification_delivery_v2", "handoff_notifications_v3", "payment_results_v2"]) {
+    await db.query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',value->'allowed_org_ids'||jsonb_build_array($2::text)) WHERE key=$1", [key,ORG2_ID]);
+    await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG2_ID,key]);
+  }
+  await backlog("payment_confirmed", 1, ORG2_ID);
+  const lockedPage = await page();
+  assert.equal(lockedPage.length, 1);
+  const before = await handoffRows("payment_confirmed");
+  const blocker = new Client({ connectionString: process.env.DATABASE_URL });
+  await blocker.connect();
+  try {
+    await blocker.query("BEGIN");
+    const locked = await blocker.query("SELECT * FROM app.b120_line_cursors WHERE org_id=$1 FOR UPDATE", [ORG_ID]);
+    assert.equal(locked.rowCount, 1);
+    const transport = createCapturedLineTransport({ mode: "accepted" });
+    const result = await runLinePushes({ env: v3Env, transport, resolver: async () => null, origin });
+    assert.deepEqual(result.runners.find(r => r.runner === "handoff"), {
+      runner: "handoff", orgs: 2, processed: 1, sent: 0, noRecipient: 1, outcomes: { no_recipient: 1 },
+    });
+    assert.equal(transport.calls.length, 0);
+    assert.deepEqual(await handoffRows("payment_confirmed"), before);
+    const cursor = await db.query("SELECT after_claim_id FROM app.b120_line_cursors WHERE org_id=$1", [ORG2_ID]);
+    assert.ok(cursor.rows[0]?.after_claim_id, "other org allocated and processed its page");
+  } finally {
+    await blocker.query("ROLLBACK");
+    await blocker.end();
+  }
+});
+
 test("MED2_EMPTY_SCOPE_AND_GATEWAY_PRIVILEGES", async () => {
   await prepare("payment_confirmed");
   assert.deepEqual(await page([]), []);
@@ -275,7 +308,7 @@ test("MED2_UNKNOWN_AND_REPLAY", async () => {
 });
 
 
-test("MED2_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", async () => {
+test("MED2_BUSY_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", async () => {
   await v3Org();
   const contactA = await backlog("payment_confirmed", 1);
   const targetA = await linkContact(contactA, USERS.tenant, "tenant");
@@ -287,6 +320,8 @@ test("MED2_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", async () => {
   const deps = { env: v3Env, lineOnlyKinds: P01_HANDOFF_KINDS, resolveRecipient,
     limit: 1, transport: { push: (request: Parameters<typeof timeout.push>[0]) =>
       request.to === targetA.to ? timeout.push(request) : accepted.push(request) } };
+  // A times out once, then its reservation is busy. Each context attempt still
+  // updates attempted_at, which would move an attempt-time cursor past new admissions.
   for (let i=0; i<2; i++) await runHandoffPushes(ORG_ID, deps);
   assert.ok(timeout.calls.length >= 1, "A reached the timeout transport");
   const [deliveryA] = await handoffRows("payment_confirmed");
@@ -295,7 +330,7 @@ test("MED2_RETRY_DOES_NOT_STARVE_NEW_ADMISSION", async () => {
 
   await confirmedPayment();
   for (let i=0; i<3; i++) await runHandoffPushes(ORG_ID, deps);
-  assert.equal(accepted.calls.length, 1, "C must be sent exactly once despite A retrying");
+  assert.equal(accepted.calls.length, 1, "C must be sent exactly once despite A remaining busy");
   const call = accepted.calls[0];
   assert.ok(call.method === "push");
   assert.equal(call.request.to, targetC.to);
@@ -327,7 +362,7 @@ test("MED2_CONCURRENT_RUNNERS_DEDUPE", async () => {
   const dispatching = new Promise<void>(resolve => { entered = resolve; });
   const released = new Promise<void>(resolve => { release = resolve; });
   const deps = { env: v3Env, lineOnlyKinds: P01_HANDOFF_KINDS, resolveRecipient: async () => target,
-    limit: 1, transport: { async push(request: Parameters<typeof transport.push>[0]) {
+    limit: 1, timeoutMs: 10_000, transport: { async push(request: Parameters<typeof transport.push>[0]) {
       entered();
       await released;
       return transport.push(request);
