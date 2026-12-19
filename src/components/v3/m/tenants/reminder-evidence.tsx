@@ -1,44 +1,67 @@
 import React from "react";
 import type { OverviewMonth, tenantReminderEvidence } from "../../../../server/b3-tenant-one";
 import { taipeiDate } from "../../../../lib/b071-renewal-ui";
-import { centerCopy } from "../../../../i18n/lanes/notification-center";
+import type { Locale } from "../../../../i18n";
+import { centerCopy, reminderEvidenceCopy } from "../../../../i18n/lanes/notification-center";
 import { ManagerStatusTag } from "../status-tag";
 
 export type ReminderEvidence = Awaited<ReturnType<typeof tenantReminderEvidence>>[number];
 type ReminderOutcome = ReminderEvidence["outcome"];
 
 const kinds = ["rent_due", "rent_overdue"] as const;
-const labels = centerCopy("zh-TW").kinds;
+// MGT-181 AC3 / G4. Only display accepted sends and no-channel evidence.
+const outcomeRank: Record<ReminderOutcome, number> = {
+  no_channel: 3,
+  // Rank 2 is reserved for suppression by preference (PR 3).
+  sent: 1,
+  pending: 0,
+  not_sent: 0,
+};
 
-// MGT-181 AC3 / G4. The backend's accepted-only outcomes control visibility.
-const statusText: Record<ReminderOutcome, (channels: string[]) => string | null> = {
-  sent: channels => channels.length ? `已發送提醒（${channels.join("、")}）` : null,
-  no_channel: () => "無法發送提醒：租客未綁定 LINE，也沒有 Email。",
+const statusText: Record<ReminderOutcome, (channels: string[], locale: Locale) => string | null> = {
+  sent: (channels, locale) => {
+    const copy = reminderEvidenceCopy[locale];
+    return channels.length ? copy.sent.replace("{channels}", channels.join(copy.channelSeparator)) : null;
+  },
+  no_channel: (_, locale) => reminderEvidenceCopy[locale].no_channel,
   pending: () => null,
   not_sent: () => null,
 };
+
+function evidenceTimestamp(item: ReminderEvidence): number {
+  return item.outcome === "sent" ? item.acceptedAt?.getTime() ?? 0 : Date.parse(item.scheduledDate);
+}
+
+function compareEvidence(a: ReminderEvidence, b: ReminderEvidence): number {
+  // Worst status first; within that status use the latest evidence, then invoice ID.
+  return outcomeRank[b.outcome] - outcomeRank[a.outcome]
+    || evidenceTimestamp(b) - evidenceTimestamp(a)
+    || a.invoiceId.localeCompare(b.invoiceId);
+}
 
 export function isUnpaidMonth(month: OverviewMonth): boolean {
   return month.status !== "paid" && month.status !== "stopped" && BigInt(month.remainingMinor) > BigInt(0);
 }
 
-export function ReminderEvidenceLines({ month, evidence }: { month: OverviewMonth; evidence: ReminderEvidence[] }) {
+export function ReminderEvidenceLines({ month, evidence, locale = "zh-TW" }: { month: OverviewMonth; evidence: ReminderEvidence[]; locale?: Locale }) {
   if (!isUnpaidMonth(month)) return null;
   const matching = evidence.filter(item => item.leaseId === month.leaseId && item.month === month.month);
+  const labels = centerCopy(locale).kinds;
   const lines = kinds.flatMap(kind => {
-    const item = matching.find(entry => entry.kind === kind);
+    const item = matching.filter(entry => entry.kind === kind).sort(compareEvidence)[0];
     if (!item) return [];
-    const label = statusText[item.outcome](item.channels);
+    const label = statusText[item.outcome](item.channels, locale);
     const date = item.outcome === "sent"
       ? item.acceptedAt && taipeiDate(item.acceptedAt)
       : item.scheduledDate;
-    return label && date ? [{ kind, label, date }] : [];
+    const status = item.outcome === "no_channel" ? reminderEvidenceCopy["zh-TW"].no_channel : label;
+    return label && date && status ? [{ kind, label, date, status }] : [];
   });
   if (!lines.length) return null;
   return <div className="v3-tenant-reminders">
-    {lines.map(({ kind, label, date }) => <div className="v3-tenant-reminder" key={kind}>
+    {lines.map(({ kind, label, date, status }) => <div className="v3-tenant-reminder" key={kind}>
       <span>{labels[kind]}</span>
-      <span className="v3-tenant-reminder-value"><ManagerStatusTag status={label}>{label}</ManagerStatusTag></span>
+      <span className="v3-tenant-reminder-value"><ManagerStatusTag status={status}>{label}</ManagerStatusTag></span>
       <time className="num" dateTime={date}>{date}</time>
     </div>)}
   </div>;

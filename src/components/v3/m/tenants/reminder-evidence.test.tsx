@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "../../../../server/types";
 import type { OverviewReach, TenantOverview } from "../../../../server/b3-tenant-one";
 import { TenantOverviewView } from "./tenant-overview";
-import { type ReminderEvidence } from "./reminder-evidence";
+import { ReminderEvidenceLines, type ReminderEvidence } from "./reminder-evidence";
 import { overviewFixture, accountantFixture, id, lease, name, managerReach } from "./tenant-overview.fixtures";
 
 const due: ReminderEvidence = {
@@ -46,6 +46,42 @@ test("MGT-181 AC1/AC2: all unpaid statuses may show evidence; paid, stopped and 
   assert.equal(render([{ ...due, outcome: "pending" }, { ...overdue, outcome: "not_sent" }]), render([]));
   assert.match(render([{ ...due, channels: ["Email"] }]), /已發送提醒（Email）/);
   assert.match(render([{ ...due, channels: ["LINE"] }]), /已發送提醒（LINE）/);
+});
+
+test("MGT-181: one no-channel line wins over a sent bill of the same kind and month", () => {
+  for (const kind of ["rent_due", "rent_overdue"] as const) {
+    const sent = { ...due, kind };
+    const failed = { ...overdue, kind, invoiceId: "failed-invoice" };
+    for (const evidence of [[sent, failed], [failed, sent]]) {
+      const html = render(evidence);
+      assert.equal((html.match(/class="v3-tenant-reminder"/g) ?? []).length, 1);
+      assert.match(html, /無法發送提醒：租客未綁定 LINE，也沒有 Email。/);
+      assert.match(html, /datetime="2026-11-06"/i);
+      assert.doesNotMatch(html, /已發送提醒|datetime="2026-11-03"/i);
+    }
+  }
+});
+
+test("MGT-181: equal sent outcomes choose latest acceptance and only its channels, with invoice ID breaking ties", () => {
+  const latest = { ...due, invoiceId: "a-latest", acceptedAt: new Date("2026-11-08T18:00:00Z"), channels: ["Email"] };
+  const tied = { ...latest, invoiceId: "z-latest", channels: ["LINE"] };
+  for (const evidence of [[due, latest], [latest, due], [tied, latest], [latest, tied]]) {
+    const html = render(evidence);
+    assert.equal((html.match(/class="v3-tenant-reminder"/g) ?? []).length, 1);
+    assert.match(html, /已發送提醒（Email）/);
+    assert.match(html, /datetime="2026-11-09"/i);
+    assert.doesNotMatch(html, /已發送提醒（LINE|datetime="2026-11-03"/i);
+  }
+});
+
+test("MGT-181 G4: English reminder copy renders both outcomes with localized channels and danger tone", () => {
+  assert.ok(overviewFixture.payments?.state === "ready");
+  const month = overviewFixture.payments.months[0];
+  const html = renderToStaticMarkup(<ReminderEvidenceLines month={month} evidence={[due, overdue]} locale="en" />);
+  assert.match(html, /Bill due reminder/);
+  assert.match(html, /Reminder sent \(LINE, Email\)/);
+  assert.match(html, /Overdue bill reminder/);
+  assert.match(html, /v3-wide-danger[^>]*>.*Can(?:&#x27;|')t send reminder: the tenant hasn(?:&#x27;|')t linked LINE and has no email\./);
 });
 
 test("MGT-181 AC5: page uses the tenant ID and existing payment reach; error and co-tenant empty evidence preserve bills", async () => {
