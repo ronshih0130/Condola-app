@@ -282,6 +282,12 @@ function anchored(sql: string, from: string, to: string) {
   if (sql.split(from).length !== 2) throw new Error(`B-124 money-month anchor missing: ${from.slice(0, 48)}`);
   return sql.replace(from, () => to);
 }
+// 收款's month rule for ended leases: only months that still hold a collectible or a stopped bill. Named so the
+// lease page (MGT-180-AC4), which lists every bill of its one lease, can drop exactly this clause.
+const B124_COLLECTIBLE_MONTH =
+    "     AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n" +
+    "       AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)\n" +
+    "       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))))\n";
 const B124_POPULATION_SQL = [
   ["r.id AS room_id, r.label AS room_label,\n",
     "r.id AS room_id, r.label AS room_label,\n         l.status::text AS lease_status, l.terminated_on, l.moved_out_on, l.end_date AS lease_end_on,\n"],
@@ -291,10 +297,7 @@ const B124_POPULATION_SQL = [
     "SELECT t.lease_id, t.lease_status,\n         app.b124_lease_ended(t.lease_status, t.terminated_on, t.moved_out_on, (SELECT c.today FROM calendar c)) AS lease_ended,\n" +
     "         coalesce(t.moved_out_on, t.terminated_on, t.lease_end_on) AS lease_end_date,\n         pr.name || ' ' || u.label"],
   ["     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n",
-    "     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n" +
-    "     AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n" +
-    "       AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)\n" +
-    "       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))))\n"],
+    "     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n" + B124_COLLECTIBLE_MONTH],
 ].reduce((sql, [from, to]) => anchored(sql, from, to), POPULATION_SQL) + `, b124_stop_invoices AS (
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month, i.currency::text AS currency, i.due_date,
          i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today
@@ -670,15 +673,24 @@ SELECT i.id::text AS invoice_id
  * mgt175CurrentMonthSql), for the confirm panel. $1 org, $2 any first-of-month (unused parts), $3 captured instant,
  * $4 the one lease id. Every predicate on $4 is this lease only (PLT-60-AC14).
  */
+// AC4 lists EVERY bill of this lease, so unlike 收款 the population is this one lease in any signed state, and with
+// lease_end_invoices ON a fully paid month of an ended lease stays (B124_COLLECTIBLE_MONTH dropped). Exact anchors:
+// a missing one fails at load, and the money page's own text is untouched.
+const ONE_LEASE_FROM = "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active')\n";
+const ONE_LEASE_TO = "   WHERE l.org_id = $1 AND l.id = $4::uuid AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n";
+const LEASE_POPULATION_SQL = anchored(POPULATION_SQL, ONE_LEASE_FROM, ONE_LEASE_TO);
+const B124_LEASE_POPULATION_SQL = anchored(anchored(B124_POPULATION_SQL,
+  "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n", ONE_LEASE_TO),
+  B124_COLLECTIBLE_MONTH, "");
 const LEASE_MONTHS_REPORT = `(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id = a.report_id
           WHERE a.lease_id = b.lease_id AND a.month = b.month ORDER BY pr.created_at, pr.id LIMIT 1) AS "reportId"`;
-export const LEASE_MONTHS_SQL = `${POPULATION_SQL}
+export const LEASE_MONTHS_SQL = `${LEASE_POPULATION_SQL}
 SELECT ${TENANT_MONTHS_COLUMNS}, false AS "leaseEnded", NULL::text AS "leaseEndDate", NULL::text AS "stopKind",
        NULL::int AS "stopCount", NULL::text AS "stopAmount", NULL::jsonb AS "stopItems", ${LEASE_MONTHS_REPORT}
   FROM bill_rows b CROSS JOIN calendar c
  WHERE b.lease_id = $4::uuid
  ORDER BY 2 DESC`;
-export const B124_LEASE_MONTHS_SQL = `${B124_POPULATION_SQL}, mgt180_lease_stops AS (
+export const B124_LEASE_MONTHS_SQL = `${B124_LEASE_POPULATION_SQL}, mgt180_lease_stops AS (
   SELECT i.lease_id, date_trunc('month', i.period_start)::date AS month, min(i.currency::text) AS currency,
          count(DISTINCT i.currency)::int AS currency_count, min(i.due_date) AS due_date, e.property_today, e.lease_ended,
          (array_agg(i.status::text ORDER BY i.updated_at DESC, i.id DESC))[1] AS stop_kind,

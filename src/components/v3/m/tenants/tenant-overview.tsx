@@ -16,6 +16,7 @@ import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { brandV3OwnerStateCopy } from "../../../../i18n/lanes/brand-v3";
 import { phoneHistoryCopy } from "../../../../i18n/lanes/brand-v3-phone-history";
 import { phoneHistoryHref } from "./phone-history";
+import { mgt180PaymentHistoryHref } from "../leases/mgt180-rules";
 import { moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import type { OverviewReach, TenantOverview } from "../../../../server/b3-tenant-one";
@@ -120,7 +121,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
           })}</ul>}
         </>}
       </OverviewCard>}
-      {payments && <OverviewCard section="payments" action={<Action href="/m/payments">{c.paymentLink}</Action>}>
+      {payments && <OverviewCard section="payments" action={<Action href={mgt180PaymentHistoryHref(leases, current)}>{c.paymentLink}</Action>}>
         {payments.state === "unavailable" ? <SectionError id={id} /> : payments.months.length === 0 ? <p>{c.emptyPayments}</p> :
           <ul>{payments.months.map(month => {
             const label = month.status === "stopped" ? "—" : money[month.status];

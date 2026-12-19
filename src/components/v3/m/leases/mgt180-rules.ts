@@ -160,3 +160,11 @@ export function mgt180IsNavigation(error: unknown): boolean {
   const digest = typeof error === "object" && error !== null && "digest" in error ? String((error as { digest?: unknown }).digest) : "";
   return /^(NEXT_REDIRECT|NEXT_NOT_FOUND|NEXT_HTTP_ERROR_FALLBACK)/.test(digest);
 }
+
+/** AC4 entry point: the tenant page's 「查看繳款紀錄」 opens the tenant's current lease at 繳款, or their latest one
+ * (newest start; undated last). With no lease it keeps the money page. `current` is the tenant page's own rule. */
+export function mgt180PaymentHistoryHref(leases: readonly { id: string; startDate: string | null }[], current?: { id: string }) {
+  const latest = [...leases].sort((a, b) => (b.startDate ?? "").localeCompare(a.startDate ?? ""))[0];
+  const target = current ?? latest;
+  return target ? `/m/leases/${encodeURIComponent(target.id)}?tab=pay` : "/m/payments";
+}

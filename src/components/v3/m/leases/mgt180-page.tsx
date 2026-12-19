@@ -123,8 +123,10 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
     renewal: renewal.urgent && lease.endDate ? { date: lease.endDate } : null });
   const historyOn = manager && await recordHistoryEnabledForOrg(viewer.orgId).catch(() => false);
   const menu: React.ReactNode[] = [];
-  if (mgt180CanMessage({ status: lease.status, threadId: lease.threadId, anyJoined: !!joined && joined.size > 0, messagesSend: can(viewer, "messages.send") })) {
-    menu.push(<Link key="msg" href={lease.threadId ? `/m/messages/${encodeURIComponent(lease.threadId)}` : `/m/messages`} data-testid="mgt180-message">{mgt180MessageLabel}</Link>);
+  // AC1: 「傳訊息」 opens THIS lease's conversation. It is created by the lease's own writes (activation, signing), never by
+  // this read-only page (AC6), so without one the item is left out rather than opening the org-wide 訊息 list.
+  if (lease.threadId && mgt180CanMessage({ status: lease.status, threadId: lease.threadId, anyJoined: !!joined && joined.size > 0, messagesSend: can(viewer, "messages.send") })) {
+    menu.push(<Link key="msg" href={`/m/messages/${encodeURIComponent(lease.threadId)}`} data-testid="mgt180-message">{mgt180MessageLabel}</Link>);
   }
   if (historyOn) menu.push(<Link key="history" href={`/m/leases/${encodeURIComponent(id)}?${route.tab === "summary" ? "" : `tab=${route.tab}&`}history=1#lease-history`} data-testid="mgt180-history">{mgt169Copy("zh-TW").history}</Link>);
 

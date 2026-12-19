@@ -191,6 +191,20 @@ test("MGT-180-AC4 an ended lease's own bills carry 已退租 (lease_end_invoices
   assert.equal(off.months[0]?.leaseEnd, undefined, "MGT180_DB_ENDED flag OFF has no lease-end facts");
 });
 
+test("MGT-180-AC4 every bill of an ended lease: a fully paid month stays beside an outstanding one, flag ON and OFF", async () => {
+  const f = await fixture();
+  // Codex r3 HIGH: 收款's population keeps an ended lease only for months with a collectible or stopped bill (flag ON)
+  // and drops ended leases entirely (OFF). The lease page lists every bill of its lease.
+  await f.bill(f.earlier, firstOfMonth(-14), 100000, 100000);
+  for (const leaseEnd of [true, false]) {
+    const got = await bills()(f.staff.admin, f.earlier, { leaseEnd: async () => leaseEnd });
+    if (got.state !== "ready") return assert.fail(`MGT180_DB_ENDED_ALL ${leaseEnd} ${got.state}`);
+    assert.deepEqual(got.months.map(m => [m.leaseId, m.month]), [[f.earlier, firstOfMonth(-13).slice(0, 7)], [f.earlier, firstOfMonth(-14).slice(0, 7)]],
+      `MGT180_DB_ENDED_ALL both months, newest first (lease_end_invoices ${leaseEnd ? "ON" : "OFF"})`);
+    assert.equal(got.months[1].status, "paid", `MGT180_DB_ENDED_ALL paid month is 已繳 (${leaseEnd ? "ON" : "OFF"})`);
+  }
+});
+
 test("MGT-180-AC5 custom roles: tenants.contact, props.view and stmt.view are each enforced live", async () => {
   const f = await fixture();
   const previous = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;

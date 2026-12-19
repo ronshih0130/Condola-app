@@ -13,7 +13,7 @@ import { B124_LEASE_MONTHS_SQL, LEASE_MONTHS_SQL } from "../../../../server/b3-m
 import { withoutMgt180HostEdits } from "../../../../server/mgt180-reviewed-edits";
 import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
 import { MGT180_TABS, mgt180BillHref, mgt180BillOrder, mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mgt180LineOne, mgt180LineTwo,
-  mgt180Route, mgt180SigningAtTop, mgt180SigningLeadApplies, mgt180Tabs, mgt180TermsEdit, mgt180Title } from "./mgt180-rules";
+  mgt180PaymentHistoryHref, mgt180Route, mgt180SigningAtTop, mgt180SigningLeadApplies, mgt180Tabs, mgt180TermsEdit, mgt180Title } from "./mgt180-rules";
 import { Mgt180BillsCard, Mgt180Header, Mgt180LineOneText, Mgt180TenantsCard } from "./mgt180-view";
 import { mgt180OldRouteTarget } from "../../../../server/mgt180-old-routes";
 import { FlowError } from "../../../../server/errors";
@@ -413,4 +413,28 @@ test("MGT-180 r1 #8 custom role without pay.record: no 押金/退租結算 tabs 
   assert.ok(!tabs.includes("deposit") && !tabs.includes("settlement"), "MGT180_CUSTOM_PAY_RECORD tabs");
   assert.ok(tabs.includes("pay"), "MGT180_CUSTOM_PAY_RECORD pay tab");
   assert.doesNotMatch(html, /confirm=/, "MGT180_CUSTOM_PAY_RECORD no confirm link");
+});
+
+test("MGT-180-AC1 page 傳訊息: opens this lease's conversation; with none yet it is left out, never the org-wide 訊息 list", async () => {
+  // Codex r3: the menu linked a joined tenant without a conversation to /m/messages. The page is read only (AC6), so it
+  // cannot create the lease's conversation; the item shows only when there is one to open.
+  const noThread = await prerender(await page({ read: ready("admin"), cards: [] }, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: {} }));
+  assert.doesNotMatch(noThread, /mgt180-message|href="\/m\/messages"/, "MGT180_AC1_MESSAGE_NO_THREAD");
+  const withThread = await prerender(await page({ read: ready("admin", undefined, { threadId: "t1" }), cards: [] }, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: {} }));
+  assert.match(withThread, /data-testid="mgt180-message" href="\/m\/messages\/t1"/, "MGT180_AC1_MESSAGE_THREAD");
+});
+
+test("MGT-180-AC4 entry: the tenant page's 查看繳款紀錄 opens the current lease's 繳款, else the latest, else 收款", () => {
+  const leases = [{ id: "old", startDate: "2024-01-01" }, { id: "new", startDate: "2025-06-01" }, { id: "undated", startDate: null }];
+  assert.equal(mgt180PaymentHistoryHref(leases, { id: "old" }), "/m/leases/old?tab=pay", "MGT180_AC4_ENTRY_CURRENT");
+  assert.equal(mgt180PaymentHistoryHref(leases), "/m/leases/new?tab=pay", "MGT180_AC4_ENTRY_LATEST");
+  assert.equal(mgt180PaymentHistoryHref([]), "/m/payments", "MGT180_AC4_ENTRY_NONE");
+  assert.match(readFileSync("src/components/v3/m/tenants/tenant-overview.tsx", "utf8"),
+    /action=\{<Action href=\{mgt180PaymentHistoryHref\(leases, current\)\}>\{c\.paymentLink\}<\/Action>\}/, "MGT180_AC4_ENTRY_WIRED");
+});
+
+test("MGT-180-AC2 renewal tab drops the renewal page's own heading and lead (the lease header replaces them)", () => {
+  const css = readFileSync("public/brand/v3/lease-page.css", "utf8");
+  assert.match(css, /\.v3-lease-panel :is\([^)]*\.v3-rnw-crumb[^)]*\.v3-rnw-head[^)]*\) \{ display:none; \}/, "MGT180_AC2_RENEWAL_HEAD_HIDDEN");
+  assert.match(readFileSync("src/components/v3/m/renewal/screen.tsx", "utf8"), /<header className="v3-rnw-head" data-testid="renewal-lead">/, "MGT180_AC2_RENEWAL_HEAD_CLASS");
 });
