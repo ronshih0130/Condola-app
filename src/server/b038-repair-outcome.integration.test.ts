@@ -6,7 +6,7 @@ import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID } from "./ids";
-import { svc } from "./db";
+import { svc, svcOn } from "./db";
 import { resetAndSeed } from "./seed";
 import { REPAIR_TARGET_TIMEOUT_MS, runLineRepairPushes } from "./line/repair-push";
 
@@ -70,23 +70,15 @@ test("B038_NO_RECIPIENT_TRUE_OUTCOME", async () => {
   const id = await enqueueFixture(0,0);
   const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim($1,1,120)",[ORG_ID]))).rows[0];
   assert.equal(claim.notification_id,id);
-  // Raw client as service_role so PostgreSQL error codes reach the asserts (svc() maps them to errors.generic).
-  const complete = async (org: string, token: string, reason: string | null) => {
-    await db.query("BEGIN");
-    try {
-      await db.query("SET LOCAL ROLE service_role");
-      const result = await db.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient',$4)",[org,id,token,reason]);
-      await db.query("COMMIT");
-      return result;
-    } catch (error) { await db.query("ROLLBACK"); throw error; }
-  };
-  await assert.rejects(complete(ORG_ID,claim.token,null),{code:"22023"});
-  await assert.rejects(complete(ORG_ID,claim.token,"line_guard"),{code:"22023"});
-  await assert.rejects(complete(ORG2_ID,claim.token,"skipped_no_recipient"),{code:"42501"});
-  await assert.rejects(complete(ORG_ID,"0".repeat(64),"skipped_no_recipient"),{code:"42501"});
+  const complete = (org: string, token: string, reason: string | null) =>
+    svcOn(db,null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient',$4)",[org,id,token,reason]));
+  await assert.rejects(complete(ORG_ID,claim.token,null),{cause:{code:"22023"}});
+  await assert.rejects(complete(ORG_ID,claim.token,"line_guard"),{cause:{code:"22023"}});
+  await assert.rejects(complete(ORG2_ID,claim.token,"skipped_no_recipient"),{cause:{code:"42501"}});
+  await assert.rejects(complete(ORG_ID,"0".repeat(64),"skipped_no_recipient"),{cause:{code:"42501"}});
   await complete(ORG_ID,claim.token,"skipped_no_recipient");
   assert.deepEqual(await outcome(id),terminal);
-  await assert.rejects(complete(ORG_ID,claim.token,"skipped_no_recipient"),{code:"42501"});
+  await assert.rejects(complete(ORG_ID,claim.token,"skipped_no_recipient"),{cause:{code:"42501"}});
   await assertNoFallback(id);
 });
 
@@ -215,13 +207,20 @@ test("B038_UNDEFINED_TARGET_NO_RECIPIENT", async () => {
 });
 
 test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
-  for (const role of ["anon", "authenticated"]) {
-    await db.query("BEGIN");
-    try {
-      await db.query(`SET LOCAL ROLE ${role}`);
-      await assert.rejects(db.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID]),{code:"42501"});
-    } finally { await db.query("ROLLBACK"); }
-  }
+  const privileges = await db.query(`SELECT
+      has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+      has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
+      has_function_privilege('service_role', p.oid, 'EXECUTE') AS service
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'app' AND p.oid = 'app.b038_repair_claim_line(uuid,integer,integer,uuid[])'::regprocedure`);
+  assert.deepEqual(privileges.rows,[{anon:false,authenticated:false,service:true}]);
+  const completePrivileges = await db.query(`SELECT
+      has_function_privilege('service_role', p.oid, 'EXECUTE') AS service
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'app' AND p.oid = 'app.b038_repair_complete(uuid,uuid,text,text,text)'::regprocedure`);
+  assert.deepEqual(completePrivileges.rows,[{service:true}]);
   const id = await enqueueFixture(0,0);
   const rows = await svc(null,async c => {
     await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG2_ID]);
@@ -231,11 +230,7 @@ test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
   assert.deepEqual(await outcome(id),{state:"queued",outcome:null,reason:null,completed:false,released:true});
   const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID]))).rows[0];
   assert.equal(claim.notification_id,id);
-  await db.query("BEGIN");
-  try {
-    await db.query("SET LOCAL ROLE service_role");
-    await assert.rejects(db.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG2_ID,id,claim.token]),{code:"42501"});
-  } finally { await db.query("ROLLBACK"); }
+  await assert.rejects(svcOn(db,null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG2_ID,id,claim.token])),{cause:{code:"42501"}});
   assert.deepEqual(await outcome(id),{state:"claimed",outcome:null,reason:null,completed:false,released:false});
   await svc(null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG_ID,id,claim.token]));
   assert.deepEqual(await outcome(id),terminal);
