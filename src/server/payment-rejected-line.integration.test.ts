@@ -70,7 +70,7 @@ for (const result of ["rejected", "confirmed"] as const) {
   {bound:true,locale:"en",coBound:false},
   {bound:false,locale:"en",coBound:false},
   {bound:true,locale:"zh-TW",coBound:true},
- ]) test(`TEN-53 payment ${result}${locale==="en"?" (en)":""}: ${bound ? "one payer LINE" : locale==="en" ? (result==="confirmed" ? "B-120 withheld, legacy Email fallback (PLT-55-AC2)" : "withheld, no LINE or Email") : "one fallback Email"}, one bell, no ${coBound?"LINE-bound ":""}co-tenant delivery`, async () => {
+ ]) test(`TEN-53 payment ${result}${locale==="en"?" (en)":""}: ${bound ? "one payer LINE" : locale==="en" ? "withheld, no LINE or Email" : "one fallback Email"}, one bell, no ${coBound?"LINE-bound ":""}co-tenant delivery`, async () => {
   for (const key of ["payment_results_v2", "notification_events_v2", "line_rent_push"]) await flag(key);
   await db.query("UPDATE contacts SET locale=$2 WHERE id=$1",[contact,locale]);
   if (!bound) await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,contact]);
@@ -115,12 +115,7 @@ for (const result of ["rejected", "confirmed"] as const) {
   }
   const pushes = line.calls.filter(c=>c.method==="push");
   assert.equal(pushes.length,bound?1:0);
-  // PLT-55-AC2: no LINE but an email goes by Email. EN has no B-120 Email copy, so B-120 withholds
-  // and the legacy B-028 confirmation Email is the fallback (same as b120-handoff.integration.test.ts 'en').
-  // A quiet rejection has no legacy producer, so EN rejected stays bell-only.
-  const legacyFallback = !bound && locale==="en" && result==="confirmed";
-  assert.equal(email.captures.length,bound||(locale==="en"&&!legacyFallback)?0:1);
-  if (legacyFallback) assert.equal(email.captures[0].sourceKind,"b028_event");
+  assert.equal(email.captures.length,bound||locale==="en"?0:1);
   if (!bound && locale==="en") {
    assert.deepEqual((await db.query(`SELECT d.status,d.email_attempt_id FROM app.b120_handoff_deliveries d
     JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
