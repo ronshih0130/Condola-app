@@ -161,9 +161,9 @@ stop_postgres() {
     local ctl status
     matches_postmaster "$PGDATA" || return 0
     for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
-        /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-        /usr/local/opt/postgresql@16/bin/pg_ctl \
-        /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+        /opt/homebrew/opt/postgresql@17/bin/pg_ctl \
+        /usr/local/opt/postgresql@17/bin/pg_ctl \
+        /Applications/Postgres.app/Contents/Versions/17/bin/pg_ctl \
         "$(command -v pg_ctl || true)"; do
         if [ -n "$ctl" ] && [ -x "$ctl" ]; then
             matches_postmaster "$PGDATA" || return 0

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Integrator harness; no installs and no existing DB or temp tree is reused.
-# Example: RUNNER_TEMP="$(mktemp -d /tmp/condola-rls.XXXXXX)" RLS_SHARDS=3 PG_BIN=/path/to/pg16/bin bash scripts/ci-rls-shards-local.sh
+# Example: RUNNER_TEMP="$(mktemp -d /tmp/condola-rls.XXXXXX)" RLS_SHARDS=3 PG_BIN=/path/to/pg17/bin bash scripts/ci-rls-shards-local.sh
 set -euo pipefail
 # Local runs use their own ports (default 45432..) so they never collide with a
 # CI job's disposable cluster on 25432 on this same Mac.
@@ -39,8 +39,8 @@ export RLS_SHARDS CONDOLA_RLS_DISPOSABLE=YES DEMO_MODE=true
 if [ -n "${PG_BIN:-}" ]; then export PATH="$PG_BIN:$PATH"; fi
 version="$(initdb --version)"
 case "$version" in
-    *" 16."*) ;;
-    *) die 'PostgreSQL 16 required on PATH (or PG_BIN)' ;;
+    *" 17."*) ;;
+    *) die 'PostgreSQL 17 required on PATH (or PG_BIN)' ;;
 esac
 for ((k=0; k<RLS_SHARDS; k++)); do
     port_free "$((RLS_PORT_BASE+k))" || die "Port $((RLS_PORT_BASE+k)) is occupied"

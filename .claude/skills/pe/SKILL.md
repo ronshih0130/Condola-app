@@ -25,7 +25,7 @@ Reserve that file before removing 房客 and adding missing terms; check false p
 Run copy:check; never hardcode Taiwan data/timezone/currency; operational timestamps include offset and PT.
 Mac uses only scripts/secrets-run.sh staging -- <cmd>; never print values, write plaintext into the repo or copy prod/ID-doc/backup keys.
 Commit candidate; run scripts/gate.sh <exact-SHA> from a clean pinned checkout.
-RLS needs disposable PostgreSQL 16, DATABASE_URL and CONDOLA_RLS_DISPOSABLE=YES; smoke waivers are not release evidence.
+RLS needs disposable PostgreSQL 17, DATABASE_URL and CONDOLA_RLS_DISPOSABLE=YES; smoke waivers are not release evidence.
 Release gate: scripts/gate.sh --release <SHA>, including build, Worker and relevant browser checks; preserve failures/limits.
 Class A requires a fresh independent Codex verdict; Claude B QA supplements that required verdict.
 Class B requires Codex draft, independent QA and CEO GO naming exact SHA/slot.
