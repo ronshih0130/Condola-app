@@ -45,15 +45,21 @@ test("F14 a LINE send for a kind outside the first-release allowlist is refused 
 });
 
 test("F14 explicit approved kind/persona pairs pass and all other kinds fail closed", async () => {
-  const { FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent } = await import("./line/first-release-events");
+  const { FIRST_RELEASE_LINE_EVENTS, DISABLED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent } = await import("./line/first-release-events");
   const approved = {
     rent_due: "tenant", rent_overdue: "tenant", payment_confirmed: "tenant", payment_rejected: "tenant",
     ticket_status: "tenant", visit_proposed: "tenant", visit_agreed_in_slots: "tenant", visit_agreed: "tenant",
     dispatch_assigned: "vendor", dispatch_rescheduled: "vendor", dispatch_cancelled: "vendor",
     vendor_time_confirmed: "vendor", vendor_acceptance_recorded: "vendor", vendor_case_reopened: "vendor",
-    owner_receipt_confirmation_requested: "owner", owner_receipt_confirmation_reminder: "owner",
   };
   assert.deepEqual(FIRST_RELEASE_LINE_EVENTS, approved);
+  assert.deepEqual(DISABLED_FIRST_RELEASE_LINE_EVENTS, {
+    owner_receipt_confirmation_requested: "owner", owner_receipt_confirmation_reminder: "owner",
+  });
+  for (const kind of Object.keys(DISABLED_FIRST_RELEASE_LINE_EVENTS)) {
+    assert.equal(Object.hasOwn(FIRST_RELEASE_LINE_EVENTS, kind), false);
+    assert.equal(isFirstReleaseLineEvent(kind, "owner"), false);
+  }
   for (const [kind, persona] of Object.entries(approved)) {
     assert.equal(isFirstReleaseLineEvent(kind, persona), true);
     assert.equal(isFirstReleaseLineEvent(kind, "staff"), false);
@@ -102,11 +108,13 @@ for (const route of ["direct", "legacy runner", "v3 runner"]) test(`F14 ${route}
 });
 
 test("F14 repair worker closes older pending owner events and refuses an unlisted claim before resolution", async () => {
-  let claimed = false, oldPending = true, suppressed = 0;
+  let claimed = false, oldPending = true, suppressed = 0, sweeps = 0, expirySweeps = 0;
   const query = async (sql: string) => {
     if (sql.includes("b038_repair_enqueue")) return rows([{ n: 2 }]);
-    if (sql.includes("f14_suppress_expiring_pushes")) return rows();
+    if (sql.includes("set_config")) return rows();
+    if (sql.includes("f14_suppress_expiring_pushes")) { expirySweeps++; return rows(); }
     if (sql.includes("f14_suppress_repair_queue")) {
+      sweeps++;
       if (!oldPending) return rows();
       oldPending = false;
       return rows([{ notification_id: "old" }]);
@@ -123,12 +131,15 @@ test("F14 repair worker closes older pending owner events and refuses an unliste
   const result = await mod.runLineRepairPushes("org", { env, transport: pushTransport, resolveTarget: forbidden });
   assert.deepEqual(result.results.map(row => row.status), ["suppressed", "suppressed"]);
   assert.equal(suppressed, 1);
+  assert.equal(sweeps, 1, "F14 repair suppression scan repeated inside the claim loop");
+  assert.equal(expirySweeps, 1);
 });
 
 test("F14 handoff worker closes handover and owner approval without rendering or Email fallback", async () => {
   const suppressed: unknown[] = [];
   let pending = true;
   const query = async (sql: string, params?: unknown[]) => {
+    if (sql.includes("set_config") || sql.includes("f14_suppress_expiring_pushes")) return rows();
     if (sql.includes("f14_suppress_handoff_queue")) return rows();
     if (sql.includes("f14_b120_pending")) {
       if (!pending) return rows();
@@ -166,28 +177,27 @@ test("F14 vendor dispatch worker suppresses the source kind before selecting cha
   assert.equal(suppressed, 1);
 });
 
-test("F14 webhook records a fresh message once and suppresses unapproved replies including replay", async t => {
+test("B-039 AC16 fresh user-initiated replies are sent once including replay protection", async () => {
   const { createHmac } = await import("node:crypto");
-  let fresh = true;
-  const query = async (sql: string) => {
+  const seen = new Set<unknown>();
+  const query = async (sql: string, params?: unknown[]) => {
     if (sql.includes("FROM public.line_channels")) return rows([{ messaging_channel_secret_ref: "fixture", line_provider_id: "provider" }]);
     if (sql.includes("b033_selected_channel")) return rows([{ id: channel }]);
-    if (sql.includes("b033_webhook_record")) { const applied = fresh; fresh = false; return rows([{ applied }]); }
+    if (sql.includes("b033_webhook_record")) { const id = params?.[1], applied = !seen.has(id); seen.add(id); return rows([{ applied }]); }
     assert.fail("F14 unexpected webhook query");
   };
   const channel = ["00000000", "0000", "4000", "8000", "000000000001"].join("-");
   const org = ["00000000", "0000", "4000", "8000", "000000000002"].join("-");
   const mod = load<typeof import("./line/webhook")>("line/webhook", workerMocks(query));
-  const logger = t.mock.method(console, "info", () => undefined);
+  let replies = 0;
   const post = mod.createWebhookPost({ env, resolveSecret: async () => ({ secret: "fixture", identityPepper: "fixture", destination: "bot" }),
-    transport: { reply: forbidden }, replyMessages: () => [{ type: "text", text: "local" }] });
-  const body = JSON.stringify({ destination: "bot", events: [{ webhookEventId: "event", type: "message", timestamp: 1, replyToken: "fixture" }] });
+    transport: { reply: async () => { replies++; return { status: "accepted" }; } }, replyMessages: () => [{ type: "text", text: "local" }] });
+  const body = JSON.stringify({ destination: "bot", events: ["message", "postback", "follow"].map(type => ({ webhookEventId: type, type, timestamp: 1, replyToken: type })) });
   const request = () => new Request(`https://local.invalid/?org=${org}&channel=${channel}`, { method: "POST", body,
     headers: { "x-line-signature": createHmac("sha256", "fixture").update(body).digest("base64") } });
   assert.equal((await post(request())).status, 200);
   assert.equal((await post(request())).status, 200);
-  assert.equal(logger.mock.callCount(), 1);
-  assert.deepEqual(logger.mock.calls[0].arguments, ["first_release_event_denied"]);
+  assert.equal(replies, 2, "B-039 AC16 Reply API must remain available and deduplicate replay");
 });
 
 test("F14 generic LINE adapter claim is terminal without an adapter call", async () => {
@@ -210,7 +220,7 @@ test("F14 generic LINE adapter claim is terminal without an adapter call", async
 
 /** Detect the transport methods by their declarations as well as lexical receivers.
  * This catches renamed Pick<LineTransport, ...> parameters and bound method calls. */
-test("F14 source scan every LINE transport call is dominated by the central allowlist", () => {
+test("F14 source scan every LINE push is gated and Reply API is restricted to webhook", () => {
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
   const files = [...walk("src"), ...walk("scripts")].filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file));
@@ -262,9 +272,12 @@ test("F14 source scan every LINE transport call is dominated by the central allo
           || /(?:^|\.)transport\.(?:push|reply)$/.test(expression.getText());
         if (transportCall) {
           transports.push(`${file}#${expression.getText()}`);
-          const condition = file.endsWith("/quota.ts") ? '!isFirstReleaseLineEvent(eventKind, req.persona)'
-            : file.endsWith("/webhook.ts") ? '!isFirstReleaseLineEvent(e.type, "webhook")' : "";
-          assert.ok(condition && guarded(node, condition), `F14 unguarded LINE transport call in ${file}`);
+          if (method === "reply" || expression.getText().endsWith(".reply")) {
+            assert.equal(file, "src/server/line/webhook.ts", "B-039 AC16 Reply API outside the webhook");
+          } else {
+            assert.ok(file.endsWith("/quota.ts") && guarded(node, '!isFirstReleaseLineEvent(eventKind, req.persona)'),
+              `F14 unguarded LINE push in ${file}`);
+          }
         }
         if (declaredAt?.endsWith("/src/server/notification-delivery.ts") && method === "deliver"
           || expression.getText() === "adapter.deliver") {
@@ -309,10 +322,12 @@ test("F14 an approved persisted tenant repair event still goes through quota and
 test("F14 expiry maintenance suppresses disallowed reservations before any LINE fallback", async () => {
   const operations: string[] = [];
   const query = async (sql: string, params?: unknown[]) => {
+    if (sql.includes("set_config")) return rows();
     if (sql.includes("f14_suppress_expiring_pushes")) {
       const policy = JSON.parse(String(params?.[1]));
       assert.equal(policy.ticket_status, "tenant");
       assert.equal(Object.hasOwn(policy, "approval_requested"), false);
+      assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_requested"), false);
       operations.push("policy"); return rows();
     }
     if (sql.includes("b033_push_expire")) { operations.push("expire"); return rows([{ expired: 0 }]); }
@@ -340,4 +355,50 @@ for (const source of ["b120_handoff", "line_notification"]) test(`F14 queued ${s
   assert.equal(await mod.runDeliveryAttempts("org", { channel: "email", deliver: forbidden }, 2, { env }), 1);
   assert.equal(await mod.runDeliveryAttempts("org", { channel: "email", deliver: forbidden }, 2, { env }), 0);
   assert.equal(suppressed, 1);
+});
+
+test("F14 legacy in-app-only event cannot reach Email after handoff suppression", async () => {
+  let calls = 0, suppressed = 0;
+  const query = async (sql: string) => {
+    if (sql.includes("set_config")) return rows();
+    if (sql.includes("b028_delivery_claim")) return rows([{ attempt_id: "attempt", token: "fixture",
+      source_kind: "b028_event", source_id: "event", recipient_key: "owner:contact", attempt: 1 }]);
+    if (sql.includes("f14_email_fallback_scope")) return rows([{ kind: "repair_approval_requested", personas: ["owner"] }]);
+    // B-120 no longer owns the Email once its delivery was suppressed.
+    if (sql.includes("b120_legacy_email_allowed")) return rows([{ ok: true }]);
+    if (sql.includes("f14_suppress_delivery_attempt")) { suppressed++; return rows(); }
+    return rows();
+  };
+  const mod = load<typeof import("./notification-delivery")>("notification-delivery", {
+    ...workerMocks(query),
+    "./line/config": { readLineConfig: () => ({ platformEnabled: false }) },
+    "./b129-invitation-mail": { prepareInvitationMail: async () => ({ state: "not_applicable" }) },
+  });
+  await mod.runDeliveryAttempts("org", { channel: "email", deliver: async () => { calls++; return { result: "captured" }; } }, 1, { env });
+  assert.equal(calls, 0, "F14 in-app-only legacy event reached Email adapter");
+  assert.equal(suppressed, 1);
+});
+
+test("F14 suppression SQL batches are bounded and legacy expiry filters the overflow", () => {
+  const sql = readFileSync("supabase/migrations/20261231213000_f14_line_event_allowlist.sql", "utf8");
+  const body = (name: string) => {
+    const definition = sql.split(`FUNCTION app.${name}(`)[1];
+    assert.ok(definition, name);
+    return definition.split("AS $$")[1].split("END $$;")[0];
+  };
+  for (const [name, alias] of [
+    ["f14_suppress_expiring_pushes", "z"],
+    ["f14_suppress_repair_queue", "p"],
+    ["f14_suppress_handoff_queue", "d"],
+  ]) {
+    const loop = body(name);
+    assert.match(loop, new RegExp(`LIMIT 25 FOR UPDATE OF ${alias} SKIP LOCKED LOOP`),
+      "F14 suppression batch has no bounded SKIP LOCKED selection");
+    assert.match(loop, /pg_try_advisory_xact_lock/);
+  }
+  for (const name of ["b033_push_expire", "b038_repair_claim", "b120_expire"]) {
+    const loop = body(name);
+    assert.match(loop, /app\.f14_reservation_allowed\([\s\S]*?current_setting\('app\.f14_line_events',true\)[\s\S]*?LIMIT \d+ FOR UPDATE/,
+      "F14 legacy expiry can still select denied rows awaiting suppression");
+  }
 });

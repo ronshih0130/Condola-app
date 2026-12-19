@@ -4,7 +4,7 @@ import { svc } from "../db";
 import { lineRepairLocale, lineRepairMessage, type LineRepairKind } from "@/i18n/line-repair-push";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush, LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
-import { FIRST_RELEASE_LINE_DENIED, FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim } from "./first-release-events";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 import type { LineTransport } from "./transport";
 
 export type RepairPersona = "tenant" | "owner";
@@ -70,23 +70,25 @@ export async function runLineRepairPushes(orgId: string, options: {
     enqueued = await svc(null, async c => (await c.query<{ n: number }>(
       "SELECT app.b038_repair_enqueue($1) AS n", [orgId])).rows[0].n);
   } catch { results.push({ notificationId: "", status: "enqueue_error" }); }
+  // Drain one bounded denial batch per run in its own transaction. Claim and
+  // expiry predicates independently exclude denied rows, even on contention.
+  try {
+    const suppressed = await svc(null, async c => (await c.query<{ notification_id: string }>(
+      "SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)", [orgId, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+    for (const row of suppressed) results.push({ notificationId: row.notification_id, status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED });
+    await svc(null, c => suppressFirstReleaseLineExpiry(c, orgId));
+  } catch { results.push({ notificationId: "", status: "claim_error" }); }
   const limit = Math.max(1, Math.min(options.limit ?? 25, 100)), handled: string[] = [];
   for (let i = 0; i < limit; i++) {
     // Rows handled this run are excluded, so a requeued row never starves later rows.
     // Per-row failures are isolated in SQL; an unexpected claim failure ends this run only.
     let claim: Claim | undefined;
     try {
-      // The claim gateway can expire an old row to Email without returning it.
-      // Close denied rows in the same transaction before it claims or expires.
-      const decision = await svc(null, async c => {
-        const suppressed = (await c.query<{ notification_id: string }>(
-          "SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)", [orgId, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows;
-        const claim = (await c.query<Claim>("SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])",
+      claim = await svc(null, async c => {
+        await bindFirstReleaseLinePolicy(c);
+        return (await c.query<Claim>("SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])",
           [orgId, REPAIR_PUSH_CLAIM_TTL_SECONDS, handled])).rows[0];
-        return { suppressed, claim };
       });
-      for (const row of decision.suppressed) results.push({ notificationId: row.notification_id, status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED });
-      claim = decision.claim;
     } catch { results.push({ notificationId: "", status: "claim_error" }); break; }
     if (!claim) break;
     handled.push(claim.notification_id);

@@ -442,14 +442,38 @@ for(const lineOn of [true,false]) test(`PLT-55 B1/S4: real payment_confirmed, LI
  assert.equal((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1",[old[0].id])).rows[0].failure_code,'b120_policy_denied');
 });
 
-test('F14 above-threshold repair approval closes the handoff claim without LINE or fallback Email',async()=>{
- const source=await approvalFixture();const results=await run(false);
- assert.ok(results.some(r=>r.status==='suppressed'));
- await run(true);
- const delivery=(await db.query(`SELECT d.status,d.reason,d.email_attempt_id FROM app.b120_handoff_deliveries d
+for (const legacyFirst of [true,false]) test(`F14 authorized repair approval stays in-app in both worker orders (legacy first=${legacyFirst})`,async()=>{
+ const source=await approvalFixture();
+ const handoff=(await db.query(`SELECT d.claim_id,r.id recipient_id,app.b120_authorized(e.org_id,r.id,true) authorized,
+   app.b120_deliverable(e.org_id,r.id,true) deliverable FROM app.b120_handoff_deliveries d
    JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
    WHERE e.org_id=$1 AND e.source_id=$2`,[ORG_ID,source.version])).rows;
+ assert.equal(handoff.length,1);
+ assert.equal(handoff[0].authorized,true);
+ assert.equal(handoff[0].deliverable,true);
+ const legacy=(await db.query(`SELECT a.id FROM app.b028_delivery_attempts a
+   JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+   JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
+   WHERE a.org_id=$1 AND a.source_kind='b028_event' AND e.source_row_id=$2 AND r.contact_id=$3`,
+   [ORG_ID,source.version,source.owner.owner_contact_id])).rows;
+ assert.equal(legacy.length,1,"the independent B028 producer must have queued Email");
+ assert.equal((await db.query("SELECT app.b120_legacy_email_allowed($1,$2,true) ok",[ORG_ID,legacy[0].id])).rows[0].ok,false);
+ const email=createCaptureAdapter('email'),line=createCapturedLineTransport({mode:'accepted'});
+ if(legacyFirst) await runDeliveryAttempts(ORG_ID,email,100,{env});
+ const results=await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient:async()=>null,env});
+ assert.ok(results.some(r=>r.claimId===handoff[0].claim_id && r.status==='suppressed'));
+ // Reproduce the ownership predicate reopening after B-120 suppression.
+ assert.equal((await db.query("SELECT app.b120_legacy_email_allowed($1,$2,true) ok",[ORG_ID,legacy[0].id])).rows[0].ok,true);
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient:async()=>null,env});
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(line.calls.length,0);
+ assert.equal(email.captures.length,0,"F14 in-app-only legacy event reached Email adapter");
+ assert.deepEqual((await db.query("SELECT status,failure_code,attempt FROM app.b028_delivery_attempts WHERE id=$1",[legacy[0].id])).rows,
+   [{status:'failed',failure_code:'first_release_event_denied',attempt:1}]);
+ const delivery=(await db.query("SELECT status,reason,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND claim_id=$2",
+   [ORG_ID,handoff[0].claim_id])).rows;
  assert.deepEqual(delivery,[{status:'suppressed',reason:'first_release_event_denied',email_attempt_id:null}]);
 });
 

@@ -8,7 +8,7 @@ import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
 import { svc } from "./db";
 import { readLineConfig } from "./line/config";
-import { isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
+import { bindFirstReleaseLinePolicy, isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
 
 export type DeliveryChannel = "email" | "line";
 export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown";
@@ -101,20 +101,27 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
   // prevents unrelated Email claims. Log only a classified SQLSTATE, never DB text.
   if (adapter.channel === "email" && readLineConfig().platformEnabled) {
     let maintenanceCode: string | undefined;
+    // Each pass gets a separate bounded transaction so expiry contention cannot
+    // undo a committed suppression batch. Both passes fail closed independently.
+    const maintenance = <T>(fn: (client: Client) => Promise<T>) => deliverySvc(orgId, async client => {
+      try {
+        await client.query("SET LOCAL statement_timeout='750ms'");
+        if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+        return await fn(client);
+      } catch (error) {
+        maintenanceCode = (error as { code?: string })?.code;
+        throw error;
+      }
+    });
     try {
-      await deliverySvc(orgId, async client => {
-        try {
-          await client.query("SET LOCAL statement_timeout='750ms'");
-          if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
-          const installed = (await client.query("SELECT to_regprocedure('app.b033_push_expire(uuid)') IS NOT NULL AS installed")).rows[0].installed;
-          if (installed) {
-            await suppressFirstReleaseLineExpiry(client, orgId);
-            await client.query("SELECT app.b033_push_expire($1)", [orgId]);
-          }
-        } catch (error) {
-          maintenanceCode = (error as { code?: string })?.code;
-          throw error;
-        }
+      const installed = await maintenance(async client => {
+        const installed = (await client.query("SELECT to_regprocedure('app.b033_push_expire(uuid)') IS NOT NULL AS installed")).rows[0].installed;
+        if (installed) await suppressFirstReleaseLineExpiry(client, orgId);
+        return installed;
+      });
+      if (installed) await maintenance(async client => {
+        await bindFirstReleaseLinePolicy(client);
+        await client.query("SELECT app.b033_push_expire($1)", [orgId]);
       });
     } catch (error) {
       const code = maintenanceCode ?? (error as { code?: string })?.code;
@@ -136,13 +143,16 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       processed++;
       continue;
     }
-    if (adapter.channel === "email" && ["line_notification", "b120_handoff"].includes(claim.source_kind)) {
-      // A fallback queued before F14 must obey the original event's LINE scope
-      // before rendering or crossing the provider-start fence. Staff Email is independent.
+    if (adapter.channel === "email" && ["line_notification", "b120_handoff", "b028_event"].includes(claim.source_kind)) {
+      // Check the persisted event and recipient before B-120's ownership gate:
+      // suppressing its delivery must not restore an in-app-only legacy Email.
+      // Staff handoff and transactional invitation Email retain their own admission.
       const scope = await deliverySvc(orgId, async c => (await c.query<{ kind: string; personas: string[] }>(
         "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0]);
-      const staffEmail = claim.source_kind === "b120_handoff" && scope?.personas?.includes("staff");
-      if (!staffEmail && !scope?.personas?.some(persona => isFirstReleaseLineEvent(scope.kind, persona))) {
+      const staffEmail = claim.source_kind !== "line_notification" && scope?.personas?.includes("staff");
+      const invitationEmail = claim.source_kind === "b028_event" && scope?.kind === "invite_issued"
+        && scope.personas.some(persona => persona === "tenant" || persona === "owner");
+      if (!staffEmail && !invitationEmail && !scope?.personas?.some(persona => isFirstReleaseLineEvent(scope.kind, persona))) {
         await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
         processed++;
         continue;

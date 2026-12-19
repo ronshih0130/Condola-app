@@ -1,10 +1,16 @@
 // F14 / Round 53 AC14. Disposable clone only; no real transport or provider credentials.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { svc } from "./db";
+import { resetAndSeed } from "./seed";
+import { ORG_ID, USERS } from "./ids";
+import { submitEstimate } from "./repair-approval";
+import { buildStoredConsent } from "./consent";
+import type { Session } from "./types";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { dispatchLinePush, expireLinePushes } from "./line/quota";
 import { runLineRepairPushes } from "./line/repair-push";
 import { runHandoffPushes } from "./line/handoff-pushes";
@@ -15,16 +21,19 @@ const FIRST_RELEASE_LINE_DENIED = "first_release_event_denied";
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 let org: string, contact: string, channel: string;
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
+const originalFetch = globalThis.fetch;
+let networkCalls = 0;
 
-async function flag(key: string) {
+async function flag(key: string, targetOrg = org) {
   await db.query(`INSERT INTO public.platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)))
-    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [key, org]);
-  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [org, key]);
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [key, targetOrg]);
+  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [targetOrg, key]);
 }
 test.before(async () => {
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: clone.url });
   await db.connect();
+  globalThis.fetch = async () => { networkCalls++; throw new Error("F14 forbids real HTTP in integration fixtures"); };
   org = (await db.query("INSERT INTO public.organizations(name,country_code,default_currency) VALUES('F14 local','TW','TWD') RETURNING id")).rows[0].id;
   for (const key of ["line_platform", "line_push", "notification_delivery_v2"]) await flag(key);
   contact = (await db.query("INSERT INTO public.contacts(org_id,is_tenant,display_name) VALUES($1,true,'F14 local') RETURNING id", [org])).rows[0].id;
@@ -33,7 +42,10 @@ test.before(async () => {
     [org, randomUUID()])).rows[0].id;
   await db.query("UPDATE public.organizations SET line_channel_id=$2 WHERE id=$1", [org, channel]);
 });
-test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
+test.after(async () => {
+  globalThis.fetch = originalFetch;
+  try { assert.equal(networkCalls, 0); } finally { try { await db?.end(); } finally { await clone?.cleanup(); } }
+});
 
 test("F14 a LINE send for a kind outside the first-release allowlist is refused and durably suppressed once", async () => {
   const notification = (await db.query(`INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale)
@@ -74,7 +86,8 @@ test("F14 generic LINE attempt becomes terminal with one suppression event and n
 test("F14 suppression gateways are service-only and use a pinned search path", async () => {
   for (const signature of ["app.f14_suppress_line_claim(uuid,uuid,uuid)", "app.f14_suppress_repair_queue(uuid,jsonb)",
     "app.f14_suppress_handoff_queue(uuid,boolean,jsonb)", "app.f14_suppress_expiring_pushes(uuid,jsonb)",
-    "app.f14_b120_pending(uuid,boolean,integer)", "app.f14_email_fallback_scope(uuid,uuid,text)", "app.f14_suppress_delivery_attempt(uuid,uuid,text)"]) {
+    "app.f14_b120_pending(uuid,boolean,integer)", "app.f14_email_fallback_scope(uuid,uuid,text)", "app.f14_suppress_delivery_attempt(uuid,uuid,text)",
+    "app.b033_push_expire(uuid)", "app.b038_repair_claim(uuid,integer,integer,uuid[])", "app.b120_expire(uuid,boolean)"]) {
     const result = (await db.query(`SELECT has_function_privilege('anon',$1,'EXECUTE') anon,
       has_function_privilege('authenticated',$1,'EXECUTE') authenticated,
       has_function_privilege('service_role',$1,'EXECUTE') service,prosecdef,
@@ -85,6 +98,10 @@ test("F14 suppression gateways are service-only and use a pinned search path", a
     assert.equal(result.prosecdef, true);
     assert.ok(result.proconfig.includes("search_path=pg_catalog, pg_temp"));
   }
+  const privatePredicate = (await db.query(`SELECT has_function_privilege('service_role','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') service,
+    has_function_privilege('anon','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') anon,
+    has_function_privilege('authenticated','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') authenticated`)).rows[0];
+  assert.deepEqual(privatePredicate, { service: false, anon: false, authenticated: false });
 });
 
 test("F14 aged B038 approval is closed before the SQL claim's Email expiry path", async () => {
@@ -129,7 +146,7 @@ test("F14 older uncertain reservation cannot create a LINE-triggered Email fallb
 test("F14 earlier LINE fallback Email is terminally suppressed before adapter delivery", async () => {
   const notice = (await db.query(`INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale)
     VALUES($1,$2,'handover_published','fixture','en') RETURNING id`, [org, contact])).rows[0].id;
-  const attempt = await enqueueDelivery(org, "line_notification", notice, "contact:fixture", "email");
+  const attempt = await enqueueDelivery(org, "line_notification", notice, `contact:${contact}`, "email");
   const transport = createCaptureAdapter("email");
   assert.equal(await runDeliveryAttempts(org, transport, 10, { env }), 1);
   assert.equal(await runDeliveryAttempts(org, transport, 10, { env }), 0);
@@ -138,32 +155,241 @@ test("F14 earlier LINE fallback Email is terminally suppressed before adapter de
     [{ status: "failed", attempt: 1, failure_code: FIRST_RELEASE_LINE_DENIED }]);
 });
 
-test("F14 B120 owner claim suppresses even when its notification has not been rendered", async () => {
-  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [org]);
-  await flag("handoff_notifications_v3");
-  const owner = (await db.query("INSERT INTO public.contacts(org_id,is_owner,display_name) VALUES($1,true,'F14 owner') RETURNING id", [org])).rows[0].id;
-  const property = (await db.query("INSERT INTO public.properties(org_id,name,country_code,currency,timezone) VALUES($1,'F14 local','TW','TWD','Asia/Taipei') RETURNING id", [org])).rows[0].id;
-  const ticket = (await db.query(`INSERT INTO public.maintenance_tickets(org_id,ticket_number,property_id,category,priority,status,title,cost_bearer)
-    VALUES($1,9001,$2,'plumbing','normal','open','F14 local','undecided') RETURNING id`, [org, property])).rows[0].id;
-  const event = (await db.query(`INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,ticket_id)
-    VALUES($1,'repair_approval_requested','b013_estimate_versions',$2,$3) RETURNING id`, [org, randomUUID(), ticket])).rows[0].id;
-  const recipient = (await db.query(`INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,preference_key)
-    VALUES($1,$2,'owner',$3,'handoff_action') RETURNING id`, [org, event, owner])).rows[0].id;
-  const claim = (await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2) RETURNING claim_id", [org, recipient])).rows[0].claim_id;
-  const transport = createCapturedLineTransport({ mode: "accepted" });
-  const deps = { env: { ...env, BRAND_V2: "true" }, transport, resolveRecipient: async () => { assert.fail("F14 resolver reached for a handoff denial"); } };
-  assert.deepEqual((await runHandoffPushes(org, deps)).map(row => row.status), ["suppressed"]);
-  assert.deepEqual(await runHandoffPushes(org, deps), []);
-  assert.equal(transport.calls.length, 0);
-  assert.deepEqual((await db.query("SELECT status,reason,notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND claim_id=$2", [org, claim])).rows,
-    [{ status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED, notification_id: null, email_attempt_id: null }]);
-  // Simulate an older queued fallback of the same occurrence, before F14 existed.
-  const attempt = await enqueueDelivery(org, "b120_handoff", recipient, "handoff:fixture", "email");
-  await db.query("UPDATE app.b120_handoff_deliveries SET status='email',email_attempt_id=$3,reason='line_unavailable' WHERE org_id=$1 AND claim_id=$2", [org, claim, attempt]);
+async function makeRepairDenial(targetOrg: string, owner: string) {
+  const notification = (await db.query(`INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale,payload)
+    VALUES($1,$2,'b038_repair','line_repair.approval_requested','en','{"kind":"approval_requested"}') RETURNING id`,
+    [targetOrg, owner])).rows[0].id as string;
+  const claim = (await db.query(`INSERT INTO app.b038_repair_pushes(notification_id,org_id,source_kind,source_id,ticket_id,version_id,persona,recipient_contact_id,created_at)
+    VALUES($1,$2,'approval_requested',$3,$4,$5,'owner',$6,now()-interval '10 minutes') RETURNING claim_id`,
+    [notification, targetOrg, randomUUID(), randomUUID(), randomUUID(), owner])).rows[0].claim_id as string;
+  return { notification, claim };
+}
+
+test("F14 suppression rejects cross-org claim/notification swaps and same-org wrong recipient", async () => {
+  const otherOrg = (await db.query("INSERT INTO public.organizations(name,country_code,default_currency) VALUES('F14 foreign','TW','TWD') RETURNING id")).rows[0].id;
+  const owner = async (targetOrg: string) => (await db.query("INSERT INTO public.contacts(org_id,is_owner,display_name) VALUES($1,true,'F14 scope') RETURNING id", [targetOrg])).rows[0].id;
+  const a = await makeRepairDenial(org, await owner(org));
+  const b = await makeRepairDenial(otherOrg, await owner(otherOrg));
+  const sameOrgOtherRecipient = await makeRepairDenial(org, await owner(org));
+  const suppress = (targetOrg: string, claim: string, notice: string) => svc(null, c =>
+    c.query("SELECT app.f14_suppress_line_claim($1,$2,$3)", [targetOrg, claim, notice]));
+  const before = (await db.query("SELECT claim_id,state,reason FROM app.b038_repair_pushes WHERE claim_id=ANY($1::uuid[]) ORDER BY claim_id",
+    [[a.claim, b.claim, sameOrgOtherRecipient.claim]])).rows;
+  for (const [targetOrg, claim, notice] of [
+    [org, a.claim, b.notification], [org, b.claim, a.notification],
+    [otherOrg, a.claim, b.notification], [org, a.claim, sameOrgOtherRecipient.notification],
+    [org, randomUUID(), b.notification],
+  ]) await assert.rejects(suppress(targetOrg, claim, notice), { code: "42501" });
+  assert.deepEqual((await db.query("SELECT claim_id,state,reason FROM app.b038_repair_pushes WHERE claim_id=ANY($1::uuid[]) ORDER BY claim_id",
+    [[a.claim, b.claim, sameOrgOtherRecipient.claim]])).rows, before);
+  assert.equal((await db.query("SELECT count(*)::int n FROM public.deliveries WHERE notification_id=ANY($1::uuid[])",
+    [[a.notification, b.notification, sameOrgOtherRecipient.notification]])).rows[0].n, 0);
+  // Positive controls: each exact claim/notification pair may be suppressed.
+  await suppress(org, a.claim, a.notification);
+  await suppress(otherOrg, b.claim, b.notification);
+  await suppress(org, sameOrgOtherRecipient.claim, sameOrgOtherRecipient.notification);
+});
+
+test("F14 legacy Email uses the exact persisted recipient, rejects cross-org and same-org swaps", async () => {
+  const otherOrg = (await db.query("INSERT INTO public.organizations(name,country_code,default_currency) VALUES('F14 foreign mail','TW','TWD') RETURNING id")).rows[0].id;
+  const otherContact = (await db.query("INSERT INTO public.contacts(org_id,is_tenant,display_name) VALUES($1,true,'F14 wrong recipient') RETURNING id", [org])).rows[0].id;
+  const foreignContact = (await db.query("INSERT INTO public.contacts(org_id,is_tenant,display_name) VALUES($1,true,'F14 foreign recipient') RETURNING id", [otherOrg])).rows[0].id;
+  const event = async (targetOrg: string, recipient: string) => {
+    const source = randomUUID();
+    const id = (await db.query(`INSERT INTO app.b028_notification_events(org_id,family,kind,source_table,source_id,source_version,offset_key,source_row_table,source_row_id,occurred_at)
+      VALUES($1,'payment','payment_confirmed','payments',$2,'confirmed','result','payments',$2,now()) RETURNING id`, [targetOrg, source])).rows[0].id;
+    await db.query(`INSERT INTO app.b028_notification_event_recipients(org_id,event_id,source_table,source_id,source_version,offset_key,persona,recipient_key,contact_id,locale)
+      VALUES($1,$2,'payments',$3,'confirmed','result','tenant',$4,$5,'en')`, [targetOrg, id, source, `tenant:${recipient}`, recipient]);
+    return id as string;
+  };
+  const localEvent = await event(org, contact), foreignEvent = await event(otherOrg, foreignContact);
+  const wrong = await enqueueDelivery(org, "b028_event", localEvent, `tenant:${otherContact}`, "email");
+  const foreign = await enqueueDelivery(org, "b028_event", foreignEvent, `tenant:${foreignContact}`, "email");
+  const correct = await enqueueDelivery(org, "b028_event", localEvent, `tenant:${contact}`, "email");
   const email = createCaptureAdapter("email");
-  assert.equal(await runDeliveryAttempts(org, email, 10, { env: deps.env }), 1);
-  assert.equal(await runDeliveryAttempts(org, email, 10, { env: deps.env }), 0);
+  assert.equal(await runDeliveryAttempts(org, email, 10, { env }), 3);
+  assert.deepEqual(email.captures.map(r => r.attemptId), [correct]);
+  assert.equal(await runDeliveryAttempts(org, email, 10, { env }), 0);
+  assert.deepEqual((await db.query("SELECT DISTINCT status,failure_code FROM app.b028_delivery_attempts WHERE id=ANY($1::uuid[])", [[wrong, foreign]])).rows,
+    [{ status: "failed", failure_code: FIRST_RELEASE_LINE_DENIED }]);
+  // The generic legacy LINE fallback also binds the exact contact key.
+  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'payment_confirmed','fixture','en') RETURNING id",
+    [org, contact])).rows[0].id;
+  const wrongFallback = await enqueueDelivery(org, "line_notification", notice, `contact:${otherContact}`, "email");
+  assert.equal(await runDeliveryAttempts(org, email, 10, { env }), 1);
+  assert.equal(email.captures.length, 1);
+  assert.deepEqual((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1", [wrongFallback])).rows,
+    [{ status: "failed", failure_code: FIRST_RELEASE_LINE_DENIED }]);
+});
+
+test("F14 repair suppression is bounded, skips locked rows and leaves overflow safe from legacy expiry", async () => {
+  await flag("line_repair_push");
+  const owner = (await db.query("INSERT INTO public.contacts(org_id,is_owner,display_name) VALUES($1,true,'F14 backlog') RETURNING id", [org])).rows[0].id;
+  const backlog: Awaited<ReturnType<typeof makeRepairDenial>>[] = [];
+  for (let i = 0; i < 27; i++) backlog.push(await makeRepairDenial(org, owner));
+  const holder = new Client({ connectionString: clone.url });
+  await holder.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM app.b038_repair_pushes WHERE claim_id=$1 FOR UPDATE", [backlog[0].claim]);
+    const transport = createCapturedLineTransport({ mode: "accepted" });
+    let resolutions = 0;
+    const deps = { env, transport, resolveTarget: async () => { resolutions++; return null; } };
+    assert.deepEqual((await runLineRepairPushes(org, deps)).results.map(r => r.status), Array(25).fill("suppressed"));
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b038_repair_pushes WHERE claim_id=ANY($1::uuid[]) AND state='queued'", [backlog.map(r => r.claim)])).rows[0].n, 2);
+    assert.deepEqual((await runLineRepairPushes(org, deps)).results.map(r => r.status), ["suppressed"]);
+    await holder.query("COMMIT");
+    assert.deepEqual((await runLineRepairPushes(org, deps)).results.map(r => r.status), ["suppressed"]);
+    assert.deepEqual((await runLineRepairPushes(org, deps)).results, []);
+    assert.equal(resolutions, 0);
+    assert.equal(transport.calls.length, 0);
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_id=ANY($1::uuid[])", [backlog.map(r => r.notification)])).rows[0].n, 0);
+  } finally { await holder.end(); }
+});
+
+test("F14 reservation suppression is bounded and legacy expiry excludes denied overflow", async () => {
+  const period = (await db.query("SELECT date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date::text AS period")).rows[0].period;
+  await db.query("UPDATE public.line_push_usage SET reserved_count=reserved_count+27 WHERE line_channel_id=$1 AND period_month=$2", [channel, period]);
+  await db.query("UPDATE app.b033_org_push_budgets SET reserved=reserved+27 WHERE line_channel_id=$1 AND org_id=$2 AND period_month=$3", [channel, org, period]);
+  const claims: string[] = [], notices: string[] = [];
+  for (let i = 0; i < 27; i++) {
+    const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'handover_published','fixture','en') RETURNING id",
+      [org, contact])).rows[0].id;
+    const claim = randomUUID();
+    await db.query(`INSERT INTO app.b033_push_reservations(claim_id,line_channel_id,org_id,notification_id,period_month,status,attempt_count,has_unknown,notification_deadline)
+      VALUES($1,$2,$3,$4,$5,'unknown',1,true,now()-interval '1 minute')`, [claim, channel, org, notice, period]);
+    claims.push(claim); notices.push(notice);
+  }
+  const holder = new Client({ connectionString: clone.url });
+  await holder.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM app.b033_push_reservations WHERE claim_id=$1 FOR UPDATE", [claims[0]]);
+    assert.equal(await expireLinePushes(org, env), 0);
+    const remaining = async () => (await db.query("SELECT count(*)::int n FROM app.b033_push_reservations WHERE claim_id=ANY($1::uuid[]) AND status='unknown'", [claims])).rows[0].n;
+    assert.equal(await remaining(), 2);
+    assert.equal(await expireLinePushes(org, env), 0);
+    assert.equal(await remaining(), 1);
+    await holder.query("COMMIT");
+    assert.equal(await expireLinePushes(org, env), 0);
+    assert.equal(await remaining(), 0);
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_id=ANY($1::uuid[])", [notices])).rows[0].n, 0);
+    assert.equal((await db.query("SELECT count(*)::int n FROM public.deliveries WHERE notification_id=ANY($1::uuid[]) AND error=$2", [notices, FIRST_RELEASE_LINE_DENIED])).rows[0].n, 27);
+  } finally { await holder.end(); }
+});
+
+// Use the real B-013 producer and the seeded, designated property owner. Both
+// B-120 pending authorization and its legacy Email ownership must be genuine.
+test("F14 B120 owner claim suppresses even when its authorized notification has not been rendered", async () => {
+  const oldDemo = process.env.DEMO_MODE, oldKey = process.env.ID_DOC_ENCRYPTION_KEY;
+  try {
+    process.env.DEMO_MODE = "true";
+    process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    await resetAndSeed();
+  } finally {
+    if (oldDemo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = oldDemo;
+    if (oldKey === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = oldKey;
+  }
+  await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  for (const key of ["handoff_notifications_v3", "notification_delivery_v2", "repair_approvals", "notification_events_v2", "notification_center_v2"]) await flag(key, ORG_ID);
+  const fixture = (await db.query(`SELECT l.id lease,l.unit_id unit,l.property_id property,c.id contact
+    FROM public.leases l JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
+    JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+    WHERE l.org_id=$1 AND c.user_id=$2 AND l.unit_id IS NOT NULL LIMIT 1`, [ORG_ID, USERS.tenant])).rows[0];
+  assert.ok(fixture);
+  const owner = (await db.query(`SELECT po.owner_contact_id,c.user_id FROM public.property_owners po
+    JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
+    WHERE po.org_id=$1 AND po.property_id=$2 AND po.effective_to IS NULL AND c.user_id IS NOT NULL LIMIT 1`,
+    [ORG_ID, fixture.property])).rows[0];
+  assert.ok(owner);
+  await db.query("UPDATE public.property_owners SET repair_approval_threshold_minor=500000 WHERE org_id=$1 AND property_id=$2", [ORG_ID, fixture.property]);
+  await db.query("UPDATE public.contacts SET locale='zh-TW',email='owner@example.invalid' WHERE id=$1", [owner.owner_contact_id]);
+  const sessionId = randomUUID();
+  await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')", [sessionId, USERS.admin, randomUUID()]);
+  const admin: Session = { userId: USERS.admin, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind: "staff", role: "admin",
+    email: "synthetic@example.invalid", name: "Synthetic", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("signup") };
+  const approval = async (number: number) => {
+    const ticket = (await db.query(`INSERT INTO public.maintenance_tickets(org_id,property_id,unit_id,lease_id,ticket_number,title,reported_by_contact_id)
+      VALUES($1,$2,$3,$4,$5,'F14 real approval',$6) RETURNING id`, [ORG_ID, fixture.property, fixture.unit, fixture.lease, number, fixture.contact])).rows[0].id;
+    const estimate = await submitEstimate(admin, { requestId: randomUUID(), ticketId: ticket, expectedHeadId: null, amountMinor: 600000,
+      currency: "TWD", minorUnit: 2, workScope: "Synthetic repair", evidence: [] });
+    assert.equal(estimate.status, "recorded"); assert.equal(estimate.requires_owner_decision, true);
+    const delivery = (await db.query(`SELECT d.claim_id,r.id recipient_id,d.notification_id,
+      app.b120_authorized(d.org_id,r.id,true) authorized,app.b120_deliverable(d.org_id,r.id,true) deliverable
+      FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+      JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+      WHERE d.org_id=$1 AND e.source_id=$2 AND r.contact_id=$3`, [ORG_ID, estimate.version_id, owner.owner_contact_id])).rows[0];
+    assert.ok(delivery);
+    assert.equal(delivery.authorized, true); assert.equal(delivery.deliverable, true); assert.equal(delivery.notification_id, null);
+    return { ...delivery, ticket };
+  };
+  const { claim_id: claim, recipient_id: recipient } = await approval(9001);
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  let resolves = 0;
+  const deps = { env: { ...env, BRAND_V2: "true" }, transport, resolveRecipient: async () => { resolves++; return null; } };
+  assert.deepEqual((await runHandoffPushes(ORG_ID, deps)).map(row => row.status), ["suppressed"]);
+  assert.deepEqual(await runHandoffPushes(ORG_ID, deps), []);
+  assert.equal(resolves, 0); assert.equal(transport.calls.length, 0);
+  assert.deepEqual((await db.query("SELECT status,reason,notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND claim_id=$2", [ORG_ID, claim])).rows,
+    [{ status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED, notification_id: null, email_attempt_id: null }]);
+  // Simulate an older queued fallback for this genuinely authorized occurrence.
+  const attempt = await enqueueDelivery(ORG_ID, "b120_handoff", recipient, `handoff:${recipient}`, "email");
+  await db.query("UPDATE app.b120_handoff_deliveries SET status='email',email_attempt_id=$3,reason='line_unavailable' WHERE org_id=$1 AND claim_id=$2", [ORG_ID, claim, attempt]);
+  const email = createCaptureAdapter("email");
+  // The real estimate also admitted a B028 event; both attempts must close.
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_kind='b028_event' AND status='queued'", [ORG_ID])).rows[0].n, 1);
+  assert.equal((await db.query("SELECT app.b120_authorized($1,$2,true) ok", [ORG_ID, recipient])).rows[0].ok, true);
+  assert.equal(await runDeliveryAttempts(ORG_ID, email, 10, { env: deps.env }), 2);
+  assert.equal(await runDeliveryAttempts(ORG_ID, email, 10, { env: deps.env }), 0);
   assert.equal(email.captures.length, 0);
-  assert.deepEqual((await db.query("SELECT status,reason FROM app.b120_handoff_deliveries WHERE org_id=$1 AND claim_id=$2", [org, claim])).rows,
+  assert.deepEqual((await db.query("SELECT status,reason FROM app.b120_handoff_deliveries WHERE org_id=$1 AND claim_id=$2", [ORG_ID, claim])).rows,
     [{ status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED }]);
+
+  // Put an authorized expired B120 reservation behind 26 older denied rows.
+  // The first sweep is bounded and skips a row held by a concurrent worker.
+  // Legacy expiry must refuse the still-pending authorized approval.
+  const overflow = await approval(9002);
+  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'repair_approval_requested','fixture','zh-TW') RETURNING id",
+    [ORG_ID, owner.owner_contact_id])).rows[0].id;
+  await db.query("UPDATE app.b120_handoff_deliveries SET notification_id=$2 WHERE claim_id=$1", [overflow.claim_id, notice]);
+  const selected = (await db.query("SELECT id FROM public.line_channels WHERE mode='platform_default' AND is_active LIMIT 1")).rows[0].id;
+  const period = (await db.query("SELECT date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date::text period")).rows[0].period;
+  await db.query("INSERT INTO public.line_push_usage(line_channel_id,period_month,pushed_count,reserved_count) VALUES($1,$2,0,1) ON CONFLICT(line_channel_id,period_month) DO UPDATE SET reserved_count=line_push_usage.reserved_count+1", [selected, period]);
+  await db.query("INSERT INTO app.b033_org_push_budgets(line_channel_id,org_id,period_month,budget,reserved) VALUES($1,$2,$3,180,1) ON CONFLICT(line_channel_id,org_id,period_month) DO UPDATE SET reserved=b033_org_push_budgets.reserved+1",
+    [selected, ORG_ID, period]);
+  await db.query(`INSERT INTO app.b033_push_reservations(claim_id,line_channel_id,org_id,notification_id,period_month,status,attempt_count,has_unknown,notification_deadline)
+    VALUES($1,$2,$3,$4,$5,'unknown',1,true,now()-interval '1 second')`, [overflow.claim_id, selected, ORG_ID, notice, period]);
+  const filler: string[] = [];
+  for (let i = 0; i < 26; i++) {
+    const event = (await db.query(`INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,ticket_id,admitted_at)
+      VALUES($1,'repair_approval_requested','b013_estimate_versions',$2,$3,now()-interval '1 minute') RETURNING id`, [ORG_ID, randomUUID(), overflow.ticket])).rows[0].id;
+    const r = (await db.query(`INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,principal_id,preference_key)
+      VALUES($1,$2,'owner',$3,$4,'handoff_action') RETURNING id`, [ORG_ID, event, owner.owner_contact_id, owner.user_id])).rows[0].id;
+    filler.push((await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2) RETURNING claim_id", [ORG_ID, r])).rows[0].claim_id);
+  }
+  const holder = new Client({ connectionString: clone.url });
+  await holder.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM app.b120_handoff_deliveries WHERE claim_id=$1 FOR UPDATE", [filler[0]]);
+    const sweep = () => svc(null, async c => (await c.query("SELECT * FROM app.f14_suppress_handoff_queue($1,true,$2::jsonb)",
+      [ORG_ID, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+    assert.equal((await sweep()).length, 25);
+    assert.equal((await db.query("SELECT status FROM app.b120_handoff_deliveries WHERE claim_id=$1", [overflow.claim_id])).rows[0].status, "pending");
+    const expired = await svc(null, async c => {
+      await bindFirstReleaseLinePolicy(c);
+      return (await c.query("SELECT app.b120_expire($1,true) n", [ORG_ID])).rows[0].n;
+    });
+    assert.equal(expired, 0);
+    assert.deepEqual((await db.query("SELECT status,fallback_claim_id FROM app.b033_push_reservations WHERE claim_id=$1", [overflow.claim_id])).rows,
+      [{ status: "unknown", fallback_claim_id: null }]);
+    await holder.query("COMMIT");
+    assert.equal((await sweep()).length, 2);
+    assert.equal((await sweep()).length, 0);
+    assert.deepEqual((await db.query("SELECT status,reason,email_attempt_id FROM app.b120_handoff_deliveries WHERE claim_id=$1", [overflow.claim_id])).rows,
+      [{ status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED, email_attempt_id: null }]);
+    await runDeliveryAttempts(ORG_ID, email, 10, { env: deps.env });
+    assert.equal(email.captures.length, 0);
+    assert.equal(transport.calls.length, 0);
+  } finally { await holder.end(); }
 });

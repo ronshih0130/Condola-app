@@ -451,7 +451,7 @@ for (const family of families) {
       `SELECT id::text,org_id::text,family,kind,source_table,source_id::text,source_version,offset_key,source_row_table,source_row_id::text,template_version
        FROM app.b028_notification_events ORDER BY created_at,id`)).rows;
     assert.equal(events.length, expected.length, "exactly one durable event per committed source/version");
-    const recipientKeys: Array<{ event: string; key: string }> = [];
+    const recipientKeys: Array<{ event: string; key: string; kind: string }> = [];
     for (const want of expected) {
       const matching = events.filter(e => e.source_row_id === want.rowId && e.kind === want.kind);
       assert.equal(matching.length, 1, `one event for ${want.kind}`);
@@ -462,7 +462,7 @@ for (const family of families) {
         `SELECT recipient_key,org_id::text,persona,source_version FROM app.b028_notification_event_recipients WHERE event_id=$1 ORDER BY recipient_key`, [event.id])).rows;
       assert.deepEqual(recipients.map(r => r.recipient_key), [...want.recipients].sort(), `intended recipients only for ${want.kind}`);
       assert.ok(recipients.every(r => r.org_id === ORG_ID && r.source_version === want.version && r.recipient_key.startsWith(`${r.persona}:`)));
-      for (const r of recipients) recipientKeys.push({ event: event.id, key: r.recipient_key });
+      for (const r of recipients) recipientKeys.push({ event: event.id, key: r.recipient_key, kind: event.kind });
 
       // Replay of the source identity returns the same event and adds nothing.
       const before = await effects();
@@ -492,11 +492,15 @@ for (const family of families) {
     assert.equal(await notificationMessageFor(ORG_ID, recipientKeys[0].event, recipientKeys[0].key), null);
     await control("notification_events_v2", true);
 
-    // Local capture through package 1: exactly one capture per intended recipient, no network.
+    // F14 / Round 53 AC14: in-app-only events retain their source and recipients
+    // but fail terminally before external delivery. Invitations and staff Email
+    // retain their independent policies.
+    const allowed = attemptKeys.filter(r => r.key.startsWith("staff:") || r.kind === "invite_issued"
+      || (r.key.startsWith("tenant:") && ["payment_confirmed", "payment_rejected"].includes(r.kind)));
     const adapter = createCaptureAdapter("email");
     assert.equal(await runDeliveryAttempts(ORG_ID, adapter, 50), attemptKeys.length);
     assert.deepEqual(adapter.captures.map(c => `${c.sourceKind}/${c.sourceId}/${c.recipientKey}`).sort(),
-      attemptKeys.map(r => `b028_event/${r.event}/${r.key}`).sort());
+      allowed.map(r => `b028_event/${r.event}/${r.key}`).sort());
     if (family.name === "bill") {
       // Exactly one Email per reminder recipient across both paths, both flags ON:
       // the existing claim captured once, linked 1:1 to the event recipient, zero package-1 captures.
@@ -511,7 +515,10 @@ for (const family of families) {
       assert.equal((await db.query(`SELECT 1 FROM app.b028_recipient_claims c WHERE c.org_id=$1 AND NOT EXISTS (SELECT 1 FROM app.b028_notification_event_recipients x WHERE x.claim_id=c.id)`, [ORG_ID])).rowCount, 0);
     }
     assert.equal(await runDeliveryAttempts(ORG_ID, adapter, 50), 0, "completed recipients are never repeated");
-    assert.equal((await db.query(`SELECT 1 FROM app.b028_delivery_attempts WHERE status<>'captured'`)).rowCount, 0);
+    const outcomes = (await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts")).rows;
+    assert.equal(outcomes.filter(r => r.status === "captured" && r.failure_code === null).length, allowed.length);
+    assert.equal(outcomes.filter(r => r.status === "failed" && r.failure_code === "first_release_event_denied").length, attemptKeys.length - allowed.length);
+    assert.equal(outcomes.length, attemptKeys.length);
     assert.equal(network, networkBefore, "zero network calls");
 
     // EN/zh-TW template captures from the committed events.

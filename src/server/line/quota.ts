@@ -5,7 +5,7 @@ import { handoffTransaction } from "./handoff-policy";
 import { readLineConfig, type LineEnv } from "./config";
 import type { LineMessage, LineTransport, PushOutcome } from "./transport";
 import { providerUserHash } from "./webhook";
-import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 
 export type LinePush = {
   entry?: { liffId: string | null; mode: LiffMode };
@@ -60,8 +60,11 @@ export const LINE_TRANSPORT_TIMEOUT_MS = 10_000;
 export async function expireLinePushes(orgId: string, env: LineEnv = process.env) {
   if (!readLineConfig(env).platformEnabled) return 0;
   const svc = handoffTransaction(env);
+  // Commit the bounded suppression batch before the independent expiry pass.
+  // A slow expiry query cannot roll back completed suppressions.
+  await svc(null, c => suppressFirstReleaseLineExpiry(c, orgId));
   return svc(null, async c => {
-    await suppressFirstReleaseLineExpiry(c, orgId);
+    await bindFirstReleaseLinePolicy(c);
     return (await c.query<{ expired: number }>("SELECT app.b033_push_expire($1) AS expired", [orgId])).rows[0].expired;
   });
 }

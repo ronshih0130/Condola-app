@@ -20,16 +20,16 @@ An unlisted event or recipient persona is suppressed before transport, recipient
 | `vendor_time_confirmed` | Vendor | B-120 PLT-55-AC1, VEN-30 |
 | `vendor_acceptance_recorded` | Vendor | B-120 PLT-55-AC1, MGT-152-AC4 |
 | `vendor_case_reopened` | Vendor | B-120 PLT-55-AC1, VEN-29-AC5 |
-| `owner_receipt_confirmation_requested` | Owner | RD-08 #458, #461; MGT-120-AC9; owner-direct collection |
-| `owner_receipt_confirmation_reminder` | Owner | RD-08 #461; MGT-120-AC9; one reminder after three days |
+| `owner_receipt_confirmation_requested` (disabled) | Owner | RD-08 #458, #461; MGT-120-AC9; owner-direct collection |
+| `owner_receipt_confirmation_reminder` (disabled) | Owner | RD-08 #461; MGT-120-AC9; one reminder after three days |
 
-The last two names are reserved for the approved owner-direct receipt-confirmation events. There is no corresponding complete producer or dispatch path in this checkout. The three `visit_*` keys are existing copy keys. This change does not add producers or authorize new sends.
+The last two identifiers are provisional and disabled in the executable mapping until their canonical producer and scheduling are confirmed. Ron confirmed this choice in the December 19 architect-review fix. The three `visit_*` keys are existing copy keys. This change does not add producers or authorize new sends.
 
 ## Enforcement and durable suppression
 
-The exported `FIRST_RELEASE_LINE_EVENTS` in `src/server/line/first-release-events.ts` is the sole list. The shared B-033 dispatcher reads the org-scoped persisted notification kind and checks the recipient persona before any reservation or fallback. Its bounded transport call checks the same pair again. B-037/B-136 rent, B-038 repair, B-039 dispatch and B-120 handoff workers also check the source kind before their own fallback and recipient-resolution branches. Webhook replies (`message` and `postback`) have no approved first-release event/recipient pair. The B-028 generic LINE adapter cannot establish that pair either. Both paths fail closed.
+The exported `FIRST_RELEASE_LINE_EVENTS` in `src/server/line/first-release-events.ts` is the sole list. The shared B-033 dispatcher reads the org-scoped persisted notification kind and checks the recipient persona before any reservation or fallback. Its bounded transport call checks the same pair again. B-037/B-136 rent, B-038 repair, B-039 dispatch and B-120 handoff workers also check the source kind before their own fallback and recipient-resolution branches. F14 governs pushed events. B-039 AC16 remains in force: fresh, signed user-initiated message/postback events may use the Reply API even at full push quota, with no push fallback or replay. The B-028 generic LINE adapter cannot establish an approved event/recipient pair and fails closed.
 
-The additive migration `20261231213000_f14_line_event_allowlist.sql` installs service-only, org-scoped gateways because existing private outbox tables require durable terminal transitions. SQL receives the exported mapping as a parameter when processing existing queues and expiry. SQL producers continue to create the source and in-app occurrence, so sender policy changes do not erase the underlying event. The SQL gateways also close denied pending repair and handoff claims before their legacy expiry handlers can create LINE-triggered Email fallback. Existing uncertain quota reservations close with their quota hold and uncertainty retained.
+The non-additive migration (Ron’s migration GO required under RULES.md rule 12) `20261231213000_f14_line_event_allowlist.sql` installs service-only, org-scoped gateways because existing private outbox tables require durable terminal transitions. SQL receives the exported mapping as a parameter for suppression and through transaction-local `app.f14_line_events` for legacy claim and expiry selection. Missing policy fails closed. SQL producers continue to create the source and in-app occurrence. Suppression sweeps select at most 25 rows with `FOR UPDATE SKIP LOCKED`, try the existing B-033 advisory lock without waiting, and isolate related-row lock failures. Legacy expiry and repair claim queries independently exclude denied rows, including those left for a later batch or locked by another worker. Suppression commits separately from expiry processing, and repair performs each suppression sweep once per run. Existing uncertain quota reservations close with their quota hold and uncertainty retained.
 
 | Existing outbox | Durable terminal representation |
 | --- | --- |
@@ -38,55 +38,61 @@ The additive migration `20261231213000_f14_line_event_allowlist.sql` installs se
 | B-039 vendor dispatch | `superseded` with the F14 reason |
 | B-120 handoff | `suppressed` with the F14 reason, including rows that have no notification ID yet |
 | B-033 shared delivery record | `skipped` (or `failed` for a prior uncertain attempt), one row per claim/channel |
-| B-028 generic LINE attempt | terminal `failed` with the F14 reason, recorded once by the existing attempt-event trigger |
-| Webhook | HTTP 200 for recorded events, one fixed-reason suppression log for each fresh event that would have invoked a reply renderer |
+| B-028 generic LINE attempt or denied event Email | terminal `failed` with the F14 reason, recorded once by the existing attempt-event trigger |
+| Webhook Reply API | B-039 AC16: fresh signed user-initiated events reply once, including at full push quota |
 
-Previously queued LINE-triggered Email fallback claims also check the persisted event and recipient before provider start. Staff handoff Email uses its existing independent recipient path. Separately produced legacy B-028 notification-event Email remains governed by its own admission policy.
+Previously queued LINE-triggered Email fallback claims also check the persisted event and recipient before provider start. Legacy B-028 notification-event Email checks the persisted event and exact recipient key before the B-120 ownership gate. A suppressed B-120 occurrence cannot restore eligibility for an in-app-only event. Staff Email and transactional invitation Email retain their existing admission and rendering checks. B-120 fallback requires the canonical delivery attempt and exact handoff recipient key. B-033 fallback requires the persisted contact key, including agreement with any owning source claim.
+
+## Migration classification
+
+RULES.md rule 12 requires Ron’s migration GO. The manifest marks this migration `addOnly: false`. It creates the service-role gateways `f14_suppress_line_claim`, `f14_suppress_repair_queue`, `f14_suppress_handoff_queue`, `f14_suppress_expiring_pushes`, `f14_b120_pending`, `f14_email_fallback_scope` and `f14_suppress_delivery_attempt`, plus the private predicate `f14_reservation_allowed`. It replaces `b033_push_expire`, `b038_repair_claim` and `b120_expire`, with prior-body checks. All privileged functions have a pinned search path and explicit EXECUTE revocation; only the seven F14 service gateways and three existing service gateways receive service-role EXECUTE.
 
 ## Open questions
 
 - Confirm the owner-direct receipt-confirmation producer, its canonical event identifiers, and the one-time reminder scheduling before activation. Its approved business scope is already recorded in RD-08.
 - RD-08 still requires the recipients, internal organizations, time windows and scoped real-send approval. The transport in this checkout is capture-only.
-- Confirm the treatment of independently produced legacy Email events if Round 53 AC14 is intended to restrict those channels in addition to the LINE paths. F14 closes newly attempted LINE sends and their fallback decisions.
 
 ## Verification
 
-Before implementation, the first pure unit test exercised the original shared dispatcher and failed with `F14 prohibited event reached LINE transport`. This is the red-on-base expect string. After implementation the focused F14 unit file passed all 15 tests. The sandbox denied the `npx tsx` CLI IPC socket; the same single-file test was executed with `node --import tsx --test`. No DB tests, full unit suite, lint or typecheck were executed in this lane.
+The original branch regression failed on its pre-F14 base with `F14 prohibited event reached LINE transport`.
 
-New pure unit test names:
+Architect review of `9cd352cb`: the new pure regression was run before changing the delivery implementation. It failed with one Email adapter call (actual 1, expected 0). The review-round red-on-base expect string is:
 
-- F14 a LINE send for a kind outside the first-release allowlist is refused before quota and transport
-- F14 explicit approved kind/persona pairs pass and all other kinds fail closed
-- F14 direct rent claim suppresses an unknown kind before fallback or transport
-- F14 legacy runner rent claim suppresses an unknown kind before fallback or transport
-- F14 v3 runner rent claim suppresses an unknown kind before fallback or transport
-- F14 repair worker closes older pending owner events and refuses an unlisted claim before resolution
-- F14 handoff worker closes handover and owner approval without rendering or Email fallback
-- F14 vendor dispatch worker suppresses the source kind before selecting channel or dependency
-- F14 webhook records a fresh message once and suppresses unapproved replies including replay
-- F14 generic LINE adapter claim is terminal without an adapter call
-- F14 source scan every LINE transport call is dominated by the central allowlist
-- F14 an approved persisted tenant repair event still goes through quota and settles
-- F14 expiry maintenance suppresses disallowed reservations before any LINE fallback
-- F14 queued b120_handoff fallback for a denied kind is suppressed before provider start
-- F14 queued line_notification fallback for a denied kind is suppressed before provider start
+```
+F14 in-app-only legacy event reached Email adapter
+```
 
-New integration test names (registered in `tests/lists/rls/after-base/pr-f14-line-allowlist.txt`; execution pending):
+Reproduction command (the test was added locally to the reviewed HEAD before editing production code):
 
-- F14 a LINE send for a kind outside the first-release allowlist is refused and durably suppressed once
-- F14 generic LINE attempt becomes terminal with one suppression event and no retry
-- F14 suppression gateways are service-only and use a pinned search path
-- F14 aged B038 approval is closed before the SQL claim's Email expiry path
-- F14 older uncertain reservation cannot create a LINE-triggered Email fallback at expiry
-- F14 earlier LINE fallback Email is terminally suppressed before adapter delivery
-- F14 B120 owner claim suppresses even when its notification has not been rendered
+```sh
+node --import tsx --test --test-name-pattern='F14 legacy in-app-only event' src/server/f14-line-allowlist.test.ts
+```
+
+Focused verification on the modified worktree:
+
+| Pure unit file | Result |
+| --- | --- |
+| `src/server/f14-line-allowlist.test.ts` | 17 passed |
+| `src/server/b120-handoff.test.ts` | 30 passed |
+| `src/server/b129-email-copy.test.ts` | 34 passed |
+| `src/server/line/review-r1.test.ts` | 36 passed |
+| `src/server/notification-delivery.test.ts` | 7 passed |
+| `scripts/write-pr-migrations.test.mjs` | 3 passed (manifest generation with stubbed psql) |
+
+The single-file test runs use `node --import tsx --test` for TypeScript. DB tests, tsc and the full unit suite were excluded by Ron’s instruction. The migration has not been applied. Independent review of the new changes is pending.
+
+Integration tests written but awaiting DB execution:
+
+- `f14-line-allowlist.integration.test.ts` retains the original denial, replay, expiry, Email and privilege checks.
+- It adds cross-org claim and notification swaps, same-org recipient swaps, correct-recipient positive controls, and locked/overflow repair and reservation suppression batches.
+- The B-120 fixture submits a real above-threshold estimate, asserts current designated-owner authorization and deliverability, tests the unrendered claim and an older queued Email, then verifies an authorized expired reservation stays pending behind a bounded locked/overflow batch.
+- `b120-handoff.integration.test.ts` uses the real B-013 and B-028 producers in both worker orders and checks zero LINE and Email adapter calls, including after the legacy ownership predicate reopens.
 
 ## Spec-Change receipts
 
-All locations below refer to the original test file at this worktree's base. Decision source for each change is `decisions-1219.md`, F14 (Round 53 AC14), which narrows PLT-55-AC1 and the earlier B-038 owner event approvals. The fixture-only changes in B-033/B-034/B-035/B-036/B-039 use allowed event identifiers so that the original identity, quota and authorization assertions remain applicable.
+The first-round entries refer to the original test files at this worktree's pre-F14 base. Decision source for each change is `decisions-1219.md`, F14 (Round 53 AC14), which narrows PLT-55-AC1 and the earlier B-038 owner event approvals. The first-round fixture changes use known event identifiers to exercise the remaining identity, quota and authorization assertions. The architect-review amendments below restore Reply API behavior and adjust provisional-owner fixtures.
 
 - Spec-Change: `src/server/b028-delivery-claims.integration.test.ts:192` — Use the independently permitted Email adapter to preserve adapter-exception coverage.
-- Spec-Change: `src/server/b033-line-foundation.integration.test.ts:126` — Message/postback replies have no v1 approved kind.
 - Spec-Change: `src/server/b038-line-repair-pushes.integration.test.ts:234` — Owner approval is suppressed; designated recipient selection remains covered.
 - Spec-Change: `src/server/b038-line-repair-pushes.integration.test.ts:235` — Owner approval is suppressed; designated recipient selection remains covered.
 - Spec-Change: `src/server/b038-line-repair-pushes.integration.test.ts:248` — Owner approval is suppressed; designated recipient selection remains covered.
@@ -121,7 +127,6 @@ All locations below refer to the original test file at this worktree's base. Dec
 - Spec-Change: `src/server/b038-line-repair-pushes.integration.test.ts:626` — Aged owner claims close before SQL fallback; a revoked tenant retains its original fallback reason.
 - Spec-Change: `src/server/b038-line-repair-pushes.integration.test.ts:628` — Aged owner claims close before SQL fallback; a revoked tenant retains its original fallback reason.
 - Spec-Change: `src/server/b038-line-repair-pushes.integration.test.ts:643` — Exercise row-failure isolation with an approved tenant event behind the fault.
-- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:203` — Unapproved webhook reply is suppressed even at full quota.
 - Spec-Change: `src/server/b120-handoff.integration.test.ts:438` — Owner repair approval reaches terminal suppression with no B120 fallback Email.
 - Spec-Change: `src/server/b120-handoff.integration.test.ts:439` — Owner repair approval reaches terminal suppression with no B120 fallback Email.
 - Spec-Change: `src/server/b120-handoff.test.ts:100` — Use an approved tenant payment result as the provider completion fixture.
@@ -129,3 +134,28 @@ All locations below refer to the original test file at this worktree's base. Dec
 - Spec-Change: `src/server/b120-handoff.test.ts:281` — Render the approved payment-result copy and destination through the provider test.
 - Spec-Change: `src/server/b120-handoff.test.ts:282` — Render the approved payment-result copy and destination through the provider test.
 - Spec-Change: `src/server/line/review-r1.test.ts:65` — Use the tenant persona for the approved ticket-status LIFF fallback test.
+
+### Architect review amendments to 9cd352cb
+
+The following entries refer to the current worktree.
+
+PR spec references:
+
+- Spec-Change: `decisions-1219.md` — F14 / Round 53 AC14 and Ron’s December 19 architect-review choices.
+- Spec-Change: `20-build/specs/B-039.md` — AC16, message/postback Reply API at full quota.
+- Spec-Change: `07-brand/brand-3.0-1113/stories.md` — PLT-55-AC1 narrowed by F14 and RD-08.
+- Spec-Change: `11-decisions/DECISIONS.md` — RD-08, hub #458 and #461; provisional owner identifiers disabled pending confirmation.
+
+- Spec-Change: `src/server/b033-line-foundation.integration.test.ts:126` — Restore B-039 AC16; message and postback reply at full quota and replay does not repeat replies.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:185`, `:186`, `:190`, `:195` — Disabled owner receipt identifier, one approved tenant push; retain wrong-identity and full-quota fallback checks using approved tenant events.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:204` — Restore B-039 AC16 Reply API assertion.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:257`, `:263`, `:264` — Owner provisional event suppressed after revoke; tenant and vendor approved fallback still exercised.
+- Spec-Change: `src/server/b036-owner-liff.integration.test.ts:468`, `:470`, `:471`, `:472`, `:473`, `:474` — Both owner unlink cases preserve verified Email account access while the provisional notification produces zero LINE or fallback Email calls.
+- Spec-Change: `src/server/b038-line-repair-pushes.integration.test.ts:468` — Bind the trusted first-release policy on the direct claim gateway; cross-org denial assertion unchanged. Direct claim fixtures at lines 403, 464, 660 and 664 also bind the policy.
+- Spec-Change: `src/server/b120-handoff.integration.test.ts:445` — Replace the single approval check with both real-producer worker orders, prove the initial authorization and legacy ownership change, assert zero adapters and terminal B-028 failure.
+- Spec-Change: `src/server/notification-event-families.integration.test.ts:503`, `:519`, `:520`, `:521` — Preserve all event/recipient/attempt admission counts; only approved and independent Email events reach capture, the remaining attempts are terminal F14 failures.
+- Spec-Change: `src/server/f14-line-allowlist.test.ts:47` — Keep the two provisional owner names in the disabled list and exclude them from executable policy.
+- Spec-Change: `src/server/f14-line-allowlist.test.ts:180`, `:223` — Restore B-039 AC16 reply and replay assertions; central policy guards pushes, with Reply API confined to the webhook.
+- Spec-Change: `src/server/f14-line-allowlist.integration.test.ts:283` — Replace the nonexistent estimate with an actual current above-threshold estimate; assert authorization and deliverability before suppression and close both previously queued Email attempts. Additional locked/overflow and scope tests provide positive and negative controls.
+
+Fixture-only adaptations for this review: the B-033 login-link push fixture at line 547 uses tenant/vendor events, the PLT-57 mocked legacy claim at `src/server/b129-email-copy.test.ts:247` supplies persisted invitation scope, and the repair worker mocks at `src/server/line/review-r1.test.ts:52` and `:185` allow the transaction policy binding. No hub files or production settings were edited in this local worktree.

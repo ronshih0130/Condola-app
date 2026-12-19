@@ -8,6 +8,7 @@ import { insertTestAuthSession } from "./test-auth-session";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc } from "./db";
+import { bindFirstReleaseLinePolicy } from "./line/first-release-events";
 import { addTicketComment, saveRepairRecord, type RepairInput } from "./repairs";
 import { createCapturedLineTransport, type PushOutcome, type PushRequest } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
@@ -399,7 +400,7 @@ test("global kill: env OFF, line_push OFF or line_platform OFF sends no new LINE
   assert.equal(await n("SELECT count(*) n FROM app.b038_repair_pushes WHERE state='queued'"), 2);
   // Kill between claim and dispatch: the gateways return no summary and record nothing.
   await flag("line_platform");
-  const claim = (await svc(null, async c => (await c.query("SELECT * FROM app.b038_repair_claim($1,1,60)", [ORG_ID])).rows))[0];
+  const claim = (await svc(null, async c => { await bindFirstReleaseLinePolicy(c); return (await c.query("SELECT * FROM app.b038_repair_claim($1,1,60)", [ORG_ID])).rows; }))[0];
   await flag("line_push", false);
   const ctx = (await svc(null, async c => (await c.query("SELECT * FROM app.b038_repair_context($1,$2,$3)", [ORG_ID, claim.notification_id, claim.token])).rows))[0];
   assert.equal(ctx.authority, "disabled"); assert.equal(ctx.liff_id, null); assert.equal(ctx.ticket_number, null);
@@ -460,11 +461,11 @@ test("cross-org and foreign scope: other org events, pinned foreign context and 
   // A claim token is bound to its own organization and notification.
   await saveRepairRecord(admin, ticket, repair("on_hold"));
   await svc(null, c => c.query("SELECT app.b038_repair_enqueue($1)", [ORG_ID]));
-  const claim = (await svc(null, async c => (await c.query("SELECT * FROM app.b038_repair_claim($1,1,60)", [ORG_ID])).rows))[0];
+  const claim = (await svc(null, async c => { await bindFirstReleaseLinePolicy(c); return (await c.query("SELECT * FROM app.b038_repair_claim($1,1,60)", [ORG_ID])).rows; }))[0];
   await assert.rejects(svc(null, c => c.query("SELECT * FROM app.b038_repair_context($1,$2,$3)", [ORG2_ID, claim.notification_id, claim.token])));
   await assert.rejects(svc(null, c => c.query("SELECT * FROM app.b038_repair_context($1,$2,$3)", [ORG_ID, claim.notification_id, "0".repeat(64)])));
   await assert.rejects(svc(null, c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'accepted',NULL)", [ORG2_ID, claim.notification_id, claim.token])));
-  assert.equal((await svc(null, async c => (await c.query("SELECT * FROM app.b038_repair_claim($1,5,60)", [ORG2_ID])).rows)).length, 0);
+  assert.equal((await svc(null, async c => { await bindFirstReleaseLinePolicy(c); return (await c.query("SELECT * FROM app.b038_repair_claim($1,5,60)", [ORG2_ID])).rows; })).length, 0);
   for (const role of ["anon", "authenticated"]) {
     const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
     try {
@@ -656,11 +657,11 @@ test("a past-SLA row still owned by B-033 (busy) backs off instead of refilling 
   const id = await only("ticket_status");
   assert.equal((await rows("SELECT status FROM app.b033_push_reservations WHERE notification_id=$1", [id]))[0].status, "unknown");
   await db.query("UPDATE app.b038_repair_pushes SET created_at=now()-interval '6 minutes' WHERE notification_id=$1", [id]);
-  const claimed = await svc(null, async c => (await c.query("SELECT * FROM app.b038_repair_claim($1,5,120)", [ORG_ID])).rows);
+  const claimed = await svc(null, async c => { await bindFirstReleaseLinePolicy(c); return (await c.query("SELECT * FROM app.b038_repair_claim($1,5,120)", [ORG_ID])).rows; });
   assert.equal(claimed.length, 0);
   const before = (await rows("SELECT state,outcome,attempts,retry_after>now() backed_off,retry_after::text ra FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0];
   assert.deepEqual({ state: before.state, outcome: before.outcome, backed_off: before.backed_off }, { state: "queued", outcome: null, backed_off: true });
-  await svc(null, c => c.query("SELECT * FROM app.b038_repair_claim($1,5,120)", [ORG_ID]));
+  await svc(null, async c => { await bindFirstReleaseLinePolicy(c); return c.query("SELECT * FROM app.b038_repair_claim($1,5,120)", [ORG_ID]); });
   const after = (await rows("SELECT attempts,retry_after::text ra FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0];
   assert.deepEqual(after, { attempts: before.attempts, ra: before.ra });
   assert.equal(await n("SELECT count(*) n FROM deliveries WHERE notification_id=$1 AND channel='email'", [id]), 0);

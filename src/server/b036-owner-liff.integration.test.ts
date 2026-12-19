@@ -459,19 +459,19 @@ test("signed unfollow is monotonic, preserves account, and follow never revives 
  const link = (await db.query("SELECT status,notification_opt_in FROM line_account_links WHERE id=$1", [a.linkId])).rows[0];
  assert.deepEqual(link, { status: "unlinked", notification_opt_in: false });
 });
-for (const global of [false, true]) test(`${global ? "global" : "org"} unlink preserves verified Email access and queued work falls back without LINE calls`, async () => {
+for (const global of [false, true]) test(`${global ? "global" : "org"} unlink preserves verified Email access and provisional owner pushes stay in-app`, async () => {
  const a = await accepted(), email = await emailSession(), push = await queued(a.linkId);
  if (global) await parsed(await revoke(req("/api/line/identity", {}, email, "DELETE")));
  else await parsed(await unlinkWith(a.linkId, email));
  const transport = createCapturedLineTransport({ mode: "accepted" });
  const result = await dispatchLinePush(push, transport, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" });
- assert.equal(result.status, "skipped"); assert.ok("emailClaim" in result && result.emailClaim); assert.equal(transport.calls.length, 0);
+ assert.deepEqual(result, { status: "suppressed", reason: "first_release_event_denied" }); assert.equal(transport.calls.length, 0);
  const capturedEmail = createCaptureAdapter("email");
- assert.equal(await runDeliveryAttempts(ORG_ID, capturedEmail, 10), 1);
  assert.equal(await runDeliveryAttempts(ORG_ID, capturedEmail, 10), 0);
- assert.equal(capturedEmail.captures.length, 1);
- assert.equal((await dispatchLinePush(push, transport, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" })).status, "skipped");
- assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_fallbacks WHERE claim_id=$1", [push.claimId])).rows[0].n, 1);
+ assert.equal(await runDeliveryAttempts(ORG_ID, capturedEmail, 10), 0);
+ assert.equal(capturedEmail.captures.length, 0);
+ assert.equal((await dispatchLinePush(push, transport, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" })).status, "suppressed");
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_fallbacks WHERE claim_id=$1", [push.claimId])).rows[0].n, 0);
  assert.equal((await db.query("SELECT revoked_at FROM auth_sessions WHERE token_hash=$1", [lineHash(email)])).rows[0].revoked_at, null);
  assert.equal((await pdf(report, email)).status, 200);
  if (global) {

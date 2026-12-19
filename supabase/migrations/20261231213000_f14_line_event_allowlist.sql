@@ -4,6 +4,18 @@
 BEGIN;
 SET LOCAL lock_timeout='2s';
 
+-- These bodies are carried forward from B-136, B-038 and B-120. Refuse to
+-- overwrite a newer definition without reconciling its behavior.
+DO $f14_preflight$
+BEGIN
+ IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b033_push_expire(uuid)'::regprocedure) IS DISTINCT FROM '884491a4b52d023440589bb00ed57368' THEN
+  RAISE EXCEPTION 'F14 preflight: b033_push_expire changed' USING ERRCODE='23514'; END IF;
+ IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b038_repair_claim(uuid,integer,integer,uuid[])'::regprocedure) IS DISTINCT FROM '0c2f692ddb88ed2f2323554bb43479be' THEN
+  RAISE EXCEPTION 'F14 preflight: b038_repair_claim changed' USING ERRCODE='23514'; END IF;
+ IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b120_expire(uuid,boolean)'::regprocedure) IS DISTINCT FROM '0be4f871a6d631c1ab5d8f9f5cf155c8' THEN
+  RAISE EXCEPTION 'F14 preflight: b120_expire changed' USING ERRCODE='23514'; END IF;
+END $f14_preflight$;
+
 CREATE FUNCTION app.f14_suppress_line_claim(p_org uuid,p_claim uuid,p_notification uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE v_notification uuid; v_owner_org uuid; v_owned int; v_contact uuid; r app.b033_push_reservations%ROWTYPE;
@@ -81,34 +93,71 @@ BEGIN
  END IF;
 END $$;
 
--- Older reservations can reach B-033 expiry from an Email maintenance pass,
--- before a source worker sees them. Apply the same mapping before expiry can
--- create a new LINE-triggered fallback. Unowned B-033 notifications use the
--- approved event's persona and the stored contact's corresponding role.
+-- The policy is supplied by the trusted worker, never by a notification payload.
+-- This private predicate is also used by legacy expiry, so a denied reservation
+-- beyond the suppression batch (or locked by another worker) cannot fall back.
+CREATE FUNCTION app.f14_reservation_allowed(p_org uuid,p_claim uuid,p_notification uuid,p_allowed jsonb) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT coalesce((
+  SELECT (num_nonnulls(rent.claim_id,repair.claim_id,dispatch.claim_id,handoff.claim_id)<=1 AND CASE
+    WHEN rent.claim_id IS NOT NULL THEN rent.org_id=n.org_id AND rent.notification_id=n.id
+      AND rent.recipient_contact_id=n.recipient_contact_id AND rent.kind=policy.kind AND policy.persona='tenant'
+    WHEN repair.claim_id IS NOT NULL THEN repair.org_id=n.org_id AND repair.notification_id=n.id
+      AND repair.recipient_contact_id=n.recipient_contact_id AND repair.source_kind=policy.kind AND policy.persona=repair.persona
+    WHEN dispatch.claim_id IS NOT NULL THEN dispatch.org_id=n.org_id AND dispatch.notification_id=n.id
+      AND dispatch.vendor_contact_id=n.recipient_contact_id AND 'dispatch_'||dispatch.kind=policy.kind AND policy.persona='vendor'
+    WHEN handoff.claim_id IS NOT NULL THEN handoff.org_id=n.org_id AND handoff.notification_id=n.id
+      AND hr.contact_id=n.recipient_contact_id AND he.kind=policy.kind AND policy.persona=hr.persona
+    ELSE CASE policy.persona WHEN 'tenant' THEN ct.is_tenant
+      WHEN 'owner' THEN ct.is_owner WHEN 'vendor' THEN ct.is_vendor ELSE false END END) IS TRUE
+  FROM public.notifications n
+  LEFT JOIN public.contacts ct ON ct.org_id=n.org_id AND ct.id=n.recipient_contact_id
+  LEFT JOIN app.b037_rent_push_claims rent ON rent.claim_id=p_claim
+  LEFT JOIN app.b038_repair_pushes repair ON repair.claim_id=p_claim
+  LEFT JOIN app.b039_dispatch_events dispatch ON dispatch.claim_id=p_claim
+  LEFT JOIN app.b120_handoff_deliveries handoff ON handoff.claim_id=p_claim
+  LEFT JOIN app.b120_handoff_recipients hr ON hr.org_id=handoff.org_id AND hr.id=handoff.recipient_id
+  LEFT JOIN app.b120_handoff_events he ON he.org_id=hr.org_id AND he.id=hr.event_id
+  CROSS JOIN LATERAL (SELECT CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END AS kind) event
+  CROSS JOIN LATERAL (SELECT event.kind,p_allowed->>event.kind AS persona) policy
+  WHERE n.org_id=p_org AND n.id=p_notification
+ ),false)
+$$;
+REVOKE ALL ON FUNCTION app.f14_reservation_allowed(uuid,uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Older reservations can reach B-033 expiry from an Email maintenance pass.
+-- Suppress a bounded page; the legacy expiry predicate excludes all remaining
+-- denials. The same B-033/B-120/B-136 enablement rules apply to bookkeeping.
 CREATE FUNCTION app.f14_suppress_expiring_pushes(p_org uuid,p_allowed jsonb) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
-DECLARE r record;
+DECLARE r record; v_line boolean; v_handoff boolean;
 BEGIN
- IF app.b033_push_enabled(p_org) IS NOT TRUE THEN RETURN; END IF;
+ IF p_org IS NULL OR (nullif(current_setting('app.active_org_id',true),'') IS NOT NULL
+  AND current_setting('app.active_org_id',true) IS DISTINCT FROM p_org::text) THEN RETURN; END IF;
+ v_line:=app.b033_push_enabled(p_org) IS TRUE;
+ v_handoff:=app.b120_enabled(p_org,current_setting('app.b120_env_v2',true)='true') IS TRUE;
+ IF NOT v_line AND NOT v_handoff
+  AND NOT EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.org_id=p_org
+   AND x.status IN ('reserved','dispatching','unknown') AND (x.notification_deadline<=now() OR x.retry_until<=now())
+   AND app.b136_owned_claim(p_org,x.claim_id) IS TRUE) THEN RETURN; END IF;
  FOR r IN SELECT z.claim_id,z.notification_id FROM app.b033_push_reservations z
-  JOIN public.notifications n ON n.org_id=z.org_id AND n.id=z.notification_id
-  LEFT JOIN public.contacts ct ON ct.org_id=n.org_id AND ct.id=n.recipient_contact_id
-  LEFT JOIN app.b037_rent_push_claims rent ON rent.org_id=z.org_id AND rent.claim_id=z.claim_id
-  LEFT JOIN app.b038_repair_pushes repair ON repair.org_id=z.org_id AND repair.claim_id=z.claim_id
-  LEFT JOIN app.b039_dispatch_events dispatch ON dispatch.org_id=z.org_id AND dispatch.claim_id=z.claim_id
-  LEFT JOIN app.b120_handoff_deliveries handoff ON handoff.org_id=z.org_id AND handoff.claim_id=z.claim_id
-  LEFT JOIN app.b120_handoff_recipients hr ON hr.org_id=handoff.org_id AND hr.id=handoff.recipient_id
-  CROSS JOIN LATERAL (SELECT p_allowed->>(CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END) AS persona) policy
   WHERE z.org_id=p_org AND z.status IN ('reserved','dispatching','unknown')
    AND (z.notification_deadline<=now() OR z.retry_until<=now())
-   AND (CASE WHEN rent.claim_id IS NOT NULL THEN policy.persona='tenant'
-    WHEN repair.claim_id IS NOT NULL THEN policy.persona=repair.persona
-    WHEN dispatch.claim_id IS NOT NULL THEN policy.persona='vendor'
-    WHEN hr.id IS NOT NULL THEN policy.persona=hr.persona
-    ELSE CASE policy.persona WHEN 'tenant' THEN ct.is_tenant WHEN 'owner' THEN ct.is_owner WHEN 'vendor' THEN ct.is_vendor ELSE false END
-   END) IS NOT TRUE
-  ORDER BY z.notification_deadline,z.claim_id LOOP
-  PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
+   AND (v_line
+    OR (v_handoff AND EXISTS(
+     SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=z.claim_id))
+    OR app.b136_owned_claim(p_org,z.claim_id) IS TRUE)
+   AND NOT app.f14_reservation_allowed(p_org,z.claim_id,z.notification_id,p_allowed)
+  ORDER BY z.notification_deadline,z.claim_id LIMIT 25 FOR UPDATE OF z SKIP LOCKED LOOP
+  -- The shared dispatcher takes the advisory lock first. Never wait for it
+  -- while holding a queue row; a later bounded pass can retry the denial.
+  IF pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33)) THEN
+   BEGIN
+    PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
+   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+    CONTINUE;
+   END;
+  END IF;
  END LOOP;
 END $$;
 
@@ -123,16 +172,21 @@ BEGIN
  IF app.b038_repair_enabled(p_org) IS NOT TRUE THEN RETURN; END IF;
  FOR r IN SELECT p.claim_id,p.notification_id FROM app.b038_repair_pushes p
   WHERE p.org_id=p_org AND p.state IN ('queued','claimed')
-   AND (p_allowed->>p.source_kind) IS DISTINCT FROM p.persona
-  ORDER BY p.created_at,p.notification_id LOOP
-  PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
-  RETURN QUERY SELECT r.notification_id;
+   AND NOT app.f14_reservation_allowed(p_org,p.claim_id,p.notification_id,p_allowed)
+  ORDER BY p.created_at,p.notification_id LIMIT 25 FOR UPDATE OF p SKIP LOCKED LOOP
+  IF pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33)) THEN
+   BEGIN
+    PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
+    RETURN QUERY SELECT r.notification_id;
+   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+    CONTINUE;
+   END;
+  END IF;
  END LOOP;
- PERFORM app.f14_suppress_expiring_pushes(p_org,p_allowed);
 END $$;
 
--- B-120 expiry can pick a row beyond the worker's pending page. Close every
--- denied pending nonstaff claim before it can enter the LINE fallback path.
+-- B-120 expiry can pick a row beyond the worker's pending page. Close one
+-- bounded page of denied pending nonstaff claims; expiry filters separately.
 CREATE FUNCTION app.f14_suppress_handoff_queue(p_org uuid,p_env_v2 boolean,p_allowed jsonb)
 RETURNS TABLE(claim_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
@@ -143,10 +197,17 @@ BEGIN
   JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
   WHERE d.org_id=p_org AND d.status='pending' AND h.persona<>'staff'
-   AND (p_allowed->>e.kind) IS DISTINCT FROM h.persona
-  ORDER BY e.admitted_at,d.claim_id LOOP
-  PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
-  RETURN QUERY SELECT r.claim_id;
+   AND ((p_allowed->>e.kind) IS DISTINCT FROM h.persona
+    OR (d.notification_id IS NOT NULL AND NOT app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,p_allowed)))
+  ORDER BY e.admitted_at,d.claim_id LIMIT 25 FOR UPDATE OF d SKIP LOCKED LOOP
+  IF pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33)) THEN
+   BEGIN
+    PERFORM app.f14_suppress_line_claim(p_org,r.claim_id,r.notification_id);
+    RETURN QUERY SELECT r.claim_id;
+   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+    CONTINUE;
+   END;
+  END IF;
  END LOOP;
 END $$;
 
@@ -155,19 +216,25 @@ END $$;
 CREATE FUNCTION app.f14_b120_pending(p_org uuid,p_env_v2 boolean,p_limit integer)
 RETURNS TABLE(claim_id uuid,recipient_id uuid,kind text,persona text)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
- SELECT p.claim_id,p.recipient_id,e.kind,r.persona FROM app.b120_pending(p_org,p_env_v2,p_limit) p
- JOIN app.b120_handoff_recipients r ON r.org_id=p_org AND r.id=p.recipient_id
+ SELECT d.claim_id,d.recipient_id,e.kind,r.persona FROM app.b120_handoff_deliveries d
+ JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+ WHERE d.org_id=p_org AND d.status='pending' AND app.b120_enabled(p_org,p_env_v2)
+  AND (r.persona='staff' OR ((nullif(current_setting('app.f14_line_events',true),'')::jsonb->>e.kind)=r.persona
+   AND (d.notification_id IS NULL OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,
+    nullif(current_setting('app.f14_line_events',true),'')::jsonb))))
+  AND app.b120_authorized(p_org,r.id,p_env_v2)
+ ORDER BY d.attempted_at NULLS FIRST,e.admitted_at,d.claim_id LIMIT greatest(1,least(p_limit,100))
 $$;
 
--- Existing LINE-triggered Email fallback attempts may have been queued before
--- F14. Resolve their persisted event/recipient scope without starting a provider
--- attempt or rendering data. Independent B-028 event families are outside this gateway.
+-- Resolve the exact persisted event/recipient of a claimed Email before any provider
+-- start or rendering, including independently produced legacy B-028 events. A
+-- mismatched recipient key or cross-org source returns no scope and fails closed.
 CREATE FUNCTION app.f14_email_fallback_scope(p_org uuid,p_attempt uuid,p_token text)
 RETURNS TABLE(kind text,personas text[])
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  WITH claim AS (
-  SELECT a.source_kind,a.source_id FROM app.b028_delivery_attempts a
+  SELECT a.source_kind,a.source_id,a.recipient_key FROM app.b028_delivery_attempts a
    WHERE a.org_id=p_org AND a.id=p_attempt AND a.channel='email' AND a.status='claimed'
     AND current_setting('app.active_org_id',true)=p_org::text
     AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex')
@@ -175,7 +242,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT e.kind,ARRAY[h.persona] FROM claim a
  JOIN app.b120_handoff_recipients h ON h.org_id=p_org AND h.id=a.source_id
  JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
- WHERE a.source_kind='b120_handoff'
+ JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id AND d.email_attempt_id=p_attempt
+ WHERE a.source_kind='b120_handoff' AND a.recipient_key='handoff:'||h.id::text
+ UNION ALL
+ SELECT e.kind,ARRAY[r.persona] FROM claim a
+ JOIN app.b028_notification_events e ON e.org_id=p_org AND e.id=a.source_id
+ JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
+ WHERE a.source_kind='b028_event'
  UNION ALL
  SELECT CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END,
   CASE WHEN rent.claim_id IS NOT NULL THEN ARRAY['tenant']
@@ -191,7 +264,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  LEFT JOIN app.b039_dispatch_events dispatch ON dispatch.org_id=n.org_id AND dispatch.notification_id=n.id
  LEFT JOIN app.b120_handoff_deliveries handoff ON handoff.org_id=n.org_id AND handoff.notification_id=n.id
  LEFT JOIN app.b120_handoff_recipients hr ON hr.org_id=handoff.org_id AND hr.id=handoff.recipient_id
- WHERE a.source_kind='line_notification'
+ LEFT JOIN app.b120_handoff_events he ON he.org_id=hr.org_id AND he.id=hr.event_id
+ CROSS JOIN LATERAL (SELECT CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END AS kind) event
+ WHERE a.source_kind='line_notification' AND a.recipient_key='contact:'||n.recipient_contact_id::text
+  AND (rent.claim_id IS NULL OR (rent.recipient_contact_id=n.recipient_contact_id AND rent.kind=event.kind))
+  AND (repair.claim_id IS NULL OR (repair.recipient_contact_id=n.recipient_contact_id AND repair.source_kind=event.kind))
+  AND (dispatch.claim_id IS NULL OR (dispatch.vendor_contact_id=n.recipient_contact_id AND 'dispatch_'||dispatch.kind=event.kind))
+  AND (handoff.claim_id IS NULL OR (hr.contact_id=n.recipient_contact_id AND he.kind=event.kind))
 $$;
 
 -- Generic B-028 adapter claims have no approved LINE event/recipient contract.
@@ -205,12 +284,174 @@ BEGIN
  UPDATE app.b028_delivery_attempts a SET status='failed',failure_code='first_release_event_denied',
   claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
   WHERE a.org_id=p_org AND a.id=p_attempt AND a.status='claimed'
-   AND (a.channel='line' OR (a.channel='email' AND a.source_kind IN ('line_notification','b120_handoff') AND a.b120_provider_started_at IS NULL))
+   AND (a.channel='line' OR (a.channel='email' AND a.source_kind IN ('line_notification','b120_handoff','b028_event') AND a.b120_provider_started_at IS NULL))
    AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex');
  IF NOT FOUND THEN RAISE EXCEPTION 'F14 delivery unavailable' USING ERRCODE='42501'; END IF;
- UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='first_release_event_denied',attempted_at=clock_timestamp()
-  WHERE org_id=p_org AND email_attempt_id=p_attempt AND status='email';
+ UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='first_release_event_denied',attempted_at=clock_timestamp()
+  FROM app.b028_delivery_attempts a WHERE d.org_id=p_org AND d.email_attempt_id=p_attempt AND d.status='email'
+   AND a.org_id=d.org_id AND a.id=p_attempt AND a.source_kind='b120_handoff'
+   AND a.source_id=d.recipient_id AND a.recipient_key='handoff:'||d.recipient_id::text;
 END $$;
+
+-- Keep legacy expiry and repair-claim eligibility guarded at selection time.
+-- A missing transaction-local central policy admits no candidate. These are
+-- the existing B-136/B-038/B-120 bodies with the F14 predicate before LIMIT.
+CREATE OR REPLACE FUNCTION app.b033_push_expire(p_org uuid) RETURNS int
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+DECLARE r app.b033_push_reservations%ROWTYPE; v_contact uuid; v_email uuid; v_count int:=0; v_state text; v_existing uuid; v_kind text;
+BEGIN
+ IF p_org IS NULL OR (nullif(current_setting('app.active_org_id',true),'') IS NOT NULL
+  AND current_setting('app.active_org_id',true)<>p_org::text) THEN RETURN 0; END IF;
+ IF app.b033_push_enabled(p_org) IS NOT TRUE AND NOT app.b120_enabled(p_org,current_setting('app.b120_env_v2',true)='true')
+  AND NOT EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.org_id=p_org
+   AND x.status IN ('reserved','dispatching','unknown') AND (x.notification_deadline<=now() OR x.retry_until<=now())
+   AND app.b136_owned_claim(p_org,x.claim_id) IS TRUE) THEN RETURN 0; END IF;
+ FOR r IN SELECT x.* FROM app.b033_push_reservations x WHERE x.org_id=p_org
+  AND x.status IN ('reserved','dispatching','unknown') AND (x.notification_deadline<=now() OR x.retry_until<=now())
+  AND app.f14_reservation_allowed(p_org,x.claim_id,x.notification_id,nullif(current_setting('app.f14_line_events',true),'')::jsonb)
+  ORDER BY x.notification_deadline,x.claim_id LIMIT 25 FOR UPDATE OF x SKIP LOCKED LOOP
+  -- B-120 owns expiry even when LINE is now disabled; no legacy fallback or new retry key.
+  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=r.claim_id) THEN
+   IF NOT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.claim_id=r.claim_id
+    AND app.b120_authorized(p_org,d.recipient_id,current_setting('app.b120_env_v2',true)='true')) THEN CONTINUE; END IF;
+   UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now() WHERE claim_id=r.claim_id;
+   PERFORM app.b120_push_fallback(r.line_channel_id,r.claim_id,p_org,r.notification_id,'line_unknown_possible_duplicate');
+   v_count:=v_count+1; CONTINUE;
+  END IF;
+  -- B136 expiry is terminal bookkeeping only. Retain uncertain quota, never
+  -- consult current outbound gates to enable a send, and never enqueue Email.
+  IF app.b136_owned_claim(p_org,r.claim_id) IS TRUE THEN
+   SELECT c.state,c.kind INTO v_state,v_kind FROM app.b037_rent_push_claims c WHERE c.claim_id=r.claim_id AND c.org_id=r.org_id;
+   SELECT recipient_contact_id INTO v_contact FROM public.notifications WHERE id=r.notification_id AND org_id=r.org_id;
+   INSERT INTO public.deliveries(org_id,notification_id,recipient_contact_id,line_channel_id,channel,provider,status,error,counts_toward_quota,b033_claim_id)
+   VALUES(r.org_id,r.notification_id,v_contact,r.line_channel_id,'line','line_captured','failed',
+    CASE WHEN v_state='suppressed' THEN 'line_unknown_suppressed' ELSE 'line_unknown_possible_duplicate' END,false,r.claim_id)
+   ON CONFLICT(b033_claim_id,channel) WHERE b033_claim_id IS NOT NULL DO UPDATE SET status='failed',error=excluded.error;
+   IF v_state<>'suppressed' THEN
+    INSERT INTO app.b033_push_fallbacks(claim_id,org_id,notification_id,line_channel_id,reason,email_claim_id,rent_independent)
+    VALUES(r.claim_id,p_org,r.notification_id,r.line_channel_id,'line_unknown_possible_duplicate',NULL,true)
+    ON CONFLICT(claim_id) DO NOTHING;
+   END IF;
+   UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now(),fallback_claim_id=NULL WHERE claim_id=r.claim_id;
+   v_count:=v_count+1; CONTINUE;
+  END IF;
+  IF app.b120_legacy_allowed(p_org) IS NOT TRUE AND app.b120_legacy_notification(p_org,r.notification_id) THEN CONTINUE; END IF;
+  IF app.b033_push_enabled(p_org) IS NOT TRUE THEN CONTINUE; END IF;
+  SELECT c.state,c.kind INTO v_state,v_kind FROM app.b037_rent_push_claims c WHERE c.claim_id=r.claim_id AND c.org_id=r.org_id;
+  SELECT recipient_contact_id INTO v_contact FROM public.notifications WHERE id=r.notification_id AND org_id=r.org_id;
+  IF v_state='suppressed' THEN
+   INSERT INTO public.deliveries(org_id,notification_id,recipient_contact_id,line_channel_id,channel,provider,status,error,counts_toward_quota,b033_claim_id)
+   VALUES(r.org_id,r.notification_id,v_contact,r.line_channel_id,'line','line_captured','failed','line_unknown_suppressed',false,r.claim_id)
+   ON CONFLICT(b033_claim_id,channel) WHERE b033_claim_id IS NOT NULL DO UPDATE SET status='failed',error=excluded.error;
+   UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now() WHERE claim_id=r.claim_id;
+   v_count:=v_count+1; CONTINUE;
+  END IF;
+  v_existing:=CASE WHEN v_state IS NOT NULL THEN app.b037_email_owner(r.claim_id) END;
+  IF v_existing IS NULL AND (v_kind IS NULL OR v_kind NOT IN ('rent_due','rent_overdue')) THEN
+   v_email:=app.b028_delivery_enqueue(r.org_id,'line_notification',r.notification_id,'contact:'||v_contact::text,'email');
+  ELSE v_email:=v_existing; END IF;
+  INSERT INTO public.deliveries(org_id,notification_id,recipient_contact_id,line_channel_id,channel,provider,status,error,counts_toward_quota,b033_claim_id)
+  VALUES(r.org_id,r.notification_id,v_contact,r.line_channel_id,'line','line_captured','failed','line_unknown_possible_duplicate',false,r.claim_id)
+  ON CONFLICT(b033_claim_id,channel) WHERE b033_claim_id IS NOT NULL DO UPDATE SET status='failed',error=excluded.error;
+  IF v_existing IS NULL AND v_email IS NOT NULL THEN
+   INSERT INTO public.deliveries(org_id,notification_id,recipient_contact_id,channel,provider,status,error,counts_toward_quota,b033_claim_id)
+   VALUES(r.org_id,r.notification_id,v_contact,'email','b028_email','queued','line_unknown_possible_duplicate',false,v_email)
+   ON CONFLICT(b033_claim_id,channel) WHERE b033_claim_id IS NOT NULL DO NOTHING;
+  END IF;
+  -- Preserve terminal evidence even if no Email belongs to this rent occurrence.
+  IF v_kind IN ('rent_due','rent_overdue') THEN
+   INSERT INTO app.b033_push_fallbacks(claim_id,org_id,notification_id,line_channel_id,reason,email_claim_id,rent_independent)
+   VALUES(r.claim_id,p_org,r.notification_id,r.line_channel_id,'line_unknown_possible_duplicate',v_email,true)
+   ON CONFLICT(claim_id) DO NOTHING;
+  END IF;
+  UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,
+   completed_at=now(),fallback_claim_id=v_email WHERE claim_id=r.claim_id;
+  v_count:=v_count+1;
+ END LOOP;
+ RETURN v_count;
+END $$;
+
+CREATE OR REPLACE FUNCTION app.b038_repair_claim(p_org uuid, p_limit int, p_ttl_seconds int, p_exclude uuid[] DEFAULT '{}')
+RETURNS TABLE(notification_id uuid, claim_id uuid, token text, persona text, recipient_contact_id uuid,
+ source_kind text, channel_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+DECLARE r app.b038_repair_pushes%ROWTYPE; v_token text; v_n int:=0; v_state text; v_email uuid; v_reason text;
+BEGIN
+ IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100 OR p_ttl_seconds IS NULL OR p_ttl_seconds NOT BETWEEN 1 AND 600 THEN
+  RAISE EXCEPTION 'Invalid repair push claim' USING ERRCODE='22023';
+ END IF;
+ IF app.b038_repair_enabled(p_org) IS NOT TRUE THEN RETURN; END IF;
+ PERFORM app.b033_push_expire(p_org);
+ FOR r IN SELECT p.* FROM app.b038_repair_pushes p WHERE p.org_id=p_org
+   AND app.f14_reservation_allowed(p_org,p.claim_id,p.notification_id,nullif(current_setting('app.f14_line_events',true),'')::jsonb)
+   AND (p.state='queued' OR (p.state='claimed' AND p.claim_expires_at<=clock_timestamp()))
+   AND NOT (p.notification_id = ANY(coalesce(p_exclude,'{}'::uuid[])))
+   AND (p.retry_after IS NULL OR p.retry_after<=clock_timestamp())
+   ORDER BY p.created_at, p.notification_id LIMIT 100 FOR UPDATE OF p SKIP LOCKED LOOP
+  IF r.attempts>=8 OR clock_timestamp()>=r.created_at+interval '5 minutes' THEN
+   -- Past the SLA: recheck before any Email. Superseded approvals close silently, revoked
+   -- authority uses its own reason, and only still-authorized current rows expire to Email.
+   -- A failing row is isolated (its partial writes roll back) and backed off; others continue.
+   BEGIN
+    IF r.source_kind IN ('approval_requested','approval_reminder_24h')
+     AND app.b038_approval_current(p_org,r.version_id) IS NOT TRUE THEN
+     v_state:='superseded'; v_reason:='repair_superseded';
+    ELSE
+     v_reason:=CASE WHEN (CASE r.persona WHEN 'tenant' THEN app.b038_tenant_authorized(p_org,r.ticket_id,r.recipient_contact_id)
+       ELSE app.b038_owner_authorized(p_org,r.version_id,r.recipient_contact_id) END) IS TRUE
+      THEN 'repair_push_expired' ELSE 'repair_authority_revoked' END;
+     SELECT x.state,x.email_claim,x.reason INTO v_state,v_email,v_reason
+      FROM app.b038_fallback(p_org,r.notification_id,v_reason) x;
+    END IF;
+    UPDATE app.b038_repair_pushes p SET
+     state=CASE WHEN v_state IN ('skipped','accepted','superseded') THEN 'done' ELSE 'queued' END,
+     outcome=CASE v_state WHEN 'skipped' THEN (CASE WHEN v_reason='repair_authority_revoked' THEN 'withheld' ELSE 'fallback' END)
+      WHEN 'accepted' THEN 'accepted' WHEN 'superseded' THEN 'superseded' END,
+     reason=CASE WHEN v_state IN ('skipped','superseded') THEN v_reason END,
+     completed_at=CASE WHEN v_state IN ('skipped','accepted','superseded') THEN now() END,
+     retry_after=CASE WHEN v_state IN ('skipped','accepted','superseded') THEN NULL ELSE clock_timestamp()+interval '30 seconds' END,
+     claim_token_hash=NULL,claim_expires_at=NULL
+     WHERE p.notification_id=r.notification_id;
+   EXCEPTION WHEN OTHERS THEN
+    UPDATE app.b038_repair_pushes p SET state='queued',claim_token_hash=NULL,claim_expires_at=NULL,
+     retry_after=clock_timestamp()+interval '60 seconds',reason='repair_fallback_error'
+     WHERE p.notification_id=r.notification_id;
+   END;
+   CONTINUE;
+  END IF;
+  v_token:=encode(public.gen_random_bytes(32),'hex');
+  UPDATE app.b038_repair_pushes p SET state='claimed',attempts=p.attempts+1,retry_after=NULL,reason=NULL,
+   claim_token_hash=encode(public.digest(v_token,'sha256'),'hex'),
+   claim_expires_at=clock_timestamp()+make_interval(secs=>p_ttl_seconds)
+   WHERE p.notification_id=r.notification_id;
+  RETURN QUERY SELECT r.notification_id, r.claim_id, v_token, r.persona, r.recipient_contact_id, r.source_kind,
+   app.b033_selected_channel(p_org);
+  v_n:=v_n+1;
+  EXIT WHEN v_n>=p_limit;
+ END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION app.b120_expire(p_org uuid,p_env_v2 boolean) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+DECLARE r app.b033_push_reservations;n integer:=0;
+BEGIN
+ IF NOT app.b120_enabled(p_org,p_env_v2) THEN RETURN 0; END IF;
+ PERFORM set_config('app.b120_env_v2',p_env_v2::text,true);
+ FOR r IN SELECT x.* FROM app.b033_push_reservations x JOIN app.b120_handoff_deliveries d ON d.org_id=x.org_id AND d.claim_id=x.claim_id
+  WHERE x.org_id=p_org AND x.status IN ('reserved','dispatching','unknown') AND (x.notification_deadline<=now() OR x.retry_until<=now())
+  AND app.f14_reservation_allowed(p_org,x.claim_id,x.notification_id,nullif(current_setting('app.f14_line_events',true),'')::jsonb)
+  AND app.b120_authorized(p_org,d.recipient_id,p_env_v2) ORDER BY x.notification_deadline,x.claim_id LIMIT 25 FOR UPDATE OF x SKIP LOCKED LOOP
+  UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now() WHERE claim_id=r.claim_id;
+  PERFORM app.b120_push_fallback(r.line_channel_id,r.claim_id,p_org,r.notification_id,'line_unknown_possible_duplicate');
+  n:=n+1;
+ END LOOP;
+ RETURN n;
+END $$;
+
+REVOKE ALL ON FUNCTION app.b033_push_expire(uuid),app.b038_repair_claim(uuid,integer,integer,uuid[]),
+ app.b120_expire(uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.b033_push_expire(uuid),app.b038_repair_claim(uuid,integer,integer,uuid[]),
+ app.b120_expire(uuid,boolean) TO service_role;
 
 REVOKE ALL ON FUNCTION app.f14_suppress_line_claim(uuid,uuid,uuid),app.f14_suppress_repair_queue(uuid,jsonb),
  app.f14_suppress_handoff_queue(uuid,boolean,jsonb),app.f14_suppress_expiring_pushes(uuid,jsonb),

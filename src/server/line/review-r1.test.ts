@@ -49,7 +49,7 @@ for (const unified of [false, true]) for (const missing of ["portal off", "chann
 for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON" : "OFF"}: portal off preserves dispatch/fallback`, async () => {
  let dispatches = 0, configReads = 0;
  const query = async (sql: string) => {
-   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.startsWith("SET LOCAL") || sql.includes("set_config")) return fromRows([]);
   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
   if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
   if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "tenant", source_kind: "ticket_status", recipient_contact_id: "contact", channel_id: "channel" }]);
@@ -182,7 +182,7 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
  let withheld = 0, dispatches = 0;
  const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
-   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.startsWith("SET LOCAL") || sql.includes("set_config")) return fromRows([]);
    if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
   if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
    if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "reserved-claim", token: "token", persona: "tenant", source_kind: "ticket_status", channel_id: "original-channel" }]);

@@ -116,14 +116,14 @@ test("signed webhook dedupes, orders friendship, preserves consent and never cre
   assert.equal(req.channelId, channel);
 });
 
-test("F14 message/postback at full quota records no unapproved replies; duplicate/expired/used token never pushes", async () => {
+test("reply-only for message/postback at full quota; duplicate/expired/used token never pushes", async () => {
   await usage(180);
   for (const mode of ["accepted", "failed", "timeout"] as const) {
     const { post, transport } = handler(mode);
     const events = [event(`${mode}-message`, "message"), event(`${mode}-postback`, "postback")];
     assert.equal((await post(request(events))).status, 200);
     assert.equal((await post(request(events))).status, 200);
-    assert.deepEqual(transport.calls.map(c => c.method), []);
+    assert.deepEqual(transport.calls.map(c => c.method), ["reply", "reply"]);
   }
   assert.deepEqual(await counts(), { pushed_count: 180, reserved_count: 0 });
 });

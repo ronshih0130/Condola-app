@@ -544,7 +544,7 @@ async function reassignVendor(cid: string) {
  assert.equal((await db.query("SELECT app.b033_contact_user($1,$2,'vendor') id", [ORG_ID, cid])).rows[0].id, null);
 }
 // QA round 3: exercise the real bind service all the way to captured dispatch.
-async function pushFor(bound: { cid: string; linkId: string }, persona: LinePersona): Promise<LinePush> {
+async function pushFor(bound: { cid: string; linkId: string }, persona: Exclude<LinePersona, "owner">): Promise<LinePush> {
  for (const key of ["line_push", "notification_delivery_v2"]) {
   await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
@@ -554,7 +554,7 @@ async function pushFor(bound: { cid: string; linkId: string }, persona: LinePers
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [bound.linkId]);
  const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
   VALUES($1,$2,$3,'local-test','en') RETURNING id`, [ORG_ID, bound.cid,
-  persona === 'vendor' ? 'vendor_time_confirmed' : persona === 'owner' ? 'owner_receipt_confirmation_requested' : 'ticket_status'])).rows[0].id;
+  persona === 'vendor' ? 'vendor_time_confirmed' : 'ticket_status'])).rows[0].id;
  return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
   persona, to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }

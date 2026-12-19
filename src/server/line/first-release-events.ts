@@ -17,14 +17,19 @@ export const FIRST_RELEASE_LINE_EVENTS = Object.freeze({
   vendor_time_confirmed: "vendor", // B-120 PLT-55-AC1 / VEN-30
   vendor_acceptance_recorded: "vendor", // B-120 PLT-55-AC1 / MGT-152-AC4
   vendor_case_reopened: "vendor", // B-120 PLT-55-AC1 / VEN-29-AC5
-  owner_receipt_confirmation_requested: "owner", // RD-08 #458, #461 / MGT-120-AC9
-  owner_receipt_confirmation_reminder: "owner", // RD-08 #461 / MGT-120-AC9
+} as const);
+
+/** Provisional RD-08 #458/#461, MGT-120-AC9 identifiers; disabled until
+ * the canonical producer and reminder schedule are confirmed. Never sent to SQL. */
+export const DISABLED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
+  owner_receipt_confirmation_requested: "owner",
+  owner_receipt_confirmation_reminder: "owner",
 } as const);
 
 export const FIRST_RELEASE_LINE_DENIED = "first_release_event_denied";
 
 export function isFirstReleaseLineEvent(kind: unknown, persona: unknown): boolean {
-  return typeof kind === "string" && Object.prototype.hasOwnProperty.call(FIRST_RELEASE_LINE_EVENTS, kind)
+  return typeof kind === "string" && typeof persona === "string" && Object.prototype.hasOwnProperty.call(FIRST_RELEASE_LINE_EVENTS, kind)
     && FIRST_RELEASE_LINE_EVENTS[kind as keyof typeof FIRST_RELEASE_LINE_EVENTS] === persona;
 }
 
@@ -33,6 +38,12 @@ export function isFirstReleaseLineEvent(kind: unknown, persona: unknown): boolea
 export async function suppressFirstReleaseLineClaim(client: Pick<Client, "query">, orgId: string, claimId: string,
   notificationId: string | null = null): Promise<void> {
   await client.query("SELECT app.f14_suppress_line_claim($1,$2,$3)", [orgId, claimId, notificationId]);
+}
+
+/** Legacy SQL claim/expiry calls use the same mapping in their transaction.
+ * Without a bound policy, the legacy candidate selection fails closed. */
+export async function bindFirstReleaseLinePolicy(client: Pick<Client, "query">): Promise<void> {
+  await client.query("SELECT set_config('app.f14_line_events',$1,true)", [JSON.stringify(FIRST_RELEASE_LINE_EVENTS)]);
 }
 
 /** B-033 expiry may enqueue Email before another source worker sees the row. */

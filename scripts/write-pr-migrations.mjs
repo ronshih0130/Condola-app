@@ -1,7 +1,7 @@
 // Copy the migration files this branch adds or changes versus main into the
 // staging artifact, and say whether each change is add-only.
-// Add-only: new columns, defaults, triggers, or functions. A NOT NULL, a new
-// constraint, a rewrite of existing behavior, or a privilege change is not.
+// Classify new migrations under RULES.md rule 12. Functions and privilege
+// changes require Ron GO; historical entries retain their recorded classifications.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -15,8 +15,8 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 /** Added files. Modified files are classified from their diff. */
 const added = {
   "supabase/migrations/20261231213000_f14_line_event_allowlist.sql": {
-    addOnly: true,
-    reason: "F14 / Round 53 AC14: new service-only suppression and queue-inspection gateways over existing outboxes. No existing function replacement, data backfill or flag change.",
+    addOnly: false,
+    reason: "F14 / Round 53 AC14: creates privileged f14_suppress_line_claim, f14_suppress_repair_queue, f14_suppress_handoff_queue, f14_suppress_expiring_pushes, f14_b120_pending, f14_email_fallback_scope, f14_suppress_delivery_attempt and private f14_reservation_allowed; replaces b033_push_expire, b038_repair_claim and b120_expire and changes EXECUTE grants. RULES.md rule 12 requires Ron migration GO.",
   },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,
