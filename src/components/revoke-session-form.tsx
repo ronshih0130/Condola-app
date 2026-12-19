@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, type ReactNode } from "react";
+import React, { startTransition, type ReactNode } from "react";
 import { clearReportDraftsOnLogout } from "./report-draft-lifecycle";
 
 export function RevokeSessionForm({ action, current, children }: {

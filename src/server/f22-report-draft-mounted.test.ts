@@ -51,7 +51,9 @@ test("F22 mounted lifecycle sweeps expired drafts, handles logout and current-se
   await page.route("**/*", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
-    if (path === "/api/auth/sign-out") return route.fulfill({ status: 204 });
+    // The form POST navigates away; Chromium rejects intercepted navigation redirects,
+    // so the stub answers the POST with the signed-out page directly.
+    if (path === "/api/auth/sign-out") return route.fulfill({ contentType: "text/html", body: "Signed out" });
     if (path === "/revoke") {
       await revokePending;
       return route.fulfill({ status: 200, body: "ok" });
@@ -77,7 +79,11 @@ test("F22 mounted lifecycle sweeps expired drafts, handles logout and current-se
   const signOut = page.waitForResponse(r => r.url().endsWith("/api/auth/sign-out") && r.request().method() === "POST");
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await signOut;
+  await page.getByText("Signed out").waitFor();
   assert.equal(await stored(key), null, "sign-out form removes draft");
+  await page.goto("http://127.0.0.1/");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.getByText("Mounted").waitFor();
   await seed();
   await page.evaluate(() => {
     const channel = new BroadcastChannel("condola:report-draft-logout");
@@ -93,7 +99,7 @@ test("F22 mounted lifecycle sweeps expired drafts, handles logout and current-se
   assert.deepEqual((await revoke).postDataJSON(), { sessionId: "current-session", clientHandlesLogout: true });
   assert.equal(await stored(key), fresh, "draft retained while revocation action is pending");
   finishRevoke();
-  await page.waitForURL("**/login");
+  await page.getByText("Signed out").waitFor();
   assert.equal(await stored(key), null, "successful current-session revocation removes draft");
   assert.equal(await stored("unrelated"), "keep");
 });
