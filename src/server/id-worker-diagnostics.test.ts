@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { phaseClock, redact, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
+import { loopLagMonitor, phaseClock, redact, watchdog, wranglerLogTail, writeLineSync } from "./id-worker-diagnostics";
 
 test("IDW_DIAG_REDACT: key material, tokens and connection strings never reach the CI log", () => {
   const hex = "ab".repeat(32);
@@ -90,4 +90,36 @@ test("IDW_DIAG_WATCHDOG: fires once after the delay unless cancelled, unref'd, a
   assert.equal(unrefs, 3, "IDW_DIAG_WATCHDOG unref");
   assert.doesNotThrow(() => { for (const fn of pending.values()) fn(); }, "IDW_DIAG_WATCHDOG swallows onFire errors");
   assert.equal(fired, 1, "IDW_DIAG_WATCHDOG");
+});
+
+test("IDW_DIAG_LOOP_LAG: each beat reports its lateness and the phase; unref'd, cancellable, never throws", () => {
+  let tick: (() => void) | undefined;
+  let unrefs = 0;
+  let cleared = 0;
+  const timers = {
+    setInterval: (fn: () => void) => { tick = fn; return { unref: () => { unrefs += 1; } }; },
+    clearInterval: () => { cleared += 1; },
+  };
+  let clock = 1_000;
+  const lines: string[] = [];
+  const stop = loopLagMonitor(5_000, (line) => lines.push(line), () => "verify:connect", () => clock, timers);
+  clock = 6_000; tick?.();
+  clock = 41_000; tick?.();
+  assert.deepEqual(lines, [
+    "[id-worker] loop beat lag 0ms in phase verify:connect",
+    "[id-worker] loop beat lag 30000ms in phase verify:connect",
+  ], "IDW_DIAG_LOOP_LAG");
+  assert.equal(unrefs, 1, "IDW_DIAG_LOOP_LAG unref");
+  loopLagMonitor(5_000, () => { throw new Error("boom"); }, () => "x", () => clock, timers);
+  assert.doesNotThrow(() => tick?.(), "IDW_DIAG_LOOP_LAG swallows report errors");
+  stop();
+  assert.equal(cleared, 1, "IDW_DIAG_LOOP_LAG cancel");
+});
+
+test("IDW_DIAG_WRITE_SYNC: one newline-terminated line to fd 2; a failed write is ignored", () => {
+  const writes: Array<[number, string]> = [];
+  writeLineSync("a", (fd, text) => writes.push([fd, text]));
+  writeLineSync("b\n", (fd, text) => writes.push([fd, text]));
+  assert.deepEqual(writes, [[2, "a\n"], [2, "b\n"]], "IDW_DIAG_WRITE_SYNC");
+  assert.doesNotThrow(() => writeLineSync("c", () => { throw new Error("EPIPE"); }), "IDW_DIAG_WRITE_SYNC ignores errors");
 });

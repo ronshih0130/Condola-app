@@ -1,6 +1,6 @@
 import "./load-local-env";
 // Before "wrangler": sets WRANGLER_LOG_PATH so a slow or hung run can dump the wrangler log (CoS 12/15).
-import { phaseClock, removeOwnLogDir, watchdog, wranglerLogTail } from "./id-worker-diagnostics";
+import { loopLagMonitor, phaseClock, removeOwnLogDir, watchdog, wranglerLogTail, writeLineSync } from "./id-worker-diagnostics";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,6 +23,7 @@ const SLOTS = ["front", "selfie"] as const;
 const PER_PHOTO_MS = 2000;
 // Just under the 180 s test timeout, so the dump prints before the runner cancels the test.
 const WATCHDOG_MS = 170_000;
+const LOOP_BEAT_MS = 5_000;
 
 function keyMaterial(name: string) {
   const current = process.env[name]?.trim() ?? "";
@@ -81,14 +82,17 @@ async function clearLease(leaseId: string) {
 
 test("the built worker uploads and finalizes an ID photo with bundled fonts", { timeout: 180_000 }, async (t) => {
   // Phase timings print on pass and fail; the watchdog fires before the 180 s timeout so a stall says where it was.
-  const report = (line: string) => { t.diagnostic(line); console.error(line); };
+  // Synchronous stderr: a line lands in the CI log even if the loop stalls or the process is killed next.
+  const report = (line: string) => { t.diagnostic(line); writeLineSync(line); };
   const clock = phaseClock(report);
   const cancelWatchdog = watchdog(WATCHDOG_MS, () => {
     report(`[id-worker] watchdog: still in phase ${clock.current()} after ${clock.elapsed()}ms; wrangler log tail follows`);
     report(wranglerLogTail());
   });
+  // Event-loop lag beats tell a blocked loop (missing beats, then a big lag) from an await that never resolves.
+  const stopBeats = loopLagMonitor(LOOP_BEAT_MS, report, () => clock.current());
   // t.after also covers a failure before the try below (bundle, seed or session asserts).
-  t.after(() => { cancelWatchdog(); removeOwnLogDir(); });
+  t.after(() => { cancelWatchdog(); stopBeats(); removeOwnLogDir(); });
   clock.phase("bundle-check");
   const serverDir = path.join(ROOT, ".open-next/server-functions/default");
   assert.ok(existsSync(path.join(ROOT, ".open-next/worker.js")), "run npm run cf:build before this test");
@@ -202,8 +206,14 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     );
 
     clock.phase("verify");
-    const stored = await withDb(async (client) => {
-      const row = await client.query<{ n: number; originals: number }>(
+    // Inline instead of withDb so each await is its own phase (a 12/18 Mac red stalled here).
+    const verifyClient = new Client({ connectionString: DATABASE_URL });
+    clock.phase("verify:client-created");
+    await verifyClient.connect();
+    clock.phase("verify:connect-resolved");
+    let stored: { n: number; originals: number } | undefined;
+    try {
+      const row = await verifyClient.query<{ n: number; originals: number }>(
         `SELECT (SELECT count(*)::int
                    FROM id_document_wm_objects w
                   WHERE w.path LIKE d.org_id::text || '/' || d.id::text || '/%'
@@ -216,8 +226,12 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
           WHERE d.lease_id = $1 AND d.deleted_at IS NULL`,
         [lease],
       );
-      return row.rows[0];
-    });
+      clock.phase("verify:query-resolved");
+      stored = row.rows[0];
+    } finally {
+      await verifyClient.end();
+      clock.phase("verify:end-resolved");
+    }
     assert.equal(stored?.originals, SLOTS.length);
     assert.equal(stored?.n, SLOTS.length);
     clock.phase("done");

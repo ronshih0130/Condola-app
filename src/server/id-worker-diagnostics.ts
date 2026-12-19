@@ -2,7 +2,7 @@
 // Import it BEFORE "wrangler": wrangler fixes its debug-log path when its module first loads, so the
 // WRANGLER_LOG_PATH default below has to be an import side effect (ES imports run before any test code).
 // Nothing here retries or catches assertion failures; it only reports where the time went.
-import { closeSync, existsSync, openSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -115,4 +115,48 @@ export function watchdog(ms: number, onFire: () => void, timers: Timers = global
   }, ms);
   timer.unref?.();
   return () => timers.clearTimeout(timer as never);
+}
+
+/**
+ * Writes one line to stderr synchronously, so it reaches the CI log even if the process is killed right
+ * after or its event loop never runs again. A failed write is ignored (diagnostics only).
+ */
+export function writeLineSync(line: string, write: (fd: number, text: string) => unknown = writeSync): void {
+  try {
+    write(2, line.endsWith("\n") ? line : `${line}\n`);
+  } catch {
+    // diagnostics only
+  }
+}
+
+type IntervalTimers = {
+  setInterval: (fn: () => void, ms: number) => { unref?: () => unknown };
+  clearInterval: (timer: never) => void;
+};
+
+/**
+ * Every `ms`, reports how late that beat ran (event-loop lag) and the current phase. A blocked event loop
+ * shows as missing beats and then one large lag; an await that never resolves shows as steady ~0 ms beats.
+ * The interval is unref'd and a failing report is swallowed, so it can never keep the process alive or fail a test.
+ */
+export function loopLagMonitor(
+  ms: number,
+  report: (line: string) => void,
+  label: () => string,
+  now: () => number = () => performance.now(),
+  timers: IntervalTimers = globalThis as unknown as IntervalTimers,
+): () => void {
+  let expected = now() + ms;
+  const timer = timers.setInterval(() => {
+    const at = now();
+    const lag = Math.max(0, Math.round(at - expected));
+    expected = at + ms;
+    try {
+      report(`[id-worker] loop beat lag ${lag}ms in phase ${label()}`);
+    } catch {
+      // diagnostics only
+    }
+  }, ms);
+  timer.unref?.();
+  return () => timers.clearInterval(timer as never);
 }
