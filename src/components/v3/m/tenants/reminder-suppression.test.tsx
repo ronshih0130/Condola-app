@@ -58,7 +58,7 @@ test("PLT-55 AC11 owner and vendor staff cards render only the read-only off lab
   const { makeT } = await import("../../../../i18n");
   const { contactNotificationCopy } = await import("../../../../i18n/lanes/notification-center");
   const t = makeT("zh-TW");
-  const loadCard = (relative: string) => {
+  const loadCard = (relative: string): Record<string, unknown> => {
     const file = resolve(relative);
     const require = createRequire(file);
     const code = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: {
@@ -69,6 +69,8 @@ test("PLT-55 AC11 owner and vendor staff cards render only the read-only off lab
       if (name === "@/server/actions" || name === "@/server/vendor-link-actions") {
         return new Proxy({}, { get: () => () => undefined });
       }
+      // Compile the owner's real phone field with the same automatic JSX runtime.
+      if (name === "./phone-field") return loadCard("src/components/phone-field.tsx");
       return require(name);
     }, exports);
     return exports;

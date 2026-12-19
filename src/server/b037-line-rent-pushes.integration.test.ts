@@ -961,8 +961,8 @@ for (const sentFirst of [false,true]) test(`PLT-55 B136 Email-only suppression p
   await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
   return readB136RentStatusOn(c,ORG_ID,rent.invoice,rent.contact,kind);
  });
- assert.equal((await status("rent_due"))?.status,sentFirst?"sent":"not_sent");
- if(sentFirst) assert.equal((await status("rent_overdue"))?.status,"not_sent");
+ assert.equal((await status("rent_due"))?.status,sentFirst?"sent":"suppressed_preference"); // Spec-Change: PLT-55-AC11 preserves accepted Email and records preference-blocked Email as suppressed.
+ if(sentFirst) assert.equal((await status("rent_overdue"))?.status,"suppressed_preference"); // Spec-Change: PLT-55-AC11 a later occurrence blocked by the OFF preference is suppressed.
 });
 
 for(const gateway of ["b033","b037"] as const)
