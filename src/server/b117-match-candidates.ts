@@ -5,6 +5,7 @@ import { withB124QueriesEdits } from "./b124-reviewed-edits";
 import { withB079S0aQueriesEdits } from "./b079-s0a-reviewed-edits";
 import { withUx1207QueriesEdits } from "./ux1207-reviewed-edits";
 import { withR2RoomOwnerQueriesEdits } from "./r2-room-owner-reviewed-edits";
+import { withF20TenantMoney } from "./f20-privacy-expectations";
 
 /**
  * B-117 (TEN-53-AC8; Codex code r1 SHOULD): a tenant-withdrawn or tenant-replaced report is never offered as a bank match.
@@ -59,8 +60,18 @@ function withCalc1bStatementQueriesEdits(text: string): string {
   }
   return text;
 }
-// Audit R-2 (prop-audit-1214): listOwners propertyId edit, replayed last (r2-room-owner-reviewed-edits.ts).
-export const withQueriesEdits = (baseline: string) => withR2RoomOwnerQueriesEdits(withStatementVersionEdits(withCalc1bStatementQueriesEdits(withUx1207QueriesEdits(withB079S0aQueriesEdits(withB117QueriesEdits(withB124QueriesEdits(withB078QueriesEdits(baseline))))))));
+// Audit R-2 (prop-audit-1214) and F20 (2026-12-19): replay the approved source changes in order.
+export function withQueriesEdits(baseline: string): string {
+  let expected = withB078QueriesEdits(baseline);
+  expected = withB124QueriesEdits(expected);
+  expected = withB117QueriesEdits(expected);
+  expected = withB079S0aQueriesEdits(expected);
+  expected = withUx1207QueriesEdits(expected);
+  expected = withCalc1bStatementQueriesEdits(expected);
+  expected = withStatementVersionEdits(expected);
+  expected = withR2RoomOwnerQueriesEdits(expected);
+  return withF20TenantMoney(expected);
+}
 
 /**
  * B-117 (PR-061 a): the legacy readers show a tenant-withdrawn / tenant-replaced report truthfully, with the approved

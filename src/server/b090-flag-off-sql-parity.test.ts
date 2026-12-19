@@ -14,6 +14,8 @@ import * as payNote from "./pay-note";
 import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
+import * as leaseDue from "./tenant-lease-due";
+import { withF20TenantHistory } from "./f20-privacy-expectations";
 import type { Session } from "./types";
 
 // B-090 slice 1 re-land (PENDING-RON PR-043; the #233 revert reason): the shared tenantPaymentHistory reader, which the
@@ -41,7 +43,7 @@ function compile(source: string, log: Log, db: Db) {
     "./db": { tx: async (userId: string, fn: (c: unknown) => Promise<unknown>, scope: unknown, options: unknown) => { log.push(["tx", userId, scope, options]); return fn(client); } },
     "./errors": { logServerError: (tag: string) => { log.push(["error", tag]); } },
     "./consent": consent, "./money": money, "./pay-note": payNote, "./repair-rules": repairRules,
-    "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue,
+    "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
   };
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
@@ -63,6 +65,9 @@ function respond(sql: string, db: Db) {
   }
   if (sql.includes("FROM public.invoices WHERE")) {
     return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
+  }
+  if (sql.includes("FROM app.f20_lease_due(")) {
+    return rows([{ balance: "1500000", pending: "350000", can_re_report: false }]);
   }
   if (sql.includes("FROM public.invoice_lines")) {
     return rows([{ invoice_id: INVOICE, charge_type: "rent", amount: db.lineMismatch ? "1" : "1850000", description: "Synthetic rent", period_start: "2090-03-01", line_no: 1, invoice_number: "INV-1" }]);
@@ -108,8 +113,8 @@ const scenarios: { label: string; db: Db; options: Record<string, unknown>; s?: 
   { label: "/t/pay: gate off (the legacy money body follows)", db: { gate: "off", lease: { status: "active" } }, options: { view: "current", cursor: REPORT, reportId: undefined } },
 ];
 
-test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main's exact SQL and parameters (flag-OFF path)", async () => {
-  const before = execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" });
+test("PR-043 / OQ-107: the shared tenantPaymentHistory reader preserves the legacy SQL path with F20 privacy", async () => {
+  const before = withF20TenantHistory(execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" }));
   const now = readFileSync(PATH, "utf8");
   const quiet = console.error; console.error = () => {};
   try {
@@ -130,10 +135,10 @@ test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main
   assert.ok(log.filter(([kind]) => kind === "query").length >= 10);
 });
 
-test("PR-043: tenant-payment-history.ts differs from origin/main only by an appended re-export of its admission rules", () => {
-  const before = execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" });
+test("PR-043: tenant-payment-history.ts equals the F20 legacy reference plus its admission-rule re-export", () => {
+  const before = withF20TenantHistory(execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" }));
   const now = readFileSync(PATH, "utf8");
-  assert.ok(now.startsWith(before), "every line of origin/main's reader is unchanged and in place");
+  assert.ok(now.startsWith(before), "every line of the F20 legacy reference is in place");
   const added = now.slice(before.length).replace(/\/\*\*[\s\S]*?\*\//g, "").trim();
   // B-090 slice 2 widens the one re-export with the own-report scope (personal), still without touching a query.
   assert.equal(added, "export { valid as tenantHistorySessionValid, ctx as TENANT_HISTORY_CONTEXT_SQL, party as TENANT_HISTORY_PARTY_SQL, personal as TENANT_HISTORY_OWN_REPORT_SQL };");

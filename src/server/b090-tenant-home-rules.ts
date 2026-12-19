@@ -8,6 +8,8 @@ import type { BillState } from "./tenant-payment-history-rules";
 /** Invoice facts the v3 reader loads, reduced to what the headline needs. */
 export type HomeInvoice = { status: string; balance: number; dueOn: string; periodStart: string | null };
 export type TenantHomeFacts = {
+  /** F20: addressed invoices hidden by RLS mean only the lease total is known. */
+  leaseTotalOnly?: true;
   /**
    * Sum of the lease's tenant reports still waiting for the company (source tenant_portal, status submitted), any
    * payer on the lease: the B-087 server limit's predicate, as the 繳款 page counts them (PENDING-RON PR-042 (1) = a).
@@ -42,6 +44,7 @@ export function tenantHomeFacts(invoices: HomeInvoice[], today: string, pendingM
 
 export type TenantHomeBill = { state: BillState; overdue: boolean; balanceMinor: number; paidMinor: number; currency: string };
 export type TenantHomeHeadline =
+  | { kind: "total_due"; amountMinor: number }
   | { kind: "due"; month: string; amountMinor: number; dueOn: string }
   | { kind: "reported"; amountMinor: number }
   | { kind: "paid"; month: string }
@@ -63,6 +66,7 @@ export function tenantHomeHeadline(bill: TenantHomeBill, facts: TenantHomeFacts)
   // 已繳清 (and its tick) needs an explicit zero balance on a settled bill; inconsistent input never claims it.
   if (bill.balanceMinor === 0 && bill.state === "paid" && facts.paidMonth) return { kind: "paid", month: facts.paidMonth };
   if (bill.balanceMinor <= 0) return { kind: "none", state: bill.state };
+  if (facts.leaseTotalOnly) return { kind: "total_due", amountMinor: bill.balanceMinor };
   if (!facts.nextDue) return { kind: "none", state: bill.state === "paid" ? "due" : bill.state };
   if (facts.pendingMinor >= bill.balanceMinor) return { kind: "reported", amountMinor: facts.pendingMinor };
   if (bill.overdue && facts.overdue && facts.pendingMinor === 0 && bill.paidMinor === 0) {
@@ -76,7 +80,7 @@ export function tenantHomeHeadline(bill: TenantHomeBill, facts: TenantHomeFacts)
 
 /** The clock line under the headline: shown whenever a report on the lease is waiting. */
 export function tenantHomeWaiting(headline: TenantHomeHeadline, facts: TenantHomeFacts): boolean {
-  return facts.pendingMinor > 0 && (headline.kind === "reported" || headline.kind === "partial");
+  return facts.pendingMinor > 0 && (headline.kind === "reported" || headline.kind === "partial" || headline.kind === "total_due");
 }
 
 /** TEN-53-AC5/AC7: the pay redo line and the home redo card have the same eligibility. */

@@ -1,5 +1,6 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { tx } from "./db";
+import { billWithLeaseDue, readTenantLeaseDue } from "./tenant-lease-due";
 import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
@@ -14,10 +15,10 @@ import type { Session } from "./types";
  * Brand 3.0 B-090 slice 1, RT-HOME (TEN-54-AC1): the facts behind the 首頁 sentence.
  *
  * Its own reader, called only from the brand_v3 首頁 (tenantHomeView), so the shared tenantPaymentHistory reader
- * (the legacy /t and /t/pay body) keeps running exactly the queries it ran before B-090. It reuses that reader's
+ * (the legacy /t and /t/pay body) uses the same F20 lease balance projection. It reuses that reader's
  * admission rules unchanged: the same session shape, org/session context, lease-party check, tenant_payment_history
  * gate ("off" hands the page back to the existing body), stored-consent check and current-lease statuses. Read-only,
- * repeatable read, as the tenant (RLS applies). Adds no database object and writes nothing.
+ * repeatable read, as the tenant (RLS applies). Writes nothing.
  *
  * Waiting reports are summed lease-wide with the B-087 guard's predicate (any payer on the lease, source
  * tenant_portal, status submitted), so 首頁 and the 繳款 page agree (PENDING-RON PR-042 (1) = a).
@@ -55,13 +56,13 @@ export async function tenantHomeRead(s: Session, leaseId: string): Promise<Tenan
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,id`, [s.orgId, leaseId]);
       if (invoices.rows.some(i => i.currency !== lease.currency)) return unavailable;
       const now = new Date();
-      const bill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
-      const waiting = await c.query<{ sum: string }>(
-        `SELECT coalesce(sum(p.amount_minor),0)::text sum FROM public.payments p WHERE p.org_id=$1::uuid AND p.lease_id=$2::uuid AND p.source='tenant_portal' AND p.status='submitted'`,
-        [s.orgId, leaseId]);
+      const visibleBill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
+      const due = await readTenantLeaseDue(c, s.orgId, leaseId);
+      const bill = billWithLeaseDue(visibleBill, due);
       const facts = tenantHomeFacts(
         invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })),
-        localReminderDate(now, lease.timezone), safeMinor(waiting.rows[0]?.sum ?? "0"));
+        localReminderDate(now, lease.timezone), due.pendingMinor);
+      if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
       return { state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
     if (home.state !== "ready") return home;

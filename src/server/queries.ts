@@ -28,6 +28,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
+import { readTenantLeaseDue } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
 async function admitCustomRead(session: Session, key: PermKey) {
@@ -1451,8 +1452,8 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
         }));
       return tenantBillLines(invoiceLines, Number(invoice.paid));
     });
-    const dueMinor = billLines.reduce((sum, line) => sum + line.amountMinor, 0);
-    const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance), 0);
+    const { balanceMinor: balance } = await readTenantLeaseDue(client, session.orgId, leaseId);
+    const dueMinor = balance;
     const paidMinor = invoices.reduce((sum, invoice) => sum + Number(invoice.paid), 0);
     // Rent and electricity are billed only after both parties sign. A pending_signature lease
     // is left out of the electricity split, so it has neither a rent row nor a new utility row.
@@ -1470,7 +1471,7 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
       .filter((line) => line.chargeType !== "rent" && line.chargeType !== "deposit" && line.chargeType !== "utility")
       .map(asRow);
     return { lease, dueMinor, balance, paidMinor, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };
-  }), requireOrgScope(session), effectiveReadOptions(session));
+  }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
 export async function ownerPropertyNames(session: Session) {

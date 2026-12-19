@@ -378,7 +378,8 @@ export class EsignFlow {
             digest: v.finalDigest ?? v.documentDigest,
             pages: (await PDFDocument.load(row.pdf_bytes)).getPageCount(),
             previousId: v.previous_version_id ?? null, replacementText: row.replacement_text,
-            participants: v.signers.map((s) => ({ role: s.role as "owner" | "tenant", status: s.status })),
+            participants: (session.kind === "tenant" ? v.signers.filter(s => s.id === session.userId && s.role === "tenant") : v.signers)
+              .map((s) => ({ role: s.role as "owner" | "tenant", status: s.status })),
             own: own ? {
               status: own.status, signedAt: own.signature?.signedAt ?? null,
               identityLabel: own.identity?.result === "completed" ? "已完成 Email 身分確認步驟" : null,

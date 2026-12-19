@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/f20-cotenant-privacy.integration.test.ts

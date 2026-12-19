@@ -58,10 +58,13 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
     const money = await tenantLeaseMoney(session, lease.lease_id);
     if (!money) return <p>{t("i_empty")}</p>;
     const billEmpty =
+      money.dueMinor <= 0 &&
       money.rentLines.length === 0 &&
       money.depositLines.length === 0 &&
       money.utilityLines.length === 0 &&
       money.otherLines.length === 0;
+    const billLines = [...money.rentLines, ...money.depositLines, ...money.utilityLines, ...money.otherLines];
+    const payeeLines = billLines.length === 0 && money.dueMinor > 0 ? undefined : billLines;
     const noteKey = unsignedRentNoteKey(money.lease.status, billEmpty);
     return (
       <div>
@@ -97,7 +100,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
               </p>
             ))}
             <p className="b" data-testid="tenant-bill">{t("i_pay_total")} {moneyLabel(money.dueMinor, money.currency, session.locale)}</p>
-            {tenantPayeeVisible(money.lease.status, billEmpty, [...money.rentLines, ...money.depositLines, ...money.utilityLines, ...money.otherLines]) && <TenantPayee session={session} leaseId={lease.lease_id} />}
+            {tenantPayeeVisible(money.lease.status, billEmpty, payeeLines) && <TenantPayee session={session} leaseId={lease.lease_id} />}
             {money.dueMinor <= 0 ? (
               <div className="alert ok" data-testid="pay-status">{t("i_pay_settled")}</div>
             ) : (
