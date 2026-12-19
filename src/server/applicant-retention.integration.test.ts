@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { query, svc } from "./db";
+import { query, svc, withClient } from "./db";
 import { sqlStateForLog } from "./errors";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { cloneTestDatabase } from "./test-database-clone";
 
 // F01 / Ron 2026-12-19, decision 5A. All writes, including the global flag
@@ -48,16 +49,21 @@ function extra(after: Counts, before: Counts): Counts {
   return result;
 }
 
-async function instruction(orgId: string, actor: string, enabled: boolean, activeOrg = orgId, role = "service_role") {
+async function sessionFixture(actor: string) {
   const session = randomUUID();
   await query(`INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')`,
     [session, actor, randomUUID()]);
+  return session;
+}
+
+async function instruction(orgId: string, actor: string, enabled: boolean, activeOrg = orgId, role: "authenticated" | "service_role" = "service_role") {
+  const session = await sessionFixture(actor);
   const client = new Client({ connectionString: clone.url });
   await client.connect();
   try {
     await client.query("BEGIN");
     await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [actor, activeOrg]);
-    await client.query(`SET LOCAL ROLE ${role}`);
+    await asApiRole(client, role);
     await client.query(`SELECT app.set_qr_applicant_retention($1,$2,$3)`, [orgId, session, enabled]);
     await client.query("COMMIT");
   } catch (error) {
@@ -306,10 +312,23 @@ test("APPLICANT retention preserves converted business records and removes unsuc
   const withNotes = await qrFixture(org, "100 days", { contactId: await contactFixture(org, { generated: true, notes: "Independent directory record" }) });
 
   const rejectedEdit = await qrFixture(org, "100 days");
-  await query(`INSERT INTO app.b015_edit_commands(org_id,actor_id,request_id,requested_contact_id,scoped_contact_id,
-    environment,payload_sha256,actor_role,session_id,outcome)
-    VALUES($1,$2,$3,$4,$4,'live',$5,'admin',$6,'rejected_invalid')`,
-    [org.org, org.actor, randomUUID(), rejectedEdit.contactId, "a".repeat(64), randomUUID()]);
+  const editSession = await sessionFixture(org.actor);
+  // The deferred directory-command trigger requires a real session and matching
+  // actor even for a rejected edit seeded by the disposable database owner.
+  await withClient(async db => {
+    await db.query("BEGIN");
+    try {
+      await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`, [org.actor]);
+      await db.query(`INSERT INTO app.b015_edit_commands(org_id,actor_id,request_id,requested_contact_id,scoped_contact_id,
+        environment,payload_sha256,actor_role,session_id,outcome)
+        VALUES($1,$2,$3,$4,$4,'live',$5,'admin',$6,'rejected_invalid')`,
+        [org.org, org.actor, randomUUID(), rejectedEdit.contactId, "a".repeat(64), editSession]);
+      await db.query("COMMIT");
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    }
+  });
   const editedContact = await qrFixture(org, "100 days");
   await query(`UPDATE public.contacts SET display_name='Independent name' WHERE id=$1`, [editedContact.contactId]);
 
@@ -359,19 +378,22 @@ test("APPLICANT retention restricts all purge entrypoints and refuses a concurre
         OR has_function_privilege('authenticated',p.oid,'execute') OR EXISTS (
           SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'
         ))) AS helper,
+    EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+      WHERE p.oid='app.set_qr_applicant_retention(uuid,uuid,boolean)'::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE') AS instruction_pub,
     has_function_privilege('anon','app.set_qr_applicant_retention(uuid,uuid,boolean)','execute') AS instruction_anon,
     has_function_privilege('authenticated','app.set_qr_applicant_retention(uuid,uuid,boolean)','execute') AS instruction_authenticated,
     has_function_privilege('service_role','app.set_qr_applicant_retention(uuid,uuid,boolean)','execute') AS instruction_service`);
   assert.deepEqual(grants.rows[0], { pub: false, anon: false, authenticated: false, service: true, helper: false,
-    instruction_anon: false, instruction_authenticated: false, instruction_service: true });
+    instruction_pub: false, instruction_anon: false, instruction_authenticated: false, instruction_service: true });
   const client = new Client({ connectionString: clone.url });
   await client.connect();
   try {
-    for (const role of ["anon", "authenticated", "service_role"]) {
-      if (role !== "service_role") {
-        await client.query("BEGIN");
-        await client.query(`SET LOCAL ROLE ${role}`);
+    for (const role of ["anon", "authenticated"] as const) {
+      await client.query("BEGIN");
+      try {
+        await asApiRole(client, role);
         await assert.rejects(client.query("SELECT * FROM public.purge_due_applicants()"), { code: "42501" });
+      } finally {
         await client.query("ROLLBACK");
       }
     }
@@ -433,13 +455,13 @@ test("APPLICANT retention requires managing organization instructions and separa
     () => instruction(denied.org, denied.actor, true, denied.org, "authenticated")]) {
     await assert.rejects(attempt, error => sqlStateForLog(error) === "42501");
   }
-  for (const role of ["authenticated", "service_role"]) {
+  for (const role of ["authenticated", "service_role"] as const) {
     const writer = new Client({ connectionString: clone.url });
     await writer.connect();
     try {
       await writer.query("BEGIN");
       await writer.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [denied.actor, denied.org]);
-      await writer.query(`SET LOCAL ROLE ${role}`);
+      await asApiRole(writer, role);
       await assert.rejects(writer.query(`UPDATE public.organizations SET settings=settings||jsonb_build_object($2::text,true) WHERE id=$1`, [denied.org, instructionKey]), { code: "42501" });
     } finally {
       await writer.query("ROLLBACK");
@@ -485,7 +507,13 @@ test("APPLICANT retention instructions require effective settings.edit and an un
   const paused = await user();
   await query(`INSERT INTO public.org_members(org_id,user_id,role) VALUES($1,$2,'admin'),($1,$3,'admin')`, [org.org, limited, paused]);
   await query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"custom_roles":true,"pricing_trial":true}'::jsonb WHERE id=$1`, [org.org]);
-  await query(`UPDATE public.platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key IN ('custom_roles','pricing_trial')`, [org.org]);
+  // Migration-only disposable databases may not have the custom_roles flag row.
+  await query(`INSERT INTO public.platform_settings(key,value)
+    SELECT key,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))
+    FROM (VALUES ('custom_roles'),('pricing_trial')) AS flags(key)
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [org.org]);
+  assert.deepEqual((await query(`SELECT app.b017_enabled($1) AS custom_roles, app.b056_enabled($1) AS pricing_trial`, [org.org])).rows[0],
+    { custom_roles: true, pricing_trial: true });
   const role = randomUUID();
   // The role/revision FK is deferred within this single statement.
   await query(`WITH r AS (INSERT INTO app.b017_roles(org_id,id,current_revision) VALUES($1,$2,1) RETURNING id),
