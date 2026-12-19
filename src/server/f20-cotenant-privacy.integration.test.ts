@@ -104,7 +104,7 @@ test.before(async () => {
       await db.query(`INSERT INTO invoices(id,org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,status)
         VALUES($1,$2,$3,$4,$5,$6,'TWD',current_date+10,'open')`, [id, org, property, lease, contact, randomUUID()]);
       await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
-        VALUES($1,$2,1,'rent','F20 bill',$3,$3)`, [org, id, amount]);
+        VALUES($1,$2,1,'rent','F20 bill',$3,$4)`, [org, id, amount, amount]);
     }
     for (const p of parties) {
       await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,100)",
