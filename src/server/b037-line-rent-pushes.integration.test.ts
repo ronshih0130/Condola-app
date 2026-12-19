@@ -1025,3 +1025,37 @@ test("PLT-55 suppressed expiry skips a claim locked by a concurrent prepare", as
   await holder.end();
  }
 });
+
+for (const gateway of ["b033", "b037"] as const) test(`PLT-55 F3: ${gateway} suppressed fallback returns busy on locked rent claim`, async () => {
+ await enableAll();
+ await link(rent.contact, rent.user);
+ const event = await schedule(0);
+ await claimRentPushes(at(0), env);
+ const [claim] = await claims(event);
+ assert.ok(claim);
+ await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+  VALUES($1,'tenant',$2,$3,false)`, [ORG_ID, rent.contact, rent.user]);
+ assert.equal((await db.query("SELECT app.b120_notification_allowed($1,$2) AS allowed", [ORG_ID, claim.notification_id])).rows[0].allowed, false);
+ const before = await snapshot();
+ const fallback = () => svc(null, async c => {
+  await c.query("SET LOCAL statement_timeout='750ms'");
+  return (await c.query(`SELECT * FROM app.${gateway}_push_fallback($1,$2,$3,$4,'line_failed')`,
+   [channel, claim.claim_id, ORG_ID, claim.notification_id])).rows[0];
+ });
+ const holder = new Client({ connectionString: process.env.DATABASE_URL });
+ await holder.connect();
+ try {
+  await holder.query("BEGIN");
+  // SHARE permits B037's initial FOR SHARE check but blocks its suppression lock upgrade.
+  assert.equal((await holder.query("SELECT 1 FROM app.b037_rent_push_claims WHERE claim_id=$1 FOR SHARE", [claim.claim_id])).rowCount, 1);
+  const start = Date.now();
+  assert.deepEqual(await fallback(), { state: "busy", email_claim: null, reason: null });
+  assert.ok(Date.now() - start < 1500);
+  assert.deepEqual(await snapshot(), before);
+  await holder.query("ROLLBACK");
+  assert.equal((await fallback()).state, "suppressed");
+ } finally {
+  await holder.query("ROLLBACK");
+  await holder.end();
+ }
+});

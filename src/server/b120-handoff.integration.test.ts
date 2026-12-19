@@ -709,3 +709,40 @@ test("PLT-55 historical same-principal preference on another contact cannot supp
  await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
  assert.equal(email.captures.length,1,"PLT-55 historical contact preference leaked to current contact");
 });
+
+test("PLT-55 F3: B120 suppressed fallback returns busy on locked handoff delivery", async () => {
+ await linked();
+ const source = await version();
+ const queued = (await db.query(`SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d
+  JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id
+  JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2`, [ORG_ID, source])).rows[0];
+ assert.ok(queued);
+ const context = (await db.query("SELECT app.b120_context($1,$2,true) context", [ORG_ID, queued.recipient_id])).rows[0].context;
+ assert.ok(context?.notificationId);
+ await switches(false, true);
+ assert.equal((await db.query("SELECT app.b120_notification_allowed($1,$2) AS allowed", [ORG_ID, context.notificationId])).rows[0].allowed, false);
+ const delivery = async () => (await db.query("SELECT * FROM app.b120_handoff_deliveries WHERE claim_id=$1", [queued.claim_id])).rows;
+ const before = await delivery();
+ assert.equal(before.length, 1);
+ assert.equal(before[0].status, "pending");
+ const fallback = () => svc(null, async c => {
+  await c.query("SET LOCAL statement_timeout='750ms'");
+  return (await c.query("SELECT * FROM app.b120_push_fallback($1,$2,$3,$4,'line_failed')",
+   [channel, queued.claim_id, ORG_ID, context.notificationId])).rows[0];
+ });
+ const holder = new Client({ connectionString: process.env.DATABASE_URL });
+ await holder.connect();
+ try {
+  await holder.query("BEGIN");
+  assert.equal((await holder.query("SELECT 1 FROM app.b120_handoff_deliveries WHERE claim_id=$1 FOR UPDATE", [queued.claim_id])).rowCount, 1);
+  const start = Date.now();
+  assert.deepEqual(await fallback(), { state: "busy", email_claim: null, reason: null });
+  assert.ok(Date.now() - start < 1500);
+  assert.deepEqual(await delivery(), before);
+  await holder.query("ROLLBACK");
+  assert.equal((await fallback()).state, "suppressed");
+ } finally {
+  await holder.query("ROLLBACK");
+  await holder.end();
+ }
+});
