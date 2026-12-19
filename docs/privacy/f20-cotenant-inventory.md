@@ -26,6 +26,9 @@ later environment and paused-member restrictions.
 - Each party can see the same lease total due, including when the invoices are
   addressed to another party. The report limit continues to subtract the
   lease-wide submitted total, without disclosing the underlying reports.
+- If invoice currencies conflict with the lease currency, the legacy lease
+  reader still returns the admitted lease details, with invoice totals and
+  lines omitted. The report guard still requires a valid lease-wide aggregate.
 - Existing staff read predicates and owner/vendor visibility remain as before.
   Existing repair-ticket access stays in force.
 

@@ -28,10 +28,26 @@ export function withF20TenantHistory(source: string): string {
 export function withF20TenantMoney(source: string): string {
   source = replaceOnce(source,
     'import { requireOrgScope } from "./org-guard";',
-    'import { requireOrgScope } from "./org-guard";\nimport { readTenantLeaseDue } from "./tenant-lease-due";');
+    'import { requireOrgScope } from "./org-guard";\nimport { readTenantLeaseDueOrNull } from "./tenant-lease-due";');
+  source = replaceOnce(source,
+    `    const invoices = await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
+      client,
+      \`SELECT id::text, paid_minor::text AS paid, balance_minor::text AS balance, status::text, currency
+         FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')\`,
+      [leaseId],
+    );`,
+    `    // The aggregate excludes mixed currencies, including invoices hidden by RLS.
+    // Keep the admitted lease details available without presenting invalid invoice amounts.
+    const due = await readTenantLeaseDueOrNull(client, session.orgId, leaseId);
+    const invoices = due ? await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
+      client,
+      \`SELECT id::text, paid_minor::text AS paid, balance_minor::text AS balance, status::text, currency
+         FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')\`,
+      [leaseId],
+    ) : [];`);
   source = replaceOnce(source,
     "    const dueMinor = billLines.reduce((sum, line) => sum + line.amountMinor, 0);\n    const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance), 0);",
-    "    const { balanceMinor: balance } = await readTenantLeaseDue(client, session.orgId, leaseId);\n    const dueMinor = balance;");
+    "    const balance = due?.balanceMinor ?? 0;\n    const dueMinor = balance;");
   return replaceOnce(source,
     "    return { lease, dueMinor, balance, paidMinor, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };\n  }), requireOrgScope(session), effectiveReadOptions(session));",
     "    return { lease, dueMinor, balance, paidMinor, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };\n  }), requireOrgScope(session), { isolation: \"repeatable read\", readOnly: true });");

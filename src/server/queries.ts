@@ -28,7 +28,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
-import { readTenantLeaseDue } from "./tenant-lease-due";
+import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
 async function admitCustomRead(session: Session, key: PermKey) {
@@ -1424,12 +1424,15 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
       [leaseId, session.userId],
     );
     if (!lease) return null;
-    const invoices = await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
+    // The aggregate excludes mixed currencies, including invoices hidden by RLS.
+    // Keep the admitted lease details available without presenting invalid invoice amounts.
+    const due = await readTenantLeaseDueOrNull(client, session.orgId, leaseId);
+    const invoices = due ? await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
       client,
       `SELECT id::text, paid_minor::text AS paid, balance_minor::text AS balance, status::text, currency
          FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')`,
       [leaseId],
-    );
+    ) : [];
     const lines = invoices.length
       ? await many<{ invoice_id: string; charge_type: string; amount: string; description: string; period_start: string | null }>(
           client,
@@ -1452,7 +1455,7 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
         }));
       return tenantBillLines(invoiceLines, Number(invoice.paid));
     });
-    const { balanceMinor: balance } = await readTenantLeaseDue(client, session.orgId, leaseId);
+    const balance = due?.balanceMinor ?? 0;
     const dueMinor = balance;
     const paidMinor = invoices.reduce((sum, invoice) => sum + Number(invoice.paid), 0);
     // Rent and electricity are billed only after both parties sign. A pending_signature lease

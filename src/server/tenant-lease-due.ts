@@ -10,9 +10,17 @@ export type TenantLeaseDue = {
 
 /** The only lease-wide payment projection used by tenant readers and the report guard. */
 export async function readTenantLeaseDue(client: Client, orgId: string, leaseId: string): Promise<TenantLeaseDue> {
+  const due = await readTenantLeaseDueOrNull(client, orgId, leaseId);
+  if (!due) throw new FlowError("errors.generic");
+  return due;
+}
+
+/** An admitted legacy lease can still render its contract details when the aggregate is unavailable. */
+export async function readTenantLeaseDueOrNull(client: Client, orgId: string, leaseId: string): Promise<TenantLeaseDue | null> {
   const result = await client.query<{ balance: string; pending: string; can_re_report: boolean }>(
     `SELECT balance_minor::text AS balance, pending_minor::text AS pending, can_re_report
        FROM app.f20_lease_due($1::uuid, $2::uuid)`, [orgId, leaseId]);
+  if (result.rows.length === 0) return null;
   if (result.rows.length !== 1) throw new FlowError("errors.generic");
   const row = result.rows[0];
   const pendingMinor = safeMinor(row.pending);
