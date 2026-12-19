@@ -296,6 +296,39 @@ test('F15 repair free text withheld closes LINE and Email without retry', async 
  assert.equal(email.captures.length,0);
 });
 
+// F15 reason precedence: other invalid context keeps the B120 context-unavailable reason,
+// even when the same repair event also lacks a controlled category.
+for (const { label, overrides, lineReason, emailReason } of [
+ { label: 'missing Email address', overrides: { email: null }, lineReason: 'f15_free_text_withheld', emailReason: 'b120_context_unavailable' },
+ { label: 'invalid date', overrides: { vars: { date: 'invalid' } }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
+ { label: 'invalid destination', overrides: { destination: '/invalid' }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
+ { label: 'missing category only', overrides: {}, lineReason: 'f15_free_text_withheld', emailReason: 'f15_free_text_withheld' },
+] satisfies { label: string; overrides: Partial<HandoffContext>; lineReason: string; emailReason: string }[]) {
+ test(`F15 repair withholding reason: ${label}`, async t => {
+  const repair: HandoffContext = { ...ctx, kind: 'vendor_case_reopened', persona: 'vendor',
+   vars: { date: '2026-12-19' }, destination: '/v/synthetic', ...overrides };
+  const lineReasons: unknown[] = [], emailReasons: unknown[] = [];
+  mockDb(t, (query, args) => {
+   if (query.includes('app.b120_pending')) return [{claim_id:id,recipient_id:id}];
+   if (query.includes('app.b120_context')) return [{context:repair}];
+   if (query.includes('app.b120_withhold')) lineReasons.push(args[3] ?? 'b120_context_unavailable');
+   if (query.includes('app.b028_delivery_claim')) return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];
+   if (query.includes('app.b120_email_start')) return [{context:repair}];
+   if (query.includes('app.b120_email_cancel')) emailReasons.push(args[3]);
+   return [];
+  });
+  const transport = createCapturedLineTransport({mode:'accepted'});
+  const env = {BRAND_V2:'true'};
+  assert.deepEqual(await runHandoffPushes(id,{transport,resolveRecipient:async()=>null,env}),[{claimId:id,status:'withheld'}]);
+  const email = createCaptureAdapter('email');
+  await runDeliveryAttempts(id,email,1,{env});
+  assert.deepEqual(lineReasons,[lineReason]);
+  assert.deepEqual(emailReasons,[emailReason]);
+  assert.equal(transport.calls.length,0);
+  assert.equal(email.captures.length,0);
+ });
+}
+
 // Spec-Change: PLT-57-AC1/2/4, Round 26 hub #110. R8 transport now receives the complete Email.
 test('PLT-57 B120 capture has subject, greeting, exact target, shared sentence and footer', async t => {
  let claimed=false;

@@ -78,11 +78,14 @@ export function outboundRepairLabel(category: string | undefined): RepairCategor
   return undefined;
 }
 
-/** A repair template cannot substitute a user-written title for a missing category. */
-export function repairTextWithheld(kind: string, vars: Record<string, string | undefined>): boolean {
+/** Classify a failed render only when supplying a controlled category in memory
+ * would make it succeed. The diagnostic render is never sent. */
+export function repairTextWithheld(kind: string, vars: Record<string, string>,
+  renderWithCategory: (vars: Record<string, string>) => unknown): boolean {
   return Object.hasOwn(eventCopy, kind)
     && eventCopy[kind as keyof typeof eventCopy].body.includes('{repair_label}')
-    && !outboundRepairLabel(vars.repair_category);
+    && !outboundRepairLabel(vars.repair_category)
+    && Boolean(renderWithCategory({ ...vars, repair_category: '其他' }));
 }
 export function eventSentence(kind: string, locale: string, input: Record<string, string | undefined>) {
   if (locale !== 'zh-TW' || !Object.hasOwn(eventCopy, kind)) return null;

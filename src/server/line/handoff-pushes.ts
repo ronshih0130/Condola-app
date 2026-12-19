@@ -47,7 +47,7 @@ export async function runHandoffPushes(orgId: string, deps: {
     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2));
    const content = ctx && handoffContent(ctx);
    if (!ctx || !content) {
-    if (ctx && repairTextWithheld(ctx.kind, ctx.vars)) {
+    if (ctx && repairTextWithheld(ctx.kind, ctx.vars, vars => handoffContent({ ...ctx, vars }))) {
      await transaction(null, c => c.query("SELECT app.b120_withhold($1,$2,$3,$4)", [orgId, row.recipient_id, envV2, "f15_free_text_withheld"]));
     } else {
      await transaction(null, c => c.query("SELECT app.b120_withhold($1,$2,$3)", [orgId, row.recipient_id, envV2]));

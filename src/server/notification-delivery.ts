@@ -139,9 +139,10 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       const ctx = await deliverySvc(orgId, async c => enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
         "SELECT app.b120_email_start($1,$2,$3,$4) AS context", [orgId, claim.attempt_id, claim.token, (options.env ?? process.env).BRAND_V2 === "true"],
       )).rows[0]?.context, (options.env ?? process.env).BRAND_V2 === "true"));
-      const content = ctx && handoffContent(ctx) && eventMail({ ...ctx, name: ctx.name ?? "", url: new URL(ctx.destination, publicSiteOrigin(options.origin ?? "")).href });
+      const renderMail = (context: HandoffContext) => handoffContent(context) && eventMail({ ...context, name: context.name ?? "", url: new URL(context.destination, publicSiteOrigin(options.origin ?? "")).href });
+      const content = ctx && ctx.email && renderMail(ctx);
       if (!ctx || !content || !ctx.email) {
-        const reason = ctx && repairTextWithheld(ctx.kind, ctx.vars) ? "f15_free_text_withheld" : "b120_context_unavailable";
+        const reason = ctx?.email && repairTextWithheld(ctx.kind, ctx.vars, vars => renderMail({ ...ctx, vars })) ? "f15_free_text_withheld" : "b120_context_unavailable";
         await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, reason]));
         continue; // zero provider calls; started fence is never cleared
       }
