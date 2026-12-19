@@ -44,7 +44,7 @@ async function fixture(): Promise<LinePush> {
     login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key)
     VALUES($1,$2,$3,'linked',now(),true,$4,$5,now(),true,now(),'local-test')`, [ORG_ID, contact, channel, to, identity]);
   const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    VALUES($1,$2,'b033_test','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+    VALUES($1,$2,'rent_due','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
   return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
     persona: "tenant", to, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
@@ -156,7 +156,7 @@ for (const used of [180, 181]) test(`${used} blocks dispatch; skipped line_quota
   await dispatchLinePush(req, transport, env); await dispatchLinePush(req, transport, env);
   assert.equal(transport.calls.length, 0); await assertFallback(req, "line_quota");
   const second = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    SELECT org_id,recipient_contact_id,'b033_test','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
+    SELECT org_id,recipient_contact_id,'rent_due','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
   await dispatchLinePush({ ...req, notificationId: second, claimId: randomUUID() }, transport, env);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE channel='email'")).rows[0].n, 2);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_quota_alerts")).rows[0].n, 1);

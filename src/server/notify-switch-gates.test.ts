@@ -52,3 +52,35 @@ test("PLT-55-AC9/11 migration keeps exact contact and durable suppression", () =
   assert.match(sql, /ADD COLUMN suppression_reason text CHECK \(suppression_reason = 'suppressed_by_preference'\)/);
   assert.match(sql, /a\.email_planned AND a\.suppression_reason IS NULL/);
 });
+
+test("PLT-55 legacy tenant reminders recheck after claim and preserve prior accepted recipient", async () => {
+  let allowed = true;
+  const sent: string[] = [];
+  const completed: string[] = [];
+  const second = { ...plan.messages[0], contactId: "00000000-0000-4000-8000-000000000004", to: "other@example.invalid" };
+  const count = await deliverReminders([{ ...plan, messages: [plan.messages[0], second] }], {
+    claim: async () => "claim",
+    preferenceAllowed: async () => allowed,
+    complete: async (_id, messageId) => { completed.push(messageId); },
+    release: async () => assert.fail("accepted evidence must remain recorded"),
+    send: async mail => {
+      sent.push(mail.to);
+      allowed = false;
+      return { ok: true, provider: "cloudflare", messageId: "synthetic-accepted" };
+    },
+  });
+  assert.equal(count, 1);
+  assert.deepEqual(sent, ["tenant@example.invalid"]);
+  assert.deepEqual(completed, ["synthetic-accepted"]);
+});
+
+test("PLT-55 legacy tenant reminder queued ON then OFF before provider start", async () => {
+  let allowed = true;
+  assert.equal(await deliverReminders([plan], {
+    claim: async () => { allowed = false; return "claim"; },
+    preferenceAllowed: async () => allowed,
+    complete: async () => assert.fail("no provider acceptance"),
+    release: async () => assert.fail("suppressed occurrence must remain claimed"),
+    send: async () => assert.fail("transport must not start"),
+  }), 0);
+});
