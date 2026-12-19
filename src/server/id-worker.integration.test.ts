@@ -1,7 +1,10 @@
 import "./load-local-env";
+// Before "wrangler": sets WRANGLER_LOG_PATH so a slow or hung run can dump the wrangler log (CoS 12/15).
+import { dirStats, loopLagMonitor, phaseClock, removeOwnLogDir, watchdog, withDeadline, wranglerLogTail, writeLineSync } from "./id-worker-diagnostics";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -19,6 +22,11 @@ if (!marked) throw new Error("sample jpeg has no watermark mark");
 const PHOTO = Buffer.from(marked);
 const SLOTS = ["front", "selfie"] as const;
 const PER_PHOTO_MS = 2000;
+// Just under the 180 s test timeout, so the dump prints before the runner cancels the test.
+const WATCHDOG_MS = 170_000;
+const LOOP_BEAT_MS = 5_000;
+// Teardown runs after every assert has passed; a slow step is logged and skipped, never waited on past this.
+const TEARDOWN_STEP_MS = 30_000;
 
 function keyMaterial(name: string) {
   const current = process.env[name]?.trim() ?? "";
@@ -75,7 +83,30 @@ async function clearLease(leaseId: string) {
   });
 }
 
-test("the built worker uploads and finalizes an ID photo with bundled fonts", { timeout: 180_000 }, async () => {
+test("the built worker uploads and finalizes an ID photo with bundled fonts", { timeout: 180_000 }, async (t) => {
+  // Phase timings print on pass and fail; the watchdog fires before the 180 s timeout so a stall says where it was.
+  // Synchronous stderr: a line lands in the CI log even if the loop stalls or the process is killed next.
+  const report = (line: string) => {
+    writeLineSync(line);
+    try { t.diagnostic(line); } catch { /* the test context may already be finished */ }
+  };
+  const clock = phaseClock(report);
+  const cancelWatchdog = watchdog(WATCHDOG_MS, () => {
+    report(`[id-worker] watchdog: still in phase ${clock.current()} after ${clock.elapsed()}ms; wrangler log tail follows`);
+    report(wranglerLogTail());
+  });
+  // Event-loop lag beats tell a blocked loop (missing beats, then a big lag) from an await that never resolves.
+  const stopBeats = loopLagMonitor(LOOP_BEAT_MS, report, () => clock.current());
+  // t.after also covers a failure before the try below (bundle, seed or session asserts).
+  t.after(async () => {
+    try {
+      await withDeadline(removeOwnLogDir(), TEARDOWN_STEP_MS);
+    } finally {
+      cancelWatchdog();
+      stopBeats();
+    }
+  });
+  clock.phase("bundle-check");
   const serverDir = path.join(ROOT, ".open-next/server-functions/default");
   assert.ok(existsSync(path.join(ROOT, ".open-next/worker.js")), "run npm run cf:build before this test");
   assert.ok(existsSync(serverDir), "OpenNext server bundle is missing");
@@ -97,6 +128,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     return found.rows[0]?.lease_id ?? "";
   });
   assert.ok(lease, "seed a primary lease for the demo tenant before this test");
+  clock.phase("seed");
   await clearLease(lease);
 
   const token = randomBytes(32).toString("hex");
@@ -112,6 +144,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
   const configPath = path.join(configDir, "wrangler.json");
   let worker: Unstable_DevWorker | null = null;
   try {
+    clock.phase("boot");
     mkdirSync(configDir, { recursive: true });
     writeFileSync(
       configPath,
@@ -144,12 +177,14 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
       experimental: { disableExperimentalWarning: true, forceLocal: true, disableDevRegistry: true },
     });
 
+    clock.phase("warmup");
     const cookie = `condola_session=${token}; condola_portal_role=tenant`;
     const warmup = await worker.fetch("http://127.0.0.1/login");
     await warmup.arrayBuffer();
     assert.ok(warmup.status < 500, `worker warmup failed: ${warmup.status}`);
 
     for (const slot of SLOTS) {
+      clock.phase(`upload:${slot}`);
       const started = performance.now();
       const uploaded = await worker.fetch("http://127.0.0.1/api/id-documents/photo", {
         method: "POST",
@@ -167,6 +202,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
       assert.ok(uploadMs < PER_PHOTO_MS, `${slot} upload took ${Math.round(uploadMs)}ms`);
     }
 
+    clock.phase("finalize");
     const started = performance.now();
     const finalized = await worker.fetch("http://127.0.0.1/api/id-documents/finalize", {
       method: "POST",
@@ -182,8 +218,15 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
       `finalize took ${Math.round(finalizeMs)}ms for ${SLOTS.length} photos`,
     );
 
-    const stored = await withDb(async (client) => {
-      const row = await client.query<{ n: number; originals: number }>(
+    clock.phase("verify");
+    // Inline instead of withDb so each await is its own phase (a 12/18 Mac red stalled here).
+    const verifyClient = new Client({ connectionString: DATABASE_URL });
+    clock.phase("verify:client-created");
+    await verifyClient.connect();
+    clock.phase("verify:connect-resolved");
+    let stored: { n: number; originals: number } | undefined;
+    try {
+      const row = await verifyClient.query<{ n: number; originals: number }>(
         `SELECT (SELECT count(*)::int
                    FROM id_document_wm_objects w
                   WHERE w.path LIKE d.org_id::text || '/' || d.id::text || '/%'
@@ -196,14 +239,51 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
           WHERE d.lease_id = $1 AND d.deleted_at IS NULL`,
         [lease],
       );
-      return row.rows[0];
-    });
+      clock.phase("verify:query-resolved");
+      stored = row.rows[0];
+    } finally {
+      clock.phase("verify:ending");
+      await verifyClient.end();
+      clock.phase("verify:end-resolved");
+    }
     assert.equal(stored?.originals, SLOTS.length);
     assert.equal(stored?.n, SLOTS.length);
+    clock.phase("done");
   } finally {
-    await worker?.stop();
-    rmSync(configDir, { recursive: true, force: true });
+    // The watchdog stays armed through teardown so a hang in worker.stop() is reported too; t.after cancels it.
+    clock.phase("teardown");
+    if (worker) {
+      if ((await withDeadline(worker.stop(), TEARDOWN_STEP_MS)) === "timeout") {
+        report(`[id-worker] teardown: worker.stop() still pending after ${TEARDOWN_STEP_MS}ms; continuing`);
+        clock.phase("teardown:stop-timeout");
+      } else {
+        clock.phase("teardown:stop-resolved");
+      }
+    }
+    const config = await dirStats(configDir);
+    report(
+      `[id-worker] teardown: configDir ${configDir} files=${config.files} bytes=${config.bytes}` +
+        `${config.truncated ? " truncated" : ""}${config.error ? ` error=${config.error}` : ""}`,
+    );
+    // Async delete: a synchronous recursive rm blocks the event loop (no beats, no watchdog) on a busy disk.
+    // A failed delete is logged, never fails a passing test, and never skips the DB cleanup below.
+    let removeFailed = false;
+    const removed = await withDeadline(
+      rm(configDir, { recursive: true, force: true, maxRetries: 3 }).catch((error: NodeJS.ErrnoException) => {
+        removeFailed = true;
+        report(`[id-worker] teardown: removing configDir failed: ${error.code ?? "error"}`);
+      }),
+      TEARDOWN_STEP_MS,
+    );
+    if (removed === "timeout") {
+      report(`[id-worker] teardown: removing configDir still pending after ${TEARDOWN_STEP_MS}ms; continuing`);
+      clock.phase("teardown:config-timeout");
+    } else {
+      clock.phase(removeFailed ? "teardown:config-failed" : "teardown:config-removed");
+    }
     await withDb((client) => client.query(`DELETE FROM auth_sessions WHERE token_hash = $1`, [tokenHash])).catch(() => undefined);
+    clock.phase("teardown:sessions-deleted");
     await clearLease(lease).catch(() => undefined);
+    clock.phase("teardown:lease-cleared");
   }
 });
