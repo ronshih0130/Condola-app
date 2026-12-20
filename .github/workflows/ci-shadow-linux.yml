@@ -180,7 +180,10 @@ jobs:
           const { randomBytes } = require('node:crypto');
           if (!process.env.GITHUB_ENV || process.env.CONDOLA_RLS_DISPOSABLE !== 'YES') throw new Error('Disposable CI environment required');
           const names = ['ID_DOC_ENCRYPTION_KEY', 'ID_DOC_HMAC_KEY', 'ID_DOC_SIGNING_SECRET'];
-          fs.appendFileSync(process.env.GITHUB_ENV, names.map(name => name + '=' + randomBytes(32).toString('hex')).join('\n') + '\n');
+          const values = names.map(() => randomBytes(32).toString('hex'));
+          // Public repo: mask each generated value before it reaches GITHUB_ENV, so later env blocks print ***.
+          for (const value of values) process.stdout.write('::add-mask::' + value + '\n');
+          fs.appendFileSync(process.env.GITHUB_ENV, names.map((name, i) => name + '=' + values[i]).join('\n') + '\n');
           fs.chmodSync(process.env.GITHUB_ENV, 0o600);
           NODE
 
@@ -273,6 +276,7 @@ jobs:
           echo "disposable cluster autovacuum: $AV (auto-ANALYZE on, VACUUM off)"
 
           password="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+          echo "::add-mask::$password"
           printf "ALTER ROLE condola PASSWORD '%s';\nCREATE DATABASE condola;\n" "$password" |
             "$pg_bin/psql" -X -q -w -h "$pg_root" -p "$port" -U condola -d postgres -v ON_ERROR_STOP=1
           printf 'DATABASE_URL=postgres://condola:%s@127.0.0.1:%s/condola\n' \
