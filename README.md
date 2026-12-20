@@ -6,7 +6,7 @@ LINE, e-invoices, and bank payouts are marked demos. Nothing is sent to LINE and
 
 ## Run locally
 
-Requirements: Node 20+, PostgreSQL 16 with `postgresql-contrib` (`btree_gist`, `citext`).
+Requirements: Node 20+, PostgreSQL 17 with `postgresql-contrib` (`btree_gist`, `citext`).
 
 ```bash
 cp .env.example .env.local
