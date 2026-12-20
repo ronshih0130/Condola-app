@@ -658,7 +658,7 @@ BEGIN
   END LOOP;
  END LOOP;
  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>18 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>19 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
  IF NOT EXISTS (
   SELECT 1 FROM pg_proc legacy JOIN pg_proc dated ON dated.proowner=legacy.proowner
    AND dated.proconfig=legacy.proconfig
