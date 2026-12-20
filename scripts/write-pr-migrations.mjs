@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "PLT-55-AC1: admit tenant visit questions to existing B-120 handoff delivery.",
   },
+  "supabase/migrations/20261231196000_b120_pending_line.sql": {
+    addOnly: false,
+    reason: "Gate 4B MED2: private RLS continuation and service-only scoped LINE discovery; no delivery mutations or legacy gateway changes.",
+  },
   "supabase/migrations/20261231180000_b137_line_recipient.sql": {
     addOnly: false,
     reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
