@@ -1034,6 +1034,10 @@ const added = {
     addOnly: false,
     reason: "Privacy J2 / TEN-06: adds nullable bank code and name audit columns with CHECK constraints and a private SECURITY DEFINER insert trigger that snapshots scoped bank metadata while suppressing full account digits. Adds a private MGT-176 implementation with EXECUTE revoked from public and API roles, and replaces the existing MGT-176 and payee gateways to require an atomic audit event for full tenant account disclosure and correlate delegated reads to one attempt. Historical audit metadata remains NULL without backfill; no flag activation or outbound change.",
   },
+  "supabase/migrations/20261231208000_f20_cotenant_privacy.sql": {
+    addOnly: false,
+    reason: "F20 / Ron 2026-12-19: narrows tenant-party, signature, payment and addressed invoice policies, and grants an authenticated lease-scoped aggregate. Existing staff and owner/vendor policies remain intact.",
+  },
   "supabase/migrations/20261231214000_f21_audited_account_read.sql": {
     addOnly: false,
     reason: "Legal audit F21 builds on J2's disclosure audit. Pins gateway bodies, centralizes account projections, bounds and repairs cached suffixes with a verified display limit, retires the historical reader and enforces effective settings permission. No flag activation or outbound.",

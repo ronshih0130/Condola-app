@@ -14,6 +14,8 @@ import * as payNote from "./pay-note";
 import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
+import * as leaseDue from "./tenant-lease-due";
+import { withF20TenantHistory } from "./f20-privacy-expectations";
 import type { Session } from "./types";
 
 // B-090 slice 1 re-land (PENDING-RON PR-043; the #233 revert reason): the shared tenantPaymentHistory reader, which the
@@ -41,7 +43,7 @@ function compile(source: string, log: Log, db: Db) {
     "./db": { tx: async (userId: string, fn: (c: unknown) => Promise<unknown>, scope: unknown, options: unknown) => { log.push(["tx", userId, scope, options]); return fn(client); } },
     "./errors": { logServerError: (tag: string) => { log.push(["error", tag]); } },
     "./consent": consent, "./money": money, "./pay-note": payNote, "./repair-rules": repairRules,
-    "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue,
+    "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
   };
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
@@ -63,6 +65,9 @@ function respond(sql: string, db: Db) {
   }
   if (sql.includes("FROM public.invoices WHERE")) {
     return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
+  }
+  if (sql.includes("FROM app.f20_lease_due(")) {
+    return rows([{ balance: "1500000", pending: "350000", can_re_report: false }]);
   }
   if (sql.includes("FROM public.invoice_lines")) {
     return rows([{ invoice_id: INVOICE, charge_type: "rent", amount: db.lineMismatch ? "1" : "1850000", description: "Synthetic rent", period_start: "2090-03-01", line_no: 1, invoice_number: "INV-1" }]);
@@ -108,8 +113,8 @@ const scenarios: { label: string; db: Db; options: Record<string, unknown>; s?: 
   { label: "/t/pay: gate off (the legacy money body follows)", db: { gate: "off", lease: { status: "active" } }, options: { view: "current", cursor: REPORT, reportId: undefined } },
 ];
 
-test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main's exact SQL and parameters (flag-OFF path)", async () => {
-  const before = execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" });
+test("PR-043 / OQ-107: the shared tenantPaymentHistory reader preserves the legacy SQL path with F20 privacy", async () => {
+  const before = withF20TenantHistory(execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" }));
   const now = readFileSync(PATH, "utf8");
   const quiet = console.error; console.error = () => {};
   try {
@@ -117,6 +122,7 @@ test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main
       const baseLog: Log = [], headLog: Log = [];
       const baseResult = await compile(before, baseLog, db)(session(s), lease ?? LEASE, { ...options });
       const headResult = await compile(now, headLog, db)(session(s), lease ?? LEASE, { ...options });
+      // Spec-Change: F20 (Ron 2026-12-19) compare the exact lease-aggregate and own-report queries and results
       assert.deepEqual(headLog, baseLog, `${label}: statements, parameters and transaction options`);
       assert.deepEqual(headResult, baseResult, `${label}: result`);
       // The #233 revert: the shared reader's invoice query never selects period_start.
@@ -130,10 +136,11 @@ test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main
   assert.ok(log.filter(([kind]) => kind === "query").length >= 10);
 });
 
-test("PR-043: tenant-payment-history.ts differs from origin/main only by an appended re-export of its admission rules", () => {
-  const before = execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" });
+test("PR-043: tenant-payment-history.ts equals the F20 legacy reference plus its admission-rule re-export", () => {
+  const before = withF20TenantHistory(execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" }));
   const now = readFileSync(PATH, "utf8");
-  assert.ok(now.startsWith(before), "every line of origin/main's reader is unchanged and in place");
+  // Spec-Change: F20 (Ron 2026-12-19) lease total due and own-report admission
+  assert.ok(now.startsWith(before), "every line of the F20 legacy reference is in place");
   const added = now.slice(before.length).replace(/\/\*\*[\s\S]*?\*\//g, "").trim();
   // B-090 slice 2 widens the one re-export with the own-report scope (personal), still without touching a query.
   assert.equal(added, "export { valid as tenantHistorySessionValid, ctx as TENANT_HISTORY_CONTEXT_SQL, party as TENANT_HISTORY_PARTY_SQL, personal as TENANT_HISTORY_OWN_REPORT_SQL };");
@@ -272,9 +279,11 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     "src/components/dialogs.tsx", "src/server/brand-v3.ts", "src/server/brand-v2.ts", "src/server/session.ts", "src/server/consent-gate.ts"]) {
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
   }
 });
@@ -437,6 +446,7 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     "src/server/actions.ts", "src/server/format.ts", "src/server/sandbox-data.ts", "src/i18n/tenant-signed-pdf.ts", "src/server/paper-lease-history-time.ts"]) {
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): ui.tsx statusKey also labels the two B-117 statuses (one edit).
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
@@ -460,6 +470,7 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace("import { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    await confirmPayment(session, id, {\n      proxyOwnerConfirmed: readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\")),\n      source: \"staff_ui\",\n    });\n    redirect(returnTo);\n  } catch (error) {\n    // MGT-169-AC6: retain the review drawer for this specific refusal.\n    const panel = error instanceof FlowError && error.key === \"errors.firstBillCustodianMissing\"\n      && formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);\n", "import { ERRORS } from \"../i18n/errors\";\nimport { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  const panel = formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n  const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;\n  const proxy = readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\"));\n  const shownOwner = text(formData.get(\"proxyOwnerContactId\"));\n  const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    const result = await confirmPayment(session, id, {\n      proxyOwnerConfirmed: proxy,\n      source: \"staff_ui\",\n      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),\n    });\n    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);\n  } catch (error) {\n    if (isRedirect(error)) throw error;\n    const key = error instanceof FlowError ? error.key : \"errors.generic\";\n    if (panel && (key === \"errors.proxyOwnerConfirmRequired\" || key === \"errors.proxyCollectorChanged\")) redirect(reopen);\n    if (panel && (key === \"errors.proxyAlreadyConfirmed\" || key === \"errors.firstBillCustodianMissing\" || proxy && key === \"errors.paymentChangedByTenant\")) {\n      bounce(reopen, error);\n    }\n    if (panel && proxy && (key === \"errors.generic\" || !Object.hasOwn(ERRORS, key))) {\n      logServerError(\"b010_f1_confirm\", error);\n      redirect(`${reopen}&error=errors.proxySaveFailed`);\n    }\n    bounce(returnTo, error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.

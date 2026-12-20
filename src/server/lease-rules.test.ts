@@ -403,6 +403,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231181000_privacy_j2_payee_audit.sql", // Privacy J2: audit full payee account disclosures
+    "20261231208000_f20_cotenant_privacy.sql", // Spec-Change: F20 (Ron 2026-12-19) own party, signature and payment rows
     "20261231214000_f21_audited_account_read.sql", // F21: single audited full receiving-account reader
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");

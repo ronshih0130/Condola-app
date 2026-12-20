@@ -5,6 +5,7 @@ import { withB124QueriesEdits } from "./b124-reviewed-edits";
 import { withB079S0aQueriesEdits } from "./b079-s0a-reviewed-edits";
 import { withUx1207QueriesEdits } from "./ux1207-reviewed-edits";
 import { withR2RoomOwnerQueriesEdits } from "./r2-room-owner-reviewed-edits";
+import { withF20TenantMoney } from "./f20-privacy-expectations";
 
 /**
  * B-117 (TEN-53-AC8; Codex code r1 SHOULD): a tenant-withdrawn or tenant-replaced report is never offered as a bank match.
@@ -82,7 +83,7 @@ const withF21FirmEdits = once("F21 firm metadata", [
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF21FirmEdits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

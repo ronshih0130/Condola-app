@@ -28,6 +28,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
+import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
 async function admitCustomRead(session: Session, key: PermKey) {
@@ -1409,12 +1410,15 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
       [leaseId, session.userId],
     );
     if (!lease) return null;
-    const invoices = await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
+    // The aggregate excludes mixed currencies, including invoices hidden by RLS.
+    // Keep the admitted lease details available without presenting invalid invoice amounts.
+    const due = await readTenantLeaseDueOrNull(client, session.orgId, leaseId);
+    const invoices = due ? await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
       client,
       `SELECT id::text, paid_minor::text AS paid, balance_minor::text AS balance, status::text, currency
          FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')`,
       [leaseId],
-    );
+    ) : [];
     const lines = invoices.length
       ? await many<{ invoice_id: string; charge_type: string; amount: string; description: string; period_start: string | null }>(
           client,
@@ -1437,8 +1441,8 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
         }));
       return tenantBillLines(invoiceLines, Number(invoice.paid));
     });
-    const dueMinor = billLines.reduce((sum, line) => sum + line.amountMinor, 0);
-    const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance), 0);
+    const balance = due?.balanceMinor ?? 0;
+    const dueMinor = balance;
     const paidMinor = invoices.reduce((sum, invoice) => sum + Number(invoice.paid), 0);
     // Rent and electricity are billed only after both parties sign. A pending_signature lease
     // is left out of the electricity split, so it has neither a rent row nor a new utility row.
@@ -1456,7 +1460,7 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
       .filter((line) => line.chargeType !== "rent" && line.chargeType !== "deposit" && line.chargeType !== "utility")
       .map(asRow);
     return { lease, dueMinor, balance, paidMinor, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };
-  }), requireOrgScope(session), effectiveReadOptions(session));
+  }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
 export async function ownerPropertyNames(session: Session) {
