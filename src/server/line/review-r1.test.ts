@@ -348,3 +348,42 @@ test("PLT-59 persona discovery uses verified bound identity and the existing adm
  assert.equal(staffReads, 0);
  assert.equal(verified, 5); assert.equal(created, 1);
 });
+
+for (const { restricted, resolved } of [
+ { restricted: false, resolved: false },
+ { restricted: true, resolved: false },
+ { restricted: true, resolved: true },
+]) test(`B038 claim and completion (restricted=${restricted}, resolved=${resolved})`, async () => {
+ let dispatches = 0;
+ const completions: unknown[][] = [], claimQueries: string[] = [];
+ const query = async (sql: string, params: unknown[] = []) => {
+  if (sql.startsWith("SET LOCAL")) return fromRows([]);
+  if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
+  if (sql.includes("b038_repair_claim")) {
+   claimQueries.push(sql);
+   return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "tenant", recipient_contact_id: "contact", channel_id: "channel" }]);
+  }
+  if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "fixture", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "in_progress", version_no: null }]);
+  if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: false }]);
+  if (sql.includes("b038_repair_complete")) { completions.push(params.slice(3)); return fromRows([]); }
+  throw new Error("unexpected repair query");
+ };
+ const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) },
+  "./handoff-policy": { legacyLineAllowed: async () => true },
+  "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async () => {
+   dispatches++;
+   return resolved ? { status: "unknown" } : { status: "skipped", reason: "line_guard", emailClaim: "email" };
+  } },
+ });
+ const result = await mod.runLineRepairPushes(org, {
+  limit: 1, env: { LINE_PLATFORM_ENABLED: "true" }, skipWithoutRecipient: restricted,
+  resolveTarget: async () => resolved ? { to: "fixture", identityPepper: "fixture" } : null, transport: { push: async () => { throw new Error("unexpected transport"); } },
+ });
+ assert.equal(claimQueries.length, 1);
+ assert.match(claimQueries[0], restricted ? /b038_repair_claim_line\(/ : /b038_repair_claim\(/);
+ const skipped = restricted && !resolved;
+ assert.equal(dispatches, skipped ? 0 : 1);
+ assert.deepEqual(completions, [resolved ? ["requeue", null] : skipped ? ["skipped_no_recipient", "skipped_no_recipient"] : ["fallback", "line_guard"]]);
+ assert.equal(result.results[0].status, resolved ? "unknown" : skipped ? "skipped_no_recipient" : "skipped");
+});
