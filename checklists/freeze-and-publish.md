@@ -36,7 +36,7 @@ Every in-flight lane must be shipped with T+15 PASS or explicitly parked by CEO 
 
 - [ ] PE: Publish compact docs/policies, HANDOFF/board, gates, claims, mirror/session/bundle wrappers and generated-role source; replace box policy copies with pointers.
 - [ ] QA: Verify lock supervision, CAS rejection, gate parity, secret exclusions and wrapper readiness before handoff.
-- [ ] Ron: Install/check Codex desktop and Claude desktop, Git, pinned Node/npm, PostgreSQL 16, age and Origin CLI; no model CLI requirement.
+- [ ] Ron: Install/check Codex desktop and Claude desktop, Git, pinned Node/npm, PostgreSQL 17, age and Origin CLI; no model CLI requirement.
 - [ ] Ron: Run `origin auth login`, `origin auth status` and `git ls-remote https://origin.cursor.com/ron-shih/condola-app.git`; resolve access before B ownership.
 - [ ] Ron: Clone published Origin repo and configure separate GitHub keychain authentication; fallback GitHub access alone does not authorize B.
 - [ ] Ron: Generate plain age key file `~/.config/condola/age/mac.key` (chmod 600, outside repo; no Touch ID); send only the public recipient to the box.
