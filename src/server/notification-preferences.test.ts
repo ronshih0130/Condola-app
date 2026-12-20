@@ -38,3 +38,21 @@ test("PLT-55 bad token, cross-origin and injected identity are denied", async ()
   }
   for (const value of [null, {}, [], { handoffResult: null }, { handoffAction: "false" }]) assert.equal(parsePreferencePatch(value), null);
 });
+
+test("PLT-55 dual tenant/owner: stale tenant page cannot write selected owner preferences", async () => {
+  const stale = new Request(url, {
+    method: "PATCH",
+    headers: { origin: "https://example.invalid", "content-type": "application/json",
+      cookie: "condola_portal_role=owner; condola_org=org-a", "x-notification-persona": "tenant", "x-notification-org": "org-a" },
+    body: JSON.stringify({ handoffAction: false }),
+  });
+  // Admission has resolved the dual-role account's selected owner identity.
+  const deps = {
+    admit: async () => ({ hash: "synthetic", orgId: "org-a", persona: "owner" as const }),
+    read: async () => assert.fail("read"), patch: async () => assert.fail("write"),
+  };
+  assert.equal((await notificationPreferenceRequest(stale, "PATCH", deps)).status, 404);
+  const wrongOrg = new Request(url, { method: "PATCH", headers: { ...Object.fromEntries(stale.headers),
+    "x-notification-persona": "owner", "x-notification-org": "org-b" }, body: JSON.stringify({ handoffAction: false }) });
+  assert.equal((await notificationPreferenceRequest(wrongOrg, "PATCH", deps)).status, 404);
+});
