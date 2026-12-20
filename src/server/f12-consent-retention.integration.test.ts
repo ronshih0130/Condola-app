@@ -373,3 +373,50 @@ test("F12 preserves genuine names and legacy attestation without retaining conta
     ]);
   });
 });
+
+test("F12 gateway leaves no batch as-of in the caller's transaction (no function-level SET)", async () => {
+  await withClone(async db => {
+    const user = randomUUID();
+    await db.query("INSERT INTO auth.users(id) VALUES ($1)", [user]);
+    const batch = await fixture(db, user, randomUUID(), 51);
+    await deleteOrg(db, batch.org);
+    const times = await deletionTimes(db, batch.org);
+    await setFlag(db, "on");
+    const sentinel = "2001-01-01 00:00:00+00";
+    const asOf = async () => (await db.query<{ v: string }>("SELECT current_setting('app.f12_retention_as_of', true) AS v")).rows[0].v;
+    // The clone connection is the gateway owner, the one identity the evidence trigger trusts.
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL statement_timeout = '30s'");
+      await db.query("SET LOCAL idle_in_transaction_session_timeout = '5s'");
+      await db.query("SELECT set_config('app.f12_retention_as_of', $1, true)", [sentinel]);
+      const first = (await db.query<{ c: Counts }>("SELECT public.purge_due_consent_records(false, $1::timestamptz) AS c", [times.after])).rows[0].c;
+      assert.deepEqual(first, counts(100, 100));
+      assert.equal(await asOf(), "", "F12_AS_OF_LEAK: a write batch must clear its as-of");
+      // Two eligible rows remain. With the batch as-of gone, owner DML in the same
+      // transaction is not lifecycle evidence and must be refused by the trigger.
+      const left = (await db.query<{ id: string }>(`SELECT id FROM public.partner_agreement_consents
+        WHERE retained_company_id=$1 AND user_id IS NOT NULL ORDER BY id LIMIT 1`, [batch.org])).rows[0].id;
+      await db.query("SAVEPOINT direct");
+      await assert.rejects(db.query(`UPDATE public.partner_agreement_consents c
+        SET consenter_name = app.f12_retained_representative_name(c.consenter_name, c.user_id),
+            user_id = NULL, doc_type = NULL, locale = NULL, recorded_at = NULL,
+            actor_role = NULL, ip_address = NULL, user_agent = NULL WHERE c.id=$1`, [left]), denied,
+        "F12_AS_OF_LEAK: owner reduction after a purge must not reuse the batch as-of");
+      await db.query("ROLLBACK TO SAVEPOINT direct");
+      for (const [label, args] of [["count-only", [true, times.after]], ["empty batch", [false, "2000-01-01 00:00:00+00"]]] as const) {
+        await db.query("SELECT set_config('app.f12_retention_as_of', $1, true)", [sentinel]);
+        await db.query("SELECT public.purge_due_consent_records($1::boolean, $2::timestamptz)", [...args]);
+        assert.equal(await asOf(), "", `F12_AS_OF_LEAK: ${label} must clear a caller value`);
+      }
+      // An error inside the gateway rolls back with the caller's savepoint: the caller's own value returns.
+      await db.query("SELECT set_config('app.f12_retention_as_of', $1, true)", [sentinel]);
+      await db.query("SAVEPOINT failing");
+      await assert.rejects(db.query("SELECT public.purge_due_consent_records(false, 'infinity'::timestamptz)"));
+      await db.query("ROLLBACK TO SAVEPOINT failing");
+      assert.equal(await asOf(), sentinel);
+    } finally {
+      await db.query("ROLLBACK");
+    }
+  });
+});
