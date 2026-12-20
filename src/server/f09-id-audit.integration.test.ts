@@ -162,8 +162,13 @@ test("F09 new document changes and access events are minimized; non-ID audit is 
       await expectDenied(db, canonicalUpdate, receipt.id);
       await expectDenied(db, removeReceipt, receipt.id);
     }
-    const nonId = await db.query(`SELECT new_row->>'display_name' AS name FROM audit_log
+    // Contacts have their own privacy projection. Check retained fields and
+    // verify the original name on the organization's generic audit row.
+    const contactAudit = await db.query(`SELECT new_row->>'id' AS id, new_row->'is_tenant' AS tenant FROM audit_log
       WHERE org_id=$1 AND table_name='contacts' AND row_id=$2 AND action='insert'`, [org, contact]);
+    assert.deepEqual(contactAudit.rows, [{ id: contact, tenant: true }]);
+    const nonId = await db.query(`SELECT new_row->>'name' AS name FROM audit_log
+      WHERE table_name='organizations' AND row_id=$1 AND action='insert'`, [org]);
     assert.deepEqual(nonId.rows, [{ name: "F09 fixture" }]);
   });
 });
