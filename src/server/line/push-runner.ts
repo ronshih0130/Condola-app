@@ -139,18 +139,17 @@ const counted = (statuses: string[], processed = statuses.length) => ({
 
 /**
  * B-137 phase 0 runner for B-037 (legacy rent), B-136 (3.0 rent, P0.1), B-038 (repair progress), B-039 (vendor
- * dispatch) and B-120 payment_confirmed (P0.1).
- * Gates, in order, before any DB access or HTTP:
+ * dispatch), B-120 payment_confirmed (P0.1) and owner payment reminders (OPR).
+ * The daily reminder cron calls this through the protected LINE push route.
+ * Gates in order (the first two precede any DB access or HTTP):
  *   1. LINE_PLATFORM_ENABLED, else nothing (zero DB).
- *   2. liveLineTransportReady: LINE_LIVE_TRANSPORT, quota guard and an explicit LINE_PUSH_MONTHLY_LIMIT, else nothing.
+ *   2. liveLineTransportReady: B137_LINE_PUSH_ENABLED, LINE_LIVE_TRANSPORT, quota guard and an explicit LINE_PUSH_MONTHLY_LIMIT, else nothing.
  *   3. line_push `allowed_contact_ids` must be a non-empty list of contact UUIDs (read only), else nothing.
  *   4. Per org and lane, the lane's SQL gate (line_push + notification_delivery_v2 + lane flag + allowlists).
- * Each runner rechecks its gates again inside the dispatcher's decision transaction. A recipient that
+ * Each runner rechecks its gates in its reservation transaction. A recipient that
  * cannot be resolved (or is not on the allowlist) is skipped: no reservation, LINE call or fallback.
- * P0.1 adds B-136 3.0 rent (v3Rent) and the B-120 payment_confirmed handoff (LINE only)
- * under the same gates. OPR owner payment reminders use the 3A private schedule,
- * B-137 resolver, O-PAY admission and shared B-033 quota counters.
- * No cron trigger calls this; see the route.
+ * OPR runs last, using the 3A private schedule, B-137 resolver, O-PAY admission
+ * and shared B-033 quota counters. It prepares credentials before reserving.
  */
 export async function runLinePushes(options: LinePushRunOptions): Promise<LinePushRun> {
   const { env } = options;

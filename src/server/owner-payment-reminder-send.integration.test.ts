@@ -19,6 +19,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const env = {
+  B137_LINE_PUSH_ENABLED: "true",
   LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true",
   LINE_PUSH_MONTHLY_LIMIT: "50", BRAND_V2: "true",
   LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64"),

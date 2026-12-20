@@ -7,7 +7,7 @@ import { createCapturedLineTransport, type LineTransport, type PushOutcome } fro
 const HEADER_SAFE = /^[\x21-\x7e]+$/;
 
 /** B-137: the live adapter performs HTTP only while every process-level switch is on:
- * LINE_LIVE_TRANSPORT exactly "true", the LINE platform enabled, and a ready quota guard
+ * B137_LINE_PUSH_ENABLED and LINE_LIVE_TRANSPORT exactly "true", the LINE platform enabled, and a ready quota guard
  * (LINE_PUSH_QUOTA_GUARD on AND an explicitly configured, valid LINE_PUSH_MONTHLY_LIMIT;
  * the config's implicit 180 default is not enough here). Each check validates the
  * same limit value it found present. A closed gate at the point of send makes
@@ -19,6 +19,7 @@ const HEADER_SAFE = /^[\x21-\x7e]+$/;
  * closing during credential lookup suppresses preparation before reservation.
  */
 export function liveLineTransportReady(env: LineEnv): boolean {
+  if (env.B137_LINE_PUSH_ENABLED !== "true") return false;
   const rawLimit = env.LINE_PUSH_MONTHLY_LIMIT;
   if (rawLimit === undefined) return false;
   const config = readLineConfig({
@@ -148,7 +149,9 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
   };
 }
 
-/** Default OFF. Captured mode cannot perform HTTP and does not claim delivery. */
+/** Default OFF. Captured mode cannot perform HTTP and does not claim delivery.
+ * The scheduled runner checks the same readiness before any database access.
+ */
 export function selectLineTransport(env: LineEnv = process.env, deps: Partial<Dependencies> = {}): LineTransport {
   if (!liveLineTransportReady(env)) return createCapturedLineTransport({ mode: "failed" });
   return createLiveLineTransport({

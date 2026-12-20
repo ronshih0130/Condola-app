@@ -51,7 +51,7 @@ for (const [scenario, expected, expectedResult, http] of [
   [200, "delivered", "sent", true],
 ] as const) {
   test(`OPR-AC5: runner records ${expected} for ${scenario} with the proper reservation order`, async t => {
-    const env = { LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
+    const env = { B137_LINE_PUSH_ENABLED: "true", LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
     const claim = { stage_id: "stage", payment_id: "payment", owner_contact_id: "owner", claim_id: "claim", stage: "reported" };
     const to = "U" + "a".repeat(32), identityPepper = "synthetic-pepper";
     const context = { status: "ready", contactId: "owner", stage: "reported", channelId: "channel", linkId: "link",

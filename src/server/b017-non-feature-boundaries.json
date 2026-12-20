@@ -12,8 +12,8 @@
     "sha256": "4c1398e268822005ea9153fefc3a255b70f7745dcc954f23974b518cf860b9ac"
   },
   "src/app/api/cron/line-push/route.ts#POST": {
-    "reason": "Cron secret; B-137 LINE push runner without member session (no cron trigger; every push gated by platform switch, quota guard and per-org flags)",
-    "sha256": "997f3c0c3bae211f093e2606ca393465b525a3b45521ffcda10c81db51c408a2"
+    "reason": "The 09:00 Taipei cron calls B-137 after reminders with a cron secret, no demo fallback and no member session. All six lanes require B137_LINE_PUSH_ENABLED (default off), live transport, platform, quota, allowlists and per-org flags. Owner reminders prepare credentials before reservation and recheck readiness before HTTP.",
+    "sha256": "9b8f7936570b21eeccacbc798d620074b08ef5cc8b161559df51321d53cff3c2"
   },
   "src/app/api/demo/locale/route.ts#GET": {
     "reason": "Public locale cookie only",

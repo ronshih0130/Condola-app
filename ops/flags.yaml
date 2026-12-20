@@ -511,7 +511,7 @@ flags:
     ring: internal
     global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_push requires strict boolean enabled and allowed_org_ids array containing the organization; missing/malformed is OFF"
     org_override: "organizations.feature_flags.line_push must be strict boolean true"
-    activation: "Local captured transport only. LINE_PUSH_QUOTA_GUARD default ON; missing, disabled or malformed guard blocks push and claims Email fallback. No hosted activation."
+    activation: "Local captured transport only. LINE_PUSH_QUOTA_GUARD default ON; missing, disabled or malformed guard blocks push and claims Email fallback. B-137 scheduled runner and live transport additionally require B137_LINE_PUSH_ENABLED exactly true (default false, same owner and expiry as line_push); separate RD-08 activation required."
 
   line_rent_push:
     owner: Ron

@@ -21,7 +21,7 @@ import type { LineRecipientResolver } from "./line/rent-pushes";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 // Guard NOT ready: no explicit LINE_PUSH_MONTHLY_LIMIT (the implicit 180 default does not count).
-const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
+const env = { B137_LINE_PUSH_ENABLED: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
 const ready = { ...env, LINE_PUSH_MONTHLY_LIMIT: "50" };
 const origin = "https://example.invalid";
 const flags = ["line_platform", "line_push", "notification_delivery_v2", "line_rent_push",
@@ -648,4 +648,24 @@ test("B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED: a sendable handover event is neit
   assert.equal(transport.calls.length, 0, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero sends");
   assert.deepEqual(await handoffRows("handover_published"), otherBefore, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED delivery rows");
   assert.deepEqual(await snapshot(), before, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero writes");
+});
+
+
+test("B137_CRON_ACTIVATION: OFF leaves due rows untouched; explicit ON processes one due rent item with capture only", async () => {
+  const v3 = await v3Setup();
+  const resolver = mapResolver(new Map([[rent.contact, v3.target]]));
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const before = await snapshot();
+  for (const activation of [undefined, "false", "TRUE"]) {
+    const result = await runLinePushes({ env: { ...v3Env, B137_LINE_PUSH_ENABLED: activation }, transport, resolver, origin, now: at(-3) });
+    assert.equal(result.claimed, 0);
+    assert.equal(result.processed, 0);
+    assert.equal(result.sent, 0);
+    assert.equal(transport.calls.length, 0);
+    assert.deepEqual(await snapshot(), before);
+  }
+  const result = await runLinePushes({ env: v3Env, transport, resolver, origin, now: at(-3) });
+  assert.equal(result.sent, 1);
+  assert.equal(transport.calls.length, 1);
+  assert.equal(fetchCalls, 0);
 });
