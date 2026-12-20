@@ -407,16 +407,23 @@ export async function propertyDetail(session: Session, id: string, brandV3 = fal
   }, true), requireOrgScope(session), effectiveReadOptions(session));
 }
 
-export async function listOwners(session: Session) {
+/** Active 屋主 contacts in the signed-in firm. With `propertyId`, the
+ * property's current primary owner is kept even when archived, so an edit form
+ * can show (and resubmit unchanged) the owner it preselects (audit R-2). */
+export async function listOwners(session: Session, propertyId?: string) {
   session = await guardEffectiveSession(session, "props.view");
   await admitCustomRead(session, "props.view");
   return tx(session.userId, async (client) =>
     withEffectiveReadAuthority(client, session, "props.view", async () => many<{ id: string; name: string }>(
       client,
-      `SELECT id::text, display_name AS name FROM contacts
-        WHERE org_id = $1 AND is_owner AND archived_at IS NULL
-        ORDER BY display_name`,
-      [session.orgId],
+      `SELECT c.id::text, c.display_name AS name FROM contacts c
+        WHERE c.org_id = $1 AND c.is_owner
+          AND (c.archived_at IS NULL
+            OR ($2::uuid IS NOT NULL AND EXISTS (
+              SELECT 1 FROM property_owners po
+               WHERE po.org_id = $1 AND po.property_id = $2::uuid AND po.owner_contact_id = c.id AND po.is_primary)))
+        ORDER BY c.display_name`,
+      [session.orgId, propertyId ?? null],
     ), true), requireOrgScope(session), effectiveReadOptions(session),
   );
 }

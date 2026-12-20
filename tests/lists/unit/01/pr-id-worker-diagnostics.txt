@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/id-worker-diagnostics.test.ts

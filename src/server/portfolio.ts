@@ -357,6 +357,21 @@ async function ensureOwner(client: Client, orgId: string, propertyId: string, ow
   );
 }
 
+/** Space and property edits resubmit the owner select (audit R-2). The
+ * property's current primary owner (even one archived since) is kept with no
+ * write; any other value, co-owners included, must pass ensureOwner's
+ * firm/active-owner check. */
+async function keepOrEnsureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
+  const linked = await maybe<{ id: string }>(
+    client,
+    `SELECT id::text FROM property_owners
+      WHERE org_id = $1 AND property_id = $2 AND owner_contact_id = $3 AND is_primary`,
+    [orgId, propertyId, ownerContactId],
+  );
+  if (linked) return;
+  await ensureOwner(client, orgId, propertyId, ownerContactId);
+}
+
 async function syncOwnerProperties(client: Client, orgId: string, ownerId: string, propertyIds: string[]) {
   const unique = [...new Set(propertyIds.filter(Boolean))];
   for (const propertyId of unique) {
@@ -607,7 +622,7 @@ export async function updateProperty(
       propertyId,
       input.ownerContactId,
     ]);
-    await ensureOwner(client, session.orgId, propertyId, input.ownerContactId);
+    await keepOrEnsureOwner(client, session.orgId, propertyId, input.ownerContactId);
     await client.query(
       `UPDATE property_owners SET is_primary = true WHERE property_id = $1 AND owner_contact_id = $2`,
       [propertyId, input.ownerContactId],
@@ -819,7 +834,7 @@ export async function updateSpace(session: Session, kind: SpaceKind, spaceId: st
         [spaceId, session.orgId],
       );
       if (!unit) throw new FlowError("errors.notFound");
-      await ensureOwner(client, session.orgId, unit.property_id, input.ownerContactId);
+      await keepOrEnsureOwner(client, session.orgId, unit.property_id, input.ownerContactId);
       const country = await propertyCountry(client, session.orgId, unit.property_id);
       await client.query(
         `UPDATE units
@@ -853,7 +868,7 @@ export async function updateSpace(session: Session, kind: SpaceKind, spaceId: st
       [spaceId, session.orgId],
     );
     if (!room) throw new FlowError("errors.notFound");
-    await ensureOwner(client, session.orgId, room.property_id, input.ownerContactId);
+    await keepOrEnsureOwner(client, session.orgId, room.property_id, input.ownerContactId);
     const unit = await unitForFloor(client, session.orgId, room.property_id, write.floor, "room", moveTarget);
     await assertCurrentArchiveCaller(client,session);
     const clash = await maybe<{ id: string }>(

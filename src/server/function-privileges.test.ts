@@ -9,6 +9,29 @@ function read(path: string) {
   return readFileSync(path, "utf8");
 }
 
+test("Privacy F retains a private SECURITY INVOKER consent trigger", () => {
+  const sql = read("supabase/migrations/20261231170000_privacy_f_consent_retention.sql");
+  assert.match(sql, /ALTER COLUMN user_id DROP NOT NULL/);
+  assert.match(sql, /FOREIGN KEY \(user_id\) REFERENCES auth\.users\(id\)\s+ON DELETE SET NULL NOT VALID/);
+  assert.doesNotMatch(sql, /\bVALIDATE CONSTRAINT\b/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.consents_append_only\(\)\s+RETURNS trigger\s+LANGUAGE plpgsql SECURITY INVOKER\s+SET search_path = pg_catalog, pg_temp/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.consents_append_only\(\)\s+FROM PUBLIC, anon, authenticated, service_role/);
+  assert.match(sql, /CREATE TRIGGER consents_require_user\s+BEFORE INSERT ON public\.consents\s+FOR EACH ROW WHEN \(NEW\.user_id IS NULL\)\s+EXECUTE FUNCTION public\.consents_append_only\(\)/);
+  assert.doesNotMatch(sql, /\bGRANT\b/i);
+  const validation = read("supabase/migrations/20261231170100_privacy_f_validate.sql");
+  assert.match(validation, /ALTER TABLE public\.consents\s+VALIDATE CONSTRAINT consents_user_id_fkey/);
+
+  const probe = read("scripts/check-function-privileges.sh").match(/DO \$privacy_f\$[\s\S]*?END \$privacy_f\$;/)?.[0];
+  assert.ok(probe);
+  assert.match(probe, /'public\.consents_append_only\(\)'::regprocedure/);
+  assert.match(probe, /fn\.prosecdef/);
+  assert.match(probe, /fn\.prorettype <> 'trigger'::regtype/);
+  assert.match(probe, /fn\.proconfig IS DISTINCT FROM ARRAY\['search_path=pg_catalog, pg_temp'\]/);
+  for (const role of ["public", "anon", "authenticated", "service_role"]) {
+    assert.ok(probe.includes(`has_function_privilege('${role}', fn.oid, 'EXECUTE')`));
+  }
+});
+
 test("CALC-S1 / MGT-62: private history has just one staff-scoped, current-version reader", () => {
   const sql = read("supabase/migrations/20261231100000_calc_s1_statement_offsets.sql");
   assert.match(sql, /ALTER TABLE app\.owner_statement_offsets ENABLE ROW LEVEL SECURITY/);
@@ -1214,6 +1237,27 @@ test("J3.2 S1: private planner and append-only snapshot, one read-only service g
   const planner = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_full_bill_plan"), sql.indexOf("CREATE FUNCTION app.j32_plan_row"));
   assert.doesNotMatch(planner + gateway, /\b(?:INSERT INTO|UPDATE\s+(?:public|app)\.|DELETE FROM|FOR (?:UPDATE|SHARE)|pg_advisory_xact_lock)\b/i);
   assert.match(read("ops/flags.yaml"), /\n  full_bill_v1:\n    owner: Ron\n[\s\S]*?default: false/);
+});
+
+test("J3.2 A1: the batch planner is private and only the preview planning query changes", () => {
+  const sql = read("supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql");
+  const previous = read("supabase/migrations/20261212090000_j32_full_bill_plan.sql");
+  const gateway = (source: string) => source.match(/CREATE (?:OR REPLACE )?FUNCTION app\.j32_full_bill_preview[\s\S]*?END \$\$;/)?.[0];
+  const signature = "app.j32_full_bill_plans(uuid,uuid[],date,date)";
+  assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => m[1]),
+    ["j32_full_bill_plans", "j32_full_bill_preview"]);
+  // A1 validates direct calls before running the single set-based query (docs/j32/A1-design.md).
+  assert.match(sql, /RETURNS TABLE\(lease_id uuid, plan jsonb\)\s+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp/);
+  assert.match(sql, /SET LOCAL lock_timeout = '5s'/);
+  assert.match(sql, /ALTER FUNCTION app\.j32_full_bill_plans\(uuid, uuid\[\], date, date\) OWNER TO CURRENT_USER;/);
+  assert.ok(sql.replace(/\s+/g, "").includes(`REVOKEEXECUTEONFUNCTION${signature}FROMPUBLIC,anon,authenticated,service_role;`));
+  assert.ok(read("scripts/check-function-privileges.sh").includes(signature));
+  assert.doesNotMatch(sql, /\b(?:GRANT|INSERT INTO|UPDATE\s+(?:public|app)\.|DELETE FROM|CREATE INDEX|FOR (?:UPDATE|SHARE)|pg_advisory_xact_lock)\b/i);
+  const oldGateway = gateway(previous);
+  assert.ok(oldGateway);
+  assert.equal(gateway(sql), oldGateway.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
+    .replace("FROM (SELECT app.j32_full_bill_plan(p_org, x.id, p_month, v_today) AS plan\n            FROM pg_catalog.unnest(v_candidates) AS x(id)) p",
+      "FROM app.j32_full_bill_plans(p_org, v_candidates, p_month, v_today) p"));
 });
 
 test("J3.2 S2a: private append-only receipts and helpers, one service-only issue command behind three flags", () => {

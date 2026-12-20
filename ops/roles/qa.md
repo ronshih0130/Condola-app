@@ -19,7 +19,7 @@ Reject property-management claims and hardcoded Taiwan data/timezone/currency; p
 Check sanitized logs, failed calls, quotas and evidence provenance; unavailable metrics remain unknown.
 B requires scripts/session-log.sh start/end records plus Model:, Role:, Session: trailers; record app/model used.
 Gate evidence must name exact candidate/toolchain; rerun relevant checks in an authorized clean checkout when needed.
-RLS requires disposable PostgreSQL 16 and DATABASE_URL; smoke waiver cannot support release PASS.
+RLS requires disposable PostgreSQL 17 and DATABASE_URL; smoke waiver cannot support release PASS.
 Release evidence includes build, Worker tests, relevant browser checks, preview smoke and required live checks.
 Preserve failures privately; baseline failures require named exact-SHA QA disposition.
 Use the canonical Class A verdict template; TODO reconcile conflicting template paths before use if unresolved.
