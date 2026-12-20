@@ -1,0 +1,3 @@
+tsx --test --test-concurrency=1
+src/server/j32-full-bill-a1.integration.test.ts
+src/server/j32-full-bill-a1-performance.integration.test.ts

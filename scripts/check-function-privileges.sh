@@ -1068,12 +1068,16 @@ BEGIN
   'app.j32_mgt170_ready()',
   'app.j32_flag_on(uuid,text)',
   'app.j32_full_bill_plan(uuid,uuid,date,date)',
+  'app.j32_full_bill_plans(uuid,uuid[],date,date)',
   'app.j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)',
   'app.j32_full_bill_preview(uuid,uuid,text,uuid,date)'
  ] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
    OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR (signature IN ('app.j32_full_bill_plan(uuid,uuid,date,date)',
+                     'app.j32_full_bill_plans(uuid,uuid[],date,date)',
+                     'app.j32_full_bill_preview(uuid,uuid,text,uuid,date)') AND fn.provolatile <> 's')
    OR has_function_privilege('anon',fn.oid,'EXECUTE')
    OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
    OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%' OR signature LIKE 'app.j32_deducted_allocations%' OR signature LIKE 'app.j32_move_in_allocation%')
