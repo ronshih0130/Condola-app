@@ -402,8 +402,6 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231140000_j32_a1_set_based_full_bill_plan.sql", // MGT-169-AC6 amended / MGT-170
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
-    "20261231206000_partner_consent_retention.sql", // F12: retain partner consent evidence
-    "20261231206100_partner_consent_retention_validate.sql", // Validate replacement company FK separately
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

@@ -197,7 +197,7 @@ test("AC4 fresh active admin membership is locked; manager, suspended, removed a
 });
 
 test("F24 consent name is required on the form and stored independently of the profile", async () => {
-  for (const consenter of ["", "  ", "x".repeat(201), "😀".repeat(201)]) {
+  for (const consenter of ["", "  ", "\t", "x".repeat(201), "😀".repeat(201)]) {
     const db = fake({ consenter: "Stored Signer" });
     await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, consenter, partnerTestRuntime()),
       { message: "errors.partnerConsenterNameRequired" });

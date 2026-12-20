@@ -36,7 +36,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
   await withClient(async (client) => {
     await client.query("BEGIN");
     try {
-      // Historical migration replay must not replace the current retention guard.
+      // Keep the historical replay isolated from the current schema checks.
       await client.query("SAVEPOINT historical_partner_migrations");
       await client.query(migration);
       await client.query(migration);
@@ -159,7 +159,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       await client.query("DELETE FROM auth.users WHERE id = $1", [own]);
       assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 2);
       await client.query("DELETE FROM organizations WHERE id = $1", [ownOrg]);
-      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id IS NULL AND company_id_snapshot = $1", [ownOrg])).rowCount, 2);
+      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 0);
     } finally {
       await client.query("ROLLBACK");
     }
@@ -510,7 +510,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
       if (pending) await pending;
       if (connected.includes(observer)) {
         await observer.query("BEGIN");
-        // Parent deletion detaches immutable partner evidence.
+        // Parent deletion is the append-only trigger's permitted cascade.
         await observer.query("DELETE FROM organizations WHERE id = $1", [org]);
         await observer.query("DELETE FROM org_members WHERE user_id = $1", [user]);
         await observer.query("DELETE FROM profiles WHERE id = $1", [user]);
