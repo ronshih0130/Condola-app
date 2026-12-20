@@ -175,7 +175,7 @@ test("owner_home_v1 predicate: strict org override + platform allowlist SQL; fai
   assert.match(OWNER_HOME_V1_FLAG_SQL, /f\.value->'allowed_org_ids' @> jsonb_build_array\(o\.id::text\)/);
   const yaml = readFileSync("ops/flags.yaml", "utf8");
   const block = yaml.split(/\n(?=  [A-Za-z0-9_]+:\n)/).find(b => b.startsWith("\n  owner_home_v1:") || b.startsWith("  owner_home_v1:")) ?? "";
-  for (const line of ["    owner: Ron", "    default: false", "    global_kill: \"platform_settings.owner_home_v1 ", "    expires_at: \"2026-12-31"]) assert.ok(block.includes(line), line);
+  for (const line of ["    owner: Ron", "    default: false", "    global_kill: \"platform_settings.owner_home_v1 ", "    expires_at: \"2027-03-31"]) assert.ok(block.includes(line), line);
   const seed = readFileSync("supabase/migrations/20261130120000_b062_owner_home_v1_flag.sql", "utf8");
   assert.match(seed, /INSERT INTO public\.platform_settings\(key,value\) VALUES\('owner_home_v1','\{"enabled":false,"allowed_org_ids":\[\]\}'\) ON CONFLICT\(key\) DO NOTHING;/);
   assert.doesNotMatch(seed.replace(/--[^\n]*/g, ""), /CREATE|ALTER|GRANT|REVOKE|UPDATE|DELETE/i);

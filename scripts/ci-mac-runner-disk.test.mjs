@@ -64,6 +64,7 @@ exit "$DF_STATUS"
 `, { mode: 0o755 });
   const pgLog = join(root, 'pg.log');
   writeFileSync(join(bin, 'pg_ctl'), `#!/bin/bash
+if [ "$1" = --version ]; then echo 'pg_ctl (PostgreSQL) 17.12 (Homebrew)'; exit 0; fi
 printf '%s\\n' "$*" >> "$PG_LOG"
 if [ "\${!#}" = stop ]; then rm -f "$2/postmaster.pid"; fi
 exit 0
@@ -585,6 +586,78 @@ function inlineRun(step) {
   return block.join('\n');
 }
 
+// Exercise the actual shell logic with every hard-coded installation prefix
+// redirected into the fixture. Never probe the developer's PostgreSQL installs.
+function isolatePgCandidates(block, root) {
+  for (const [index, prefix] of [
+    '/opt/homebrew/opt/postgresql@17/bin',
+    '/usr/local/opt/postgresql@17/bin',
+    '/Applications/Postgres.app/Contents/Versions/17/bin',
+  ].entries()) {
+    assert.ok(block.includes(prefix), `Missing candidate: ${prefix}`);
+    block = block.replaceAll(prefix, `${root}/absent-pg-${index}`);
+  }
+  assert.doesNotMatch(block, /\/(?:opt\/homebrew|usr\/local\/opt|Applications\/Postgres\.app)\//);
+  return block;
+}
+
+for (const [name, versionProbe] of [
+  ['major 16', "echo 'pg_ctl (PostgreSQL) 16.12'; exit 0"],
+  ['failed --version', "echo 'pg_ctl (PostgreSQL) 17.12'; exit 1"],
+]) {
+  test(`cleanup skips pg_ctl with ${name}`, (t) => {
+    const { root, bin, runnerTemp, bash, pgLog, mockPostmaster } = fixture(t);
+    const data = join(runnerTemp, 'condola-pg16-data');
+    const socket = join(runnerTemp, 'condola-pg16-sock');
+    mkdirSync(data);
+    mkdirSync(socket);
+    mockPostmaster(data);
+    writeFileSync(join(bin, 'pg_ctl'), `#!/bin/bash
+printf '%s\n' "$*" >> "$PG_LOG"
+if [ "$1" = --version ]; then ${versionProbe}; fi
+exit 99
+`, { mode: 0o755 });
+
+    const block = isolatePgCandidates(source, root);
+    const result = bash(['-x', '-c', block, 'cleanup-test', 'cleanup'], {
+      PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    });
+    expectStatus(result, 1);
+    assert.match(result.stderr, /could not stop PostgreSQL datadir/);
+    assert.equal(readFileSync(pgLog, 'utf8'), '--version\n--version\n');
+    assert.doesNotMatch(result.stderr, /\/(?:opt\/homebrew|usr\/local\/opt|Applications\/Postgres\.app)\/.*pg_ctl/);
+    assert.equal(existsSync(data), true);
+    assert.equal(existsSync(socket), true);
+  });
+}
+
+for (const mismatchedTool of ['pg_ctl', 'psql']) {
+  test(`PG17 discovery rejects initdb 17 with ${mismatchedTool} 16`, (t) => {
+    const { root, bin, bash, pgLog } = fixture(t);
+    for (const tool of ['initdb', 'pg_ctl', 'psql']) {
+      const major = tool === mismatchedTool ? 16 : 17;
+      writeFileSync(join(bin, tool), `#!/bin/bash
+printf '%s %s\n' '${tool}' "$*" >> "$PG_LOG"
+[ "$*" = --version ] || exit 99
+echo '${tool} (PostgreSQL) ${major}.12'
+`, { mode: 0o755 });
+    }
+    const block = inlineRun('Start disposable PostgreSQL 17');
+    const end = block.indexOf('export PATH="$PG_BIN:$PATH"');
+    assert.ok(end > 0, 'Missing discovery boundary');
+    const discovery = isolatePgCandidates(block.slice(0, end), root);
+    const result = bash(['-x', '-c', discovery], {
+      PG17_BIN: bin,
+      PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    });
+    expectStatus(result, 1);
+    assert.match(result.stderr, /PostgreSQL 17 .* not found/);
+    assert.equal(readFileSync(pgLog, 'utf8'),
+      'initdb --version\npg_ctl --version\npsql --version\n'.repeat(2));
+    assert.doesNotMatch(result.stderr, /\/(?:opt\/homebrew|usr\/local\/opt|Applications\/Postgres\.app)\/.*(?:initdb|pg_ctl|psql)/);
+  });
+}
+
 for (const step of ['Pre-job cleanup', 'Post-job cleanup']) {
   test(`${step}: only cleans disposable paths and workspace entries`, (t) => {
     const { bash, runnerTemp, workspace, home, work } = fixture(t, true);
@@ -870,6 +943,7 @@ for (const mode of ['cleanup', 'shard stop', 'Pre-job cleanup', 'Post-job cleanu
       }
       writeFileSync(join(workspace, 'debris'), 'remove');
       writeFileSync(join(bin, 'pg_ctl'), `#!/bin/bash
+if [ "$1" = --version ]; then echo 'pg_ctl (PostgreSQL) 17.12 (Homebrew)'; exit 0; fi
 printf '%s\\n' "$*" >> "$PG_LOG"
 if [ "$3" = status ]; then
   [ "\${2##*/}" = condola-pg16-data-s1 ] || exit 4

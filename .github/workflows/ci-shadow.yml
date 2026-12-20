@@ -187,14 +187,17 @@ jobs:
           }
 
           stop_postgres() {
-            local entry="$1" ctl status
+            local entry="$1" ctl status pg_out pg_ver
             matches_postmaster "$entry" || return 0
             for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
-              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-              /usr/local/opt/postgresql@16/bin/pg_ctl \
-              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              /opt/homebrew/opt/postgresql@17/bin/pg_ctl \
+              /usr/local/opt/postgresql@17/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/17/bin/pg_ctl \
               "$(command -v pg_ctl || true)"; do
               if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+                pg_out="$("$ctl" --version 2>/dev/null)" || continue
+                pg_ver="$(printf '%s' "$pg_out" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
+                [ "${pg_ver%%.*}" = "17" ] || continue
                 matches_postmaster "$entry" || return 0
                 "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
                 [ -e "$entry/postmaster.pid" ] || return 0
@@ -363,12 +366,12 @@ jobs:
           NODE22_BIN="$(find_node_bin "$NODE_WRANGLER")" || \
             fail "condola-macmini runner has no (or wrong) preinstalled toolchain. Missing tool: node v${NODE_WRANGLER} (Node 22 LTS for cf:build / test:worker). This job will NOT install it — provision node v${NODE_WRANGLER} on the runner."
 
-          # PostgreSQL 16 (initdb / pg_ctl / psql) — same prefixes the PG
+          # PostgreSQL 17 (initdb / pg_ctl / psql) — same prefixes the PG
           # start step uses. Fail here, not after unit tests.
           PG_CANDS=(
-            "/opt/homebrew/opt/postgresql@16/bin"
-            "/usr/local/opt/postgresql@16/bin"
-            "/Applications/Postgres.app/Contents/Versions/16/bin"
+            "/opt/homebrew/opt/postgresql@17/bin"
+            "/usr/local/opt/postgresql@17/bin"
+            "/Applications/Postgres.app/Contents/Versions/17/bin"
           )
           if command -v pg_ctl >/dev/null 2>&1; then
             PG_CANDS+=("$(dirname "$(command -v pg_ctl)")")
@@ -376,73 +379,58 @@ jobs:
 
           # Collapse newlines + any control chars to a single space-separated
           # line so dyld/library errors are logged on ONE line. Only prints the
-          # captured initdb output — never env vars, GITHUB_ENV, DATABASE_URL,
+          # captured PostgreSQL tool output — never env vars, GITHUB_ENV, DATABASE_URL,
           # secrets, tokens, or unrelated file contents. Paths in dyld messages
           # are intentionally preserved (that is the diagnostic we need).
           sanitize() {
             printf '%s' "${1-}" | tr -c '[:print:]' ' ' | tr -s ' '
           }
 
-          # Diagnostics-rich discovery. For EVERY candidate we print the path,
-          # the exists/executable bits for initdb/pg_ctl/psql, and — when
-          # initdb is executable — its --version stdout, stderr, and exit code
-          # WITHOUT discarding stderr. A broken opt symlink (empty --version,
-          # or a dyld/library error on stderr) is now visible in the job log
-          # instead of silently reading as "missing". Success criteria are
-          # unchanged: only a candidate with all three tools executable AND an
-          # initdb stdout version whose major component is exactly 16 is
-          # accepted. The version is parsed as the first dotted-numeric token
-          # (e.g. 16.15), so a trailing " (Homebrew)" suffix no longer breaks
-          # the match the way the old `awk '{print $NF}'` 16.* test did.
-          PG16_BIN=""
-          echo "PostgreSQL 16 probe (diagnostics printed for every candidate):"
+          # Probe every candidate and every executable tool, including stderr
+          # and exit status so broken installations are visible in the job log.
+          # Accept only successful version probes for all three major-17 tools.
+          PG17_BIN=""
+          echo "PostgreSQL 17 probe (diagnostics printed for every candidate):"
           for d in "${PG_CANDS[@]}"; do
             [ -n "$d" ] || continue
             echo "  candidate: $d"
+            pg_ok=yes
             for tool in initdb pg_ctl psql; do
               t_e="no"; t_x="no"
               [ -e "$d/$tool" ] && t_e="yes"
               [ -x "$d/$tool" ] && t_x="yes"
               echo "    $tool: exists=$t_e executable=$t_x"
-            done
-
-            pg_ver=""
-            if [ -x "$d/initdb" ]; then
-              # Capture stdout, stderr, and exit code separately. `set -e` is
-              # active, so guard the non-zero initdb exit with `|| rc=$?` to
-              # keep the loop (and job) from aborting on a failed probe.
-              pg_err_file="${RUNNER_TEMP:-/tmp}/condola-initdb-probe.$$"
+              if [ "$t_x" != yes ]; then
+                pg_ok=no
+                continue
+              fi
+              pg_err_file="${RUNNER_TEMP:-/tmp}/condola-${tool}-probe.$$"
               pg_rc=0
-              pg_out="$("$d/initdb" --version 2>"$pg_err_file")" || pg_rc=$?
+              pg_out="$("$d/$tool" --version 2>"$pg_err_file")" || pg_rc=$?
               pg_err="$(cat "$pg_err_file" 2>/dev/null || true)"
               rm -f "$pg_err_file" 2>/dev/null || true
-              echo "    initdb --version exit=$pg_rc"
-              echo "    initdb --version stdout: $(sanitize "$pg_out")"
-              echo "    initdb --version stderr: $(sanitize "$pg_err")"
-              # Parse the first dotted-numeric version token from initdb stdout
-              # (acceptance input stays stdout). `grep -oE ... | head -1` yields
-              # e.g. "16.15" from "initdb (PostgreSQL) 16.15 (Homebrew)";
-              # `|| true` guards `set -e` when stdout has no version.
+              echo "    $tool --version exit=$pg_rc"
+              echo "    $tool --version stdout: $(sanitize "$pg_out")"
+              echo "    $tool --version stderr: $(sanitize "$pg_err")"
+              # Parse the first dotted-numeric token, even with a Homebrew suffix.
               pg_ver="$(printf '%s' "$pg_out" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
-            fi
-
-            # Accept the first fully-executable candidate whose major version
-            # component is exactly 16. Keep scanning (and printing diagnostics)
-            # for the rest regardless.
-            if [ -z "$PG16_BIN" ] \
-              && [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ] \
-              && [ "${pg_ver%%.*}" = "16" ]; then
-              PG16_BIN="$d"
+              if [ "$pg_rc" != 0 ] || [ "${pg_ver%%.*}" != "17" ]; then
+                pg_ok=no
+              fi
+            done
+            # Keep scanning for diagnostics after selecting the first valid dir.
+            if [ -z "$PG17_BIN" ] && [ "$pg_ok" = yes ]; then
+              PG17_BIN="$d"
             fi
           done
-          [ -n "$PG16_BIN" ] || \
-            fail "condola-macmini runner has no preinstalled toolchain. Missing tool: PostgreSQL 16 (initdb/pg_ctl/psql for major 16). This job will NOT install it — provision Homebrew postgresql@16 or Postgres.app 16."
+          [ -n "$PG17_BIN" ] || \
+            fail "condola-macmini runner has no preinstalled toolchain. Missing tool: PostgreSQL 17 (initdb/pg_ctl/psql for major 17). This job will NOT install it — Homebrew postgresql@17 (or Postgres.app 17) must be installed and readable by the condola-runner user."
 
           echo "Preinstalled toolchain OK (no installs performed):"
           echo "  node ${NODE_VERSION} -> ${NODE20_BIN}"
           echo "  npm  ${NPM_VERSION}  (beside node 20)"
           echo "  node ${NODE_WRANGLER} -> ${NODE22_BIN}"
-          echo "  postgresql 16 -> ${PG16_BIN}"
+          echo "  postgresql 17 -> ${PG17_BIN}"
 
           # Export discovered locations and make Node 20 the default on PATH.
           # No actions/setup-node anywhere in this job, so nothing can trigger
@@ -450,7 +438,7 @@ jobs:
           {
             echo "NODE20_BIN=$NODE20_BIN"
             echo "NODE22_BIN=$NODE22_BIN"
-            echo "PG16_BIN=$PG16_BIN"
+            echo "PG17_BIN=$PG17_BIN"
           } >> "$GITHUB_ENV"
           echo "$NODE20_BIN" >> "$GITHUB_PATH"
 
@@ -517,18 +505,18 @@ jobs:
       - run: npm run copy:check
         timeout-minutes: 10
 
-      # --- Disposable PostgreSQL 16 (macOS, no Docker) -------------------
-      - name: Start disposable PostgreSQL 16
+      # --- Disposable PostgreSQL 17 (macOS, no Docker) -------------------
+      - name: Start disposable PostgreSQL 17
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          # Locate major-16 binaries already on the machine. Do NOT brew install.
-          # Prefer the dir the require step already validated ($PG16_BIN).
+          # Locate major-17 binaries already on the machine. Do NOT brew install.
+          # Prefer the dir the require step already validated ($PG17_BIN).
           CANDIDATES=(
-            "${PG16_BIN:-}"
-            "/opt/homebrew/opt/postgresql@16/bin"
-            "/usr/local/opt/postgresql@16/bin"
-            "/Applications/Postgres.app/Contents/Versions/16/bin"
+            "${PG17_BIN:-}"
+            "/opt/homebrew/opt/postgresql@17/bin"
+            "/usr/local/opt/postgresql@17/bin"
+            "/Applications/Postgres.app/Contents/Versions/17/bin"
           )
           if command -v pg_ctl >/dev/null 2>&1; then
             CANDIDATES+=("$(dirname "$(command -v pg_ctl)")")
@@ -536,19 +524,23 @@ jobs:
           PG_BIN=""
           for d in "${CANDIDATES[@]}"; do
             [ -n "$d" ] || continue
-            if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ]; then
-              # Parse the first dotted-numeric version token (e.g. 16.15) so a
-              # trailing " (Homebrew)" suffix does not defeat the major-16 check
-              # the way the old `awk '{print $NF}'` 16.* test did. `|| true`
-              # guards `set -e` if --version prints no version.
-              ver="$("$d/initdb" --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
-              if [ "${ver%%.*}" = "16" ]; then
-                PG_BIN="$d"; break
+            pg_ok=yes
+            for tool in initdb pg_ctl psql; do
+              if [ ! -x "$d/$tool" ] || ! pg_out="$("$d/$tool" --version)"; then
+                pg_ok=no
+                continue
               fi
+              ver="$(printf '%s' "$pg_out" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
+              if [ "${ver%%.*}" != "17" ]; then
+                pg_ok=no
+              fi
+            done
+            if [ "$pg_ok" = yes ]; then
+              PG_BIN="$d"; break
             fi
           done
           if [ -z "$PG_BIN" ]; then
-            echo "PostgreSQL 16 (initdb/pg_ctl/psql for major 16) not found. Install Homebrew postgresql@16 or Postgres.app 16; this job does NOT brew install." >&2
+            echo "PostgreSQL 17 (initdb/pg_ctl/psql for major 17) not found. Install Homebrew postgresql@17 or Postgres.app 17; this job does NOT brew install." >&2
             exit 1
           fi
           export PATH="$PG_BIN:$PATH"
@@ -568,7 +560,7 @@ jobs:
 
           initdb -D "$PGDATA" -U condola --auth=trust --encoding=UTF8 --no-locale >/dev/null
           # Autovacuum VACUUM is off on this disposable cluster; auto-ANALYZE
-          # stays on with stock thresholds, as on hosted ci.yml (postgres:16).
+          # stays on with stock thresholds, as on hosted ci.yml (postgres:17).
           # Why: every integration file clones a fresh database from `condola`
           # and re-seeds it, so an autovacuum worker soon visits the clone and
           # runs VACUUM (with heap truncation) on small churned tables such as
@@ -592,11 +584,11 @@ jobs:
             -c "ALTER ROLE condola WITH PASSWORD 'condola';" \
             -c "CREATE DATABASE condola OWNER condola;" >/dev/null
 
-          # Confirm server major version is 16 before applying schema.
+          # Confirm server major version is 17 before applying schema.
           SV="$(psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc 'SHOW server_version_num')"
           case "$SV" in
-            16*) : ;;
-            *) echo "Expected PostgreSQL 16, server_version_num=$SV" >&2; exit 1 ;;
+            17[0-9][0-9][0-9][0-9]) : ;;
+            *) echo "Expected PostgreSQL 17, server_version_num=$SV" >&2; exit 1 ;;
           esac
           AV="$(psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc "SELECT string_agg(name || '=' || setting, ',' ORDER BY name) FROM pg_settings WHERE name IN ('autovacuum','autovacuum_vacuum_insert_threshold','autovacuum_vacuum_threshold')")"
           [ "$AV" = "autovacuum=on,autovacuum_vacuum_insert_threshold=-1,autovacuum_vacuum_threshold=2147483647" ] || \
@@ -791,14 +783,17 @@ jobs:
           }
 
           stop_postgres() {
-            local entry="$1" ctl status
+            local entry="$1" ctl status pg_out pg_ver
             matches_postmaster "$entry" || return 0
             for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
-              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-              /usr/local/opt/postgresql@16/bin/pg_ctl \
-              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              /opt/homebrew/opt/postgresql@17/bin/pg_ctl \
+              /usr/local/opt/postgresql@17/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/17/bin/pg_ctl \
               "$(command -v pg_ctl || true)"; do
               if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+                pg_out="$("$ctl" --version 2>/dev/null)" || continue
+                pg_ver="$(printf '%s' "$pg_out" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
+                [ "${pg_ver%%.*}" = "17" ] || continue
                 matches_postmaster "$entry" || return 0
                 "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
                 [ -e "$entry/postmaster.pid" ] || return 0
