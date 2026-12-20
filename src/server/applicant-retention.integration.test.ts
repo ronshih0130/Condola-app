@@ -235,16 +235,12 @@ test("APPLICANT retention deletes QR applicants after 90 days and plan applicant
   for (const id of [recentQr.id, reactivatedQr.id]) assert.equal(await present("app.b005_unit_qr_applicants", id), true);
   for (const id of [expiredPlan, boundaryPlan, correctedPlan]) assert.equal(await present("public.pricing_apply_requests", id), false);
   for (const id of [recentPlan, followedUpPlan]) assert.equal(await present("public.pricing_apply_requests", id), true);
-  // F01 checks the delete image against the installed contact audit contract.
+  // F01 requires the privacy I/K contact audit contract (20261231181500).
   const masked = await query(`SELECT count(*)::int AS n FROM public.audit_log
     WHERE org_id=$2 AND table_name='contacts' AND row_id=$1 AND action='delete'
       AND new_row IS NULL AND old_row->>'id'=row_id
-      AND CASE WHEN to_regprocedure('app.privacy_ik_project_snapshot(jsonb,boolean)') IS NOT NULL THEN
-        NOT (old_row ?| ARRAY['display_name','email','line_user_id'])
-        AND old_row->>'phone_e164'='•••‑•••‑100'
-      ELSE
-        old_row->>'display_name'='[redacted]' AND old_row->>'phone_e164'='[redacted]' AND old_row->>'email'='[redacted]'
-      END`, [expiredQr.contactId, org.org]);
+      AND NOT (old_row ?| ARRAY['display_name','email','line_user_id'])
+      AND old_row->>'phone_e164'='•••‑•••‑100'`, [expiredQr.contactId, org.org]);
   assert.equal(masked.rows[0].n, 1);
   assert.deepEqual(await purge(false), zero);
   await flag("off");

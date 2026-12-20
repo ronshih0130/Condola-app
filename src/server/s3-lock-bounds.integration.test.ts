@@ -230,6 +230,13 @@ test("catalog: no single-shot table-level NOWAIT remains; helper is private and 
     FROM pg_proc p WHERE p.oid=$1::regprocedure`, [RETRY_HELPER])).rows[0];
   assert.deepEqual(retry, { prosecdef: false, proconfig: ["search_path=pg_catalog"], provolatile: "v",
     service: false, authenticated: false, anon: false, public: false, polls: true });
+  const applicantBatch = (await db.query(`SELECT p.prosecdef,p.proconfig,p.provolatile,
+      has_function_privilege('service_role',p.oid,'EXECUTE') service,has_function_privilege('authenticated',p.oid,'EXECUTE') authenticated,
+      has_function_privilege('anon',p.oid,'EXECUTE') anon,
+      EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public
+    FROM pg_proc p WHERE p.oid='app.applicant_retention_lock_batch(boolean,boolean,boolean,boolean)'::regprocedure`)).rows[0];
+  assert.deepEqual(applicantBatch, { prosecdef: false, proconfig: ["search_path=pg_catalog, pg_temp"], provolatile: "v",
+    service: false, authenticated: false, anon: false, public: false });
   for (const sig of MUTATORS) {
     const cfg = (await db.query<{ cfg: string[] }>("SELECT proconfig cfg FROM pg_proc WHERE oid=$1::regprocedure", [sig])).rows[0].cfg;
     assert.ok(cfg.includes(`lock_timeout=${MUTATOR_MS / 1000}s`), `${sig}: ${JSON.stringify(cfg)}`);
@@ -290,10 +297,22 @@ test("F01 / BLK-MAC-17 retries a brief conflict on the last table and times out 
     await holder.query("BEGIN");
     await holder.query("LOCK TABLE app.b056_org_trials IN SHARE UPDATE EXCLUSIVE MODE");
     const short = attempt();
-    const state = await untilParked(db, pid);
+    // Observe the caller's retry sleep and its partial locks in the same probe,
+    // while the last table is still held by the competing transaction.
+    const started = performance.now();
+    let sleeping: { locks: number } | undefined;
+    while (!sleeping && performance.now() - started < 1500) {
+      sleeping = (await db.query<{ locks: number }>(`SELECT count(l.pid)::int AS locks
+        FROM pg_stat_activity a LEFT JOIN pg_locks l ON l.pid=a.pid
+          AND l.relation IN ('public.platform_settings'::regclass, 'public.contacts'::regclass)
+        WHERE a.pid=$1 AND a.wait_event='PgSleep'
+        GROUP BY a.pid`, [pid])).rows[0];
+      if (!sleeping) await pause(10);
+    }
+    assert.ok(sleeping, "the applicant retention caller must retry in pg_sleep");
+    assert.equal(sleeping.locks, 0, "partial locks on platform_settings and contacts must be released before retry sleep");
     await holder.query("ROLLBACK");
     assert.equal((await short).error, undefined);
-    assert.equal(state, "retrying");
 
     await holder.query("BEGIN");
     await holder.query("LOCK TABLE public.platform_settings IN SHARE UPDATE EXCLUSIVE MODE");
