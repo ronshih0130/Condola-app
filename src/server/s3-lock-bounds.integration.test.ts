@@ -51,6 +51,8 @@ const NOWAIT_RETRY = [
   // Integration tip: shared flag helpers reached from LINE push paths after row pins.
   "app.b028_delivery_enabled(uuid)",
   "app.b033_line_enabled(uuid)",
+  // B-137 capture: reached from LINE bind paths that may already hold the contact row (CoS 12/09 N-4 round).
+  "app.b137_recipient_save(uuid,uuid,uuid,text,text,text,timestamp with time zone,text)",
 ];
 // Mixed: ACCESS SHARE on its private tables stays (A); the regional_defaults SHARE
 // after b013_owner_context's row pins is (B).
@@ -203,7 +205,7 @@ test("catalog: no single-shot table-level NOWAIT remains; helper is private and 
     ["lock_tables_bounded", "'app.b013_default_roots','app.b013_default_revisions','app.b013_override_revisions'", "ACCESS SHARE"],
     ["lock_tables_nowait_retry", "'app.b013_regional_defaults'", "SHARE"],
   ]);
-  assert.deepEqual([BOUNDED.length, NOWAIT_RETRY.length], [20, 7]);
+  assert.deepEqual([BOUNDED.length, NOWAIT_RETRY.length], [20, 8]);
   // (A) keeps no SHARE request in a function that has row-locked before it: every
   // remaining bounded SHARE is on platform_settings as a gateway's first lock.
   const shareTargets = new Set<string>();

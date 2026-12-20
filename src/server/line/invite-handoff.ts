@@ -1,9 +1,10 @@
+import { rememberVerifiedRecipientOn } from "./recipient";
 import { createHmac } from "node:crypto";
 import type { Client } from "pg";
 import { inviteBrandV3 } from "../invite-brand";
 import { lineJoinEnabledOn } from "./invite-join";
 import { buildLiffHandoffUrl } from "./liff-url";
-import { admit, channelOn, createLineFlowOn, flowOn, inviteOn, lineTransaction, randomProof, verifyFlowOn, type BrowserProof } from "./login-link";
+import { admit, channelOn, createLineFlowOn, flowOn, inviteOn, lineTransaction, randomProof, verifyFlowOn, refreshVerifiedRecipientOn, type BrowserProof } from "./login-link";
 import { LineError, lineHash, equalHash, rejectLine, verifyLoginToken } from "./login-token";
 import { providerUserHash, type SecretResolver } from "./webhook";
 import type { EntryAdmission } from "./entry";
@@ -97,7 +98,13 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
      JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
      WHERE ct.org_id=ctx.org_id AND ct.user_id=ctx.user_id AND ct.is_tenant AND ct.archived_at IS NULL
       AND lp.role IN ('primary','co_tenant') AND l.status='active')`, [ch.id, subjectHash, row.org_id])).rowCount;
-   if (joined) return { kind: "home", orgId: row.org_id };
+   if (joined) {
+    await rememberVerifiedRecipientOn(c, {
+     orgId: row.org_id, channelId: ch.id, persona: "tenant", providerId: ch.line_provider_id,
+     subject, identityPepper: secret.identityPepper,
+    });
+    return { kind: "home", orgId: row.org_id };
+   }
   }
   try {
    const i = await inviteOn(c, row.invitation_id, row.invitation_hash);
@@ -142,6 +149,7 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
   const f = await flowOn(c, flow.flow, proof, true);
   // Pin verification through the original verifier; ordinary acceptance rechecks all account/contact/consent guards.
   if (await verifyFlowOn(c, f, input.idToken, resolve) !== subjectHash) rejectLine(409, "identity_conflict");
+  await refreshVerifiedRecipientOn(c, f);
   await c.query("UPDATE app.plt59_liff_handoffs SET redeemed_flow_id=$2 WHERE code_hash=$1", [hash, f.id]);
   return { kind: "flow", flow: flow.flow };
  });
