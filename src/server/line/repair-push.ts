@@ -4,7 +4,7 @@ import { svc } from "../db";
 import { lineRepairLocale, lineRepairMessage, type LineRepairKind } from "@/i18n/line-repair-push";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush, LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
-import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, SHARED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 import type { LineTransport } from "./transport";
 
 export type RepairPersona = "tenant" | "owner";
@@ -76,7 +76,7 @@ export async function runLineRepairPushes(orgId: string, options: {
   // expiry predicates independently exclude denied rows, even on contention.
   try {
     const suppressed = await svc(null, async c => (await c.query<{ notification_id: string }>(
-      "SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)", [orgId, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+      "SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)", [orgId, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);
     for (const row of suppressed) results.push({ notificationId: row.notification_id, status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED });
     await svc(null, c => suppressFirstReleaseLineExpiry(c, orgId));
   } catch { results.push({ notificationId: "", status: "claim_error" }); }

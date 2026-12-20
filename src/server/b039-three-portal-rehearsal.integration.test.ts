@@ -182,16 +182,16 @@ test("J3 /t /o: event delivery through the captured transport, then quota-full E
  const rent = push(await notify(state.tenantContact!,"rent_due",state.lease!),"tenant",subs.tenant);
  assert.deepEqual(await dispatchLinePush(rent,t,pushEnv),{ status: "accepted" });
  const statement = push(await notify(state.ownerContact!,"owner_receipt_confirmation_requested",null),"owner",subs.owner);
- assert.deepEqual(await dispatchLinePush(statement,t,pushEnv),{ status: "accepted" });
- assert.deepEqual(pushedTo(t).map(p => [p.to,p.headers["X-Line-Retry-Key"]]),[[subs.tenant,rent.claimId],[subs.owner,statement.claimId]]);
+ assert.deepEqual(await dispatchLinePush(statement,t,pushEnv),{ status: "suppressed", reason: "first_release_event_denied" });
+ assert.deepEqual(pushedTo(t).map(p => [p.to,p.headers["X-Line-Retry-Key"]]),[[subs.tenant,rent.claimId]]);
  // An approved tenant event still cannot use the owner's LINE identity.
  const crossed = push(await notify(state.tenantContact!,"rent_due",state.lease!),"tenant",subs.owner);
- const crossedResult = await dispatchLinePush(crossed,t,pushEnv); assert.equal(crossedResult.status,"skipped"); assert.equal(pushedTo(t).length,2);
+ const crossedResult = await dispatchLinePush(crossed,t,pushEnv); assert.equal(crossedResult.status,"skipped"); assert.equal(pushedTo(t).length,1);
  // Fill the shared channel counter: the next rent event skips LINE with line_quota and queues one Email.
  await db.query("UPDATE line_push_usage SET pushed_count=180 WHERE line_channel_id=$1",[channel]);
  const overdue = push(await notify(state.tenantContact!,"rent_overdue",state.lease!),"tenant",subs.tenant);
  const blocked = await dispatchLinePush(overdue,t,pushEnv);
- assert.equal(blocked.status,"skipped"); assert.equal("reason" in blocked && blocked.reason,"line_quota"); assert.equal(pushedTo(t).length,2);
+ assert.equal(blocked.status,"skipped"); assert.equal("reason" in blocked && blocked.reason,"line_quota"); assert.equal(pushedTo(t).length,1);
  assert.deepEqual(await dispatchLinePush(overdue,t,pushEnv),blocked); // replay is deduplicated
  // B-039 AC16: message/postback under full quota still replies through the Reply API only.
  const replyTransport = createCapturedLineTransport({ mode: "accepted" }), pushes: unknown[] = [];
@@ -205,7 +205,7 @@ test("J3 /t /o: event delivery through the captured transport, then quota-full E
  const captured = email.captures.map(c => [c.sourceKind,c.sourceId]);
  assert.ok(captured.some(([kind,id]) => kind === "line_notification" && id === overdue.notificationId), JSON.stringify(captured));
  assert.ok(captured.some(([,id]) => id === crossed.notificationId)); // guard fallback for the mismatched identity
- assert.ok(!captured.some(([,id]) => id === rent.notificationId || id === statement.notificationId)); // accepted LINE pushes are not doubled
+ assert.ok(!captured.some(([,id]) => id === rent.notificationId || id === statement.notificationId)); // sent rent and denied shared owner event have no fallback
  await db.query("UPDATE line_push_usage SET pushed_count=2 WHERE line_channel_id=$1",[channel]);
 });
 
@@ -244,7 +244,7 @@ test("J5 /v: dispatch push opens only the shared job, reschedule and cancel foll
  await json("cancelled link entry", vendorEntryProof(req("/v/liff",{ jobToken:other.token },{ bodyOnly:true })),404);
 });
 
-test("J1/J5 unlinking: tenant, owner and vendor route approved shared LINE work to Email", async () => {
+test("J1/J5 unlinking: tenant and vendor fall back to Email; shared OPR-only events are suppressed", async () => {
  const tenantPassword = await stepped(USERS.tenant,"tenant");
  await json("tenant unlink", unlink(req(`/api/line/links/${state.tenantLink}`,{ reason:"user_request" },{ method:"DELETE",session:tenantPassword }),{ params: Promise.resolve({ id: state.tenantLink! }) }));
  await json("owner global revoke", revoke(req("/api/line/identity",{},{ method:"DELETE",session:state.ownerSession })));
@@ -253,14 +253,14 @@ test("J1/J5 unlinking: tenant, owner and vendor route approved shared LINE work 
  const rent = push(await notify(state.tenantContact!,"rent_due",state.lease!),"tenant",subs.tenant);
  const owner = push(await notify(state.ownerContact!,"owner_receipt_confirmation_requested",null),"owner",subs.owner);
  const r = await dispatchLinePush(rent,t,pushEnv); assert.equal(r.status,"skipped"); assert.equal("reason" in r && r.reason,"line_guard");
- const o = await dispatchLinePush(owner,t,pushEnv); assert.equal(o.status,"skipped"); assert.equal("reason" in o && o.reason,"line_guard");
+ assert.deepEqual(await dispatchLinePush(owner,t,pushEnv),{status:"suppressed",reason:"first_release_event_denied"});
  const job = await newJob(undefined,state.job!.contact); await share(job);
  assert.deepEqual((await dispatchWorker(t)).map(r => [r.kind,r.status,r.reason]),[["assigned","fallback","line_guard"]]);
  assert.equal(pushedTo(t).length,0);
  const email = createCaptureAdapter("email"); await runDeliveryAttempts(ORG_ID,email,10);
  const ids = email.captures.map(c => c.sourceId), dispatchNotification = (await db.query("SELECT notification_id FROM app.b039_dispatch_events WHERE job_id=$1",[job.jobId])).rows[0].notification_id;
  for (const id of [rent.notificationId, dispatchNotification]) assert.ok(ids.includes(id), id);
- assert.ok(ids.includes(owner.notificationId));
+ assert.ok(!ids.includes(owner.notificationId));
  // A follow after unlinking never restores LINE delivery.
  await friend(subs.tenant,"follow");
  const later = await dispatchLinePush(push(await notify(state.tenantContact!,"rent_due",state.lease!),"tenant",subs.tenant),t,pushEnv);
@@ -276,8 +276,8 @@ test("rehearsal summary: zero 5xx across every exported handler call and zero ne
   const byStatus: Record<string, number> = {};
   for (const [, status] of statuses) byStatus[status] = (byStatus[status] ?? 0) + 1;
   writeFileSync("e2e/results/B-039/rehearsal-summary.json", JSON.stringify({ scope: "local disposable clone; hosted staging pending",
-   journeys: ["J1 /t /o /v binding, LINE sign-in, scope denials", "J3 tenant/owner captured pushes, quota-full Email fallback, Reply-only webhook",
-    "J5 vendor dispatch push, B-035 open/read/report, reschedule, cancel, old link denied", "unlink/revoke routes later events to Email"],
+   journeys: ["J1 /t /o /v binding, LINE sign-in, scope denials", "J3 tenant captured push, shared OPR-only denial, quota-full Email fallback, Reply-only webhook",
+    "J5 vendor dispatch push, B-035 open/read/report, reschedule, cancel, old link denied", "unlink/revoke falls back for approved shared events and suppresses OPR-only events"],
    handlerCalls: statuses.length, byStatus, fiveHundreds: statuses.filter(([, status]) => status >= 500).length, networkCalls: fetchCalls,
    calls: statuses.map(([label, status]) => ({ label, status })) }, null, 1) + "\n");
  }

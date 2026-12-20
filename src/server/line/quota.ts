@@ -71,8 +71,8 @@ export async function expireLinePushes(orgId: string, env: LineEnv = process.env
 type PreparedPush = Extract<PushPreparation, { status: "ready" }>;
 type PushTarget = Pick<LinePush, "channelId" | "to" | "messages" | "claimId" | "persona">;
 async function boundedPush(transport: Pick<LineTransport, "push">, req: PushTarget, timeoutMs: number,
-  eventKind: string | null, prepared?: PreparedPush): Promise<PushOutcome | { status: "suppressed" }> {
-  if (!isFirstReleaseLineEvent(eventKind, req.persona)) return { status: "suppressed" };
+  eventKind: string | null, lane: "shared" | "opr", prepared?: PreparedPush): Promise<PushOutcome | { status: "suppressed" }> {
+  if (!isFirstReleaseLineEvent(eventKind, req.persona, lane)) return { status: "suppressed" };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -88,7 +88,7 @@ async function boundedPush(transport: Pick<LineTransport, "push">, req: PushTarg
 export function submitOwnerReminderPush(transport: Pick<LineTransport, "push">, request: PushRequest,
   eventKind: string | null, prepared?: PreparedPush) {
   return boundedPush(transport, { ...request, persona: "owner", claimId: request.headers["X-Line-Retry-Key"] },
-    LINE_TRANSPORT_TIMEOUT_MS, eventKind, prepared);
+    LINE_TRANSPORT_TIMEOUT_MS, eventKind, "opr", prepared);
 }
 /** Business caller authorizes notification scope. There are no legacy producer callers in slice 1. */
 /** B-039: business re-authorization inside the dispatcher's decision transaction (after replay checks,
@@ -230,7 +230,7 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
   const requestedTimeout = options.timeoutMs ?? LINE_TRANSPORT_TIMEOUT_MS;
   const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
     ? Math.min(requestedTimeout, LINE_TRANSPORT_TIMEOUT_MS) : LINE_TRANSPORT_TIMEOUT_MS;
-  const outcome = await boundedPush(transport, req, timeoutMs, target.event_kind);
+  const outcome = await boundedPush(transport, req, timeoutMs, target.event_kind, "shared");
   if (outcome.status === "suppressed") {
     await svc(null, c => suppressFirstReleaseLineClaim(c, req.orgId, req.claimId, req.notificationId));
     return { status: "suppressed" as const, reason: FIRST_RELEASE_LINE_DENIED };
