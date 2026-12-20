@@ -1,7 +1,8 @@
 // Hosted Postgres applies migrations as a NOSUPERUSER `postgres`. pkg-rel-1220 pin 27
 // (20261231211000) stopped on staging with 42501 because purge_due_consent_records
 // attached a custom parameter through a function SET clause. Recreate every function of
-// that migration as a NOSUPERUSER owner (SET ROLE) in a scratch schema and require success.
+// that migration in a scratch schema through a SECURITY DEFINER helper owned by a NOSUPERUSER
+// role (privilege checks then run as that owner) and require success.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -31,13 +32,16 @@ test("F12 pin 27 functions can be created by a NOSUPERUSER owner (hosted Postgre
     await db.query("BEGIN");
     await db.query("CREATE ROLE f12_nosu_owner NOSUPERUSER NOBYPASSRLS NOLOGIN");
     await db.query("CREATE SCHEMA f12_nosu AUTHORIZATION f12_nosu_owner");
-    await db.query("SET LOCAL check_function_bodies = off");
-    await db.query("SET LOCAL ROLE f12_nosu_owner");
+    await db.query(`CREATE FUNCTION f12_nosu.run(statement text) RETURNS void
+      LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET check_function_bodies = off
+      AS $run$ BEGIN EXECUTE statement; END $run$`);
+    await db.query("ALTER FUNCTION f12_nosu.run(text) OWNER TO f12_nosu_owner");
+    assert.equal((await db.query("SELECT rolsuper FROM pg_roles WHERE rolname='f12_nosu_owner'")).rows[0].rolsuper, false);
     const failures: string[] = [];
     for (const { name, statement } of statements) {
       await db.query("SAVEPOINT s");
       try {
-        await db.query(statement);
+        await db.query("SELECT f12_nosu.run($1)", [statement]);
         await db.query("RELEASE SAVEPOINT s");
       } catch (error) {
         await db.query("ROLLBACK TO SAVEPOINT s");
