@@ -60,8 +60,11 @@ function validateSeed(v:Controls) {
  // Spec-Change: B-062 S1 (OWN-38) — owner_proxy_confirm's OFF control has the same hard expiry (ops/flags.yaml).
  // OPR-AC6: 3A seeds the same hard expiry.
  const HARD_EXPIRY=new Set(['mgt176_payee_s1','owner_proxy_confirm','owner_payment_reminders']);
+ // F12, decision 7A: retention controls use the literal JSON string "off".
+ const STRING_OFF=new Set(['CONSENT_RETENTION_ENABLED']);
  for(const row of v.settings.filter(x=>v.registry.includes(x.key))){
-  const expected=HARD_EXPIRY.has(row.key)?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};
+  const expected=STRING_OFF.has(row.key)?'off':
+   HARD_EXPIRY.has(row.key)?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};
   if(!same(row.value,expected))throw Error('Unexpected registry flag');
  }
  const settlement=v.settings.filter(x=>x.key==='deposit_settlement');
