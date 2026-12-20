@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231201000_b062_owner_payment_records.sql": {
+    addOnly: true,
+    reason: "OWN-38-AC7 scoped read-only confirmation history gateway.",
+  },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,
     reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
@@ -53,10 +57,6 @@ const added = {
   "supabase/migrations/20261229120000_calc1_owner_direct_rent.sql": {
     addOnly: false,
     reason: "CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2): one nullable bigint column owner_statements.direct_rent_minor with a new CHECK (>= 0), so not add-only by the header rule; every existing row is NULL and passes it holding a newly issued original's informational 屋主直收 rent; NULL for historical rows (unknown, never backfilled); not part of the closing CHECK; no grants, functions or data changes.",
-  },
-  "supabase/migrations/20261231201000_b062_owner_payment_records.sql": {
-    addOnly: true,
-    reason: "OWN-38-AC7 scoped read-only confirmation history gateway.",
   },
   "supabase/migrations/20261230090000_b062_owner_payments.sql": {
     addOnly: false,
