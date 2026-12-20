@@ -3,6 +3,8 @@
 .v-token-v3 .v-case-card, .v-token-v3 .v-case-other { margin-top: 16px; }
 .v-token-v3 .v-case-badge { display: inline-block; padding: 4px 10px; border-radius: var(--r-pill); font-size: var(--fs-caption); background: var(--c-tint-soft); color: var(--c-primary); }
 .v-token-v3 .v-case-badge-warn { background: var(--c-warning-soft); color: var(--c-warning); }
+.v-token-v3 .v-case-description { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.v-token-v3 .v-case-description dd { white-space: pre-wrap; }
 .v-token-v3 .v-case-form, .v-token-v3 .v-case-sheet form { display: grid; gap: 12px; }
 .v-token-v3 .v-case-field { font-weight: 600; }
 .v-token-v3 .v-case-input { width: 100%; min-height: 44px; padding: 10px 12px; font: inherit; font-size: 16px; color: var(--c-text); background: var(--c-surface); border: 1px solid var(--c-border-strong); border-radius: var(--r-sm); }
