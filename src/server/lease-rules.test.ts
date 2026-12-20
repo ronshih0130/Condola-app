@@ -406,6 +406,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231181000_privacy_j2_payee_audit.sql", // Privacy J2: audit full payee account disclosures
     "20261231181500_privacy_ik_contact_audit.sql", // Privacy I/K: contact-change audit
     "20261231182000_b038_truthful_repair_outcome.sql", // B-038 PR 4A: truthful repair outcome and restricted claim
+    "20261231183000_privacy_d_lease_expiry.sql", // Privacy D: contractual lease expiry
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
