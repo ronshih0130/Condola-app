@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231209000_f18_case_share_tighten.sql": {
+    addOnly: false,
+    reason: "F18 / Ron 2026-12-19 decision A: backfills fixed case-share deadlines capped at the previous expiry, requires the deadline on new links, and replaces the expiry, creation, staff revoke and public summary functions. Existing grants and photo/document admission are preserved.",
+  },
   "supabase/migrations/20261231208000_f20_cotenant_privacy.sql": {
     addOnly: false,
     reason: "F20 / Ron 2026-12-19: narrows tenant-party, signature, payment and addressed invoice policies, and grants an authenticated lease-scoped aggregate. Existing staff and owner/vendor policies remain intact.",

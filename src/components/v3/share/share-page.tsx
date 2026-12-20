@@ -1,5 +1,6 @@
 import React, { type CSSProperties } from "react";
-import type { Locale } from "../../../i18n";
+import { makeT, type Locale } from "../../../i18n";
+import { REPAIR_CAT_KEY } from "../../../lib/repair-labels";
 import { caseShareCopy } from "../../../i18n/lanes/brand-v3-case-share";
 import type { ShareView } from "../../../server/b110-case-share";
 import { Illustration } from "../illustrations";
@@ -33,7 +34,7 @@ export function SharePage({ locale, token, view }: { locale: Locale; token: stri
     <header className="v-token-bar"><div><strong>{copy.brand}</strong><p>{copy.sharedBy.replace("{company}", view.company)}</p></div></header>
     <main className="v-token-main">
       {view.state === "ok" ? <>
-        <div className="v-token-lead"><h1>{view.title}</h1></div>
+        <div className="v-token-lead"><h1>{makeT(locale)(REPAIR_CAT_KEY[view.category] ?? "i_cat_other")}</h1></div>
         <section className="v-token-card v-share-card">
           <dl>
             {view.status !== "cancelled" ? <div><dt>{copy.status}</dt><dd>{view.status === "closed" ? copy.done : copy.working}</dd></div> : null}

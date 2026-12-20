@@ -424,6 +424,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231205000_f09_id_audit_minimize.sql", // F09 / privacy v2.1 §4.3.5
     "20261231207000_f15_fixed_notification_templates.sql", // F15 privacy notification copy
     "20261231208000_f20_cotenant_privacy.sql", // Spec-Change: F20 (Ron 2026-12-19) own party, signature and payment rows
+    "20261231209000_f18_case_share_tighten.sql", // F18: fixed case-share expiry and category-only heading
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
