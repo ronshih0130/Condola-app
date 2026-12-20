@@ -2370,13 +2370,14 @@ async function mutateQuietPaymentRejection(client: Client, session: Session, pay
 }
 
 /**
- * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment and queues nothing to send. It
+ * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment. It
  * never calls the B-028 notification-event producer, whatever
  * notification_center_v2 or notification_events_v2 say, and it caps the reason at 500 characters. Without options.bell
  * it also never opens the B-028 center ticket. options.bell (MGT-169 J3 bell, TEN-53-AC7; Ron 2026-11-30 「B」) opens
  * that ticket as well, so a notification_center_v2 organization also gets the payer's in-app bell row
- * (app.b017_occurrences → app.b028_center_events → app.b028_center_recipients, read only by the bell readers); no
- * delivery, push or email table is written (mgt169-bell.integration.test.ts). Under payment_results_v2 the database
+ * (app.b017_occurrences → app.b028_center_events → app.b028_center_recipients, read only by the bell readers).
+ * Ron 2026-12-13 「一起推」 allows the payer’s B-120 result delivery with payment_results_v2 and a pinned bill month.
+ * Under payment_results_v2 the database
  * requires a B-010 result source event for every rejection. The quiet emitter marks that source in-app-only
  * in the same transaction; B-037 ignores it in both discovery and claim. Every other caller omits the option
  * and keeps today's behaviour.
