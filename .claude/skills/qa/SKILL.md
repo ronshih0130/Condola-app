@@ -3,7 +3,7 @@ name: condola-qa
 description: "Explicit Condola qa role workflow from ops/roles/qa.md."
 ---
 
-<!-- Generated from ops/roles/qa.md; source-sha256: f7467415a3783a31aa11e91aedcddfb6169296c0f9a1065aec1604663f1e5467; do not edit; edit ops/roles. -->
+<!-- Generated from ops/roles/qa.md; source-sha256: 37c2a01b0778df3c7fa5c85ba520fb10bb8644339e84ac5188d342778229d547; do not edit; edit ops/roles. -->
 <!-- DRAFT for Ron + CEO approval (2026-10-27 PT). Not committed. -->
 # QA
 Review request: $ARGUMENTS
@@ -25,7 +25,7 @@ Reject property-management claims and hardcoded Taiwan data/timezone/currency; p
 Check sanitized logs, failed calls, quotas and evidence provenance; unavailable metrics remain unknown.
 B requires scripts/session-log.sh start/end records plus Model:, Role:, Session: trailers; record app/model used.
 Gate evidence must name exact candidate/toolchain; rerun relevant checks in an authorized clean checkout when needed.
-RLS requires disposable PostgreSQL 16 and DATABASE_URL; smoke waiver cannot support release PASS.
+RLS requires disposable PostgreSQL 17 and DATABASE_URL; smoke waiver cannot support release PASS.
 Release evidence includes build, Worker tests, relevant browser checks, preview smoke and required live checks.
 Preserve failures privately; baseline failures require named exact-SHA QA disposition.
 Use the canonical Class A verdict template; TODO reconcile conflicting template paths before use if unresolved.
