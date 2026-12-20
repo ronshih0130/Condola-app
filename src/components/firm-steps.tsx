@@ -56,7 +56,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments }: { partnerCod
         const name = String(data.get("name") ?? "").trim();
         const contact = String(data.get("contactName") ?? "").trim();
         const needName = kind === "firm" && name === "";
-        const needContact = contact === "";
+        const needContact = contact === "" || contact.length > 200;
         setNameError(needName);
         setContactError(needContact);
         if (needName || needContact) event.preventDefault();
@@ -72,7 +72,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments }: { partnerCod
       <p className="small muted" data-testid="signup-step-label">{t("i_signup_step", { n: step })}</p>
       <h1>{step === 3 ? t("i_signup_kind_title") : t("i_signup_firm_details")}</h1>
       {partnerDocuments === null ? <div className="alert bad" role="alert">{partnerCopy.unavailable}</div> : null}
-      {error ? <div className="alert bad">{error === "consent" && partnerDocuments?.length ? partnerCopy.required : t("i_required")}</div> : null}
+      {error ? <div className="alert bad">{error === "contactName" ? t("i_step_incomplete", { field: t("i_signup_contact") }) : error === "consent" && partnerDocuments?.length ? partnerCopy.required : t("i_required")}</div> : null}
       <input type="hidden" name="kind" value={kind} />
       {step === 3 ? (
         <fieldset key="signup-kind" className="col" data-testid="signup-kind">
@@ -116,7 +116,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments }: { partnerCod
           </div>
           <div className="fg">
             <label className="f">{t("i_signup_contact")}</label>
-            <input className="inp" name="contactName" data-testid="firm-contact" onChange={() => setContactError(false)} />
+            <input className="inp" name="contactName" maxLength={200} data-testid="firm-contact" onChange={() => setContactError(false)} />
             {contactError ? <p className="hint" data-testid="firm-contact-error">{t("i_step_incomplete", { field: t("i_signup_contact") })}</p> : null}
           </div>
           <div className="fg">
