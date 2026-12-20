@@ -40,9 +40,10 @@ const worker = {
     }
     ctx.waitUntil((async () => {
       try {
-        const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents"), env, ctx);
+        const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents?maintenance=1"), env, ctx);
         if (!response.ok) throw new Error("status");
         const body = await response.json().catch(() => ({}));
+        console.log(JSON.stringify({ event: "lease-expiry", expired: Number(body.expiredLeases) || 0 }));
         if (!body.disabled) {
           console.log(JSON.stringify({
             event: "id-purge", mode: body.mode,

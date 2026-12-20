@@ -14,9 +14,17 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231204000_privacy_id_retention_clock.sql": {
+    addOnly: false,
+    reason: "Privacy F06/F07: revision upload retention and fail-closed lease origin; no data backfill.",
+  },
   "supabase/migrations/20261231203000_id_photo_consent_audit.sql": {
     addOnly: false,
     reason: "Legal audit F02/F03: private RLS acknowledgement table scoped to user, lease and notice hash; scoped immutable access-audit trigger on audit_log. No flag or outbound change.",
+  },
+  "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
+    addOnly: false,
+    reason: "Privacy D: creates a SECURITY DEFINER contractual lease expiry function with pinned search_path, revokes EXECUTE from PUBLIC and client roles, and grants EXECUTE only to service_role. Backfills eligible active leases to ended using known contractual provenance and departure evidence, with the existing retention trigger refreshing cached dates. No new constraints or triggers, flag changes or outbound change. Ron exact-SHA GO required.",
   },
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
     addOnly: false,
