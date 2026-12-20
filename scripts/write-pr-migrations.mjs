@@ -18,10 +18,6 @@ const added = {
     addOnly: false,
     reason: "TEN-53 / PLT-55: extends existing B120 result delivery and kind constraint for staff rejection; no flag activation or backfill.",
   },
-  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
-    addOnly: false,
-    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
-  },
   "supabase/migrations/20261231188000_notify_switch_gates.sql": {
     addOnly: false,
     reason: "PLT-55-AC8/9/11/14: exact contact delivery gates, durable suppression, and fallback rechecks.",
@@ -29,6 +25,10 @@ const added = {
   "supabase/migrations/20261231187000_notify_switch_prefs.sql": {
     addOnly: false,
     reason: "PLT-55-AC8/9/11/13: service-only self preference gateways and private identity resolver, exact contact mapping and transactional audit. No table, flag activation or sender changes.",
+  },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
   },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
