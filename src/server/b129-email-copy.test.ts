@@ -47,7 +47,7 @@ for (const kind of ['tenant','owner','staff'] as const) test(`PLT-57-AC5 ${kind}
  for(const expiry of ['invalid','2026-11-26T12:00:00Z','2026-11-25T12:00:00Z'])
   assert.equal(invitationMail({...base,kind,expires_at:expiry},url,true,now),null);
 });
-const vars = { company:'測試公司',month:'11',amount_minor:'123400',date:'2026-11-26',time:'12:00',item:'冷氣',phase:'move_in',property:'測試物件',expiry:'2026-12-31',source:'電話',case:'冷氣維修',tenant:'租客甲',vendor:'廠商甲',owner:'屋主甲',decision:'approved' };
+const vars = { company:'測試公司',month:'11',amount_minor:'123400',date:'2026-11-26',time:'12:00',item:'冷氣',repair_category:'冷氣',phase:'move_in',property:'測試物件',expiry:'2026-12-31',source:'電話',case:'冷氣維修',tenant:'租客甲',vendor:'廠商甲',owner:'屋主甲',decision:'approved' };
 test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closings', () => {
  for(const kind of Object.keys(eventCopy)) for(const persona of ['tenant','owner','vendor','staff'] as const) {
   const sentence=eventSentence(kind,'zh-TW',vars)!; assert.ok(sentence,kind);
@@ -59,8 +59,8 @@ test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closing
  }
  for(const kind of ['handover_confirmed_on_behalf','owner_agreement_recorded','vendor_acceptance_recorded'])
   assert.match(eventSentence(kind,'zh-TW',vars)!.text,/如非本人.*可在租多啦告知。/);
- assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'more_information'})!.text,'屋主甲要求補充「冷氣維修」的估價資料。');
- assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'rejected'})!.text,'屋主甲已拒絕「冷氣維修」的估價。');
+ assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'more_information'})!.text,'屋主甲要求補充「冷氣」的估價資料。');
+ assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'rejected'})!.text,'屋主甲已拒絕「冷氣」的估價。');
  assert.equal(eventSentence('payment_confirmed','zh-TW',vars)!.text,'測試公司已確認你 11 月的繳款 NT$1,234。');
  assert.equal(eventSentence('visit_agreed_in_slots','zh-TW',vars)!.text,'測試公司安排的師傅將於 2026-11-26 12:00 到場處理「冷氣」，在你方便的時段內。如不方便，可更改時間。');
 });

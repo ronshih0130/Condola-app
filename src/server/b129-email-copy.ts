@@ -1,5 +1,7 @@
 /** PLT-57-AC1/2/4/5/6. Pure renderers: callers supply server-resolved brand/data. */
 import { accountCopy, emailShared, eventCopy, eventCopyEn, invitationCopy } from '../i18n/lanes/brand-v3-email';
+import { isRepairCategory, type RepairCategory } from '../lib/repair-category';
+import type { REPAIR_CATS } from '../lib/repair-labels';
 import { MAIL_FOOTER, passwordResetMail, renderTemplate, signupConfirmMail } from './mail-copy';
 
 function safeVars(vars: Record<string, string>): boolean {
@@ -55,11 +57,42 @@ export function invitationMail(row: InvitationMailRow, url: string, brandV3: boo
     `[${emailShared.accept}]({url})`, ...(row.kind === 'staff' ? [] : [emailShared.behalf])].join('\n\n'),
   { company: row.company, property: row.property ?? '', inviter: row.inviter ?? '', role: row.role ?? '', url: destination });
 }
+/** TEN-56-AC11: map legacy ticket categories to the six approved labels. */
+const legacyRepairLabels: Record<(typeof REPAIR_CATS)[number], RepairCategory> = {
+  plumbing: '漏水',
+  electrical: '電力',
+  appliance: '其他',
+  hvac: '冷氣',
+  structural: '其他',
+  pest: '其他',
+  locks_keys: '門鎖',
+  internet: '其他',
+  cleaning: '其他',
+  other: '其他',
+};
+export function outboundRepairLabel(category: string | undefined): RepairCategory | undefined {
+  if (isRepairCategory(category)) return category;
+  if (category && Object.hasOwn(legacyRepairLabels, category)) {
+    return legacyRepairLabels[category as keyof typeof legacyRepairLabels];
+  }
+  return undefined;
+}
+
+/** Classify a failed render only when supplying a controlled category in memory
+ * would make it succeed. The diagnostic render is never sent. */
+export function repairTextWithheld(kind: string, vars: Record<string, string>,
+  renderWithCategory: (vars: Record<string, string>) => unknown): boolean {
+  return Object.hasOwn(eventCopy, kind)
+    && eventCopy[kind as keyof typeof eventCopy].body.includes('{repair_label}')
+    && !outboundRepairLabel(vars.repair_category)
+    && Boolean(renderWithCategory({ ...vars, repair_category: '其他' }));
+}
 export function eventSentence(kind: string, locale: string, input: Record<string, string | undefined>) {
   const copy = locale === 'zh-TW' && Object.hasOwn(eventCopy, kind) ? eventCopy[kind as keyof typeof eventCopy]
     : locale === 'en' && Object.hasOwn(eventCopyEn, kind) ? eventCopyEn[kind as keyof typeof eventCopyEn] : null;
   if (!copy) return null;
   const vars: Record<string, string> = Object.fromEntries(Object.entries(input).map(([k,v]) => [k,v ?? '']));
+  delete vars.amount;
   if (vars.amount_minor) {
     if (!/^\d{1,20}$/.test(vars.amount_minor)) return null;
     vars.amount = new Intl.NumberFormat('zh-TW').format((BigInt(vars.amount_minor) + BigInt(50)) / BigInt(100));
@@ -69,6 +102,18 @@ export function eventSentence(kind: string, locale: string, input: Record<string
     if (vars.decision === 'more_information') return eventSentence('repair_more_information_requested', locale, input);
     vars.decision = vars.decision === 'approved' ? '核准' : vars.decision === 'rejected' ? '拒絕' : '';
   }
+  const category = outboundRepairLabel(input.repair_category);
+  delete vars.repair_category;
+  delete vars.item;
+  delete vars.case;
+  delete vars.repair_label;
+  // The EN LINE templates call the same controlled label {item} (hub #509).
+  if (category) vars[locale === 'en' ? 'item' : 'repair_label'] = category;
+  if (copy.body.includes('{month}') && !/^(?:[1-9]|1[0-2])$/.test(vars.month ?? '')) return null;
+  if (copy.body.includes('{date}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.date ?? '')) return null;
+  if (copy.body.includes('{expiry}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.expiry ?? '')) return null;
+  if (copy.body.includes('{time}') && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(vars.time ?? '')) return null;
+  if (copy.body.includes('{source}') && !/^(?:電話|LINE|當面|其他)$/.test(vars.source ?? '')) return null;
   const result = render(copy.subject, copy.body, vars);
   return result ? { title: result.subject, text: result.text.slice(0, -('\n\n' + MAIL_FOOTER).length) } : null;
 }

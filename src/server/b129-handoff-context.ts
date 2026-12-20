@@ -10,6 +10,9 @@ export async function enrichHandoffContext(client: Pick<Client, 'query'>, orgId:
   const row = result.rows[0];
   if (!row) return null;
   const vars = { ...ctx.vars };
-  for (const key of ['property','item','tenant','month'] as const) if (row[key]) vars[key] = row[key];
+  for (const key of ['property','tenant','month'] as const) if (row[key]) vars[key] = row[key];
+  delete vars.item;
+  delete vars.case;
+  if (row.item) vars.repair_category = row.item;
   return { ...ctx, name: row.name, vars };
 }

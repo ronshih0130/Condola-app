@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231207000_f15_fixed_notification_templates.sql": {
+    addOnly: false,
+    reason: "F15: replace scoped outbound copy gateways with controlled repair categories; no flag or data changes.",
+  },
   "supabase/migrations/20261231205000_f09_id_audit_minimize.sql": {
     addOnly: false,
     reason: "F09 / privacy v2.1 §4.3.5: minimize ID audit inserts and document-specific history on purge or deletion; preserve event rows and non-ID append-only guard. Separate GO for historical cleanup; no migration backfill or flag activation.",
