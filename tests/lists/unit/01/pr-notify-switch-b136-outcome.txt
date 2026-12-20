@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/components/v3/m/tenants/reminder-suppression.test.tsx

@@ -1,3 +1,4 @@
+import { contactNotificationCopy } from "../../../../i18n/lanes/notification-center";
 import React from "react";
 import { randomUUID } from "node:crypto";
 import { taipeiDate } from "../../../../lib/b071-renewal-ui";
@@ -100,6 +101,7 @@ export function TenantOverviewView({ data, id, reminderEvidence = [] }: { data: 
           <div><dt>{contact.line}</dt><dd>{data.contact.lineLinked ? contact.joined : contact.notJoined}</dd></div>
           <div><dt>{tenantOneCopy("zh-TW").email}</dt><dd>{data.contact.email || c.absent}</dd></div>
         </dl>
+        {data.contact.notificationOff && <p>{contactNotificationCopy["zh-TW"].off}</p>}
         {data.contact.phoneHistory && <Action href={phoneHistoryHref(data.id)}>{phoneHistoryCopy("zh-TW").entry}</Action>}
       </OverviewCard>}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>

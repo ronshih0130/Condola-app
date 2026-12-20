@@ -238,7 +238,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    const actual = file === "src/server/vendor-repair.ts" ? withoutReopenDispatchClock(source(file)) : source(file);
+    const actual = file === "src/server/vendor-repair.ts" ? withoutPlt55Pr3(withoutReopenDispatchClock(source(file))) : source(file);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
   }
 });
@@ -248,6 +248,25 @@ function withoutReopenDispatchClock(text: string) {
     ["    // Use the insertion clock for reopen ordering after waiting on the ticket lock.\n", ""],
     ["         vendor_contact_id, created_at\n       ) VALUES (", "         vendor_contact_id\n       ) VALUES ("],
     ["now() + make_interval(days => $7), $8,$9, clock_timestamp()", "now() + make_interval(days => $7), $8,$9"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, to);
+  }
+  return text;
+}
+
+// Spec-Change: PLT-55 PR 3 (AC11), read-only vendor notification-off label on the staff dispatch view.
+function withoutPlt55Pr3(text: string) {
+  for (const [from, to] of [
+    ["  notificationOff?: boolean;\n", ""],
+    ["      vendor_contact_id: string | null;\n", ""],
+    ["`SELECT j.id::text, j.vendor_contact_id::text, j.vendor_name, j.vendor_phone, j.contact_window, j.expires_at::text,",
+      "`SELECT j.id::text, j.vendor_name, j.vendor_phone, j.contact_window, j.expires_at::text,"],
+    [`  const notificationOff = job.vendor_contact_id && choices.some(choice => choice.id === job.vendor_contact_id)
+    ? await (await import("./contact-notification-state")).readVendorContactNotificationOff(session, job.vendor_contact_id)
+    : false;
+`, ""],
+    ["      ...(notificationOff ? { notificationOff: true } : {}),\n", ""],
   ]) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, to);

@@ -17,7 +17,7 @@ export type TenantOneLease = { id: string; place: string; status: string; endDat
 export type TenantOneReady = {
   /** S0a / R12-ACC-TENANTS: absent for a native accountant (lineVisible false); admin and manager unchanged. */
   state: "ready"; id: string; name: string; lineLinked?: boolean; lineVisible?: false;
-  canViewContact: boolean; mobileRequired: boolean;
+  canViewContact: boolean; mobileRequired: boolean; notificationOff?: boolean;
   phone?: string | null; email?: string | null;
   // OQ-066 fallback, not per-number verification or provenance facts.
   legacyPhoneNotice?: true;
@@ -26,7 +26,7 @@ export type TenantOneReady = {
   leases: TenantOneLease[];
 };
 export type TenantOneResult = { state: "off" | "unavailable" | "not_found" } | TenantOneReady;
-type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx };
+type Deps = { notificationOff?: typeof import("./contact-notification-state").readTenantContactNotificationOff; v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx };
 
 export const TENANT_ONE_CONTACT_SQL = `SELECT c.id::text,c.display_name AS name,
  CASE WHEN $3::boolean THEN nullif(btrim(c.phone_e164),'') END AS phone,
@@ -54,7 +54,7 @@ export async function brandTenantOne(session: Session, id: string, deps: Deps = 
     assertPerm(admitted, "props.view");
     if (admitted.needsSandbox) throw new FlowError("errors.forbidden");
     if (!isUuid(id)) return { state: "not_found" };
-    return await (deps.transaction ?? tx)(admitted.userId, async client => {
+    const result = await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "props.view", async () => {
         const context = (await client.query<{ role: string; directory: boolean; mobileRequired: boolean }>(TENANTS_ADMISSION_SQL,
@@ -81,6 +81,11 @@ export async function brandTenantOne(session: Session, id: string, deps: Deps = 
             ...(mobileRequired && contact.phone ? { legacyPhoneNotice:true as const } : {}) } : {}) };
       });
     },requireOrgScope(admitted),{ isolation:"repeatable read",readOnly:true });
+    if (result.state === "ready" && result.canViewContact) {
+      const read = deps.notificationOff ?? (await import("./contact-notification-state")).readTenantContactNotificationOff;
+      if (await read(admitted, result.id)) return { ...result, notificationOff: true };
+    }
+    return result;
   } catch (error) {
     if (error instanceof FlowError && error.key==="errors.forbidden") throw error;
     logServerError("b3_tenant_one",error);
@@ -114,7 +119,7 @@ export type TenantOverview =
   | { state: "off" | "forbidden" | "unavailable" | "not_found" }
   | { state: "ready"; id: string; name: string;
       invite?: TenantPageInvite; urgency?: Urgency; canCreateLease?: true;
-      contact?: { phone: string | null; email: string | null; lineLinked: boolean; phoneHistory?: true };
+      contact?: { phone: string | null; email: string | null; lineLinked: boolean; phoneHistory?: true; notificationOff?: boolean };
       lease?: OverviewSection<{ leases: OverviewLease[] }>;
       payments?: OverviewSection<{ currentMonth: string | null; months: OverviewMonth[] }>;
       /** `open` is the newest OVERVIEW_REPAIRS_LIMIT; `total` counts every open repair (Codex code r1 SHOULD). */
@@ -127,7 +132,7 @@ export type TenantContext =
       rent?: OverviewSection<{ month: OverviewMonth | null }>;
       /** Open repairs on this lease (chip 2). Absent without tickets.update. */
       repairs?: OverviewSection<{ open: number }> };
-type OverviewDeps = { enabled?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
+type OverviewDeps = { notificationOff?: typeof import("./contact-notification-state").readTenantContactNotificationOff; enabled?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
   /** B-124 item flag (lease_end_invoices), as moneyMonthBills reads it; a failed lookup is OFF. */
   leaseEnd?: (orgId: string) => Promise<boolean>;
   /** R42 page only; legacy shared overview result remains unchanged. */
@@ -302,6 +307,10 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
         return out;
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+    if (deps.page174 && overview.state === "ready" && overview.contact) {
+      const read = deps.notificationOff ?? (await import("./contact-notification-state")).readTenantContactNotificationOff;
+      if (await read(admitted, overview.id)) overview.contact.notificationOff = true;
+    }
     return deps.page174 ? await (await import("../components/v3/m/tenants/overview-data")).readTenantPageOverview(admitted,overview,undefined,new Date(now)) : overview;
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
