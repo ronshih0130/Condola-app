@@ -153,7 +153,7 @@ test("PLT-57-AC3 unresolved v3 tenant integration cannot escape through legacy e
   const captured: MailMessage[] = [];
   const plans = [...planLeaseReminders(lease, "2026-12-01"), ...planOverdueReminders(bill, "2026-12-06")];
   const claims = new Set<string>();
-  const io = { claim: async (p: (typeof plans)[number]) => {
+  const io = { preferenceAllowed: async () => true, claim: async (p: (typeof plans)[number]) => {
     const key = `${p.orgId}:${p.targetId}:${p.kind}:${p.threshold}`;
     if (claims.has(key)) return null;
     claims.add(key); return key;
@@ -217,7 +217,7 @@ test("PLT-57-AC1 explicit lookup compatibility isolates a failed org and still d
   assert.deepEqual(warnings, [["reminders skipped: brand read failed for org broken"]]);
   const captured: MailMessage[] = [];
   const plans = [...brands].flatMap(([orgId, brandV3]) => planLeaseReminders({ ...lease, orgId, brandV3 }, "2026-12-01"));
-  assert.equal(await deliverReminders(plans, { claim: async p => `${p.orgId}:${p.kind}`, complete: async () => {},
+  assert.equal(await deliverReminders(plans, { preferenceAllowed: async () => true, claim: async p => `${p.orgId}:${p.kind}`, complete: async () => {},
     release: async () => assert.fail("capture succeeds"), send: async mail => {
       captured.push(mail); return { ok: true, provider: "cloudflare", messageId: String(captured.length) };
     } }), 2);
@@ -236,7 +236,7 @@ test("PLT-57-AC1/AC3 interim cron wires mixed brands; malformed org flags cannot
       end_date: "2026-12-31", rent_minor: "1800000", org_name: common.orgName, contact_email: common.contactEmail,
       contact_phone: common.contactPhone, settings: {}, property_name: common.propertyName, address: common.address,
       unit_label: common.unitLabel, room_label: null, owner_name: lease.ownerName,
-      tenants: [{ name: "小陳", email: `tenant-${f.org}@example.test` }] }));
+      tenants: [{ contactId: `contact-${f.org}`, name: "小陳", email: `tenant-${f.org}@example.test` }] }));
     const invoices = leases.map(row => ({ ...row, invoice_id: `invoice-${row.org_id}`, lease_status: "active",
       lease_terminated_on: null, lease_moved_out_on: null, org_timezone: "Asia/Taipei",
       due_date: "2026-11-30", period_start: "2026-11-01", balance_minor: "1800000" }));
@@ -250,7 +250,7 @@ test("PLT-57-AC1/AC3 interim cron wires mixed brands; malformed org flags cannot
       loadLeases: async () => { reads.push("leases"); return leases; },
       loadInvoices: async () => { reads.push("invoices"); return invoices; },
       loadStaff: async orgIds => { assert.deepEqual(orgIds, flags.map(f => f.org)); reads.push("staff"); return staff; },
-      store: { claim: async plan => { claims.push(`${plan.orgId}:${plan.kind}`); return String(claims.length); },
+      store: { preferenceAllowed: async () => true, claim: async plan => { claims.push(`${plan.orgId}:${plan.kind}`); return String(claims.length); },
         complete: async () => {}, release: async () => assert.fail("capture succeeds"),
         send: async mail => { captured.push(mail); return { ok: true, provider: "cloudflare", messageId: String(captured.length) }; } },
     });

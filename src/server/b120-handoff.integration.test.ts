@@ -605,3 +605,209 @@ for(const locale of ['en','zh-TW'])test(`PLT-57 complete ${locale} invitation se
  if(locale==='en')assert.equal(captures[0].message,undefined);
  else assert.ok(captures[0].message?.text.includes('此邀請連結 7 天內有效。'));
 });
+
+// PLT-55 PR 2: use the real producer, worker and SQL gates with captured providers.
+async function switches(action: boolean, result: boolean) {
+ await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result)
+  VALUES($1,'tenant',$2,$3,$4,$5)
+  ON CONFLICT(org_id,persona,contact_id) DO UPDATE SET handoff_action=excluded.handoff_action,handoff_result=excluded.handoff_result`,
+ [ORG_ID,contact,USERS.tenant,action,result]);
+}
+
+async function confirmationSource() {
+ await flag('payment_results_v2');await flag('notification_events_v2');await flag('line_rent_push');
+ const invoice=(await db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD','2090-04-05','2090-04-01','open') RETURNING id",[ORG_ID,property,lease,contact,randomUUID()])).rows[0].id;
+ await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic confirmation',1000,1000)",[ORG_ID,invoice]);
+ const payment=(await db.query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',1000,'2090-12-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id",[ORG_ID,property,lease,contact,USERS.tenant])).rows[0].id;
+ await confirmPayment(await sessionFor(USERS.manager,'manager'),payment);
+ return payment;
+}
+
+for (const category of ['action','result'] as const)
+ for (const route of ['LINE','Email','fallback'] as const)
+  for (const action of [true,false])
+   for (const result of [true,false]) {
+ test(`PLT-55 ${category} ${route}: action=${action}, result=${result}`,async()=>{
+  const resolveRecipient=await linked();
+  if(route==='fallback') {
+   await db.query("INSERT INTO line_push_usage(line_channel_id,period_month,pushed_count) VALUES($1,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180) ON CONFLICT(line_channel_id,period_month) DO UPDATE SET pushed_count=180",[channel]);
+  }
+  await switches(action,result);
+  const source=category==='action'?await version():await confirmationSource();
+  const allowed=category==='action'?action:result;
+  const line=createCapturedLineTransport({mode:'accepted'});
+  const email=createCaptureAdapter('email');
+  const routeEnv={...env,LINE_PLATFORM_ENABLED:String(route!=='Email')};
+  for(let replay=0;replay<2;replay++){
+   await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env:routeEnv});
+   await runDeliveryAttempts(ORG_ID,email,100,{env:routeEnv});
+  }
+  assert.equal(line.calls.filter(c=>c.method==='push').length,allowed&&route==='LINE'?1:0);
+  assert.equal(email.captures.length,allowed&&route!=='LINE'?1:0);
+  // Payment confirmation already owns its neutral B010/B017 center bell.
+  // B120 deliberately emits no duplicate payment-confirmation bell.
+  const bell=category==='result'
+   ? await db.query("SELECT r.id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences n ON n.org_id=e.org_id AND n.id=e.neutral_source_id WHERE e.org_id=$1 AND n.payment_id=$2 AND e.kind='payment_confirmed' AND r.principal_user_id=$3 AND r.contact_id=$4 AND r.persona='tenant'",[ORG_ID,source,USERS.tenant,contact])
+   : await db.query("SELECT r.id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b120_handoff_events h ON h.id=e.b120_event_id AND h.org_id=e.org_id WHERE h.org_id=$1 AND h.source_id=$2 AND r.principal_user_id=$3",[ORG_ID,source,USERS.tenant]);
+  assert.ok(bell.rowCount,"personal switch must preserve bell");
+  const fallback=await db.query("SELECT f.claim_id FROM app.b033_push_fallbacks f JOIN app.b120_handoff_deliveries d ON d.claim_id=f.claim_id AND d.org_id=f.org_id JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2",[ORG_ID,source]);
+  assert.equal(fallback.rowCount,allowed&&route==='fallback'?1:0);
+ });
+}
+
+test("PLT-55 same principal other contact OFF does not suppress tenant handover",async()=>{
+ const other=(await db.query("INSERT INTO contacts(org_id,user_id,is_owner,display_name) VALUES($1,$2,true,'Synthetic other owner contact') RETURNING id",[ORG_ID,USERS.tenant])).rows[0].id;
+ await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result) VALUES($1,'owner',$2,$3,false,false)",[ORG_ID,other,USERS.tenant]);
+ await version();
+ const email=createCaptureAdapter('email');
+ await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,1,"PLT-55 other contact must still send");
+});
+
+test("PLT-55 queued Email and LINE are suppressed after switching OFF",async()=>{
+ const resolveRecipient=await linked();
+ await version();await run(false); // Email queued, provider has not started.
+ await version(); // Another pending action, LINE eligible.
+ assert.ok((await counts()).emails);
+ await switches(false,false);
+ const line=createCapturedLineTransport({mode:'accepted'}),email=createCaptureAdapter('email');
+ await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env});
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(line.calls.length,0);
+ assert.equal(email.captures.length,0);
+});
+
+// CoS F6 / PLT-55-AC11: durable suppression at admission is rent-only.
+for (const enabledAtSend of [false, true]) {
+ test(`PLT-55 F6: payment result created while OFF ${enabledAtSend ? 'sends after ON before worker' : 'is suppressed when worker runs while OFF'}`, async () => {
+  const resolveRecipient = await linked();
+  await switches(true, false);
+  const payment = await confirmationSource();
+  const delivery = async () => (await db.query(`SELECT d.status,d.reason FROM app.b120_handoff_deliveries d
+   JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+   JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+   WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='payment_confirmed'
+    AND r.contact_id=$3 AND r.preference_key='handoff_result'`, [ORG_ID, payment, contact])).rows;
+  assert.deepEqual(await delivery(), [{status: 'pending', reason: null}]);
+
+  if (enabledAtSend) await switches(true, true);
+  const line = createCapturedLineTransport({mode: 'accepted'});
+  const email = createCaptureAdapter('email');
+  await runHandoffPushes(ORG_ID, {transport: line, resolveRecipient, env});
+  await runDeliveryAttempts(ORG_ID, email, 100, {env});
+
+  assert.equal(line.calls.filter(c => c.method === 'push').length, enabledAtSend ? 1 : 0);
+  assert.equal(email.captures.length, 0);
+  assert.deepEqual(await delivery(), [enabledAtSend
+   ? {status: 'sent', reason: null}
+   : {status: 'suppressed', reason: 'suppressed_by_preference'}]);
+ });
+}
+
+test("PLT-55 invitation Email exempt with both switches OFF",async()=>{
+ await switches(false,false);
+ await flag('notification_events_v2');
+ const invitation=(await db.query("INSERT INTO invitations(org_id,kind,contact_id,lease_id,code_hash,invited_by,email,expires_at) VALUES($1,'tenant',$2,$3,$4,$5,'fixture@example.invalid','2090-12-31') RETURNING id",[ORG_ID,contact,lease,randomUUID(),USERS.admin])).rows[0].id;
+ await svc(null,c=>c.query('INSERT INTO portal_invite_secrets(invitation_id,token) VALUES($1,$2)',[invitation,randomBytes(32).toString('base64url')]));
+ const event=(await db.query("SELECT app.b028_produce_event($1,'invitation',$2) id",[ORG_ID,invitation])).rows[0].id;
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.filter(c=>c.sourceKind==='b028_event'&&c.sourceId===event).length,1);
+});
+
+test("PLT-55 same principal across organizations has independent delivery preferences",async()=>{
+ const foreign=(await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant",[ORG2_ID,USERS.tenant])).rows[0].id;
+ await switches(false,false);
+ const allowed=async(org:string,id:string)=>(await db.query("SELECT app.b120_category_allowed($1,'tenant',$2,'handoff_action') allowed",[org,id])).rows[0].allowed;
+ assert.equal(await allowed(ORG_ID,contact),false);
+ assert.equal(await allowed(ORG2_ID,foreign),true);
+});
+
+test("PLT-55 signing and signup verification Email exempt with both switches OFF",async()=>{
+ await switches(false,false);
+ const {dispatchMail3}=await import("./esign/mail-v3");
+ const {deliverSignupMail}=await import("./signup-mail");
+ const {useEmailBinding}=await import("./mail");
+ const savedMail=process.env.MAIL_PROVIDER,savedSigning=process.env.ESIGN_V3_MAIL_ENABLED;
+ const sent:string[]=[];
+ try {
+  process.env.MAIL_PROVIDER="cloudflare";
+  process.env.ESIGN_V3_MAIL_ENABLED="true";
+  useEmailBinding({async send(){sent.push("verification");return {messageId:"synthetic-verification"};}});
+  const signer=await sessionFor(USERS.manager,"manager");
+  await dispatchMail3(signer,"signing",{to:"synthetic@example.invalid",subject:"Synthetic signing",html:"Synthetic",text:"Synthetic"},{
+   mail:async message=>{assert.equal(message.to,"synthetic@example.invalid");sent.push("signing");return {ok:true,provider:"cloudflare",messageId:"synthetic-signing"};}
+  });
+  assert.equal(await deliverSignupMail("synthetic@example.invalid","synthetic-hash","https://example.invalid",USERS.tenant),true);
+  assert.deepEqual(sent,["signing","verification"]);
+ } finally {
+  useEmailBinding(undefined);
+  if(savedMail===undefined)delete process.env.MAIL_PROVIDER;else process.env.MAIL_PROVIDER=savedMail;
+  if(savedSigning===undefined)delete process.env.ESIGN_V3_MAIL_ENABLED;else process.env.ESIGN_V3_MAIL_ENABLED=savedSigning;
+ }
+});
+
+test("PLT-55 B120 SQL fallback rechecks a queued action after OFF",async()=>{
+ await linked();
+ const source=await version();
+ const queued=(await db.query("SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2",[ORG_ID,source])).rows[0];
+ assert.ok(queued);
+ const context=(await db.query("SELECT app.b120_context($1,$2,true) context",[ORG_ID,queued.recipient_id])).rows[0].context;
+ assert.ok(context?.notificationId,"materialized notification before switching OFF");
+ await switches(false,true);
+ const outcome=await svc(null,async c=>(await c.query("SELECT * FROM app.b120_push_fallback($1,$2,$3,$4,'line_failed')",[channel,queued.claim_id,ORG_ID,context.notificationId])).rows[0]);
+ assert.equal(outcome.state,"suppressed");
+ assert.equal(outcome.email_claim,null);
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,0);
+});
+
+test("PLT-55 historical same-principal preference on another contact cannot suppress current contact",async()=>{
+ // A previous tenant contact may lose its user mapping while the saved
+ // preference retains its original principal. The current delivery must use
+ // the exact contact rather than that historical principal association.
+ const previous=(await db.query("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Synthetic previous tenant') RETURNING id",[ORG_ID])).rows[0].id;
+ await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result) VALUES($1,'tenant',$2,$3,false,false)",[ORG_ID,previous,USERS.tenant]);
+ await version();
+ const email=createCaptureAdapter('email');
+ await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,1,"PLT-55 historical contact preference leaked to current contact");
+});
+
+test("PLT-55 F3: B120 suppressed fallback returns busy on locked handoff delivery", async () => {
+ await linked();
+ const source = await version();
+ const queued = (await db.query(`SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d
+  JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id
+  JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2`, [ORG_ID, source])).rows[0];
+ assert.ok(queued);
+ const context = (await db.query("SELECT app.b120_context($1,$2,true) context", [ORG_ID, queued.recipient_id])).rows[0].context;
+ assert.ok(context?.notificationId);
+ await switches(false, true);
+ assert.equal((await db.query("SELECT app.b120_notification_allowed($1,$2) AS allowed", [ORG_ID, context.notificationId])).rows[0].allowed, false);
+ const delivery = async () => (await db.query("SELECT * FROM app.b120_handoff_deliveries WHERE claim_id=$1", [queued.claim_id])).rows;
+ const before = await delivery();
+ assert.equal(before.length, 1);
+ assert.equal(before[0].status, "pending");
+ const fallback = () => svc(null, async c => {
+  await c.query("SET LOCAL statement_timeout='750ms'");
+  return (await c.query("SELECT * FROM app.b120_push_fallback($1,$2,$3,$4,'line_failed')",
+   [channel, queued.claim_id, ORG_ID, context.notificationId])).rows[0];
+ });
+ const holder = new Client({ connectionString: process.env.DATABASE_URL });
+ await holder.connect();
+ try {
+  await holder.query("BEGIN");
+  assert.equal((await holder.query("SELECT 1 FROM app.b120_handoff_deliveries WHERE claim_id=$1 FOR UPDATE", [queued.claim_id])).rowCount, 1);
+  const start = Date.now();
+  assert.deepEqual(await fallback(), { state: "busy", email_claim: null, reason: null });
+  assert.ok(Date.now() - start < 1500);
+  assert.deepEqual(await delivery(), before);
+  await holder.query("ROLLBACK");
+  assert.equal((await fallback()).state, "suppressed");
+ } finally {
+  await holder.query("ROLLBACK");
+  await holder.end();
+ }
+});

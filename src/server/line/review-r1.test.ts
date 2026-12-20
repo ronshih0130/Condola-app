@@ -84,6 +84,7 @@ for (const entry of [false, true]) for (const settle of [false, true]) test(`PLT
   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: false }]);
   if (sql.includes("b033_liff_entry_config")) throw new Error("OFF must not query portal config");
   if (sql.includes("b033_push_reservations") || sql.includes("b033_push_fallbacks")) return fromRows([]);
+  if (sql.includes("b120_notification_allowed")) return fromRows([{ allowed: true }]);
   if (sql.includes("b033_push_reserve(")) return fromRows([{ status: "reserved", period_month: "2026-11-01", pushed_count: 0, reserved_count: 1 }]);
   if (sql.includes("b033_push_start")) return fromRows([{ state: "dispatching" }]);
   if (sql.includes("b033_push_settle")) { events.push("settle"); return fromRows([{ done: settle }]); }
@@ -205,6 +206,7 @@ for (const prior of [undefined, "unknown", "settled"]) test(`PLT-34-AC4 B-033 mi
    if (sql.includes("AS eligible")) return fromRows([{ event_kind: "rent_due", eligible: false, enabled: true, fallback_ready: true }]);
    if (sql.includes("b033_push_reservations")) return fromRows(prior ? [{ status: prior, org_id: org, notification_id: "notice", line_channel_id: "original-channel" }] : []);
    if (sql.includes("b033_push_fallbacks")) return fromRows([]);
+   if (sql.includes("b120_notification_allowed")) return fromRows([{ allowed: true }]);
    if (sql.includes("b033_push_fallback(")) { events.push("fallback"); assert.equal(params[4], "line_guard"); return fromRows([{ state: "skipped", email_claim: "email", reason: "line_guard" }]); }
    if (sql.startsWith("SET LOCAL") || sql.includes("pg_advisory_xact_lock")) return fromRows([]);
    throw new Error(`unexpected query: ${sql}`);
@@ -338,4 +340,21 @@ test("PLT-59 persona discovery uses verified bound identity and the existing adm
  await assert.rejects(mod.resolveLiffEntry({ ...input, recovered: true }), (error: unknown) => error instanceof LineError && error.status === 403 && error.message === "csrf");
  assert.equal(staffReads, 0);
  assert.equal(verified, 5); assert.equal(created, 1);
+});
+
+test("PLT-55 LINE preference read failure cannot reach transport or fallback",async()=>{
+ const calls:string[]=[];
+ const mod=load<typeof import("./quota")>("src/server/line/quota.ts",{
+  "./handoff-policy":{handoffTransaction:()=>async (_:unknown,fn:(c:unknown)=>unknown)=>fn({query:async(sql:string)=>{
+   if(sql.includes("AS eligible"))return fromRows([{event_kind:"rent_due",eligible:true,enabled:true,fallback_ready:true}]);
+   if(sql.includes("pg_advisory_xact_lock")||sql.includes("b033_push_reservations")||sql.includes("b033_push_fallbacks"))return fromRows([]);
+   if(sql.includes("b120_notification_allowed")){calls.push("preference");throw new Error("synthetic read failure");}
+   calls.push(sql);
+   throw new Error("unexpected query");
+  }})},
+ });
+ const outcome=await mod.dispatchLinePush({orgId:org,channelId:"synthetic-channel",notificationId:"synthetic-notification",claimId:"synthetic-claim",persona:"tenant",to:"",identityPepper:"",messages:[]},
+  {push:async()=>{calls.push("transport");return {status:"accepted"};}},{LINE_PLATFORM_ENABLED:"true",LINE_PUSH_QUOTA_GUARD:"true"});
+ assert.equal(outcome.status,"unknown");
+ assert.deepEqual(calls,["preference"]);
 });

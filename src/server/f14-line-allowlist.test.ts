@@ -313,11 +313,16 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
 });
 
 test("F14 an approved persisted tenant repair event still goes through quota and settles", async () => {
-  let calls = 0, settled = 0;
-  const query = async (sql: string) => {
+  let calls = 0, settled = 0, preferenceChecks = 0;
+  const query = async (sql: string, params?: unknown[]) => {
     if (sql.includes("AS eligible")) return rows([{ event_kind: "ticket_status", enabled: true, eligible: true, fallback_ready: true,
       recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", target, "fixture") }]);
     if (sql.includes("b033_push_reservations") || sql.includes("b033_push_fallbacks") || sql.includes("pg_advisory_xact_lock")) return rows();
+    if (sql.includes("app.b120_notification_allowed(")) {
+      assert.deepEqual(params, [fixed.orgId, fixed.notificationId]);
+      preferenceChecks++;
+      return rows([{ allowed: true }]);
+    }
     if (sql.includes("b033_push_reserve(")) return rows([{ status: "reserved", period_month: "2026-12-01", pushed_count: 0, reserved_count: 1 }]);
     if (sql.includes("b033_push_start")) return rows([{ state: "dispatching" }]);
     if (sql.includes("b033_push_settle")) { settled++; return rows([{ done: true }]); }
@@ -327,6 +332,7 @@ test("F14 an approved persisted tenant repair event still goes through quota and
   const mod = load<typeof import("./line/quota")>("line/quota", workerMocks(query));
   const outcome = await mod.dispatchLinePush(fixed, { push: async () => { calls++; return { status: "accepted" }; } }, env);
   assert.equal(outcome.status, "accepted");
+  assert.equal(preferenceChecks, 1);
   assert.equal(calls, 1);
   assert.equal(settled, 1);
 });

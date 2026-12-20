@@ -863,3 +863,25 @@ for (const { prepare, kind, persona, preference, mandatory } of legacyEmailCases
     }
   });
 }
+
+test("PLT-55 unclassified emergency owner notice still sends exactly one Email", async () => {
+  await reset();
+  await control("notification_delivery_v2", true);
+  await control("notification_events_v2", false);
+  const ctx = await repair.prepare();
+  const first = await submitEstimate(ctx.admin, { requestId: randomUUID(), ticketId: ctx.ticket, expectedHeadId: null,
+    amountMinor: 600000, currency: ctx.currency, minorUnit: ctx.minorUnit, workScope: "Replace damaged pipe", evidence: [] });
+  assert.equal(first.status, "recorded");
+  await control("notification_events_v2", true);
+  const emergency = await authorizeEmergency(ctx.admin, { requestId: randomUUID(), versionId: String(first.version_id), category: "water",
+    reason: "Active leak", photos: [{ id: ctx.photo }] });
+  assert.equal(emergency.status, "recorded");
+  const event = (await db.query("SELECT id FROM app.b028_notification_events WHERE org_id=$1 AND kind='repair_emergency_notice'", [ORG_ID])).rows[0];
+  assert.ok(event);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_preferences WHERE org_id=$1", [ORG_ID])).rows[0].n, 0);
+  const email = createCaptureAdapter("email");
+  assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 1);
+  assert.equal(email.captures.length, 1);
+  assert.equal(email.captures[0].sourceId, event.id);
+  assert.equal(email.captures[0].recipientKey, `owner:${ctx.ownerContact}`);
+});
