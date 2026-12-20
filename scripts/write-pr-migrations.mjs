@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231186000_b136_status_dates.sql": {
+    addOnly: false,
+    reason: "MGT-181: creates a SECURITY DEFINER B136 status overload with admission/source dates and accepted timestamps, revokes its execute privileges, grants execution to service_role, and aligns its owner with the legacy function. These function and privilege changes require non-add-only classification. The four-argument function and its ACLs remain unchanged. No constraints, triggers, data, flag or outbound changes.",
+  },
   "supabase/migrations/20261231184000_owner_payment_reminders.sql": {
     addOnly: false,
     reason: "OPR-AC1–AC6: private RLS schedule, payment lifecycle trigger, default-OFF setting and restricted claim/final-authorization gateways. No outbound transport or backfill.",

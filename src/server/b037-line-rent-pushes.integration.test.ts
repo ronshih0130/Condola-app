@@ -467,6 +467,23 @@ for (const scenario of ["both", "line_only", "email_only", "neither", "quota"] a
   else if (lineAccepted) assert.equal(status?.label,"已發送提醒（LINE）");
   else if (hasEmail) assert.equal(status?.label,"已發送提醒（Email）");
   else assert.equal(status?.label,"無法發送提醒：租客未綁定 LINE，也沒有 Email。");
+  // MGT-181 AC2/AC3: both real completion paths supply the first accepted date.
+  const lineTime = (await db.query(`SELECT r.completed_at FROM app.b033_push_reservations r
+   JOIN app.b037_rent_push_claims c ON c.org_id=r.org_id AND c.claim_id=r.claim_id AND c.notification_id=r.notification_id
+   WHERE c.org_id=$1 AND c.event_id=$2 AND c.recipient_contact_id=$3 AND r.status='settled'`,
+   [ORG_ID,event,rent.contact])).rows[0]?.completed_at as Date | undefined;
+  const emailTime = (await db.query(`SELECT updated_at FROM app.b028_delivery_attempts
+   WHERE org_id=$1 AND source_kind='b136_rent' AND source_id=$2 AND channel='email' AND status='accepted'`,
+   [ORG_ID,admitted[0].id])).rows[0]?.updated_at as Date | undefined;
+  if (lineAccepted) assert.ok(lineTime instanceof Date);
+  if (hasEmail) assert.ok(emailTime instanceof Date);
+  const acceptedTimes = [lineTime,emailTime].filter((value): value is Date => value instanceof Date);
+  const admissionDates = (await db.query(`SELECT a.admitted_at,e.local_date::text AS local_date
+   FROM app.b136_rent_admissions a JOIN app.b010_source_events e ON e.org_id=a.org_id AND e.id=a.event_id
+   WHERE a.org_id=$1 AND a.id=$2`,[ORG_ID,admitted[0].id])).rows[0];
+  assert.deepEqual(status?.acceptedAt, acceptedTimes.length ? new Date(Math.min(...acceptedTimes.map(value => value.getTime()))) : null);
+  assert.deepEqual(status?.scheduledAt, admissionDates.admitted_at);
+  assert.equal(status?.scheduledDate, admissionDates.local_date);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_kind='line_notification'",[ORG_ID])).rows[0].n,0);
  });
 }

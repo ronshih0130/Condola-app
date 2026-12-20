@@ -647,7 +647,14 @@ BEGIN
   END LOOP;
  END LOOP;
  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>17 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>18 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+ IF NOT EXISTS (
+  SELECT 1 FROM pg_proc legacy JOIN pg_proc dated ON dated.proowner=legacy.proowner
+   AND dated.proconfig=legacy.proconfig
+   AND dated.proacl @> legacy.proacl AND legacy.proacl @> dated.proacl
+  WHERE legacy.oid='app.b136_status(uuid,uuid,uuid,text)'::regprocedure
+   AND dated.oid='app.b136_status(uuid,uuid,uuid,text,integer)'::regprocedure
+ ) THEN RAISE EXCEPTION 'B136 status overload owner/config/ACL mismatch'; END IF;
  FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname='app' AND p.proname LIKE 'b136_%' LOOP
   IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')

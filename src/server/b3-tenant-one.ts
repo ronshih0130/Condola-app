@@ -11,6 +11,7 @@ import { isUuid } from "./repair-rules";
 import type { TenantPageInvite } from "./invite-card";
 import type { Urgency } from "../components/v3/m/properties/overview-rules";
 import type { Session } from "./types";
+import type { TenantReminderEvidence } from "./b136-tenant-evidence";
 
 export type TenantOneLease = { id: string; place: string; status: string; endDate: string | null };
 export type TenantOneReady = {
@@ -306,6 +307,31 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
     logServerError("b079_tenant_overview", error);
     return { state: "unavailable" };
+  }
+}
+
+/** MGT-181: reminder evidence for the requested tenant's unpaid invoices.
+ * R6-TENANT uses the same admission and payment-section reach.
+ */
+export async function tenantReminderEvidence(session: Session | null | undefined, contactId: string): Promise<TenantReminderEvidence[]> {
+  try {
+    const admitted = await guardEffectiveSession(session, "stmt.view");
+    if (!admitted || !overviewAdmissible(admitted) || !can(admitted, "stmt.view") || !can(admitted, "props.view")) return [];
+    if (!isUuid(contactId)) return [];
+    const { readOwnedReminderInvoicesOn, readTenantReminderEvidence } = await import("./b136-tenant-evidence");
+    const owned = await tx(admitted.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, admitted, "stmt.view", async () => {
+        const context = await admit(client, admitted);
+        const reach = await reachOf(client, admitted, context.role);
+        if (!reach.lease || !reach.payments) return [];
+        return readOwnedReminderInvoicesOn(client, admitted.orgId, contactId);
+      });
+    }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+    return await readTenantReminderEvidence(admitted.userId, admitted.orgId, contactId, owned);
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") return [];
+    throw error;
   }
 }
 
