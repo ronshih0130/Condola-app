@@ -455,17 +455,50 @@ test("PR-043 (B-090 slice 3): the extracted ID check reader changes only the F06
   assert.match(readFileSync("src/server/id-docs.ts", "utf8"), /^export \{ loadLeaseIdCheck \} from "\.\/id-docs-reader";$/m);
 });
 
-test("PR-043 (B-090 slice 3): ID document operations change only the F06/F07 locks and replacement clocks", () => {
+test("PR-043 (B-090 slice 3): ID document operations match the F02/F03, F06/F07 and F25 changes exactly", () => {
   // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md.
   // F02/F03 already extracted the reader and added consent and access auditing.
   // Pin the lease-before-document lock order and replacement-clock writes against that exact source.
   const idPhotoBase = "ea99707e4fa36fd061fae7c9dbb80c799e59f351";
   const file = "src/server/id-docs.ts";
-  const expected = show(idPhotoBase, file)
+  const clock = show(idPhotoBase, file)
     .replace("  const digest = hashIdNumber(input.number, input.orgId);\n  const existing", "  const digest = hashIdNumber(input.number, input.orgId);\n  if (input.leaseId) {\n    await client.query(\"SELECT id FROM leases WHERE id = $1 AND org_id = $2 FOR SHARE\", [input.leaseId, input.orgId]);\n  }\n  const existing")
     .replace("is_sample = $6, consent_accepted_at = now(), consent_notice_sha256 = $7,", "is_sample = $6, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,")
     .replace(/(async function commitTenantId\([\s\S]*?WHERE l\.id = \$1 AND c\.user_id = \$2)`/, "$1 FOR SHARE OF l`")
     .replace("is_sample = false, consent_accepted_at = now(), consent_notice_sha256 = $8,", "is_sample = false, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,");
+  // Spec-Change: docs/privacy/f25-id-consent-row.md AC1/2. Build the full expected
+  // source from the two reviewed revisions, never from the working tree.
+  const f25 = show("068c7b497d8967e56418b3446407a324965d5af9", file);
+  const section = (source: string, start: string, end: string) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from);
+    assert.ok(from >= 0 && to > from, `missing reviewed source: ${start}`);
+    return source.slice(from, to);
+  };
+  const notice = section(f25, "    const firm = await firmNoticeContact(client, party.org_id);", "    const documentId = await saveIdCheck(");
+  const append = section(f25, "    await appendIdConsent(client,", "    await client.query(");
+  const consume = "    await client.query(`DELETE FROM id_upload_acknowledgements WHERE user_id = $1 AND lease_id = $2`, [session.userId, input.leaseId]);\n";
+  const expected = clock
+    .replace("fullNoticeSha256Subtle, resolveFirmContact, uploadPageSha256Subtle", "resolveFirmContact, type IdNoticeAcceptance")
+    .replace("  acceptUploadBytes,", "  createIdNoticeAcceptance,\n  matchesIdNoticeAcceptance,\n  acceptUploadBytes,")
+    .replace(section(clock, "async function shownNotice(", "async function requireIdUploadAcknowledgementOn("),
+      section(f25, "async function shownNotice(", "export async function submitTenantId("))
+    .replace("requireIdUploadAcknowledgementOn(client: Client, userId: string,", "requireIdUploadAcknowledgementOn(client: Client, session: Session,")
+    .replaceAll("requireIdUploadAcknowledgementOn(client, session.userId,", "requireIdUploadAcknowledgementOn(client, session,")
+    .replace("JOIN leases l ON l.id = a.lease_id", "JOIN leases l ON l.id = a.lease_id AND l.org_id = $4")
+    .replace("lp.lease_id = l.id AND lp.role = 'primary'", "lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary'")
+    .replace("c.id = lp.contact_id AND c.user_id = a.user_id", "c.id = lp.contact_id AND c.org_id = lp.org_id AND c.user_id = a.user_id\n         AND c.is_tenant AND c.archived_at IS NULL")
+    .replaceAll("lp.lease_id = l.id AND lp.role = 'primary'\n         JOIN contacts c ON c.id = lp.contact_id\n        WHERE l.id = $1 AND c.user_id = $2",
+      section(f25, "lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary'", "IS NULL`,\n      [input.leaseId, session.userId, session.orgId]") + "IS NULL")
+    .replace("[userId, leaseId, ID_NOTICE_SHA256]", "[session.userId, leaseId, ID_NOTICE_SHA256, session.orgId]")
+    .replaceAll("[input.leaseId, session.userId]", "[input.leaseId, session.userId, session.orgId]")
+    .replaceAll("input: { leaseId: string; docType: string; number: string; consent: boolean },", "input: TenantIdSubmission,")
+    .replace("input: { leaseId: string; docType: string; number: string; consent: boolean; photos:", "input: TenantIdSubmission & { photos:")
+    .replaceAll("    const firm = await firmNoticeContact(client, party.org_id);\n    const notice = await shownNotice(firm);\n", "")
+    .replace("    const documentId = await saveIdCheck(client,", notice + "$&")
+    .replace("    await client.query(\n      `INSERT INTO identity_document_access_log", append + consume + "$&")
+    .replace("    const existing = await liveIdDocument(client, party.org_id, party.contact_id, input.leaseId);\n    if (idLocked(existing?.review_status)) {", notice + "$&")
+    .replace("    await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);\n" + consume, append + "$&");
   assert.equal(readFileSync(file, "utf8"), expected);
 });
 
@@ -484,6 +517,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
+        // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
+        .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
+          ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>
+            `      ${field}: text(formData.get("${field}")),\n`).join(""))
         .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')
         .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.

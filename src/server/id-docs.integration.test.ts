@@ -1,19 +1,16 @@
 import { disposableDbUrl } from "./test-disposable-db";
 import { cloneTestDatabase } from "./test-database-clone";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { encode as encodeJpeg } from "jpeg-js";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { fullNoticeSha256, ID_NOTICE_PATH, ID_NOTICE_SHA256, resolveFirmContact, uploadPageSha256 } from "../lib/id-notice";
 import { embedIdWatermarkMark, MAX_PHOTO_BYTES } from "../lib/jpeg-size";
 import { FlowError, sqlStateForLog } from "./errors";
 import { copySlotCiphertext, readCiphertext, writeUploadSlot } from "./id-bytes";
-import { ENCRYPTION_KEY_REF, decryptBytes, hashIdNumber } from "./id-crypto";
-import { abandonIdUpload, acknowledgeIdUpload, attachSampleId, finalizeTenantId, issuePhotoUrls, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
+import { ENCRYPTION_KEY_REF, createIdNoticeAcceptance, decryptBytes, hashIdNumber } from "./id-crypto";
+import { abandonIdUpload, acknowledgeIdUpload, attachSampleId, finalizeTenantId, issuePhotoUrls, loadFirmNoticeContact, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
 import { query, svc, tx, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -46,30 +43,19 @@ function session(userId: string, role: Session["role"], kind: Session["kind"] = 
   };
 }
 
+async function renderAcceptance(actor: Session, leaseId: string, contactId: string) {
+  const firm = await loadFirmNoticeContact(actor);
+  return createIdNoticeAcceptance({ userId: actor.userId, orgId: actor.orgId, leaseId, contactId },
+    { firmName: firm.name, firmContact: firm.contact, fullNoticeUrl: ID_NOTICE_PATH });
+}
+
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 
 test.before(async () => {
   clone = await cloneTestDatabase();
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-  const databaseUrl = clone.url;
-  for (const file of [
-    "20261029130000_id_no_direct_mutate.sql",
-    "20261029140000_id_consent_shown_version.sql",
-    "20261029150000_id_watermark_copy.sql",
-    "20261029160000_lease_close_end_date.sql",
-  ]) {
-    execFileSync("psql", [databaseUrl, "-v", "ON_ERROR_STOP=1", "-f", path.join(root, "supabase/migrations", file)], {
-      stdio: "pipe",
-    });
-  }
-  const acknowledgementTable = await query<{ present: boolean }>(
-    `SELECT to_regclass('public.id_upload_acknowledgements') IS NOT NULL AS present`,
-  );
-  if (!acknowledgementTable.rows[0].present) {
-    execFileSync("psql", [databaseUrl, "-v", "ON_ERROR_STOP=1", "-f",
-      path.join(root, "supabase/migrations/20261231203000_id_photo_consent_audit.sql")], { stdio: "pipe" });
-  }
+  // F02/F03, F06/F07, F09 and F25 run together. Replaying the October
+  // migrations here would overwrite the current photo gate and purge clock.
   await resetAndSeed();
   await query(
     `INSERT INTO platform_settings (key, value) VALUES ('ID_PURGE_ENABLED', '"on"')
@@ -239,7 +225,7 @@ test("F03 photo authorization and delivery commit one audit event and fail close
 test("F03 Worker dropped waitUntil cannot defer photo audit or disclose on failure", async (t) => {
   const key = Symbol.for("__cloudflare-context__");
   const previous = Object.getOwnPropertyDescriptor(globalThis, key);
-  const waitUntil = t.mock.fn((_work: Promise<unknown>) => {});
+  const waitUntil = t.mock.fn(() => {});
   Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: { ctx: { waitUntil } } });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, key, previous);
@@ -353,12 +339,19 @@ test("identity photos stay private, masked, audited, and are purged only after t
   assert.equal(reason, "查看租客 張雅文 的身分證件照片");
   assert.equal(issued.logged, reason);
   assert.equal(issued.shots.length, 3);
-  const audit = await query<{ reason: string | null; new_row: null }>(
-    `SELECT reason, new_row FROM audit_log WHERE event_type = 'id_document_view' AND row_id = $1`,
-    [zhang.rows[0].id],
+  // F09 keeps the document reference. Resolve the subject without storing PII on the receipt.
+  const audit = await query<{ reason: string | null; new_row: unknown; linked: boolean }>(
+    `SELECT a.reason, a.new_row,
+            a.actor_user_id = $2 AND a.org_id = $3 AND EXISTS (
+              SELECT 1 FROM identity_documents d JOIN contacts c ON c.id = d.contact_id AND c.org_id = d.org_id
+               WHERE d.org_id = a.org_id AND d.id::text = a.row_id AND c.user_id = $4
+            ) AS linked
+       FROM audit_log a WHERE a.event_type = 'id_document_view' AND a.row_id = $1`,
+    [zhang.rows[0].id, USERS.manager, ORG_ID, USERS.tenant],
   );
   assert.ok(audit.rows.length >= 1);
   assert.ok(audit.rows.every((row) => row.reason === null && row.new_row === null));
+  assert.ok(audit.rows.some((row) => row.linked));
   await issuePhotoUrls(session(USERS.tenant, null, "tenant"), zhang.rows[0].id);
   await assert.rejects(
     () => issuePhotoUrls(session(USERS.tenant2, null, "tenant"), zhang.rows[0].id),
@@ -389,6 +382,7 @@ test("identity photos stay private, masked, audited, and are purged only after t
   await reviewIdCheck(manager, documentId, "returned", "反光看不清");
   const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
   await acknowledgeIdUpload(tenant, { leaseId: wang.lease_id, consent: true, noticeSha: ID_NOTICE_SHA256 });
+  const acceptance = await renderAcceptance(tenant, wang.lease_id, wang.contact_id);
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
   await assert.rejects(
     () =>
@@ -396,6 +390,7 @@ test("identity photos stay private, masked, audited, and are purged only after t
         tenant,
         {
           leaseId: wang.lease_id,
+          ...acceptance,
           docType: "tw_national_id",
           number: "A123456789",
           consent: true,
@@ -412,6 +407,7 @@ test("identity photos stay private, masked, audited, and are purged only after t
     () =>
       finalizeTenantId(tenant, {
         leaseId: wang.lease_id,
+        ...acceptance,
         docType: "tw_national_id",
         number: "A123456789",
         consent: true,
@@ -430,12 +426,14 @@ test("identity photos stay private, masked, audited, and are purged only after t
   }
   await finalizeTenantId(tenant, {
     leaseId: wang.lease_id,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,
   });
   await finalizeTenantId(tenant, {
     leaseId: wang.lease_id,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,
@@ -649,6 +647,15 @@ test("identity photos stay private, masked, audited, and are purged only after t
     `SELECT (current_date - 400 + id_document_keep_days())::text AS due`,
   );
   assert.equal(due.rows[0].delete_after, expectedDue.rows[0].due);
+  // F07: an ended, signed lease cannot lose its last origin on a new revision.
+  await assert.rejects(
+    query("UPDATE leases SET end_date = NULL, terminated_on = NULL WHERE id = $1", [wang.lease_id]),
+    { code: "23514" },
+  );
+  const unchanged = await query<{ due: string }>(
+    "SELECT delete_after::text AS due FROM identity_documents WHERE id = $1", [documentId],
+  );
+  assert.equal(unchanged.rows[0].due, expectedDue.rows[0].due);
   const removed = await purgeDueIdDocuments();
   assert.ok(removed >= 1);
   const purged = await query<{ deleted_at: Date | null; storage_path: string }>(
@@ -1403,6 +1410,7 @@ test("a failed finalize deletes staged ciphertext and leaves the saved document"
     () =>
       finalizeTenantId(tenant, {
         leaseId,
+        noticeSha: "", fullTextSha: "", uploadTextSha: "", noticeBinding: "",
         docType: "tw_national_id",
         number: "A123456789",
         consent: true,
@@ -1488,6 +1496,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
     contact.rows[0].id,
   ]);
   const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
+  const acceptance = await renderAcceptance(tenant, leaseId, contact.rows[0].id);
   const failedId = randomUUID();
   await svc(USERS.tenant2, async (client) => {
     for (const slot of ["front", "back", "selfie"] as const) {
@@ -1507,6 +1516,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
     () =>
       finalizeTenantId(tenant, {
         leaseId,
+        ...acceptance,
         docType: "tw_national_id",
         number: "not-an-id",
         consent: true,
@@ -1526,6 +1536,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
   }
   await finalizeTenantId(tenant, {
     leaseId,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,
@@ -1540,6 +1551,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
   }
   await finalizeTenantId(tenant, {
     leaseId,
+    ...acceptance,
     docType: "tw_national_id",
     number: "A123456789",
     consent: true,
@@ -1847,12 +1859,13 @@ test("F06 replaces legacy photos on an unsigned active lease through both accept
     });
     if (writer === "tenant") {
       const tenant = session(USERS.tenant2, null, "tenant");
+      const acceptance = await renderAcceptance(tenant, leaseId, contactId);
       // F02 (la-idphoto): a tenant upload needs a current acknowledgement for this lease.
-      await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
+      await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: acceptance.noticeSha });
       for (const slot of ["front", "selfie"] as const) {
         await storeIdPhoto(tenant, { leaseId, slot, ...markedPhoto() });
       }
-      await finalizeTenantId(tenant, { leaseId, docType: "passport", number: "AB12CD7", consent: true });
+      await finalizeTenantId(tenant, { ...acceptance, leaseId, docType: "passport", number: "AB12CD7", consent: true });
     }
     await asService(async (client) => {
       const after = (await client.query(`SELECT NOT retention_legacy_row AS replaced,

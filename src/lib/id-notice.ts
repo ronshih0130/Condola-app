@@ -29,6 +29,13 @@ export type NoticeVars = {
   fullNoticeUrl: string;
 };
 
+export type IdNoticeAcceptance = {
+  noticeSha: string;
+  fullTextSha: string;
+  uploadTextSha: string;
+  noticeBinding: string;
+};
+
 /** Replace the three allowed placeholders and leave every other character alone. */
 export function applyNoticePlaceholders(source: string, vars: NoticeVars) {
   return source.split(FIRM_NAME).join(vars.firmName).split(FIRM_CONTACT).join(vars.firmContact).split(FULL_LINK).join(vars.fullNoticeUrl);

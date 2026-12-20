@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231215000_f25_id_consent_row.sql": {
+    addOnly: false,
+    reason: "F25 / TEN-02: append-only ID-upload consent evidence with ADR-112 scoped reader and validated service-only append. Evidence survives photo purge; no evidence disposal, backfill or flag activation.",
+  },
   "supabase/migrations/20261231214000_f21_audited_account_read.sql": {
     addOnly: false,
     reason: "Legal audit F21 builds on J2's disclosure audit. Pins gateway bodies, centralizes account projections, bounds and repairs cached suffixes with a verified display limit, retires the historical reader and enforces effective settings permission. No flag activation or outbound.",

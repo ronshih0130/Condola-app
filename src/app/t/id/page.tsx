@@ -5,6 +5,7 @@ import { makeT } from "@/i18n";
 import { checkboxLabel, ID_NOTICE_PATH, ID_NOTICE_SHA256, shortNotice } from "@/lib/id-notice";
 import { selectedLease } from "@/lib/tenant-lease";
 import { demoModeEnabled } from "@/server/demo";
+import { createIdNoticeAcceptance } from "@/server/id-crypto";
 import { issuePhotoUrls, loadFirmNoticeContact, loadLeaseIdCheck } from "@/server/id-docs";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,9 @@ export default async function TenantIdPage({ searchParams }: { searchParams: Pro
   const locked = check.status === "pending_review" || check.status === "checked";
   const photos = locked && check.documentId ? (await issuePhotoUrls(session, check.documentId)).shots : [];
   const noticeVars = { firmName: firm.name || check.firmName, firmContact: firm.contact, fullNoticeUrl: ID_NOTICE_PATH };
+  const noticeAcceptance = await createIdNoticeAcceptance({
+    userId: session.userId, orgId: session.orgId, contactId: check.contactId, leaseId: lease.lease_id,
+  }, noticeVars);
   return (
     <>
       <ErrorBanner t={t} error={query.error} />
@@ -34,6 +38,7 @@ export default async function TenantIdPage({ searchParams }: { searchParams: Pro
         compress={demoModeEnabled() && query.compress === "1"}
         sent={query.sent === "1"}
         notice={shortNotice(noticeVars)}
+        noticeAcceptance={noticeAcceptance}
         agreeLabel={checkboxLabel()}
         noticeUrl={ID_NOTICE_PATH}
         noticeSha={ID_NOTICE_SHA256}

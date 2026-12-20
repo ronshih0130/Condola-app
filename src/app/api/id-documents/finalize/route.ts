@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   if (!session) return NextResponse.json({ error: "errors.forbidden" }, { status: 401 });
   const blocked = await requireCurrentConsent(session, "api");
   if (blocked) return blocked;
-  let body: { leaseId?: unknown; docType?: unknown; number?: unknown; consent?: unknown; noticeSha?: unknown; action?: unknown };
+  let body: { action?: unknown; leaseId?: unknown; docType?: unknown; number?: unknown; consent?: unknown; noticeSha?: unknown; fullTextSha?: unknown; uploadTextSha?: unknown; noticeBinding?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch (error) {
@@ -42,12 +42,16 @@ export async function POST(request: Request) {
       docType: asText(body.docType),
       number: asText(body.number),
       consent: body.consent === true,
+      noticeSha: asText(body.noticeSha),
+      fullTextSha: asText(body.fullTextSha),
+      uploadTextSha: asText(body.uploadTextSha),
+      noticeBinding: asText(body.noticeBinding),
     });
     return NextResponse.json({ ok: true });
   } catch (error) {
     const key = error instanceof FlowError ? error.key : "errors.generic";
     if (!(error instanceof FlowError)) logServerError("finalizeIdRoute", error);
-    const status = key === "errors.forbidden" ? 403 : key === "errors.notFound" ? 404 : 400;
+    const status = key === "errors.forbidden" ? 403 : key === "errors.notFound" ? 404 : key === "errors.idNoticeStale" ? 409 : 400;
     return NextResponse.json({ error: key }, { status });
   }
 }
