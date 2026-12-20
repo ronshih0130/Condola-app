@@ -70,6 +70,25 @@ test("data requests: one trackable request per kind; replay and conflicts", asyn
     assert.equal((await db.query(`SELECT has_table_privilege($1,'app.b020_data_requests','SELECT,INSERT,UPDATE,DELETE') a`, [role])).rows[0].a, false);
 });
 
+test("submitting a deletion request leaves the user and their consent intact", async () => {
+  await flag(true);
+  const { user } = await tenant();
+  const consent = await db.query<{ event: { id: string } }>(`
+    INSERT INTO public.consents AS c (user_id, accepted_at, terms_version, privacy_version, source)
+    VALUES ($1, now(), 'terms-v1', 'privacy-v1', 'signup') RETURNING to_jsonb(c) AS event`, [user]);
+  const request = await as(user, () => db.query<{ id: string }>(
+    "SELECT app.b020_submit_data_request($1, $2, 'deletion') AS id", [ORG_ID, randomUUID()],
+  ));
+  const status = await as(user, () => db.query(
+    "SELECT id, kind, status FROM app.b020_my_data_requests($1)", [ORG_ID],
+  ));
+  assert.deepEqual(status.rows, [{ id: request.rows[0].id, kind: "deletion", status: "submitted" }]);
+  assert.equal((await db.query("SELECT 1 FROM auth.users WHERE id = $1", [user])).rowCount, 1);
+  const retained = await db.query("SELECT to_jsonb(c) AS event FROM public.consents c WHERE c.id = $1",
+    [consent.rows[0].event.id]);
+  assert.deepEqual(retained.rows, consent.rows);
+});
+
 test("QA r1: every accepted request id stays bound (reuse included); concurrent submits yield one open row", async () => {
   await flag(true);
   const t = await tenant(), A = randomUUID(), B = randomUUID();
