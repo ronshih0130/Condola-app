@@ -28,3 +28,12 @@ test("identity digest is keyed and provider scoped; no plaintext id in the diges
   assert.notEqual(providerUserHash("provider", id, "pepper"), providerUserHash("other", id, "pepper"));
   assert.notEqual(providerUserHash("provider", id, "pepper"), providerUserHash("provider", id, "other"));
 });
+
+
+test("B137 batch locks distinct owner hashes in sorted order before applying events", () => {
+  const source = readFileSync(new URL("./webhook.ts", import.meta.url), "utf8");
+  assert.match(source, /const hashes = \[\.\.\.new Set\(hashedEvents\.flatMap[^\n]+\)\]\.sort\(\)/, "B137 owner hashes deduplicated and sorted");
+  const locks = source.indexOf("for (const hash of hashes) await c.query");
+  const events = source.indexOf("for (const { e, hash } of hashedEvents)");
+  assert.ok(locks >= 0 && events > locks, "B137 canonical locks precede original-order event application");
+});

@@ -42,6 +42,7 @@
         "ESIGN_V3_MAIL_ENABLED": "false"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
+      // Optional runtime secret LINE_RECIPIENT_ENCRYPTION_KEY: base64 32 bytes; missing/invalid closes B137.
       "secrets": {
         "required": [
           "DATABASE_URL",
@@ -88,6 +89,7 @@
         "ESIGN_V3_MAIL_ENABLED": "false"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
+      // Optional runtime secret LINE_RECIPIENT_ENCRYPTION_KEY: base64 32 bytes; missing/invalid closes B137.
       "secrets": {
         "required": [
           "DATABASE_URL",
