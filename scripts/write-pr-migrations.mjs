@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "B-038 PR 4A: replaces and validates the repair push outcome constraint to admit skipped_no_recipient, creates the restricted claim function, replaces the completion function, and revokes and grants their EXECUTE privileges for service-only access. The functions change claim, expiry, retry and Email fallback behavior, including reservation and delivery bookkeeping. No historical backfill or flag activation.",
   },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
