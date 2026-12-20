@@ -1010,47 +1010,56 @@ function isJpeg(bytes: Buffer) {
   return bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
 }
 
+type WatermarkInput = { orgId: string; documentId: string; slot: string; storagePath: string; firm: string; keyRef: string };
+
+/** Photo delivery owns this transaction. Backfill already runs inside svc(). */
+async function materializeWatermark(client: Client, input: WatermarkInput) {
+  await client.query("BEGIN");
+  try {
+    const made = await materializeWatermarkInTransaction(client, input);
+    // A handled image or storage failure returns null, possibly after a partial write.
+    await client.query(made ? "COMMIT" : "ROLLBACK");
+    return made;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
 /**
  * Build the watermarked copy when a row has none. The original is decrypted
  * only as input to the burn. A failure returns null and never the original.
  */
-async function materializeWatermark(
-  client: Client,
-  input: { orgId: string; documentId: string; slot: string; storagePath: string; firm: string; keyRef: string },
-): Promise<Buffer | null> {
+async function materializeWatermarkInTransaction(client: Client, input: WatermarkInput): Promise<Buffer | null> {
   const lockKey = `${input.documentId}:${input.slot}:wm`;
-  await client.query(`SELECT pg_advisory_lock(hashtext($1)::bigint)`, [lockKey]);
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [lockKey]);
+  const existing = await readCiphertext(client, PRIVATE_BUCKET, watermarkObjectPath(input.storagePath), "watermark");
+  if (existing) {
+    try {
+      return await decryptBytes(
+        existing,
+        { orgId: input.orgId, documentId: input.documentId, slot: watermarkSlot(input.slot) },
+        input.keyRef,
+      );
+    } catch (error) {
+      logServerError("id-watermark", error);
+      return null;
+    }
+  }
+  const original = await readCiphertext(client, PRIVATE_BUCKET, input.storagePath);
+  if (!original) return null;
+  let plain: Buffer;
   try {
-    const existing = await readCiphertext(client, PRIVATE_BUCKET, watermarkObjectPath(input.storagePath), "watermark");
-    if (existing) {
-      try {
-        return await decryptBytes(
-          existing,
-          { orgId: input.orgId, documentId: input.documentId, slot: watermarkSlot(input.slot) },
-          input.keyRef,
-        );
-      } catch (error) {
-        logServerError("id-watermark", error);
-        return null;
-      }
-    }
-    const original = await readCiphertext(client, PRIVATE_BUCKET, input.storagePath);
-    if (!original) return null;
-    let plain: Buffer;
-    try {
-      plain = await decryptBytes(original, { orgId: input.orgId, documentId: input.documentId, slot: input.slot }, input.keyRef);
-    } catch (error) {
-      logServerError("id-watermark", error);
-      return null;
-    }
-    try {
-      return await storeWatermarkedCopy(client, { ...input, plain });
-    } catch (error) {
-      logServerError("id-watermark", error);
-      return null;
-    }
-  } finally {
-    await client.query(`SELECT pg_advisory_unlock(hashtext($1)::bigint)`, [lockKey]);
+    plain = await decryptBytes(original, { orgId: input.orgId, documentId: input.documentId, slot: input.slot }, input.keyRef);
+  } catch (error) {
+    logServerError("id-watermark", error);
+    return null;
+  }
+  try {
+    return await storeWatermarkedCopy(client, { ...input, plain });
+  } catch (error) {
+    logServerError("id-watermark", error);
+    return null;
   }
 }
 
@@ -1256,7 +1265,7 @@ export async function backfillIdWatermarks(limit = 50) {
     let burned = 0;
     let failed = 0;
     for (const row of missing.rows) {
-      const made = await materializeWatermark(client, {
+      const made = await materializeWatermarkInTransaction(client, {
         orgId: row.org_id,
         documentId: row.document_id,
         slot: row.slot,

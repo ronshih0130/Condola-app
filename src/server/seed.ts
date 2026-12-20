@@ -25,7 +25,7 @@ async function wipe(client: Client) {
   const tables = await client.query<{ tablename: string }>(
     `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`,
   );
-  await client.query("SET session_replication_role = replica");
+  await client.query("SET LOCAL session_replication_role = replica");
   // These specific private tables refer to demo rows wiped below. Older schemas
   // may not have them yet; leave unrelated private application data alone.
   for (const table of ["owner_payment_reminders", "owner_statement_details", "owner_statement_offsets", "b005_firm_admission_events", "b005_firm_admissions", "b005_signup_cohorts", "b031_upload_items", "b031_upload_batches", "b027_partner_override_events", "b027_partner_overrides", "b009_row_identities", "b009_decisions"]) {
@@ -43,7 +43,7 @@ async function wipe(client: Client) {
   }
   await client.query("DELETE FROM jurisdiction_rules WHERE org_id IS NOT NULL");
   await client.query("DELETE FROM auth.users");
-  await client.query("SET session_replication_role = DEFAULT");
+  await client.query("SET LOCAL session_replication_role = DEFAULT");
 }
 
 function quoteIdent(name: string) {
