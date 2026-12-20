@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
+    addOnly: false,
+    reason: "Privacy D: creates a SECURITY DEFINER contractual lease expiry function with pinned search_path, revokes EXECUTE from PUBLIC and client roles, and grants EXECUTE only to service_role. Backfills eligible active leases to ended using known contractual provenance and departure evidence, with the existing retention trigger refreshing cached dates. No new constraints or triggers, flag changes or outbound change. Ron exact-SHA GO required.",
+  },
   "supabase/migrations/20261231182000_b038_truthful_repair_outcome.sql": {
     addOnly: false,
     reason: "B-038 PR 4A: replaces and validates the repair push outcome constraint to admit skipped_no_recipient, creates the restricted claim function, replaces the completion function, and revokes and grants their EXECUTE privileges for service-only access. The functions change claim, expiry, retry and Email fallback behavior, including reservation and delivery bookkeeping. No historical backfill or flag activation.",
