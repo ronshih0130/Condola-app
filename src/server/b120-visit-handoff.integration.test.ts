@@ -257,12 +257,15 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     [ORG_ID,appointment])).rowCount,1,"PLT55_VISIT_PROPOSED_ADMISSION");
   // Dispatch uses its own flag; the visit question remains pending while its flag is off.
   await orgFlags(ORG_ID,{line_repair_push:false});
-  expectPush(await run(),f.contact,`${labels.company}派給你一件維修：${labels.property}・廚房水龍頭漏水。`,"dispatch");
+  // Every fixture copies the same UUID-first seed category, which can vary across databases.
+  const repairLabel = (await db.query(`SELECT CASE category WHEN 'plumbing' THEN '漏水' WHEN 'electrical' THEN '電力' END AS label
+    FROM public.maintenance_tickets WHERE org_id=$1 AND id=$2`, [ORG_ID,f.ticket])).rows[0].label;
+  expectPush(await run(),f.contact,`${labels.company}派給你一件維修：${labels.property}・${repairLabel}。`,"dispatch");
   await orgFlags(ORG_ID,{line_repair_push:true});
   await db.query("UPDATE line_account_links SET notification_opt_in=false WHERE org_id=$1 AND contact_id=$2",[ORG_ID,lease.contact]);
   assert.equal((await run()).length,0,"tenant LINE opt-in is required");
   await db.query("UPDATE line_account_links SET notification_opt_in=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,lease.contact]);
-  expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「廚房水龍頭漏水」，請確認是否方便。`,"tenant visit question; other bound tenant receives nothing");
+  expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"tenant visit question; other bound tenant receives nothing");
   assert.equal((await run()).length,0,"no duplicate send");
   await db.query("BEGIN");
   try {
@@ -295,9 +298,9 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       assert.match(lines[2],/^https:\/\//);
     }
     try {
-      await expectEnPush(next.contact,`${labels.company} has assigned you a repair job: ${labels.property} · 廚房水龍頭漏水.`);
+      await expectEnPush(next.contact,`${labels.company} has assigned you a repair job: ${labels.property} · ${repairLabel}.`);
       const appointmentId=await propose(next);
-      await expectEnPush(lease.contact,`${labels.company}'s technician would like to come on ${labels.date} at ${labels.time} to handle "廚房水龍頭漏水". Please confirm whether that works for you.`);
+      await expectEnPush(lease.contact,`${labels.company}'s technician would like to come on ${labels.date} at ${labels.time} to handle "${repairLabel}". Please confirm whether that works for you.`);
       await respond(next,appointmentId,"accepted");
       await expectEnPush(next.contact,`The arrival time for ${labels.property}, ${labels.date} at ${labels.time}, is confirmed.`);
       assert.equal((await run()).length,0);
@@ -319,7 +322,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   });
   await t.test("old job shared now dispatches", async () => {
     const next=await prepare({oldDispatch:true});
-    expectPush(await run(),next.contact,`${labels.company}派給你一件維修：${labels.property}・廚房水龍頭漏水。`,"fresh sharing dispatch");
+    expectPush(await run(),next.contact,`${labels.company}派給你一件維修：${labels.property}・${repairLabel}。`,"fresh sharing dispatch");
     assert.equal((await run()).length,0);
     await retire(next);
   });
@@ -365,7 +368,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
        'case_collaboration',clock_timestamp(),'廚房水龍頭漏水',$6)`,
       [replacementJob,ORG_ID,reassigned.ticket,hashVendorToken(token),USERS.admin,replacementContact]);
     await db.query("INSERT INTO public.repair_vendor_secrets(job_id,token) VALUES($1,$2)",[replacementJob,token]);
-    expectPush(await run(),replacementContact,`${labels.company}派給你一件維修：${labels.property}・廚房水龍頭漏水。`,"newly assigned vendor gets its own dispatch");
+    expectPush(await run(),replacementContact,`${labels.company}派給你一件維修：${labels.property}・${repairLabel}。`,"newly assigned vendor gets its own dispatch");
     assert.equal((await run()).length,0);
     await db.query("UPDATE repair_vendor_jobs SET active=false,revoked_at=clock_timestamp() WHERE id=$1",[replacementJob]);
   });
@@ -375,7 +378,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     const failed=await run("https://example.invalid","timeout");
     assert.equal(failed.length,1);
     const retried=await run();
-    expectPush(retried,next.contact,`${labels.company}派給你一件維修：${labels.property}・廚房水龍頭漏水。`,"eventual dispatch");
+    expectPush(retried,next.contact,`${labels.company}派給你一件維修：${labels.property}・${repairLabel}。`,"eventual dispatch");
     assert.ok(failed[0].method==="push" && retried[0].method==="push");
     assert.equal(retried[0].request.headers["X-Line-Retry-Key"],failed[0].request.headers["X-Line-Retry-Key"]);
     assert.equal((await run()).length,0,"no third attempt after successful retry");
@@ -403,7 +406,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     const calls=await run();
     assert.equal(calls.length,1);
     const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
-    expectPush(calls,lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「廚房水龍頭漏水」，請確認是否方便。`,"latest proposal only");
+    expectPush(calls,lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「${repairLabel}」，請確認是否方便。`,"latest proposal only");
     await respond(next,second,"accepted");
     await respond(next,second,"change_requested");
     assert.equal((await run()).length,0);
@@ -438,7 +441,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     await propose(next);
     await db.query("UPDATE leases SET status='ended' WHERE id=$1",[lease.id]);
     const replacement=await replaceLease(lease.contact);
-    expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「廚房水龍頭漏水」，請確認是否方便。`,"reporter on current lease");
+    expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter on current lease");
     assert.equal((await run()).length,0);
     await retire(next);
     await db.query("UPDATE leases SET status='ended' WHERE id=$1",[replacement]);
@@ -502,7 +505,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       assert.equal((await run()).length,0,"newer lease alone excludes both recipients");
       await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')",
         [ORG_ID,replacement,lease.contact]);
-      expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「廚房水龍頭漏水」，請確認是否方便。`,"reporter included on the newer overlapping lease");
+      expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter included on the newer overlapping lease");
       assert.equal((await run()).length,0,"no duplicate send");
     } finally {
       // The overlap is the final fixture; the cloned database is cleaned up in test.after.

@@ -437,7 +437,28 @@ test('PLT-55 B1/S4: above-threshold repair approval reaches exactly one Email, c
  const source=await approvalFixture();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
  assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/6,000/);
+ assert.match(email.captures[0].message!.text,/・其他的估價 NT\$6,000/);
+ assert.doesNotMatch(email.captures[0].message!.text,/Synthetic approval/);
  assert.equal(new URL(email.captures[0].message!.path,'https://example.invalid').searchParams.get('version'),source.version);
+});
+
+test('F15 cancellation persists the free-text reason and is terminal for Email',async()=>{
+ await approvalFixture();await run(false);
+ const claim=await svc(null,async c=>{
+  await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.b120_env_v2','true',true)",[ORG_ID]);
+  const claims=(await c.query("SELECT * FROM app.b028_delivery_claim($1,'email',100,120)",[ORG_ID])).rows;
+  return claims.find(row=>row.source_kind==='b120_handoff');
+ });assert.ok(claim);
+ assert.ok((await db.query("SELECT app.b120_email_start($1,$2,$3,true) x",[ORG_ID,claim.attempt_id,claim.token])).rows[0].x);
+ await svc(null,async c=>{
+  await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+  await c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)",[ORG_ID,claim.attempt_id,claim.token,'f15_free_text_withheld']);
+ });
+ const email=createCaptureAdapter('email');
+ await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.filter(c=>c.attemptId===claim.attempt_id).length,0);
+ assert.deepEqual((await db.query("SELECT status,failure_code,attempt FROM app.b028_delivery_attempts WHERE id=$1",[claim.attempt_id])).rows[0],
+  {status:'failed',failure_code:'f15_free_text_withheld',attempt:claim.attempt});
 });
 
 test('PLT-55 AC5: EN repair approval without LINE reaches the owner bell only',async()=>{
