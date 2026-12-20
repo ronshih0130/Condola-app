@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "Privacy J2 / TEN-06: adds nullable bank code and name audit columns with CHECK constraints and a private SECURITY DEFINER insert trigger that snapshots scoped bank metadata while suppressing full account digits. Adds a private MGT-176 implementation with EXECUTE revoked from public and API roles, and replaces the existing MGT-176 and payee gateways to require an atomic audit event for full tenant account disclosure and correlate delegated reads to one attempt. Historical audit metadata remains NULL without backfill; no flag activation or outbound change.",
   },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
