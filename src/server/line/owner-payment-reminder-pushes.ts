@@ -2,6 +2,7 @@ import { b120Copy } from "@/i18n/b120-handoff";
 import { ownerPaymentReminderCopy } from "@/i18n/lanes/owner-payment-reminders";
 import { isUuid } from "../repair-rules";
 import { svc } from "../db";
+import { FlowError } from "../errors";
 import type { Client } from "pg";
 import { portalInviteOrigin } from "../portal-invite";
 import { readLineConfig, type LineEnv } from "./config";
@@ -120,7 +121,7 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         // An edit can move the payment pointer between discovery and claim.
         // Roll back that claim so cron can still pick up the successor.
         if ("reportId" in source && (candidate.stage_id !== id || candidate.stage !== "reported"
-            || candidate.payment_id !== source.reportId)) throw new Error("owner_payment_reminder_target_changed");
+            || candidate.payment_id !== source.reportId)) throw new FlowError("owner_payment_reminder_target_changed");
         // The persisted 3A stage determines the candidate, never a caller or a
         // copy key. F14 admits both stages for the owner persona.
         const eventKind = candidate.stage === "reported" ? "owner_receipt_confirmation_requested"
@@ -225,7 +226,8 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       } else {
         await close("unknown", "unknown");
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof FlowError && error.key === "owner_payment_reminder_target_changed") return;
       // Retry only the known settlement once, never transport. An exception
       // before any push or known refusal is a definite pre-send failure.
       // If settlement is still unavailable, keep the durable claim.

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { inspect } from "node:util";
 import { submitScreenshotReport } from "../b086-screenshots";
 import { Client } from "pg";
 import { linePushRunners } from "./push-runner";
@@ -95,22 +96,23 @@ test("OPR-AC5: the eight-second HTTP start window includes waitUntil scheduling 
   assert.equal(connect.mock.callCount(), 0);
 });
 
-test("OPR-AC1/5: failures and caught lane outcomes emit fixed diagnostics only", async t => {
+test("OPR-AC1/5: failures and caught lane outcomes emit sanitized diagnostics", async t => {
   const work: Promise<unknown>[] = [];
   setup(t, p => work.push(p));
   const warn = t.mock.method(console, "warn", () => {});
   const error = t.mock.method(console, "error", () => {});
   const http = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP"); });
   let failure = "lookup";
+  const privateDiagnostic = "private diagnostic 0912345678 U" + "a".repeat(32) + " " + paymentId;
   t.mock.method(Client.prototype, "connect", async () => {});
   t.mock.method(Client.prototype, "end", async () => {});
   t.mock.method(Client.prototype, "query", async (sql: string) => {
     if (!sql.includes("allowed_contact_ids")) return { rows: [] };
-    if (failure === "lookup") throw new Error("private diagnostic");
+    if (failure === "lookup") throw Object.assign(new Error(privateDiagnostic), { code: "23505", detail: privateDiagnostic });
     return { rows: [{ ids: [orgId] }] };
   });
   const lane = t.mock.method(linePushRunners, "ownerPaymentReminder", async () => {
-    if (failure === "runner") throw new Error("private diagnostic");
+    if (failure === "runner") throw new Error(privateDiagnostic);
     return { claimed: 1, results: [failure] };
   });
   for (failure of ["lookup", "runner", "retry", "unknown", "sent"]) {
@@ -120,7 +122,10 @@ test("OPR-AC1/5: failures and caught lane outcomes emit fixed diagnostics only",
   assert.equal(work.length, 5);
   assert.equal(lane.mock.callCount(), 4);
   assert.equal(http.mock.callCount(), 0);
-  assert.equal(error.mock.callCount(), 0);
+  for (const call of [...error.mock.calls, ...warn.mock.calls]) {
+    assert.doesNotMatch(inspect(call.arguments, { depth: null }),
+      /(?:\d[ .()+-]*){10}|U[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|private diagnostic/i);
+  }
   assert.deepEqual(warn.mock.calls.map(c => c.arguments), ["failed", "failed", "retry", "unknown"]
     .map(s => ["owner_payment_reminder_kick_" + s]));
 });

@@ -102,8 +102,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * non-empty array of contact UUIDs. Unset, empty or malformed (any non-UUID element) returns null, and
  * runLinePushes then refuses the whole run. Read only.
  */
-async function contactAllowlist(env: LineEnv, errorLog?: "caller"): Promise<Set<string> | null> {
-  const raw = await handoffTransaction(env, errorLog)(null, async c => (await c.query<{ ids: unknown }>(
+async function contactAllowlist(env: LineEnv): Promise<Set<string> | null> {
+  const raw = await handoffTransaction(env)(null, async c => (await c.query<{ ids: unknown }>(
     "SELECT f.value->'allowed_contact_ids' AS ids FROM public.platform_settings f WHERE f.key='line_push'")).rows[0]?.ids);
   if (!Array.isArray(raw) || raw.length === 0 || !raw.every(id => typeof id === "string" && UUID.test(id))) return null;
   return new Set(raw.map(id => (id as string).toLowerCase()));
@@ -113,9 +113,9 @@ async function contactAllowlist(env: LineEnv, errorLog?: "caller"): Promise<Set<
  * Adapts the B-137 resolver to the repair (no link id) and dispatch (no contact id) lane shapes and
  * applies the contact allowlist. A contact that is not listed resolves to "no recipient".
  */
-function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<string>, errorLog?: "caller") {
+function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<string>) {
   async function lookup(orgId: string, sql: string, args: unknown[]) {
-    return handoffTransaction(env, errorLog)(null, async c => (await c.query<{ link_id: string | null; contact_id: string | null }>(
+    return handoffTransaction(env)(null, async c => (await c.query<{ link_id: string | null; contact_id: string | null }>(
       `SELECT l.link_id::text, l.contact_id::text FROM (${sql}) l`, [orgId, ...args])).rows[0]);
   }
   async function resolve(orgId: string, channelId: string, row: Awaited<ReturnType<typeof lookup>> | undefined) {
@@ -139,12 +139,12 @@ export async function runOwnerReportKick(orgId: string, reportId: string, deadli
   const env = process.env;
   const origin = ownerReportKickOrigin();
   if (!origin || !UUID.test(orgId) || !UUID.test(reportId) || !Number.isFinite(deadline) || Date.now() >= deadline) return;
-  const allowed = await contactAllowlist(env, "caller");
+  const allowed = await contactAllowlist(env);
   if (!allowed || Date.now() >= deadline || !liveLineTransportReady(env)) return;
-  const resolver = createLineRecipientResolver(env, undefined, "caller");
+  const resolver = createLineRecipientResolver(env);
   const result = await linePushRunners.ownerPaymentReminder(orgId, {
-    env, origin, reportId, deadline, transport: selectLineTransport(env, { errorLog: "caller" }),
-    resolveRecipient: laneResolvers(env, resolver, allowed, "caller").rent,
+    env, origin, reportId, deadline, transport: selectLineTransport(env),
+    resolveRecipient: laneResolvers(env, resolver, allowed).rent,
   });
   return result.results[0];
 }

@@ -328,6 +328,7 @@ test("OPR-AC1/3/5: target selection and claim share a transaction, mismatches ro
     events.length = 0;
     const result = await runOwnerPaymentReminderPushes(org, { ...options, reportId });
     assert.equal(result.claimed, 0);
+    assert.deepEqual(result.results, [], `OPR target mismatch or miss must be silent: ${scenario}`);
     assert.deepEqual(events, ["connect", "lookup", org, reportId, ...(scenario === "miss" || scenario === "expired"
       ? ["COMMIT"] : ["claim", org, "first", "ROLLBACK"])]);
   }
