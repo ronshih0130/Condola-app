@@ -92,8 +92,8 @@
     "sha256": "25a1101f5316b6d7bf3cca73ae07158dc95f71522167afca3bbcd112db530fd9"
   },
   "src/server/partner-consent.ts#partnerConsentHistory": {
-    "reason": "Own consent history only",
-    "sha256": "df532d8d0b2e5c78c7c206e8e7ef9d9ae1d270a704a46a51d7b271703737763e"
+    "reason": "Own consent history only. Privacy F12/F24: consenter shows the stored consenter_name or '—'; the profiles join (display name / email / user id fallback) is removed, so the boundary reads strictly less.",
+    "sha256": "cca969ed2b03a37bd61b517f269c3e92788064b60b63952cdbe9bb4403984e6a"
   },
   "src/server/partners.ts#requestUpgrade": {
     "reason": "Account upgrade request; action has default-deny custom guard. B-056 PR-2: with pricing_trial ON for the org the settings.plan write is skipped (request + audit only); no new authority, same admin gate.",
@@ -209,7 +209,7 @@
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "34af0fe1e8e52c8992239c501f374df8132f8f37137c5e4740af2389751a5fda"
+    "sha256": "f05c5de334e557d58949a1db256c70cac2b2f29d14406b69ea516fa90161515f"
   },
   "src/server/auth-actions.ts#actionAccept": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -284,8 +284,8 @@
     "sha256": "03347408b7e25541b4f1bfb3cb8e67504c2b3bec40cbc5d40f7379483204340d"
   },
   "src/server/partner-consent.ts#recordPartnerConsentOn": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "4efbd863fefbdc8a0957ad2194d855cdcb3e75e3ac5e97015f9edfca196f6722"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants. Privacy F24: passes the representative's submitted name through to the insert (same checked/authority/staff/live-org and admin gates; no profile write).",
+    "sha256": "0798a1864be139bfa55f71b797fb71741fc5ac226beb2f331b3225fd10ac101a"
   },
   "src/app/m/admin/page.tsx#PlatformAdminPage": {
     "reason": "Platform administrator identity, independent of member role; exact existing platform gate required. B-045 C2 apply queue and 入帳日 render only after that same gate; no member-role authority and no outbound.",

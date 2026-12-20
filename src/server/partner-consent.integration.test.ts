@@ -13,6 +13,7 @@ import { partnerTestRuntime } from "./partner-consent-test-fixture";
 import { createFirm } from "./signup";
 import type { Session } from "./types";
 import { FlowError } from "./errors";
+import { asApiRole } from "./esign/line-source-guard.test";
 
 const migration = readFileSync(new URL("../../supabase/migrations/20261030151300_partner_agreement_consents.sql", import.meta.url), "utf8");
 const attestationMigration = readFileSync(new URL("../../supabase/migrations/20261030151301_partner_consent_attestation.sql", import.meta.url), "utf8");
@@ -35,10 +36,14 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
   await withClient(async (client) => {
     await client.query("BEGIN");
     try {
+      // Keep the historical replay isolated from the current schema checks.
+      await client.query("SAVEPOINT historical_partner_migrations");
       await client.query(migration);
       await client.query(migration);
       await client.query(attestationMigration);
       await client.query(attestationMigration);
+      await client.query("ROLLBACK TO SAVEPOINT historical_partner_migrations");
+      await client.query("RELEASE SAVEPOINT historical_partner_migrations");
       const own = randomUUID();
       const otherUser = randomUUID();
       const ownOrg = randomUUID();
@@ -57,6 +62,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
         [ownOrg, own, otherOrg, otherUser],
       );
       await client.query("INSERT INTO profiles (id, display_name, email) VALUES ($1, 'Signer', $2)", [own, own + "@partner.example.com"]);
+      await client.query("INSERT INTO profiles (id, display_name, email) VALUES ($1, 'Other Signer', $2)", [otherUser, otherUser + "@partner.example.com"]);
       const docs = (await import("./partner-consent")).verifiedPartnerDocuments;
       const selected = (await docs("en", runtime))!;
       await insertPartnerDocumentsOn(client, ownOrg, own, selected, { ip: "203.0.113.7", ua: "x".repeat(700) });
@@ -101,7 +107,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       async function asRole<T>(role: "authenticated" | "service_role" | "anon", run: (db: Client) => Promise<T>) {
         await client.query("SAVEPOINT partner_role");
         try {
-          await client.query("SET LOCAL ROLE " + role);
+          await asApiRole(client, role);
           await client.query("SELECT set_config('request.jwt.claim.sub', $1, true)", [own]);
           await client.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: own, role })]);
           await client.query("SELECT set_config('app.active_org_id', $1, true), set_config('app.env', 'live', true)", [ownOrg]);
@@ -164,8 +170,6 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
   await withClient(async (client) => {
     const execute = client.query.bind(client);
     await execute("BEGIN");
-    await execute(migration);
-    await execute(attestationMigration);
 
     // Production helpers open their own clients and transactions. Keep their
     // real SQL on this connection, using savepoints for their transaction
@@ -180,7 +184,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
         case "BEGIN":
           return execute("SAVEPOINT partner_signup_operation");
         case "COMMIT":
-          // A real COMMIT ends SET LOCAL ROLE. Restore that boundary while
+          // A real COMMIT ends the transaction-local role. Restore that boundary while
           // keeping successful writes inside the rollback-owned transaction.
           await execute("RESET ROLE");
           return execute("RELEASE SAVEPOINT partner_signup_operation");
@@ -282,7 +286,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
           [created.orgId, person.id, status]);
         if (status !== "active") {
           await assert.rejects(svc(person.id, (client) =>
-            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, runtime)));
+            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
           assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 2);
         }
       }
@@ -290,7 +294,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
       // connection requires serial transactions; this is not a concurrency check.
       for (let attempt = 0; attempt < 2; attempt++) {
         await svc(person.id, (client) =>
-          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, runtime));
+          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, "Signer", runtime));
       }
       assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 2);
 
@@ -300,13 +304,28 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
       await query("UPDATE profiles SET display_name = 'Renamed', email = 'renamed@example.com' WHERE id = $1", [person.id]);
       const renamedHistory = await partnerConsentHistory({ ...current, partnerConsent: state });
       assert.ok(renamedHistory.every((row) => row.consenter === "Signer"));
+      // Simulate legacy evidence that predates the consenter-name constraint.
+      // The outer rollback owns the fixture and restores the schema.
+      await execute("SAVEPOINT legacy_partner_name");
+      try {
+        await execute("ALTER TABLE public.partner_agreement_consents DROP CONSTRAINT partner_consents_consenter_name_check");
+        await execute("ALTER TABLE public.partner_agreement_consents DISABLE TRIGGER partner_agreement_consents_append_only");
+        await execute("UPDATE public.partner_agreement_consents SET consenter_name = NULL WHERE company_id = $1 AND doc_type = 'privacy'", [created.orgId]);
+        const legacyHistory = await partnerConsentHistory({ ...current, partnerConsent: state });
+        assert.equal(legacyHistory.length, 2);
+        assert.equal(legacyHistory.find(row => row.doc_type === "privacy")?.consenter, "—");
+        assert.equal(legacyHistory.find(row => row.doc_type === "partner_agreement")?.consenter, "Signer");
+      } finally {
+        await execute("ROLLBACK TO SAVEPOINT legacy_partner_name");
+        await execute("RELEASE SAVEPOINT legacy_partner_name");
+      }
       const bump = partnerTestRuntime();
       bump.config.documents.partner_agreement.find((doc) => doc.locale === "en")!.version = "v0.2";
       assert.equal((await withClient((client) => readPartnerStateOn(client, current, bump))).required, true);
 
-      await query("UPDATE org_members SET role = 'manager', is_billing_owner = false WHERE org_id = $1 AND user_id = $2", [created.orgId, person.id]);
+      await query("UPDATE org_members SET is_billing_owner = false, role = 'manager' WHERE org_id = $1 AND user_id = $2", [created.orgId, person.id]);
       await assert.rejects(svc(person.id, (client) =>
-        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, runtime)));
+        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
       const nonAdmin = await withClient((client) => readPartnerStateOn(client, current, bump));
       assert.equal(nonAdmin.admin, false);
       assert.equal(nonAdmin.required, true);
@@ -373,7 +392,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
       `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
       [user],
     );
-    await a.query("SET LOCAL ROLE service_role");
+    await asApiRole(a, "service_role");
   }
   async function count(expected: number) {
     const rows = await observer.query(
@@ -388,7 +407,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
     }
   }
   const sign = () => recordPartnerConsentOn(
-    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, runtime,
+    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, "Concurrency Signer", runtime,
   );
   const suspend = () => b.query(
     "UPDATE org_members SET status = 'suspended' WHERE org_id = $1 AND user_id = $2",
