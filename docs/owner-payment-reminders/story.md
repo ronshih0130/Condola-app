@@ -3,6 +3,7 @@
 Owner-collector story (Ron 2026-12-18, hub DECISIONS.md lines 4215, 4221 and line-push-v1-strings.md section 3). As the owner collecting rent, I want to know when a tenant reports payment and receive a single follow-up if I have yet to confirm, so that my monthly report reflects receipt.
 
 - **OPR-AC1** Given an owner-collected rent lease, when a tenant submits a payment report through either submission path, then two logical stages are recorded atomically, one due immediately and one due 72 elapsed hours later. Management-collected reports create neither.
+- **OPR-AC1_REPORT_TIME** Given an eligible live owner-collected report with LINE gates open, when either tenant submission commits a fresh payment, then the Worker attempts just that report’s first push within the same request including `waitUntil`. It does not wait for delivery or change the report result. No kick runs on replay, edit, staff entry or rollback. If registration is unavailable or HTTP cannot start within eight seconds, leave eligible work to cron. Cron also owns retries, reconciliation and day 3.
 - **OPR-AC2** Given the original report time, when 71:59:59 has elapsed, then the follow-up is ineligible. At exactly 72 hours it is eligible. Once the follow-up is completed, no further stage exists. A stale initial stage expires at the follow-up boundary.
 - **OPR-AC3** Given an outstanding report, when it is edited through B-117, then its successor inherits the original stage identities and due times. A fresh unrelated report gets its own cycle.
 - **OPR-AC4** Given owner or proxy confirmation, rejection, withdrawal, or loss of current collector eligibility, when a stage is considered for delivery, then it is suppressed. An edit must invalidate authorization for the old payment ID. Ownership is checked using the org-local date.
@@ -32,7 +33,7 @@ Approved P52 copy for 3B:
 
 ### F14 / Round 53 AC14 and OPR-AC1, AC2, AC5
 
-The first-release LINE policy applies to the private schedule too. The provisional owner events for `reported` and `day3` are `owner_receipt_confirmation_requested` and `owner_receipt_confirmation_reminder`. Both are disabled in [F14](../privacy/f14-line-allowlist.md).
+The first-release LINE policy applies to the private schedule too. The owner events for `reported` and `day3` are `owner_receipt_confirmation_requested` and `owner_receipt_confirmation_reminder`. [F14](../privacy/f14-line-allowlist.md) admits both only for the owner persona in the dedicated OPR lane. Shared LINE and Email fallback remain closed to both.
 
 Given a due stage whose owner event is denied, when the OPR worker claims it, then it records terminal `suppressed` with reason `first_release_event_denied` before reading delivery context, resolving a recipient, preparing credentials or reserving quota. Replays cannot send or trigger Email. Previously held attempts still undergo reconciliation. The delivery cases above require admission of the exact event and owner persona.
 

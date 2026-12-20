@@ -152,12 +152,12 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
 /** Default OFF. Captured mode cannot perform HTTP and does not claim delivery.
  * The scheduled runner checks the same readiness before any database access.
  */
-export function selectLineTransport(env: LineEnv = process.env, deps: Partial<Dependencies> = {}): LineTransport {
+export function selectLineTransport(env: LineEnv = process.env, deps: Partial<Dependencies> & { errorLog?: "caller" } = {}): LineTransport {
   if (!liveLineTransportReady(env)) return createCapturedLineTransport({ mode: "failed" });
   return createLiveLineTransport({
     ...deps,
     env,
     fetchImpl: deps.fetchImpl ?? globalThis.fetch.bind(globalThis),
-    resolveAccessToken: deps.resolveAccessToken ?? (channelId => resolveLineAccessToken(channelId, { env })),
+    resolveAccessToken: deps.resolveAccessToken ?? (channelId => resolveLineAccessToken(channelId, { env, errorLog: deps.errorLog })),
   });
 }

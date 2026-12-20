@@ -6,6 +6,7 @@ import { reportRowSql } from "./b3-money-month";
 import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { readRenewalPrefill } from './b071-renewal';
 import { prepareRenewalSave, recordRenewalCreated } from './b071-renewal-save';
+import { scheduleOwnerReportKick } from "./line/owner-report-kick";
 import { submitScreenshotReport } from "./b086-screenshots";
 import { REPAIR_CATEGORY_TICKET_CATEGORY } from "../lib/repair-category";
 import { parseRepairCategory } from "./b128-repair-category";
@@ -2114,6 +2115,7 @@ export async function recordPayment(
       }
       return payment.id;
     }), requireOrgScope(session));
+    scheduleOwnerReportKick(session, paymentId);
     return { paymentId, status: "submitted" as const };
   }
 

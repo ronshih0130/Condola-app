@@ -45,7 +45,7 @@ type RecipientRow = {
  * the existing secret resolver before being handed to the dispatch lanes.
  * OFF, no row, stale identity, secret failure and database failure all close. */
 export function createLineRecipientResolver(
-  env: LineEnv = process.env, resolveSecret: SecretResolver = resolveLocalLineSecret,
+  env: LineEnv = process.env, resolveSecret: SecretResolver = resolveLocalLineSecret, errorLog?: "caller",
 ): LineRecipientResolver {
   return async input => {
     if (!readLineConfig(env).platformEnabled) return null;
@@ -59,7 +59,7 @@ export function createLineRecipientResolver(
         } catch {
           throw new Error("line_recipient_unavailable");
         }
-      });
+      }, errorLog ? { errorLog } : undefined);
       if (!row || !row.login_channel_secret_ref) return null;
       const subject = await decryptRecipient(row.recipient_id, { providerId: row.line_provider_id, providerUserHash: row.provider_user_hash }, env);
       if (!subject) return null;

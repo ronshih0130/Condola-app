@@ -12,6 +12,7 @@ export { resolveLineRecipient } from "./recipient";
 import { reminderClock, type ReminderClock } from "../reminder-foundation";
 import { portalInviteOrigin } from "../portal-invite";
 import { runOwnerPaymentReminderPushes } from "./owner-payment-reminder-pushes";
+import { ownerReportKickOrigin } from "./owner-report-kick";
 import { svc } from "../db";
 
 /** Explicit null resolver for tests. */
@@ -101,8 +102,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * non-empty array of contact UUIDs. Unset, empty or malformed (any non-UUID element) returns null, and
  * runLinePushes then refuses the whole run. Read only.
  */
-async function contactAllowlist(env: LineEnv): Promise<Set<string> | null> {
-  const raw = await handoffTransaction(env)(null, async c => (await c.query<{ ids: unknown }>(
+async function contactAllowlist(env: LineEnv, errorLog?: "caller"): Promise<Set<string> | null> {
+  const raw = await handoffTransaction(env, errorLog)(null, async c => (await c.query<{ ids: unknown }>(
     "SELECT f.value->'allowed_contact_ids' AS ids FROM public.platform_settings f WHERE f.key='line_push'")).rows[0]?.ids);
   if (!Array.isArray(raw) || raw.length === 0 || !raw.every(id => typeof id === "string" && UUID.test(id))) return null;
   return new Set(raw.map(id => (id as string).toLowerCase()));
@@ -112,9 +113,9 @@ async function contactAllowlist(env: LineEnv): Promise<Set<string> | null> {
  * Adapts the B-137 resolver to the repair (no link id) and dispatch (no contact id) lane shapes and
  * applies the contact allowlist. A contact that is not listed resolves to "no recipient".
  */
-function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<string>) {
+function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<string>, errorLog?: "caller") {
   async function lookup(orgId: string, sql: string, args: unknown[]) {
-    return handoffTransaction(env)(null, async c => (await c.query<{ link_id: string | null; contact_id: string | null }>(
+    return handoffTransaction(env, errorLog)(null, async c => (await c.query<{ link_id: string | null; contact_id: string | null }>(
       `SELECT l.link_id::text, l.contact_id::text FROM (${sql}) l`, [orgId, ...args])).rows[0]);
   }
   async function resolve(orgId: string, channelId: string, row: Awaited<ReturnType<typeof lookup>> | undefined) {
@@ -131,6 +132,21 @@ function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<s
   const dispatch: DispatchRecipientResolver = async input => resolve(input.orgId, input.channelId, await lookup(input.orgId,
     "SELECT a.id AS link_id, a.contact_id FROM public.line_account_links a WHERE a.org_id=$1 AND a.id=$2", [input.linkId]));
   return { rent, repair, dispatch };
+}
+
+/** OPR-AC1_REPORT_TIME: no discovery, reconciliation or shared lanes. */
+export async function runOwnerReportKick(orgId: string, reportId: string, deadline: number) {
+  const env = process.env;
+  const origin = ownerReportKickOrigin();
+  if (!origin || !UUID.test(orgId) || !UUID.test(reportId) || !Number.isFinite(deadline) || Date.now() >= deadline) return;
+  const allowed = await contactAllowlist(env, "caller");
+  if (!allowed || Date.now() >= deadline || !liveLineTransportReady(env)) return;
+  const resolver = createLineRecipientResolver(env, undefined, "caller");
+  const result = await linePushRunners.ownerPaymentReminder(orgId, {
+    env, origin, reportId, deadline, transport: selectLineTransport(env, { errorLog: "caller" }),
+    resolveRecipient: laneResolvers(env, resolver, allowed, "caller").rent,
+  });
+  return result.results[0];
 }
 
 const counted = (statuses: string[], processed = statuses.length) => ({
