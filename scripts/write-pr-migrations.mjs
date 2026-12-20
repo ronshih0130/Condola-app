@@ -22,21 +22,13 @@ const added = {
     addOnly: false,
     reason: "PLT-55-AC1: admit tenant visit questions to existing B-120 handoff delivery.",
   },
-  "supabase/migrations/20261231196000_b120_pending_line.sql": {
-    addOnly: false,
-    reason: "Gate 4B MED2: private RLS continuation and service-only scoped LINE discovery; no delivery mutations or legacy gateway changes.",
-  },
-  "supabase/migrations/20261231180000_b137_line_recipient.sql": {
-    addOnly: false,
-    reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
-  },
   "supabase/migrations/20261231200000_payment_rejected_line.sql": {
     addOnly: false,
     reason: "TEN-53 / PLT-55: extends existing B120 result delivery and kind constraint for staff rejection; no flag activation or backfill.",
   },
-  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+  "supabase/migrations/20261231196000_b120_pending_line.sql": {
     addOnly: false,
-    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+    reason: "Gate 4B MED2: private RLS continuation and service-only scoped LINE discovery; no delivery mutations or legacy gateway changes.",
   },
   "supabase/migrations/20261231188000_notify_switch_gates.sql": {
     addOnly: false,
@@ -45,6 +37,14 @@ const added = {
   "supabase/migrations/20261231187000_notify_switch_prefs.sql": {
     addOnly: false,
     reason: "PLT-55-AC8/9/11/13: service-only self preference gateways and private identity resolver, exact contact mapping and transactional audit. No table, flag activation or sender changes.",
+  },
+  "supabase/migrations/20261231180000_b137_line_recipient.sql": {
+    addOnly: false,
+    reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
+  },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
   },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
