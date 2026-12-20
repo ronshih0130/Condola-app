@@ -19,7 +19,10 @@ import { tenantShellContext, tenantShellCurrent } from "../components/v3/tenant/
 import { homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantHomeView, type TenantHomeView } from "./b090-tenant-home";
 import { tenantPayState } from "./b090-tenant-pay-rules";
+import * as leaseDue from "./tenant-lease-due";
 import type { tenantHomeRead } from "./b090-tenant-home-reader";
+import type { tenantLeaseMoney } from "./queries";
+import type { Client } from "pg";
 import type { Session } from "./types";
 import type { TenantShellView } from "./b090-tenant-shell";
 
@@ -126,13 +129,12 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
     { enabled: false, reReport: true, canReport: true, pending: "0", expected: false },
   ];
   for (const scenario of scenarios) {
-    const calls: unknown[] = [], statements: string[] = [];
+    const calls: unknown[] = [], statements: string[] = [], dueCalls: unknown[] = [];
     const query = async (sql: string) => {
       statements.push(sql);
       if (sql.includes("platform_settings")) return { rows: [{ flags: { tenant_payment_history: scenario.enabled }, global: { enabled: true, allowed_org_ids: [orgId] } }] };
       if (sql.includes("FROM public.leases")) return { rows: [{ status: "active", currency: "TWD", timezone: "Asia/Taipei", consent: {} }] };
       if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
-      if (sql.includes("FROM public.payments")) return { rows: [{ sum: scenario.pending }] };
       throw new Error("Unexpected home query");
     };
     const read = compile(source("src/server/b090-tenant-home-reader.ts"), {
@@ -145,6 +147,13 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       "./tenant-payment-history-rules": requireHere("./tenant-payment-history-rules"),
       "./b090-tenant-home-rules": requireHere("./b090-tenant-home-rules"),
       "./b090-tenant-pay-rules": requireHere("./b090-tenant-pay-rules"),
+      "./tenant-lease-due": {
+        billWithLeaseDue: leaseDue.billWithLeaseDue,
+        readTenantLeaseDue: async (_client: unknown, org: string, lease: string) => {
+          dueCalls.push([org, lease]);
+          return { balanceMinor: 100, pendingMinor: Number(scenario.pending), canReReport: scenario.reReport };
+        },
+      },
       "./tenant-payment-history": {
         tenantHistorySessionValid: () => true, TENANT_HISTORY_CONTEXT_SQL: "ctx", TENANT_HISTORY_PARTY_SQL: "party",
         tenantPaymentHistory: async (...args: unknown[]) => {
@@ -158,13 +167,50 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       assert.deepEqual(result, { state: "off" });
       assert.equal(statements.length, 1);
       assert.deepEqual(calls, []);
+      assert.deepEqual(dueCalls, []);
     } else {
       assert.equal(result.state, "ready");
+      // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
       assert.equal(result.state === "ready" && result.redo, scenario.expected);
+      assert.deepEqual(dueCalls, [[orgId, leaseId]]);
+      assert.equal(result.state === "ready" && result.facts.pendingMinor, Number(scenario.pending));
       assert.deepEqual(calls, [[session, leaseId, { view: "current", turn: true }]]);
       assert.doesNotMatch(JSON.stringify(result), /private reason/);
     }
   }
+});
+
+test("F20: a currency mismatch hides invoice money but keeps admitted legacy lease details", async () => {
+  const orgId = "11111111-1111-4111-8111-111111111111", leaseId = "22222222-2222-4222-8222-222222222222";
+  const session = { orgId, userId: "u", kind: "tenant" } as Session;
+  const lease = { id: leaseId, currency: "TWD", rent: "100", deposit: "200", status: "active" };
+  // The aggregate returns no rows if any invoice currency conflicts, including an RLS-hidden invoice.
+  const client = { query: async (sql: string, args: unknown[]) => {
+    assert.match(sql, /FROM app\.f20_lease_due\(/);
+    assert.deepEqual(args, [orgId, leaseId]);
+    return { rows: [] };
+  } };
+  const scope = {
+    guardEffectiveSession: async (s: Session) => s,
+    withEffectiveReadAuthority: async (_c: unknown, _s: Session, _p: unknown, read: () => unknown) => read(),
+  };
+  const read = compile(source("src/server/queries.ts"), {
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./statement-current": {}, "./owner-rent-payments": {},
+    "./perms": {}, "./signed-pdf-http": {}, "./list-search": requireHere("./list-search"), "./money": {}, "./errors": {},
+    "./tenant-signed-pdf-rules": {}, "./org-guard": { requireOrgScope: () => ({ orgId }) },
+    "./b017-custom-role-governance": scope, "@/server/b017-custom-role-governance": scope,
+    "./tenant-lease-due": leaseDue,
+    "./db": {
+      tx: async (_u: string, fn: (c: unknown) => unknown) => fn(client),
+      maybe: async () => lease,
+      many: async () => assert.fail("unavailable aggregate must not expose invoice details"),
+    },
+  }).tenantLeaseMoney as typeof tenantLeaseMoney;
+  assert.deepEqual(await read(session, leaseId), {
+    lease, currency: "TWD", dueMinor: 0, balance: 0, paidMinor: 0,
+    rentLines: [], depositLines: [], utilityLines: [], otherLines: [],
+  });
+  await assert.rejects(leaseDue.readTenantLeaseDue(client as unknown as Client, orgId, leaseId), /errors.generic/);
 });
 
 test("TEN-54-AC1: facts come from the property's own date; months follow period_start, else the due date", () => {

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231208000_f20_cotenant_privacy.sql": {
+    addOnly: false,
+    reason: "F20 / Ron 2026-12-19: narrows tenant-party, signature, payment and addressed invoice policies, and grants an authenticated lease-scoped aggregate. Existing staff and owner/vendor policies remain intact.",
+  },
   "supabase/migrations/20261231207000_f15_fixed_notification_templates.sql": {
     addOnly: false,
     reason: "F15: replace scoped outbound copy gateways with controlled repair categories; no flag or data changes.",
