@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -40,11 +42,109 @@ async function minimalEvents(db: Client, org: string, doc: string) {
   return result.rows;
 }
 
+// Disable only INSERT minimization to model pre-F09 receipts. Both UPDATE /
+// DELETE triggers stay enabled throughout, even in the privilege probes.
+async function historicalReceipts(db: Client, org: string, doc: string) {
+  await db.query("ALTER TABLE audit_log DISABLE TRIGGER f09_id_audit_insert");
+  const { rows } = await db.query(`INSERT INTO audit_log
+    (org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,reason,new_row)
+    SELECT $1::uuid,$2::uuid,'app','identity_documents',$3::text,'insert',event_type,'staff_view',
+      jsonb_build_object('documentId',$3::text,'slot','front')
+    FROM unnest(ARRAY['id_document_view','id_document_download']) AS events(event_type)
+    RETURNING id, event_type, actor_user_id, actor_role, action, occurred_at::text`, [org, USERS.admin, doc]);
+  await db.query("ALTER TABLE audit_log ENABLE TRIGGER f09_id_audit_insert");
+  assert.equal(rows.length, 2);
+  return rows;
+}
+
+async function expectDenied(db: Client, sql: string, id: string, code = "55000") {
+  await db.query("SAVEPOINT denied");
+  await assert.rejects(db.query(sql, [id]), { code });
+  await db.query("ROLLBACK TO SAVEPOINT denied");
+  await db.query("RELEASE SAVEPOINT denied");
+}
+
+const canonicalUpdate = "UPDATE public.audit_log SET new_row=NULL, reason=NULL WHERE id=$1";
+const removeReceipt = "DELETE FROM public.audit_log WHERE id=$1";
+
+test("F03/F09 direct writes and forged minimization markers cannot change a receipt", async () => {
+  await fixture(async (db, org, _contact, doc) => {
+    const receipts = await historicalReceipts(db, org, doc);
+    const id = receipts[0].id;
+    // The real authenticated ACL denies writes before PostgreSQL reaches F03.
+    await asApiRole(db, "authenticated");
+    for (const sql of [canonicalUpdate, removeReceipt]) await expectDenied(db, sql, id, "42501");
+    await db.query("RESET ROLE");
+
+    // Transactional fixture only. Give authenticated enough access to exercise
+    // the row trigger on these rows. The fixture rolls back the ACL and policy.
+    await db.query("SELECT set_config('app.f09_fixture_ids', $1, true)", [receipts.map(row => row.id)]);
+    await db.query("GRANT UPDATE (new_row, reason), DELETE ON public.audit_log TO authenticated");
+    await db.query(`CREATE POLICY f09_test_receipts ON public.audit_log FOR ALL TO authenticated
+      USING (id = ANY(current_setting('app.f09_fixture_ids')::bigint[]))`);
+    for (const role of ["service_role", "authenticated"] as const) {
+      await asApiRole(db, role);
+      for (const receipt of receipts) {
+        await expectDenied(db, canonicalUpdate, receipt.id);
+        await expectDenied(db, removeReceipt, receipt.id);
+      }
+      await expectDenied(db, `INSERT INTO app.f09_audit_minimizations(tx_id,audit_id)
+        VALUES (txid_current(),$1)`, id, "42501");
+      await db.query("SELECT set_config('app.f09_audit_minimizations', txid_current()::text, true)");
+      await expectDenied(db, canonicalUpdate, id);
+      await db.query("RESET ROLE");
+    }
+    // Even a direct owner rewrite needs a marker. With a matching marker,
+    // partial reductions, changes to retained fields and DELETE still fail.
+    await expectDenied(db, canonicalUpdate, id);
+    await db.query("INSERT INTO app.f09_audit_minimizations(tx_id,audit_id) VALUES (txid_current(),$1)", [id]);
+    await asApiRole(db, "service_role");
+    await expectDenied(db, canonicalUpdate, id);
+    await db.query("RESET ROLE");
+    await expectDenied(db, canonicalUpdate, receipts[1].id);
+    await expectDenied(db, "UPDATE audit_log SET reason=NULL WHERE id=$1", id);
+    await expectDenied(db, "UPDATE audit_log SET reason=NULL, new_row='null'::jsonb WHERE id=$1", id);
+    await expectDenied(db, "UPDATE audit_log SET reason=NULL, new_row=NULL, actor_role='other' WHERE id=$1", id);
+    await expectDenied(db, removeReceipt, id);
+  });
+});
+
+test("F09 cleanup is owner-only, preserves receipt identity and leaves no marker or no-op exception", async () => {
+  await fixture(async (db, org, _contact, doc) => {
+    const receipts = await historicalReceipts(db, org, doc);
+    for (const role of ["anon", "authenticated", "service_role"] as const) {
+      await asApiRole(db, role);
+      await expectDenied(db, "SELECT app.f09_minimize_id_audit(NULL::public.audit_log,$1)", doc, "42501");
+      await db.query("RESET ROLE");
+    }
+    // Run the actual operator statement inside the disposable fixture transaction.
+    const cleanup = readFileSync("scripts/f09-id-audit-minimize.sql", "utf8").match(/^BEGIN;([\s\S]*?)^COMMIT;/m)?.[1];
+    assert.ok(cleanup);
+    const count = await db.query(readFileSync("scripts/f09-id-audit-count.sql", "utf8"));
+    const expected = count.rows[0].events_requiring_minimization;
+    assert.ok(Number(expected) >= receipts.length);
+    assert.equal((await db.query(cleanup)).rows[0].events_minimized, expected);
+    assert.equal((await db.query(cleanup)).rows[0].events_minimized, "0");
+    await minimalEvents(db, org, doc);
+    const preserved = await db.query(`SELECT id, event_type, actor_user_id, actor_role, action, occurred_at::text
+      FROM audit_log WHERE org_id=$1 AND table_name='identity_documents' AND row_id=$2
+      AND event_type IN ('id_document_view','id_document_download') ORDER BY id`, [org, doc]);
+    assert.deepEqual(preserved.rows, receipts);
+    assert.equal((await db.query("SELECT 1 FROM app.f09_audit_minimizations")).rowCount, 0);
+    for (const { id } of receipts) {
+      await expectDenied(db, canonicalUpdate, id);
+      await expectDenied(db, "UPDATE audit_log SET reason='changed' WHERE id=$1", id);
+      await expectDenied(db, removeReceipt, id);
+    }
+  });
+});
+
 test("F09 new document changes and access events are minimized; non-ID audit is unchanged", async () => {
   await fixture(async (db, org, contact, doc) => {
     await db.query(`UPDATE identity_documents SET number_hash=$2 WHERE id=$1`, [doc, "b".repeat(64)]);
     await asApiRole(db, "service_role");
     await db.query(`SELECT id_photo_record($1,$2,$3,'download',now(),'front',$4)`, [org, doc, USERS.admin, contact]);
+    await db.query(`SELECT id_photo_record($1,$2,$3,'staff_view',now(),'front',$4)`, [org, doc, USERS.admin, contact]);
     await db.query(`INSERT INTO audit_log(org_id,actor_user_id,table_name,row_id,action,new_row)
       VALUES ($1,$2,'identity_document_access_log','123','insert',
         jsonb_build_object('document_id',$3::text,'signed_url_expires_at',now(),'id',123))`,
@@ -54,6 +154,14 @@ test("F09 new document changes and access events are minimized; non-ID audit is 
     assert.ok(events.some(row => row.action === "update"));
     assert.ok(events.some(row => row.event_type === "id_document_access"));
     assert.ok(events.some(row => row.event_type === "id_document_download" && row.actor_user_id === USERS.admin));
+    for (const type of ["id_document_view", "id_document_download"]) {
+      const receipt = events.find(row => row.event_type === type);
+      assert.ok(receipt);
+      // No rewrite, even with a matching marker: a new receipt is already minimal.
+      await db.query("INSERT INTO app.f09_audit_minimizations(tx_id,audit_id) VALUES (txid_current(),$1)", [receipt.id]);
+      await expectDenied(db, canonicalUpdate, receipt.id);
+      await expectDenied(db, removeReceipt, receipt.id);
+    }
     const nonId = await db.query(`SELECT new_row->>'display_name' AS name FROM audit_log
       WHERE org_id=$1 AND table_name='contacts' AND row_id=$2 AND action='insert'`, [org, contact]);
     assert.deepEqual(nonId.rows, [{ name: "F09 fixture" }]);
@@ -62,6 +170,8 @@ test("F09 new document changes and access events are minimized; non-ID audit is 
 
 test("F09 purge and deletion minimize historical audit payloads without deleting events", async () => {
   await fixture(async (db, org, contact, doc) => {
+    const receipts = await historicalReceipts(db, org, doc);
+    const unrelated = await historicalReceipts(db, randomUUID(), doc);
     // Transactional fixture models a pre-migration row. Only the new INSERT
     // trigger is suspended; the append-only guard stays active.
     const exists = await db.query(`SELECT 1 FROM pg_trigger WHERE tgname='f09_id_audit_insert'
@@ -90,6 +200,12 @@ test("F09 purge and deletion minimize historical audit payloads without deleting
     await db.query("SELECT * FROM purge_due_identity_documents(1000)");
     await db.query("RESET ROLE");
     const purged = await minimalEvents(db, org, doc);
+    for (const original of receipts) {
+      assert.ok(purged.some(row => row.id === original.id && row.event_type === original.event_type
+        && row.actor_user_id === USERS.admin && row.action === original.action));
+    }
+    assert.equal((await db.query(`SELECT 1 FROM audit_log WHERE id=ANY($1::bigint[])
+      AND new_row IS NOT NULL AND reason IS NOT NULL`, [unrelated.map(row => row.id)])).rowCount, 2);
     assert.ok(purged.some(row => row.id === legacy));
     assert.ok(purged.some(row => row.id === review));
     assert.ok(purged.some(row => row.id === snakeReview));
@@ -99,8 +215,10 @@ test("F09 purge and deletion minimize historical audit payloads without deleting
         AND (public.f09_minimal_id_audit(a)).row_id IS NULL`, [org]);
     assert.deepEqual(unresolved.rows, [{ id: orphan }]);
     assert.ok(purged.some(row => row.event_type === "id_document_purged"));
+    const beforeDelete = await historicalReceipts(db, org, doc);
     await db.query("DELETE FROM identity_documents WHERE id=$1", [doc]);
     const deleted = await minimalEvents(db, org, doc);
+    assert.ok(beforeDelete.every(receipt => deleted.some(row => row.id === receipt.id)));
     assert.ok(purged.every(event => deleted.some(row => row.id === event.id)));
     assert.ok(deleted.some(row => row.action === "delete"));
   });

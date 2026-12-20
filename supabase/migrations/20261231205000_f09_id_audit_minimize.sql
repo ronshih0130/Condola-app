@@ -69,9 +69,44 @@ END $$;
 CREATE TRIGGER f09_id_audit_insert BEFORE INSERT ON public.audit_log
 FOR EACH ROW EXECUTE FUNCTION public.f09_id_audit_insert();
 
--- Preserve append-only protection everywhere except the exact, irreversible
--- reduction of an ID audit row by the table owner (including the lifecycle
--- definer below). No session marker or caller-controlled bypass.
+-- F03 runs before the general append-only guard. A private row, scoped to
+-- this transaction and receipt, is visible only during the writer's UPDATE.
+-- A caller-set GUC cannot provide this evidence, even under BYPASSRLS.
+CREATE TABLE app.f09_audit_minimizations (
+  tx_id bigint NOT NULL,
+  audit_id bigint NOT NULL,
+  PRIMARY KEY (tx_id, audit_id)
+);
+ALTER TABLE app.f09_audit_minimizations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.f09_audit_minimizations FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION app.id_photo_audit_immutable() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- Check the effective role before touching private objects so ordinary
+  -- writes still receive F03's 55000. Typed equality covers every column,
+  -- including the distinction between SQL NULL and a JSON null payload.
+  IF TG_OP = 'UPDATE' AND current_user = pg_get_userbyid(
+       (SELECT relowner FROM pg_class WHERE oid = 'public.audit_log'::regclass))
+  THEN
+    IF EXISTS (SELECT 1 FROM app.f09_audit_minimizations
+               WHERE tx_id = txid_current() AND audit_id = OLD.id)
+       AND public.f09_is_id_audit(OLD)
+       AND NEW IS DISTINCT FROM OLD
+       AND NEW = public.f09_minimal_id_audit(OLD) THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+  RAISE EXCEPTION 'Immutable ID photo access audit' USING ERRCODE = '55000';
+END $$;
+REVOKE ALL ON FUNCTION app.id_photo_audit_immutable() FROM PUBLIC, anon, authenticated, service_role;
+DROP TRIGGER id_photo_audit_no_change ON public.audit_log;
+CREATE TRIGGER id_photo_audit_no_change
+BEFORE UPDATE OR DELETE ON public.audit_log FOR EACH ROW
+WHEN (OLD.event_type IN ('id_document_view', 'id_document_download'))
+EXECUTE FUNCTION app.id_photo_audit_immutable();
+
+-- All ID reductions must also pass the general audit owner / value guard.
 CREATE FUNCTION public.f09_audit_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -79,7 +114,7 @@ BEGIN
        (SELECT relowner FROM pg_class WHERE oid = 'public.audit_log'::regclass))
   THEN
     IF public.f09_is_id_audit(OLD)
-       AND to_jsonb(NEW) = to_jsonb(public.f09_minimal_id_audit(OLD)) THEN
+       AND NEW = public.f09_minimal_id_audit(OLD) THEN
       RETURN NEW;
     END IF;
   END IF;
@@ -90,6 +125,48 @@ END $$;
 DROP TRIGGER trg_audit_log_append_only ON public.audit_log;
 CREATE TRIGGER trg_audit_log_append_only BEFORE UPDATE OR DELETE ON public.audit_log
 FOR EACH ROW EXECUTE FUNCTION public.f09_audit_guard();
+
+-- Shared by the lifecycle trigger and the separately approved owner cleanup.
+-- The latter supplies NULL for the document filter. Accept only an exact
+-- snapshot of the stored event; a concurrent reduction makes this a no-op.
+CREATE FUNCTION app.f09_minimize_id_audit(p_event public.audit_log, p_document_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  minimal public.audit_log;
+  receipt boolean := p_event.event_type IN ('id_document_view', 'id_document_download');
+  changed boolean;
+BEGIN
+  IF public.f09_is_id_audit(p_event) IS NOT TRUE THEN RETURN false; END IF;
+  minimal := public.f09_minimal_id_audit(p_event);
+  IF minimal.row_id IS NULL OR p_event IS NOT DISTINCT FROM minimal
+     OR (p_document_id IS NOT NULL AND minimal.row_id <> p_document_id::text) THEN
+    RETURN false;
+  END IF;
+
+  IF receipt THEN
+    INSERT INTO app.f09_audit_minimizations(tx_id, audit_id) VALUES (txid_current(), p_event.id);
+  END IF;
+  UPDATE public.audit_log a SET
+    table_name = minimal.table_name, row_id = minimal.row_id,
+    event_type = minimal.event_type,
+    old_row = minimal.old_row, new_row = minimal.new_row,
+    changed_cols = minimal.changed_cols, reason = minimal.reason,
+    request_id = minimal.request_id, active_role = minimal.active_role,
+    context_revision = minimal.context_revision, session_id = minimal.session_id,
+    auth_method = minimal.auth_method, auth_owner_id = minimal.auth_owner_id,
+    context_targets = minimal.context_targets
+  WHERE a.id = p_event.id AND a IS NOT DISTINCT FROM p_event;
+  changed := FOUND;
+  -- On error PostgreSQL rolls back the marker with the failed statement.
+  IF receipt THEN
+    DELETE FROM app.f09_audit_minimizations WHERE tx_id = txid_current() AND audit_id = p_event.id;
+  END IF;
+  RETURN changed;
+END $$;
+-- Only the migration owner (also audit_log owner) retains EXECUTE.
+REVOKE ALL ON FUNCTION app.f09_minimize_id_audit(public.audit_log, uuid)
+FROM PUBLIC, anon, authenticated, service_role;
 
 -- Direct document rows and access-log row IDs already have
 -- audit_log_record_keyset_idx. Legacy JSON references need a narrow partial
@@ -108,7 +185,6 @@ CREATE FUNCTION public.f09_scrub_document_audit() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   candidate public.audit_log;
-  minimal public.audit_log;
 BEGIN
   -- BEFORE DELETE keeps access-log references resolvable even during cascades.
   -- Each branch seeks by document or access-log ID; only matching events
@@ -136,19 +212,7 @@ BEGIN
       AND coalesce(a.new_row->>'document_id', a.old_row->>'document_id',
         a.new_row->>'documentId', a.old_row->>'documentId') IS NULL
   LOOP
-    minimal := public.f09_minimal_id_audit(candidate);
-    IF minimal.row_id = OLD.id::text AND to_jsonb(candidate) IS DISTINCT FROM to_jsonb(minimal) THEN
-      UPDATE public.audit_log SET
-        table_name = minimal.table_name, row_id = minimal.row_id,
-        event_type = minimal.event_type,
-        old_row = minimal.old_row, new_row = minimal.new_row,
-        changed_cols = minimal.changed_cols, reason = minimal.reason,
-        request_id = minimal.request_id, active_role = minimal.active_role,
-        context_revision = minimal.context_revision, session_id = minimal.session_id,
-        auth_method = minimal.auth_method, auth_owner_id = minimal.auth_owner_id,
-        context_targets = minimal.context_targets
-      WHERE id = candidate.id;
-    END IF;
+    PERFORM app.f09_minimize_id_audit(candidate, OLD.id);
   END LOOP;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
