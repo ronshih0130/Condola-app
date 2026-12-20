@@ -1,5 +1,5 @@
 import { guardEffectiveSession } from "./b017-custom-role-governance";
-import { isOwnerPaymentPersona, ownerPaymentsEnabled, pendingReportsOn, reportPreview } from "./b062-owner-payment-context";
+import { isOwnerPaymentPersona, ownerPaymentsEnabled, pendingReportsOn, reportPreview, rejectionVersion } from "./b062-owner-payment-context";
 import { confirmPayment, rejectOwnerPayment, dbCodeOf } from "./domain";
 import { tx } from "./db";
 import { FlowError } from "./errors";
@@ -41,7 +41,7 @@ export async function ownerPendingPayments(input: Session, paymentId: string | n
         // never present an allocation preview that can be confirmed.
         let preview: ReturnType<typeof reportPreview> | null = null;
         try { preview=reportPreview(snapshot); } catch { /* changed / unallocatable */ }
-        return {id,property,amountMinor,currency,paidOn,last5,preview};
+        return {id,property,amountMinor,currency,paidOn,last5,preview, rejectionVersion: rejectionVersion(snapshot)};
       });
       return {state:"ready",rows} as const;
     }, requireOrgScope(s),{isolation:"repeatable read",readOnly:true});
@@ -55,7 +55,13 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
   if (!parsed.ok) return parsed;
   try {
     if ("version" in parsed) await (deps.confirm ?? confirmPayment)(s,parsed.paymentId,{ownerPreviewVersion:parsed.version});
-    else await (deps.reject ?? rejectOwnerPayment)(s,parsed.paymentId,parsed.reason);
+    else {
+      const witness = fields(body).rejectionVersion;
+      if (witness !== undefined) {
+        if (typeof witness !== "string" || !/^[a-f0-9]{64}$/.test(witness)) return {ok:false,reason:"changed"};
+        await (deps.reject ?? rejectOwnerPayment)(s,parsed.paymentId,parsed.reason,witness);
+      } else await (deps.reject ?? rejectOwnerPayment)(s,parsed.paymentId,parsed.reason);
+    }
     return {ok:true};
   } catch (e) {
     if (dbCodeOf(e) === "42501") return {ok:false,reason:"changed"};
@@ -65,4 +71,19 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
     }
     return {ok:false,reason:"failed"};
   }
+}
+
+export type OwnerPaymentRecord = {
+  id: string; property: string; amount_minor: string; currency: string; months: string[];
+  actor_role: string | null; actor_name: string | null; confirmed_at: string;
+};
+
+export async function ownerPaymentRecords(input: Session) {
+  const s = await guardEffectiveSession(input, null);
+  if (!isOwnerPaymentPersona(s) || !await ownerPaymentsEnabled(s)) return null;
+  try {
+    return await tx(s.userId, async c => (await c.query<OwnerPaymentRecord>(
+      "SELECT * FROM app.b062_payment_records($1,$2,$3,$4)",
+      [s.orgId,s.liveOrgId,s.environment,s.sessionId])).rows, requireOrgScope(s), {readOnly:true});
+  } catch { return null; }
 }

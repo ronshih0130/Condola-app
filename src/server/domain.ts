@@ -1,4 +1,4 @@
-import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPreview, ownerPaymentsEnabled } from "./b062-owner-payment-context";
+import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPreview, rejectionVersion, ownerPaymentsEnabled } from "./b062-owner-payment-context";
 import { planPaymentAllocation, type AllocationInvoice, type PaymentAllocation } from "./payment-allocation";
 import { lockRepairAssignment } from "./b073-offboarding";
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
@@ -2418,7 +2418,7 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
 
 /** OWN-38-AC9: a separate owner-persona entry. Always quiet, always bell.
  * No client-controlled delivery policy; only the existing submitted mutation. */
-export async function rejectOwnerPayment(session: Session, paymentId: string, reason: string) {
+export async function rejectOwnerPayment(session: Session, paymentId: string, reason: string, witness?: string) {
   session = await guardEffectiveSession(session, null);
   if (!isOwnerPaymentPersona(session) || !(await ownerPaymentsEnabled(session))) throw new FlowError("errors.forbidden");
   const trimmed = reason.trim();
@@ -2433,8 +2433,9 @@ export async function rejectOwnerPayment(session: Session, paymentId: string, re
       const payment = await maybe<{status:string;lease_id:string}>(c,
         `SELECT status::text,lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
       if (!payment || payment.lease_id !== leaseId || payment.status !== "submitted"
-        || !await lockOwnerPaymentResultContext(c,session,leaseId)
-        || !(await pendingReportsOn(c,session,paymentId)).length) throw new FlowError("errors.paymentChangedByTenant");
+        || !await lockOwnerPaymentResultContext(c,session,leaseId)) throw new FlowError("errors.paymentChangedByTenant");
+      const snapshot = (await pendingReportsOn(c,session,paymentId))[0];
+      if (!snapshot || (witness !== undefined && rejectionVersion(snapshot) !== witness)) throw new FlowError("errors.paymentChangedByTenant");
       const updated = await mutateQuietPaymentRejection(c,session,paymentId,trimmed,leaseEnd);
       if (updated.rowCount !== 1) throw new FlowError("errors.paymentChangedByTenant");
     });
