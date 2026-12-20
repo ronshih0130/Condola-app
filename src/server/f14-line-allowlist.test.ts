@@ -240,10 +240,15 @@ test("F14 B-137 P0.1 discovery reads handoff eligibility without mutating other 
 test("F14 B-137 P0.1 checks both row and context before rendering, rolls back skips and sends only tenant payment confirmation", async () => {
   const calls: string[] = [];
   const payment = { kind: "payment_confirmed", persona: "tenant" };
+  const { FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
+  const backlog = ["wrong-kind", "wrong-persona", "changed-kind", "changed-persona", "missing", "ok"];
+  let discoveries = 0;
   const policy = handoffPolicyMock(async (sql, params) => {
-    if (sql.includes("f14_b120_pending")) {
-      assert.match(sql, /,100\)/);
-      return rows(["wrong-kind", "wrong-persona", "changed-kind", "changed-persona", "missing", "ok"].map(id => ({
+    if (sql === "SAVEPOINT b120_discovery") { discoveries++; return rows(); }
+    if (sql.includes("app.b120_pending_line(")) {
+      assert.match(sql, /app\.b120_pending_line\(\$1,\$2,\$3,\$4,\$5::jsonb\)/);
+      assert.deepEqual(params, ["org", true, ["payment_confirmed"], 2, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)]);
+      return rows(backlog.splice(0, 2).map(id => ({
         claim_id: id, recipient_id: id, kind: id === "wrong-kind" ? "payment_rejected" : payment.kind,
         persona: id === "wrong-persona" ? "owner" : payment.persona,
       })));
@@ -255,6 +260,7 @@ test("F14 B-137 P0.1 checks both row and context before rendering, rolls back sk
       calls.push(String(id));
       return rows([{ context: { kind: id === "changed-kind" ? "payment_rejected" : payment.kind,
         persona: id === "changed-persona" ? "vendor" : payment.persona, claimId: id, notificationId: "notice",
+        vars: { month: "12", amount_minor: "100" }, locale: "zh-TW", company: "Fixture",
         contactId: id, channelId: "channel", linkId: "link", liffId: "legacy", destination: "/t/payments" } }]);
     }
     if (sql.includes("b129_handoff_labels")) return rows([{ name: "Fixture" }]);
@@ -263,14 +269,105 @@ test("F14 B-137 P0.1 checks both row and context before rendering, rolls back sk
   });
   const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", {
     "./handoff-policy": policy,
-    "../b129-email-copy": { eventSentence: () => { calls.push("render"); return { text: "fixture" }; } },
+    "../b129-email-copy": { ...await import("./b129-email-copy"), eventSentence: () => { calls.push("render"); return { text: "fixture" }; } },
     "./quota": { dispatchLinePush: async () => { calls.push("dispatch"); return { status: "accepted" }; } },
   });
-  const result = await mod.runHandoffPushes("org", { env, limit: 2, lineOnlyKinds: mod.P01_HANDOFF_KINDS, transport: pushTransport,
-    resolveRecipient: async ({ contactId }) => { calls.push("resolve"); return contactId === "ok" ? fixed : null; } });
+  // GAP1 admits rejection too. Request only confirmations here, across three bounded MED2 pages.
+  const result = [];
+  for (let page = 0; page < 3; page++) {
+    result.push(...await mod.runHandoffPushes("org", { env, limit: 2, lineOnlyKinds: new Set([payment.kind]), transport: pushTransport,
+      resolveRecipient: async ({ contactId }) => { calls.push("resolve"); return contactId === "ok" ? fixed : null; } }));
+  }
+  assert.equal(discoveries, 3);
   assert.deepEqual(result.map(r => r.status), ["not_in_scope", "not_in_scope", "not_in_scope", "not_in_scope", "no_recipient", "accepted"]);
   assert.deepEqual(calls, ["save", "changed-kind", "rollback", "save", "changed-persona", "rollback",
     "save", "missing", "render", "resolve", "rollback", "save", "ok", "render", "resolve", "dispatch", "sent"]);
+});
+
+test("F14 MED2 discovery caps pages at 100 and excludes handover even with a wider request", async () => {
+  const { FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
+  const kinds = ["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"];
+  const policy = handoffPolicyMock(async (sql, params) => {
+    if (sql === "SAVEPOINT b120_discovery") return rows();
+    assert.match(sql, /app\.b120_pending_line\(/);
+    assert.deepEqual(params, ["org", true, kinds, 100, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)]);
+    return rows([{ claim_id: "handover", recipient_id: "r", kind: "handover_published", persona: "tenant" }]);
+  });
+  const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", { "./handoff-policy": policy });
+  assert.deepEqual(mod.P01_HANDOFF_KINDS, new Set(kinds));
+  const deps = { env, limit: 101, transport: pushTransport, resolveRecipient: forbidden };
+  assert.deepEqual(await mod.runHandoffPushes("org", { ...deps, lineOnlyKinds: new Set(["handover_published"]) }), []);
+  assert.deepEqual(await mod.runHandoffPushes("org", { ...deps, lineOnlyKinds: new Set([...kinds, "handover_published", "rent_due"]) }),
+    [{ claimId: "handover", status: "not_in_scope" }]);
+});
+
+test("F14 / F15 MED2 renders only matching claims with fixed payment and TEN-56 visit copy", async () => {
+  const page = ["changed-kind", "changed-claim", "missing-category", "visit", "rejection"].map(id => ({
+    recipient_id: id, claim_id: id, persona: "tenant", kind: id === "rejection" ? "payment_rejected" : "visit_proposed",
+  }));
+  const labels: string[] = [], resolutions: string[] = [], sent: string[] = [], messages: string[] = [];
+  let rollbacks = 0;
+  const policy = handoffPolicyMock(async (sql, params) => {
+    if (sql.startsWith("SAVEPOINT")) return rows();
+    if (sql.startsWith("ROLLBACK TO SAVEPOINT")) { rollbacks++; return rows(); }
+    if (sql.includes("app.b120_pending_line(")) return rows(page);
+    const id = String(params?.[1]);
+    if (sql.includes("app.b120_context(")) {
+      const kind = id === "rejection" || id === "changed-kind" ? "payment_rejected" : "visit_proposed";
+      return rows([{ context: { kind, claimId: id === "changed-claim" ? "visit" : id, notificationId: "notice",
+        persona: "tenant", channelId: "channel", linkId: "link", liffId: "legacy", contactId: id,
+        company: "Example Co", locale: "en", destination: kind === "visit_proposed" ? "/t/repair" : "/t/pay",
+        vars: { date: "2026-12-20", time: "14:00", item: "Private title", month: "12" } } }]);
+    }
+    if (sql.includes("app.b129_handoff_labels(")) {
+      labels.push(id);
+      return rows([{ name: "Fixture", item: id === "visit" ? "plumbing" : null }]);
+    }
+    if (sql.includes("app.b120_sent(")) { sent.push(id); return rows(); }
+    assert.fail("Unexpected query in LINE-only handoff");
+  });
+  const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", {
+    "./handoff-policy": policy,
+    "./quota": { dispatchLinePush: async (request: import("./line/quota").LinePush) => {
+      messages.push(request.messages[0].text.split("\n")[0]);
+      return { status: "accepted" };
+    } },
+  });
+  const results = await mod.runHandoffPushes("org", { env, lineOnlyKinds: mod.P01_HANDOFF_KINDS, transport: pushTransport,
+    resolveRecipient: async ({ contactId }) => { resolutions.push(contactId); return fixed; } });
+  assert.deepEqual(results.map(r => r.status), ["not_in_scope", "not_in_scope", "not_in_scope", "accepted", "accepted"]);
+  assert.equal(rollbacks, 3);
+  assert.deepEqual(labels, ["missing-category", "visit", "rejection"]);
+  assert.deepEqual(resolutions, ["visit", "rejection"]);
+  assert.deepEqual(sent, resolutions);
+  assert.deepEqual(messages, [
+    'Example Co\'s technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.',
+    "Example Co couldn't confirm your payment report for December. Please check the reason.",
+  ]);
+});
+
+test("F14 GAP3 stale-only orgs reach scoped settlement without mutating discovery or admitting stale sends", () => {
+  const sql = readFileSync("supabase/migrations/20261231213000_f14_line_event_allowlist.sql", "utf8");
+  const worker = readFileSync("src/server/line/handoff-pushes.ts", "utf8");
+  const body = (name: string) => sql.split(`CREATE FUNCTION app.${name}(`)[1]?.split("AS $$")[1]?.split("$$;")[0] ?? "";
+  const pending = body("f14_b120_pending");
+  assert.match(pending, /app\.b120_repair_fresh\(e\) IS NOT TRUE AS stale/);
+  assert.match(pending, /app\.b120_authorized[^\n]+ OR [a-z]+\.stale/);
+  assert.doesNotMatch(pending, /UPDATE |INSERT |DELETE |app\.b120_pending\(/i);
+  for (const field of ["d.claim_id", "d.recipient_id", "e.kind", "r.persona"])
+    assert.ok(pending.includes(`CASE WHEN NOT f.stale THEN ${field} END`), `stale probe exposes ${field}`);
+  assert.match(worker, /app\.f14_b120_pending\(\$1,\$2,\$3\) WHERE NOT stale/);
+  const settle = body("b120_close_stale_repairs");
+  assert.match(settle, /app\.b120_category_allowed[\s\S]*'suppressed_by_preference'[\s\S]*'repair_handoff_stale'/);
+  assert.match(settle, /e\.kind=ANY\(p_kinds\)/);
+  assert.match(settle, /p_allowed->>e\.kind=h\.persona/);
+  assert.match(settle, /app\.b120_repair_fresh\(e\) IS NOT TRUE/);
+  assert.match(settle, /FOR UPDATE OF x SKIP LOCKED/);
+  assert.match(body("f14_suppress_handoff_queue"), /app\.b120_close_stale_repairs/);
+  const line = body("b120_pending_line");
+  assert.match(line, /app\.b120_close_stale_repairs\(p_org,p_allowed_kinds,p_allowed\)/);
+  assert.match(line, /app\.b120_pending_line\(p_org,p_env_v2,p_allowed_kinds,p_limit\) WITH ORDINALITY/);
+  assert.match(line, /p_allowed->>e\.kind=r\.persona[\s\S]+app\.f14_reservation_allowed[\s\S]+ORDER BY page\.ordinality/);
 });
 
 test("F14 vendor dispatch worker suppresses the source kind before selecting channel or dependency", async () => {
@@ -630,6 +727,8 @@ test("F14 replacements retain the legacy gateway search path pins", () => {
     ["b033_push_expire", "pg_catalog,public,app"],
     ["b038_repair_claim", "pg_catalog,public,app,pg_temp"],
     ["b120_expire", "pg_catalog,public,app"],
+    ["b038_repair_claim_line", "pg_catalog,pg_temp"],
+    ["b120_legacy_email_allowed", "pg_catalog,pg_temp"],
     ["b028_claim_manual", "pg_catalog,public,app"],
   ]) {
     const definition = sql.split(`CREATE OR REPLACE FUNCTION app.${name}(`)[1]?.split("AS $$")[0];

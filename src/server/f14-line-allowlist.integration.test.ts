@@ -98,7 +98,8 @@ test("F14 suppression gateways are service-only and use a pinned search path", a
     "app.b038_repair_claim(uuid,integer,integer,uuid[])": "pg_catalog, public, app, pg_temp",
     "app.b038_repair_claim_line(uuid,integer,integer,uuid[])": "pg_catalog, pg_temp",
     "app.b120_expire(uuid,boolean)": "pg_catalog, public, app",
-    "app.b120_legacy_email_allowed(uuid,uuid,boolean)": "pg_catalog, public, app",
+    "app.b120_legacy_email_allowed(uuid,uuid,boolean)": "pg_catalog, pg_temp",
+    "app.b120_pending_line(uuid,boolean,text[],integer,jsonb)": "pg_catalog, pg_temp",
     "app.b028_claim_manual(uuid,uuid,text,uuid,uuid,uuid,uuid[])": "pg_catalog, public, app",
   };
   for (const [signature, searchPath] of Object.entries(searchPaths)) {
@@ -115,6 +116,13 @@ test("F14 suppression gateways are service-only and use a pinned search path", a
     assert.equal(result.prosecdef, true);
     assert.ok(result.proconfig.includes(`search_path=${searchPath}`), signature);
   }
+  const cleanup = (await db.query(`SELECT prosecdef,proconfig,
+    has_function_privilege('service_role',oid,'EXECUTE') service,
+    has_function_privilege('anon',oid,'EXECUTE') anon,has_function_privilege('authenticated',oid,'EXECUTE') authenticated,
+    EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute
+    FROM pg_proc WHERE oid='app.b120_close_stale_repairs(uuid,text[],jsonb)'::regprocedure`)).rows[0];
+  assert.deepEqual(cleanup, { prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp", "lock_timeout=2s"],
+    service: false, anon: false, authenticated: false, public_execute: false });
   const privatePredicate = (await db.query(`SELECT has_function_privilege('service_role','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') service,
     has_function_privilege('anon','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') anon,
     has_function_privilege('authenticated','app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)','EXECUTE') authenticated`)).rows[0];

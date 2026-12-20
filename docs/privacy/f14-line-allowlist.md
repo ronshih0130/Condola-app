@@ -55,19 +55,52 @@ For `line_notification`, exactly one unambiguous event/recipient scope is requir
 
 B-028's generic delivery claim carries a source label, source UUID and recipient key. Even an allowlisted label such as `rent_due` cannot establish an approved LINE recipient or substitute for the B-037/B-136 push admission. The generic LINE adapter remains denied for that label. B-028's existing independently admitted Email path retains its claim exclusivity, bounded adapter, unknown-outcome and late-completion guarantees. Cross-org and mismatched claim/notification pairs must raise SQLSTATE `42501`. Service transactions preserve that SQLSTATE in the mapped error's cause. A persisted notification must also satisfy the existing lease-context constraint for its kind.
 
-The four redefined legacy gateways retain their existing catalog search-path pins, ownership and service-only execution grants. B-033, B-120 and the B-010 manual claim use `pg_catalog, public, app`, and B-038 uses `pg_catalog, public, app, pg_temp`. Newly introduced F14 functions use `pg_catalog, pg_temp` with qualified application objects.
+## F14 after F15 and the visit handoff
 
-`b120_expire` gains the function-local `SET lock_timeout='2s'` to bound waits on contended related rows, consistent with the other two expiry/claim gateways. The catalog privilege check inventories all eight F14 functions, verifies the migration owner (`postgres` in hosted and the privilege-check database), exact search-path pin, SECURITY DEFINER and service-only EXECUTE, with no API role granted EXECUTE on the private predicate.
+The LINE-only runner keeps the Gate 4B cursor. Its five-argument `b120_pending_line` overload calls the original four-argument function once per page and retains admission order. The worker intersects the requested kinds with both P0.1 and F14, checks the persisted kind and persona, then checks the claim, kind and persona again before rendering. A missing vendor origin, missing recipient or failed context check rolls back the context savepoint. The discovery cursor commits separately. The regular worker alone handles independent handover Email. Even with a binding and available quota, handover produces zero LINE pushes, reservations or B-033 fallbacks.
 
-## Migration classification
+An org with only stale repairs still needs a worker. The read-only `f14_b120_pending` probe includes that work without invoking the mutating legacy pending function. The probe returns only a stale marker for an expired row, withholding its identifiers and recipient metadata. Stale rows never enter a send page. Both workers use the private `b120_close_stale_repairs` helper to settle eligible stale repairs with `SKIP LOCKED`. The LINE-only pass is limited to its requested event kinds. A disabled personal switch takes precedence over `repair_handoff_stale`. The deadline remains the one in `b120_repair_fresh` from the visit migration.
 
-RULES.md rule 12 requires Ron’s migration GO. The manifest marks this migration `addOnly: false`. It creates the service-role gateways `f14_suppress_line_claim`, `f14_suppress_repair_queue`, `f14_suppress_handoff_queue`, `f14_suppress_expiring_pushes`, `f14_b120_pending`, `f14_email_fallback_scope` and `f14_suppress_delivery_attempt`, plus the private predicate `f14_reservation_allowed`. It replaces `b033_push_expire`, `b038_repair_claim`, `b120_expire` and `b028_claim_manual`, with prior-body checks. It extends the existing B-028 attempt, immutable attempt-event and recipient-claim CHECK constraints to represent `skipped:preference`. All privileged functions have a pinned search path and explicit EXECUTE revocation in their defining migrations. The seven F14 service gateways and four existing service gateways retain service-role EXECUTE.
+F15's `b120_deliverable`, `b120_context`, `b129_handoff_labels`, four-argument `b120_withhold` and `b120_email_cancel` remain as defined in 207000. Allowed repair copy uses TEN-56 categories. Missing controlled copy keeps the F15 withholding reason when the category alone prevents rendering. Owner approval remains in-app, even when the English legacy Email ownership gate would release an attempt. Its template and destination can be checked without provider delivery.
+
+## Migration classification and body comparison
+
+The manifest keeps `20261231213000_f14_line_event_allowlist.sql` non-additive. It requires migration GO under RULES.md rule 12. The seven service gateways and private `f14_reservation_allowed` predicate retain the `f14_` inventory. The B-120 overload is service-only and its cleanup helper is private. Both use `pg_catalog, pg_temp`. The B-028 attempt, attempt-event and recipient-claim checks retain the new `skipped` outcome for preference opt-out.
+
+Each row compares the final predecessor through 207000 with 213000. Hashes are MD5 of the exact dollar-quoted function body, including newlines. The manual claim includes the S3 bounded lock rewrite. The six replacements keep their previous search paths, ownership and service-only execution.
+
+| Function | Last definition | Before → after | Preserved behavior and F14 change |
+| --- | --- | --- | --- |
+| `b033_push_expire` | 20261231188000 | `a09a281a95625a6c1dab47243edfd51d` → `fec3fdf992bd697c4ce2f91375d7c43a` | Keeps org and flag checks, preference release, B-120 fallback, B-136 terminal accounting, legacy authorization, rent deduplication and uncertain outcomes. Filters reservations before the limit and breaks deadline ties by claim. |
+| `b038_repair_claim` | 20261107100000 | `0c2f692ddb88ed2f2323554bb43479be` → `18010faa0338eccae2460c023f50ffe6` | Keeps expiry, retry delay, exclusions, claim leases, SLA, supersession, authority recheck, Email and per-row failure handling. Adds the reservation filter before the limit. |
+| `b038_repair_claim_line` | 20261231182000 | `fbd7f66227bca324b0df76901b2c0d89` → `7cd0be8989a2a291a0dbe9334b58dd14` | Keeps the restricted worker’s expiry indicator, retries, exclusions and leases without org-wide expiry or Email. Adds the same filter. |
+| `b120_expire` | 20261124160000 | `0be4f871a6d631c1ab5d8f9f5cf155c8` → `fa0d97fe408d7989dfd65c6fe60f0562` | Keeps rollout, environment binding, authorization, unknown accounting and fallback for admitted claims. Adds the filter, a claim tie-break and a two-second lock timeout. |
+| `b120_legacy_email_allowed` | 20261231200000 | `2da7d64084130322776fcfbdd3079d7e` → `415fcfca2fa4931fae0c3a586db3b03b` | Keeps LINE policy, invitation exemption, action/result switches, brand, rollout-scoped English denial, exact recipient ownership, deliverability and B-059 staff scope. Only independent tenant reversal Email bypasses the result switch. Retains `pg_catalog, pg_temp`. |
+| `b028_claim_manual` | 20261031100212 + 20261107150000 | `67ec3d21982bbf587d2d5bb923114de2` → `9e4a3f6ccef751ab96864341e3bd9eac` | Keeps bounded locks, actor/session, live/sandbox, lease, invoice, prior send, party, principal, exclusion, retry and token checks. Rechecks org, closes opted-out claims once and continues to the next candidate. |
+
+The B056 execution fingerprints match the 20261231202000 definitions of `b120_recipient_current` (`ea36b56de71e6d8ffa129c6bb6a55b7d`) and `b120_emit` (`750c83d147c5d61dab9add8019bb32c0`). Both retain `not_a_caller_grant`. The one new `'active'` literal is the reporting tenant’s lease status. Source comparisons do not verify a running catalog.
+
+### Merge verification and Claude’s DB checklist
+
+The AC14 owner approval tests exercise both worker orders and the English rollout. F14 blocks the event before provider start. The F15 copy test renders the real context locally and checks the amount, category, lack of free text and exact estimate version. The cancellation test uses a previously queued approval. A tenant visit exercises F15 withholding through both workers, and a tenant payment tests English ownership with sending on and off. The handover matrix checks the bell, switches, independent Email, zero LINE sends, zero reservations and zero B-033 fallbacks.
+
+On the combined worktree, Node 22 ran 399 pure cases from the requested set plus 75 related cases. All passed, along with TypeScript and targeted ESLint. The literal `f14*.test.ts` glob also selected 13 integration cases. Their setup stopped before DB execution because a disposable database was unavailable. This checkout has `notification-event-families.integration.test.ts` only. The earlier branch receipts below describe separate runs.
+
+Use an isolated disposable PostgreSQL cluster. Apply through 207000, compare the six catalog `md5(prosrc)` values above, then apply 213000 and compare the final values. Run `bash scripts/check-function-privileges.sh` and the full `npm run test:rls` gate. Verify the following files in the RLS results. Each name expands to `src/server/<name>.integration.test.ts`.
+
+| Coverage | Suites |
+| --- | --- |
+| F14, handoff, bells and cursor | `f14-line-allowlist`, `b120-handoff`, `b120-handoff-red`, `b120-f1-bell-center`, `b120-med2-discovery`, `b120-visit-handoff`, `payment-rejected-line` |
+| Legacy Email, preferences and reminders | `notification-event-families`, `notification-preferences`, `b028-delivery-claims`, `reminder-foundation` |
+| LINE, fallback and portal entry | `b033-line-foundation`, `b033-line-login-link`, `b034-tenant-liff`, `b035-vendor-liff`, `b036-owner-liff`, `b037-line-rent-pushes`, `b038-line-repair-pushes`, `b038-repair-outcome`, `b039-line-dispatch-pushes`, `b039-three-portal-rehearsal`, `b137-line-recipient`, `b137-p0-runner` |
+| Vendor and payment regressions | `b119-vendor-notice`, `rm-reopen`, `mgt169-bell` |
+| Fingerprints, membership and locking | `b056-pause`, `b041-sa2-2-primitives`, `b041-sa2-member-status`, `s3-lock-bounds` |
 
 ## Scheduled reminder Email and PLT-55 regressions
 
 PLT-55 amendment 2 / S8 preserves an independently queued MGT-135 Email even under effective v3. See `20-build/receipts/b120/design-review-r1.md:16` and `20-build/receipts/b120/B120-REVIEW-FIXES.md:15`. The B-028 producer does not enqueue bill Email. A pre-existing `b028_event` attempt for a scheduled bill needs the exact org, event, recipient key and linked B-010 Email claim. Tenant `rent_due` and `rent_overdue` and staff `rent_overdue` are the scheduled pairs. The tenant action switch, staff preferences and B-120 ownership check still apply. A bare kind/persona pair grants no bill Email. Manual reminders stay with B-010. A LINE denial cannot enqueue any of these attempts.
 
-Five cases in two predecessor tests need reconciliation. App references use `2c238c91` with the F14 migration rewrite. Hub references use `4564130f`.
+The following table records the earlier conflicts in five predecessor cases. App references use `2c238c91` with the F14 migration rewrite. Hub references use `4564130f`.
 
 - `07-brand/brand-3.0-1113/stories.md:3904–3916,3951–3961` (PLT-55-AC8/9/14) scopes rent opt-out to the tenant identity. It gives no permission to deliver to an unverified recipient. The lock and preference sweep is in `20261231188000_notify_switch_gates.sql:335–359`.
 - `07-brand/brand-3.0-1113/stories.md:1411–1421,1427–1429` (historical PLT-55-AC1/2/5/6) lists tenant handover as an action, with linked LINE first and Email on failure. `12-legal/drafts-1213/decisions-1219.md:75` (F14) excludes handover from first-release LINE. `11-decisions/DECISIONS.md:4395` and the AC14 clarification above retain independent handover Email subject to the action switch.
@@ -82,7 +115,7 @@ Five cases in two predecessor tests need reconciliation. App references use `2c2
 - Confirm the owner-direct receipt-confirmation producer, its canonical event identifiers, and the one-time reminder scheduling before activation. Its approved business scope is already recorded in RD-08.
 - RD-08 still requires the recipients, internal organizations, time windows and scoped real-send approval. The transport in this checkout is capture-only.
 
-## Verification
+## Earlier F14 verification
 
 The original branch regression failed on its pre-F14 base with `F14 prohibited event reached LINE transport`.
 

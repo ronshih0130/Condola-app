@@ -418,17 +418,33 @@ for (const { restricted, resolved } of [
  assert.equal(result.results[0].status, resolved ? "unknown" : skipped ? "skipped_no_recipient" : "skipped");
 });
 
-test("F14 preflight pins the merged NS2 and B038 bodies and filters both repair claims before LIMIT", () => {
+test("F14 pins all six post-F15 predecessors and filters both repair claims before LIMIT", () => {
  const migration = (file: string) => readFileSync(`supabase/migrations/${file}.sql`, "utf8");
  const f14 = migration("20261231213000_f14_line_event_allowlist");
  const ns2 = migration("20261231188000_notify_switch_gates");
  const repair = migration("20261231182000_b038_truthful_repair_outcome");
+ const payment = migration("20261231200000_payment_rejected_line");
+ // S3 (20261107150000) rewrites the manual claim's single NOWAIT lock in place.
+ const manual = migration("20261031100212_b010_b028_local_events").replaceAll(
+  "LOCK TABLE public.platform_settings IN SHARE MODE NOWAIT;",
+  "PERFORM app.lock_tables_bounded(ARRAY['public.platform_settings']::regclass[], 'SHARE');");
  const body = (sql: string, name: string) => sql.split(`FUNCTION app.${name}(`)[1].split("AS $$")[1].split("$$;")[0];
- for (const [name, predecessor] of [["b033_push_expire", ns2], ["b120_legacy_email_allowed", ns2], ["b038_repair_claim_line", repair]]) {
+ const predecessors = [
+  ["b033_push_expire", ns2], ["b120_legacy_email_allowed", payment], ["b038_repair_claim_line", repair],
+  ["b038_repair_claim", migration("20261107100000_b038_line_repair_pushes")],
+  ["b120_expire", migration("20261124160000_b120_handoff_notifications")], ["b028_claim_manual", manual],
+ ];
+ assert.deepEqual([...f14.matchAll(/^CREATE OR REPLACE FUNCTION app\.(\w+)\(/gm)].map(m => m[1]).sort(),
+  predecessors.map(([name]) => name).sort());
+ for (const [name, predecessor] of predecessors) {
   const hash = createHash("md5").update(body(predecessor, name)).digest("hex");
   const pin = f14.split("\n").find(line => line.includes(`md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.${name}(`));
   assert.ok(pin?.includes(`IS DISTINCT FROM '${hash}'`), name);
  }
+ // GAP1's rollout-scoped English denial and all ownership checks must survive the F14 exception.
+ const legacy = "b120_legacy_email_allowed";
+ const reversal = " AND NOT (a.channel='email' AND e.kind='payment_reversed' AND r.persona='tenant')";
+ assert.equal(body(f14, legacy), body(payment, legacy).replace(" AND NOT app.b120_category_allowed", "\n" + reversal + "\n AND NOT app.b120_category_allowed"));
  for (const name of ["b038_repair_claim", "b038_repair_claim_line"]) {
   const selection = body(f14, name).split("FOR r IN SELECT")[1].split("LIMIT")[0];
   assert.ok(selection.includes("app.f14_reservation_allowed(p_org,p.claim_id,p.notification_id,nullif(current_setting('app.f14_line_events',true),'')::jsonb)"), name);

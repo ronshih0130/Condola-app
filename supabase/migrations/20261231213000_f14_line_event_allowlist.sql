@@ -4,8 +4,8 @@
 BEGIN;
 SET LOCAL lock_timeout='2s';
 
--- Pin the last definition before F14 in migration order, including B-038 4A
--- and the PLT-55 notification switches. Hash prosrc verbatim, including newlines.
+-- Last definitions through 20261231207000. GAP1 supersedes the NS2 legacy
+-- Email gate. Hash prosrc verbatim, including newlines and the S3 lock rewrite.
 DO $f14_preflight$
 BEGIN
  IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b033_push_expire(uuid)'::regprocedure) IS DISTINCT FROM 'a09a281a95625a6c1dab47243edfd51d' THEN
@@ -16,7 +16,7 @@ BEGIN
   RAISE EXCEPTION 'F14 preflight: b038_repair_claim_line changed' USING ERRCODE='23514'; END IF;
  IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b120_expire(uuid,boolean)'::regprocedure) IS DISTINCT FROM '0be4f871a6d631c1ab5d8f9f5cf155c8' THEN
   RAISE EXCEPTION 'F14 preflight: b120_expire changed' USING ERRCODE='23514'; END IF;
- IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b120_legacy_email_allowed(uuid,uuid,boolean)'::regprocedure) IS DISTINCT FROM '96b894796d8ff3629a821c6348674727' THEN
+ IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b120_legacy_email_allowed(uuid,uuid,boolean)'::regprocedure) IS DISTINCT FROM '2da7d64084130322776fcfbdd3079d7e' THEN
   RAISE EXCEPTION 'F14 preflight: b120_legacy_email_allowed changed' USING ERRCODE='23514'; END IF;
  IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.b028_claim_manual(uuid,uuid,text,uuid,uuid,uuid,uuid[])'::regprocedure) IS DISTINCT FROM '67ec3d21982bbf587d2d5bb923114de2' THEN
   RAISE EXCEPTION 'F14 preflight: b028_claim_manual changed' USING ERRCODE='23514'; END IF;
@@ -225,6 +225,28 @@ BEGIN
  END LOOP;
 END $$;
 
+-- GAP3: the read-only org probe cannot settle stale repairs like b120_pending.
+-- Both gated workers close their own stale rows, with NS2 preference precedence.
+-- The LINE-only runner must never settle a kind outside its requested lane.
+CREATE FUNCTION app.b120_close_stale_repairs(p_org uuid,p_kinds text[],p_allowed jsonb) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+ UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason=stale.reason,
+  attempted_at=CASE WHEN stale.reason='repair_handoff_stale' THEN clock_timestamp() ELSE d.attempted_at END
+ FROM (
+  SELECT x.claim_id,CASE WHEN NOT app.b120_category_allowed(p_org,h.persona,h.contact_id,h.preference_key)
+   THEN 'suppressed_by_preference' ELSE 'repair_handoff_stale' END AS reason
+  FROM app.b120_handoff_deliveries x
+  JOIN app.b120_handoff_recipients h ON h.org_id=x.org_id AND h.id=x.recipient_id
+  JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
+  WHERE x.org_id=p_org AND x.status='pending' AND e.kind=ANY(p_kinds) AND p_allowed->>e.kind=h.persona
+   AND app.b120_repair_fresh(e) IS NOT TRUE
+   AND (x.notification_id IS NULL OR app.f14_reservation_allowed(p_org,x.claim_id,x.notification_id,p_allowed))
+  ORDER BY e.admitted_at,x.claim_id LIMIT 25 FOR UPDATE OF x SKIP LOCKED
+ ) stale
+ WHERE d.org_id=p_org AND d.claim_id=stale.claim_id AND d.status='pending'
+$$;
+REVOKE ALL ON FUNCTION app.b120_close_stale_repairs(uuid,text[],jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
 -- B-120 expiry can pick a row beyond the worker's pending page. Close one
 -- bounded page of denied pending nonstaff claims; expiry filters separately.
 CREATE FUNCTION app.f14_suppress_handoff_queue(p_org uuid,p_env_v2 boolean,p_allowed jsonb)
@@ -234,8 +256,8 @@ DECLARE r record;
 BEGIN
  IF app.b120_enabled(p_org,p_env_v2) IS NOT TRUE THEN RETURN; END IF;
  -- PLT-55: close opted-out pending deliveries before the authorized page.
- -- Only the regular worker runs this sweep. B-137 P0.1 shares f14_b120_pending
- -- and must not write unrelated rows. Leave denied scope to the bounded loop.
+ -- Only the regular worker runs this sweep. B-137 P0.1 uses the MED2
+ -- cursor without touching unrelated deliveries. Leave denied scope to the bounded loop.
  UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='suppressed_by_preference'
  WHERE d.org_id=p_org AND d.claim_id IN (
   SELECT x.claim_id FROM app.b120_handoff_deliveries x
@@ -247,6 +269,7 @@ BEGIN
    AND (x.notification_id IS NULL OR app.f14_reservation_allowed(p_org,x.claim_id,x.notification_id,
     CASE WHEN e.kind='handover_published' THEN '{"handover_published":"tenant"}'::jsonb ELSE p_allowed END))
   FOR UPDATE OF x SKIP LOCKED);
+ PERFORM app.b120_close_stale_repairs(p_org,ARRAY(SELECT jsonb_object_keys(p_allowed)),p_allowed);
  FOR r IN SELECT d.claim_id,d.notification_id FROM app.b120_handoff_deliveries d
   JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
@@ -273,22 +296,48 @@ BEGIN
 END $$;
 
 -- Load the persisted event and recipient before B-120's context gateway renders
--- content, mints a notification, or picks a channel. Preserve the existing admission.
+-- content, mints a notification, or picks a channel. The read-only org probe
+-- also sees stale work. Sort it last so locked stale rows cannot displace sends.
 CREATE FUNCTION app.f14_b120_pending(p_org uuid,p_env_v2 boolean,p_limit integer)
-RETURNS TABLE(claim_id uuid,recipient_id uuid,kind text,persona text)
+RETURNS TABLE(claim_id uuid,recipient_id uuid,kind text,persona text,stale boolean)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
- SELECT d.claim_id,d.recipient_id,e.kind,r.persona FROM app.b120_handoff_deliveries d
+ -- Stale work is only an EXISTS signal. No unauthorized claim or recipient leaves the probe.
+ SELECT CASE WHEN NOT f.stale THEN d.claim_id END, CASE WHEN NOT f.stale THEN d.recipient_id END,
+  CASE WHEN NOT f.stale THEN e.kind END, CASE WHEN NOT f.stale THEN r.persona END, f.stale
+ FROM app.b120_handoff_deliveries d
  JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+ CROSS JOIN LATERAL (SELECT app.b120_repair_fresh(e) IS NOT TRUE AS stale) f
  WHERE d.org_id=p_org AND d.status='pending' AND app.b120_enabled(p_org,p_env_v2)
   AND (r.persona='staff' OR (e.kind='handover_published' AND r.persona='tenant' AND (d.notification_id IS NULL
    OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,'{"handover_published":"tenant"}'::jsonb)))
    OR ((nullif(current_setting('app.f14_line_events',true),'')::jsonb->>e.kind)=r.persona
    AND (d.notification_id IS NULL OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,
     nullif(current_setting('app.f14_line_events',true),'')::jsonb))))
-  AND app.b120_authorized(p_org,r.id,p_env_v2)
- ORDER BY d.attempted_at NULLS FIRST,e.admitted_at,d.claim_id LIMIT greatest(1,least(p_limit,100))
+  AND (app.b120_authorized(p_org,r.id,p_env_v2) OR f.stale)
+ ORDER BY f.stale,d.attempted_at NULLS FIRST,e.admitted_at,d.claim_id LIMIT greatest(1,least(p_limit,100))
 $$;
+
+-- B-137 LINE-only discovery. Keep the four-argument MED2 cursor as the sole
+-- page allocator. Return the persisted kind and persona in that order, before
+-- b120_context can write, without granting the worker access to private tables.
+CREATE FUNCTION app.b120_pending_line(p_org uuid,p_env_v2 boolean,p_allowed_kinds text[],p_limit integer,p_allowed jsonb)
+RETURNS TABLE(claim_id uuid,recipient_id uuid,kind text,persona text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+BEGIN
+ IF p_env_v2 IS NULL OR app.b120_enabled(p_org,p_env_v2) IS NOT TRUE THEN RETURN; END IF;
+ PERFORM app.b120_close_stale_repairs(p_org,p_allowed_kinds,p_allowed);
+ RETURN QUERY SELECT d.claim_id,d.recipient_id,e.kind,r.persona
+ FROM app.b120_pending_line(p_org,p_env_v2,p_allowed_kinds,p_limit) WITH ORDINALITY AS page
+ JOIN app.b120_handoff_deliveries d ON d.org_id=p_org AND d.claim_id=page.claim_id AND d.recipient_id=page.recipient_id
+ JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+ JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+ WHERE d.status='pending' AND p_allowed->>e.kind=r.persona
+  AND (d.notification_id IS NULL OR app.f14_reservation_allowed(p_org,d.claim_id,d.notification_id,p_allowed))
+ ORDER BY page.ordinality;
+END $$;
+REVOKE ALL ON FUNCTION app.b120_pending_line(uuid,boolean,text[],integer,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.b120_pending_line(uuid,boolean,text[],integer,jsonb) TO service_role;
 
 -- Resolve the exact persisted event/recipient of a claimed Email before any provider
 -- start or rendering, including independently produced legacy B-028 events. A
@@ -383,7 +432,7 @@ $$;
 -- Keep LINE fallback, confirmation/rejection preferences, B-120 ownership
 -- and staff checks intact: this exception never grants delivery by itself.
 CREATE OR REPLACE FUNCTION app.b120_legacy_email_allowed(p_org uuid,p_attempt uuid,p_env_v2 boolean) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT CASE WHEN a.source_kind='line_notification' AND NOT app.b120_notification_allowed(p_org,a.source_id) THEN false
  WHEN a.source_kind='b028_event' AND EXISTS(
  SELECT 1 FROM app.b028_notification_events e JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
@@ -396,6 +445,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
  THEN false
  WHEN a.source_kind='line_notification' AND app.b120_legacy_notification(p_org,a.source_id)
   THEN app.b120_brand(p_org,p_env_v2) IS FALSE
+ WHEN a.source_kind='b028_event' AND a.channel='email' AND app.b120_enabled(p_org,p_env_v2) AND EXISTS(
+   SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
+    ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
+   LEFT JOIN public.contacts ct ON ct.org_id=nr.org_id AND ct.id=nr.contact_id
+   LEFT JOIN public.profiles pr ON pr.id=nr.principal_user_id
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND coalesce(nr.locale,ct.locale,pr.locale,'zh-TW')='en'
+    AND EXISTS(SELECT 1 FROM app.b120_handoff_events he JOIN app.b120_handoff_recipients hr
+     ON hr.org_id=he.org_id AND hr.event_id=he.id
+     WHERE he.org_id=ne.org_id AND he.kind=ne.kind AND he.source_id=ne.source_row_id
+      AND he.source_table=ne.source_row_table AND hr.persona=nr.persona
+      AND (hr.contact_id=nr.contact_id OR hr.member_id=nr.member_id)))
+  THEN false
  WHEN a.source_kind='b028_event' AND app.b120_brand(p_org,p_env_v2) IS NOT FALSE THEN
   app.b120_brand(p_org,p_env_v2) IS TRUE AND NOT EXISTS(
    SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr

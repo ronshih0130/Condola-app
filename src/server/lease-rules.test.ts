@@ -406,6 +406,10 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231182000_b038_truthful_repair_outcome.sql", // B-038 PR 4A: truthful repair outcome and restricted claim
     "20261231187000_notify_switch_prefs.sql", // PLT-55 notification preferences
     "20261231188000_notify_switch_gates.sql", // PLT-55 notification switch gates
+    "20261231196000_b120_pending_line.sql", // Gate 4B MED2 scoped LINE discovery
+    "20261231200000_payment_rejected_line.sql", // TEN-53 / PLT-55 rejected payment LINE result
+    "20261231202000_b120_visit_handoff.sql", // PLT-55-AC1: tenant visit question
+    "20261231207000_f15_fixed_notification_templates.sql", // F15 privacy notification copy
     "20261231213000_f14_line_event_allowlist.sql", // F14 terminal suppression gateways
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");

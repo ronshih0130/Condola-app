@@ -10,7 +10,7 @@ import { NotificationListV3 } from "../components/v3/notifications/notifications
 import { sessionLanding } from "./b064-notification-landing";
 import type { CenterOpened } from "./notification-center";
 import type { Session } from "./types";
-import { handoffContent, handoffLiffUrl, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { handoffContent, handoffLiffUrl, handoffLineText, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
 import { handoffReturnPath } from "./line/handoff-return";
 import { returnPath } from "./line/login-token";
 import { createCapturedLineTransport } from "./line/transport";
@@ -22,6 +22,37 @@ const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", con
  notificationId: id, channelId: null, linkId: null, liffId: null, email: "synthetic@example.invalid", locale: "zh-TW",
  name: "測試收件人", company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
+
+// TEN-53-AC7 / PLT-55-AC1: the visit migration runs after payment results and replaces whole functions.
+test("B-137 visit handoff keeps payment results alongside tenant visit questions", () => {
+ const payment = readFileSync("supabase/migrations/20261231200000_payment_rejected_line.sql", "utf8");
+ const visit = readFileSync("supabase/migrations/20261231202000_b120_visit_handoff.sql", "utf8");
+ function kinds(source: string) {
+  const check = source.match(/ADD CONSTRAINT b120_handoff_events_kind_check\b[^;]+/i);
+  assert.ok(check);
+  return new Set([...check[0].matchAll(/'(\w+)'/g)].map(m => m[1]));
+ }
+ assert.deepEqual(kinds(visit), new Set([...kinds(payment), "visit_proposed"]));
+ function body(name: string) {
+  const definition = visit.split("CREATE OR REPLACE FUNCTION app.b120_" + name + "(")[1];
+  assert.ok(definition, name);
+  return definition.split("END $$;")[0];
+ }
+ const emit = body("emit");
+ assert.match(emit, /WHEN s\.status='rejected' THEN 'payment_rejected' ELSE 'payment_confirmed'/);
+ assert.match(emit, /WHEN k IN \([^)]*'payment_rejected'[^)]*\) THEN 'handoff_result'/);
+ assert.match(emit, /k:='visit_proposed'/);
+ for (const name of ["recipient_current", "deliverable", "context"]) {
+  const fn = body(name);
+  for (const kind of ["payment_confirmed", "payment_rejected", "visit_proposed"])
+   assert.ok(fn.includes("e.kind='" + kind + "' THEN"), name + " missing " + kind);
+ }
+ const english = body("deliverable").split("locale IS NOT DISTINCT FROM 'en'")[1]?.split("THEN RETURN false")[0];
+ assert.ok(english);
+ assert.match(english, /r\.persona='tenant' AND e\.kind IN \('payment_confirmed','payment_rejected'\)/);
+ assert.match(english, /e\.kind IN \('visit_proposed','dispatch_assigned','vendor_time_confirmed'\)/);
+ assert.match(body("context"), /IF locale IS DISTINCT FROM 'zh-TW' THEN email:=NULL/);
+});
 
 // The original 20261124 body kept the v3 rollout gate; B120-F1 (20261229090000_b120_f1_bell_center.sql)
 // supersedes it so the bell follows notification_center_v2 only (see b120-f1-bell-center.integration.test.ts).
@@ -55,6 +86,34 @@ test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail 
  assert.equal(renderB120Copy("tenant_joined", "zh-TW", { tenant: "x\nextra" }), null);
 });
 
+test("PLT-55 AC3: EN LINE handoff button is Open Condola on line 2", () => {
+ const url = "https://example.invalid/t/repairs";
+ assert.equal(handoffLineText("Example sentence.", "en", url).split("\n")[1], "Open Condola");
+ assert.equal(handoffLineText("測試句子。", "zh-TW", url).split("\n")[1], "開啟租多啦");
+});
+
+// Hub #509 EN copy + F15 / TEN-56-AC11: the item is the approved category, never the ticket title.
+for (const [kind, persona, destination, sentence] of [
+ ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.`],
+ ["dispatch_assigned", "vendor", "/v/synthetic", "Example Co has assigned you a repair job: Oak House · 漏水."],
+ ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
+] as const) test(`PLT-55 AC3: ${kind} full EN LINE text`, () => {
+ const content = handoffContent({ ...ctx, kind, persona, destination, locale: "en", company: "Example Co",
+  vars: { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Leaking tap", repair_category: "plumbing" } });
+ assert.ok(content);
+ const url = `https://example.invalid${destination}`;
+ assert.equal(handoffLineText(content.text, "en", url), `${sentence}\nOpen Condola\n${url}`);
+});
+for (const kind of ["visit_proposed", "dispatch_assigned"]) test(`F15: ${kind} EN LINE cannot fall back to a repair title`, () => {
+ const vars = { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Private title", repair_label: "Injected label" };
+ const input = { ...ctx, kind, locale: "en", vars };
+ assert.equal(handoffContent(input), null);
+ assert.equal(handoffContent({ ...input, vars: { ...vars, repair_category: "unknown" } }), null);
+});
+test("PLT-55 AC3: handover without EN still fails closed", () => {
+ assert.equal(handoffContent({ ...ctx, locale: "en" }), null);
+});
+
 test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect forgery denied", () => {
  const target = ctx.destination;
  assert.equal(handoffReturnPath("tenant", target), target);
@@ -65,10 +124,10 @@ test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect for
  assert.equal(handoffReturnPath("owner", target), null);
 });
 
-function mockDb(t: TestContext, answer: (sql: string, args: unknown[]) => unknown[]) {
+function mockDb(t: TestContext, answer: (sql: string, args: unknown[]) => unknown[], scope: HandoffContext = ctx) {
  t.mock.method(Client.prototype, "connect", async () => undefined);
  t.mock.method(Client.prototype, "end", async () => undefined);
- t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: query.includes("app.b129_handoff_labels") ? [{ name: "測試收件人" }] : query.includes("app.f14_email_fallback_scope") ? [{ kind: "handover_published", personas: ["tenant"] }] : answer(query, args), rowCount: 1 }));
+ t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: query.includes("app.b129_handoff_labels") ? [{ name: "測試收件人" }] : query.includes("app.f14_email_fallback_scope") ? [{ kind: scope.kind, personas: [scope.persona] }] : answer(query, args), rowCount: 1 }));
  t.mock.method(globalThis, "fetch", () => { throw new Error("B120 unexpected network"); });
 }
 
@@ -265,6 +324,71 @@ test('PLT-55 r2 N1: withheld worker results are closed durably',async t=>{
  assert.equal(closed,1);assert.equal(transport.calls.length,0);
 });
 
+test('F15 repair free text withheld closes LINE and Email without retry', async t => {
+ // Approval is in-app only under F14. A tenant visit reaches the actual F15 renderer.
+ const repair = { ...ctx, kind: 'visit_proposed',
+  vars: { date: '2026-12-19', time: '14:00', item: 'Synthetic private title' },
+  destination: '/t/repair?id=' + id };
+ let pending = true, claimed = false;
+ const reasons: unknown[] = [];
+ mockDb(t, (query, args) => {
+  if (query.includes('app.f14_b120_pending')) return pending ? [{claim_id:id,recipient_id:id,kind:repair.kind,persona:repair.persona}] : [];
+  if (query.includes('app.b120_context')) return [{context:repair}];
+  if (query.includes('app.b120_withhold')) { pending=false; reasons.push(args[3]); }
+  if (query.includes('app.b028_delivery_claim')) {
+   if (claimed) return [];
+   claimed=true;
+   return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];
+  }
+  if (query.includes('app.b120_email_start')) return [{context:repair}];
+  if (query.includes('app.b120_email_cancel')) reasons.push(args[3]);
+  return [];
+ }, repair);
+ const transport=createCapturedLineTransport({mode:'accepted'});
+ const deps={transport,resolveRecipient:async()=>null,env:{BRAND_V2:'true'}};
+ assert.deepEqual(await runHandoffPushes(id,deps),[{claimId:id,status:'withheld'}]);
+ assert.deepEqual(await runHandoffPushes(id,deps),[]);
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(id,email,1,{env:deps.env});
+ await runDeliveryAttempts(id,email,1,{env:deps.env});
+ assert.deepEqual(reasons,['f15_free_text_withheld','f15_free_text_withheld']);
+ assert.equal(transport.calls.length,0);
+ assert.equal(email.captures.length,0);
+});
+
+// F15 reason precedence: other invalid context keeps the B120 context-unavailable reason,
+// even when the same repair event also lacks a controlled category.
+for (const { label, overrides, lineReason, emailReason } of [
+ { label: 'missing Email address', overrides: { email: null }, lineReason: 'f15_free_text_withheld', emailReason: 'b120_context_unavailable' },
+ { label: 'invalid date', overrides: { vars: { date: 'invalid' } }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
+ { label: 'invalid destination', overrides: { destination: '/invalid' }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
+ { label: 'missing category only', overrides: {}, lineReason: 'f15_free_text_withheld', emailReason: 'f15_free_text_withheld' },
+] satisfies { label: string; overrides: Partial<HandoffContext>; lineReason: string; emailReason: string }[]) {
+ test(`F15 repair withholding reason: ${label}`, async t => {
+  const repair: HandoffContext = { ...ctx, kind: 'vendor_case_reopened', persona: 'vendor',
+   vars: { date: '2026-12-19' }, destination: '/v/synthetic', ...overrides };
+  const lineReasons: unknown[] = [], emailReasons: unknown[] = [];
+  mockDb(t, (query, args) => {
+   if (query.includes('app.f14_b120_pending')) return [{claim_id:id,recipient_id:id,kind:repair.kind,persona:repair.persona}];
+   if (query.includes('app.b120_context')) return [{context:repair}];
+   if (query.includes('app.b120_withhold')) lineReasons.push(args[3] ?? 'b120_context_unavailable');
+   if (query.includes('app.b028_delivery_claim')) return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];
+   if (query.includes('app.b120_email_start')) return [{context:repair}];
+   if (query.includes('app.b120_email_cancel')) emailReasons.push(args[3]);
+   return [];
+  }, repair);
+  const transport = createCapturedLineTransport({mode:'accepted'});
+  const env = {BRAND_V2:'true'};
+  assert.deepEqual(await runHandoffPushes(id,{transport,resolveRecipient:async()=>null,env}),[{claimId:id,status:'withheld'}]);
+  const email = createCaptureAdapter('email');
+  await runDeliveryAttempts(id,email,1,{env});
+  assert.deepEqual(lineReasons,[lineReason]);
+  assert.deepEqual(emailReasons,[emailReason]);
+  assert.equal(transport.calls.length,0);
+  assert.equal(email.captures.length,0);
+ });
+}
+
 // Spec-Change: PLT-57-AC1/2/4, Round 26 hub #110. R8 transport now receives the complete Email.
 test('PLT-57 B120 capture has subject, greeting, exact target, shared sentence and footer', async t => {
  let claimed=false;
@@ -304,7 +428,7 @@ test("PLT-55 AC1: proxy acceptance renders the approved vendor result and preser
  const { vendorLanding } = await import("./b064-notification-landing");
  const kind = "vendor_acceptance_recorded";
  const vendor = { ...ctx, kind, persona: "vendor" as const, destination: "/v/" + "a".repeat(43),
-  vars: { date: "2026-12-05", case: "熱水器不熱" } };
+  vars: { date: "2026-12-05", case: "熱水器不熱", repair_category: "熱水器" } };
  const title = "測試公司已記錄你接下此案（2026-12-05）。";
  assert.ok(B120_CENTER_KINDS.includes(kind));
  assert.deepEqual(handoffContent(vendor), { text: title, path: vendor.destination });
@@ -312,7 +436,7 @@ test("PLT-55 AC1: proxy acceptance renders the approved vendor result and preser
  assert.equal(handoffContent({ ...vendor, locale: "en" }), null);
  assert.equal(b120Message(kind, "zh-TW", { company: vendor.company, date: vendor.vars.date }), title);
  const mail = eventMail({ ...vendor, name: "測試師傅", url: "https://example.invalid" + vendor.destination });
- assert.ok(mail?.text.includes("測試公司已代你記錄接下「熱水器不熱」"));
+ assert.ok(mail?.text.includes("測試公司已代你記錄接下「熱水器」"));
  const opened: CenterOpened = {
   item: { recipient_id: id, kind, occurred_at: "2026-12-05T12:00:00Z", read_at: null, place: null, unit_label: null, org_timezone: "Asia/Taipei", title },
   destination: { kind: "repair", ref: id, lease: null, unit: null, room: null, property: null, month: null },
