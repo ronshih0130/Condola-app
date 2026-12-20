@@ -1,10 +1,9 @@
-import { cronAuthorized } from "@/server/cron-auth";
+import { secretsMatch } from "@/server/cron-auth";
 import { runLinePushes } from "@/server/line/push-runner";
 
 export const dynamic = "force-dynamic";
 
-// TODO(B-137): after separate scheduling approval, add LINE_PUSH_CRON to custom-worker.mjs and Wrangler triggers.
-// Until then nothing calls this route. Sends need every switch in runLinePushes; all default OFF.
+// B-137 rides the existing reminder tick. Activation and all existing send gates default closed.
 async function cronSecret() {
   if (process.env.CRON_SECRET) return process.env.CRON_SECRET;
   try {
@@ -20,7 +19,7 @@ async function cronSecret() {
 
 export async function POST(request: Request) {
   const expected = await cronSecret();
-  if (!cronAuthorized(request.headers.get("x-cron-secret"), expected)) {
+  if (!expected || !secretsMatch(request.headers.get("x-cron-secret") ?? "", expected)) {
     return new Response("unauthorized", { status: 401 });
   }
   try {
