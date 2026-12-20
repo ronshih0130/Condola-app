@@ -8,7 +8,7 @@ import { query, svc, tx, withClient } from "./db";
 import { FlowError, sqlStateForLog } from "./errors";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { createIdNoticeAcceptance } from "./id-crypto";
-import { finalizeTenantId, loadFirmNoticeContact, reviewIdCheck, runDueIdDocuments, saveIdCheck, storeIdPhoto, submitTenantId } from "./id-docs";
+import { acknowledgeIdUpload, finalizeTenantId, loadFirmNoticeContact, requireIdUploadAcknowledgement, reviewIdCheck, runDueIdDocuments, saveIdCheck, storeIdPhoto, submitTenantId } from "./id-docs";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -45,7 +45,12 @@ async function submission(actor: Session, own: { lease_id: string; contact_id: s
   };
 }
 
+function acknowledge(actor: Session, leaseId: string) {
+  return acknowledgeIdUpload(actor, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
+}
+
 async function stagePhotos(actor: Session, leaseId: string) {
+  await acknowledge(actor, leaseId);
   const marked = embedIdWatermarkMark(photo().bytes);
   assert.ok(marked, "test photo accepts upload watermark mark");
   for (const slot of slots) {
@@ -106,6 +111,7 @@ async function assertProjection(row: Evidence, actor: Session, contactId: string
     `SELECT consent_notice_sha256 = $2 AND consent_notice_sha = $2
          AND consent_full_text_sha256 = $3 AND consent_upload_text_sha256 = $4
          AND consent_accepted_at = $5::timestamptz AND consented_at = $5::timestamptz
+         AND accepted_upload_at = $5::timestamptz AND NOT retention_legacy_row
          AND sha256_ciphertext = $6 AS matches
        FROM identity_documents WHERE id = $1`,
     [documentId, row.notice_sha256, row.full_notice_sha256, row.upload_page_sha256, row.accepted_at, row.document_sha256],
@@ -154,11 +160,13 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
   await reviewIdCheck(session(USERS.manager, ORG_ID, "manager"), documentId, "returned", "Resubmit test");
   await query(`UPDATE organizations SET name = 'F25 revised test firm' WHERE id = $1`, [ORG_ID]);
   const stale = (error: unknown) => error instanceof FlowError && error.key === "errors.idNoticeStale";
+  await acknowledge(tenant, own.lease_id);
   await assert.rejects(() => submitTenantId(tenant, input), stale);
   await stagePhotos(tenant, own.lease_id);
   await assert.rejects(() => finalizeTenantId(tenant, input), stale);
   assert.deepEqual(await evidence(documentId), first, "stale rendered wording cannot change evidence");
   input = await submission(tenant, own);
+  await acknowledge(tenant, own.lease_id);
   await assert.rejects(() => submitTenantId(tenant, { ...input, noticeBinding: "" }), stale);
   await assert.rejects(() => submitTenantId(tenant, { ...input, noticeSha: "0".repeat(64) }), stale);
   await assert.rejects(() => submitTenantId(tenant, { ...input, uploadTextSha: "0".repeat(64) }), stale);
@@ -186,7 +194,12 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
   await assertProjection(second, tenant, own.contact_id, own.lease_id, documentId);
 
   await reviewIdCheck(session(USERS.manager, ORG_ID, "manager"), documentId, "returned", "Direct resubmit test");
+  await assert.rejects(() => submitTenantId(tenant, input),
+    error => error instanceof FlowError && error.key === "errors.consentRequired");
+  await acknowledge(tenant, own.lease_id);
   await submitTenantId(tenant, input);
+  await assert.rejects(() => requireIdUploadAcknowledgement(tenant, own.lease_id),
+    error => error instanceof FlowError && error.key === "errors.consentRequired");
   const revisions = await evidence(documentId);
   assert.equal(revisions.length, 3, "single-request resubmission also appends exactly one revision");
   for (const prior of stagedRevisions) {
@@ -368,6 +381,7 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
   });
 
   await t.test("F25-AC5: due photo purge and hard document deletion preserve consent evidence", async () => {
+    await acknowledge(otherTenant, otherParty.lease_id);
     await submitTenantId(otherTenant, otherInput);
     const kept = await document(otherParty.lease_id);
     const keptEvidence = await evidence(kept);
@@ -404,6 +418,13 @@ test("F25 each ID upload writes one immutable consent row per accepted revision 
           AND NOT EXISTS (SELECT 1 FROM id_document_wm_objects WHERE path LIKE '%' || $1::text || '/%') AS gone`, [documentId]);
     assert.equal(photosGone.rows[0].gone, true, "due photo data was actually purged");
     assert.deepEqual(await evidence(documentId), revisions, "photo purge must preserve each accepted revision");
+    const audit = await query<{ minimal: boolean }>(
+      `SELECT bool_and(old_row IS NULL AND new_row IS NULL AND reason IS NULL
+                       AND changed_cols IS NULL AND context_targets IS NULL) AS minimal
+         FROM audit_log WHERE org_id = $1 AND table_name = 'identity_documents' AND row_id = $2`,
+      [tenant.orgId, documentId],
+    );
+    assert.equal(audit.rows[0].minimal, true, "F09 retains only minimized document audit alongside F25 evidence");
     assert.deepEqual(await evidence(kept), keptEvidence);
     await runDueIdDocuments(1000);
     assert.deepEqual(await evidence(documentId), revisions);
