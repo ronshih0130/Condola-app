@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231216000_owner_payment_reminder_send.sql": {
+    addOnly: false,
+    reason: "OPR-AC1–AC6 / RD-08: scoped LINE context and shared quota hold; hash-pinned finish settles the hold with the existing stage outcome. Three nullable columns with a consistency check. No new flags, backfill, historical sends or Email fallback.",
+  },
   "supabase/migrations/20261231215000_f25_id_consent_row.sql": {
     addOnly: false,
     reason: "F25 / TEN-02: append-only ID-upload consent evidence with ADR-112 scoped reader and validated service-only append. Evidence survives photo purge; no evidence disposal, backfill or flag activation.",

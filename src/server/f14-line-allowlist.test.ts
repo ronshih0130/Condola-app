@@ -2,21 +2,11 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
 import test from "node:test";
 import ts from "typescript";
 import { providerUserHash } from "./line/webhook";
+import { load } from "./line/test-first-release-events";
 
-function load<T>(file: string, mocks: Record<string, unknown> = {}): T {
-  const filename = `src/server/${file}.ts`;
-  const requireFile = createRequire(`${process.cwd()}/${filename}`);
-  const exports = {};
-  const code = ts.transpileModule(readFileSync(filename, "utf8"), {
-    fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  new Function("require", "exports", code)((name: string) => mocks[name] ?? requireFile(name), exports);
-  return exports as T;
-}
 const rows = (values: unknown[] = []) => ({ rows: values, rowCount: values.length });
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", BRAND_V2: "true" };
 const target = `U${"a".repeat(32)}`;
@@ -232,7 +222,7 @@ test("F14 B-137 P0.1 discovery reads handoff eligibility without mutating other 
     return rows();
   });
   const mod = load<typeof import("./line/push-runner")>("line/push-runner", { "./handoff-policy": policy, "./rent-pushes": {} });
-  const run = await mod.runLinePushes({ env: { ...env, LINE_LIVE_TRANSPORT: "true", LINE_PUSH_MONTHLY_LIMIT: "50" },
+  const run = await mod.runLinePushes({ env: { ...env, B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_MONTHLY_LIMIT: "50" },
     transport: pushTransport, resolver: forbidden });
   assert.deepEqual(run.runners.find(r => r.runner === "handoff"), { runner: "handoff", skipped: "flag_off" });
 });
@@ -482,6 +472,12 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
         const transportCall = declaredAt?.endsWith("/src/server/line/transport.ts")
           && (method === "push" || method === "reply")
           || /(?:^|\.)transport\.(?:push|reply)$/.test(expression.getText());
+        if ((declaredAt?.endsWith("/src/server/line/transport.ts") && declaration && ts.isPropertySignature(declaration.parent)
+            && declaration.parent.name.getText() === "submit")
+            || expression.getText() === "prepared.submit") {
+          assert.ok(file.endsWith("/quota.ts") && guarded(node, '!isFirstReleaseLineEvent(eventKind, req.persona)'),
+            `F14 unguarded prepared LINE push in ${file}`);
+        }
         if (transportCall) {
           transports.push(`${file}#${expression.getText()}`);
           if (method === "reply" || expression.getText().endsWith(".reply")) {

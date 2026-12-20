@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { handoffTransaction } from "./handoff-policy";
 import { readLineConfig, type LineEnv } from "./config";
-import type { LineMessage, LineTransport, PushOutcome } from "./transport";
+import type { LineMessage, LineTransport, PushOutcome, PushPreparation, PushRequest } from "./transport";
 import { providerUserHash } from "./webhook";
 import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 
@@ -68,17 +68,27 @@ export async function expireLinePushes(orgId: string, env: LineEnv = process.env
     return (await c.query<{ expired: number }>("SELECT app.b033_push_expire($1) AS expired", [orgId])).rows[0].expired;
   });
 }
-async function boundedPush(transport: Pick<LineTransport, "push">, req: LinePush, timeoutMs: number, eventKind: string | null): Promise<PushOutcome | { status: "suppressed" }> {
+type PreparedPush = Extract<PushPreparation, { status: "ready" }>;
+type PushTarget = Pick<LinePush, "channelId" | "to" | "messages" | "claimId" | "persona">;
+async function boundedPush(transport: Pick<LineTransport, "push">, req: PushTarget, timeoutMs: number,
+  eventKind: string | null, prepared?: PreparedPush): Promise<PushOutcome | { status: "suppressed" }> {
   if (!isFirstReleaseLineEvent(eventKind, req.persona)) return { status: "suppressed" };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      transport.push({ channelId: req.channelId, to: req.to, messages: req.messages,
+      prepared ? prepared.submit() : transport.push({ channelId: req.channelId, to: req.to, messages: req.messages,
         headers: { "X-Line-Retry-Key": req.claimId } }),
       new Promise<PushOutcome>(resolve => { timer = setTimeout(() => resolve({ status: "timeout" }), timeoutMs); }),
     ]);
   } catch { return { status: "timeout" }; }
   finally { if (timer) clearTimeout(timer); }
+}
+/** OPR owns its private quota hold and has no B-033 notification or fallback.
+ * Both prepared and captured requests still pass the same final F14 check. */
+export function submitOwnerReminderPush(transport: Pick<LineTransport, "push">, request: PushRequest,
+  eventKind: string | null, prepared?: PreparedPush) {
+  return boundedPush(transport, { ...request, persona: "owner", claimId: request.headers["X-Line-Retry-Key"] },
+    LINE_TRANSPORT_TIMEOUT_MS, eventKind, prepared);
 }
 /** Business caller authorizes notification scope. There are no legacy producer callers in slice 1. */
 /** B-039: business re-authorization inside the dispatcher's decision transaction (after replay checks,
