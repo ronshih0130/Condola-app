@@ -203,8 +203,8 @@ Call-site counts (regex over `src/**/*.ts(x)`, test and fixture files excluded, 
 
 | Env | Worker | DB | Who deploys |
 |---|---|---|---|
-| Local | `next dev` on :43123 or built Worker in tests | disposable local PG16, SUPERUSER role, `DEMO_MODE=true` | developer |
-| Hosted CI | none | `postgres:16` service container | GitHub Actions |
+| Local | `next dev` on :43123 or built Worker in tests | disposable local PG17, SUPERUSER role, `DEMO_MODE=true` | developer |
+| Hosted CI | none | `postgres:17` service container | GitHub Actions |
 | Staging | `condola-staging` | Supabase Tokyo project (ref prefix per handoff) | Mac for its own items after QA (R5); box PE owns shared config and migration ordering |
 | Production | `condola-prod` @ `app.condola.app` | Supabase Tokyo project | box PE only, after CEO exact-SHA GO, T+0/T+15 |
 
@@ -301,8 +301,8 @@ Which live channels are actually enabled is **unverified**.
 
 | Workflow | Runner | Triggers | Runs | Required? |
 |---|---|---|---|---|
-| `.github/workflows/ci.yml` | `ubuntu-latest` + `postgres:16` | push `**`, pull_request, dispatch | typecheck, lint, copy, unit, schema+seed, fn-priv, `test:rls`, `cf:build`, `test:worker`; e2e only on dispatch or PR label `run-e2e` | **Yes — required checks stay hosted** |
-| `.github/workflows/ci-shadow.yml` | self-hosted `condola-macmini` | push `main`, dispatch | same gates on macOS, disposable PG16 on port 25432, Node 22 lane for wrangler | No — shadow only (handoff §6 PENDING) |
+| `.github/workflows/ci.yml` | `ubuntu-latest` + `postgres:17` | push `**`, pull_request, dispatch | typecheck, lint, copy, unit, schema+seed, fn-priv, `test:rls`, `cf:build`, `test:worker`; e2e only on dispatch or PR label `run-e2e` | **Yes — required checks stay hosted** |
+| `.github/workflows/ci-shadow.yml` | self-hosted `condola-macmini` | push `main`, dispatch | same gates on macOS, disposable PG17 on port 25432, Node 22 lane for wrangler | No — shadow only (handoff §6 PENDING) |
 | `.github/workflows/pg17-synthetic-rehearsal.yml` | — | dispatch | PG17 rehearsal (`docs/pg17-synthetic-rehearsal.md`) | No |
 | `.depot/workflows/ci.yml` | `depot-ubuntu-latest` | PR, push | check job + `deploy-staging` when `STAGING_AUTODEPLOY == 'true'` on main | Whether Depot still runs is **unverified** |
 
