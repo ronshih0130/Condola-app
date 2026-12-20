@@ -1239,6 +1239,27 @@ test("J3.2 S1: private planner and append-only snapshot, one read-only service g
   assert.match(read("ops/flags.yaml"), /\n  full_bill_v1:\n    owner: Ron\n[\s\S]*?default: false/);
 });
 
+test("J3.2 A1: the batch planner is private and only the preview planning query changes", () => {
+  const sql = read("supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql");
+  const previous = read("supabase/migrations/20261212090000_j32_full_bill_plan.sql");
+  const gateway = (source: string) => source.match(/CREATE (?:OR REPLACE )?FUNCTION app\.j32_full_bill_preview[\s\S]*?END \$\$;/)?.[0];
+  const signature = "app.j32_full_bill_plans(uuid,uuid[],date,date)";
+  assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => m[1]),
+    ["j32_full_bill_plans", "j32_full_bill_preview"]);
+  // A1 validates direct calls before running the single set-based query (docs/j32/A1-design.md).
+  assert.match(sql, /RETURNS TABLE\(lease_id uuid, plan jsonb\)\s+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp/);
+  assert.match(sql, /SET LOCAL lock_timeout = '5s'/);
+  assert.match(sql, /ALTER FUNCTION app\.j32_full_bill_plans\(uuid, uuid\[\], date, date\) OWNER TO CURRENT_USER;/);
+  assert.ok(sql.replace(/\s+/g, "").includes(`REVOKEEXECUTEONFUNCTION${signature}FROMPUBLIC,anon,authenticated,service_role;`));
+  assert.ok(read("scripts/check-function-privileges.sh").includes(signature));
+  assert.doesNotMatch(sql, /\b(?:GRANT|INSERT INTO|UPDATE\s+(?:public|app)\.|DELETE FROM|CREATE INDEX|FOR (?:UPDATE|SHARE)|pg_advisory_xact_lock)\b/i);
+  const oldGateway = gateway(previous);
+  assert.ok(oldGateway);
+  assert.equal(gateway(sql), oldGateway.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
+    .replace("FROM (SELECT app.j32_full_bill_plan(p_org, x.id, p_month, v_today) AS plan\n            FROM pg_catalog.unnest(v_candidates) AS x(id)) p",
+      "FROM app.j32_full_bill_plans(p_org, v_candidates, p_month, v_today) p"));
+});
+
 test("J3.2 S2a: private append-only receipts and helpers, one service-only issue command behind three flags", () => {
   const sql = read("supabase/migrations/20261212100000_j32_full_bill_issue.sql");
   assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(m => m[1]),

@@ -3,7 +3,7 @@
 Use the repository's TypeScript, ESLint and Next.js configuration.
 `npm run typecheck` runs `tsc --noEmit`; `npm run lint` runs ESLint.
 TODO(owner): document formatting, naming and import conventions from configuration.
-Use Node 20 for CI and PostgreSQL 16; TODO(owner): pin the Mac toolchain version.
+Use Node 20 for CI and PostgreSQL 17; TODO(owner): pin the Mac toolchain version.
 User-facing labels belong in dictionaries, not page literals.
 Keep cookie-dependent pages dynamic and preserve Workers compatibility.
 
