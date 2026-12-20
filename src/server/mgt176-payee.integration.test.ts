@@ -251,7 +251,7 @@ test("MGT-176 AC1–AC10: disposable DB current account, tenant scope, role admi
      // fixtures for later explicit payment_results_v2 org-flag scenarios.
      await q("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[org,JSON.stringify(baselineFlags)]);
      await payeeFlag(true);
-     const r=await read("owner",ownerA);assert.match(r.latest,/管理員.*於 \d{4}-\d{2}-\d{2} \d{2}:\d{2} 修改了匯款帳戶（末五碼 11111 → 54321）/);
+     const r=await read("owner",ownerA);assert.match(r.latest,/管理員.*於 \d{4}-\d{2}-\d{2} \d{2}:\d{2} 修改了匯款帳戶（末碼 11111 → 54321）/);
      assert.equal((await portal(USERS.owner)).logs[0].staff,true);
      assert.deepEqual((await q("SELECT to_jsonb(c) AS row FROM app.b010_payment_confirmations c WHERE org_id=$1 AND payment_id=$2",[org,confirmedPayment])).rows[0].row,priorConfirmation);
      assert.equal((await q("SELECT count(*)::int n FROM audit_log WHERE org_id=$1 AND event_type='m176_payee_change'",[org])).rows[0].n,1);
@@ -382,8 +382,8 @@ test("MGT-176 AC1–AC10: disposable DB current account, tenant scope, role admi
      assert.equal((await portal(USERS.owner)).logs[0].staff,false);
      assert.equal((await bankGate()).data.account.id,accountA2,"all unpaid bills follow the owner change immediately");
    });
-   await scoped("B1 replaced B-010/B-014/payee functions retain base catalog pins",async()=>{
-     // Spec-Change: J2 replaces payee_gateway with qualified relations and search_path pg_catalog, pg_temp.
+   await scoped("B1/F21 replaced B-010/B-014/payee functions have pinned catalog paths",async()=>{
+     // Spec-Change: docs/privacy/f21-account-read.md — the F21 gateway uses only qualified relations and a narrower search path.
      const expected:Record<string,string>={b010_payment_collector:"pg_catalog, public, app",b010_record_confirmation:"pg_catalog, public, app",b010_f1_panel_owner:"pg_catalog, pg_temp",b010_owner_collected_payments:"pg_catalog, public, app",b010_confirmation_audit:"pg_catalog, public, app",b014_payment_collectors:"pg_catalog, public, app",b010_authorize_owner_payment_confirm:"pg_catalog, public, app",b010_lock_owner_payment_context:"pg_catalog, public, app",b010_lock_payment_context:"pg_catalog, public",payee_gateway:"pg_catalog, pg_temp"};
      const rows=(await q("SELECT proname,proconfig FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=ANY($1::text[]) AND NOT (proname='b010_confirmation_audit' AND pronargs=1)",[Object.keys(expected)])).rows;
      assert.equal(rows.length,Object.keys(expected).length);

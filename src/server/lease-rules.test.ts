@@ -429,6 +429,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231211100_f12_consent_retention_validate.sql", // Spec-Change: docs/privacy/f12-consent-retention.md — validate separately
     "20261231212000_applicant_retention_purge.sql", // F01: Ron's applicant retention ruling (12/19)
     "20261231213000_f14_line_event_allowlist.sql", // F14 terminal suppression gateways
+    "20261231214000_f21_audited_account_read.sql", // F21: single audited full receiving-account reader
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
