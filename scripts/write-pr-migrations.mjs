@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231187000_notify_switch_prefs.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC8/9/11/13: service-only self preference gateways and private identity resolver, exact contact mapping and transactional audit. No table, flag activation or sender changes.",
+  },
   "supabase/migrations/20261231186000_b136_status_dates.sql": {
     addOnly: false,
     reason: "MGT-181: creates a SECURITY DEFINER B136 status overload with admission/source dates and accepted timestamps, revokes its execute privileges, grants execution to service_role, and aligns its owner with the legacy function. These function and privilege changes require non-add-only classification. The four-argument function and its ACLs remain unchanged. No constraints, triggers, data, flag or outbound changes.",
