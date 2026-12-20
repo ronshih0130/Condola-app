@@ -418,6 +418,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231200000_payment_rejected_line.sql", // TEN-53 / PLT-55 rejected payment LINE result
     "20261231201000_b062_owner_payment_records.sql", // OWN-38-AC7
     "20261231202000_b120_visit_handoff.sql", // PLT-55-AC1: tenant visit question
+    "20261231203000_id_photo_consent_audit.sql", // Legal audit F02/F03
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

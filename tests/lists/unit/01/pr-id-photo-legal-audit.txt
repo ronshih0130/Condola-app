@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/id-photo-legal-audit.test.ts

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231203000_id_photo_consent_audit.sql": {
+    addOnly: false,
+    reason: "Legal audit F02/F03: private RLS acknowledgement table scoped to user, lease and notice hash; scoped immutable access-audit trigger on audit_log. No flag or outbound change.",
+  },
   "supabase/migrations/20261231202000_b120_visit_handoff.sql": {
     addOnly: false,
     reason: "PLT-55-AC1: admit tenant visit questions to existing B-120 handoff delivery.",
