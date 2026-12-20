@@ -65,7 +65,8 @@ test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closing
  assert.equal(eventSentence('visit_agreed_in_slots','zh-TW',vars)!.text,'測試公司安排的師傅將於 2026-11-26 12:00 到場處理「冷氣」，在你方便的時段內。如不方便，可更改時間。');
 });
 test('PLT-57 missing data/unapproved locale cannot fabricate outbound; HTML escapes names', () => {
- for(const kind of Object.keys(eventCopy)) assert.equal(eventSentence(kind,'en',vars),null);
+ // Spec-Change: hub #509 adds EN LINE sentences for these three repair kinds.
+ for(const kind of Object.keys(eventCopy).filter(kind => !['visit_proposed','dispatch_assigned','vendor_time_confirmed'].includes(kind))) assert.equal(eventSentence(kind,'en',vars),null);
  assert.equal(eventSentence('tenant_joined','zh-TW',{tenant:'甲'}),null);
  assert.equal(eventSentence('payment_confirmed','zh-TW',{...vars,amount_minor:'NaN'}),null);
  assert.equal(eventSentence('handover_published','zh-TW',{...vars,phase:'other'}),null);

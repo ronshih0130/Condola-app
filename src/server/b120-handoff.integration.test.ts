@@ -70,9 +70,10 @@ for(const scenario of ['en','unallocated','multi-month','deliverable'] as const)
   if(legacyFirst)await runDeliveryAttempts(ORG_ID,email,100,{env});
   await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
   await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
-  assert.equal(email.captures.length,1);
-  assert.equal(email.captures[0].sourceKind,scenario==='deliverable'?'b120_handoff':'b028_event');
-  assert.equal(email.captures.filter(c=>c.attemptId===legacy[0].id).length,scenario==='deliverable'?0:1);
+  assert.equal(email.captures.length,scenario==='en'?0:1); // Spec-Change: CoS 2026-12-19 v1 EN no handoff Email
+  if(scenario!=='en')assert.equal(email.captures[0].sourceKind,scenario==='deliverable'?'b120_handoff':'b028_event'); // Spec-Change: CoS 2026-12-19 v1 EN no handoff Email
+  assert.equal(email.captures.filter(c=>c.attemptId===legacy[0].id).length,scenario==='deliverable'||scenario==='en'?0:1); // Spec-Change: CoS 2026-12-19 v1 EN no handoff Email
+  if(scenario==='en')assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,[{status:'failed',failure_code:'b120_policy_denied'}]); // Spec-Change: CoS 2026-12-19 v1 EN no handoff Email
   const delivery=(await db.query('SELECT d.status,d.attempted_at FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2',[ORG_ID,payment])).rows[0];
   assert.equal(delivery.status,scenario==='deliverable'?'email':'withheld');
   await run(false);
@@ -394,11 +395,11 @@ async function staffEmailOnly() {
  await db.query("UPDATE org_members SET email_prefs=email_prefs||jsonb_build_object('handoff_result',user_id=$2) WHERE org_id=$1",[ORG_ID,USERS.admin]);
  await db.query("UPDATE profiles SET locale='zh-TW' WHERE id=$1",[USERS.admin]);
 }
-async function approvalFixture(submitter: string = USERS.admin) {
+async function approvalFixture(submitter: string = USERS.admin, locale: 'zh-TW'|'en' = 'zh-TW') {
  await flag('repair_approvals');await flag('notification_events_v2');
  const owner=(await db.query("SELECT po.owner_contact_id,c.user_id FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id WHERE po.org_id=$1 AND po.property_id=$2 AND po.effective_to IS NULL AND c.user_id IS NOT NULL LIMIT 1",[ORG_ID,property])).rows[0];assert.ok(owner);
  await db.query("UPDATE property_owners SET repair_approval_threshold_minor=500000 WHERE org_id=$1 AND property_id=$2",[ORG_ID,property]);
- await db.query("UPDATE contacts SET locale='zh-TW',email='owner@example.invalid' WHERE id=$1",[owner.owner_contact_id]);
+ await db.query("UPDATE contacts SET locale=$2,email='owner@example.invalid' WHERE id=$1",[owner.owner_contact_id,locale]);
  const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,unit_id,lease_id,ticket_number,title,reported_by_contact_id) VALUES($1,$2,$3,$4,999993,'Synthetic approval',$5) RETURNING id",[ORG_ID,property,unit,lease,contact])).rows[0].id;
  const admin=await sessionFor(submitter,submitter===USERS.admin?'admin':'manager');
  const estimate=await submitEstimate(admin,{requestId:randomUUID(),ticketId:ticket,expectedHeadId:null,amountMinor:600000,currency:'TWD',minorUnit:2,workScope:'Synthetic repair',evidence:[]});
@@ -458,6 +459,56 @@ test('F15 cancellation persists the free-text reason and is terminal for Email',
  assert.equal(email.captures.filter(c=>c.attemptId===claim.attempt_id).length,0);
  assert.deepEqual((await db.query("SELECT status,failure_code,attempt FROM app.b028_delivery_attempts WHERE id=$1",[claim.attempt_id])).rows[0],
   {status:'failed',failure_code:'f15_free_text_withheld',attempt:claim.attempt});
+});
+
+test('PLT-55 AC5: EN repair approval without LINE reaches the owner bell only',async()=>{
+ const source=await approvalFixture(USERS.admin,'en');
+ await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,source.owner.owner_contact_id]);
+ const legacy=(await db.query(`SELECT a.id,nr.locale FROM app.b028_delivery_attempts a
+  JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+  JOIN app.b028_notification_event_recipients nr ON nr.org_id=e.org_id AND nr.event_id=e.id AND nr.recipient_key=a.recipient_key
+  WHERE a.org_id=$1 AND a.source_kind='b028_event' AND e.kind='repair_approval_requested'
+   AND e.source_row_table='b013_estimate_versions' AND e.source_row_id=$2 AND nr.contact_id=$3`,[ORG_ID,source.version,source.owner.owner_contact_id])).rows;
+ assert.equal(legacy.length,1);
+ assert.equal(legacy[0].locale,'en');
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,0);
+ assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,[{status:'failed',failure_code:'b120_policy_denied'}]);
+ assert.deepEqual((await db.query(`SELECT d.status,d.email_attempt_id FROM app.b120_handoff_deliveries d
+  JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+  WHERE e.org_id=$1 AND e.kind='repair_approval_requested' AND e.source_id=$2 AND r.contact_id=$3`,[ORG_ID,source.version,source.owner.owner_contact_id])).rows,
+  [{status:'withheld',email_attempt_id:null}]);
+ assert.deepEqual((await db.query(`SELECT cr.contact_id FROM app.b028_center_recipients cr
+  JOIN app.b028_center_events ce ON ce.org_id=cr.org_id AND ce.id=cr.event_id
+  JOIN app.b120_handoff_events e ON e.org_id=ce.org_id AND e.id=ce.b120_event_id
+  WHERE e.org_id=$1 AND e.kind='repair_approval_requested' AND e.source_id=$2`,[ORG_ID,source.version])).rows,
+  [{contact_id:source.owner.owner_contact_id}]);
+});
+
+// CoS 2026-12-19: EN legacy Email denial is scoped to B-120 sending, independent of bell admission.
+for(const enabled of [true,false])test(`GAP1 EN denial only inside the B-120 rollout: ${enabled?'sending ON':'notification_center_v2 only, sending OFF'}`,async()=>{
+ await flag('notification_center_v2');await flag('handoff_notifications_v3',enabled);
+ assert.deepEqual((await db.query("SELECT app.b120_enabled($1,true) sending,app.b120_flag($1,'notification_center_v2') center",[ORG_ID])).rows,[{sending:enabled,center:true}]);
+ const source=await approvalFixture(USERS.admin,'en');
+ await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,source.owner.owner_contact_id]);
+ // Both rollout states admit the handoff recipient for the bell, alongside the legacy Email.
+ const legacy=(await db.query(`SELECT a.id,nr.locale FROM app.b028_delivery_attempts a
+  JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+  JOIN app.b028_notification_event_recipients nr ON nr.org_id=e.org_id AND nr.event_id=e.id AND nr.recipient_key=a.recipient_key
+  JOIN app.b120_handoff_events he ON he.org_id=e.org_id AND he.kind=e.kind AND he.source_table=e.source_row_table AND he.source_id=e.source_row_id
+  JOIN app.b120_handoff_recipients hr ON hr.org_id=he.org_id AND hr.event_id=he.id AND hr.persona=nr.persona AND hr.contact_id=nr.contact_id
+  WHERE a.org_id=$1 AND a.source_kind='b028_event' AND a.channel='email' AND e.kind='repair_approval_requested'
+   AND e.source_row_table='b013_estimate_versions' AND e.source_row_id=$2 AND nr.contact_id=$3`,[ORG_ID,source.version,source.owner.owner_contact_id])).rows;
+ assert.equal(legacy.length,1);
+ assert.equal(legacy[0].locale,'en');
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.deepEqual(email.captures.map(c=>({attemptId:c.attemptId,sourceKind:c.sourceKind})),
+  enabled?[]:[{attemptId:legacy[0].id,sourceKind:'b028_event'}]);
+ assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,
+  [enabled?{status:'failed',failure_code:'b120_policy_denied'}:{status:'captured',failure_code:null}]);
 });
 
 test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom role and pause before staff Email',async()=>{

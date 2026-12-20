@@ -194,12 +194,11 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 //           and the ACL including grant options (r3 finding 2; r4 added support and grant option).
 // S4a Spec-Change: S4-DESIGN-r3 / S4A-AMENDMENTS; body md5 a63cb3b96118eb38c4b64bd3a21de396; context/ACL unchanged.
 const CLASSIFIED: Record<string, Entry> = {
-  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  // Spec-Change: CoS 2026-12-11 RM-REOPEN bell
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "1fa4f6ac405ac6faf877e09f46ee8441" }, // Prior B120-F1 fingerprint: 168cd3f345517ffbbfad408e5a84ae53.
-  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  // Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a)
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "4c735755cf342b6f48c40f213a9fdc96" }, // Prior J7 fingerprint: a4ddf9e5d786ed539d889ade6b72d348.
+  // Spec-Change: 07-brand/brand-3.0-1113/stories.md PLT-55-AC1 (TEN-53 results and TEN-56 visit questions).
+  // B-120 recipient snapshot/preference reads. Effective permission and pause still come from b120_staff.
+  // The one 'active' literal checks current_lease.status for the reporting tenant.
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "b2164f1f1a3e264ac370cacf3958a73e" },
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "750c83d147c5d61dab9add8019bb32c0" },
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate

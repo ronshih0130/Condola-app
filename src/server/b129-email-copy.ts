@@ -1,5 +1,5 @@
 /** PLT-57-AC1/2/4/5/6. Pure renderers: callers supply server-resolved brand/data. */
-import { accountCopy, emailShared, eventCopy, invitationCopy } from '../i18n/lanes/brand-v3-email';
+import { accountCopy, emailShared, eventCopy, eventCopyEn, invitationCopy } from '../i18n/lanes/brand-v3-email';
 import { isRepairCategory, type RepairCategory } from '../lib/repair-category';
 import type { REPAIR_CATS } from '../lib/repair-labels';
 import { MAIL_FOOTER, passwordResetMail, renderTemplate, signupConfirmMail } from './mail-copy';
@@ -88,7 +88,9 @@ export function repairTextWithheld(kind: string, vars: Record<string, string>,
     && Boolean(renderWithCategory({ ...vars, repair_category: '其他' }));
 }
 export function eventSentence(kind: string, locale: string, input: Record<string, string | undefined>) {
-  if (locale !== 'zh-TW' || !Object.hasOwn(eventCopy, kind)) return null;
+  const copy = locale === 'zh-TW' && Object.hasOwn(eventCopy, kind) ? eventCopy[kind as keyof typeof eventCopy]
+    : locale === 'en' && Object.hasOwn(eventCopyEn, kind) ? eventCopyEn[kind as keyof typeof eventCopyEn] : null;
+  if (!copy) return null;
   const vars: Record<string, string> = Object.fromEntries(Object.entries(input).map(([k,v]) => [k,v ?? '']));
   delete vars.amount;
   if (vars.amount_minor) {
@@ -100,13 +102,13 @@ export function eventSentence(kind: string, locale: string, input: Record<string
     if (vars.decision === 'more_information') return eventSentence('repair_more_information_requested', locale, input);
     vars.decision = vars.decision === 'approved' ? '核准' : vars.decision === 'rejected' ? '拒絕' : '';
   }
-  const copy = eventCopy[kind as keyof typeof eventCopy];
   const category = outboundRepairLabel(input.repair_category);
   delete vars.repair_category;
   delete vars.item;
   delete vars.case;
   delete vars.repair_label;
-  if (category) vars.repair_label = category;
+  // The EN LINE templates call the same controlled label {item} (hub #509).
+  if (category) vars[locale === 'en' ? 'item' : 'repair_label'] = category;
   if (copy.body.includes('{month}') && !/^(?:[1-9]|1[0-2])$/.test(vars.month ?? '')) return null;
   if (copy.body.includes('{date}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.date ?? '')) return null;
   if (copy.body.includes('{expiry}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.expiry ?? '')) return null;
@@ -117,6 +119,8 @@ export function eventSentence(kind: string, locale: string, input: Record<string
 }
 export function eventMail(input: { kind: string; locale: string; vars: Record<string, string>; company: string;
   name: string; persona: 'staff' | 'tenant' | 'owner' | 'vendor'; url: string }) {
+  // Hub #509 supplies LINE copy only; Email still requires its approved locale.
+  if (input.locale !== 'zh-TW') return null;
   const sentence = eventSentence(input.kind, input.locale, { ...input.vars, company: input.company });
   const url = mailDestination(input.url);
   if (!sentence || !url || !input.name.trim()) return null;
