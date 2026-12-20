@@ -808,6 +808,64 @@ test("OPR-AC5_SEND_UNKNOWN: timeout holds quota through the retry-key window the
   assert.equal((await run()).calls.length, 0);
 });
 
+test("OPR-AC5_SEND_EXPIRY_LOCK_ORDER: a skipped hold cannot block its own settlement", async () => {
+  const f = await fixture();
+  assert.equal((await run(resolver, "timeout")).calls.length, 1);
+  const [stage] = await stages(f.payment);
+  assert.ok(stage.held && stage.claim_id);
+  const args = [ORG_ID, stage.id];
+  // Commit the backdate separately, as in SEND_UNKNOWN. A lock alone leaves xmin unchanged.
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '25 hours' WHERE org_id=$1 AND id=$2", args);
+  const reconcile = "SELECT app.owner_payment_reminder_line_reconcile($1,$2) AS done";
+  const other = new Client({ connectionString: clone!.url });
+  await other.connect();
+  let committed = false;
+  try {
+    // Pause the reconciler just after taking its stage lock. Choose this session
+    // as the deadlock detector even though the fallback starts waiting first.
+    await db.query("BEGIN");
+    await db.query("SET LOCAL deadlock_timeout='250ms'");
+    await db.query("SELECT 1 FROM app.owner_payment_reminders WHERE org_id=$1 AND id=$2 FOR UPDATE", args);
+    await other.query("BEGIN");
+    await other.query("SET LOCAL deadlock_timeout='10s'");
+    await other.query("SET LOCAL statement_timeout='15s'");
+    const pid = (await other.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    await asApiRole(other, "service_role");
+    assert.equal((await other.query(reconcile, args)).rows[0].done, false);
+    const fallback = other.query("SELECT * FROM app.owner_payment_reminder_claim($1,$2)", args)
+      .then(result => result.rowCount, (error: { code?: string }) => error.code ?? "query failed");
+    // The real fallback holds the payment and waits for this transaction's stage.
+    let blocked = false;
+    const until = Date.now() + 5000;
+    while (!blocked && Date.now() < until) {
+      blocked = (await db.query("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked", [pid])).rows[0].blocked;
+      if (!blocked) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(blocked, "fixture did not reach the payment-to-stage wait");
+    await asApiRole(db, "service_role");
+    const result = await db.query(reconcile, args).catch((error: { code?: string; where?: string }) => {
+      const fk = /\bpayments\b/i.test(error.where ?? "") && /FOR KEY SHARE/i.test(error.where ?? "");
+      throw new Error(`OPR_EXPIRY_LOCK_ORDER: SQLSTATE ${error.code} payment FK key-share=${fk}`);
+    });
+    assert.equal(result.rows[0].done, true);
+    await db.query("COMMIT");
+    assert.equal(await fallback, 0);
+    await other.query("COMMIT");
+    committed = true;
+  } finally {
+    try {
+      if (!committed) await db.query("ROLLBACK");
+    } finally {
+      await other.end(); // also aborts an unfinished fallback transaction
+    }
+  }
+  const [after] = await stages(f.payment);
+  assert.deepEqual([after.state, after.held, after.claim_id, after.reason], ["suppressed", false, null, "unknown_expired"]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+  assert.equal((await run()).calls.length, 0);
+});
+
 test("OPR-AC5_SEND_FLAG_OFF_HOLD: expiry cleans a prior hold while new reminder sends are disabled", async () => {
   const f = await fixture();
   assert.equal((await run(resolver, "timeout")).calls.length, 1);
