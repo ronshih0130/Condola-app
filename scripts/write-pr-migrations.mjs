@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231200000_payment_rejected_line.sql": {
+    addOnly: false,
+    reason: "TEN-53 / PLT-55: extends existing B120 result delivery and kind constraint for staff rejection; no flag activation or backfill.",
+  },
   "supabase/migrations/20261231197000_notify_switch_channels.sql": {
     addOnly: true,
     reason: "PLT-55-AC10/12: adds the service-only app.b120_self_channels (read own channels, record LINE opt-in) for the 通知 pages; reuses the PR 1 self-identity resolver, takes no client contact or role inputs.",
