@@ -64,7 +64,7 @@ BEGIN
     SELECT l.end_date, l.terminated_on, l.moved_out_on, l.id_retention_auto_end, l.status::text,
            l.esign_status NOT IN ('voided', 'declined') AND l.status NOT IN ('cancelled', 'draft')
              AND (l.signed_at IS NOT NULL OR l.esign_status = 'fully_signed'
-               OR (l.status IN ('active','ended','terminated') AND (
+               OR (l.status IN ('active', 'ended', 'terminated') AND (
                  l.esign_status = 'imported' OR EXISTS (
                    SELECT 1 FROM app.lease_paper_contracts p
                    WHERE p.org_id = l.org_id AND p.lease_id = l.id
