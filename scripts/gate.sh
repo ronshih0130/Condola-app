@@ -12,8 +12,8 @@ Runs npm ci, typecheck, lint, test:unit, copy:check, RLS, and flag expiry.
 --release also runs build, test:worker, test:e2e and forbids an RLS waiver.
 
 ops/toolchain.json must pin exact versions as {"node":"20.x.y","npm":"x.y.z"};
-replace x/y/z with real numeric versions. PostgreSQL must be version 16.
-For RLS: DATABASE_URL must target local disposable PostgreSQL 16;
+replace x/y/z with real numeric versions. PostgreSQL must be version 17.
+For RLS: DATABASE_URL must target local disposable PostgreSQL 17;
 set CONDOLA_RLS_DISPOSABLE=YES. No database credential is printed.
 If DATABASE_URL is absent, --skip-rls requires a nonempty reason.
 A waiver produces PASS_WITH_RLS_WAIVER, never release readiness.
@@ -174,6 +174,7 @@ if [ -n "${DATABASE_URL:-}" ]; then
     record disposable-database-confirmation FAIL 1
     failed=1
   else
+    # Keep the historical step/log name; this check now requires PostgreSQL 17.
     if run_step postgres-16 node <<'NODE'
 (async () => {
   let client;
@@ -195,11 +196,11 @@ if [ -n "${DATABASE_URL:-}" ]; then
     });
     await client.connect();
     const r = await client.query('SHOW server_version_num');
-    if (![16, 17].includes(Math.floor(Number(r.rows[0].server_version_num) / 10000)))
-      throw new Error('PostgreSQL 16 or 17 required');
-    console.log('Local PostgreSQL 16 or 17 confirmed.');
+    if (Math.floor(Number(r.rows[0].server_version_num) / 10000) !== 17)
+      throw new Error('PostgreSQL 17 required');
+    console.log('Local PostgreSQL 17 confirmed.');
   } catch (_) {
-    console.error('Local PostgreSQL 16 or 17 validation failed; credential details withheld.');
+    console.error('Local PostgreSQL 17 validation failed; credential details withheld.');
     process.exitCode = 1;
   } finally {
     if (client) await client.end().catch(() => {});
