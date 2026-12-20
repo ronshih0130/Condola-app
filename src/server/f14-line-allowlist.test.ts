@@ -87,7 +87,7 @@ for (const kind of ["owner_receipt_confirmation_requested", "owner_receipt_confi
 }
 
 test("F14 explicit approved kind/persona pairs pass and all other kinds fail closed", async () => {
-  const { FIRST_RELEASE_LINE_EVENTS, SHARED_FIRST_RELEASE_LINE_EVENTS, DISABLED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent } = await import("./line/first-release-events");
+  const { OPR_FIRST_RELEASE_LINE_EVENTS, SHARED_FIRST_RELEASE_LINE_EVENTS, DISABLED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent } = await import("./line/first-release-events");
   const shared = {
     rent_due: "tenant", rent_overdue: "tenant", payment_confirmed: "tenant", payment_rejected: "tenant",
     ticket_status: "tenant", visit_proposed: "tenant", visit_agreed_in_slots: "tenant", visit_agreed: "tenant",
@@ -96,7 +96,7 @@ test("F14 explicit approved kind/persona pairs pass and all other kinds fail clo
   };
   const opr = { owner_receipt_confirmation_requested: "owner", owner_receipt_confirmation_reminder: "owner" };
   const approved = { ...shared, ...opr };
-  assert.deepEqual(FIRST_RELEASE_LINE_EVENTS, approved);
+  assert.deepEqual(OPR_FIRST_RELEASE_LINE_EVENTS, approved);
   assert.deepEqual(SHARED_FIRST_RELEASE_LINE_EVENTS, shared);
   assert.deepEqual(DISABLED_FIRST_RELEASE_LINE_EVENTS, {});
   for (const [kind, persona] of Object.entries(approved)) {
@@ -119,7 +119,7 @@ test("F14 explicit approved kind/persona pairs pass and all other kinds fail clo
       assert.equal(isFirstReleaseLineEvent(denied, persona, "opr"), false);
     }
   }
-  assert.equal(Object.isFrozen(FIRST_RELEASE_LINE_EVENTS), true);
+  assert.equal(Object.isFrozen(OPR_FIRST_RELEASE_LINE_EVENTS), true);
   assert.equal(Object.isFrozen(SHARED_FIRST_RELEASE_LINE_EVENTS), true);
 });
 
@@ -477,11 +477,37 @@ test("F14 generic LINE adapter claim is terminal without an adapter call", async
   assert.equal(suppressed, 1);
 });
 
+const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+  entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
+
+test("F14 only the dedicated OPR caller and quota boundary select the OPR lane", () => {
+  const allowed = new Set([
+    "src/server/line/owner-payment-reminder-pushes.ts",
+    "src/server/line/quota.ts",
+  ]);
+  const files = walk("src").filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file) && !allowed.has(file));
+  for (const file of files) {
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node) {
+      if (ts.isStringLiteralLike(node) && node.text === "opr") {
+        const parent = node.parent;
+        // The central policy defines the lane type and compares it when selecting the map.
+        const policyDefinition = file === "src/server/line/first-release-events.ts" && (
+          ts.isLiteralTypeNode(parent) || (ts.isBinaryExpression(parent)
+            && parent.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+            && parent.left.getText(source) === "lane" && parent.right === node));
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        assert.ok(policyDefinition, `F14 OPR lane outside its authorized callers: ${file}:${line + 1}`);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+});
+
 /** Detect the transport methods by their declarations as well as lexical receivers.
  * This catches renamed Pick<LineTransport, ...> parameters and bound method calls. */
 test("F14 source scan every LINE push is gated and Reply API is restricted to webhook", () => {
-  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
   const files = [...walk("src"), ...walk("scripts")].filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file));
   const config = ts.readConfigFile("tsconfig.json", ts.sys.readFile);
   const options = ts.parseJsonConfigFileContent(config.config, ts.sys, process.cwd()).options;

@@ -20,7 +20,7 @@ export const SHARED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
 } as const);
 
 /** Only the dedicated OPR lane may use this extended policy. */
-export const FIRST_RELEASE_LINE_EVENTS = Object.freeze({
+export const OPR_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
   ...SHARED_FIRST_RELEASE_LINE_EVENTS,
   owner_receipt_confirmation_requested: "owner", // gap2 OPR-AC1 / RD-08 #458/#461
   owner_receipt_confirmation_reminder: "owner", // gap2 OPR-AC2 / RD-08 #461
@@ -33,7 +33,7 @@ export const FIRST_RELEASE_LINE_DENIED = "first_release_event_denied";
 
 /** Shared admission is the default; OPR explicitly opts into its owner events. */
 export function isFirstReleaseLineEvent(kind: unknown, persona: unknown, lane: "shared" | "opr" = "shared"): boolean {
-  const allowed: Readonly<Record<string, string>> = lane === "opr" ? FIRST_RELEASE_LINE_EVENTS : SHARED_FIRST_RELEASE_LINE_EVENTS;
+  const allowed: Readonly<Record<string, string>> = lane === "opr" ? OPR_FIRST_RELEASE_LINE_EVENTS : SHARED_FIRST_RELEASE_LINE_EVENTS;
   return typeof kind === "string" && typeof persona === "string" && Object.hasOwn(allowed, kind)
     && allowed[kind] === persona;
 }
