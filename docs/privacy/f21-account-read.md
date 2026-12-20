@@ -5,8 +5,10 @@ Decision source — legal audit 2026-12-19, finding F21 and `decisions-1219.md`
 existing B-003 / MGT-176 access guarantees (MGT-04, TEN-06, Round 46).
 
 The 2026-12-13 storage fact in [the domain model](../phase0/domain-model.md)
-records the original MGT-176 bypass. The F21 migration changes that read
-path with the existing restricted-table storage model.
+records the original MGT-176 bypass. CoS ruled on 2026-12-19 that privacy J2
+(`20261231181000`) owns the disclosure audit. F21 (`20261231214000`) builds
+on J2 with a shared account reader, variable-length suffixes and the effective
+live-organization settings permission.
 
 ## Acceptance criteria
 
@@ -14,6 +16,9 @@ path with the existing restricted-table storage model.
   payment gateway or the MGT-176 tenant operation returns its full receiving
   account, then exactly one access record for that account must commit with the
   read. The ordinary gateway's attempt ID is preserved when it delegates.
+  The same row carries J2's bank code and name snapshot and F21's safe
+  suffix. A bank name containing the full digits, even with different
+  separators, must be omitted from the snapshot and account display.
 - Given an authorized administrator reading payment settings, when the gateway
   returns multiple full account numbers, then each returned account has exactly
   one access record with the settings attempt ID.
@@ -25,7 +30,10 @@ path with the existing restricted-table storage model.
   two, three, five and five digits respectively. The same rule applies to
   existing protected accounts, settings metadata, the flag-off tenant mask
   and suffixes in access and change audit records. Existing input validation
-  remains in force.
+  remains in force. The flag-off path must read only cached metadata. A
+  legacy cache with no verified length cannot justify displaying five digits.
+  The firm and manager shell loaders have no suffix display and must not
+  fetch the receiving account independently.
   Given a selection change whose previous account has only a legacy cached
   suffix and no protected number, the new history row stores a null old
   suffix. Its line and audit reason omit the suffix parenthetical whenever
@@ -48,23 +56,23 @@ path with the existing restricted-table storage model.
 
 ## Database boundary
 
-`app.f21_read_account_number` is the private number reader. The gateways first
-verify the session, organization, environment, applicable flag and role, and
-lock the eligible bank account. The helper reads the number scoped to both
-organization and bank account, inserts the corresponding allowed record in
-`app.payee_access_log` and returns the number only after a row was inserted.
-It has no application-role execute grant. The insert and read run in the same
-transaction, with no exception handler that can return a number on failure.
-The server adapters expose their gateway results after transaction commit.
+The gateways verify session, organization, environment, flag and role, and
+lock the eligible bank account before full disclosure. The private
+`app.f21_read_account_number` projects the authorized account or suffix
+for that organization and account ID. It has no application-role execute
+grant and performs no writes. The server adapters expose gateway results
+after transaction commit.
 The two service gateways and their private helpers pin `search_path` to
 `pg_catalog, pg_temp` and qualify application relations and functions.
 
-The ordinary gateway uses this helper for the legacy tenant path and each
-settings account. The MGT-176 gateway uses it for its authorized tenant path.
-The original MGT-176 signature remains service-callable for staff and owner
-operations used by the app. Its internal implementation accepts the attempt ID
-from the ordinary gateway, so the private reader alone logs a successful
-delegated disclosure. A direct MGT-176 call creates its own attempt ID.
+J2's `app.m176_gateway_internal` inserts one access row before returning a
+full account. The direct service wrapper supplies a null attempt, so the
+internal function generates an ID. On delegation `app.payee_gateway` passes
+its attempt ID and skips its final insert after a successful disclosure.
+Its settings loop retains one insert per account and its final insert
+covers the legacy tenant read and other attempts. A suppressed insert at
+any disclosure site aborts the read, including the whole settings batch.
+The J2 bank snapshot trigger stays in place.
 
 The MGT-176 account metadata helper now always returns masked data. Company
 account saves compare the incoming number inside SQL as a boolean and compare
@@ -83,10 +91,13 @@ suffixes for existing protected accounts, and the number-sync and audit
 triggers apply the rule to future writes. The number-sync trigger updates the
 cache after the protected number is stored, so the bank-account guard can
 validate the cache against the stored number even during gateway writes.
-Legacy rows with only a supplied
-suffix and no protected number retain their existing bank metadata mask.
+The cache records the verified display limit so flag-off reads need no
+protected-number lookup. Legacy-only rows retain their stored metadata.
+Without a verified limit the flag-off projection masks the supplied digits
+conservatively. Selection history requires a verified source on both sides.
 Generic bank-account audit payloads omit suffixes that cannot be verified
-against the protected number. The dedicated number-change audit records the
+against the protected number. Cache repairs must also omit bank names
+containing the protected digits from both row images. The dedicated number-change audit records the
 correct old and new suffixes. Historical MGT-176 selection lines omit their
 unverified suffixes when read by staff, owners or the audit screen.
 New selection lines include the sanitized suffix pair with the label 末碼
@@ -97,11 +108,12 @@ The ordinary settings gateway checks active native admin membership,
 
 ## Verification
 
-`src/server/f21-account-read.integration.test.ts` exercises the real gateways
-as service-role transactions on a disposable clone, checks row counts and
-attribution, tests the legacy and delegated paths, checks masked views and
-privileges, and injects an insert failure to verify fail-closed behavior.
-It verifies exact suffix lengths for 5-, 6-, 10- and 14-digit numbers across
+`src/server/j2-payee-audit.integration.test.ts` and
+`src/server/f21-account-read.integration.test.ts` exercise the same gateways
+as service-role transactions on disposable clones. They check row counts,
+attribution, snapshots, masked views and privileges, and inject insert
+failures to verify fail-closed behavior. F21 verifies exact suffix lengths
+for 5-, 6-, 10- and 14-digit numbers across
 both writers, cached metadata, staff/owner/flag-off tenant views, settings,
 access and number-change audits. It also checks masked selection history,
 formatted numbers and the zero-length suffix case. It attempts an unsafe
@@ -111,9 +123,9 @@ safe history and audit text. The disposable clone's stale-cache fixture
 temporarily disables only the bank guard to simulate pre-F21 corruption.
 `src/server/b073-audit.test.tsx` checks both audit screen projections.
 
-The red-on-base expect string is `F21_FULL_READ_LOG_COUNT|F21_MASKED_SUFFIX_DISCLOSURE|F21_SETTINGS_PERMISSION|F21_ACCOUNT_CACHE_GUARD|F21_LEGACY_SELECTION_SUFFIX`. The first disclosure is
-the existing independently callable MGT-176 tenant operation, whose successful
-result on base has zero corresponding access records.
+The red-on-base expect string is `F21_FULL_READ_LOG_COUNT|F21_MASKED_SUFFIX_DISCLOSURE|F21_SETTINGS_PERMISSION|F21_ACCOUNT_CACHE_GUARD|F21_LEGACY_SELECTION_SUFFIX`.
+J2 already logs direct disclosures. A five-digit account distinguishes
+the merged path from J2 alone by exposing just two digits on the same row.
 
 The MGT-176 eligibility predicate reads `clock_timestamp()` with a hard cutoff
 at 2027-02-01 08:00 UTC. PostgreSQL's transaction timestamp cannot pin that

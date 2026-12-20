@@ -67,7 +67,7 @@ export async function loadTryout(session: Session): Promise<Tryout> {
 export async function loadManagerChrome(session: Session) {
   const empty = {
     flags: EMPTY_TRYOUT,
-    firm: { name: "", bankName: "", last5: "", defaultLocale: "zh-TW" as const },
+    firm: { name: "", defaultLocale: "zh-TW" as const },
     badge: { pending: 0, tickets: 0 },
   };
   if (session.customRole) return empty;
@@ -80,12 +80,6 @@ export async function loadManagerChrome(session: Session) {
         [session.orgId],
       );
       const flags = row?.settings?.tryout ?? {};
-      const bank = session.customRole && !can(session, "bank.reconcile") ? null : await maybe<{ bank_name: string; account_last5: string }>(
-        client,
-        `SELECT bank_name, account_last5 FROM bank_accounts
-          WHERE org_id = $1 AND archived_at IS NULL AND show_to_tenants ORDER BY created_at LIMIT 1`,
-        [session.orgId],
-      );
       const countsRow = session.customRole ? {
         pending: can(session, "pay.record") ? (await many<{ n: string }>(client, "SELECT count(*)::text AS n FROM payments WHERE org_id=$1 AND status='submitted'", [session.orgId]))[0].n : "0",
         tickets: can(session, "tickets.update") ? (await many<{ n: string }>(client, "SELECT count(*)::text AS n FROM maintenance_tickets WHERE org_id=$1 AND status NOT IN ('resolved','closed','cancelled')", [session.orgId]))[0].n : "0",
@@ -105,8 +99,6 @@ export async function loadManagerChrome(session: Session) {
         },
         firm: {
           name: row?.name ?? "",
-          bankName: bank?.bank_name ?? "",
-          last5: bank?.account_last5 ?? "",
           defaultLocale: (row?.default_locale === "en" ? "en" : "zh-TW") as "zh-TW" | "en",
         },
         badge: { pending: Number(countsRow?.pending ?? 0), tickets: Number(countsRow?.tickets ?? 0) },
@@ -125,14 +117,8 @@ export async function loadFirm(session: Session) {
       `SELECT name, default_locale FROM organizations WHERE id = $1`,
       [session.orgId],
     );
-    const bank = await maybe<{ bank_name: string; account_last5: string }>(
-      client,
-      `SELECT bank_name, account_last5 FROM bank_accounts
-        WHERE org_id = $1 AND archived_at IS NULL AND show_to_tenants ORDER BY created_at LIMIT 1`,
-      [session.orgId],
-    );
     const locale = org?.default_locale === "en" ? "en" : "zh-TW";
-    return { name: org?.name ?? "", bankName: bank?.bank_name ?? "", last5: bank?.account_last5 ?? "", defaultLocale: locale as "zh-TW" | "en" };
+    return { name: org?.name ?? "", defaultLocale: locale as "zh-TW" | "en" };
   }), requireOrgScope(session), effectiveReadOptions(session));
 }
 

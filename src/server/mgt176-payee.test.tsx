@@ -28,6 +28,17 @@ const staff=(over:Partial<M176StaffView>={}):M176StaffView=>({status:"ok",name:"
 const staffHtml=(view:M176StaffView,kind:"owner"|"property"="owner")=>render(<StaffPayeeSettings view={view} kind={kind} target="fixture" locale="zh-TW"/>);
 const portal=(over:Partial<M176PortalView>={}):M176PortalView=>({status:"ok",accounts:[a],rows:[{id:"p",name:"甲物件",accountId:"a",version:1}],logs:[],ownerId:"o1",country:"TW",...over});
 
+test("F21 / MGT-176 staff and owner displays use only the projected suffix", () => {
+  for (const [suffix, shown] of [["03", "03"], ["123456", "—"]]) {
+    const account = {...a, account_last5: suffix, account_number: "1234567003"};
+    const staffView = staffHtml(staff({accounts: [account], previous: account}));
+    const ownerView = render(<OwnerPayeePage view={portal({accounts: [account]})} locale="zh-TW"/>);
+    assert.ok(staffView.includes("帳號末碼 " + shown));
+    assert.ok(ownerView.includes("末碼 " + shown));
+    assert.doesNotMatch(staffView + ownerView, /末五碼|123456/);
+  }
+});
+
 test("MGT-176 AC1/AC5/AC8: current lease account drives B-010 proxy attribution, with no per-period storage",()=>{
  const s=sql();
  assert.match(s,/UPDATE public.leases SET payee_bank_account_id=CASE WHEN affected.mode='owner'/);

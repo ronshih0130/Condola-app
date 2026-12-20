@@ -18,14 +18,15 @@ type AccessRow = {
   environment: string;
   target_id: string | null;
   bank_account_id: string;
+  bank_code: string | null;
+  bank_name: string | null;
   account_last5: string | null;
   outcome: string;
   reason: string;
 };
 
-// F21, legal audit 2026-12-19. The initial direct tenant gateway call exists
-// on base and returns the number there, but fails the access-row count.
-test("F21 every full receiving-account read writes exactly one access record", async () => {
+// TEN-06 / MGT-176. J2 owns the event, including for calls through F21's reader.
+test("F21 every full receiving-account read has exactly one J2 event with the masked suffix", async () => {
   const clone = await cloneTestDatabase();
   const db = new Client({ connectionString: clone.url });
   const org = randomUUID(), property = randomUUID(), unit = randomUUID(), lease = randomUUID();
@@ -65,10 +66,11 @@ test("F21 every full receiving-account read writes exactly one access record", a
   }
 
   async function newLogs() {
+    // Keep the cursor in numeric identity order across 9 -> 10 and 99 -> 100.
     const rows = (await db.query<AccessRow>(`SELECT id::text,attempt_id::text,operation,
       actor_id::text,actor_role,environment,target_id::text,bank_account_id::text,
-      account_last5,outcome,reason FROM app.payee_access_log
-      WHERE org_id=$1 AND id>$2::bigint ORDER BY id`, [org, lastLogId])).rows;
+      bank_code,bank_name,account_last5,outcome,reason FROM app.payee_access_log l
+      WHERE org_id=$1 AND l.id>$2::bigint ORDER BY l.id`, [org, lastLogId])).rows;
     if (rows.length) lastLogId = rows[rows.length - 1].id;
     return rows;
   }
@@ -91,10 +93,12 @@ test("F21 every full receiving-account read writes exactly one access record", a
 
   async function logged(op: "tenant" | "settings", accounts: (typeof company)[], attempt?: string) {
     const rows = await newLogs();
-    assert.equal(rows.length, accounts.length, "F21_FULL_READ_LOG_COUNT");
+    assert.deepEqual(rows.map(row => row.bank_account_id).sort(), accounts.map(a => a.id).sort(),
+      "F21_FULL_READ_LOG_COUNT");
     for (const account of accounts) {
       const matches = rows.filter(row => row.bank_account_id === account.id);
-      assert.equal(matches.length, 1, "one record per returned account");
+      assert.deepEqual(matches.map(row => [row.bank_code, row.bank_name, row.account_last5]),
+        [["013", "Synthetic bank", account.last5]], "one J2 snapshot with the F21 suffix per disclosed account");
       const row = matches[0];
       assert.equal(row.operation, op);
       assert.equal(row.actor_id === (op === "tenant" ? USERS.tenant : USERS.admin), true, "verified actor attribution");
@@ -257,8 +261,9 @@ test("F21 every full receiving-account read writes exactly one access record", a
         "app.payee_bank_guard()",
         "app.payee_number_sync()",
         "app.audit_payee_number()",
-        "app.f21_read_account_number(uuid,uuid,uuid,text,uuid,text,uuid)",
-        "app.m176_gateway_with_attempt(uuid,uuid,text,uuid,text,text,text,uuid,jsonb,uuid)",
+        "app.f21_read_account_number(uuid,uuid,text)",
+        "app.m176_gateway_internal(uuid,uuid,text,uuid,text,text,text,uuid,jsonb,uuid)",
+        "app.payee_log_bank_snapshot()",
       ]) {
         const { allowed } = (await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') allowed", [role, signature])).rows[0];
         assert.equal(allowed, false, `${role}: ${signature}`);
@@ -303,7 +308,7 @@ test("F21 every full receiving-account read writes exactly one access record", a
       try {
         await assert.rejects(m176("tenant", "tenant", "", lease), auditFailure);
         await assert.rejects(ordinary("tenant", randomUUID(), lease), auditFailure);
-        // A masked path still works without touching the full-number reader.
+        // A masked projection uses the same reader without disclosing or logging a full number.
         const masked = await m176("owner", "portal", "", null);
         assert.equal(masked.status, "ok");
         assert.equal(masked.accounts?.[0].account_number, null);
@@ -384,6 +389,9 @@ test("F21 every full receiving-account read writes exactly one access record", a
         const unsafeSuffix = ownerNumber.slice(-5);
         const overwriteCache = () => db.query("UPDATE public.bank_accounts SET account_last5=$3 WHERE org_id=$1 AND id=$2", [org, addedAccount.id, unsafeSuffix]);
         await assert.rejects(overwriteCache(), { code: "42501" }, "F21_ACCOUNT_CACHE_GUARD");
+        const limit = await db.query(`UPDATE public.bank_accounts SET f21_suffix_limit=5
+          WHERE org_id=$1 AND id=$2 RETURNING f21_suffix_limit`, [org, addedAccount.id]);
+        assert.equal(limit.rows[0].f21_suffix_limit, ownerLast5.length, "the stored number determines the cache limit");
         const unchanged = (await db.query<{ suffix: string | null }>("SELECT account_last5 suffix FROM public.bank_accounts WHERE org_id=$1 AND id=$2", [org, addedAccount.id])).rows[0];
         assertSuffix(unchanged.suffix, addedAccount);
         await db.query("BEGIN");
@@ -407,6 +415,16 @@ test("F21 every full receiving-account read writes exactly one access record", a
         const staleSettings = await ordinary("settings", staleAttempt, null);
         full(staleSettings.data?.accounts?.find(account => account.id === addedAccount.id), addedAccount);
         await logged("settings", [company, ownerAccount, ...addedAccounts], staleAttempt);
+        await db.query("UPDATE public.leases SET payee_bank_account_id=$2 WHERE org_id=$1 AND id=$3", [org, addedAccount.id, lease]);
+        await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"payee_details":false}' WHERE id=$1`, [org]);
+        const staleOff = await ordinary("tenant", randomUUID(), lease);
+        assert.equal(staleOff.data?.account, null);
+        assertSuffix(staleOff.data?.last5, addedAccount);
+        const staleLogs = await newLogs();
+        assert.equal(staleLogs.length, 1);
+        assertSuffix(staleLogs[0].account_last5, addedAccount);
+        await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"payee_details":true}' WHERE id=$1`, [org]);
+        await db.query("UPDATE public.leases SET payee_bank_account_id=NULL WHERE org_id=$1 AND id=$2", [org, lease]);
         await db.query("UPDATE public.payee_account_numbers SET account_number=account_number WHERE org_id=$1 AND bank_account_id=$2", [org, addedAccount.id]);
       }
       for (const account of [company, addedAccount]) {
@@ -507,6 +525,8 @@ test("F21 every full receiving-account read writes exactly one access record", a
     const legacyNumber = "817263";
     const legacySuffix = legacyNumber.slice(-5);
     await db.query("UPDATE public.bank_accounts SET is_default_payee=false WHERE org_id=$1 AND id=$2", [org, company.id]);
+    await assert.rejects(db.query(`INSERT INTO public.bank_accounts(org_id,nickname,currency,account_last5,f21_suffix_limit)
+      VALUES($1,'Synthetic invalid limit','TWD',$2,5)`, [org, legacySuffix]), { code: "42501" });
     await db.query(`INSERT INTO public.bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,is_default_payee,account_last5)
       VALUES($1,$2,'Synthetic legacy','Synthetic legacy','Synthetic bank','013','1234','TW','TWD',true,$3)`, [legacyAccountId, org, legacySuffix]);
     await assert.rejects(db.query("UPDATE public.bank_accounts SET account_last5='11111' WHERE org_id=$1 AND id=$2", [org, legacyAccountId]),
@@ -515,6 +535,11 @@ test("F21 every full receiving-account read writes exactly one access record", a
       WHERE b.org_id=$1 AND b.id=$2 RETURNING b.account_last5 suffix,
       EXISTS(SELECT 1 FROM public.payee_account_numbers n WHERE n.org_id=b.org_id AND n.bank_account_id=b.id) has_number`, [org, legacyAccountId])).rows[0];
     assert.deepEqual(legacyCache, { suffix: legacySuffix, has_number: false }, "legacy metadata remains editable with its cache unchanged");
+    await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"payee_details":false}' WHERE id=$1`, [org]);
+    const legacyOff = await ordinary("tenant", randomUUID(), lease);
+    assert.equal(legacyOff.data?.last5, "63", "without the number, mask the five known digits conservatively");
+    assert.deepEqual((await newLogs()).map(row => row.account_last5), ["63"]);
+    await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"payee_details":true}' WHERE id=$1`, [org]);
     assert.equal((await m176("staff", "save", "owner", owner, {
       mode: "owner", version: legacyVersion, previousAccountId: legacyAccountId, accountId: sixDigitOwner.id, confirmed: true,
     })).status, "ok");

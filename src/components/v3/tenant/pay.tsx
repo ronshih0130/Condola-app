@@ -93,7 +93,7 @@ export function TenantPayAccountCard({ account, locale, brand }: { account: Tena
       <p className="t-pay-note">{copy.direct.replace("{payee}", account.payee === "owner" ? copy.payeeOwner : copy.payeeCompany).replace("{brand}", brand)}</p>
     </>;
   } else if (account.kind === "legacy") {
-    // payee_details OFF: the existing tenant line (the last five digits only) and the existing direct-payment line.
+    // payee_details OFF uses only the gateway's projected receiving-account suffix.
     body = <><p>{t("i_account_last5", { last5: account.last5 })}</p><p className="t-pay-note">{t("i_pay_direct", { brand })}</p></>;
   } else if (account.kind === "none") {
     body = <><p>{copy.noAccount}</p><Link className="t-pay-text" href="/t/messages" data-testid="tenant-pay-message">{copy.message}</Link></>;

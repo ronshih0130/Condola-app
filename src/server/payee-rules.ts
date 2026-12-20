@@ -33,8 +33,16 @@ export type PayeeDisplay =
   | { kind: "account"; account: PayeeAccount; number: string }
   | { kind: "none" };
 
+/** The SQL reader knows the original digit count. Never derive a suffix from a full number in the UI. */
+export function payeeSuffix(projected: string | null | undefined): string | null {
+  return typeof projected === "string" && /^[0-9]{1,5}$/.test(projected) ? projected : null;
+}
+
 export function tenantPayeeDisplay(view: TenantPayeeView): PayeeDisplay {
-  if (!view.enabled) return view.last5 ? { kind: "legacy", last5: view.last5 } : { kind: "none" };
+  if (!view.enabled) {
+    const last5 = payeeSuffix(view.last5);
+    return last5 ? { kind: "legacy", last5 } : { kind: "none" };
+  }
   const account = view.account;
   const number = account ? payeeAccount(account.account_number, account.account_last5) : "";
   return account && number ? { kind: "account", account, number } : { kind: "none" };
@@ -95,7 +103,8 @@ export function validatePayee(country: string, input: PayeeInput): PayeeInput {
 
 /** Tenants need the complete number to pay; masked projections supply the safe suffix. */
 export function payeeAccount(accountNumber: string | null, last5: string | null): string {
-  return accountNumber || (last5 ? `…${last5}` : "");
+  const suffix = payeeSuffix(last5);
+  return accountNumber || (suffix ? `…${suffix}` : "");
 }
 
 export function resolvePayee<T>(leasePayee: T | null, companyDefault: T | null): T | null {
