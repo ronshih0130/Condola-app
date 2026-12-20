@@ -432,6 +432,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231214000_f21_audited_account_read.sql", // F21: single audited full receiving-account reader
     "20261231215000_f25_id_consent_row.sql", // F25: immutable consent per ID upload
     "20261231216000_owner_payment_reminder_send.sql", // OPR-AC1–AC6 B-137 owner delivery and quota
+    "20261231220000_owner_payment_reminder_settle_once.sql", // OPR-AC5 settle a hold without a second stage update
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

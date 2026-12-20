@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231220000_owner_payment_reminder_settle_once.sql": {
+    addOnly: false,
+    reason: "OPR-AC5 replaces the service-only settlement function to remove a payment FK lock inversion. No backfill or flag change.",
+  },
   "supabase/migrations/20261231216000_owner_payment_reminder_send.sql": {
     addOnly: false,
     reason: "OPR-AC1–AC6 / RD-08: scoped LINE context and shared quota hold; hash-pinned finish settles the hold with the existing stage outcome. Three nullable columns with a consistency check. No new flags, backfill, historical sends or Email fallback.",
