@@ -13,6 +13,7 @@ import {
   type IdDocType,
   type IdSlot,
 } from "@/lib/idv";
+import type { IdNoticeAcceptance } from "@/lib/id-notice";
 import { NOTICE_LINK_LABEL, splitNoticeLink } from "@/lib/id-notice-display";
 import { idClientCompresses } from "@/lib/id-compress";
 import { ID_UPLOAD_ESTIMATE_SECONDS, idUploadShowsWaitNote } from "@/lib/id-upload-estimate";
@@ -31,6 +32,7 @@ export function IdvFlow({
   demo,
   sent,
   notice,
+  noticeAcceptance,
   agreeLabel,
   noticeUrl,
   noticeSha,
@@ -45,6 +47,7 @@ export function IdvFlow({
   demo: boolean;
   sent: boolean;
   notice: string;
+  noticeAcceptance: IdNoticeAcceptance;
   agreeLabel: string;
   noticeUrl: string;
   noticeSha: string;
@@ -86,6 +89,8 @@ export function IdvFlow({
 
   return (
     <Wizard
+      key={noticeAcceptance.noticeBinding}
+      noticeAcceptance={noticeAcceptance}
       leaseId={leaseId}
       notice={notice}
       agreeLabel={agreeLabel}
@@ -102,6 +107,7 @@ export function IdvFlow({
 function Wizard({
   leaseId,
   notice,
+  noticeAcceptance,
   agreeLabel,
   noticeUrl,
   noticeSha,
@@ -112,6 +118,7 @@ function Wizard({
 }: {
   leaseId: string;
   notice: string;
+  noticeAcceptance: IdNoticeAcceptance;
   agreeLabel: string;
   noticeUrl: string;
   noticeSha: string;
@@ -244,10 +251,14 @@ function Wizard({
       const finalized = await fetch("/api/id-documents/finalize", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ leaseId, docType, number, consent: agreed }),
+        body: JSON.stringify({ leaseId, docType, number, consent: agreed, ...noticeAcceptance }),
       });
       if (!finalized.ok) {
         await abandonUpload();
+        if (finalized.status === 409) {
+          window.location.assign("/t/id?error=errors.idNoticeStale");
+          return;
+        }
         keepShots();
         return;
       }
@@ -308,6 +319,10 @@ function Wizard({
       <input type="hidden" name="leaseId" value={leaseId} />
       <input type="hidden" name="docType" value={docType} />
       <input type="hidden" name="consent" value={agreed ? "on" : ""} />
+      <input type="hidden" name="noticeSha" value={noticeAcceptance.noticeSha} />
+      <input type="hidden" name="fullTextSha" value={noticeAcceptance.fullTextSha} />
+      <input type="hidden" name="uploadTextSha" value={noticeAcceptance.uploadTextSha} />
+      <input type="hidden" name="noticeBinding" value={noticeAcceptance.noticeBinding} />
       <input type="hidden" name="front" value={shots.front?.url ?? ""} />
       <input type="hidden" name="back" value={docType === "passport" ? "" : (shots.back?.url ?? "")} />
       <input type="hidden" name="selfie" value={shots.selfie?.url ?? ""} />
