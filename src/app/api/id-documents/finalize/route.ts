@@ -2,7 +2,7 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { NextResponse } from "next/server";
 import { FlowError, logServerError } from "@/server/errors";
-import { abandonIdUpload, finalizeTenantId } from "@/server/id-docs";
+import { abandonIdUpload, acknowledgeIdUpload, finalizeTenantId } from "@/server/id-docs";
 import { readSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   if (!session) return NextResponse.json({ error: "errors.forbidden" }, { status: 401 });
   const blocked = await requireCurrentConsent(session, "api");
   if (blocked) return blocked;
-  let body: { leaseId?: unknown; docType?: unknown; number?: unknown; consent?: unknown; noticeSha?: unknown; fullTextSha?: unknown; uploadTextSha?: unknown; noticeBinding?: unknown };
+  let body: { action?: unknown; leaseId?: unknown; docType?: unknown; number?: unknown; consent?: unknown; noticeSha?: unknown; fullTextSha?: unknown; uploadTextSha?: unknown; noticeBinding?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch (error) {
@@ -29,6 +29,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "errors.generic" }, { status: 400 });
   }
   try {
+    if (body.action === "acknowledge") {
+      await acknowledgeIdUpload(session, {
+        leaseId: asText(body.leaseId),
+        consent: body.consent === true,
+        noticeSha: asText(body.noticeSha),
+      });
+      return NextResponse.json({ ok: true });
+    }
     await finalizeTenantId(session, {
       leaseId: asText(body.leaseId),
       docType: asText(body.docType),

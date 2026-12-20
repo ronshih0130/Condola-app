@@ -427,11 +427,28 @@ test("PR-043 / OQ-107 (B-090 slice 3): brand_v3 OFF /t/lease makes origin/main's
   await compareS3(S3_PAGES.lease, S3_BASE, cases, [{}]);
 });
 
+test("PR-043 (B-090 slice 3): the ID check reader remains byte-identical after extraction", () => {
+  // Spec-Change: docs/id-photo-legal-audit.md F02/F03 — separate the shared status reader
+  // from the upload and photo access operations. The reader and its SQL move verbatim.
+  const original = show(S3_BASE, "src/server/id-docs.ts");
+  const readerImports = [
+    'import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";',
+    'import { DEFAULT_RETENTION_DAYS, type IdCheckView, type IdDocType, type IdReviewStatus, type IdSlot } from "@/lib/idv";',
+    'import { maybe, tx } from "./db";',
+    'import { requireOrgScope } from "./org-guard";',
+    'import type { Session } from "./types";',
+  ].join("\n") + "\n\n";
+  const helpers = original.slice(original.indexOf("type CheckRow ="), original.indexOf("export async function loadFirmNoticeContact("));
+  const reader = original.slice(original.indexOf("export async function loadLeaseIdCheck("), original.indexOf("/**\n * A lease can be signed"));
+  assert.equal(readFileSync("src/server/id-docs-reader.ts", "utf8"), readerImports + helpers + reader.trimEnd() + "\n");
+  assert.match(readFileSync("src/server/id-docs.ts", "utf8"), /^export \{ loadLeaseIdCheck \} from "\.\/id-docs-reader";$/m);
+});
+
 test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我的租約 routes call the slice-3 view", () => {
   // Every file whose code the OFF pages run (readers, helpers, components) is origin/main's, byte for byte.
   // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
   // Statement-only BigInt formatting lives in statement-format.ts; format.ts stays pinned, without an exception.
-  for (const file of ["src/server/queries.ts", "src/server/upload-recovery.ts", "src/server/id-docs.ts", "src/server/id-sign-gate.ts", "src/server/repair-rules.ts",
+  for (const file of ["src/server/queries.ts", "src/server/upload-recovery.ts", "src/server/id-sign-gate.ts", "src/server/repair-rules.ts",
     "src/lib/tenant-lease.ts", "src/lib/repair-labels.ts", "src/components/repair-thread.tsx", "src/components/ui.tsx", "src/components/pdf-download-button.tsx",
     "src/components/first-period-summary.tsx", "src/components/v3/illustrations.tsx", "src/server/brand-v3.ts", "src/server/session.ts", "src/server/consent-gate.ts",
     "src/server/actions.ts", "src/server/format.ts", "src/server/sandbox-data.ts", "src/i18n/tenant-signed-pdf.ts", "src/server/paper-lease-history-time.ts"]) {
