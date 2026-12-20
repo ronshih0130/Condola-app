@@ -1,3 +1,4 @@
+import { reminderEvidenceCopy } from "../i18n/lanes/notification-center";
 import type { Client } from "pg";
 
 /** Only provider acceptance is sent. Contact availability and pending state
@@ -10,7 +11,7 @@ export type B136RentStatusEvidence = {
   pending: boolean;
 };
 type B136RentDatedEvidence = B136RentStatusEvidence & {
-  outcome: "sent" | "no_channel" | "pending" | "not_sent";
+  outcome: "sent" | "no_channel" | "suppressed_preference" | "pending" | "not_sent";
   accepted_at: Date | null;
   scheduled_at: Date;
   scheduled_date: string;
@@ -26,6 +27,7 @@ export function b136RentStatus(evidence: B136RentStatusEvidence | null | undefin
   if (status === "no_channel") return {
     status, channels, label: "無法發送提醒：租客未綁定 LINE，也沒有 Email。",
   };
+  if (status === "suppressed_preference") return { status, channels, label: reminderEvidenceCopy["zh-TW"].suppressed_preference };
   return { status, channels, label: "" };
 }
 
