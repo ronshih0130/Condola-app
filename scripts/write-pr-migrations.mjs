@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231188000_notify_switch_gates.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC8/9/11/14: exact contact delivery gates, durable suppression, and fallback rechecks.",
+  },
   "supabase/migrations/20261231187000_notify_switch_prefs.sql": {
     addOnly: false,
     reason: "PLT-55-AC8/9/11/13: service-only self preference gateways and private identity resolver, exact contact mapping and transactional audit. No table, flag activation or sender changes.",
