@@ -404,6 +404,8 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231180000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
     "20261231184000_owner_payment_reminders.sql", // 3A: owner payment-confirmation reminders
+    "20261231211000_f12_consent_retention.sql", // F12 decision 7A: reduce and expire partner consent evidence
+    "20261231211100_f12_consent_retention_validate.sql", // Spec-Change: docs/privacy/f12-consent-retention.md — validate separately
     "20261231212000_applicant_retention_purge.sql", // F01: Ron's applicant retention ruling (12/19)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");

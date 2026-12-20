@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { PRIVACY_VERSION, signupConsentMetadata, signupRequestBody, TERMS_VERSION } from "./legal-versions";
-import { startSignup } from "./signup";
+import { createFirm, startSignup } from "./signup";
+import { SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 
 const meta = { ua: "signup-consent", ip: "127.0.0.1" };
 
@@ -78,4 +79,33 @@ test("signup posts consent metadata and the form refuses to continue without it"
   const actions = readFileSync(new URL("./signup-actions.ts", import.meta.url), "utf8");
   assert.match(actions, /formData\.get\("consent"\) === "on"/);
   assert.match(actions, /consent: formData\.get\("consent"\) === "on"/);
+});
+
+test("F24 both signup lanes reject overlong contact names before writes and cap the form", async () => {
+  for (const v3 of [false, true]) {
+    const input: Parameters<typeof createFirm>[0] = {
+      entryCheck: SIGNUP_ENTRY_CHECKED, v3, kind: "firm",
+      userId: "00000000-0000-4000-8000-000000000001",
+      email: "owner@example.com", name: "Company", contactName: "x".repeat(201),
+      phone: "", partnerCode: "",
+      consentRepo: {
+        read: async () => { throw new Error("unexpected consent read"); },
+        write: async () => { throw new Error("unexpected consent write"); },
+      },
+    };
+    assert.deepEqual(await createFirm(input), { ok: false, error: "contactName" });
+    assert.deepEqual(await createFirm({
+      ...input, contactName: "x".repeat(200),
+      consentRepo: { read: async () => null, write: async () => { throw new Error("unexpected consent write"); } },
+    }), { ok: false, error: "consent" });
+  }
+  for (const path of ["../components/firm-steps.tsx", "../components/v3/signup/firm.tsx"]) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    assert.match(source, /name="contactName" maxLength=\{200\}/);
+    assert.match(source, /error === "contactName" \? t\("i_step_incomplete"/);
+  }
+  const legacy = readFileSync(new URL("./signup-actions.ts", import.meta.url), "utf8");
+  assert.ok(legacy.includes('redirect(`/signup/firm?error=${created.error}`)'));
+  const modern = readFileSync(new URL("./signup-v3.ts", import.meta.url), "utf8");
+  assert.match(modern, /if \(!result.ok\) return result.error/);
 });
