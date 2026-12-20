@@ -1,7 +1,7 @@
-// B-005 S1 T-OFF-2 (design note r3 §6.1): the invite page's describe step issues the same statements as base.
-// The only permitted difference is the two brand-flag columns added to the existing describe SELECT; with that
-// fragment removed, the normalized statement sequence must hash to the value recorded on base df15edad
-// (this file runs green on base and on head). Uses only describeInvite, which exists on base.
+// B-005 S1 T-OFF-2 (design note r3 §6.1): pin the invite page's describe statement sequence.
+// Strip the two brand-flag columns added to the existing SELECT, as before. The Hyperdrive trial
+// (docs/design/hyperdrive-staging.md) moves SET statement_timeout = '8s' after BEGIN as SET LOCAL.
+// The pinned digest includes that transaction-local timeout; all other statements match base df15edad.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -58,5 +58,5 @@ test("T-OFF-2 describe issues the base statement sequence for ready, revoked and
   const unknown = await trace(() => describeInvite("u".repeat(43), meta));
   const digest = createHash("sha256").update(JSON.stringify({ ready, revoked, unknown })).digest("hex");
   console.log(`B005S1-SQL counts ready=${ready.length} revoked=${revoked.length} unknown=${unknown.length} digest=${digest}`);
-  assert.equal(digest, "45932f01592e74ee7ca1f1ed6f147fefc8f28a4b4f86a6dc38512601d842379f", "describe statement sequence differs from base");
+  assert.equal(digest, "00e84f2091ffcc39da8f68291d1bd3213803050f9611829e7dd96b4eae0f3765", "describe statement sequence differs from base");
 });
