@@ -1046,6 +1046,10 @@ const added = {
     addOnly: false,
     reason: "Privacy E: not add-only because it backfills existing case retention metadata to five years after actual tenancy end (infinity for unconfirmed ends), replaces retention and immutability triggers and existing disposal functions, and changes function EXECUTE privileges. Adds nullable evidence counts to disposal receipts and a service-only aggregate batch function; internal helpers have no API-role EXECUTE. Disposal excludes invitation-linked cases and deletes eligible evidence only on execution behind the existing esign_disposal_enabled flag. No deletion during migration, flag activation or outbound change.",
   },
+  "supabase/migrations/20261231205000_f09_id_audit_minimize.sql": {
+    addOnly: false,
+    reason: "F09 / privacy v2.1 §4.3.5: minimize ID audit inserts and document-specific history on purge or deletion; preserve event rows and non-ID append-only guard. Separate GO for historical cleanup; no migration backfill or flag activation.",
+  },
   "supabase/migrations/20261231215000_f25_id_consent_row.sql": {
     addOnly: false,
     reason: "F25 / TEN-02: append-only ID-upload consent evidence with ADR-112 scoped reader and validated service-only append. Evidence survives photo purge; no evidence disposal, backfill or flag activation.",
