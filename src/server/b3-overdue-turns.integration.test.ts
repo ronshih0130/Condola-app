@@ -10,7 +10,7 @@ import { FlowError } from "./errors";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 
-// Synthetic fixtures only. Run on the Mac's disposable, fully migrated PostgreSQL 16 DB.
+// Synthetic fixtures only. Run on the Mac's disposable, fully migrated PostgreSQL 17 DB.
 // No migration application, outbound work or provider calls in this suite.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const TODAY = "2030-05-01";

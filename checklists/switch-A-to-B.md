@@ -15,7 +15,7 @@
 - [ ] PE: Run `scripts/mirror-github.sh` after Origin pushes while A holds ownership; verify mirrored refs.
 - [ ] Ron: Verify Origin access with `origin auth status` and `git ls-remote https://origin.cursor.com/ron-shih/condola-app.git`.
 - [ ] Ron: If Origin login fails, use GitHub read/`mac/<lane>` fallback only; do not claim Mode B.
-- [ ] Ron: Verify Git, pinned Node/npm, PostgreSQL 16, age and Origin CLI; Codex/Claude model CLIs are not required.
+- [ ] Ron: Verify Git, pinned Node/npm, PostgreSQL 17, age and Origin CLI; Codex/Claude model CLIs are not required.
 - [ ] Ron: Verify encrypted staging bundle checksum and `scripts/secrets-run.sh staging -- true`; no production or backup identity transfer.
 - [ ] Ron: Confirm independent desktop QA is available; Class A requires fresh Codex verdict.
 - [ ] PE: Release completed resource claims; after all jobs drain, record repository STOPPED → RELEASED via `scripts/claim.sh`.
