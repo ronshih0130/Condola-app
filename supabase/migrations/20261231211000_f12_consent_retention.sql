@@ -41,15 +41,15 @@ ALTER TABLE public.partner_agreement_consents
   DROP CONSTRAINT partner_consents_authority_attested_check,
   DROP CONSTRAINT partner_consents_actor_role_check,
   DROP CONSTRAINT partner_consents_consenter_name_check,
-  -- Legacy events may predate attestation/name capture. New live acceptances
-  -- still require valid attestation, actor role and representative snapshot.
+  -- F12 relies on F24 for the representative name on new live acceptances.
+  -- Legacy events may predate attestation/name capture and must still detach.
   ADD CONSTRAINT partner_consents_authority_attested_check
     CHECK (company_id IS NULL OR authority_attested IS TRUE) NOT VALID,
   ADD CONSTRAINT partner_consents_actor_role_check
     CHECK (company_id IS NULL OR (actor_role IS NOT NULL AND actor_role IN ('owner', 'admin'))) NOT VALID,
   ADD CONSTRAINT partner_consents_consenter_name_check
     CHECK (company_id IS NULL OR (consenter_name IS NOT NULL
-      AND pg_catalog.btrim(consenter_name) <> ''
+      AND consenter_name ~ '[^[:space:]]'
       AND pg_catalog.char_length(consenter_name) <= 200)) NOT VALID;
 
 -- Return one row only for a provable end as of the evaluation timestamp.

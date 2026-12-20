@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231211000_f12_consent_retention.sql": {
     addOnly: false,
-    reason: "F12 / Ron 2026-12-19 decision 7A: replaces the partner consent organization FK with ON DELETE SET NULL NOT VALID, preserves the original company ID, adjusts the shape and legacy attestation constraints and append-only guard, and creates a default-OFF service-only gateway for reduction at organization deletion and deletion after five years. No migration-time evidence deletion or historical row rewrite.",
+    reason: "F12 / Ron 2026-12-19 decision 7A. f12ret owns retention and depends on F24 from la-consent for representative names. Replaces the partner consent organization FK with ON DELETE SET NULL NOT VALID, retains the original company ID without a company-name snapshot, adjusts the shape and legacy attestation constraints and append-only guard, and creates a default-OFF service-only gateway for reduction at organization deletion and deletion after five years. No migration-time evidence deletion or historical row rewrite.",
   },
   "supabase/migrations/20261231211100_f12_consent_retention_validate.sql": {
     addOnly: false,

@@ -4,6 +4,8 @@ Decision source: `decisions-1219.md` §7A (Ron, 2026-12-19, CoS relay), legal au
 
 ## Scope and partnership end
 
+`f12ret` is the sole F12 retention implementation. It depends on F24 from `la-consent` for representative-name capture. F24 records the name submitted on the consent screen without changing the profile. Signup uses the profile created in its transaction. The 12/19 ruling dropped the organization-name snapshot. Only the organization ID identifies the former company in retained consent evidence.
+
 - `public.partner_agreement_consents` records the company's partner privacy and partner agreement acceptances. Preserve the full acceptance while the organization exists.
 - `public.consents` records account-level terms and privacy acceptances. It has no partnership link. Privacy F preserves these events after account deletion. V1 retains them with no purge (counsel question #8 remains pending).
 
@@ -27,7 +29,8 @@ Organization deletion detaches the live `company_id` FK using `ON DELETE SET NUL
 ## Acceptance criteria
 
 - Given an active organization, when either stage runs, then its evidence is unchanged, including if its subscription is canceled.
-- Given an organization deletion, when its evidence is detached, then the original records survive and remain hidden from company membership. Once the gateway runs with activation ON, exactly the approved evidence fields remain (plus the technical primary key).
+- Given a live company, when a consent is inserted, then the representative name must contain a non-whitespace character and be at most 200 characters long. A tab alone fails even on a direct SQL insert. Legacy evidence without a name can still detach.
+- Given an organization deletion, when its evidence is detached, then only `company_id` and `retained_company_id` change. The former becomes NULL and the latter receives the original organization ID. The records remain hidden from company membership. Once the gateway runs with activation ON, exactly the approved evidence fields remain (plus the technical primary key).
 - Given reduced evidence, when the five-year anniversary is reached, then it survives through that anniversary and is deleted once the anniversary has passed.
 - Given missing, malformed or ambiguous deletion evidence, or an organization ID reused after deletion, when either stage runs, then the records are untouched.
 - Given a count-only invocation with either flag state, when the gateway runs, then it returns numeric counts for each stage and writes nothing to consent, organization, setting or audit records. An overdue unreduced record counts in both stages.
