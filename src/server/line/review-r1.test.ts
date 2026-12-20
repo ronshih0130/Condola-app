@@ -1,6 +1,6 @@
 // PLT-34-AC4 — Ron's review-r1 edge cases, .oneliff-ref/ONE-LIFF-DESIGN-r1.md.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -369,3 +369,107 @@ test("PLT-55 LINE preference read failure cannot reach transport or fallback",as
  assert.equal(outcome.status,"unknown");
  assert.deepEqual(calls,["preference"]);
 });
+
+for (const { restricted, resolved } of [
+ { restricted: false, resolved: false },
+ { restricted: true, resolved: false },
+ { restricted: true, resolved: true },
+]) test(`B038 claim and completion (restricted=${restricted}, resolved=${resolved})`, async () => {
+ let dispatches = 0;
+ const completions: unknown[][] = [], claimQueries: string[] = [];
+ const transaction = () => {
+  let bound = false;
+  return async (sql: string, params: unknown[] = []) => {
+   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
+   if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
+   if (sql.includes("set_config('app.f14_line_events'")) {
+    bound = JSON.parse(String(params[0])).ticket_status === "tenant";
+    return fromRows([]);
+   }
+   if (sql.includes("b038_repair_claim")) {
+    assert.ok(bound, "each claim needs its own transaction-local policy");
+    claimQueries.push(sql);
+    return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "tenant", source_kind: "ticket_status", recipient_contact_id: "contact", channel_id: "channel" }]);
+   }
+   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "fixture", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "in_progress", version_no: null }]);
+   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: false }]);
+   if (sql.includes("b038_repair_complete")) { completions.push(params.slice(3)); return fromRows([]); }
+   throw new Error("unexpected repair query");
+  };
+ };
+ const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: transaction() }) },
+  "./handoff-policy": { legacyLineAllowed: async () => true },
+  "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async () => {
+   dispatches++;
+   return resolved ? { status: "unknown" } : { status: "skipped", reason: "line_guard", emailClaim: "email" };
+  } },
+ });
+ const result = await mod.runLineRepairPushes(org, {
+  limit: 1, env: { LINE_PLATFORM_ENABLED: "true" }, skipWithoutRecipient: restricted,
+  resolveTarget: async () => resolved ? { to: "fixture", identityPepper: "fixture" } : null, transport: { push: async () => { throw new Error("unexpected transport"); } },
+ });
+ assert.equal(claimQueries.length, 1);
+ assert.match(claimQueries[0], restricted ? /b038_repair_claim_line\(/ : /b038_repair_claim\(/);
+ const skipped = restricted && !resolved;
+ assert.equal(dispatches, skipped ? 0 : 1);
+ assert.deepEqual(completions, [resolved ? ["requeue", null] : skipped ? ["skipped_no_recipient", "skipped_no_recipient"] : ["fallback", "line_guard"]]);
+ assert.equal(result.results[0].status, resolved ? "unknown" : skipped ? "skipped_no_recipient" : "skipped");
+});
+
+test("F14 preflight pins the merged NS2 and B038 bodies and filters both repair claims before LIMIT", () => {
+ const migration = (file: string) => readFileSync(`supabase/migrations/${file}.sql`, "utf8");
+ const f14 = migration("20261231213000_f14_line_event_allowlist");
+ const ns2 = migration("20261231188000_notify_switch_gates");
+ const repair = migration("20261231182000_b038_truthful_repair_outcome");
+ const body = (sql: string, name: string) => sql.split(`FUNCTION app.${name}(`)[1].split("AS $$")[1].split("$$;")[0];
+ for (const [name, predecessor] of [["b033_push_expire", ns2], ["b120_legacy_email_allowed", ns2], ["b038_repair_claim_line", repair]]) {
+  const hash = createHash("md5").update(body(predecessor, name)).digest("hex");
+  const pin = f14.split("\n").find(line => line.includes(`md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.${name}(`));
+  assert.ok(pin?.includes(`IS DISTINCT FROM '${hash}'`), name);
+ }
+ for (const name of ["b038_repair_claim", "b038_repair_claim_line"]) {
+  const selection = body(f14, name).split("FOR r IN SELECT")[1].split("LIMIT")[0];
+  assert.ok(selection.includes("app.f14_reservation_allowed(p_org,p.claim_id,p.notification_id,nullif(current_setting('app.f14_line_events',true),'')::jsonb)"), name);
+ }
+ assert.doesNotMatch(body(f14, "b038_repair_claim_line"), /b033_push_expire|b038_fallback/);
+});
+
+for (const denial of ["source", "context", "write failure", "dispatcher"]) {
+ test(`F14 B038 restricted repair denial at ${denial} cannot complete or fall back`, async () => {
+  const calls: string[] = [];
+  const query = async (sql: string) => {
+   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
+   if (sql.startsWith("SET LOCAL") || sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes") || sql.includes("set_config")) return fromRows([]);
+   if (sql.includes("b038_repair_claim_line")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token",
+    persona: "tenant", source_kind: denial === "source" ? "approval_requested" : "ticket_status",
+    recipient_contact_id: "contact", channel_id: "channel", expired: denial !== "dispatcher" }]);
+   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "fixture",
+    kind: denial === "dispatcher" ? "ticket_status" : "approval_requested", ticket_number: 1, status_to: "in_progress", version_no: null }]);
+   if (sql.includes("f14_suppress_line_claim")) {
+    calls.push("suppress");
+    if (denial === "write failure") throw new Error("synthetic suppression failure");
+    return fromRows([]);
+   }
+   if (sql.includes("b033_unified_enabled")) { calls.push("liff"); return fromRows([{ enabled: false }]); }
+   calls.push(sql);
+   throw new Error("unexpected query");
+  };
+  const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) },
+   "./handoff-policy": { legacyLineAllowed: async () => true },
+   "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async () => {
+    calls.push("dispatch"); return { status: "suppressed", reason: "suppressed_by_preference" };
+   } },
+  });
+  const result = await mod.runLineRepairPushes(org, {
+   limit: 1, env: { LINE_PLATFORM_ENABLED: "true" }, skipWithoutRecipient: true,
+   resolveTarget: async () => { calls.push("resolve"); return { to: "fixture", identityPepper: "fixture" }; },
+   transport: { push: async () => { throw new Error("unexpected transport"); } },
+  });
+  assert.deepEqual(calls, denial === "source" ? ["suppress"] : denial === "dispatcher" ? ["resolve", "liff", "dispatch"] : ["resolve", "suppress"]);
+  assert.deepEqual(result.results, [denial === "write failure" ? { notificationId: "notice", status: "error" } :
+   { notificationId: "notice", status: "suppressed", reason: denial === "dispatcher" ? "suppressed_by_preference" : "first_release_event_denied" }]);
+ });
+}

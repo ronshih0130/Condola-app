@@ -30,6 +30,10 @@ const added = {
     addOnly: false,
     reason: "PLT-55-AC8/9/11/13: service-only self preference gateways and private identity resolver, exact contact mapping and transactional audit. No table, flag activation or sender changes.",
   },
+  "supabase/migrations/20261231182000_b038_truthful_repair_outcome.sql": {
+    addOnly: false,
+    reason: "B-038 PR 4A: replaces and validates the repair push outcome constraint to admit skipped_no_recipient, creates the restricted claim function, replaces the completion function, and revokes and grants their EXECUTE privileges for service-only access. The functions change claim, expiry, retry and Email fallback behavior, including reservation and delivery bookkeeping. No historical backfill or flag activation.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",

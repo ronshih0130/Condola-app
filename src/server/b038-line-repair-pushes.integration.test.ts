@@ -194,11 +194,14 @@ test("private tables: RLS on, no direct grants or policies; definer gateways pin
     has_function_privilege('anon',p.oid,'EXECUTE') anon,has_function_privilege('authenticated',p.oid,'EXECUTE') auth
     FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname='app' AND p.proname LIKE 'b038_%'`);
   const gateways = ["b038_repair_enabled", "b038_repair_enqueue", "b038_repair_claim", "b038_repair_context", "b038_repair_authorize",
-    "b038_repair_withhold", "b038_repair_complete"];
-  assert.equal(fns.length, 12);
+    "b038_repair_withhold", "b038_repair_complete", "b038_repair_claim_line"];
+  // Spec-Change: 20-build/specs/B-038-design.md, 4A restricted runner gateway.
+  assert.equal(fns.length, 13);
   for (const f of fns) {
     assert.equal(f.prosecdef, true, f.proname);
-    assert.ok((f.proconfig as string[]).includes("search_path=pg_catalog, public, app, pg_temp"), f.proname);
+    const searchPath = ["b038_repair_claim_line", "b038_repair_complete"].includes(f.proname)
+      ? "search_path=pg_catalog, pg_temp" : "search_path=pg_catalog, public, app, pg_temp";
+    assert.ok((f.proconfig as string[]).includes(searchPath), f.proname);
     assert.equal(f.anon, false); assert.equal(f.auth, false);
     assert.equal(f.svc, gateways.includes(f.proname), f.proname);
   }
@@ -568,6 +571,32 @@ test("a stuck row never starves later rows; past the SLA rows close with one ded
   assert.deepEqual(await deliveries(agedRow.id), [
     { channel: "email", status: "queued", error: "repair_push_expired", counts_toward_quota: false },
     { channel: "line", status: "skipped", error: "repair_push_expired", counts_toward_quota: false }]);
+});
+
+test("restricted repair unknown at attempt cap backs off and expires to Email", async () => {
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
+  await svc(null, c => c.query("SELECT app.b038_repair_enqueue($1)", [ORG_ID]));
+  const id = await only("ticket_status");
+  await db.query("UPDATE app.b038_repair_pushes SET attempts=7 WHERE notification_id=$1", [id]);
+  const slow = transport("timeout");
+  await runLineRepairPushes(ORG_ID, { transport: slow, resolveTarget, env, skipWithoutRecipient: true });
+  assert.equal(slow.calls.length, 1);
+  const later = transport();
+  const run = () => runLineRepairPushes(ORG_ID, { transport: later, resolveTarget, env, skipWithoutRecipient: true });
+  await run();
+  const before = (await rows("SELECT state,outcome,attempts,retry_after>now() backed_off,retry_after::text ra FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0];
+  assert.deepEqual({state:before.state,outcome:before.outcome,attempts:before.attempts,backedOff:before.backed_off},
+    {state:"queued",outcome:null,attempts:8,backedOff:true});
+  await run();
+  assert.deepEqual((await rows("SELECT attempts,retry_after::text ra FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0],
+    {attempts:8,ra:before.ra});
+  await db.query("UPDATE app.b038_repair_pushes SET retry_after=now()-interval '1 second' WHERE notification_id=$1", [id]);
+  await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '1 second' WHERE notification_id=$1", [id]);
+  await run();
+  assert.equal(later.calls.length, 0);
+  assert.deepEqual((await rows("SELECT state,outcome,reason,attempts FROM app.b038_repair_pushes WHERE notification_id=$1", [id]))[0],
+    {state:"done",outcome:"fallback",reason:"line_unknown_possible_duplicate",attempts:8});
+  assert.equal(await n("SELECT count(*) n FROM app.b028_delivery_attempts WHERE source_id=$1 AND channel='email'", [id]),1);
 });
 
 test("no selected LINE channel: payload withheld, LINE skipped and one Email fallback recorded", async () => {

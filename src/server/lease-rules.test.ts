@@ -403,6 +403,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231180000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
+    "20261231182000_b038_truthful_repair_outcome.sql", // B-038 PR 4A: truthful repair outcome and restricted claim
     "20261231187000_notify_switch_prefs.sql", // PLT-55 notification preferences
     "20261231188000_notify_switch_gates.sql", // PLT-55 notification switch gates
     "20261231213000_f14_line_event_allowlist.sql", // F14 terminal suppression gateways
