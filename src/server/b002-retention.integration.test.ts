@@ -176,7 +176,8 @@ test("purge and retention correction serialize on the lease before the document"
     const contact = (await observer.query<{ id: string }>(`INSERT INTO contacts(org_id,is_tenant,display_name) VALUES ($1,true,'B002 race') RETURNING id::text`, [org])).rows[0].id;
     const property = (await observer.query<{ id: string }>(`INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES ($1,'B002 race','TW','TWD','Asia/Taipei') RETURNING id::text`, [org])).rows[0].id;
     const unit = (await observer.query<{ id: string }>(`INSERT INTO units(org_id,property_id,label) VALUES ($1,$2,'B002 race') RETURNING id::text`, [org, property])).rows[0].id;
-    const lease = (await observer.query<{ id: string }>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$3,'active',(timezone('Asia/Taipei',now()))::date-1000,(timezone('Asia/Taipei',now()))::date-100,'TWD',0) RETURNING id::text`, [org, property, unit])).rows[0].id;
+    const lease = (await observer.query<{ id: string }>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,signed_at,start_date,end_date,currency,rent_amount_minor)
+      VALUES ($1,$2,$3,$3,'active',now()-interval '1000 days',(timezone('Asia/Taipei',now()))::date-1000,(timezone('Asia/Taipei',now()))::date-100,'TWD',0) RETURNING id::text`, [org, property, unit])).rows[0].id;
     const document = (await observer.query<{ id: string }>(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref) VALUES ($1,$2,$3,'passport','A***CD',$4,'fixture-key-ref') RETURNING id::text`, [org, contact, lease, `${org}/race/document`])).rows[0].id;
     return { lease, document };
   }
@@ -229,8 +230,8 @@ test("retention expiry uses the Taipei policy date independently of database tim
         const docs: string[] = [];
         for (const days of [90, 89]) {
           const unit = (await client.query<{ id: string }>(`INSERT INTO units(org_id,property_id,label) VALUES ($1,$2,$3) RETURNING id::text`, [org, property, `clock-${days}`])).rows[0].id;
-          const lease = (await client.query<{ id: string }>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor)
-            VALUES ($1,$2,$3,$3,'active',(timezone('Asia/Taipei',now()))::date-1000,(timezone('Asia/Taipei',now()))::date-$4::integer,'TWD',0) RETURNING id::text`, [org, property, unit, days])).rows[0].id;
+          const lease = (await client.query<{ id: string }>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,signed_at,start_date,end_date,currency,rent_amount_minor)
+            VALUES ($1,$2,$3,$3,'active',now()-interval '1000 days',(timezone('Asia/Taipei',now()))::date-1000,(timezone('Asia/Taipei',now()))::date-$4::integer,'TWD',0) RETURNING id::text`, [org, property, unit, days])).rows[0].id;
           docs.push((await client.query<{ id: string }>(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref) VALUES ($1,$2,$3,'passport','A***CD',$4,'fixture-key-ref') RETURNING id::text`, [org, contact, lease, `${org}/clock/${days}`])).rows[0].id);
         }
         assert.equal((await client.query(`SELECT 1 FROM id_photo_gate(NULL,$1,$2,$3,'live')`, [USERS.admin, docs[0], org])).rowCount, 0, zone);
