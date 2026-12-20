@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231184000_owner_payment_reminders.sql": {
+    addOnly: false,
+    reason: "OPR-AC1–AC6: private RLS schedule, payment lifecycle trigger, default-OFF setting and restricted claim/final-authorization gateways. No outbound transport or backfill.",
+  },
   "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
     addOnly: false,
     reason: "Privacy D: creates a SECURITY DEFINER contractual lease expiry function with pinned search_path, revokes EXECUTE from PUBLIC and client roles, and grants EXECUTE only to service_role. Backfills eligible active leases to ended using known contractual provenance and departure evidence, with the existing retention trigger refreshing cached dates. No new constraints or triggers, flag changes or outbound change. Ron exact-SHA GO required.",
