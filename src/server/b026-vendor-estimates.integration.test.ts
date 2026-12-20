@@ -222,11 +222,25 @@ import { estimateDay } from "@/lib/b066-estimate";
       };
       // VEN-01 / J5.2 (#558): the case heading drops the tenant's private title, the case view gets the
       // manager-approved shared description and the shell title is blank. Undo exactly those three edits first.
-      const withoutVen01 = (source: string) => source
-        .replace(`    // VEN-01 / J5.2: the admitted link's description is the manager-approved work text.
-    const heading = tokenBrand.property || t("i_vendor_page_title");`, `    const heading = [tokenBrand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");`)
-        .replace(' heading={heading} sharedDescription={job.description}\n', ' heading={heading}\n')
-        .replace('loginEntry={caseMatch} title="" address={job.address}', 'loginEntry={caseMatch} title={job.title} address={job.address}');
+      const withoutVen01 = (source: string) => {
+        // Each reviewed VEN-01 edit is a whole line that must occur exactly once; a moved or reverted edit fails here.
+        const once = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, "exact reviewed VEN-01 edit occurs once");
+          return text.replace(before, after);
+        };
+        let out = once(source, `    // VEN-01 / J5.2: the admitted link's description is the manager-approved work text.
+    const heading = tokenBrand.property || t("i_vendor_page_title");
+`, `    const heading = [tokenBrand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");
+`);
+        out = once(out, `    const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description}
+`, `    const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading}
+`);
+        out = once(out, `      loginEntry={caseMatch} title="" address={job.address} window={job.window} status=""
+`, `      loginEntry={caseMatch} title={job.title} address={job.address} window={job.window} status=""
+`);
+        assert.equal(out.includes("sharedDescription"), false, "no other sharedDescription on the page");
+        return out;
+      };
       // PLT-55 PR 4 (通知 pages): both V-TOKEN shell returns gain one notificationHref to the token's
       // notification page. Remove exactly those two reviewed attributes first.
       const withoutPlt55Pr4 = (source: string) => {
