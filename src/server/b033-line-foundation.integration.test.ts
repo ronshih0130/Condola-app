@@ -675,16 +675,19 @@ test("PLT-55-AC8/14 preference suppression skips locked rent attempts and preser
     WHERE org_id=$1 AND role='primary' ORDER BY lease_id LIMIT 1 RETURNING id,recipient_contact_id`, [ORG_ID])).rows[0];
   await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
     VALUES($1,'tenant',$2,false) ON CONFLICT(org_id,persona,contact_id) DO UPDATE SET handoff_action=false`, [ORG_ID, rent.recipient_contact_id]);
-  const missing = randomUUID();
-  for (const sourceId of [rent.id, req.notificationId, missing]) {
-    await enqueueDelivery(ORG_ID, "line_notification", sourceId, "contact:local", "email");
+  const second = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
+    SELECT org_id,recipient_contact_id,'ticket_status','local-test','en' FROM notifications
+    WHERE org_id=$1 AND id=$2 RETURNING id,recipient_contact_id`, [ORG_ID, req.notificationId])).rows[0];
+  await enqueueDelivery(ORG_ID, "line_notification", rent.id, `contact:${rent.recipient_contact_id}`, "email");
+  for (const sourceId of [req.notificationId, second.id]) {
+    await enqueueDelivery(ORG_ID, "line_notification", sourceId, `contact:${second.recipient_contact_id}`, "email");
   }
   const holder = await connect(), email = createCaptureAdapter("email");
   try {
     await holder.query("BEGIN");
     await holder.query("SELECT 1 FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_id=$2 FOR UPDATE", [ORG_ID, rent.id]);
     assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 2);
-    assert.deepEqual(email.captures.map(c => c.sourceId).sort(), [req.notificationId, missing].sort());
+    assert.deepEqual(email.captures.map(c => c.sourceId).sort(), [req.notificationId, second.id].sort());
     await holder.query("ROLLBACK");
     assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 0);
     assert.deepEqual((await db.query(`SELECT status,suppression_reason FROM app.b028_delivery_attempts
@@ -693,6 +696,19 @@ test("PLT-55-AC8/14 preference suppression skips locked rent attempts and preser
   } finally {
     await holder.query("ROLLBACK");
     await holder.end();
+  }
+});
+
+test("F14 AC14 denies LINE fallback Email for an invalid contact key or a missing notification", async () => {
+  const req = await fixture(), email = createCaptureAdapter("email");
+  const contact = (await db.query("SELECT recipient_contact_id FROM notifications WHERE org_id=$1 AND id=$2",
+    [ORG_ID, req.notificationId])).rows[0].recipient_contact_id;
+  for (const [sourceId, recipientKey] of [[req.notificationId, "contact:local"], [randomUUID(), `contact:${contact}`]]) {
+    const attempt = await enqueueDelivery(ORG_ID, "line_notification", sourceId, recipientKey, "email");
+    assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 1);
+    assert.equal(email.captures.length, 0);
+    assert.deepEqual((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE org_id=$1 AND id=$2",
+      [ORG_ID, attempt])).rows, [{ status: "failed", failure_code: "first_release_event_denied" }]);
   }
 });
 

@@ -642,8 +642,10 @@ for (const category of ['action','result'] as const)
    await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env:routeEnv});
    await runDeliveryAttempts(ORG_ID,email,100,{env:routeEnv});
   }
-  assert.equal(line.calls.filter(c=>c.method==='push').length,allowed&&route==='LINE'?1:0);
-  assert.equal(email.captures.length,allowed&&route!=='LINE'?1:0);
+  // F14 / CoS 12/19: tenant handover uses independent Email even with LINE enabled or at quota.
+  assert.equal(line.calls.filter(c=>c.method==='push').length,allowed&&category==='result'&&route==='LINE'?1:0);
+  assert.equal(email.captures.length,allowed&&(category==='action'||route!=='LINE')?1:0);
+  if(category==='action'&&allowed)assert.equal(email.captures[0].sourceKind,'b120_handoff');
   // Payment confirmation already owns its neutral B010/B017 center bell.
   // B120 deliberately emits no duplicate payment-confirmation bell.
   const bell=category==='result'
@@ -651,7 +653,7 @@ for (const category of ['action','result'] as const)
    : await db.query("SELECT r.id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b120_handoff_events h ON h.id=e.b120_event_id AND h.org_id=e.org_id WHERE h.org_id=$1 AND h.source_id=$2 AND r.principal_user_id=$3",[ORG_ID,source,USERS.tenant]);
   assert.ok(bell.rowCount,"personal switch must preserve bell");
   const fallback=await db.query("SELECT f.claim_id FROM app.b033_push_fallbacks f JOIN app.b120_handoff_deliveries d ON d.claim_id=f.claim_id AND d.org_id=f.org_id JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2",[ORG_ID,source]);
-  assert.equal(fallback.rowCount,allowed&&route==='fallback'?1:0);
+  assert.equal(fallback.rowCount,allowed&&category==='result'&&route==='fallback'?1:0);
  });
 }
 

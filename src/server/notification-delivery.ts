@@ -61,9 +61,14 @@ export async function enqueueDelivery(orgId: string, sourceKind: string, sourceI
 
 type Claim = { attempt_id: string; token: string; source_kind: string; source_id: string; recipient_key: string; attempt: number };
 
-/** B-028 event Email recipients admitted by b028_produce_event. Bill Email
- * has its own B-010 claims, and AC14 excludes the in-app-only approval event. */
-export function isLegacyEventEmail(kind: string, persona: string): boolean {
+/** B-028 automatic Email recipients. For a separately enqueued scheduled
+ * reminder, pass the claimed key only after f14_email_fallback_scope has
+ * verified the linked B-010 Email claim. A bill kind alone grants nothing. */
+export function isLegacyEventEmail(kind: string, persona: string, verifiedRecipientKey?: string): boolean {
+  if (kind === "rent_due" || kind === "rent_overdue") {
+    const recipient = /^(tenant|staff):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.exec(verifiedRecipientKey ?? "");
+    return recipient?.[1] === persona && (persona === "tenant" || (persona === "staff" && kind === "rent_overdue"));
+  }
   if (kind === "invite_issued") return persona === "tenant" || persona === "owner";
   if (["payment_confirmed", "payment_rejected", "payment_reversed", "handover_published"].includes(kind)) return persona === "tenant";
   if (["report_version_recorded", "repair_emergency_notice"].includes(kind)) return persona === "owner";
@@ -164,7 +169,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
           "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0];
       });
       const emailAllowed = scope?.personas?.some(persona => {
-        if (claim.source_kind === "b028_event") return isLegacyEventEmail(scope.kind, persona);
+        if (claim.source_kind === "b028_event") return isLegacyEventEmail(scope.kind, persona, claim.recipient_key);
         if (claim.source_kind === "b120_handoff" && (persona === "staff" || isLegacyHandoverEmail(scope.kind, persona))) return true;
         return isFirstReleaseLineEvent(scope.kind, persona);
       });

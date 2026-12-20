@@ -13,6 +13,7 @@ import { svc } from "./db";
 import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport, type PushOutcome, type PushRequest } from "./line/transport";
 import { dispatchLinePush, expireLinePushes } from "./line/quota";
+import { bindFirstReleaseLinePolicy } from "./line/first-release-events";
 import { claimRentPushes, dispatchRentPush, lineRentPushStatus, runLineRentPushes, runV3RentPushes, type LineRecipientResolver } from "./line/rent-pushes";
 import { lineRentPushStatusLabel } from "@/i18n/line-rent-push";
 import { runDeliveryAttempts, type DeliveryAdapter, type DeliveryRequest } from "./notification-delivery";
@@ -1280,6 +1281,7 @@ test("PLT-55 suppressed expiry skips a claim locked by a concurrent prepare", as
   const start = Date.now();
   const expired = await svc(null, async c => {
    await c.query("SET LOCAL statement_timeout='750ms'");
+   await bindFirstReleaseLinePolicy(c);
    return (await c.query("SELECT app.b033_push_expire($1) AS n", [ORG_ID])).rows[0].n;
   });
   assert.equal(expired, 0);

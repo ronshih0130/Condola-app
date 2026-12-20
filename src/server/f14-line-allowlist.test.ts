@@ -667,3 +667,62 @@ test("F14 legacy LINE Email scope receives the central kind/persona policy", asy
   });
   assert.equal(await mod.runDeliveryAttempts("org", { channel: "email", deliver: forbidden }, 1, { env }), 1);
 });
+
+test("F14 / PLT-55 S8: independently queued scheduled Email still needs the exact scope and B-120 gate", async () => {
+  const scenarios = [
+    { kind: "rent_due", persona: "tenant", expected: "capture" },
+    { kind: "rent_overdue", persona: "tenant", expected: "capture" },
+    { kind: "rent_overdue", persona: "staff", expected: "capture" },
+    { kind: "rent_due", persona: "tenant", policyOff: true, expected: "cancel" },
+    { kind: "rent_due", persona: "tenant", noScope: true, expected: "deny" },
+    { kind: "rent_due", persona: "tenant", key: "tenant:local", expected: "deny" },
+    { kind: "rent_overdue", persona: "tenant", key: "staff:00000000-0000-4000-8000-000000000001", expected: "deny" },
+    { kind: "rent_due", persona: "staff", expected: "deny" },
+    { kind: "rent_due", persona: "owner", expected: "deny" },
+    { kind: "rent_overdue", persona: "vendor", expected: "deny" },
+    { kind: "rent_manual", persona: "tenant", expected: "deny" },
+  ];
+  for (const { kind, persona, policyOff, noScope, expected, key = `${persona}:00000000-0000-4000-8000-000000000001` } of scenarios) {
+    const trace: string[] = [];
+    let pending = true;
+    const query = async (sql: string, params?: unknown[]) => {
+      if (sql.includes("set_config")) {
+        assert.doesNotMatch(sql, /app\.f14_line_events/);
+        return rows();
+      }
+      if (sql.includes("b028_delivery_claim")) {
+        if (!pending) return rows();
+        pending = false;
+        return rows([{ attempt_id: "attempt", token: "fixture", source_kind: "b028_event",
+          source_id: "event", recipient_key: key, attempt: 1 }]);
+      }
+      if (sql.includes("f14_email_fallback_scope")) {
+        trace.push("scope");
+        return rows(noScope ? [] : [{ kind, personas: [persona], preference_suppressed: false }]);
+      }
+      if (sql.includes("b120_legacy_email_allowed")) {
+        trace.push("policy");
+        assert.deepEqual(params, ["org", "attempt", true]);
+        return rows([{ ok: !policyOff }]);
+      }
+      if (sql.includes("b120_email_cancel") || sql.includes("f14_suppress_delivery_attempt")) {
+        trace.push(String(params?.[3]));
+        return rows();
+      }
+      if (sql.includes("b001s3a_generic_invite_suppressed")) return rows([{ suppressed: false }]);
+      if (sql.includes("b028_delivery_complete")) { trace.push(String(params?.[2])); return rows(); }
+      assert.fail("unexpected scheduled Email query");
+    };
+    const mod = load<typeof import("./notification-delivery")>("notification-delivery", {
+      ...workerMocks(query), "./line/config": { readLineConfig: () => ({ platformEnabled: false }) },
+      "./b129-invitation-mail": { prepareInvitationMail: async () => ({ state: "legacy" }) },
+    });
+    const email = mod.createCaptureAdapter("email");
+    await mod.runDeliveryAttempts("org", email, 2, { env });
+    assert.equal(await mod.runDeliveryAttempts("org", email, 2, { env }), 0);
+    assert.deepEqual(email.captures.map(r => [r.sourceKind, r.sourceId, r.recipientKey]),
+      expected === "capture" ? [["b028_event", "event", key]] : [], `S8 ${kind}/${persona}: ${expected}`);
+    assert.deepEqual(trace, expected === "deny" ? ["scope", "first_release_event_denied"]
+      : ["scope", "policy", expected === "cancel" ? "b120_policy_denied" : "captured"]);
+  }
+});

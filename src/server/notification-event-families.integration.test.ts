@@ -6,7 +6,7 @@ import { Client } from "pg";
 import type { Locale } from "@/i18n";
 import { approveMatch, confirmPayment, recordPayment, rejectPayment, reversePayment } from "./domain";
 import { decideBankMatch } from "./bank-matching";
-import { captureManualReminders } from "./local-reminder-capture";
+import { captureManualReminders, captureScheduledReminders } from "./local-reminder-capture";
 import { publishHandover } from "./handover";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { runLocalRentReminders } from "./local-rent-reminders";
@@ -742,6 +742,15 @@ test("a REPEATABLE READ producer whose snapshot predates OFF is retired after re
 // survives LINE narrowing, and the switch is read again at delivery time.
 type PreferenceRecipient = { contact_id: string; principal_user_id: string | null; persona: string };
 async function setNoticePreference(recipient: PreferenceRecipient, key: "handoff_action" | "handoff_result", enabled: boolean) {
+  // PLT-55: an old contact can retain the same principal's opt-out. It must
+  // never suppress the current contact's manual rent, handover or report Email.
+  if (enabled && recipient.principal_user_id) {
+    await db.query(`WITH previous AS (
+      INSERT INTO public.contacts(org_id,is_tenant,is_owner,display_name)
+      VALUES($1,$2::text='tenant',$2::text='owner','Synthetic prior contact') RETURNING id)
+      INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result)
+      SELECT $1,$2,id,$3,false,false FROM previous`, [ORG_ID, recipient.persona, recipient.principal_user_id]);
+  }
   await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,persona,contact_id) DO UPDATE SET
     principal_id=excluded.principal_id,handoff_action=excluded.handoff_action,handoff_result=excluded.handoff_result`,
@@ -884,4 +893,74 @@ test("PLT-55 unclassified emergency owner notice still sends exactly one Email",
   assert.equal(email.captures.length, 1);
   assert.equal(email.captures[0].sourceId, event.id);
   assert.equal(email.captures[0].recipientKey, `owner:${ctx.ownerContact}`);
+});
+
+test("F14 / PLT-55-AC8/14: skip locked rent, deliver two verified Emails and deny unverified fallbacks", async () => {
+  await reset();
+  await control("notification_delivery_v2", true);
+  const rent = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+    SELECT org_id,contact_id,lease_id,'rent_due','fixture','en' FROM lease_parties
+    WHERE org_id=$1 AND role='primary' ORDER BY lease_id LIMIT 1 RETURNING id,recipient_contact_id`, [ORG_ID])).rows[0];
+  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) VALUES($1,'tenant',$2,false)",
+    [ORG_ID, rent.recipient_contact_id]);
+  const tenant = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'F14 other tenant') RETURNING id", [ORG_ID])).rows[0].id;
+  const notices = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
+    SELECT $1,$2,'ticket_status','fixture','en' FROM generate_series(1,2) RETURNING id`, [ORG_ID, tenant])).rows;
+  const enqueue = async (id: string, key: string) => (await db.query(
+    "SELECT app.b028_delivery_enqueue($1,'line_notification',$2,$3,'email') id", [ORG_ID, id, key])).rows[0].id;
+  const locked = await enqueue(rent.id, `contact:${rent.recipient_contact_id}`);
+  for (const notice of notices) await enqueue(notice.id, `contact:${tenant}`);
+  const denied = [await enqueue(notices[0].id, "contact:local"), await enqueue(randomUUID(), `contact:${tenant}`)];
+  const holder = new Client({ connectionString: clone.url });
+  const email = createCaptureAdapter("email");
+  await holder.connect();
+  try {
+    await holder.query("BEGIN");
+    assert.equal((await holder.query("SELECT id FROM app.b028_delivery_attempts WHERE id=$1 FOR UPDATE", [locked])).rowCount, 1);
+    assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 4);
+    assert.deepEqual(email.captures.map(c => c.sourceId).sort(), notices.map(n => n.id).sort());
+    assert.deepEqual((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=ANY($1::uuid[])", [denied])).rows,
+      denied.map(() => ({ status: "failed", failure_code: "first_release_event_denied" })));
+    assert.equal((await db.query("SELECT status FROM app.b028_delivery_attempts WHERE id=$1", [locked])).rows[0].status, "queued");
+  } finally {
+    await holder.query("ROLLBACK");
+    await holder.end();
+  }
+  assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 0);
+  assert.deepEqual((await db.query("SELECT status,suppression_reason FROM app.b028_delivery_attempts WHERE id=$1", [locked])).rows,
+    [{ status: "failed", suppression_reason: "suppressed_by_preference" }]);
+  assert.equal(email.captures.length, 2);
+});
+
+for (const scenario of ["enabled", "tenant off", "staff off", "already captured"]) test(`F14 / PLT-55 S8: queued overdue Email, ${scenario}`, async () => {
+  await reset();
+  const ctx = await bill.prepare();
+  await control("notification_delivery_v2", true);
+  await control("notification_events_v2", true);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"handoff_notifications_v3":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  const source = (await db.query("SELECT app.b010_schedule_rent($1,$2,$3) id", [ORG_ID, ctx.invoice, ctx.instant])).rows[0].id;
+  const event = await produce(ORG_ID, "b010_source_event", source);
+  assert.ok(event);
+  assert.equal((await db.query("SELECT id FROM app.b028_delivery_attempts WHERE source_id=$1", [event])).rowCount, 0);
+  const recipients = (await db.query<PreferenceRecipient & { recipient_key: string; member_id: string | null }>(`SELECT persona,recipient_key,contact_id,principal_user_id,member_id
+    FROM app.b028_notification_event_recipients WHERE org_id=$1 AND event_id=$2 ORDER BY recipient_key`, [ORG_ID, event])).rows;
+  const tenant = recipients.find(r => r.persona === "tenant"), staff = recipients.find(r => r.persona === "staff");
+  assert.ok(tenant && staff);
+  for (const r of [tenant, staff]) {
+    await db.query("SELECT app.b028_delivery_enqueue($1,'b028_event',$2,$3,'email')", [ORG_ID, event, r.recipient_key]);
+  }
+  await setNoticePreference(tenant, "handoff_action", scenario !== "tenant off");
+  if (scenario === "staff off") {
+    await db.query(`UPDATE public.org_members SET email_prefs=email_prefs||'{"rent_overdue":false}'::jsonb
+      WHERE org_id=$1 AND id=$2`, [ORG_ID, staff.member_id]);
+  }
+  if (scenario === "already captured") {
+    assert.equal(await captureScheduledReminders(ORG_ID, source, new Date(ctx.instant)), recipients.length);
+  }
+  const email = createCaptureAdapter("email");
+  await runDeliveryAttempts(ORG_ID, email, 10);
+  const expected = scenario === "already captured" ? [] : scenario === "tenant off" ? [staff.recipient_key]
+    : scenario === "staff off" ? [tenant.recipient_key] : [staff.recipient_key, tenant.recipient_key];
+  assert.deepEqual(email.captures.map(c => c.recipientKey).sort(), expected);
+  assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 0);
 });

@@ -96,7 +96,9 @@ test("F14 suppression gateways are service-only and use a pinned search path", a
     "app.f14_suppress_delivery_attempt(uuid,uuid,text,text)": "pg_catalog, pg_temp",
     "app.b033_push_expire(uuid)": "pg_catalog, public, app",
     "app.b038_repair_claim(uuid,integer,integer,uuid[])": "pg_catalog, public, app, pg_temp",
+    "app.b038_repair_claim_line(uuid,integer,integer,uuid[])": "pg_catalog, pg_temp",
     "app.b120_expire(uuid,boolean)": "pg_catalog, public, app",
+    "app.b120_legacy_email_allowed(uuid,uuid,boolean)": "pg_catalog, public, app",
     "app.b028_claim_manual(uuid,uuid,text,uuid,uuid,uuid,uuid[])": "pg_catalog, public, app",
   };
   for (const [signature, searchPath] of Object.entries(searchPaths)) {
