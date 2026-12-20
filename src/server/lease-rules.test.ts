@@ -404,6 +404,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231180000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
     "20261231181000_privacy_j2_payee_audit.sql", // Privacy J2: audit full payee account disclosures
+    "20261231181500_privacy_ik_contact_audit.sql", // Privacy I/K: contact-change audit
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
