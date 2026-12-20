@@ -10,10 +10,10 @@ import { encode as encodeJpeg } from "jpeg-js";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { fullNoticeSha256, ID_NOTICE_PATH, ID_NOTICE_SHA256, resolveFirmContact, uploadPageSha256 } from "../lib/id-notice";
 import { embedIdWatermarkMark, MAX_PHOTO_BYTES } from "../lib/jpeg-size";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { copySlotCiphertext, readCiphertext, writeUploadSlot } from "./id-bytes";
 import { ENCRYPTION_KEY_REF, decryptBytes, hashIdNumber } from "./id-crypto";
-import { attachSampleId, finalizeTenantId, issuePhotoUrls, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
+import { abandonIdUpload, acknowledgeIdUpload, attachSampleId, finalizeTenantId, issuePhotoUrls, openSignedPhoto, purgeDueIdDocuments, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
 import { query, svc, tx, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -61,6 +61,13 @@ test.before(async () => {
       stdio: "pipe",
     });
   }
+  const acknowledgementTable = await query<{ present: boolean }>(
+    `SELECT to_regclass('public.id_upload_acknowledgements') IS NOT NULL AS present`,
+  );
+  if (!acknowledgementTable.rows[0].present) {
+    execFileSync("psql", [databaseUrl, "-v", "ON_ERROR_STOP=1", "-f",
+      path.join(root, "supabase/migrations/20261231203000_id_photo_consent_audit.sql")], { stdio: "pipe" });
+  }
   await resetAndSeed();
   await query(
     `INSERT INTO platform_settings (key, value) VALUES ('ID_PURGE_ENABLED', '"on"')
@@ -75,6 +82,170 @@ test.after(async () => {
   } finally {
     await clone.cleanup();
   }
+});
+
+test("F02 ID upload requires a committed current acknowledgement for this tenant and lease", async () => {
+  const tenant = session(USERS.tenant2, null, "tenant");
+  const lease = await query<{ id: string }>(
+    `SELECT l.id::text FROM leases l JOIN lease_parties lp ON lp.lease_id = l.id
+       JOIN contacts c ON c.id = lp.contact_id
+      WHERE lp.role = 'primary' AND c.user_id = $1 AND l.org_id = $2 LIMIT 1`,
+    [tenant.userId, ORG_ID],
+  );
+  const leaseId = lease.rows[0].id;
+  const input = { leaseId, slot: "front", ...markedPhoto() };
+  const rejected = (error: unknown) => error instanceof FlowError && error.key === "errors.consentRequired";
+  const slots = async () => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM id_upload_slots WHERE lease_id = $1`, [leaseId],
+  )).rows[0].n);
+  const objects = async () => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM id_document_objects`,
+  )).rows[0].n);
+  const before = await objects();
+  await assert.rejects(() => storeIdPhoto(tenant, input), rejected, "F02 unacknowledged photo upload was accepted");
+  assert.equal(await slots(), 0);
+  assert.equal(await objects(), before);
+  await assert.rejects(() => acknowledgeIdUpload(tenant, { leaseId, consent: false, noticeSha: ID_NOTICE_SHA256 }), rejected);
+  await assert.rejects(
+    () => acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: "0".repeat(64) }),
+    (error: unknown) => error instanceof FlowError && error.key === "errors.idNoticeStale",
+  );
+  await assert.rejects(() => storeIdPhoto(tenant, input), rejected);
+  // A mismatched user's persisted acknowledgement cannot satisfy the tenant's lookup.
+  await svc(null, async (client) => {
+    await client.query(
+      `INSERT INTO id_upload_acknowledgements (user_id, lease_id, notice_sha256) VALUES ($1,$2,$3), ($4,$2,$5)`,
+      [USERS.tenant, leaseId, ID_NOTICE_SHA256, tenant.userId, "0".repeat(64)],
+    );
+  });
+  try {
+    // Even a persisted acknowledgement of an obsolete notice is insufficient.
+    await assert.rejects(() => storeIdPhoto(tenant, input), rejected);
+    await abandonIdUpload(tenant, leaseId);
+    // Now only the other user's current acknowledgement remains.
+    await assert.rejects(() => storeIdPhoto(tenant, input), rejected);
+    assert.equal(await slots(), 0);
+    assert.equal(await objects(), before);
+    await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
+    await storeIdPhoto(tenant, input);
+    assert.equal(await slots(), 1);
+    assert.equal(await objects(), before);
+  } finally {
+    await abandonIdUpload(tenant, leaseId);
+    await abandonIdUpload(session(USERS.tenant, null, "tenant"), leaseId);
+  }
+  assert.equal(await slots(), 0);
+});
+
+test("F02 acknowledgement is lease-specific and expires after 24 hours", async () => {
+  const tenant = session(USERS.tenant2, null, "tenant");
+  const source = await query<{ id: string; contact_id: string }>(
+    `SELECT l.id::text, c.id::text AS contact_id FROM leases l
+       JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
+       JOIN contacts c ON c.id = lp.contact_id
+      WHERE c.user_id = $1 AND l.org_id = $2 LIMIT 1`,
+    [tenant.userId, ORG_ID],
+  );
+  const leaseA = source.rows[0].id;
+  const created = await query<{ id: string }>(
+    `INSERT INTO leases (org_id, property_id, unit_id, target_unit_id, target_room_id, status,
+       start_date, end_date, currency, rent_amount_minor, deposit_amount_minor, created_by)
+     SELECT org_id, property_id, unit_id, target_unit_id, target_room_id, 'draft',
+            current_date + 10000, current_date + 10300, currency, rent_amount_minor, 0, $2
+       FROM leases WHERE id = $1 RETURNING id::text`,
+    [leaseA, USERS.admin],
+  );
+  const leaseB = created.rows[0].id;
+  const rejected = (error: unknown) => error instanceof FlowError && error.key === "errors.consentRequired";
+  try {
+    await query(`INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1,$2,$3,'primary')`,
+      [ORG_ID, leaseB, source.rows[0].contact_id]);
+    await acknowledgeIdUpload(tenant, { leaseId: leaseA, consent: true, noticeSha: ID_NOTICE_SHA256 });
+    await assert.rejects(() => storeIdPhoto(tenant, { leaseId: leaseB, slot: "front", ...markedPhoto() }), rejected);
+    await svc(null, async (client) => {
+      const expired = await client.query(`UPDATE id_upload_acknowledgements SET acknowledged_at = clock_timestamp() - interval '25 hours'
+        WHERE user_id = $1 AND lease_id = $2`, [tenant.userId, leaseA]);
+      assert.equal(expired.rowCount, 1);
+    });
+    await assert.rejects(() => storeIdPhoto(tenant, { leaseId: leaseA, slot: "front", ...markedPhoto() }), rejected);
+  } finally {
+    await abandonIdUpload(tenant, leaseA);
+    await query(`DELETE FROM leases WHERE id = $1`, [leaseB]);
+  }
+});
+
+async function assertPhotoAuditBeforeDisclosure(onReturn: () => void = () => {}) {
+  const manager = session(USERS.manager, "manager");
+  const document = await query<{ id: string }>(
+    `SELECT d.id::text FROM identity_documents d JOIN contacts c ON c.id = d.contact_id
+      WHERE c.user_id = $1 AND d.org_id = $2 AND d.deleted_at IS NULL LIMIT 1`,
+    [USERS.tenant, ORG_ID],
+  );
+  const id = document.rows[0].id;
+  const count = async (event: string) => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM audit_log WHERE row_id = $1 AND event_type = $2`, [id, event],
+  )).rows[0].n);
+  const accessCount = async (purpose: string) => Number((await query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM identity_document_access_log WHERE document_id = $1 AND purpose = $2`, [id, purpose],
+  )).rows[0].n);
+  const accessViewBefore = await accessCount("staff_view");
+  const accessDownloadBefore = await accessCount("download");
+  const viewBefore = await count("id_document_view");
+  const issued = await issuePhotoUrls(manager, id);
+  onReturn();
+  assert.equal(await count("id_document_view"), viewBefore + 1);
+  assert.equal(await accessCount("staff_view"), accessViewBefore + 1);
+  const token = new URL(issued.shots[0].url, "http://127.0.0.1").searchParams.get("token")!;
+  const downloadBefore = await count("id_document_download");
+  const photo = await openSignedPhoto(manager, token);
+  onReturn();
+  assert.ok(photo.bytes.length > 0);
+  assert.equal(await count("id_document_download"), downloadBefore + 1);
+  assert.equal(await accessCount("download"), accessDownloadBefore + 1);
+
+  // Spec-Change: docs/id-photo-legal-audit.md F03 — svc wraps the database error;
+  // the same SQLSTATEs must still prove that the service-role write is denied.
+  await assert.rejects(
+    () => svc(manager.userId, (client) => client.query(`UPDATE audit_log SET reason = 'changed' WHERE row_id = $1 AND event_type = 'id_document_view'`, [id])),
+    (error: unknown) => ["55000", "42501"].includes(sqlStateForLog(error) ?? ""),
+  );
+
+  // The audit statement must abort both inserts if the audit_log write fails.
+  await query(`CREATE FUNCTION public.test_id_photo_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'F03 injected audit failure'; END $$`);
+  await query(`CREATE TRIGGER test_id_photo_audit_failure BEFORE INSERT ON audit_log FOR EACH ROW
+    WHEN (NEW.event_type IN ('id_document_view', 'id_document_download'))
+    EXECUTE FUNCTION public.test_id_photo_audit_failure()`);
+  try {
+    await assert.rejects(() => issuePhotoUrls(manager, id), /F03 injected audit failure/);
+    await assert.rejects(() => openSignedPhoto(manager, token), /F03 injected audit failure/);
+    onReturn();
+    assert.equal(await count("id_document_view"), viewBefore + 1);
+    assert.equal(await count("id_document_download"), downloadBefore + 1);
+    assert.equal(await accessCount("staff_view"), accessViewBefore + 1);
+    assert.equal(await accessCount("download"), accessDownloadBefore + 1);
+  } finally {
+    await query("DROP TRIGGER test_id_photo_audit_failure ON audit_log");
+    await query("DROP FUNCTION public.test_id_photo_audit_failure()");
+  }
+}
+
+test("F03 photo authorization and delivery commit one audit event and fail closed on audit failure", async () => {
+  await assertPhotoAuditBeforeDisclosure();
+});
+
+test("F03 Worker dropped waitUntil cannot defer photo audit or disclose on failure", async (t) => {
+  const key = Symbol.for("__cloudflare-context__");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+  const waitUntil = t.mock.fn((_work: Promise<unknown>) => {});
+  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: { ctx: { waitUntil } } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, key, previous);
+    else delete (globalThis as Record<symbol, unknown>)[key];
+  });
+  await assertPhotoAuditBeforeDisclosure(() => {
+    assert.equal(waitUntil.mock.callCount(), 0, "photo audit must commit before returning to the Worker");
+  });
 });
 
 test("identity photos stay private, masked, audited, and are purged only after the clock", async () => {
@@ -214,11 +385,13 @@ test("identity photos stay private, masked, audited, and are purged only after t
   );
   const manager = session(USERS.manager, "manager");
   await reviewIdCheck(manager, documentId, "returned", "反光看不清");
+  const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
+  await acknowledgeIdUpload(tenant, { leaseId: wang.lease_id, consent: true, noticeSha: ID_NOTICE_SHA256 });
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
   await assert.rejects(
     () =>
       submitTenantId(
-        { ...session(USERS.tenant2, "manager"), kind: "tenant", name: "王小美" },
+        tenant,
         {
           leaseId: wang.lease_id,
           docType: "tw_national_id",
@@ -233,7 +406,6 @@ test("identity photos stay private, masked, audited, and are purged only after t
       ),
     (error: unknown) => error instanceof FlowError && error.key === "errors.idPhotoType",
   );
-  const tenant = { ...session(USERS.tenant2, "manager"), kind: "tenant" as const, name: "王小美" };
   await assert.rejects(
     () =>
       finalizeTenantId(tenant, {
@@ -250,6 +422,7 @@ test("identity photos stay private, masked, audited, and are purged only after t
   );
   assert.equal(stillReturned.rows[0]?.review_status, "returned");
   const marked = markedPhoto();
+  await acknowledgeIdUpload(tenant, { leaseId: wang.lease_id, consent: true, noticeSha: ID_NOTICE_SHA256 });
   for (const slot of ["front", "back", "selfie"] as const) {
     await storeIdPhoto(tenant, { leaseId: wang.lease_id, slot, ...marked });
   }
@@ -1330,6 +1503,7 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
   ]);
   assert.equal(failedObjects.rows[0]?.n, "0");
   const marked = markedPhoto();
+  await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
   for (const slot of ["front", "back", "selfie"] as const) {
     await storeIdPhoto(tenant, { leaseId, slot, ...marked });
   }
@@ -1339,6 +1513,11 @@ test("ciphertext over 64KiB is copied in slices and a later submit stores one do
     number: "A123456789",
     consent: true,
   });
+  await assert.rejects(
+    () => storeIdPhoto(tenant, { leaseId, slot: "front", ...marked }),
+    (error: unknown) => error instanceof FlowError && error.key === "errors.consentRequired",
+  );
+  await acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
   for (const slot of ["front", "back", "selfie"] as const) {
     await storeIdPhoto(tenant, { leaseId, slot, ...marked });
   }

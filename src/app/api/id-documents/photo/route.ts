@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
 import { MAX_PHOTO_BYTES } from "@/lib/jpeg-size";
 import { SESSION_COOKIE } from "@/server/auth";
 import { FlowError } from "@/server/errors";
-import { serveSignedPhoto, storeIdPhoto } from "@/server/id-docs";
+import { requireIdUploadAcknowledgement, serveSignedPhoto, storeIdPhoto } from "@/server/id-docs";
 import { readPhotoToken } from "@/server/id-crypto";
 import { readSession, readSessionOn, sessionTokenHash } from "@/server/session";
 
@@ -25,11 +25,12 @@ export async function POST(request: Request) {
   const slot = request.headers.get("x-id-slot") ?? "";
   const leaseId = request.headers.get("x-id-lease") ?? "";
   if (!SLOTS.has(slot) || !leaseId) return NextResponse.json({ error: "errors.idPhoto" }, { status: 400 });
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
-    return NextResponse.json({ error: "errors.idPhoto" }, { status: 413 });
-  }
   try {
+    await requireIdUploadAcknowledgement(session, leaseId);
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
+      return NextResponse.json({ error: "errors.idPhoto" }, { status: 413 });
+    }
     await storeIdPhoto(session, {
       leaseId,
       slot,

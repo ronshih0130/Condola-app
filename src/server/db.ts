@@ -105,8 +105,8 @@ export async function withClient<T>(fn: (client: Client) => Promise<T>): Promise
 
 /**
  * One connection. The deferred statement runs after the response on Workers
- * (ctx.waitUntil) and before return in node tests. The photo path uses this
- * so the access log does not add a round trip before the bytes are sent.
+ * (ctx.waitUntil) and before return in node tests. Work whose success gates
+ * disclosure of sensitive data must use an awaited database operation instead.
  */
 export async function withDeferredClient<T>(
   fn: (client: Client, defer: (sql: string, params?: unknown[]) => void) => Promise<T>,

@@ -17,6 +17,7 @@ import { NOTICE_LINK_LABEL, splitNoticeLink } from "@/lib/id-notice-display";
 import { idClientCompresses } from "@/lib/id-compress";
 import { ID_UPLOAD_ESTIMATE_SECONDS, idUploadShowsWaitNote } from "@/lib/id-upload-estimate";
 import { useLocale, useT } from "./locale";
+import { tenantAccountCopy } from "@/i18n/tenant-account";
 
 type Shot = { url: string; glare: boolean };
 
@@ -32,6 +33,7 @@ export function IdvFlow({
   notice,
   agreeLabel,
   noticeUrl,
+  noticeSha,
   compress,
 }: {
   leaseId: string;
@@ -45,6 +47,7 @@ export function IdvFlow({
   notice: string;
   agreeLabel: string;
   noticeUrl: string;
+  noticeSha: string;
   compress: boolean;
 }) {
   const t = useT();
@@ -87,6 +90,7 @@ export function IdvFlow({
       notice={notice}
       agreeLabel={agreeLabel}
       noticeUrl={noticeUrl}
+      noticeSha={noticeSha}
       demo={demo}
       compress={compress}
       returned={status === "returned" ? returnReason : null}
@@ -100,6 +104,7 @@ function Wizard({
   notice,
   agreeLabel,
   noticeUrl,
+  noticeSha,
   demo,
   compress,
   returned,
@@ -109,6 +114,7 @@ function Wizard({
   notice: string;
   agreeLabel: string;
   noticeUrl: string;
+  noticeSha: string;
   demo: boolean;
   compress: boolean;
   returned: string | null;
@@ -193,8 +199,8 @@ function Wizard({
     }).catch(() => undefined);
   }
 
-  function keepShots() {
-    setSubmitError(t("i_id_submit_retry"));
+  function keepShots(message = t("i_id_submit_retry")) {
+    setSubmitError(message);
     busyRef.current = false;
     setSubmitting(false);
   }
@@ -206,6 +212,16 @@ function Wizard({
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const acknowledged = await fetch("/api/id-documents/finalize", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "acknowledge", leaseId, consent: agreed, noticeSha }),
+      });
+      if (!acknowledged.ok) {
+        const result = await acknowledged.json().catch(() => null);
+        keepShots(result?.error === "errors.idNoticeStale" ? tenantAccountCopy(locale).unavailable : undefined);
+        return;
+      }
       for (const slot of requiredSlots(docType)) {
         const shot = shots[slot]?.url;
         if (!shot) throw new Error("missing photo");
