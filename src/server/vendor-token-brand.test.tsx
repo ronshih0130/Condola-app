@@ -38,7 +38,7 @@ const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
 
-type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; reopenFacts?: VendorReopenFacts };
+type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
 function page(text: string, scenario: Scenario) {
   const locale = scenario.locale ?? "zh-TW";
   const v2 = scenario.v2 ?? false;
@@ -109,7 +109,7 @@ function page(text: string, scenario: Scenario) {
     // PLT-52-AC9: the relay read; these scenarios draw none.
     "@/server/b3-vendor-case-relay": { loadVendorCaseRelay: async () => null, relayForPage: () => null },
     "@/lib/b066-estimate": { estimateDay },
-    "@/components/v3/vendor/vendor-case": { VendorCaseView: scenario.reopenFacts ? VendorCaseView
+    "@/components/v3/vendor/vendor-case": { VendorCaseView: scenario.renderCase || scenario.reopenFacts ? VendorCaseView
       : (props: { stage: string; heading: string; company: string }) => <section data-testid="vendor-case" data-stage={props.stage}>{props.heading}|{props.company}</section> },
     "./vendor-job-controls": { VendorJobControls: ({ children }: { children: React.ReactNode }) => <section data-testid="appointment-controls">{children}</section> },
     "./vendor-line-entry": { VendorLineEntry: () => <aside data-testid="line-entry" /> },
@@ -348,5 +348,34 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
     const unshared = page(pageSource, { enabled: true, vendorCase: { state: "ready", value }, job: { ...job, vendorLink: { capability: "write", sharingApproved, typeFields: [] } } });
     assert.doesNotMatch(await unshared.html(), /vendor-case/);
     assert.ok(!unshared.calls.includes("case"), "unshared links never ask for the case");
+  }
+});
+
+test("VEN-01 J5.2: vendor case shows only the approved work description before acceptance", async () => {
+  const description = "檢查浴室天花板漏水並確認水管接頭。";
+  const privateTitle = "Private tenant title";
+  const value = { company: "Company A", closed: false, decision: null, agreedCompletionOn: null, scheduledOn: null,
+    ownerWaitVersion: null, estimates: false, photos: [], estimate: null };
+  const scenario: Scenario = { enabled: true, renderCase: true, vendorCase: { state: "ready", value } };
+  const fixture: VendorJobPage = { ...job, title: privateTitle, description,
+    vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
+
+  for (const [locale, label] of [["zh-TW", "工作說明"], ["en", "Work description"]] as const) {
+    const approved = await page(pageSource, { ...scenario, locale, job: fixture }).html();
+    assert.match(approved, /data-stage="accept"/);
+    assert.ok(approved.includes(description), "approved work description is visible in the case");
+    assert.ok(approved.includes(label), "the work description has a localized label");
+    assert.ok(approved.indexOf(description) < approved.indexOf('<form class="v-case-form"'), "description precedes the acceptance controls");
+    assert.ok(!approved.includes(privateTitle), "the tenant title is never shown in the case");
+
+    const empty = await page(pageSource, { ...scenario, locale, job: { ...fixture, description: "" } }).html();
+    assert.ok(!empty.includes(label) && !empty.includes(privateTitle), "an empty shared description draws no row or private fallback");
+
+    const unshared = page(pageSource, { ...scenario, locale, job: { ...fixture, title: "", address: "", place: "", window: "",
+      issuePhotos: [], donePhotos: [], vendorLink: { capability: "write", sharingApproved: false, typeFields: [] } } });
+    const waiting = await unshared.html();
+    assert.match(waiting, /data-testid="vendor-sharing-waiting"/);
+    assert.ok(!waiting.includes(description) && !waiting.includes(label) && !waiting.includes(privateTitle), "unapproved work details stay hidden");
+    assert.ok(!unshared.calls.includes("case"), "the unapproved link never reads the case");
   }
 });

@@ -21,7 +21,7 @@ Normal Mode B stops at staging. Routine production promotion uses this gate in M
 
 ## Five conditions
 
-1. [ ] Migration/catalog: use read-only `scripts/prodro.sh`; compare live fingerprint with scratch PostgreSQL 16 from candidate migrations; explain repo-only/prod-only/duplicate entries. No invented ledger; unexplained differences or `skip missing` NOTICE mean NO-GO.
+1. [ ] Migration/catalog: use read-only `scripts/prodro.sh`; compare live fingerprint with scratch PostgreSQL 17 from candidate migrations; explain repo-only/prod-only/duplicate entries. No invented ledger; unexplained differences or `skip missing` NOTICE mean NO-GO.
 2. [ ] Backup: record fresh backup reference/time, isolated restore verification, evidence and release compatibility.
 3. [ ] Counts: record before-counts, approved comparison rules and after-count queries; execution remains pending before deployment.
 4. [ ] Rollback: verify baseline SHA, existing Worker version, access, schema compatibility and procedure.
