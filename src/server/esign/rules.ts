@@ -664,18 +664,19 @@ export function auditView(version: Version, signerId: string, viewer: AuditViewe
 }
 
 function calendarDate(value: string): { year: number; month: number; day: number } {
-  requireRule(/^\d{4}-\d{2}-\d{2}$/.test(value), "Expected Asia/Taipei calendar date");
+  requireRule(/^\d{4}-\d{2}-\d{2}$/.test(value), "Expected calendar date");
   const [year, month, day] = value.split("-").map(Number);
-  requireRule(year >= 1 && year <= 9984, "Year out of range");
+  requireRule(year >= 1 && year <= 9994, "Year out of range");
   const parsed = new Date(`${value}T00:00:00Z`);
   requireRule(Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value, "Invalid date");
   return { year, month, day };
 }
 
-/** Date-only values represent Asia/Taipei calendar dates, not UTC instants. */
-export function retentionUntil(leaseEndDate: string): string {
-  const { year, month, day } = calendarDate(leaseEndDate);
-  const target = year + 15;
+/** Pass the recorded actual end of a closed tenancy; null keeps retention infinite. */
+export function retentionUntil(actualEndDate: string | null): string {
+  if (actualEndDate === null) return "infinity";
+  const { year, month, day } = calendarDate(actualEndDate);
+  const target = year + 5;
   const leap = target % 4 === 0 && (target % 100 !== 0 || target % 400 === 0);
   return `${String(target).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(
     month === 2 && day === 29 && !leap ? 28 : day,
@@ -684,13 +685,14 @@ export function retentionUntil(leaseEndDate: string): string {
 
 export function retentionAction(
   now: string | Date,
-  leaseEndDate: string,
+  actualEndDate: string | null,
 ): "retain" | "eligible_for_delete_or_anonymize" {
+  if (actualEndDate === null) return "retain";
   const current = now instanceof Date ? now.toISOString() : now;
   const date = /^\d{4}-\d{2}-\d{2}$/.test(current)
     ? (calendarDate(current), current)
-    : taipeiDate(current);
-  return date < retentionUntil(leaseEndDate) ? "retain" : "eligible_for_delete_or_anonymize";
+    : new Date(current).toISOString().slice(0, 10);
+  return date < retentionUntil(actualEndDate) ? "retain" : "eligible_for_delete_or_anonymize";
 }
 
 export function idPhotoPurgeMayDelete(kind: string): boolean {

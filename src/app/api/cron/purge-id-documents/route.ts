@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cronAuthorized } from "@/server/cron-auth";
 import { logServerError } from "@/server/errors";
+import { runEsignDisposal } from "@/server/esign/disposal-cron";
 import { expireLeases } from "@/server/lease-expiry";
 import { runDueIdDocuments } from "@/server/id-docs";
 
@@ -27,6 +28,18 @@ async function cronSecret() {
  * runDueIdDocuments obeys the fresh global DB mode as service_role.
  */
 export async function POST(request: Request) {
+  // Both retention jobs use the same existing machine-authenticated cron entry.
+  if (new URL(request.url).searchParams.get("task") === "esign-disposal") {
+    let mode = process.env.ESIGN_DISPOSAL_MODE;
+    try {
+      const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+      const ctx = await getCloudflareContext({ async: true });
+      mode = (ctx.env as { ESIGN_DISPOSAL_MODE?: string }).ESIGN_DISPOSAL_MODE ?? mode;
+    } catch {
+      // Local execution uses the process environment.
+    }
+    return runEsignDisposal(request.headers.get("x-cron-secret"), await cronSecret(), mode);
+  }
   const expected = await cronSecret();
   if (!cronAuthorized(request.headers.get("x-cron-secret"), expected)) {
     return new NextResponse(null, { status: 404 });

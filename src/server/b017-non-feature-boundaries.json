@@ -4,8 +4,8 @@
     "sha256": "f633c7eff3f9c19e4f93b30ff1bb6ec6052b73e612f19888f602357e000bd124"
   },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
-    "reason": "Cron secret; Privacy D contractual lease expiry and retention operation without member session. Maintenance runs only after cron admission and never during dry-run.",
-    "sha256": "b60392b5789c31ca1e59e0fe921fe9bcfbe057e9c98c4b6b2293e5ebb8e38cfc"
+    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts.",
+    "sha256": "e607d9711b8e6c5940f2024410d2e56ab82dbb9a88af137775ff0c2e7fe41080"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
     "reason": "Cron secret; scheduled operation without member session",
