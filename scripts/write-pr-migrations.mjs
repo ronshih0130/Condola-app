@@ -1034,6 +1034,10 @@ const added = {
     addOnly: false,
     reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
   },
+  "supabase/migrations/20261231181500_privacy_ik_contact_audit.sql": {
+    addOnly: false,
+    reason: "Privacy I/K: replaces the private contact audit trigger and MGT-76 phone history reader, adds two private masking/projection helpers, and scrubs historical generic contact and LINE link/channel snapshots under a transactional audit table lock. Preserves masked phone history, event metadata and existing ACLs. Requires Ron exact-SHA GO.",
+  },
   "supabase/migrations/20261231184000_owner_payment_reminders.sql": {
     addOnly: false,
     reason: "OPR-AC1–AC6: private RLS schedule, payment lifecycle trigger, default-OFF setting and restricted claim/final-authorization gateways. No outbound transport or backfill.",
