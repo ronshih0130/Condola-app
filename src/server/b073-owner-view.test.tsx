@@ -266,6 +266,7 @@ function settingsMocks(v3: boolean, trace: string[], session: Session) {
     "@/server/perms": perms,
     "@/server/platform": { isPlatformAdmin: () => false },
     "@/server/session": { getSession: async () => session },
+    "@/components/revoke-session-form": requireHere("../components/revoke-session-form"),
     "@/components/partner-consent-history": { PartnerConsentHistory: box("pch") },
     "@/components/payee-settings": { PayeeSettings: box("payee") },
     "@/server/pricing-interim": { isPricingInterimEnabled: async () => false },

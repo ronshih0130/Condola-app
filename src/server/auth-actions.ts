@@ -643,13 +643,14 @@ export async function actionOwnerPrivacy(formData: FormData) {
   }
 }
 
-export async function actionRevokeSession(formData: FormData) {
+export async function actionRevokeSession(formData: FormData, clientHandlesLogout = false) {
   const session = await guardEffectiveSession(await getSession(), null);
   const id = text(formData.get("sessionId"));
   await revokeSession(session.userId, id);
   if (id === session.sessionId) {
     const jar = await cookies();
     clearAuthCookies(jar);
+    if (clientHandlesLogout === true) return;
     redirect("/login");
   }
   redirect("/m/account");
