@@ -184,7 +184,6 @@ test("J3 /t /o: event delivery through the captured transport, then quota-full E
  const statement = push(await notify(state.ownerContact!,"owner_receipt_confirmation_requested",null),"owner",subs.owner);
  assert.deepEqual(await dispatchLinePush(statement,t,pushEnv),{ status: "suppressed", reason: "first_release_event_denied" });
  assert.deepEqual(pushedTo(t).map(p => [p.to,p.headers["X-Line-Retry-Key"]]),[[subs.tenant,rent.claimId]]);
- // The provisional owner event is disabled even for its own identity.
  // An approved tenant event still cannot use the owner's LINE identity.
  const crossed = push(await notify(state.tenantContact!,"rent_due",state.lease!),"tenant",subs.owner);
  const crossedResult = await dispatchLinePush(crossed,t,pushEnv); assert.equal(crossedResult.status,"skipped"); assert.equal(pushedTo(t).length,1);
@@ -206,7 +205,7 @@ test("J3 /t /o: event delivery through the captured transport, then quota-full E
  const captured = email.captures.map(c => [c.sourceKind,c.sourceId]);
  assert.ok(captured.some(([kind,id]) => kind === "line_notification" && id === overdue.notificationId), JSON.stringify(captured));
  assert.ok(captured.some(([,id]) => id === crossed.notificationId)); // guard fallback for the mismatched identity
- assert.ok(!captured.some(([,id]) => id === rent.notificationId || id === statement.notificationId)); // accepted LINE pushes are not doubled
+ assert.ok(!captured.some(([,id]) => id === rent.notificationId || id === statement.notificationId)); // sent rent and denied shared owner event have no fallback
  await db.query("UPDATE line_push_usage SET pushed_count=2 WHERE line_channel_id=$1",[channel]);
 });
 
@@ -245,7 +244,7 @@ test("J5 /v: dispatch push opens only the shared job, reschedule and cancel foll
  await json("cancelled link entry", vendorEntryProof(req("/v/liff",{ jobToken:other.token },{ bodyOnly:true })),404);
 });
 
-test("J1/J5 unlinking: tenant and vendor route approved events to Email; owner provisional event stays in-app", async () => {
+test("J1/J5 unlinking: tenant and vendor fall back to Email; shared OPR-only events are suppressed", async () => {
  const tenantPassword = await stepped(USERS.tenant,"tenant");
  await json("tenant unlink", unlink(req(`/api/line/links/${state.tenantLink}`,{ reason:"user_request" },{ method:"DELETE",session:tenantPassword }),{ params: Promise.resolve({ id: state.tenantLink! }) }));
  await json("owner global revoke", revoke(req("/api/line/identity",{},{ method:"DELETE",session:state.ownerSession })));
@@ -277,8 +276,8 @@ test("rehearsal summary: zero 5xx across every exported handler call and zero ne
   const byStatus: Record<string, number> = {};
   for (const [, status] of statuses) byStatus[status] = (byStatus[status] ?? 0) + 1;
   writeFileSync("e2e/results/B-039/rehearsal-summary.json", JSON.stringify({ scope: "local disposable clone; hosted staging pending",
-   journeys: ["J1 /t /o /v binding, LINE sign-in, scope denials", "J3 tenant/owner captured pushes, quota-full Email fallback, Reply-only webhook",
-    "J5 vendor dispatch push, B-035 open/read/report, reschedule, cancel, old link denied", "unlink/revoke routes later events to Email"],
+   journeys: ["J1 /t /o /v binding, LINE sign-in, scope denials", "J3 tenant captured push, shared OPR-only denial, quota-full Email fallback, Reply-only webhook",
+    "J5 vendor dispatch push, B-035 open/read/report, reschedule, cancel, old link denied", "unlink/revoke falls back for approved shared events and suppresses OPR-only events"],
    handlerCalls: statuses.length, byStatus, fiveHundreds: statuses.filter(([, status]) => status >= 500).length, networkCalls: fetchCalls,
    calls: statuses.map(([label, status]) => ({ label, status })) }, null, 1) + "\n");
  }

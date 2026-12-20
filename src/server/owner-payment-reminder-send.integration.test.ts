@@ -9,19 +9,17 @@ import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { providerUserHash } from "./line/identity-hash";
+import { dispatchLinePush } from "./line/quota";
 import { createLiveLineTransport } from "./line/live-transport";
-import { noRecipientResolver, runLinePushes as runWithReleasePolicy } from "./line/push-runner";
-import { admittedOwnerReminderFixture } from "./line/test-first-release-events";
+import { noRecipientResolver, runLinePushes } from "./line/push-runner";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { createCapturedLineTransport, type PushOutcome } from "./line/transport";
+import { createCaptureAdapter, enqueueDelivery, runDeliveryAttempts } from "./notification-delivery";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-// The delivery cases exercise downstream behavior assuming the two OPR events
-// are admitted. The AC14 test below uses the real runner and policy instead.
-const { runLinePushes } = admittedOwnerReminderFixture();
 const env = {
   B137_LINE_PUSH_ENABLED: "true",
   LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true",
@@ -226,28 +224,74 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
     true, "OPR approved copy and absolute payment link");
 }
 
-test("F14 / OPR-AC1,2: real policy denies both stages once before resolution, quota or fallback", async () => {
+test("F14 / OPR-AC1,2: both owner kinds are denied by shared LINE and its Email fallback even with OPR enabled", async () => {
   const f = await fixture();
+  assert.equal((await db.query("SELECT app.owner_payment_reminders_enabled($1) AS enabled", [ORG_ID])).rows[0].enabled, true);
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  const beforeFallback = await fallbackCount();
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const notices: string[] = [];
+  for (const kind of ["owner_receipt_confirmation_requested", "owner_receipt_confirmation_reminder"]) {
+    const notificationId = await one(`INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale)
+      VALUES($1,$2,$3,'fixture','en') RETURNING id`, [ORG_ID, f.owner.contact, kind]);
+    notices.push(notificationId);
+    const claimId = randomUUID();
+    const request = { orgId: ORG_ID, notificationId, claimId, channelId: channel, persona: "owner" as const,
+      to: f.binding!.subject, identityPepper: pepper, messages: [{ type: "text" as const, text: "fixture" }] };
+    const denied = { status: "suppressed", reason: "first_release_event_denied" };
+    assert.deepEqual(await dispatchLinePush(request, transport, env), denied, kind);
+    assert.deepEqual(await dispatchLinePush(request, transport, env), denied, kind);
+    assert.deepEqual((await db.query(`SELECT channel,status,error,counts_toward_quota FROM public.deliveries
+      WHERE org_id=$1 AND b033_claim_id=$2`, [ORG_ID, claimId])).rows,
+      [{ channel: "line", status: "skipped", error: denied.reason, counts_toward_quota: false }]);
+    assert.equal((await db.query("SELECT status FROM public.notifications WHERE org_id=$1 AND id=$2", [ORG_ID, notificationId])).rows[0].status, "cancelled");
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_reservations WHERE org_id=$1 AND claim_id=$2", [ORG_ID, claimId])).rows[0].n, 0);
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_id=$2", [ORG_ID, notificationId])).rows[0].n, 0);
+  }
+  assert.equal(transport.calls.length, 0);
+  assert.equal(await fallbackCount(), beforeFallback);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before);
+
+  // Simulate previously queued LINE-triggered Email work. The worker must
+  // independently deny both attempts and leave one terminal record per claim.
+  const attempts = await Promise.all(notices.map(id => enqueueDelivery(ORG_ID, "line_notification", id, `contact:${f.owner.contact}`, "email")));
+  const email = createCaptureAdapter("email");
+  await runDeliveryAttempts(ORG_ID, email, 100, { env });
+  await runDeliveryAttempts(ORG_ID, email, 100, { env });
+  assert.ok(email.captures.every(c => !notices.includes(c.sourceId)));
+  for (const attempt of attempts) {
+    assert.deepEqual((await db.query("SELECT status,attempt,failure_code FROM app.b028_delivery_attempts WHERE org_id=$1 AND id=$2", [ORG_ID, attempt])).rows,
+      [{ status: "failed", attempt: 1, failure_code: "first_release_event_denied" }]);
+    assert.equal((await db.query(`SELECT count(*)::int n FROM app.b028_delivery_attempt_events
+      WHERE org_id=$1 AND attempt_id=$2 AND failure_code='first_release_event_denied'`, [ORG_ID, attempt])).rows[0].n, 1);
+  }
+});
+
+test("F14 / OPR-AC1,2: real policy admits both stages once with quota and no fallback", async () => {
+  const f = await fixture();
+  assert.equal((await db.query("SELECT app.owner_payment_reminders_enabled($1) AS enabled", [ORG_ID])).rows[0].enabled, true);
   const transport = createCapturedLineTransport({ mode: "accepted" });
   let resolved = 0;
-  const dispatch = () => runWithReleasePolicy({ env, transport, origin: site,
+  const dispatch = () => runLinePushes({ env, transport, origin: site,
     resolver: async input => { resolved++; return resolver(input); } });
   const before = await fallbackCount();
   for (const stage of ["reported", "day3"]) {
     if (stage === "day3") await advanceToDay3(f.payment);
-    assert.equal((await dispatch()).claimed, 1);
+    const result = await dispatch();
+    assert.equal(result.claimed, 1);
+    assert.equal(result.sent, 1);
     const rows = await stages(f.payment);
-    const denied = rows.find(row => row.stage === stage)!;
-    assert.equal(denied.state, "suppressed");
-    assert.equal(denied.reason, "first_release_event_denied");
-    assert.equal(denied.held, false);
+    const admitted = rows.find(row => row.stage === stage)!;
+    assert.equal(admitted.state, "completed");
+    assert.equal(admitted.reason, "delivered");
+    assert.equal(admitted.held, false);
     assert.equal((await dispatch()).claimed, 0);
     assert.deepEqual(await stages(f.payment), rows);
   }
-  assert.equal(resolved, 0);
-  assert.equal(transport.calls.length, 0);
-  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
-  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+  assert.equal(resolved, 2);
+  assert.equal(transport.calls.length, 2);
+  assert.deepEqual(await usage(), { pushed: 2, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 2, reserved: 0 });
   assert.equal(await fallbackCount(), before);
 });
 
@@ -294,6 +338,23 @@ test("OPR-AC6_SEND_FLAG_OFF: previously scheduled due stages stay untouched", as
   assert.ok(result.runners.some(r => r.runner === "ownerPaymentReminder" && "skipped" in r && r.skipped === "flag_off"));
   assert.deepEqual((await stages(f.payment)).map(r => r.state), ["pending", "pending"]);
   assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+test("F14 / OPR-AC6: both admitted stages remain blocked when owner_payment_reminders is false", async () => {
+  const f = await fixture();
+  await advanceToDay3(f.payment);
+  await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  const beforeFallback = await fallbackCount();
+  let resolved = 0;
+  const { result, calls } = await run(async input => { resolved++; return resolver(input); });
+  assert.equal(result.claimed, 0);
+  assert.equal(result.sent, 0);
+  assert.equal(resolved, 0);
+  assert.ok(result.runners.some(r => r.runner === "ownerPaymentReminder" && "skipped" in r && r.skipped === "flag_off"));
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before);
+  assert.equal(await fallbackCount(), beforeFallback);
 });
 
 for (const action of ["confirmed", "rejected", "withdrawn"] as const) {

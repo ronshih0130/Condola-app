@@ -9,7 +9,7 @@ import { b120OpenCopy, b120Message } from "@/i18n/b120-handoff";
 import { readLineConfig, type LineEnv } from "./config";
 import { handoffTransaction } from "./handoff-policy";
 import { dispatchLinePush } from "./quota";
-import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
+import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 import type { LineTransport } from "./transport";
 import type { LineRecipientResolver } from "./rent-pushes";
 
@@ -72,7 +72,7 @@ export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirme
 async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: ReadonlySet<string>) {
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
  const results: { claimId: string; status: string }[] = [];
- const requested = [...kinds].filter(kind => P01_HANDOFF_KINDS.has(kind) && Object.hasOwn(FIRST_RELEASE_LINE_EVENTS, kind));
+ const requested = [...kinds].filter(kind => P01_HANDOFF_KINDS.has(kind) && Object.hasOwn(SHARED_FIRST_RELEASE_LINE_EVENTS, kind));
  if (!readLineConfig(env).platformEnabled || requested.length === 0) return results;
  const inScope = (kind: string, persona: string) => requested.includes(kind) && isFirstReleaseLineEvent(kind, persona);
  const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
@@ -81,7 +81,7 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
   try {
    return (await c.query<{ claim_id: string; recipient_id: string; kind: string; persona: string }>(
     "SELECT * FROM app.b120_pending_line($1,$2,$3,$4,$5::jsonb)",
-    [orgId, envV2, requested, limit, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows;
+    [orgId, envV2, requested, limit, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows;
   } catch (error) {
    if ((error as { code?: string } | null)?.code !== "55P03") throw error;
    await c.query("ROLLBACK TO SAVEPOINT b120_discovery");
@@ -155,7 +155,7 @@ export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
  if (deps.lineOnlyKinds) return runLineOnlyHandoffs(orgId, deps, deps.lineOnlyKinds);
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
  const suppressed = await transaction(null, async c => (await c.query<{ claim_id: string }>("SELECT * FROM app.f14_suppress_handoff_queue($1,$2,$3::jsonb)",
-   [orgId, envV2, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+   [orgId, envV2, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);
  const rows = await transaction(null, async c => {
   await bindFirstReleaseLinePolicy(c);
   return (await c.query<{ claim_id: string; recipient_id: string; kind: string; persona: string }>(

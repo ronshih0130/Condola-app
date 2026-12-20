@@ -34,36 +34,93 @@ test("F14 a LINE send for a kind outside the first-release allowlist is refused 
   assert.equal(recorded, 1);
 });
 
+for (const kind of ["owner_receipt_confirmation_requested", "owner_receipt_confirmation_reminder"]) {
+  test(`F14 OPR-only ${kind} is terminally denied by the shared dispatcher`, async () => {
+    const operations: string[] = [];
+    const query = async (sql: string, params?: unknown[]) => {
+      if (sql.includes("AS eligible")) return rows([{ event_kind: kind, enabled: true, eligible: true, fallback_ready: true,
+        recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", target, "fixture") }]);
+      if (sql.includes("f14_suppress_line_claim")) {
+        assert.deepEqual(params, [fixed.orgId, fixed.claimId, fixed.notificationId]);
+        operations.push("suppress");
+        return rows();
+      }
+      operations.push(sql);
+      throw new Error("unexpected shared dispatch query");
+    };
+    const mod = load<typeof import("./line/quota")>("line/quota", workerMocks(query));
+    const outcome = await mod.dispatchLinePush({ ...fixed, persona: "owner" }, pushTransport, env);
+    assert.deepEqual(outcome, { status: "suppressed", reason: "first_release_event_denied" });
+    assert.deepEqual(operations, ["suppress"]);
+  });
+
+  test(`F14 OPR-only ${kind} cannot reach a queued LINE-triggered Email fallback`, async () => {
+    let pending = true, calls = 0;
+    const reasons: unknown[] = [], policies: Record<string, string>[] = [];
+    const query = async (sql: string, params?: unknown[]) => {
+      if (sql.includes("set_config('app.f14_line_events'")) {
+        policies.push(JSON.parse(String(params?.[0])));
+        return rows();
+      }
+      if (sql.includes("set_config")) return rows();
+      if (sql.includes("b028_delivery_claim")) {
+        if (!pending) return rows();
+        pending = false;
+        return rows([{ attempt_id: "attempt", token: "fixture", source_kind: "line_notification", source_id: "source",
+          recipient_key: "contact:owner", attempt: 1 }]);
+      }
+      // Exercise the TS guard even if a scope is returned for the owner.
+      if (sql.includes("f14_email_fallback_scope")) return rows([{ kind, personas: ["owner"] }]);
+      if (sql.includes("f14_suppress_delivery_attempt")) { reasons.push(params?.[3]); return rows(); }
+      assert.fail("F14 OPR-only fallback reached another gateway");
+    };
+    const mod = load<typeof import("./notification-delivery")>("notification-delivery", { ...workerMocks(query),
+      "./line/config": { readLineConfig: () => ({ platformEnabled: false }) } });
+    const adapter = { channel: "email" as const, deliver: async () => { calls++; return { result: "captured" as const }; } };
+    assert.equal(await mod.runDeliveryAttempts("org", adapter, 2, { env }), 1);
+    assert.equal(await mod.runDeliveryAttempts("org", adapter, 2, { env }), 0);
+    assert.equal(calls, 0);
+    assert.deepEqual(reasons, ["first_release_event_denied"]);
+    assert.equal(policies.length, 1);
+    assert.equal(Object.hasOwn(policies[0], kind), false);
+  });
+}
+
 test("F14 explicit approved kind/persona pairs pass and all other kinds fail closed", async () => {
-  const { FIRST_RELEASE_LINE_EVENTS, DISABLED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent } = await import("./line/first-release-events");
-  const approved = {
+  const { OPR_FIRST_RELEASE_LINE_EVENTS, SHARED_FIRST_RELEASE_LINE_EVENTS, DISABLED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent } = await import("./line/first-release-events");
+  const shared = {
     rent_due: "tenant", rent_overdue: "tenant", payment_confirmed: "tenant", payment_rejected: "tenant",
     ticket_status: "tenant", visit_proposed: "tenant", visit_agreed_in_slots: "tenant", visit_agreed: "tenant",
     dispatch_assigned: "vendor", dispatch_rescheduled: "vendor", dispatch_cancelled: "vendor",
     vendor_time_confirmed: "vendor", vendor_acceptance_recorded: "vendor", vendor_case_reopened: "vendor",
   };
-  assert.deepEqual(FIRST_RELEASE_LINE_EVENTS, approved);
-  assert.deepEqual(DISABLED_FIRST_RELEASE_LINE_EVENTS, {
-    owner_receipt_confirmation_requested: "owner", owner_receipt_confirmation_reminder: "owner",
-  });
-  for (const kind of Object.keys(DISABLED_FIRST_RELEASE_LINE_EVENTS)) {
-    assert.equal(Object.hasOwn(FIRST_RELEASE_LINE_EVENTS, kind), false);
-    assert.equal(isFirstReleaseLineEvent(kind, "owner"), false);
-  }
+  const opr = { owner_receipt_confirmation_requested: "owner", owner_receipt_confirmation_reminder: "owner" };
+  const approved = { ...shared, ...opr };
+  assert.deepEqual(OPR_FIRST_RELEASE_LINE_EVENTS, approved);
+  assert.deepEqual(SHARED_FIRST_RELEASE_LINE_EVENTS, shared);
+  assert.deepEqual(DISABLED_FIRST_RELEASE_LINE_EVENTS, {});
   for (const [kind, persona] of Object.entries(approved)) {
-    assert.equal(isFirstReleaseLineEvent(kind, persona), true);
-    assert.equal(isFirstReleaseLineEvent(kind, "staff"), false);
-    assert.equal(isFirstReleaseLineEvent(kind, null), false);
+    assert.equal(isFirstReleaseLineEvent(kind, persona), Object.hasOwn(shared, kind));
+    assert.equal(isFirstReleaseLineEvent(kind, persona, "opr"), true);
+    for (const denied of ["staff", null]) {
+      assert.equal(isFirstReleaseLineEvent(kind, denied), false);
+      assert.equal(isFirstReleaseLineEvent(kind, denied, "opr"), false);
+    }
     for (const other of ["tenant", "owner", "vendor"].filter(value => value !== persona)) {
       assert.equal(isFirstReleaseLineEvent(kind, other), false);
+      assert.equal(isFirstReleaseLineEvent(kind, other, "opr"), false);
     }
   }
   for (const denied of [null, undefined, "", "HANDOVER_PUBLISHED", "handover_published", "handover_confirmed_on_behalf",
     "approval_requested", "repair_approval_requested", "approval_reminder_24h", "emergency_owner_notice", "owner_agreement_recorded",
     "renewal_requested", "report_version_recorded", "tenant_joined", "esign_sign_requested", "message", "postback", "constructor", "__proto__", "future_kind"]) {
-    for (const persona of ["tenant", "owner", "vendor", "staff", "webhook"]) assert.equal(isFirstReleaseLineEvent(denied, persona), false);
+    for (const persona of ["tenant", "owner", "vendor", "staff", "webhook"]) {
+      assert.equal(isFirstReleaseLineEvent(denied, persona), false);
+      assert.equal(isFirstReleaseLineEvent(denied, persona, "opr"), false);
+    }
   }
-  assert.equal(Object.isFrozen(FIRST_RELEASE_LINE_EVENTS), true);
+  assert.equal(Object.isFrozen(OPR_FIRST_RELEASE_LINE_EVENTS), true);
+  assert.equal(Object.isFrozen(SHARED_FIRST_RELEASE_LINE_EVENTS), true);
 });
 
 function workerMocks(query: (sql: string, params?: unknown[]) => Promise<unknown>) {
@@ -230,14 +287,14 @@ test("F14 B-137 P0.1 discovery reads handoff eligibility without mutating other 
 test("F14 B-137 P0.1 checks both row and context before rendering, rolls back skips and sends only tenant payment confirmation", async () => {
   const calls: string[] = [];
   const payment = { kind: "payment_confirmed", persona: "tenant" };
-  const { FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
+  const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
   const backlog = ["wrong-kind", "wrong-persona", "changed-kind", "changed-persona", "missing", "ok"];
   let discoveries = 0;
   const policy = handoffPolicyMock(async (sql, params) => {
     if (sql === "SAVEPOINT b120_discovery") { discoveries++; return rows(); }
     if (sql.includes("app.b120_pending_line(")) {
       assert.match(sql, /app\.b120_pending_line\(\$1,\$2,\$3,\$4,\$5::jsonb\)/);
-      assert.deepEqual(params, ["org", true, ["payment_confirmed"], 2, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)]);
+      assert.deepEqual(params, ["org", true, ["payment_confirmed"], 2, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
       return rows(backlog.splice(0, 2).map(id => ({
         claim_id: id, recipient_id: id, kind: id === "wrong-kind" ? "payment_rejected" : payment.kind,
         persona: id === "wrong-persona" ? "owner" : payment.persona,
@@ -275,12 +332,12 @@ test("F14 B-137 P0.1 checks both row and context before rendering, rolls back sk
 });
 
 test("F14 MED2 discovery caps pages at 100 and excludes handover even with a wider request", async () => {
-  const { FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
+  const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
   const kinds = ["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"];
   const policy = handoffPolicyMock(async (sql, params) => {
     if (sql === "SAVEPOINT b120_discovery") return rows();
     assert.match(sql, /app\.b120_pending_line\(/);
-    assert.deepEqual(params, ["org", true, kinds, 100, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)]);
+    assert.deepEqual(params, ["org", true, kinds, 100, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
     return rows([{ claim_id: "handover", recipient_id: "r", kind: "handover_published", persona: "tenant" }]);
   });
   const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", { "./handoff-policy": policy });
@@ -420,11 +477,37 @@ test("F14 generic LINE adapter claim is terminal without an adapter call", async
   assert.equal(suppressed, 1);
 });
 
+const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+  entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
+
+test("F14 only the dedicated OPR caller and quota boundary select the OPR lane", () => {
+  const allowed = new Set([
+    "src/server/line/owner-payment-reminder-pushes.ts",
+    "src/server/line/quota.ts",
+  ]);
+  const files = walk("src").filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file) && !allowed.has(file));
+  for (const file of files) {
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node) {
+      if (ts.isStringLiteralLike(node) && node.text === "opr") {
+        const parent = node.parent;
+        // The central policy defines the lane type and compares it when selecting the map.
+        const policyDefinition = file === "src/server/line/first-release-events.ts" && (
+          ts.isLiteralTypeNode(parent) || (ts.isBinaryExpression(parent)
+            && parent.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+            && parent.left.getText(source) === "lane" && parent.right === node));
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        assert.ok(policyDefinition, `F14 OPR lane outside its authorized callers: ${file}:${line + 1}`);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+});
+
 /** Detect the transport methods by their declarations as well as lexical receivers.
  * This catches renamed Pick<LineTransport, ...> parameters and bound method calls. */
 test("F14 source scan every LINE push is gated and Reply API is restricted to webhook", () => {
-  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
   const files = [...walk("src"), ...walk("scripts")].filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file));
   const config = ts.readConfigFile("tsconfig.json", ts.sys.readFile);
   const options = ts.parseJsonConfigFileContent(config.config, ts.sys, process.cwd()).options;
@@ -475,7 +558,7 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
         if ((declaredAt?.endsWith("/src/server/line/transport.ts") && declaration && ts.isPropertySignature(declaration.parent)
             && declaration.parent.name.getText() === "submit")
             || expression.getText() === "prepared.submit") {
-          assert.ok(file.endsWith("/quota.ts") && guarded(node, '!isFirstReleaseLineEvent(eventKind, req.persona)'),
+          assert.ok(file.endsWith("/quota.ts") && guarded(node, '!isFirstReleaseLineEvent(eventKind, req.persona, lane)'),
             `F14 unguarded prepared LINE push in ${file}`);
         }
         if (transportCall) {
@@ -483,7 +566,7 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
           if (method === "reply" || expression.getText().endsWith(".reply")) {
             assert.equal(file, "src/server/line/webhook.ts", "B-039 AC16 Reply API outside the webhook");
           } else {
-            assert.ok(file.endsWith("/quota.ts") && guarded(node, '!isFirstReleaseLineEvent(eventKind, req.persona)'),
+            assert.ok(file.endsWith("/quota.ts") && guarded(node, '!isFirstReleaseLineEvent(eventKind, req.persona, lane)'),
               `F14 unguarded LINE push in ${file}`);
           }
         }
@@ -535,13 +618,20 @@ test("F14 an approved persisted tenant repair event still goes through quota and
 
 test("F14 expiry maintenance suppresses disallowed reservations before any LINE fallback", async () => {
   const operations: string[] = [];
+  const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
   const query = async (sql: string, params?: unknown[]) => {
+    if (sql.includes("set_config('app.f14_line_events'")) {
+      assert.deepEqual(JSON.parse(String(params?.[0])), SHARED_FIRST_RELEASE_LINE_EVENTS);
+      operations.push("bind"); return rows();
+    }
     if (sql.includes("set_config")) return rows();
     if (sql.includes("f14_suppress_expiring_pushes")) {
       const policy = JSON.parse(String(params?.[1]));
       assert.equal(policy.ticket_status, "tenant");
       assert.equal(Object.hasOwn(policy, "approval_requested"), false);
       assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_requested"), false);
+      assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_reminder"), false);
+      assert.deepEqual(policy, SHARED_FIRST_RELEASE_LINE_EVENTS);
       operations.push("policy"); return rows();
     }
     if (sql.includes("b033_push_expire")) { operations.push("expire"); return rows([{ expired: 0 }]); }
@@ -549,7 +639,7 @@ test("F14 expiry maintenance suppresses disallowed reservations before any LINE 
   };
   const mod = load<typeof import("./line/quota")>("line/quota", workerMocks(query));
   assert.equal(await mod.expireLinePushes("org", env), 0);
-  assert.deepEqual(operations, ["policy", "expire"]);
+  assert.deepEqual(operations, ["policy", "bind", "expire"]);
 });
 
 for (const source of ["b120_handoff", "line_notification"]) test(`F14 queued ${source} fallback for a denied kind is suppressed before provider start`, async () => {

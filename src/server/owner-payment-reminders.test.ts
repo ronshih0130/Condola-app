@@ -3,8 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
-import { ownerReminderPropertyLabel } from "./line/owner-payment-reminder-pushes";
-import { admittedOwnerReminderFixture } from "./line/test-first-release-events";
+import { ownerReminderPropertyLabel, runOwnerPaymentReminderPushes } from "./line/owner-payment-reminder-pushes";
 import { createLiveLineTransport } from "./line/live-transport";
 import { providerUserHash } from "./line/identity-hash";
 import { submitOwnerReminderPush } from "./line/quota";
@@ -53,19 +52,28 @@ test("OPR-AC5 / F14: the send migration pins the 3A finish gateway and preserves
   assert.match(send, /IF p_outcome='first_release_event_denied' AND r.line_quota_claim_id IS NOT NULL THEN RETURN false/);
 });
 
-test("OPR-AC1,2 / F14: the final guard denies prepared and direct pushes for both owner stages", async () => {
+test("OPR-AC1,2 / F14: the final guard admits both owner stages for prepared and direct pushes", async () => {
   const request = { channelId: "channel", to: "fixture", messages: [], headers: { "X-Line-Retry-Key": "stage" } };
   let calls = 0;
   const push = async () => { calls++; return { status: "accepted" as const }; };
-  for (const kind of ["owner_receipt_confirmation_requested", "owner_receipt_confirmation_reminder", "payment_confirmed", null]) {
+  for (const kind of ["owner_receipt_confirmation_requested", "owner_receipt_confirmation_reminder"]) {
+    assert.deepEqual(await submitOwnerReminderPush({ push }, request, kind), { status: "accepted" });
+    assert.deepEqual(await submitOwnerReminderPush({ push }, request, kind, { status: "ready", submit: push }), { status: "accepted" });
+  }
+  assert.equal(calls, 4);
+});
+
+test("OPR-AC1,2 / F14: the final guard denies unlisted or wrong-persona owner events", async () => {
+  const request = { channelId: "channel", to: "fixture", messages: [], headers: { "X-Line-Retry-Key": "stage" } };
+  let calls = 0;
+  const push = async () => { calls++; return { status: "accepted" as const }; };
+  for (const kind of ["repair_approval_requested", "payment_confirmed", null]) {
     assert.deepEqual(await submitOwnerReminderPush({ push }, request, kind), { status: "suppressed" });
     assert.deepEqual(await submitOwnerReminderPush({ push }, request, kind, { status: "ready", submit: push }), { status: "suppressed" });
   }
   assert.equal(calls, 0);
 });
 
-// Only the downstream credential, quota and HTTP scenarios assume F14 admission.
-const { runOwnerPaymentReminderPushes } = admittedOwnerReminderFixture();
 for (const [scenario, expected, expectedResult, http] of [
   ["credential failure", "pre_send_failure", "retry", false],
   ["switch off", "suppressed", "suppressed", false],

@@ -112,10 +112,10 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
           "SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [orgId, id])).rows[0];
         if (!candidate) return;
         // The persisted 3A stage determines the candidate, never a caller or a
-        // copy key. Both provisional owner events are currently disabled by F14.
+        // copy key. F14 admits both stages for the owner persona.
         const eventKind = candidate.stage === "reported" ? "owner_receipt_confirmation_requested"
           : candidate.stage === "day3" ? "owner_receipt_confirmation_reminder" : null;
-        if (!isFirstReleaseLineEvent(eventKind, "owner")) {
+        if (!isFirstReleaseLineEvent(eventKind, "owner", "opr")) {
           // Commit the denial with the claim so a failed settlement cannot
           // strand a stage or leave it eligible for recipient work.
           const closed = await c.query<{ ok: boolean }>("SELECT app.owner_payment_reminder_finish($1,$2,$3,$4) AS ok",
