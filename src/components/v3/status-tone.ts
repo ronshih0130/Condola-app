@@ -1,3 +1,5 @@
+import { reminderEvidenceCopy } from "../../i18n/lanes/notification-center";
+
 /** PLT-58-AC4 / approved data-components-spec §5. Canonical keys are independent of display locale.
  * Do not infer tones for unlisted labels; record them in OPEN-QUESTIONS before a spec amendment. */
 export const statusTones = {
@@ -5,6 +7,8 @@ export const statusTones = {
     "逾期未繳": "danger",
     // Spec-Change: MGT-175-AC2 (same urgency as MGT-173).
     "邀請寄送失敗": "danger",
+    // MGT-181-AC3, Round 52: the approved no-channel warning.
+    [reminderEvidenceCopy["zh-TW"].no_channel]: "danger",
     "已加入・尚未建立租約": "warn",
     "逾期 N 天": "danger",
     "不同意電子簽署": "danger",

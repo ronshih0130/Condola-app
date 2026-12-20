@@ -21,6 +21,7 @@ import { displaySampleName } from "../../../../server/sandbox-data";
 import type { OverviewReach, TenantOverview } from "../../../../server/b3-tenant-one";
 import { statusKey } from "../../../ui";
 import { ManagerStatusTag } from "../../m/status-tag";
+import { ReminderEvidenceLines, type ReminderEvidence } from "./reminder-evidence";
 import { tenantOneLead, TenantOneView } from "./tenant-one";
 
 type Section = keyof OverviewReach;
@@ -62,7 +63,7 @@ export function TenantOverviewLoading({ reach }: { reach: Readonly<OverviewReach
     </Grid>
   </section>;
 }
-export function TenantOverviewView({ data, id }: { data: TenantOverview; id: string }) {
+export function TenantOverviewView({ data, id, reminderEvidence = [] }: { data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
   if (data.state !== "ready") return <TenantOneView data={data} locale="zh-TW" id={id} />;
   const { lease, payments, repairs, messages } = data;
   const leases = lease?.state === "ready" ? lease.leases : [];
@@ -135,6 +136,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
                 {month.status !== "stopped" && month.status !== "paid" && BigInt(month.remainingMinor) > BigInt(0) &&
                   <span className="num">{c.remaining.replace("{amount}", moneyLabel(month.remainingMinor, month.currency, "zh-TW"))}</span>}
               </span>
+              <ReminderEvidenceLines month={month} evidence={reminderEvidence} />
             </li>;
           })}</ul>}
       </OverviewCard>}
