@@ -110,7 +110,6 @@ CREATE FUNCTION public.purge_due_consent_records(
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 SET lock_timeout = '5s'
-SET app.f12_retention_as_of = ''
 AS $function$
 DECLARE
   v_enabled jsonb;
@@ -118,6 +117,10 @@ DECLARE
   v_reduced bigint := 0;
   v_deleted bigint := 0;
 BEGIN
+  -- A function-level SET of this custom parameter needs superuser on hosted
+  -- Postgres (42501). Clear it explicitly instead: no caller-set or earlier
+  -- value is visible to the guard, and none outlives this call.
+  PERFORM set_config('app.f12_retention_as_of', '', true);
   IF p_count_only IS NULL OR p_as_of IS NULL OR NOT isfinite(p_as_of) THEN
     RAISE EXCEPTION 'F12 requires boolean count-only and finite as-of arguments' USING ERRCODE = '22023';
   END IF;
@@ -163,7 +166,7 @@ BEGIN
       -- Prevent recreation through commit. Only the at-most-100 candidate IDs
       -- are processed with this lock held, checking eligibility again.
       LOCK TABLE public.organizations IN SHARE MODE;
-      -- Override any caller-set value in this function's scoped GUC. The guard
+      -- Set the as-of for this batch only (cleared again below). The guard
       -- also checks the definer owner, exact flag and real lifecycle evidence.
       PERFORM set_config('app.f12_retention_as_of', p_as_of::text, true);
       UPDATE public.partner_agreement_consents c
@@ -179,6 +182,7 @@ BEGIN
          AND EXISTS (SELECT 1 FROM app.f12_partner_consent_status(c.retained_company_id, c.consented_at, c.recorded_at, p_as_of) s
            WHERE s.expired);
       GET DIAGNOSTICS v_deleted = ROW_COUNT;
+      PERFORM set_config('app.f12_retention_as_of', '', true);
     END IF;
   END IF;
   RETURN jsonb_build_object('reduced', v_reduced, 'deleted', v_deleted, 'consents', 0);
