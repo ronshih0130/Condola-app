@@ -1,7 +1,53 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- PLT-55-AC1 / PLT-57-AC4: tenant visit question, only while the current proposal needs an answer.
--- Preserve TEN-53-AC7 payment results from 20261231200000 in each shared B-120 definition.
+-- Guard the four payment-result bodies from 20261231200000 and the switch-aware
+-- pending worker from 20261231188000. The scoped LINE cursor is a separate function.
+DO $preflight$
+BEGIN
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_emit(uuid,text,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM '4dca9d24acbaf98641a9ddbd2711f8fd' THEN
+  RAISE EXCEPTION 'visit handoff preflight: app.b120_emit changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_recipient_current(uuid,uuid,boolean,boolean)'::regprocedure)
+   IS DISTINCT FROM '49d4647210c2519498aa5effc6833a3f' THEN
+  RAISE EXCEPTION 'visit handoff preflight: app.b120_recipient_current changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_deliverable(uuid,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM '35c2419c9da91feb74e738750e5f2777' THEN
+  RAISE EXCEPTION 'visit handoff preflight: app.b120_deliverable changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_context(uuid,uuid,boolean)'::regprocedure)
+   IS DISTINCT FROM 'f44fe47b7b8a1067ecdd0bfcd4991a89' THEN
+  RAISE EXCEPTION 'visit handoff preflight: app.b120_context changed' USING ERRCODE='23514';
+ END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_pending(uuid,boolean,integer)'::regprocedure)
+   IS DISTINCT FROM 'dba5b092cc3652bd1dc7867cf4718209' THEN
+  RAISE EXCEPTION 'visit handoff preflight: app.b120_pending changed' USING ERRCODE='23514';
+ END IF;
+END $preflight$;
+
+-- Compare PostgreSQL's rendering of both preceding CHECKs before extending either list.
+CREATE TEMP TABLE b120_visit_expected_handoff (
+ kind text CONSTRAINT b120_handoff_events_kind_check CHECK(kind IN ('payment_confirmed','payment_rejected','handover_published','repair_approval_requested',
+ 'payment_report_edited','payment_report_withdrawn','tenant_joined','dispatch_assigned','vendor_time_confirmed','vendor_acceptance_recorded','report_version_recorded','vendor_case_reopened')),
+ source_table text CONSTRAINT b120_handoff_events_source_table_check CHECK(source_table IN ('payments','handover_versions','b013_estimate_versions',
+ 'b117_report_changes','invitations','unit_bindings','repair_vendor_jobs','b088_time_responses','b119_vendor_acceptance_events',
+ 'owner_statements','b014_statement_versions','b097_completions'))
+) ON COMMIT DROP;
+DO $constraints$
+DECLARE check_name text;
+BEGIN
+ FOREACH check_name IN ARRAY ARRAY['b120_handoff_events_kind_check','b120_handoff_events_source_table_check'] LOOP
+  IF (SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint
+      WHERE conrelid='app.b120_handoff_events'::regclass AND conname=check_name AND convalidated)
+   IS DISTINCT FROM (SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint
+      WHERE conrelid='pg_temp.b120_visit_expected_handoff'::regclass AND conname=check_name) THEN
+   RAISE EXCEPTION 'visit handoff preflight: % changed',check_name USING ERRCODE='23514';
+  END IF;
+ END LOOP;
+END $constraints$;
 
 ALTER TABLE app.b120_handoff_events DROP CONSTRAINT b120_handoff_events_kind_check;
 ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_kind_check CHECK(kind IN ('payment_confirmed','payment_rejected','handover_published','repair_approval_requested',
@@ -13,7 +59,7 @@ ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_source_ta
  'owner_statements','b014_statement_versions','b097_completions','b013_repair_appointments'));
 
 -- Repair handoffs expire at the source deadline, including deliveries queued before ship.
-CREATE OR REPLACE FUNCTION app.b120_repair_fresh(e app.b120_handoff_events) RETURNS boolean
+CREATE FUNCTION app.b120_repair_fresh(e app.b120_handoff_events) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE freshness_window CONSTANT interval := interval '72 hours';
 BEGIN
@@ -200,7 +246,7 @@ BEGIN
     AND app.b064_vendor_job_ok(p_org,v_principal,e.source_id)) IS NOT TRUE THEN RETURN false; END IF;
   END IF;
   IF p_outbound AND EXISTS(SELECT 1 FROM app.b120_handoff_preferences p WHERE p.org_id=p_org AND p.persona=r.persona
-   AND (p.contact_id=r.contact_id OR (r.principal_id IS NOT NULL AND p.principal_id=r.principal_id))
+   AND p.contact_id=r.contact_id
    AND NOT CASE r.preference_key WHEN 'handoff_action' THEN p.handoff_action ELSE p.handoff_result END) THEN RETURN false; END IF;
   IF r.persona='tenant' AND (NOT c.is_tenant OR (e.kind<>'visit_proposed' AND NOT EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=p_org
    AND lp.lease_id=e.lease_id AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant')))) THEN RETURN false; END IF;
@@ -260,6 +306,8 @@ BEGIN
     JOIN app.b013_repair_appointments a ON a.org_id=tr.org_id AND a.id=tr.appointment_id
     JOIN app.b013_estimate_heads h ON h.org_id=a.org_id AND h.ticket_id=a.ticket_id AND h.current_version_id=a.version_id
     WHERE tr.org_id=p_org AND tr.id=e.source_id AND tr.response='accepted' AND a.repair_vendor_job_id=j.id
+    AND NOT EXISTS(SELECT 1 FROM app.b013_repair_appointments newer WHERE newer.org_id=a.org_id
+     AND newer.ticket_id=a.ticket_id AND newer.event_kind='vendor_proposed' AND newer.occurred_at>a.occurred_at)
     -- The accepted response is the agreement identity (UNIQUE appointment_id,response).
     AND EXISTS(SELECT 1 FROM app.b088_time_state(a.org_id,a.ticket_id) st
      WHERE st.state='agreed' AND st.appointment_id=a.id)
@@ -544,7 +592,6 @@ REVOKE ALL ON FUNCTION app.b120_context(uuid,uuid,boolean) FROM PUBLIC,anon,auth
 GRANT EXECUTE ON FUNCTION app.b120_context(uuid,uuid,boolean) TO service_role;
 
 -- Settle expired pending rows even though authorization excludes them from the send page.
-SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 DO $$
 DECLARE settled_count bigint;
@@ -560,13 +607,22 @@ SET LOCAL lock_timeout = DEFAULT;
 SET LOCAL statement_timeout = DEFAULT;
 
 CREATE OR REPLACE FUNCTION app.b120_pending(p_org uuid,p_env_v2 boolean,p_limit integer DEFAULT 25)
-RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 BEGIN
  IF app.b120_enabled(p_org,p_env_v2) IS NOT TRUE THEN RETURN; END IF;
+ -- Preserve the switch reason if a pending repair is also stale. Both passes skip busy claims.
+ UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='suppressed_by_preference'
+ WHERE d.claim_id IN (SELECT x.claim_id FROM app.b120_handoff_deliveries x
+ JOIN app.b120_handoff_recipients r ON r.org_id=x.org_id AND r.id=x.recipient_id
+ WHERE x.org_id=p_org AND x.status='pending' AND r.persona<>'staff'
+ AND NOT app.b120_category_allowed(p_org,r.persona,r.contact_id,r.preference_key)
+ FOR UPDATE OF x SKIP LOCKED);
  UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='repair_handoff_stale',attempted_at=clock_timestamp()
- FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
- WHERE d.org_id=p_org AND d.org_id=r.org_id AND d.recipient_id=r.id AND d.status='pending'
-  AND app.b120_repair_fresh(e) IS NOT TRUE;
+ WHERE d.claim_id IN (SELECT x.claim_id FROM app.b120_handoff_deliveries x
+ JOIN app.b120_handoff_recipients r ON r.org_id=x.org_id AND r.id=x.recipient_id
+ JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+ WHERE x.org_id=p_org AND x.status='pending' AND app.b120_repair_fresh(e) IS NOT TRUE
+ FOR UPDATE OF x SKIP LOCKED);
  RETURN QUERY SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d
  JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
@@ -576,7 +632,7 @@ END $$;
 REVOKE ALL ON FUNCTION app.b120_pending(uuid,boolean,integer) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b120_pending(uuid,boolean,integer) TO service_role;
 
-CREATE OR REPLACE FUNCTION app.b120_visit_proposed() RETURNS trigger
+CREATE FUNCTION app.b120_visit_proposed() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF app.b120_enabled(NEW.org_id,current_setting('app.b120_env_v2',true)='true') IS NOT TRUE THEN RETURN NULL; END IF;
@@ -587,6 +643,6 @@ BEGIN
  RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION app.b120_visit_proposed() FROM PUBLIC,anon,authenticated,service_role;
-CREATE OR REPLACE TRIGGER b120_visit_proposed AFTER INSERT ON app.b095_requests
+CREATE TRIGGER b120_visit_proposed AFTER INSERT ON app.b095_requests
 FOR EACH ROW WHEN (NEW.kind='propose' AND NEW.actor_kind='vendor') EXECUTE FUNCTION app.b120_visit_proposed();
 COMMIT;

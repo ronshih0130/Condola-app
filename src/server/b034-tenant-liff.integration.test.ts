@@ -145,8 +145,8 @@ async function queued(linkId: string): Promise<LinePush> {
  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel, ORG_ID]);
  await db.query("UPDATE app.b033_line_identities SET friend_state=true WHERE id=(SELECT login_identity_id FROM line_account_links WHERE id=$1)", [linkId]);
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [linkId]);
- const id = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-  VALUES($1,$2,'b034_test','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+ const id = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+  VALUES($1,$2,$3,'rent_due','local-test','en') RETURNING id`, [ORG_ID, contact, lease])).rows[0].id;
  return { orgId: ORG_ID, notificationId: id, claimId: randomUUID(), channelId: channel,
   persona: "tenant", to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
