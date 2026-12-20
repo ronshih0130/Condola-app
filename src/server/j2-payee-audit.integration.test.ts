@@ -5,6 +5,7 @@ import { Client, type QueryResult } from "pg";
 import { svc, svcOn } from "./db";
 import { sqlStateForLog } from "./errors";
 import { USERS } from "./ids";
+import type { PayeeAccount, TenantPayeeView } from "./payee-rules";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
@@ -12,6 +13,9 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const number = "0000012345";
 const bankCode = "013";
 const bankName = "Synthetic bank";
+type Direct = { status: string; account?: PayeeAccount | null };
+type Wrapped = { ok: boolean; data: TenantPayeeView | null };
+type Access = { attempt_id: string; bank_account_id: string | null; outcome: string };
 
 async function assertBankAudit(q: (sql: string, args?: unknown[]) => Promise<QueryResult>, attempt: string) {
   const { rows } = await q("SELECT * FROM app.payee_access_log WHERE attempt_id=$1", [attempt]);
@@ -26,9 +30,9 @@ async function assertBankAudit(q: (sql: string, args?: unknown[]) => Promise<Que
 
 async function fixture(run: (f: {
   org: string; lease: string; account: string;
-  direct: (target?: string, asOrg?: string) => Promise<any>;
-  wrapped: (attempt: string, target?: string) => Promise<any>;
-  logs: () => Promise<any[]>;
+  direct: (target?: string, asOrg?: string) => Promise<Direct>;
+  wrapped: (attempt: string, target?: string) => Promise<Wrapped>;
+  logs: () => Promise<Access[]>;
   q: (sql: string, args?: unknown[]) => Promise<QueryResult>;
 }) => Promise<void>) {
   // Service calls own their transactions, so each fixture needs its own clone.
@@ -52,17 +56,17 @@ async function fixture(run: (f: {
       await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text),'expires_at','2027-02-01T07:59:59Z')) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, org]);
     }
     await q("COMMIT");
-    async function invoke(sql: string, args: unknown[], pin: string) {
+    async function invoke<T>(sql: string, args: unknown[], pin: string) {
       return svcOn(db, USERS.tenant, async client => {
         await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [pin]);
-        return (await client.query(sql, args)).rows[0].result;
+        return (await client.query<{ result: T }>(sql, args)).rows[0].result;
       });
     }
-    const direct = (target: string = lease, asOrg: string = org) => invoke(
+    const direct = (target: string = lease, asOrg: string = org) => invoke<Direct>(
       "SELECT app.m176_gateway($1,$1,'live',$2,'tenant','tenant','',$3,'{}') result", [asOrg, session, target], asOrg);
-    const wrapped = (attempt: string, target: string = lease) => invoke(
+    const wrapped = (attempt: string, target: string = lease) => invoke<Wrapped>(
       "SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') result", [session, USERS.tenant, org, attempt, target], org);
-    const logs = async () => (await q("SELECT attempt_id,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason FROM app.payee_access_log WHERE org_id=$1 ORDER BY id", [org])).rows;
+    const logs = async () => (await db.query<Access>("SELECT attempt_id,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason FROM app.payee_access_log WHERE org_id=$1 ORDER BY id", [org])).rows;
     await run({ org, lease, account, direct, wrapped, logs, q });
   } finally {
     try { await db.end(); } finally { await clone.cleanup(); }
@@ -76,13 +80,15 @@ test("J2 direct full account disclosure adds exactly one access event", async ()
   assert.ok(result.account?.account_number === number, "expected synthetic full account");
   const rows = await f.logs();
   assert.equal(rows.length - before, 1, "J2 direct full account disclosure adds exactly one access event");
-  assert.deepEqual(rows.at(-1), {
-    attempt_id: rows.at(-1).attempt_id, actor_id: USERS.tenant, org_id: f.org, environment: "live",
+  const event = rows.at(-1);
+  assert.ok(event?.attempt_id, "J2 generated a direct attempt ID");
+  assert.deepEqual(event, {
+    attempt_id: event.attempt_id, actor_id: USERS.tenant, org_id: f.org, environment: "live",
     actor_role: "tenant", target_id: f.lease, bank_account_id: f.account, account_last5: "12345",
     outcome: "allowed", reason: "ok",
   });
   assert.ok(!JSON.stringify(rows).includes(number), "audit omits full number");
-  await assertBankAudit(f.q, rows.at(-1).attempt_id);
+  await assertBankAudit(f.q, event.attempt_id);
 }));
 
 test("J2 wrapped full account preserves attempt and logs once", async () => fixture(async f => {
@@ -95,6 +101,37 @@ test("J2 wrapped full account preserves attempt and logs once", async () => fixt
   assert.equal(rows[0].attempt_id, attempt);
   assert.equal(rows[0].bank_account_id, f.account);
   await assertBankAudit(f.q, attempt);
+}));
+
+test("J2 / TEN-06 direct and delegated disclosures each snapshot one F21 suffix and redact embedded digits", async () => fixture(async f => {
+  const short = "56-983";
+  await f.q("UPDATE public.payee_account_numbers SET account_number=$1 WHERE org_id=$2 AND bank_account_id=$3", [short, f.org, f.account]);
+  const attempt = randomUUID();
+  for (const direct of [true, false]) {
+    const name = direct ? bankName : "Synthetic bank 5 698-3";
+    await f.q("UPDATE public.bank_accounts SET bank_name=$1 WHERE org_id=$2 AND id=$3", [name, f.org, f.account]);
+    const before = (await f.logs()).length;
+    const account = direct ? (await f.direct()).account : (await f.wrapped(attempt)).data?.account;
+    assert.ok(account?.account_number === short);
+    assert.equal(account.account_last5, "83");
+    assert.equal(account.bank_name, direct ? bankName : null);
+    const rows = (await f.logs()).slice(before);
+    assert.equal(rows.length, 1, "exactly one access row per disclosure, including across attempt IDs");
+    if (!direct) assert.equal(rows[0].attempt_id, attempt);
+    const snapshot = await f.q(`SELECT bank_account_id,bank_code,bank_name,account_last5,outcome,reason
+      FROM app.payee_access_log WHERE attempt_id=$1`, [rows[0].attempt_id]);
+    assert.deepEqual(snapshot.rows, [{
+      bank_account_id: f.account, bank_code: bankCode, bank_name: direct ? bankName : null,
+      account_last5: "83", outcome: "allowed", reason: "ok",
+    }]);
+  }
+  // Cache repairs fire the ordinary bank audit too. An existing bank name
+  // containing the number must not be copied into either audit image.
+  await f.q("UPDATE public.bank_accounts SET nickname='Synthetic edit' WHERE org_id=$1 AND id=$2", [f.org, f.account]);
+  const audit = await f.q(`SELECT old_row->>'bank_name' AS old_name, new_row->>'bank_name' AS new_name
+    FROM public.audit_log WHERE org_id=$1 AND table_name='bank_accounts' AND row_id=$2 ORDER BY id DESC LIMIT 1`,
+  [f.org, f.account]);
+  assert.deepEqual(audit.rows, [{ old_name: null, new_name: null }]);
 }));
 
 test("J2 legacy settings writer snapshots bank metadata", async () => fixture(async f => {

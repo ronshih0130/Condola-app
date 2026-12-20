@@ -60,19 +60,6 @@ function withCalc1bStatementQueriesEdits(text: string): string {
   }
   return text;
 }
-// Audit R-2 (prop-audit-1214) and F20 (2026-12-19): replay the approved source changes in order.
-export function withQueriesEdits(baseline: string): string {
-  let expected = withB078QueriesEdits(baseline);
-  expected = withB124QueriesEdits(expected);
-  expected = withB117QueriesEdits(expected);
-  expected = withB079S0aQueriesEdits(expected);
-  expected = withUx1207QueriesEdits(expected);
-  expected = withCalc1bStatementQueriesEdits(expected);
-  expected = withStatementVersionEdits(expected);
-  expected = withR2RoomOwnerQueriesEdits(expected);
-  return withF20TenantMoney(expected);
-}
-
 /**
  * B-117 (PR-061 a): the legacy readers show a tenant-withdrawn / tenant-replaced report truthfully, with the approved
  * neutral labels (已撤回／已修改), whatever the flag. Their byte-for-byte pins (b090-flag-off-sql-parity) apply exactly
@@ -83,6 +70,22 @@ const once = (label: string, edits: ReadonlyArray<readonly [string, string]>) =>
   if (out.split(from).length - 1 !== 1) throw new Error(`B-117 ${label} edit does not apply exactly once: ${from.trim().slice(0, 60)}`);
   return out.replace(from, to);
 }, text);
+// Spec-Change: docs/privacy/f21-account-read.md. Only these unused manager
+// shell and firm projections are removed. Keep all tenant SQL byte-pinned.
+const withF21FirmEdits = once("F21 firm metadata", [
+  ["bankName: \"\", last5: \"\", ", ""],
+  ["      const bank = session.customRole && !can(session, \"bank.reconcile\") ? null : await maybe<{ bank_name: string; account_last5: string }>(\n        client,\n        `SELECT bank_name, account_last5 FROM bank_accounts\n          WHERE org_id = $1 AND archived_at IS NULL AND show_to_tenants ORDER BY created_at LIMIT 1`,\n        [session.orgId],\n      );\n", ""],
+  ["          bankName: bank?.bank_name ?? \"\",\n          last5: bank?.account_last5 ?? \"\",\n", ""],
+  ["    const bank = await maybe<{ bank_name: string; account_last5: string }>(\n      client,\n      `SELECT bank_name, account_last5 FROM bank_accounts\n        WHERE org_id = $1 AND archived_at IS NULL AND show_to_tenants ORDER BY created_at LIMIT 1`,\n      [session.orgId],\n    );\n", ""],
+  ["bankName: bank?.bank_name ?? \"\", last5: bank?.account_last5 ?? \"\", ", ""],
+]);
+
+export const withQueriesEdits = (baseline: string) => [
+  withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
+  withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits,
+].reduce((text, apply) => apply(text), baseline);
+
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
   "({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed })[report.status]",
   "({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed, withdrawn: t.withdrawn, replaced: t.replaced } as Record<string, string>)[report.status]",

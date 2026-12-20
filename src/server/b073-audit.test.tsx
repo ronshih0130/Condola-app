@@ -76,6 +76,20 @@ test("MGT-136 copy: zh-TW verbatim from the approved frame (PR-018); GS-02 state
   assert.equal(fillAudit("zh-TW", zh.changed, { who: "Synthetic admin", record: "A", field: "租金", from: "1", to: "2" }), "Synthetic admin 把 A 的租金從 1 改成 2");
 });
 
+test("F21 CoS 2026-12-19: audit projections omit historical unverified suffixes and keep verified masks", () => {
+  const line = "管理員甲於 2026-12-19 10:00 修改了匯款帳戶";
+  const historical = raw({ table_name: "bank_accounts", event_type: "m176_payee_change",
+    reason: `${line}（末五碼 76543 → 87654）` });
+  assert.equal(auditRead.presentAudit(historical, null).reason, line);
+  assert.deepEqual(presentAuditV3(historical, null, staff("admin"), NOW).event,
+    { kind: "m176_payee_change", line });
+  const verified = `${line}（末碼 43 → 654）`;
+  const current = { ...historical, reason: verified };
+  assert.equal(auditRead.presentAudit(current, null).reason, verified);
+  assert.deepEqual(presentAuditV3(current, null, staff("admin"), NOW).event,
+    { kind: "m176_payee_change", line: verified });
+});
+
 test("MGT-136-AC2 filters: person, Taipei days and item from GET params; junk is dropped; today's record filter maps to its item", () => {
   const cursor = encodeCursor("2026-11-14T07:02:00.000000Z", "42");
   assert.deepEqual(parseAuditV3({ user: OTHER, from: "2026-11-01", to: "2026-11-15", item: "lease", cursor }),
