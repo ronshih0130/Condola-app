@@ -51,6 +51,9 @@ function view<T>(path: string, session: Session): T {
     // B-064: the pages read brand_v3 right after consent and session; this suite covers their legacy (brand_v3 OFF)
     // branch, so the 3.0 list route must never be reached.
     "@/server/brand-v3": {brandV3EnabledForOrg: async () => false},
+    "@/server/vendor-token-brand": {vendorTokenBrand: async () => null},
+    "@/components/v3/vendor/token-shell": {VendorTokenShell: () => assert.fail("v3 token shell reached with brand_v3 OFF")},
+    "@/components/v3/notifications/preferences": {TokenNotificationSignIn: () => assert.fail("v3 token entry reached with brand_v3 OFF")},
     "@/components/v3/notifications/route": {NotificationsV3Route: () => { throw new Error("v3 list reached with brand_v3 OFF"); }},
     "next/link": {default: () => null},
     "next/navigation": {notFound: () => { throw Object.assign(new Error("Not found"), {digest:"NEXT_HTTP_ERROR_FALLBACK;404"}); }},

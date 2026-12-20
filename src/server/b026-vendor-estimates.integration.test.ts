@@ -241,7 +241,14 @@ import { estimateDay } from "@/lib/b066-estimate";
         assert.equal(out.includes("sharedDescription"), false, "no other sharedDescription on the page");
         return out;
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(source)))))
+      // PLT-55 PR 4 (通知 pages): both V-TOKEN shell returns gain one notificationHref to the token's
+      // notification page. Remove exactly those two reviewed attributes first.
+      const withoutPlt55Pr4 = (source: string) => {
+        const attr = " notificationHref={`/v/${encodeURIComponent(token)}/notifications`}";
+        assert.equal(source.split(attr).length, 3, "exact reviewed PLT-55 PR 4 attribute occurs twice");
+        return source.split(attr).join("");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(source))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

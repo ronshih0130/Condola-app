@@ -4,6 +4,10 @@ import { CenterBusyError, CenterDeniedError, centerVendorAdmission, centerVendor
 import { requestPrefs } from "@/server/session";
 import { isUuid } from "@/server/repair-rules";
 
+import { vendorTokenBrand } from "@/server/vendor-token-brand";
+import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
+import { TokenNotificationSignIn } from "@/components/v3/notifications/preferences";
+
 export const dynamic="force-dynamic";
 export default async function Page({params,searchParams}:{params:Promise<{token:string}>;searchParams:Promise<{cursor?:string}>}) {
   const {token}=await params;
@@ -15,6 +19,9 @@ export default async function Page({params,searchParams}:{params:Promise<{token:
   const admission=await centerVendorAdmission(token);
   if(admission==="busy") return <div style={{maxWidth:560,margin:"24px auto"}}><NotificationCenterBusy locale={prefs.locale} retryHref={retryHref}/></div>;
   if(admission!=="enabled") notFound();
+  const brand = await vendorTokenBrand(token, false, true);
+  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly
+    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;
   let items;
   try {items=await centerVendorItems(token,null,query.cursor);} catch(error) {
     if(error instanceof CenterBusyError) return <div style={{maxWidth:560,margin:"24px auto"}}><NotificationCenterBusy locale={prefs.locale} retryHref={retryHref}/></div>;

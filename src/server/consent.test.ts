@@ -15,6 +15,7 @@ import {
   type StoredConsent,
 } from "./consent";
 import { consentGateTarget, entryConsentRedirect, passConsentGate, teamInviteBlocked } from "./consent-gate";
+import { resolveEntryLocationForNotifications } from "./notification-entry-location";
 import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { createFirm } from "./signup";
 
@@ -344,4 +345,106 @@ test("PLT-59 shared portal append writer records the server-current versions wit
   assert.doesNotMatch(calls[0].sql, /UPDATE|DELETE/);
   assert.deepEqual(calls[0].params, ["user-1", record.accepted_at, TERMS_VERSION, PRIVACY_VERSION, "portal"]);
   assert.equal(consentGateTarget(record, "portal", "/t"), null);
+});
+
+
+test("PLT-55-AC13: vendor notifications preserve identity and reconsent redirects", async () => {
+  const next = "/vendor-account/notifications?cursor=synthetic";
+  const destination = "/vendor-account/notifications";
+  for (const location of ["/vendor-account", "/login?next=%2Fvendor-account", "/consent?next=%2Fvendor-account"]) {
+    const actual = await resolveEntryLocationForNotifications(next, null, async (path, session) => {
+      assert.equal(path, "/vendor-account");
+      assert.equal(session, null);
+      return location;
+    });
+    // Spec-Change: CoS 2026-12-19, PLT-55-AC13 fixes the destination to the constant path.
+    assert.equal(actual, location === "/vendor-account" ? destination : location.replace("%2Fvendor-account", encodeURIComponent(destination)));
+  }
+  for (const path of ["/vendor-account", "/t/pay", "/vendor-account/notifications-other", "https://example.invalid"]) {
+    assert.equal(await resolveEntryLocationForNotifications(path, null, async (requested, session) => {
+      assert.equal(requested, path);
+      assert.equal(session, null);
+      return "/auth/continue";
+    }), "/auth/continue");
+  }
+  const session = { userId: "synthetic", kind: "tenant" };
+  assert.equal(await resolveEntryLocationForNotifications(next, session, async (requested, active) => {
+    assert.equal(requested, next);
+    assert.equal(active, session);
+    return "/consent/portal";
+  }), "/consent/portal");
+});
+
+test("PLT-55-AC13 entry next is the constant notifications path", async () => {
+  const destination = "/vendor-account/notifications";
+  const origin = "https://internal.invalid";
+  const matchingPaths = [
+    destination,
+    "/vendor-account/notifications?next=https://evil.example",
+    "/vendor-account/notifications?x=%2F%2Fevil.example",
+    "/vendor-account/notifications#//evil",
+    "/vendor-account/notifications?next=%252F%252Fevil.example",
+    "https://app.condola.app/vendor-account/notifications?next=https://evil.example",
+  ];
+  for (const input of matchingPaths) {
+    for (const location of [
+      "/vendor-account",
+      "/login?next=%2Fvendor-account",
+      "/consent?next=%2Fvendor-account",
+      "/login?note=next=%2Fvendor-account&next=%2Fvendor-account&next=%2Fstaff",
+    ]) {
+      const actual = await resolveEntryLocationForNotifications(input, null, async (path, session) => {
+        assert.equal(path, "/vendor-account", input);
+        assert.equal(session, null);
+        return location;
+      });
+      const url = new URL(actual, origin);
+      assert.equal(url.origin, origin, input);
+      assert.ok(!actual.includes("//"), input);
+      assert.equal(url.hash, "", input);
+      if (location === "/vendor-account") {
+        assert.equal(actual, destination, input);
+      } else {
+        const delegated = new URL(location, origin);
+        assert.equal(url.pathname, delegated.pathname, input);
+        assert.deepEqual(url.searchParams.getAll("next"), [destination], input);
+        assert.equal(url.searchParams.get("note"), delegated.searchParams.get("note"), input);
+      }
+    }
+  }
+
+  for (const input of [
+    "/vendor-account/notifications%2F..%2F..%2Fstaff",
+    "//evil.example/vendor-account/notifications",
+    "/vendor-account/notifications/",
+    null,
+  ]) {
+    const location = "/login?next=%2Fvendor-account";
+    const actual = await resolveEntryLocationForNotifications(input, null, async (path, session) => {
+      assert.equal(path, input);
+      assert.equal(session, null);
+      return location;
+    });
+    assert.equal(actual, location);
+    assert.equal(new URL(actual, origin).origin, origin);
+    assert.ok(!actual.includes("//"));
+  }
+});
+
+test("PLT-55-AC13: only known admission redirects with the vendor account next are rewritten", async () => {
+  for (const location of [
+    "/other?next=%2Fvendor-account",
+    "/consent/portal?next=%2Fvendor-account",
+    "/login?next=%2Fvendor-account%2Fother",
+    "/consent?next=%252Fvendor-account",
+    "/login?note=next=%2Fvendor-account",
+    "/login",
+    "http://[",
+  ]) {
+    assert.equal(await resolveEntryLocationForNotifications("/vendor-account/notifications", null, async (path, session) => {
+      assert.equal(path, "/vendor-account");
+      assert.equal(session, null);
+      return location;
+    }), location);
+  }
 });

@@ -3293,11 +3293,39 @@ test("PLT-55 preference GET and PATCH: existing portal flag OFF or failed lookup
       "./db": { svc: async () => assert.fail("preference gateway while OFF"), withClient: async (fn: (c: unknown) => unknown) => fn({}) },
       "./read-capped-json": { readCappedJson: async () => assert.fail("body while OFF") },
     });
+    const channelRoute = compile(read("src/app/api/notifications/channels/route.ts"), {
+      "@/server/notification-preferences": mod,
+      "@/server/db": { svc: async () => assert.fail("channel gateway while OFF") },
+    });
+    for (const method of ["GET", "POST"] as const) {
+      const handler = channelRoute[method] as (request: Request) => Promise<Response>;
+      assert.equal((await handler(new Request(URL + "/api/notifications/channels", { method, headers: { origin: URL } }))).status, 404);
+    }
     const route = compile(read("src/app/api/notifications/preferences/route.ts"), { "@/server/notification-preferences": mod });
     for (const method of ["GET", "PATCH"] as const) {
       const handler = route[method] as (request: Request) => Promise<Response>;
       const response = await handler(new Request(URL + "/api/notifications/preferences", { method, headers: { origin: URL } }));
       assert.equal(response.status, 404);
+    }
+  }
+});
+
+test("PLT-55 channels GET and POST map gateway denial to 404 and unexpected errors to 500", async () => {
+  for (const [error, status] of [[{ code: "42501" }, 404], [new Error("gateway failure"), 500]] as const) {
+    let calls = 0;
+    const route = compile(read("src/app/api/notifications/channels/route.ts"), {
+      "@/server/notification-preferences": {
+        admitNotificationPreferences: async () => ({ hash: "synthetic", orgId: ORG, persona: "vendor" }),
+        matchesNotificationPage: () => true,
+      },
+      "@/server/db": { svc: async () => { calls++; throw error; } },
+    });
+    for (const method of ["GET", "POST"] as const) {
+      calls = 0;
+      const handler = route[method] as (request: Request) => Promise<Response>;
+      const response = await handler(new Request(URL + "/api/notifications/channels", { method, headers: { origin: URL } }));
+      assert.equal(calls, 1);
+      assert.equal(response.status, status);
     }
   }
 });
