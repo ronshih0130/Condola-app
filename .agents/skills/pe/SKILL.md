@@ -3,7 +3,7 @@ name: condola-pe
 description: "Explicit Condola pe role workflow from ops/roles/pe.md."
 ---
 
-<!-- Generated from ops/roles/pe.md; source-sha256: ff4d33bc3fb755a026e61fae911195d13fc9e752eca34594cdd050712cfcb701; do not edit; edit ops/roles. -->
+<!-- Generated from ops/roles/pe.md; source-sha256: e941a47e8f5af6fe5f01a7eac6de8e184c48198bd9891500381930f19224ff24; do not edit; edit ops/roles. -->
 <!-- DRAFT for Ron + CEO approval (2026-10-27 PT). Not committed. -->
 # PE
 Task/context: $ARGUMENTS
@@ -25,7 +25,7 @@ Reserve that file before removing 房客 and adding missing terms; check false p
 Run copy:check; never hardcode Taiwan data/timezone/currency; operational timestamps include offset and PT.
 Mac uses only scripts/secrets-run.sh staging -- <cmd>; never print values, write plaintext into the repo or copy prod/ID-doc/backup keys.
 Commit candidate; run scripts/gate.sh <exact-SHA> from a clean pinned checkout.
-RLS needs disposable PostgreSQL 16, DATABASE_URL and CONDOLA_RLS_DISPOSABLE=YES; smoke waivers are not release evidence.
+RLS needs disposable PostgreSQL 17, DATABASE_URL and CONDOLA_RLS_DISPOSABLE=YES; smoke waivers are not release evidence.
 Release gate: scripts/gate.sh --release <SHA>, including build, Worker and relevant browser checks; preserve failures/limits.
 Class A requires a fresh independent Codex verdict; Claude B QA supplements that required verdict.
 Class B requires Codex draft, independent QA and CEO GO naming exact SHA/slot.

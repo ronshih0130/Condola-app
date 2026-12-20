@@ -94,7 +94,7 @@ This explicit fallback import is not automatic reverse mirroring. The Mac cannot
 
 ## 5 Quality gates and verdict formats
 
-`scripts/gate.sh "$SHA"` uses a clean pinned checkout, pinned Node/npm, PostgreSQL 16 and a disposable DB:
+`scripts/gate.sh "$SHA"` uses a clean pinned checkout, pinned Node/npm, PostgreSQL 17 and a disposable DB:
 ```text
 npm ci; typecheck; lint; test:unit; test:rls; copy:check; flag-expiry check
 ```
@@ -121,7 +121,7 @@ Codex skills use name/description frontmatter, explicit `$pe` etc.; generated `a
 Codex app worktrees start detached under `$CODEX_HOME/worktrees`; attach a lane branch before publishing. Never list secrets in `.worktreeinclude`. A `.codex/` local environment may run `npm ci`.
 Claude desktop: Code tab → Local environment → Open folder; loads project/global CLAUDE.md, with project `@AGENTS.md` import.
 Claude skills use `/`; desktop slash autocomplete has known limitations. Fallback: “follow .claude/skills/qa/SKILL.md”.
-No Codex/Claude CLI installation is required. Bash gates/claims/secrets wrappers run in Terminal or an app's terminal tool; require Git, pinned Node/npm, PostgreSQL 16 and age.
+No Codex/Claude CLI installation is required. Bash gates/claims/secrets wrappers run in Terminal or an app's terminal tool; require Git, pinned Node/npm, PostgreSQL 17 and age.
 `mac-setup.sh` checks desktop apps and installs those tools plus Origin CLI; TODO(Ron): confirm exact app bundle names.
 
 | Role | Contract |
