@@ -297,15 +297,19 @@ test("MED2_AUTHORIZATION_REVOKED_AFTER_DISCOVERY", { timeout: 60_000 }, async ()
     resolveRecipient: async () => {
       // Context holds SHARE locks on platform_settings and the org until this callback
       // returns. Revoking the existing preference avoids those locks and commits
-      // before the separate dispatch transaction rechecks b120_authorized.
+      // before dispatch checks the PLT-55 preference gate ahead of b120_authorized.
       const updated = await db.query(`UPDATE app.b120_handoff_preferences SET handoff_result=false
         WHERE org_id=$1 AND persona='tenant' AND contact_id=$2 AND handoff_result`, [ORG_ID,rent.contact]);
       revoked = updated.rowCount === 1;
       return target;
     } });
   assert.ok(revoked, "resolver reached and authorization revoked before dispatch");
-  assert.deepEqual(results, [{ claimId: delivery.claim_id, status: "skipped" }]);
+  assert.deepEqual(results, [{ claimId: delivery.claim_id, status: "suppressed" }]);
   assert.equal(transport.calls.length, 0);
+  const [stored] = await handoffRows("payment_confirmed");
+  assert.equal(stored.claim_id, delivery.claim_id);
+  assert.equal(stored.status, "suppressed");
+  assert.equal(stored.reason, "suppressed_by_preference");
 });
 
 test("MED2_UNKNOWN_AND_REPLAY", { timeout: 60_000 }, async () => {

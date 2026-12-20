@@ -662,3 +662,19 @@ test("an unattempted claim already given B-033's expiry Email replays as fallbac
  assert.deepEqual(await eventRow("assigned"),{ ...e, status: "fallback", reason: "line_unknown_possible_duplicate" });
  assert.equal(await emailAttempts(e.notification_id),1);
 });
+
+for (const on of [true, false]) test(`PLT-55 F1: legacy B039 dispatch LINE push with switches ${on ? "ON" : "OFF"}`, async () => {
+ const j = await dispatchTo(await ticket());
+ await bindVendor(j, USERS.tenant, subA);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1", [ORG_ID]);
+ assert.equal((await db.query("SELECT app.b120_legacy_allowed($1) AS allowed", [ORG_ID])).rows[0].allowed, true);
+ await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result)
+  VALUES($1,'vendor',$2,$3,$4,$4)`, [ORG_ID, j.contact, USERS.tenant, on]);
+ await share(j);
+ const t = transportFor("accepted");
+ assert.deepEqual((await run(t)).map(r => [r.kind, r.status]), [["assigned", "sent"]]);
+ assert.equal(pushes(t).length, 1);
+ assert.equal(pushes(t)[0].to, subA);
+ const notification = (await db.query("SELECT notification_id FROM app.b039_dispatch_events WHERE job_id=$1", [j.jobId])).rows[0];
+ assert.deepEqual(await fallbackRows(notification.notification_id), [{ channel: "line", status: "sent", error: null, counts_toward_quota: true }]);
+});

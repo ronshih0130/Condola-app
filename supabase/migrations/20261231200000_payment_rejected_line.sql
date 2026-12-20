@@ -15,7 +15,7 @@ BEGIN
   RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_bell_emit changed' USING ERRCODE='23514';
  END IF;
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_recipient_current(uuid,uuid,boolean,boolean)'::regprocedure)
-   IS DISTINCT FROM '031f46f7f26bda84da07e8fe7a735693' THEN
+   IS DISTINCT FROM '003ad4e11c155503e69d3250a87a2aa2' THEN
   RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_recipient_current changed' USING ERRCODE='23514';
  END IF;
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_deliverable(uuid,uuid,boolean)'::regprocedure)
@@ -31,7 +31,7 @@ BEGIN
   RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_source_hook changed' USING ERRCODE='23514';
  END IF;
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b120_legacy_email_allowed(uuid,uuid,boolean)'::regprocedure)
-   IS DISTINCT FROM 'd377a4ab185a87662f58e204ee41a5c6' THEN
+   IS DISTINCT FROM '96b894796d8ff3629a821c6348674727' THEN
   RAISE EXCEPTION 'payment-rejected LINE preflight: app.b120_legacy_email_allowed changed' USING ERRCODE='23514';
  END IF;
 END $preflight$;
@@ -235,7 +235,7 @@ BEGIN
     AND app.b064_vendor_job_ok(p_org,v_principal,e.source_id)) IS NOT TRUE THEN RETURN false; END IF;
   END IF;
   IF p_outbound AND EXISTS(SELECT 1 FROM app.b120_handoff_preferences p WHERE p.org_id=p_org AND p.persona=r.persona
-   AND (p.contact_id=r.contact_id OR (r.principal_id IS NOT NULL AND p.principal_id=r.principal_id))
+   AND p.contact_id=r.contact_id
    AND NOT CASE r.preference_key WHEN 'handoff_action' THEN p.handoff_action ELSE p.handoff_result END) THEN RETURN false; END IF;
   IF r.persona='tenant' AND (NOT c.is_tenant OR NOT EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=p_org
    AND lp.lease_id=e.lease_id AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant'))) THEN RETURN false; END IF;
@@ -535,8 +535,16 @@ GRANT EXECUTE ON FUNCTION app.b120_context(uuid,uuid,boolean) TO service_role;
 -- CoS 2026-12-19: within the B-120 sending rollout, the recorded EN handoff recipient gets bell/approved LINE only.
 -- Deny the competing legacy Email even if the handoff has no deliverable outbound channel.
 CREATE OR REPLACE FUNCTION app.b120_legacy_email_allowed(p_org uuid,p_attempt uuid,p_env_v2 boolean) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
- SELECT CASE WHEN a.source_kind='line_notification' AND app.b120_legacy_notification(p_org,a.source_id)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE WHEN a.source_kind='line_notification' AND NOT app.b120_notification_allowed(p_org,a.source_id) THEN false
+ WHEN a.source_kind='b028_event' AND EXISTS(
+ SELECT 1 FROM app.b028_notification_events e JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+ WHERE e.org_id=p_org AND e.id=a.source_id AND r.recipient_key=a.recipient_key AND r.persona<>'staff'
+ AND e.kind<>'invite_issued' AND NOT app.b120_category_allowed(p_org,r.persona,r.contact_id,
+ CASE WHEN e.kind IN ('rent_due','rent_overdue','rent_manual','handover_published','repair_approval_requested') THEN 'handoff_action'
+ WHEN e.kind IN ('payment_confirmed','payment_rejected','payment_reversed','report_version_recorded') THEN 'handoff_result' END))
+ THEN false
+ WHEN a.source_kind='line_notification' AND app.b120_legacy_notification(p_org,a.source_id)
   THEN app.b120_brand(p_org,p_env_v2) IS FALSE
  WHEN a.source_kind='b028_event' AND a.channel='email' AND app.b120_enabled(p_org,p_env_v2) AND EXISTS(
    SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr

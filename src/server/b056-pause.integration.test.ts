@@ -197,7 +197,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // Spec-Change: 07-brand/brand-3.0-1113/stories.md PLT-55-AC1 (TEN-53 results and TEN-56 visit questions).
   // B-120 recipient snapshot/preference reads. Effective permission and pause still come from b120_staff.
   // The one 'active' literal checks current_lease.status for the reporting tenant.
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "b2164f1f1a3e264ac370cacf3958a73e" },
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "ea36b56de71e6d8ffa129c6bb6a55b7d" },
   "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "750c83d147c5d61dab9add8019bb32c0" },
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
