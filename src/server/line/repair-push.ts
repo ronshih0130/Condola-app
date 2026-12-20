@@ -9,11 +9,11 @@ import type { LineTransport } from "./transport";
 export type RepairPersona = "tenant" | "owner";
 /** Trusted transient service input. The LINE user id and pepper are never persisted or logged. */
 export type RepairTargetResolver = (recipient: { orgId: string; contactId: string; persona: RepairPersona; channelId: string })
-  => Promise<{ to: string; identityPepper: string } | null>;
+  => Promise<{ to: string; identityPepper: string } | null | undefined>;
 export type RepairPushResult = { notificationId: string; status: string; reason?: string };
 
 type Claim = { notification_id: string; claim_id: string; token: string; persona: RepairPersona; recipient_contact_id: string;
-  source_kind: LineRepairKind; channel_id: string | null };
+  source_kind: LineRepairKind; channel_id: string | null; expired?: boolean };
 type Context = { liffMode?: LiffMode; authority: "ok" | "revoked" | "superseded" | "disabled"; channel_id: string | null; liff_id: string | null;
   locale: string | null; kind: LineRepairKind; ticket_number: number | null; status_to: string | null; version_no: string | null };
 
@@ -34,12 +34,12 @@ async function boundedTarget(resolve: RepairTargetResolver, input: Parameters<Re
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([resolve(input),
-      new Promise<null>(done => { timer = setTimeout(() => done(null), REPAIR_TARGET_TIMEOUT_MS); })]);
-  } catch { return null; } finally { if (timer) clearTimeout(timer); }
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Repair target timeout")), REPAIR_TARGET_TIMEOUT_MS); })]);
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 /** A lost/expired claim (42501) means another worker owns the row now; never abort the run. */
-async function finish(orgId: string, claim: Claim, outcome: "accepted" | "fallback" | "requeue", reason: string | null = null) {
+async function finish(orgId: string, claim: Claim, outcome: "accepted" | "fallback" | "requeue" | "skipped_no_recipient" | "expire", reason: string | null = null) {
   try {
     await svc(null, c => c.query("SELECT app.b038_repair_complete($1,$2,$3,$4,$5)",
       [orgId, claim.notification_id, claim.token, outcome, reason]));
@@ -56,6 +56,8 @@ async function finish(orgId: string, claim: Claim, outcome: "accepted" | "fallba
  */
 export async function runLineRepairPushes(orgId: string, options: {
   transport: Pick<LineTransport, "push">; resolveTarget: RepairTargetResolver; env?: LineEnv; limit?: number; timeoutMs?: number;
+  /** Restricted runner: confirmed absent targets close without LINE or Email. */
+  skipWithoutRecipient?: boolean;
   beforeDispatch?: (notificationId: string) => Promise<void>;
   /** B-137 (runLinePushes only): no resolvable target closes the row without the dispatcher, a fallback or Email. */
   skipWithoutRecipient?: boolean;
@@ -78,16 +80,27 @@ export async function runLineRepairPushes(orgId: string, options: {
     let claim: Claim | undefined;
     try {
       claim = (await svc(null, async c => (await c.query<Claim>(
-        "SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])", [orgId, REPAIR_PUSH_CLAIM_TTL_SECONDS, handled])).rows))[0];
+        options.skipWithoutRecipient
+          ? "SELECT * FROM app.b038_repair_claim_line($1,1,$2,$3::uuid[])"
+          : "SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])", [orgId, REPAIR_PUSH_CLAIM_TTL_SECONDS, handled])).rows))[0];
     } catch { results.push({ notificationId: "", status: "claim_error" }); break; }
     if (!claim) break;
     handled.push(claim.notification_id);
     const push = (status: string, reason?: string | null) =>
       results.push({ notificationId: claim.notification_id, status, ...(reason ? { reason } : {}) });
+    let targetConfirmedAbsent = false;
     try {
       // Resolve the transient target first; both authority checks follow it.
-      const target = claim.channel_id ? await boundedTarget(options.resolveTarget, { orgId,
-        contactId: claim.recipient_contact_id, persona: claim.persona, channelId: claim.channel_id }) : null;
+      let target: Awaited<ReturnType<RepairTargetResolver>>;
+      try {
+        target = claim.channel_id ? await boundedTarget(options.resolveTarget, { orgId,
+          contactId: claim.recipient_contact_id, persona: claim.persona, channelId: claim.channel_id }) : null;
+      } catch {
+        if (claim.expired) await finish(orgId, claim, "expire");
+        else await finish(orgId, claim, "requeue", "target_resolution_error");
+        push("error"); continue;
+      }
+      targetConfirmedAbsent = claim.channel_id != null && target == null;
       const ctx = await svc(null, async c => {
         const row = (await c.query<Context>("SELECT * FROM app.b038_repair_context($1,$2,$3)", [orgId, claim.notification_id, claim.token])).rows[0];
         if (row?.authority === "ok") {
@@ -100,12 +113,20 @@ export async function runLineRepairPushes(orgId: string, options: {
       if (ctx.authority === "ok" && ctx.channel_id && ctx.channel_id !== claim.channel_id) {
         await finish(orgId, claim, "requeue"); push("channel_changed"); continue; // re-resolve next run
       }
+      if (options.skipWithoutRecipient && claim.expired && target != null && ctx.channel_id) {
+        const completed = await finish(orgId, claim, "expire");
+        push(completed ? "expiry_checked" : "error"); continue;
+      }
       if (ctx.authority !== "ok" || !ctx.channel_id) {
         const reason = ctx.authority === "revoked" ? "repair_authority_revoked"
           : ctx.authority === "superseded" ? "repair_superseded" : "line_unavailable";
         const row = (await svc(null, async c => (await c.query<{ state: string; reason: string | null }>(
           "SELECT * FROM app.b038_repair_withhold($1,$2,$3,$4)", [orgId, claim.notification_id, claim.token, reason])).rows))[0];
         push(row?.state ?? "unknown", row?.reason); continue;
+      }
+      if (target == null && options.skipWithoutRecipient) {
+        const completed = await finish(orgId, claim, "skipped_no_recipient", "skipped_no_recipient");
+        push(completed ? "skipped_no_recipient" : "error"); continue;
       }
       // Built in memory only after the authority recheck; never persisted.
       const text = lineRepairMessage(lineRepairLocale(ctx.locale), { kind: ctx.kind, ticketNumber: Number(ctx.ticket_number ?? 0),
@@ -130,12 +151,17 @@ export async function runLineRepairPushes(orgId: string, options: {
       if (outcome.status === "accepted") await finish(orgId, claim, "accepted");
       // Only a durable B-033 fallback (with its Email claim) is terminal. A disabled dispatcher,
       // deferred/busy owner or unknown provider result keeps the same claim id for a later run;
-      // past the SLA the claim gateway closes it with the deduplicated Email fallback.
+      // legacy claims past the SLA close with the deduplicated Email fallback.
       else if (outcome.status === "skipped" && outcome.emailClaim) await finish(orgId, claim, "fallback", outcome.reason ?? null);
       else await finish(orgId, claim, "requeue");
       push(outcome.status, outcome.reason);
     } catch {
-      await finish(orgId, claim, "requeue");
+      if (options.skipWithoutRecipient && claim.expired && targetConfirmedAbsent) {
+        const completed = await finish(orgId, claim, "skipped_no_recipient", "skipped_no_recipient");
+        push(completed ? "skipped_no_recipient" : "error"); continue;
+      }
+      if (options.skipWithoutRecipient && claim.expired) await finish(orgId, claim, "expire");
+      else await finish(orgId, claim, "requeue", options.skipWithoutRecipient ? "repair_processing_error" : null);
       push("error");
     }
   }
