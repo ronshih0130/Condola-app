@@ -180,7 +180,9 @@ async function assertAnonIdGrants(client: Client) {
     }
 }
 
-async function assertIdPhotoPrivileges(client: Client) {
+type RetentionClock = "historical" | "revision";
+
+async function assertIdPhotoPrivileges(client: Client, clock: RetentionClock) {
   const tables = [
     "identity_documents",
     "identity_document_photos",
@@ -273,11 +275,14 @@ async function assertIdPhotoPrivileges(client: Client) {
     assert.equal(row.anon, false, row.proname);
     assert.equal(row.authn, false, row.proname);
     assert.equal(row.svc, true, row.proname);
-    assert.match((row.proconfig ?? []).join(" "), /search_path=pg_catalog, public/);
+    // Only the F06 gate changed its path. The original photo functions and
+    // explicit 20261029130000 replay must still have their historical pin.
+    const schema = clock === "revision" && row.proname === "id_photo_gate" ? "pg_temp" : "public";
+    assert.deepEqual(row.proconfig, [`search_path=pg_catalog, ${schema}`], row.proname);
   }
 }
 
-async function assertCurrentSchema(databaseUrl: string) {
+async function assertCurrentSchema(databaseUrl: string, clock: RetentionClock) {
   await assertShownNoticeColumns(databaseUrl);
   await withDb(databaseUrl, async (client) => {
     await assertAnonIdGrants(client);
@@ -502,7 +507,7 @@ async function assertCurrentSchema(databaseUrl: string) {
     } finally {
       await client.query(`DELETE FROM organizations WHERE id = $1`, [orgId]);
     }
-    await assertIdPhotoPrivileges(client);
+    await assertIdPhotoPrivileges(client, clock);
   });
 }
 
@@ -619,7 +624,7 @@ test("a fresh database that already ran the current ID migration accepts the upg
   // migration is the clock that has to remain on this database.
   psql(FRESH_URL, path.join(MIGRATIONS, "20261028120000_id_delete_after_consent.sql"));
   psql(FRESH_URL, path.join(MIGRATIONS, "20261029130000_id_no_direct_mutate.sql"));
-  await assertCurrentSchema(FRESH_URL);
+  await assertCurrentSchema(FRESH_URL, "historical");
   await withDb(FRESH_URL, async (client) => {
     const body = await client.query<{ def: string }>(
       `SELECT pg_get_functiondef('id_document_delete_after(uuid,uuid,timestamptz)'::regprocedure) AS def`,
@@ -843,7 +848,7 @@ test("a database with the older 20261022180000 upgrades forward, then accepts th
     for (const file of migrations.filter((name) => name > UPGRADE_FILE)) {
       psql(upgradeUrl, path.join(MIGRATIONS, file));
     }
-    await assertCurrentSchema(upgradeUrl);
+    await assertCurrentSchema(upgradeUrl, "revision");
   } finally {
     await database.cleanup();
   }
@@ -895,5 +900,5 @@ test("the direct-mutate migration applies twice and keeps photo helpers on servi
   const file = path.join(MIGRATIONS, "20261029130000_id_no_direct_mutate.sql");
   psql(FRESH_URL, file);
   psql(FRESH_URL, file);
-  await withDb(FRESH_URL, assertIdPhotoPrivileges);
+  await withDb(FRESH_URL, client => assertIdPhotoPrivileges(client, "historical"));
 });

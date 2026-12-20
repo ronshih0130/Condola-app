@@ -465,6 +465,7 @@ REVOKE ALL ON FUNCTION public.id_document_delete_after(uuid, uuid, timestamptz),
 GRANT EXECUTE ON FUNCTION public.id_document_delete_after(uuid, uuid, timestamptz),
   public.preview_due_identity_documents(integer), public.purge_due_identity_documents(integer)
   TO service_role;
+-- CREATE OR REPLACE preserves the service_role ACL from 20261022200000.
 REVOKE ALL ON FUNCTION public.fn_id_document_delete_after(), public.fn_lease_refresh_id_delete_after()
-  FROM PUBLIC, anon, authenticated, service_role;
+  FROM PUBLIC, anon, authenticated;
 COMMIT;
