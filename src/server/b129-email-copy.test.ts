@@ -245,6 +245,7 @@ for(const edge of ['no-token','no-email','en','missing-event','signing'] as cons
   if(sql.includes('b028_delivery_complete')) completions.push(args);
   return {rows:
    sql.includes('b028_delivery_claim')?[{attempt_id:'attempt',token:'opaque',source_kind:'b028_event',source_id:'event',recipient_key:'contact:opaque',attempt:1}]:
+   sql.includes('f14_email_fallback_scope')?[{kind:'invite_issued',personas:['tenant']}]:
    sql.includes('b120_legacy_email_allowed')?[{ok:true}]:
    sql.includes('feature_flags')?[{v2:true,v3:true}]:
    sql.includes('b129_invitation_labels')?(edge==='missing-event'?[]:[{...base,kind:'tenant',locale:edge==='en'?'en':'zh-TW',email:edge==='no-email'?null:'synthetic@example.invalid',status:'pending',suppressed:edge==='signing'}]):

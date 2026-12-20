@@ -124,10 +124,10 @@ test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect for
  assert.equal(handoffReturnPath("owner", target), null);
 });
 
-function mockDb(t: TestContext, answer: (sql: string, args: unknown[]) => unknown[]) {
+function mockDb(t: TestContext, answer: (sql: string, args: unknown[]) => unknown[], scope: HandoffContext = ctx) {
  t.mock.method(Client.prototype, "connect", async () => undefined);
  t.mock.method(Client.prototype, "end", async () => undefined);
- t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: query.includes("app.b129_handoff_labels") ? [{ name: "測試收件人" }] : answer(query, args), rowCount: 1 }));
+ t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: query.includes("app.b129_handoff_labels") ? [{ name: "測試收件人" }] : query.includes("app.f14_email_fallback_scope") ? [{ kind: scope.kind, personas: [scope.persona] }] : answer(query, args), rowCount: 1 }));
  t.mock.method(globalThis, "fetch", () => { throw new Error("B120 unexpected network"); });
 }
 
@@ -142,7 +142,7 @@ for (const env of [{ BRAND_V2: "true", LINE_PLATFORM_ENABLED: "false" }, { BRAND
  test(`PLT-55 AC2 amendment 13: LINE ${env.LINE_PLATFORM_ENABLED}, no link -> direct B028 Email`, async t => {
   let emails = 0;
   mockDb(t, query => {
-   if (query.includes("app.b120_pending")) return [{ claim_id: id, recipient_id: id }];
+   if (query.includes("app.f14_b120_pending")) return [{ claim_id: id, recipient_id: id, kind: "handover_published", persona: "tenant" }];
    if (query.includes("app.b120_context")) return [{ context: ctx }];
    if (query.includes("app.b120_email(")) emails++;
    return [];
@@ -312,7 +312,7 @@ test('PLT-55 r2 S3: legacy owner re-entry keeps its path without org or next',as
 test('PLT-55 r2 N1: withheld worker results are closed durably',async t=>{
  let pending=true,closed=0;
  mockDb(t,query=>{
-  if(query.includes('app.b120_pending'))return pending?[{claim_id:id,recipient_id:id}]:[];
+  if(query.includes('app.f14_b120_pending'))return pending?[{claim_id:id,recipient_id:id,kind:'payment_confirmed',persona:'tenant'}]:[];
   if(query.includes('app.b120_context'))return [{context:null}];
   if(query.includes('app.b120_withhold')){pending=false;closed++;}
   return [];
@@ -325,13 +325,14 @@ test('PLT-55 r2 N1: withheld worker results are closed durably',async t=>{
 });
 
 test('F15 repair free text withheld closes LINE and Email without retry', async t => {
- const repair = { ...ctx, kind: 'repair_approval_requested', persona: 'owner' as const,
-  vars: { property: '測試物件', amount_minor: '250000', item: 'Synthetic private title' },
-  destination: '/o?ticket=' + id };
+ // Approval is in-app only under F14. A tenant visit reaches the actual F15 renderer.
+ const repair = { ...ctx, kind: 'visit_proposed',
+  vars: { date: '2026-12-19', time: '14:00', item: 'Synthetic private title' },
+  destination: '/t/repair?id=' + id };
  let pending = true, claimed = false;
  const reasons: unknown[] = [];
  mockDb(t, (query, args) => {
-  if (query.includes('app.b120_pending')) return pending ? [{claim_id:id,recipient_id:id}] : [];
+  if (query.includes('app.f14_b120_pending')) return pending ? [{claim_id:id,recipient_id:id,kind:repair.kind,persona:repair.persona}] : [];
   if (query.includes('app.b120_context')) return [{context:repair}];
   if (query.includes('app.b120_withhold')) { pending=false; reasons.push(args[3]); }
   if (query.includes('app.b028_delivery_claim')) {
@@ -342,7 +343,7 @@ test('F15 repair free text withheld closes LINE and Email without retry', async 
   if (query.includes('app.b120_email_start')) return [{context:repair}];
   if (query.includes('app.b120_email_cancel')) reasons.push(args[3]);
   return [];
- });
+ }, repair);
  const transport=createCapturedLineTransport({mode:'accepted'});
  const deps={transport,resolveRecipient:async()=>null,env:{BRAND_V2:'true'}};
  assert.deepEqual(await runHandoffPushes(id,deps),[{claimId:id,status:'withheld'}]);
@@ -368,14 +369,14 @@ for (const { label, overrides, lineReason, emailReason } of [
    vars: { date: '2026-12-19' }, destination: '/v/synthetic', ...overrides };
   const lineReasons: unknown[] = [], emailReasons: unknown[] = [];
   mockDb(t, (query, args) => {
-   if (query.includes('app.b120_pending')) return [{claim_id:id,recipient_id:id}];
+   if (query.includes('app.f14_b120_pending')) return [{claim_id:id,recipient_id:id,kind:repair.kind,persona:repair.persona}];
    if (query.includes('app.b120_context')) return [{context:repair}];
    if (query.includes('app.b120_withhold')) lineReasons.push(args[3] ?? 'b120_context_unavailable');
    if (query.includes('app.b028_delivery_claim')) return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];
    if (query.includes('app.b120_email_start')) return [{context:repair}];
    if (query.includes('app.b120_email_cancel')) emailReasons.push(args[3]);
    return [];
-  });
+  }, repair);
   const transport = createCapturedLineTransport({mode:'accepted'});
   const env = {BRAND_V2:'true'};
   assert.deepEqual(await runHandoffPushes(id,{transport,resolveRecipient:async()=>null,env}),[{claimId:id,status:'withheld'}]);

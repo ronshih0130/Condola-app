@@ -4,6 +4,7 @@ import { runLineRepairPushes, type RepairTargetResolver } from "./repair-push";
 import { runVendorDispatchPushes, type DispatchRecipientResolver } from "./dispatch-push";
 import { P01_HANDOFF_KINDS, runHandoffPushes } from "./handoff-pushes";
 import { handoffTransaction } from "./handoff-policy";
+import { bindFirstReleaseLinePolicy } from "./first-release-events";
 import { liveLineTransportReady, selectLineTransport } from "./live-transport";
 import { createLineRecipientResolver } from "./recipient";
 import type { LineTransport } from "./transport";
@@ -55,7 +56,9 @@ type Lane = "legacyRent" | "v3Rent" | "repair" | "dispatch" | "handoff";
 
 /** Orgs on the line_push allowlist, with each lane's gate evaluated by its own SQL function. */
 async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, string[]>> {
-  const rows = await handoffTransaction(env)(null, async c => (await c.query<{ org_id: string } & Record<Lane, boolean | null>>(
+  const rows = await handoffTransaction(env)(null, async c => {
+    await bindFirstReleaseLinePolicy(c);
+    return (await c.query<{ org_id: string } & Record<Lane, boolean | null>>(
     `SELECT o.id::text AS org_id, app.b037_enabled(o.id) AS "legacyRent", app.b038_repair_enabled(o.id) AS repair,
        app.b039_dispatch_push_enabled(o.id) AS dispatch,
        -- B-137 P0.1 (3.0 rent, B-136): the gate helpers are not granted to service_role (no migration
@@ -63,14 +66,14 @@ async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, st
        -- b136_claim_line (v3 + line_push + notification_delivery_v2 + line_rent_push + tenant portal).
        -- "flag_off" for this lane therefore also covers "nothing admitted".
        EXISTS(SELECT 1 FROM app.b136_pending_line(o.id,$1::timestamptz,1)) AS "v3Rent",
-       -- B-137 P0.1 (B-120 payment_confirmed): line_push + notification_delivery_v2, then b120_pending, which is
-       -- granted and applies b120_enabled (3.0 brand + live org + handoff_notifications_v3).
-       (app.b033_push_enabled(o.id) IS TRUE AND EXISTS(SELECT 1 FROM app.b120_pending(o.id,$2::boolean,1))) AS handoff
+       -- P0.1 discovery must be read-only. The legacy pending function also updates opted-out deliveries.
+       (app.b033_push_enabled(o.id) IS TRUE AND EXISTS(SELECT 1 FROM app.f14_b120_pending(o.id,$2::boolean,1))) AS handoff
      FROM public.organizations o JOIN public.platform_settings f ON f.key='line_push'
      WHERE o.environment='live' AND (f.value->'enabled'='true'::jsonb) IS TRUE
        AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE
        AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE
-     ORDER BY o.id`, [instant.toISOString(), env.BRAND_V2 === "true"])).rows);
+     ORDER BY o.id`, [instant.toISOString(), env.BRAND_V2 === "true"])).rows;
+  });
   const pick = (lane: Lane) => rows.filter(row => row[lane] === true).map(row => row.org_id);
   return { legacyRent: pick("legacyRent"), v3Rent: pick("v3Rent"), repair: pick("repair"), dispatch: pick("dispatch"), handoff: pick("handoff") };
 }

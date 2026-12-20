@@ -8,6 +8,7 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import { createCapturedLineTransport } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
 import { runLinePushes } from "./line/push-runner";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -328,12 +329,40 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   });
   await t.test("old job shared four days ago is suppressed and settled", async () => {
     const next=await prepare({oldDispatch:true,oldSharing:true});
+    // F14: the org probe signals stale work without exposing a sendable claim.
+    const markers=await svc(null,async c=>{
+      await bindFirstReleaseLinePolicy(c);
+      const stale=await c.query("SELECT * FROM app.f14_b120_pending($1,true,100) WHERE stale",[ORG_ID]);
+      // A payment-only pass must leave this dispatch to its own lane.
+      await c.query("SELECT * FROM app.b120_pending_line($1,true,$2,1,$3::jsonb)",
+        [ORG_ID,["payment_confirmed"],JSON.stringify(FIRST_RELEASE_LINE_EVENTS)]);
+      return stale.rows;
+    });
+    assert.ok(markers.length>0);
+    for(const marker of markers)assert.deepEqual(marker,{claim_id:null,recipient_id:null,kind:null,persona:null,stale:true});
+    assert.deepEqual((await db.query(`SELECT d.status,d.attempted_at FROM app.b120_handoff_deliveries d
+      JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+      JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+      WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='dispatch_assigned'`,[ORG_ID,next.job])).rows,
+      [{status:"pending",attempted_at:null}]);
     assert.equal((await run()).length,0);
     const delivery=(await db.query(`SELECT d.status,d.reason FROM app.b120_handoff_deliveries d
       JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
       JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
       WHERE e.source_id=$1 AND e.kind='dispatch_assigned'`,[next.job])).rows[0];
     assert.deepEqual(delivery,{status:"suppressed",reason:"repair_handoff_stale"});
+    await retire(next);
+  });
+  await t.test("F14 respects the personal action switch before settling a stale dispatch", async () => {
+    const next=await prepare({oldDispatch:true,oldSharing:true});
+    await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
+      VALUES($1,'vendor',$2,false)`,[ORG_ID,next.contact]);
+    assert.equal((await run()).length,0);
+    assert.deepEqual((await db.query(`SELECT d.status,d.reason FROM app.b120_handoff_deliveries d
+      JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+      JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+      WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='dispatch_assigned'`,[ORG_ID,next.job])).rows,
+      [{status:"suppressed",reason:"suppressed_by_preference"}]);
     await retire(next);
   });
   await t.test("declined and reassigned jobs cannot dispatch", async () => {

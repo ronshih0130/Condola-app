@@ -9,6 +9,7 @@ import { ORG_ID, ORG2_ID } from "./ids";
 import { svc, svcOn } from "./db";
 import { resetAndSeed } from "./seed";
 import { REPAIR_TARGET_TIMEOUT_MS, runLineRepairPushes } from "./line/repair-push";
+import { bindFirstReleaseLinePolicy } from "./line/first-release-events";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
@@ -68,7 +69,10 @@ const terminal = { state:"done", outcome:"skipped_no_recipient", reason:"skipped
 
 test("B038_NO_RECIPIENT_TRUE_OUTCOME", async () => {
   const id = await enqueueFixture(0,0);
-  const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim($1,1,120)",[ORG_ID]))).rows[0];
+  const claim = await svc(null,async c => {
+    await bindFirstReleaseLinePolicy(c);
+    return (await c.query("SELECT * FROM app.b038_repair_claim($1,1,120)",[ORG_ID])).rows[0];
+  });
   assert.equal(claim.notification_id,id);
   const complete = (org: string, token: string, reason: string | null) =>
     svcOn(db,null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient',$4)",[org,id,token,reason]));
@@ -224,14 +228,52 @@ test("B038_RESTRICTED_CLAIM_SERVICE_ONLY", async () => {
   const id = await enqueueFixture(0,0);
   const rows = await svc(null,async c => {
     await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG2_ID]);
+    await bindFirstReleaseLinePolicy(c);
     return (await c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID])).rows;
   });
   assert.equal(rows.length,0);
   assert.deepEqual(await outcome(id),{state:"queued",outcome:null,reason:null,completed:false,released:true});
-  const claim = (await svc(null,c => c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID]))).rows[0];
+  const claim = await svc(null,async c => {
+    await bindFirstReleaseLinePolicy(c);
+    return (await c.query("SELECT * FROM app.b038_repair_claim_line($1,1,120)",[ORG_ID])).rows[0];
+  });
   assert.equal(claim.notification_id,id);
   await assert.rejects(svcOn(db,null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG2_ID,id,claim.token])),{cause:{code:"42501"}});
   assert.deepEqual(await outcome(id),{state:"claimed",outcome:null,reason:null,completed:false,released:false});
   await svc(null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG_ID,id,claim.token]));
   assert.deepEqual(await outcome(id),terminal);
+});
+
+test("F14 B038 restricted claim rejects missing policy and mismatched persisted scope before SLA fallback", async () => {
+  const aged = await enqueueFixture(10,0), capped = await enqueueFixture(0,8), valid = await enqueueFixture(6,0);
+  const expiredLease = await enqueueFixture(7,1);
+  const denied = [aged,capped,expiredLease];
+  // Both kinds are tenant-allowlisted individually. The stored repair and notification must agree.
+  await db.query(`UPDATE public.notifications SET payload='{"kind":"payment_confirmed"}'
+    WHERE org_id=$1 AND id=ANY($2::uuid[])`, [ORG_ID,[aged,capped]]);
+  // A stale worker's lease may be reclaimed, but only for the same recipient.
+  const other = (await db.query("INSERT INTO public.contacts(org_id,is_tenant,display_name) VALUES($1,true,'Other fixture') RETURNING id",[ORG_ID])).rows[0].id;
+  await db.query(`UPDATE app.b038_repair_pushes SET state='claimed',claim_expires_at=now()-interval '1 minute',
+    claim_token_hash=repeat('0',64),recipient_contact_id=$3 WHERE org_id=$1 AND notification_id=$2`, [ORG_ID,expiredLease,other]);
+  const sql = "SELECT * FROM app.b038_repair_claim_line($1,10,120)";
+  assert.deepEqual((await svc(null,c => c.query(sql,[ORG_ID]))).rows, []);
+  // Direct call bypasses the bounded suppression sweep, as for an overflow row.
+  const claims = await svc(null,async c => {
+    await bindFirstReleaseLinePolicy(c);
+    return (await c.query(sql,[ORG_ID])).rows;
+  });
+  assert.deepEqual(claims.map(c => [c.notification_id,c.expired]), [[valid,true]]);
+  for (const id of denied) {
+    assert.deepEqual(await outcome(id),{state:id === expiredLease ? "claimed" : "queued",outcome:null,reason:null,completed:false,released:id !== expiredLease});
+    await assertNoFallback(id);
+  }
+  await svc(null,c => c.query("SELECT app.b038_repair_complete($1,$2,$3,'skipped_no_recipient','skipped_no_recipient')",[ORG_ID,valid,claims[0].token]));
+  const result = await runLineRepairPushes(ORG_ID,{env,skipWithoutRecipient:true,
+    resolveTarget:async()=>assert.fail("mismatched repair reached resolution"),
+    transport:{push:async()=>assert.fail("mismatched repair reached transport")}});
+  for (const id of denied) {
+    assert.equal(result.results.find(r => r.notificationId === id)?.status,"suppressed");
+    assert.equal((await outcome(id)).reason,"first_release_event_denied");
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_id=$1",[id])).rows[0].n,0);
+  }
 });
