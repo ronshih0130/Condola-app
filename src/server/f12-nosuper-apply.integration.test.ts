@@ -14,7 +14,7 @@ const sql = readFileSync(new URL(`../../supabase/migrations/${file}`, import.met
 
 function functionStatements(text: string): { name: string; statement: string }[] {
   const out: { name: string; statement: string }[] = [];
-  const re = /CREATE (?:OR REPLACE )?FUNCTION ([a-z_]+)\.([a-z0-9_]+)\(([\s\S]*?)\bAS (\$[a-z_]*\$)[\s\S]*?\4;/gi;
+  const re = /CREATE (?:OR REPLACE )?FUNCTION ([a-z_]+)\.([a-z0-9_]+)\(([\s\S]*?)\bAS\s+(\$[a-z0-9_]*\$)[\s\S]*?\4\s*;/gi;
   for (const m of text.matchAll(re)) {
     out.push({ name: `${m[1]}.${m[2]}`, statement: m[0].replace(`${m[1]}.${m[2]}(`, `f12_nosu.${m[2]}(`).replace(/^CREATE FUNCTION/i, "CREATE OR REPLACE FUNCTION") });
   }
@@ -24,7 +24,8 @@ function functionStatements(text: string): { name: string; statement: string }[]
 test("F12 pin 27 functions can be created by a NOSUPERUSER owner (hosted Postgres apply)", async () => {
   const statements = functionStatements(sql);
   assert.ok(statements.some(s => s.name === "public.purge_due_consent_records"), "purge gateway must be found");
-  assert.ok(statements.length >= 4, `expected every function of ${file}, got ${statements.length}`);
+  const declared = (sql.replace(/--[^\n]*/g, "").match(/\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b/gi) ?? []).length;
+  assert.equal(statements.length, declared, `every function declared in ${file} must be extracted`);
   const clone = await cloneTestDatabase();
   const db = new Client({ connectionString: clone.url });
   try {
@@ -50,6 +51,12 @@ test("F12 pin 27 functions can be created by a NOSUPERUSER owner (hosted Postgre
       }
     }
     assert.deepEqual(failures, [], "F12_NOSUPER_APPLY: every function must be creatable without superuser");
+    // Negative control: this cluster really enforces the hosted restriction.
+    await db.query("SAVEPOINT control");
+    await assert.rejects(db.query("SELECT f12_nosu.run($1)", [
+      "CREATE FUNCTION f12_nosu.control() RETURNS int LANGUAGE sql SET app.f12_nosu_control = '' AS $c$ SELECT 1 $c$"]),
+      (error: unknown) => (error as { code?: string }).code === "42501");
+    await db.query("ROLLBACK TO SAVEPOINT control");
     await db.query("ROLLBACK");
   } finally {
     try { await db.end(); } finally { await clone.cleanup(); }

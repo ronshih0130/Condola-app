@@ -11,16 +11,27 @@ const dir = new URL("../../supabase/migrations/", import.meta.url);
 const dotted = String.raw`"?[a-z_][a-z0-9_$]*"?\."?[a-z_][a-z0-9_$]*"?`;
 
 export function customGucSetClauses(sql: string): string[] {
-  const text = sql.replace(/--[^\n]*/g, "");
+  const text = sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, "");
+  const setClause = new RegExp(String.raw`\bSET\s+(${dotted})\s*(?:=|\bTO\b|\bFROM\s+CURRENT\b)`, "gi");
   const found: string[] = [];
-  // A function attribute clause is a SET line that does not end its statement.
-  for (const line of text.split("\n")) {
-    const m = line.match(new RegExp(String.raw`^\s*SET\s+(?!LOCAL\b|SESSION\b)(${dotted})\s*(=|\bTO\b)`, "i"));
-    if (m && !/;\s*$/.test(line)) found.push(line.trim());
+  // Function/procedure options may sit before or after the dollar-quoted body.
+  const header = /\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b/gi;
+  for (let m = header.exec(text); m; m = header.exec(text)) {
+    const tag = /\bAS\s+(\$[a-z0-9_]*\$)/gi;
+    tag.lastIndex = m.index;
+    const open = tag.exec(text);
+    if (!open) break;
+    const bodyStart = open.index + open[0].length;
+    const close = text.indexOf(open[1], bodyStart);
+    if (close < 0) break;
+    const stop = text.indexOf(";", close + open[1].length);
+    const options = text.slice(m.index, open.index) + " " + text.slice(close + open[1].length, stop < 0 ? undefined : stop);
+    for (const c of options.matchAll(setClause)) found.push(c[0].replace(/\s+/g, " ").trim());
+    header.lastIndex = stop < 0 ? text.length : stop;
   }
-  // ALTER FUNCTION/PROCEDURE/ROUTINE/ROLE/DATABASE ... SET custom.name
-  for (const m of text.matchAll(new RegExp(String.raw`\bALTER\s+(FUNCTION|PROCEDURE|ROUTINE|ROLE|USER|DATABASE)\b[^;]*?\bSET\s+(${dotted})`, "gi"))) {
-    found.push(m[0].replace(/\s+/g, " ").trim());
+  // ALTER FUNCTION/PROCEDURE/ROUTINE/ROLE/USER/DATABASE ... SET custom.name
+  for (const c of text.matchAll(new RegExp(String.raw`\bALTER\s+(?:FUNCTION|PROCEDURE|ROUTINE|ROLE|USER|DATABASE)\b[^;]*?\bSET\s+(${dotted})\s*(?:=|\bTO\b|\bFROM\s+CURRENT\b)`, "gi"))) {
+    found.push(c[0].replace(/\s+/g, " ").trim());
   }
   return found;
 }
@@ -34,9 +45,13 @@ test("migrations never attach a custom parameter through a SET clause (42501 on 
 });
 
 test("the custom-parameter SET guard recognizes function, ALTER and session forms", () => {
-  assert.deepEqual(customGucSetClauses("CREATE FUNCTION f() RETURNS int\nLANGUAGE sql\nSET app.x = ''\nAS $$ SELECT 1 $$;"), ["SET app.x = ''"]);
+  assert.deepEqual(customGucSetClauses("CREATE FUNCTION f() RETURNS int\nLANGUAGE sql\nSET app.x = ''\nAS $$ SELECT 1 $$;"), ["SET app.x ="]);
+  assert.equal(customGucSetClauses("CREATE FUNCTION f() RETURNS int LANGUAGE sql SET app.x = 'v' AS $$ SELECT 1 $$;").length, 1);
+  assert.equal(customGucSetClauses("CREATE FUNCTION f() RETURNS int LANGUAGE sql\nSET app.x FROM CURRENT\nAS $$ SELECT 1 $$;").length, 1);
+  assert.equal(customGucSetClauses("CREATE FUNCTION f() RETURNS int AS $b2$ SELECT 1 $b2$ LANGUAGE sql SET app.x = 'v';").length, 1);
   assert.equal(customGucSetClauses("ALTER FUNCTION f() SET app.x TO 'y';").length, 1);
   assert.equal(customGucSetClauses("ALTER ROLE r SET app.x = 'y';").length, 1);
   assert.deepEqual(customGucSetClauses("CREATE FUNCTION f() RETURNS int\nSET search_path = pg_catalog, pg_temp\nSET lock_timeout = '5s'\nAS $$ SELECT 1 $$;"), []);
-  assert.deepEqual(customGucSetClauses("SET LOCAL app.x = 'y';\nSET app.y = 'z';\n-- SET app.z = ''"), []);
+  assert.deepEqual(customGucSetClauses("SET LOCAL app.x = 'y';\nSET app.y =\n 'z';\n-- SET app.z = ''\n/*\nSET app.w = 'v'\n*/"), []);
+  assert.deepEqual(customGucSetClauses("CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM set_config('app.x', '', true); EXECUTE 'SET app.y = 1'; END $$;"), []);
 });
