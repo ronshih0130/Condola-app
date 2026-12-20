@@ -10,7 +10,7 @@ Two modes: (A) Grok Bot agents CEO/PE/QA/R&D on a Linux "box" orchestrating Code
 - Box working repo = `/workspace/condola-i12/.git` (branch master, **NO remote configured**, git user `i12@box`), 48 commits starting "8a68cbe base 8162c67 (tree reconstructed)" on 10/25 22:05. ~17 worktrees: /workspace/condola-esign (esign-p1-noschema 1f87768), condola-idphoto90 (0bd921c), condola-brandv2 (65a676c), condola-errredact (7ea9624), condola-dbb1027 (996feeb), condola-i26 etc.
 - **Production = 5d8b002 (Worker version 65f8d809… @100%) exists only in the box repo; not on Origin.** Origin main object 2bedb89 is not even in the box repo (history reconstructed from tarballs). => Mac cannot see current prod code, open lanes, or unshipped candidates.
 - Many /workspace/condola-pr*/ and condola-prod-*/ dirs are tarball exports (COMMIT file, no .git).
-- CI: `.depot/workflows/ci.yml` (Depot, postgres:16, npm ci, typecheck/lint/unit/rls) in repo but does not report to Origin; QA runs "box CI" (`e2e/results/lanes-1026/ci-lane.sh`, per-lane ci-<sha>.out).
+- CI: `.depot/workflows/ci.yml` (Depot, postgres:17, npm ci, typecheck/lint/unit/rls) in repo but does not report to Origin; QA runs "box CI" (`e2e/results/lanes-1026/ci-lane.sh`, per-lane ci-<sha>.out).
 - Separate GitHub repo `github.com/ronshih0130/condola-backup` (private): nightly encrypted Supabase backup workflow (age keys, R2), plus age-encrypted secret backups (keys/prod-iddoc-20261022.age). Private age keys are offline with Ron.
 
 ## Rules / principles / roadmap

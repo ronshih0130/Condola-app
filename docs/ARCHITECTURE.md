@@ -77,7 +77,7 @@ TODO(owner): locate centralized registry, expiry checks and deployed flag values
 ## Environments, CI and release
 Prod: `condola-prod`, `app.condola.app`, workers.dev off; staging: `condola-staging`, workers.dev on.
 `condola.app` belongs to the separate condola-site Worker.
-Local: Node 20+, PostgreSQL 16; Supabase stub is local-only; never reset hosted databases.
+Local: Node 20+, PostgreSQL 17; Supabase stub is local-only; never reset hosted databases.
 Depot CI: install → typecheck/lint/copy/unit → local schema/seed → function privileges → RLS → Playwright.
 Staging deployment requires passing checks, main push, `STAGING_AUTODEPLOY=true` and deploy credentials.
 Workflow order is build → staging migrations → Worker upload; STAGING's introductory list differs.
