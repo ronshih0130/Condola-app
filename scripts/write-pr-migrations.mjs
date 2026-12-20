@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "Privacy I/K: replaces the private contact audit trigger and MGT-76 phone history reader, adds two private masking/projection helpers, and scrubs historical generic contact and LINE link/channel snapshots under a transactional audit table lock. Preserves masked phone history, event metadata and existing ACLs. Requires Ron exact-SHA GO.",
   },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
