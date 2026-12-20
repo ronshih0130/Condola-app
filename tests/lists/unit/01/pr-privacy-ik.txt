@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/privacy-ik.test.ts

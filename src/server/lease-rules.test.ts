@@ -402,6 +402,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231140000_j32_a1_set_based_full_bill_plan.sql", // MGT-169-AC6 amended / MGT-170
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
+    "20261231181500_privacy_ik_contact_audit.sql", // Privacy I/K: contact-change audit
     "20261231183000_privacy_d_lease_expiry.sql", // Privacy D: contractual lease expiry
     "20261231203000_id_photo_consent_audit.sql", // Legal audit F02/F03
     "20261231204000_privacy_id_retention_clock.sql",
