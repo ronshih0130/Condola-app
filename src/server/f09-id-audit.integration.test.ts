@@ -170,6 +170,11 @@ test("F09 new document changes and access events are minimized; non-ID audit is 
 
 test("F09 purge and deletion minimize historical audit payloads without deleting events", async () => {
   await fixture(async (db, org, contact, doc) => {
+    // F06: an old creation date alone must not expire a fresh revision.
+    const fresh = await db.query(`SELECT app.id_revision_delete_after(d) > timezone('Asia/Taipei', now())::date AS retained
+      FROM identity_documents d WHERE id=$1`, [doc]);
+    assert.equal(fresh.rows[0].retained, true);
+    await db.query("UPDATE identity_documents SET accepted_upload_at=created_at WHERE id=$1", [doc]);
     const receipts = await historicalReceipts(db, org, doc);
     const unrelated = await historicalReceipts(db, randomUUID(), doc);
     // Transactional fixture models a pre-migration row. Only the new INSERT
@@ -197,8 +202,9 @@ test("F09 purge and deletion minimize historical audit payloads without deleting
     await db.query(`INSERT INTO platform_settings(key,value) VALUES ('ID_PURGE_ENABLED','"on"')
       ON CONFLICT (key) DO UPDATE SET value=excluded.value`);
     await asApiRole(db, "service_role");
-    await db.query("SELECT * FROM purge_due_identity_documents(1000)");
+    const batch = await db.query("SELECT 1 FROM purge_due_identity_documents(1000) WHERE document_id=$1", [doc]);
     await db.query("RESET ROLE");
+    assert.equal(batch.rowCount, 1, "the expired F06 revision must reach the F09 purge trigger");
     const purged = await minimalEvents(db, org, doc);
     for (const original of receipts) {
       assert.ok(purged.some(row => row.id === original.id && row.event_type === original.event_type
