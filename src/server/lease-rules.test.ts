@@ -421,6 +421,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231203000_id_photo_consent_audit.sql", // Legal audit F02/F03
     "20261231204000_privacy_id_retention_clock.sql",
     "20261231204500_privacy_e_esign_dispose.sql", // Privacy E: actual tenancy end and evidence disposal
+    "20261231205000_f09_id_audit_minimize.sql", // F09 / privacy v2.1 §4.3.5
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

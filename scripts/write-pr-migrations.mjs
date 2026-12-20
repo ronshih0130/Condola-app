@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231205000_f09_id_audit_minimize.sql": {
+    addOnly: false,
+    reason: "F09 / privacy v2.1 §4.3.5: minimize ID audit inserts and document-specific history on purge or deletion; preserve event rows and non-ID append-only guard. Separate GO for historical cleanup; no migration backfill or flag activation.",
+  },
   "supabase/migrations/20261231204500_privacy_e_esign_dispose.sql": {
     addOnly: false,
     reason: "Privacy E: not add-only because it backfills existing case retention metadata to five years after actual tenancy end (infinity for unconfirmed ends), replaces retention and immutability triggers and existing disposal functions, and changes function EXECUTE privileges. Adds nullable evidence counts to disposal receipts and a service-only aggregate batch function; internal helpers have no API-role EXECUTE. Disposal excludes invitation-linked cases and deletes eligible evidence only on execution behind the existing esign_disposal_enabled flag. No deletion during migration, flag activation or outbound change.",
