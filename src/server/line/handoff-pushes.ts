@@ -41,18 +41,28 @@ export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirme
  * unprocessed row: other kinds are untouched, and a payer with no LINE recipient stays pending
  * with no B-120 Email, reservation or LINE call. Only a row about to be dispatched commits.
  * No expiry run. A provider failure after dispatch still uses the dispatcher's B-120 fallback.
- * Known limit (needs SQL): b120_pending is one ordered page of at most 100 rows with no cursor or
- * kind filter, so 100+ older out-of-scope pending rows hide newer rows of `kinds`.
+ * MED2: discovery rotates through authorized pending rows of the requested kinds using immutable
+ * admission/claim keys. It commits the cursor before inspecting LINE binding and resolving
+ * each recipient within the per-run page bound.
  */
 async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: ReadonlySet<string>) {
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
  const results: { claimId: string; status: string }[] = [];
- if (!readLineConfig(env).platformEnabled) return results;
- const rows = await transaction(null, async c => (await c.query<{ claim_id: string; recipient_id: string }>(
-  "SELECT * FROM app.b120_pending($1,$2,100)", [orgId, envV2])).rows);
+ if (!readLineConfig(env).platformEnabled || kinds.size === 0) return results;
  const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
+ const rows = await transaction(null, async c => {
+  await c.query("SAVEPOINT b120_discovery");
+  try {
+   return (await c.query<{ claim_id: string; recipient_id: string }>(
+    "SELECT * FROM app.b120_pending_line($1,$2,$3,$4)", [orgId, envV2, [...kinds], limit])).rows;
+  } catch (error) {
+   if ((error as { code?: string } | null)?.code !== "55P03") throw error;
+   await c.query("ROLLBACK TO SAVEPOINT b120_discovery");
+   console.warn("b120_discovery_lock_timeout skipped_orgs=1");
+   return [];
+  }
+ });
  for (const row of rows) {
-  if (results.filter(r => r.status !== "not_in_scope").length >= limit) break;
   try {
    const decided = await transaction(null, async c => {
     await c.query("SAVEPOINT b137_p01");
@@ -79,7 +89,6 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
    results.push({ claimId: row.claim_id, status: outcome.status });
   } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
  }
- if (rows.length === 100 && results.every(r => r.status === "not_in_scope")) console.error("b137_handoff_page_out_of_scope");
  return results;
 }
 
