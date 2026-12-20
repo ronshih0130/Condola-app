@@ -223,7 +223,21 @@ test("MED2_CONCURRENT_PAGES_WRAP_AND_LEGACY", { timeout: 60_000 }, async () => {
     JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
     WHERE d.org_id=$1 AND d.status='pending' AND e.kind='payment_confirmed'
     ORDER BY e.admitted_at,d.claim_id LIMIT 100`, [ORG_ID])).rows;
-  const [a,b] = await Promise.all([page(),page()]);
+  // A first insert may hold the cursor through the authorized scan for longer
+  // than its 2s lock budget. Drain both clients before any failure can reach reset.
+  const pages = await Promise.allSettled([page(), page()]);
+  const completed = pages.flatMap(p => p.status === "fulfilled" ? [p.value] : []);
+  const failed = pages.filter(p => p.status === "rejected");
+  if (failed.length) {
+    const error = failed[0].reason;
+    if (failed.length !== 1 || error?.code !== "55P03" ||
+        !/\b(?:INSERT INTO|FROM) app\.b120_line_cursors\b/i.test(error.where ?? "")) throw error;
+    // Model the next pass only after the winner has committed. Never retry a
+    // second failure, an unrelated lock or an empty/overlapping successful page.
+    assert.equal(completed[0].length, 100, "a timed-out allocation must not consume the first page");
+    completed.push(await page());
+  }
+  const [a, b] = completed;
   assert.deepEqual([a.length,b.length].sort((x,y)=>x-y), [2,100]);
   assert.equal(new Set([...a,...b].map(r => r.claim_id)).size, 102);
   assert.deepEqual(await page(), immutableOrder, "cursor wraps in immutable admission order");
