@@ -7,6 +7,7 @@ import { sqlStateForLog } from "./errors";
 import { USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import type { PayeeAccount, TenantPayeeView } from "./payee-rules";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const number = "0000012345";
@@ -24,11 +25,15 @@ async function assertBankAudit(q: (sql: string, args?: unknown[]) => Promise<Que
   assert.ok(!("holder_name" in rows[0]));
 }
 
+type Direct = { status: string; account?: PayeeAccount | null };
+type Wrapped = { ok: boolean; data: TenantPayeeView | null };
+type Access = { attempt_id: string; bank_account_id: string | null; outcome: string };
+
 async function fixture(run: (f: {
   org: string; lease: string; account: string;
-  direct: (target?: string, asOrg?: string) => Promise<any>;
-  wrapped: (attempt: string, target?: string) => Promise<any>;
-  logs: () => Promise<any[]>;
+  direct: (target?: string, asOrg?: string) => Promise<Direct>;
+  wrapped: (attempt: string, target?: string) => Promise<Wrapped>;
+  logs: () => Promise<Access[]>;
   q: (sql: string, args?: unknown[]) => Promise<QueryResult>;
 }) => Promise<void>) {
   // Service calls own their transactions, so each fixture needs its own clone.
@@ -52,15 +57,15 @@ async function fixture(run: (f: {
       await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text),'expires_at','2027-02-01T07:59:59Z')) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, org]);
     }
     await q("COMMIT");
-    async function invoke(sql: string, args: unknown[], pin: string) {
+    async function invoke<T>(sql: string, args: unknown[], pin: string) {
       return svcOn(db, USERS.tenant, async client => {
         await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [pin]);
-        return (await client.query(sql, args)).rows[0].result;
+        return (await client.query<{ result: T }>(sql, args)).rows[0].result;
       });
     }
-    const direct = (target: string = lease, asOrg: string = org) => invoke(
+    const direct = (target: string = lease, asOrg: string = org) => invoke<Direct>(
       "SELECT app.m176_gateway($1,$1,'live',$2,'tenant','tenant','',$3,'{}') result", [asOrg, session, target], asOrg);
-    const wrapped = (attempt: string, target: string = lease) => invoke(
+    const wrapped = (attempt: string, target: string = lease) => invoke<Wrapped>(
       "SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') result", [session, USERS.tenant, org, attempt, target], org);
     const logs = async () => (await q("SELECT attempt_id,actor_id,org_id,environment,actor_role,target_id,bank_account_id,account_last5,outcome,reason FROM app.payee_access_log WHERE org_id=$1 ORDER BY id", [org])).rows;
     await run({ org, lease, account, direct, wrapped, logs, q });
@@ -76,13 +81,15 @@ test("J2 direct full account disclosure adds exactly one access event", async ()
   assert.ok(result.account?.account_number === number, "expected synthetic full account");
   const rows = await f.logs();
   assert.equal(rows.length - before, 1, "J2 direct full account disclosure adds exactly one access event");
-  assert.deepEqual(rows.at(-1), {
-    attempt_id: rows.at(-1).attempt_id, actor_id: USERS.tenant, org_id: f.org, environment: "live",
+  const event = rows.at(-1);
+  assert.ok(event?.attempt_id, "J2 generated a direct attempt ID");
+  assert.deepEqual(event, {
+    attempt_id: event.attempt_id, actor_id: USERS.tenant, org_id: f.org, environment: "live",
     actor_role: "tenant", target_id: f.lease, bank_account_id: f.account, account_last5: "12345",
     outcome: "allowed", reason: "ok",
   });
   assert.ok(!JSON.stringify(rows).includes(number), "audit omits full number");
-  await assertBankAudit(f.q, rows.at(-1).attempt_id);
+  await assertBankAudit(f.q, event.attempt_id);
 }));
 
 test("J2 wrapped full account preserves attempt and logs once", async () => fixture(async f => {
