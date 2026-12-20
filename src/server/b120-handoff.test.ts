@@ -10,7 +10,7 @@ import { NotificationListV3 } from "../components/v3/notifications/notifications
 import { sessionLanding } from "./b064-notification-landing";
 import type { CenterOpened } from "./notification-center";
 import type { Session } from "./types";
-import { handoffContent, handoffLiffUrl, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { handoffContent, handoffLiffUrl, handoffLineText, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
 import { handoffReturnPath } from "./line/handoff-return";
 import { returnPath } from "./line/login-token";
 import { createCapturedLineTransport } from "./line/transport";
@@ -22,6 +22,37 @@ const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", con
  notificationId: id, channelId: null, linkId: null, liffId: null, email: "synthetic@example.invalid", locale: "zh-TW",
  name: "測試收件人", company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
+
+// TEN-53-AC7 / PLT-55-AC1: the visit migration runs after payment results and replaces whole functions.
+test("B-137 visit handoff keeps payment results alongside tenant visit questions", () => {
+ const payment = readFileSync("supabase/migrations/20261231200000_payment_rejected_line.sql", "utf8");
+ const visit = readFileSync("supabase/migrations/20261231202000_b120_visit_handoff.sql", "utf8");
+ function kinds(source: string) {
+  const check = source.match(/ADD CONSTRAINT b120_handoff_events_kind_check\b[^;]+/i);
+  assert.ok(check);
+  return new Set([...check[0].matchAll(/'(\w+)'/g)].map(m => m[1]));
+ }
+ assert.deepEqual(kinds(visit), new Set([...kinds(payment), "visit_proposed"]));
+ function body(name: string) {
+  const definition = visit.split("CREATE OR REPLACE FUNCTION app.b120_" + name + "(")[1];
+  assert.ok(definition, name);
+  return definition.split("END $$;")[0];
+ }
+ const emit = body("emit");
+ assert.match(emit, /WHEN s\.status='rejected' THEN 'payment_rejected' ELSE 'payment_confirmed'/);
+ assert.match(emit, /WHEN k IN \([^)]*'payment_rejected'[^)]*\) THEN 'handoff_result'/);
+ assert.match(emit, /k:='visit_proposed'/);
+ for (const name of ["recipient_current", "deliverable", "context"]) {
+  const fn = body(name);
+  for (const kind of ["payment_confirmed", "payment_rejected", "visit_proposed"])
+   assert.ok(fn.includes("e.kind='" + kind + "' THEN"), name + " missing " + kind);
+ }
+ const english = body("deliverable").split("locale IS NOT DISTINCT FROM 'en'")[1]?.split("THEN RETURN false")[0];
+ assert.ok(english);
+ assert.match(english, /r\.persona='tenant' AND e\.kind IN \('payment_confirmed','payment_rejected'\)/);
+ assert.match(english, /e\.kind IN \('visit_proposed','dispatch_assigned','vendor_time_confirmed'\)/);
+ assert.match(body("context"), /IF locale IS DISTINCT FROM 'zh-TW' THEN email:=NULL/);
+});
 
 // The original 20261124 body kept the v3 rollout gate; B120-F1 (20261229090000_b120_f1_bell_center.sql)
 // supersedes it so the bell follows notification_center_v2 only (see b120-f1-bell-center.integration.test.ts).
@@ -53,6 +84,28 @@ test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail 
  for (const kind of Object.keys(b120Copy)) assert.equal(renderB120Copy(kind, "en", {}), null);
  assert.equal(renderB120Copy("handover_published", "zh-TW", { company: "x" }), null);
  assert.equal(renderB120Copy("tenant_joined", "zh-TW", { tenant: "x\nextra" }), null);
+});
+
+test("PLT-55 AC3: EN LINE handoff button is Open Condola on line 2", () => {
+ const url = "https://example.invalid/t/repairs";
+ assert.equal(handoffLineText("Example sentence.", "en", url).split("\n")[1], "Open Condola");
+ assert.equal(handoffLineText("測試句子。", "zh-TW", url).split("\n")[1], "開啟租多啦");
+});
+
+// Hub #509, Design 2026-12-19: proposed EN repair handoff sentences.
+for (const [kind, persona, destination, sentence] of [
+ ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on 2026-12-20 at 14:00 to handle "Leaking tap". Please confirm whether that works for you.`],
+ ["dispatch_assigned", "vendor", "/v/synthetic", "Example Co has assigned you a repair job: Oak House · Leaking tap."],
+ ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
+] as const) test(`PLT-55 AC3: ${kind} full EN LINE text`, () => {
+ const content = handoffContent({ ...ctx, kind, persona, destination, locale: "en", company: "Example Co",
+  vars: { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Leaking tap" } });
+ assert.ok(content);
+ const url = `https://example.invalid${destination}`;
+ assert.equal(handoffLineText(content.text, "en", url), `${sentence}\nOpen Condola\n${url}`);
+});
+test("PLT-55 AC3: handover without EN still fails closed", () => {
+ assert.equal(handoffContent({ ...ctx, locale: "en" }), null);
 });
 
 test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect forgery denied", () => {

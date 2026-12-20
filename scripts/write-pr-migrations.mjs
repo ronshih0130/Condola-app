@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231202000_b120_visit_handoff.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC1: admit tenant visit questions to existing B-120 handoff delivery.",
+  },
   "supabase/migrations/20261231201000_b062_owner_payment_records.sql": {
     addOnly: true,
     reason: "OWN-38-AC7 scoped read-only confirmation history gateway.",

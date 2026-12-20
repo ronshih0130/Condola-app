@@ -238,7 +238,9 @@ test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", { timeout: 60_000 }, async () => {
     await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG2_ID,key]);
   }
   await backlog("payment_confirmed", 1, ORG2_ID);
-  const lockedPage = await page();
+  // MED2 keys cursors by (org_id, allowed_kinds, env_v2). Lock the runner's full scope
+  // even though this fixture has only a payment_confirmed event.
+  const lockedPage = await page([...P01_HANDOFF_KINDS]);
   assert.equal(lockedPage.length, 1);
   const before = await handoffRows("payment_confirmed");
   const blocker = new Client({ connectionString: process.env.DATABASE_URL });
@@ -247,6 +249,8 @@ test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", { timeout: 60_000 }, async () => {
     await blocker.query("BEGIN");
     const locked = await blocker.query("SELECT * FROM app.b120_line_cursors WHERE org_id=$1 FOR UPDATE", [ORG_ID]);
     assert.equal(locked.rowCount, 1);
+    assert.deepEqual(new Set(locked.rows[0].allowed_kinds), P01_HANDOFF_KINDS);
+    assert.equal(locked.rows[0].env_v2, v3Env.BRAND_V2 === "true");
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: v3Env, transport, resolver: async () => null, origin });
     assert.deepEqual(result.runners.find(r => r.runner === "handoff"), {
@@ -293,15 +297,19 @@ test("MED2_AUTHORIZATION_REVOKED_AFTER_DISCOVERY", { timeout: 60_000 }, async ()
     resolveRecipient: async () => {
       // Context holds SHARE locks on platform_settings and the org until this callback
       // returns. Revoking the existing preference avoids those locks and commits
-      // before the separate dispatch transaction rechecks b120_authorized.
+      // before dispatch checks the PLT-55 preference gate ahead of b120_authorized.
       const updated = await db.query(`UPDATE app.b120_handoff_preferences SET handoff_result=false
         WHERE org_id=$1 AND persona='tenant' AND contact_id=$2 AND handoff_result`, [ORG_ID,rent.contact]);
       revoked = updated.rowCount === 1;
       return target;
     } });
   assert.ok(revoked, "resolver reached and authorization revoked before dispatch");
-  assert.deepEqual(results, [{ claimId: delivery.claim_id, status: "skipped" }]);
+  assert.deepEqual(results, [{ claimId: delivery.claim_id, status: "suppressed" }]);
   assert.equal(transport.calls.length, 0);
+  const [stored] = await handoffRows("payment_confirmed");
+  assert.equal(stored.claim_id, delivery.claim_id);
+  assert.equal(stored.status, "suppressed");
+  assert.equal(stored.reason, "suppressed_by_preference");
 });
 
 test("MED2_UNKNOWN_AND_REPLAY", { timeout: 60_000 }, async () => {

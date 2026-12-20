@@ -194,12 +194,11 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 //           and the ACL including grant options (r3 finding 2; r4 added support and grant option).
 // S4a Spec-Change: S4-DESIGN-r3 / S4A-AMENDMENTS; body md5 a63cb3b96118eb38c4b64bd3a21de396; context/ACL unchanged.
 const CLASSIFIED: Record<string, Entry> = {
-  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  // Spec-Change: PLT-55 exact-contact preferences plus Ron 2026-12-13 payment results together (hub #461)
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "96c999675deb9238a274603868bbecb2" }, // Prior switch-gates fingerprint: 035cdb44ede90eed7ac22956b8a33263.
-  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  // Spec-Change: Ron 2026-12-13 payment results together (hub #461)
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "4c64e85419d33633dc1b601cabbceb7a" }, // Prior RM-REOPEN fingerprint: 4c735755cf342b6f48c40f213a9fdc96.
+  // Spec-Change: 07-brand/brand-3.0-1113/stories.md PLT-55-AC1 (TEN-53 results and TEN-56 visit questions).
+  // B-120 recipient snapshot/preference reads. Effective permission and pause still come from b120_staff.
+  // The one 'active' literal checks current_lease.status for the reporting tenant.
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "ea36b56de71e6d8ffa129c6bb6a55b7d" },
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "750c83d147c5d61dab9add8019bb32c0" },
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate
