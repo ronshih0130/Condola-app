@@ -5,7 +5,7 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $
 DECLARE r app.b120_handoff_recipients;e app.b120_handoff_events;s record;
  locale text;email text;company text;required text[]:='{}';channel uuid;
 BEGIN
- IF NOT app.b120_authorized(p_org,p_recipient,p_env_v2) THEN RETURN false; END IF;
+ IF app.b120_authorized(p_org,p_recipient,p_env_v2) IS NOT TRUE THEN RETURN false; END IF;
  IF NOT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.recipient_id=p_recipient
   AND d.status IN ('pending','email','sent')) THEN RETURN false; END IF;
  SELECT * INTO r FROM app.b120_handoff_recipients WHERE org_id=p_org AND id=p_recipient;
@@ -17,7 +17,10 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
- IF locale IS DISTINCT FROM 'zh-TW' THEN RETURN false; END IF;
+ -- EN LINE copy covers tenant payment results and the three repair handoffs (hub #509).
+ IF locale IS DISTINCT FROM 'zh-TW' AND NOT (locale IS NOT DISTINCT FROM 'en'
+  AND ((r.persona='tenant' AND e.kind IN ('payment_confirmed','payment_rejected'))
+   OR e.kind IN ('visit_proposed','dispatch_assigned','vendor_time_confirmed'))) THEN RETURN false; END IF;
  IF e.kind='payment_confirmed' THEN
   SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
    count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
@@ -27,6 +30,17 @@ BEGIN
   IF NOT FOUND OR s.currency<>'TWD' OR s.period_start IS NULL OR s.months<>1
    OR s.amount_minor::text !~ '^[0-9]{1,20}$' THEN RETURN false; END IF;
   required:=ARRAY[company];
+ ELSIF e.kind='payment_rejected' THEN
+  SELECT i.period_start INTO s FROM public.payments p
+  JOIN public.invoices i ON i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id AND i.lease_id=p.lease_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected';
+  IF NOT FOUND OR s.period_start IS NULL THEN RETURN false; END IF;
+  required:=ARRAY[company];
+ ELSIF e.kind='visit_proposed' THEN
+  SELECT ARRAY[company,to_char(a.proposed_start AT TIME ZONE p.timezone,'YYYY-MM-DD'),
+   to_char(a.proposed_start AT TIME ZONE p.timezone,'HH24:MI'),coalesce(t.repair_category,t.category::text)] INTO required
+  FROM app.b013_repair_appointments a JOIN public.maintenance_tickets t ON t.org_id=a.org_id AND t.id=a.ticket_id
+  JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id WHERE a.org_id=p_org AND a.id=e.source_id;
  ELSIF e.kind='handover_published' THEN
   SELECT h.phase INTO s FROM app.handover_versions v JOIN app.handover_records h ON h.org_id=v.org_id AND h.id=v.record_id WHERE v.org_id=p_org AND v.id=e.source_id;
   IF NOT FOUND OR s.phase NOT IN ('move_in','move_out') THEN RETURN false; END IF;
@@ -89,10 +103,10 @@ BEGIN
  END IF;
  -- Same required-value/control-character rule as renderB120Copy; no guessed copy.
  IF required IS NULL OR EXISTS(SELECT 1 FROM unnest(required) v WHERE nullif(v,'') IS NULL OR v ~ '[\x01-\x1f]') THEN RETURN false; END IF;
- IF email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
+ IF locale='zh-TW' AND email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
  IF r.persona='staff' OR NOT app.b033_push_enabled(p_org) OR NOT app.b033_portal_enabled(p_org,r.persona)
-  OR (e.kind='payment_confirmed' AND NOT app.b120_flag(p_org,'line_rent_push'))
-  OR (e.kind IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded') AND NOT app.b120_flag(p_org,'line_repair_push'))
+  OR (e.kind IN ('payment_confirmed','payment_rejected') AND NOT app.b120_flag(p_org,'line_rent_push'))
+  OR (e.kind IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded','visit_proposed') AND NOT app.b120_flag(p_org,'line_repair_push'))
   OR (r.persona='vendor' AND NOT app.b120_flag(p_org,'line_dispatch_push')) THEN RETURN false; END IF;
  channel:=app.b033_selected_channel(p_org);
  RETURN EXISTS(SELECT 1 FROM public.line_account_links al JOIN public.line_channels ch ON ch.id=al.line_channel_id
@@ -107,8 +121,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE r app.b120_handoff_recipients;e app.b120_handoff_events;d app.b120_handoff_deliveries;
  s record;company text;locale text;email text;vars jsonb:='{}';dest text;channel uuid;link uuid;liff text;n uuid;
 BEGIN
- IF NOT app.b120_authorized(p_org,p_recipient,p_env_v2) THEN RETURN NULL; END IF;
- IF NOT app.b120_deliverable(p_org,p_recipient,p_env_v2) THEN
+ IF app.b120_authorized(p_org,p_recipient,p_env_v2) IS NOT TRUE THEN RETURN NULL; END IF;
+ IF app.b120_deliverable(p_org,p_recipient,p_env_v2) IS NOT TRUE THEN
   PERFORM app.b120_withhold(p_org,p_recipient,p_env_v2);RETURN NULL;
  END IF;
  SELECT * INTO r FROM app.b120_handoff_recipients WHERE org_id=p_org AND id=p_recipient;
@@ -123,6 +137,8 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
+ -- CoS 2026-12-19: v1 handoff Email copy is zh-TW only, including LINE fallback and claim-time context.
+ IF locale IS DISTINCT FROM 'zh-TW' THEN email:=NULL; END IF;
  IF e.kind='payment_confirmed' THEN
   -- Bill period, not the date the tenant happened to pay. A multi-month allocation
   -- cannot truthfully use this singular-month approved sentence and stays unsent.
@@ -134,6 +150,19 @@ BEGIN
   GROUP BY p.id,p.amount_minor,p.currency;
   vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text,'amount_minor',s.amount_minor::text);
   dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
+ ELSIF e.kind='payment_rejected' THEN
+  SELECT i.period_start INTO s FROM public.payments p
+  JOIN public.invoices i ON i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id AND i.lease_id=p.lease_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected';
+  IF NOT FOUND OR s.period_start IS NULL THEN RETURN NULL; END IF;
+  vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text);
+  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
+ ELSIF e.kind='visit_proposed' THEN
+  SELECT jsonb_build_object('date',to_char(a.proposed_start AT TIME ZONE p.timezone,'YYYY-MM-DD'),
+   'time',to_char(a.proposed_start AT TIME ZONE p.timezone,'HH24:MI'),'repair_category',coalesce(t.repair_category,t.category::text)) INTO vars
+  FROM app.b013_repair_appointments a JOIN public.maintenance_tickets t ON t.org_id=a.org_id AND t.id=a.ticket_id
+  JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id WHERE a.org_id=p_org AND a.id=e.source_id;
+  dest:='/t/repair?id='||e.ticket_id;
  ELSIF e.kind='handover_published' THEN
   SELECT h.phase INTO s FROM app.handover_versions v JOIN app.handover_records h ON h.org_id=v.org_id AND h.id=v.record_id WHERE v.org_id=p_org AND v.id=e.source_id;
   vars:=jsonb_build_object('phase',s.phase);
@@ -199,8 +228,8 @@ BEGIN
   UPDATE app.b120_handoff_deliveries SET notification_id=n WHERE claim_id=d.claim_id;
  END IF;
  IF r.persona<>'staff' AND app.b033_push_enabled(p_org) AND app.b033_portal_enabled(p_org,r.persona)
- AND (e.kind<>'payment_confirmed' OR app.b120_flag(p_org,'line_rent_push'))
- AND (e.kind NOT IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded') OR app.b120_flag(p_org,'line_repair_push'))
+ AND (e.kind NOT IN ('payment_confirmed','payment_rejected') OR app.b120_flag(p_org,'line_rent_push'))
+ AND (e.kind NOT IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded','visit_proposed') OR app.b120_flag(p_org,'line_repair_push'))
  AND (r.persona<>'vendor' OR app.b120_flag(p_org,'line_dispatch_push')) THEN
   channel:=app.b033_selected_channel(p_org);
   SELECT al.id INTO link FROM public.line_account_links al WHERE al.org_id=p_org AND al.contact_id=r.contact_id
