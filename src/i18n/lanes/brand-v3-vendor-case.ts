@@ -10,6 +10,8 @@ const copy = {
     leadAccept: "{company}已將此案派給你，下一步：決定是否接單。",
     badgeAccept: "待接單",
     status: "狀態",
+    // VEN-01 / J5.2: existing i_vlink_issue wording.
+    workDescription: "工作說明",
     dueLabel: "約定完工日",
     duePreset: "管理員已填寫約定完工日，接單時看得到、不會被清掉。",
     dueHelp: "超過此日期仍未完工，管理方會看到逾期。未填寫也可以接單。",
@@ -47,6 +49,7 @@ const copy = {
     leadAccept: "{company} sent you this work order. Next: decide whether to take it.",
     badgeAccept: "Waiting for you to accept",
     status: "Status",
+    workDescription: "Work description",
     dueLabel: "Agreed completion date",
     duePreset: "The company admin set an agreed completion date. You can see it when you accept, and it will not be cleared.",
     dueHelp: "If the work order is not finished by this date, the property management company will see it as overdue. You can accept without a date.",
