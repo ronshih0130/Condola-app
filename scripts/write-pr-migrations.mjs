@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231195000_property_address_display_backfill.sql": {
+    addOnly: false,
+    reason: "Backfills missing cached property address lines from existing structured address parts; retains normal audit and address-key synchronization triggers.",
+  },
   "supabase/migrations/20261231189000_b136_status_suppressed.sql": {
     addOnly: false,
     reason: "PLT-55-AC11: dated B136 status reports durable preference suppression; existing overload ACL and owner preserved.",
