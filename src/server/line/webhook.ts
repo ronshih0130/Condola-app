@@ -1,5 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { svc } from "../db";
+import { providerUserHash } from "./identity-hash";
+import { rememberVerifiedRecipientOn } from "./recipient";
+export { providerUserHash } from "./identity-hash";
 import { readLineConfig, type LineEnv } from "./config";
 import type { LineMessage, LineTransport } from "./transport";
 
@@ -9,9 +12,6 @@ export function verifyLineSignature(raw: Uint8Array, signature: string | null, s
   const valid = typeof signature === "string" && /^[A-Za-z0-9+/]{43}=$/.test(signature);
   const supplied = valid ? Buffer.from(signature, "base64") : Buffer.alloc(32);
   return timingSafeEqual(expected, supplied) && valid && supplied.toString("base64") === signature;
-}
-export function providerUserHash(providerId: string, userId: string, pepper: string): string {
-  return createHmac("sha256", pepper).update(JSON.stringify([providerId, userId])).digest("hex");
 }
 // destination is the OA bot user id, not messaging_channel_id or oa_basic_id.
 export type WebhookSecrets = { secret: string; identityPepper: string; destination: string };
@@ -66,12 +66,27 @@ export function createWebhookPost(deps: {
       const applied = await svc(null, async c => {
         if ((await c.query("SELECT app.b033_selected_channel($1) AS id", [org])).rows[0].id !== channel) return null;
         const fresh: Event[] = [];
-        for (const e of events) {
-          const hash = e.source?.userId ? providerUserHash(context.line_provider_id, e.source.userId, secrets.identityPepper) : null;
-          const friend = e.type === "follow" ? true : e.type === "unfollow" ? false : null;
+        const hashedEvents = events.map(e => ({
+          e, hash: e.source?.userId ? providerUserHash(context.line_provider_id, e.source.userId, secrets.identityPepper) : null,
+        }));
+        // Acquire distinct owner locks in canonical hash order, then preserve event order.
+        const hashes = [...new Set(hashedEvents.flatMap(({ hash }) => hash ? [hash] : []))].sort();
+        for (const hash of hashes) await c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
+        for (const { e, hash } of hashedEvents) {
+          // LINE normally reports blocking as unfollow. Treat an explicit block identically.
+          const eventType = e.type === "block" ? "unfollow" : e.type;
+          const friend = eventType === "follow" ? true : eventType === "unfollow" ? false : null;
           const r = await c.query("SELECT app.b033_webhook_record($1,$2,$3,$4,$5,$6) AS applied",
-            [channel, e.webhookEventId, e.type, new Date(e.timestamp), hash, friend]);
-          if (r.rows[0].applied) fresh.push(e);
+            [channel, e.webhookEventId, eventType, new Date(e.timestamp), hash, friend]);
+          if (r.rows[0].applied) {
+            if (friend !== false && e.source?.userId) {
+              await rememberVerifiedRecipientOn(c, {
+                orgId: org, channelId: channel, providerId: context.line_provider_id,
+                subject: e.source.userId, identityPepper: secrets.identityPepper, eventAt: new Date(e.timestamp),
+              });
+            }
+            fresh.push(e);
+          }
         }
         return fresh;
       });

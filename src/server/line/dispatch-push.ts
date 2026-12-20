@@ -124,6 +124,8 @@ const closeStaleSql = "SELECT app.b039_dispatch_close_stale($1,$2) AS state";
 export async function runVendorDispatchPushes(orgId: string, deps: {
   transport: Pick<LineTransport, "push">; origin: string; resolveRecipient: DispatchRecipientResolver;
   env?: LineEnv; limit?: number; timeoutMs?: number;
+  /** B-137 (runLinePushes only): no resolvable recipient backs the event off without the dispatcher or a fallback row. */
+  skipWithoutRecipient?: boolean;
 }): Promise<DispatchResult[]> {
   const env = deps.env ?? process.env;
   if (!readLineConfig(env).platformEnabled) return [];
@@ -184,6 +186,10 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
         result(outcome, await closedReason(e)); continue;
       }
       const recipient = target.link ? await deps.resolveRecipient({ orgId, channelId: target.channel, linkId: target.link }).catch(() => null) : null;
+      if (!recipient?.to && deps.skipWithoutRecipient) {
+        await svc(null, c => c.query("SELECT app.b039_dispatch_backoff($1,$2)", [e.notification_id, e.claim_id]));
+        result("no_recipient"); continue;
+      }
       const link = target.secret ? target.entry?.mode === "unified"
         ? target.entry.liffId ? buildLiffUrl({ liffId: target.entry.liffId, orgId, portal: "vendor", next: `/v/${target.secret}` }) : null
         : vendorJobUrl(deps.origin, target.secret) : null;
