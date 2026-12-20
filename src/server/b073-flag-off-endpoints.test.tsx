@@ -3260,6 +3260,7 @@ test("B062 O-PAY actions: OFF and lookup failure refuse before input or any busi
       "./consent-gate":{requireCurrentConsent:async()=>{calls.push("consent");}},
       "./session":{getSession:async()=>{calls.push("session");return {orgId:ORG,userId:UNIT,kind:"owner",role:null};}},
       "./b017-custom-role-governance":{guardEffectiveSession:()=>assert.fail("guard before item flag")},
+      "./brand-v3":{brandV3EnabledForOrg:()=>assert.fail("brand read while item OFF")},
       "./b062-owner-payment-context":{
         ownerPaymentsEnabled:async()=>{calls.push("flag");if(enabled==="error")throw new Error("lookup");return enabled;},
         isOwnerPaymentPersona:()=>assert.fail("persona before item flag"),

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231201000_b062_owner_payment_records.sql": {
+    addOnly: true,
+    reason: "OWN-38-AC7 scoped read-only confirmation history gateway.",
+  },
   "supabase/migrations/20261231200000_payment_rejected_line.sql": {
     addOnly: false,
     reason: "TEN-53 / PLT-55: extends existing B120 result delivery and kind constraint for staff rejection; no flag activation or backfill.",

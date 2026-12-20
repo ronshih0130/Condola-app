@@ -2,7 +2,21 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TenantPayV3 } from "../components/v3/tenant/pay";
+import { brandV3TenantHomeCopy } from "../i18n/lanes/brand-v3-tenant-home";
+import { tenantPayView } from "./b090-tenant-pay";
+import { changeTenantReport } from "./b117-report-change";
+import * as paymentContext from "./b062-owner-payment-context";
+import * as payments from "./b062-owner-payments";
+import * as governance from "./b017-custom-role-governance";
+import * as brand from "./brand-v3";
+import { asApiRole } from "./esign/line-source-guard.test";
+import { decideOwnerPayment, ownerPendingPayments, ownerPaymentRecords } from "./b062-owner-payments";
 import { confirmPayment, dbCodeOf, rejectPayment } from "./domain";
 import { isOwnerPaymentPersona, lockOwnerDecision, ownerPaymentsEnabled } from "./b062-owner-payment-context";
 import { tx } from "./db";
@@ -73,14 +87,15 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
   const reject=(id:string)=>decideOwnerPayment(owner.session,"reject",{paymentId:id,reason:"  Synthetic correction  "});
   const source=async(id:string)=>(await q("SELECT kind,source,actor_id::text FROM app.b010_source_events WHERE payment_id=$1",[id])).rows;
 
-  await t.test("collecting owner confirms exactly the preview, only payer gets result, duplicate has no financial writes",async()=>{
+  await t.test("OWN-38-AC1 OWN-38-AC2 OWN-38-AC3 OWN-38-AC5 OWN-38-AC6 OWN-38-AC7 link → report → confirm, duplicate has no financial writes",async()=>{
     const f=await fixture();
     assert.deepEqual(await ownerPendingPayments(owner.session),{state:"ready",rows:[]},"unpaid bills without reports create no rows");
     const id=await f.report();
     const listed=await ownerPendingPayments(owner.session);
     assert.equal(listed.state,"ready");
     if(listed.state==="ready") assert.deepEqual(listed.rows.map(r=>r.id),[id],"one row for the report, not one per bill");
-    const p=await preview(id);
+    const link = new URL("/o?payment=" + id, "https://example.invalid");
+    const p=await preview(link.searchParams.get("payment")!);
     assert.deepEqual(p.plan.map(a=>[a.invoiceId,a.amountMinor,a.remainingMinor]),[[f.first,"1500000","0"],[f.second,"500000","1000000"]]);
     assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:p.version}),{ok:true});
     assert.equal(await status(id),"confirmed");
@@ -94,8 +109,31 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.ok((await centerSessionItems(payer)).items.some(i=>i.recipient_id===recipients[0].id));
     assert.ok(!(await centerSessionItems(coTenant)).items.some(i=>i.recipient_id===recipients[0].id));
     assert.deepEqual(await ownerPendingPayments(owner.session),{state:"ready",rows:[]});
+    const records = await ownerPaymentRecords(owner.session);
+    assert.ok(records?.some(row => row.id === id));
+    assert.ok(!(await ownerPaymentRecords(other.session))?.some(row => row.id === id));
     assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:p.version}),{ok:false,reason:"duplicate"});
     assert.deepEqual(await allocations(id),p.plan.map(a=>({invoice_id:a.invoiceId,amount_minor:a.amountMinor})));
+  });
+
+  await t.test("OWN-38-AC6 tenant RT-PAY renders paid after owner confirms", async () => {
+    await setOwnerPaymentFlags(db,true,["tenant_payment_history"]);
+    const f = await fixture(), id = await f.report(3000000);
+    const p = await preview(id);
+    assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:p.version}),{ok:true});
+    const view = await tenantPayView({...payer,leaseId:f.lease},f.lease);
+    assert.ok(view.state === "ready");
+    assert.equal(view.pay.badge.kind,"paid");
+    const html = renderToStaticMarkup(React.createElement(TenantPayV3,{
+      view,locale:"zh-TW",place:"Synthetic OWN-38",company:"Synthetic",brand:"v3"
+    }));
+    // Spec-Change: OWN-38-AC6 — RT-PAY paid markup on main (644d7521)
+    assert.ok(view.pay.headline.kind === "paid");
+    const copy = brandV3TenantHomeCopy("zh-TW");
+    const paidLead = copy.paid.replace("{month}", copy.month(view.pay.headline.month));
+    assert.match(html, /<section[^>]*data-testid="tenant-pay-v3"[^>]*data-headline="paid"[^>]*>/);
+    assert.ok(html.includes(`<h1 class="t-pay-lead">${paidLead}</h1>`), "RT-PAY displays the paid lead sentence");
+    assert.doesNotMatch(html,/data-testid="tenant-pay-report"/);
   });
 
   let rejectedId:string,rejectedLease:string;
@@ -118,6 +156,44 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.ok((await centerSessionItems(payer)).items.some(i=>i.recipient_id===recipient[0].id));
     assert.ok(!(await centerSessionItems(coTenant)).items.some(i=>i.recipient_id===recipient[0].id));
     assert.deepEqual(await reject(rejectedId),{ok:false,reason:"changed"});
+  });
+
+  await t.test("OWN-38-AC9 stale rejection witness after tenant edits report", async () => {
+    await setOwnerPaymentFlags(db,true,["tenant_report_edit"]);
+    const f = await fixture(), id = await f.report(500000);
+    const opened = await ownerPendingPayments(owner.session,id);
+    assert.ok(opened.state === "ready" && opened.rows.length === 1);
+    const witness = opened.rows[0].rejectionVersion;
+    const edited = await changeTenantReport({...payer,leaseId:f.lease}, {
+      kind:"edit",paymentId:id,requestId:randomUUID(),amountMajor:4000,
+      paidOn:(await q("SELECT current_date::text AS day")).rows[0].day,last5:"54321"
+    });
+    assert.ok(edited.state === "changed" && edited.newPaymentId);
+    const successor = edited.newPaymentId;
+    // B-117 replaces the row. Exercise both the original stale ID and the
+    // submitted successor paired with the old witness, which isolates the
+    // witness check from the terminal-status check.
+    const code = ts.transpileModule(readFileSync("src/server/b062-owner-payment-actions.ts","utf8"), {
+      compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+    }).outputText;
+    const actions: Record<string,unknown> = {};
+    const mocks: Record<string,unknown> = {
+      "./session": {getSession:async()=>owner.session},
+      "./consent-gate": {requireCurrentConsent:async()=>{}},
+      "./b017-custom-role-governance":governance, "./brand-v3":brand,
+      "./b062-owner-payment-context":paymentContext, "./b062-owner-payments":payments,
+    };
+    const requireHere = createRequire(import.meta.url);
+    new Function("require","exports",code)((name:string)=>mocks[name] ?? requireHere(name),actions);
+    const rejectAction = actions.ownerRejectPaymentAction as (body:unknown)=>Promise<payments.OwnerPaymentResult>;
+    for (const paymentId of [id,successor]) {
+      assert.deepEqual(await rejectAction({paymentId,reason:"Synthetic correction",rejectionVersion:witness}),{ok:false,reason:"changed"});
+    }
+    assert.equal(await status(id),"replaced");
+    assert.equal(await status(successor),"submitted");
+    assert.equal((await q("SELECT 1 FROM app.b062_rejection_actors WHERE payment_id=ANY($1::uuid[])",[[id,successor]])).rowCount,0);
+    // Leave the shared fixture with no submitted report for later cases.
+    await changeTenantReport({...payer,leaseId:f.lease},{kind:"withdraw",paymentId:successor,requestId:randomUUID()});
   });
 
   await t.test("OWN-38 AC9 M1: duplicate report after all bills are paid can be quietly rejected without an invoice pin",async()=>{
@@ -168,7 +244,7 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.deepEqual(await reject(dup),{ok:true});
   });
 
-  await t.test("other owner, non-collecting co-owner, tenant, staff, other org and OFF cannot confirm or reject",async()=>{
+  await t.test("OWN-38-AC8 other owner, non-collecting co-owner, tenant, staff, other org and OFF cannot confirm or reject",async()=>{
     const f=await fixture(),id=await f.report(500000),p=await preview(id);
     for(const actor of [other.session,coOwner.session,payer,manager,foreign.session,{...owner.session,liveOrgId:ORG2_ID}]) {
       const result=await ownerPendingPayments(actor,id);
@@ -191,7 +267,7 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     } finally {await setOwnerPaymentFlags(db,true,["owner_proxy_confirm"]);}
   });
 
-  await t.test("changed allocations, changed collector and manager-won decisions cannot report false success",async()=>{
+  await t.test("OWN-38-AC4 changed allocations, former collector and manager-won decisions cannot report false success",async()=>{
     const f=await fixture(),id=await f.report(500000),p=await preview(id);
     const prior=await f.report(200000);
     await confirmPayment(manager,prior,{proxyOwnerConfirmed:true,proxyOwnerContactId:owner.contact});
@@ -199,6 +275,7 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.equal(await status(id),"submitted");assert.deepEqual(await allocations(id),[]);
     const refreshed=await preview(id);
     await selectOwnerAccount(db,ORG_ID,f.property,f.lease,coOwner.contact);
+    assert.deepEqual(await ownerPendingPayments(owner.session,id),{state:"ready",rows:[]});
     assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:refreshed.version}),{ok:false,reason:"changed"});
     assert.deepEqual(await reject(id),{ok:false,reason:"changed"});
     const won=await fixture(),win=await won.report(500000),w=await preview(win);
@@ -270,6 +347,15 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.deepEqual(await source(id),[]);
   });
 
+  await t.test("OWN-38-AC7 records gateway denies anon and service role", async()=>{
+    for(const role of ["anon","service_role"] as const) {
+      await db.query("BEGIN");
+      try {
+        await asApiRole(db,role);
+        await assert.rejects(db.query("SELECT * FROM app.b062_payment_records($1,$2,$3,$4)",[ORG_ID,ORG_ID,"live",owner.session.sessionId]),{code:"42501"});
+      } finally { await db.query("ROLLBACK"); }
+    }
+  });
   await t.test("capture is immutable and private, even for later role changes",async()=>{
     assert.ok(rejectedId);
     const grants=(await q("SELECT role,has_table_privilege(role,'app.b062_rejection_actors','SELECT,INSERT,UPDATE,DELETE,TRUNCATE') AS allowed FROM unnest(ARRAY['anon','authenticated','service_role']) AS role")).rows;
