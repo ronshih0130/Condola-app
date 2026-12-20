@@ -640,7 +640,7 @@ BEGIN
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
   THEN RAISE EXCEPTION 'B120 function ACL/config %',f.proname; END IF;
   IF has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname=ANY(ARRAY[
-   'b120_notification_allowed','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold']))
+   'b120_notification_allowed','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold','b120_pending_line']))
   THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
  END LOOP;
 END $b120$;
@@ -658,7 +658,7 @@ BEGIN
   END LOOP;
  END LOOP;
  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>17 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>18 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
  FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname='app' AND p.proname LIKE 'b136_%' LOOP
   IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
