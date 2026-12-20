@@ -230,7 +230,7 @@ test("PLT-55 B2: every replaced function has its latest-source md5 preflight", (
 test("PLT-55 B3: browser allowlist exactly matches server handoff destinations", () => {
  const source=readFileSync("public/line-bootstrap.js","utf8");
  const browser=runInNewContext(source.slice(0,source.indexOf("(async function"))+";handoffReturnPath",{URLSearchParams});
- const paths=[ctx.destination,`/t/pay?lease=${id}&payment=${id}&month=2026-11`,`/o?property=${id}&ticket=${id}&version=${id}`];
+ const paths=[ctx.destination,`/t/pay?lease=${id}&payment=${id}&month=2026-11`,`/o?property=${id}&ticket=${id}&version=${id}`,`/t/repair?id=${id}`];
  for (const persona of ["tenant","owner","vendor"] as const) for (const path of paths) {
   for (const value of [path,path+"&next=/evil",path+"#x",path+"?x",path+"&version="+id,path.replace(id,"%31"),"//evil.test",path.replace("2026-11","2026-13")])
    assert.equal(browser(persona,value),handoffReturnPath(persona,value),persona+" "+value);
@@ -481,4 +481,16 @@ test("B-119 B4: all notice replacement bodies pin the exact latest prior prosrc"
   const body = definitions.get(name); assert.ok(body, name);
   assert.ok(notice.slice(0, notice.indexOf("CREATE TEMP TABLE")).includes(createHash("md5").update(body).digest("hex")), name);
  }
+});
+
+test("B-137 visit_proposed: the tenant repair handoff destination builds a unified LIFF URL", () => {
+ const org = "11111111-1111-4111-8111-111111111111", ticket = "22222222-2222-4222-8222-222222222222";
+ const path = `/t/repair?id=${ticket}`;
+ assert.equal(handoffReturnPath("tenant", path), path);
+ const url = new URL(handoffLiffUrl("1234567890-AbCdEf", org, path, "tenant", "unified"));
+ assert.equal(url.searchParams.get("next"), path);
+ for (const bad of [`/t/repair?id=not-a-uuid`, `/t/repair?id=${ticket}&lease=${ticket}`, `/t/repair`, `/t/repair?id=${ticket}&id=${ticket}`, `/t/repair/x?id=${ticket}`])
+  assert.equal(handoffReturnPath("tenant", bad), null, bad);
+ assert.equal(handoffReturnPath("owner", path), null);
+ assert.equal(handoffReturnPath("vendor", path), null);
 });
