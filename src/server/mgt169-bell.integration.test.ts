@@ -362,6 +362,41 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection sends
   await setFlags([...on, "payment_results_v2"], false);
 });
 
+// OPR-AC1/AC4: the decision closes both unattempted stages. Compare the whole
+// schedule (including other reports) without rounding timestamps to JS milliseconds.
+async function expectReminderClosure(paymentId: string, ownerContact: string) {
+  const snapshot = async () => (await db.query<{ reminder: Record<string, unknown> }>(
+    "SELECT to_jsonb(r) AS reminder FROM app.owner_payment_reminders r ORDER BY r.id"
+  )).rows.map(row => row.reminder);
+  const before = await snapshot();
+  const stages = before.filter(r => r.org_id === ORG_ID && r.payment_id === paymentId);
+  assert.deepEqual(stages.map(r => r.stage).sort(), ["day3", "reported"]);
+  for (const r of stages) {
+    assert.equal(r.report_id, paymentId);
+    assert.equal(r.owner_contact_id, ownerContact);
+    assert.equal(r.state, "pending");
+    assert.equal(r.reason, null);
+    assert.equal(r.completed_at, null);
+    assert.equal(r.claim_id, null);
+    assert.equal(r.attempted_at, null);
+    assert.equal(r.retry_after, null);
+    assert.equal(r.line_quota_claim_id, null);
+    assert.equal(r.line_quota_channel_id, null);
+    assert.equal(r.line_quota_month, null);
+    assert.equal(r.line_quota_unknown, false);
+  }
+  return async () => {
+    const after = await snapshot();
+    const expected = before.map((r, i) => {
+      if (!stages.includes(r)) return r;
+      const completed = after[i]?.completed_at;
+      assert.ok(typeof completed === "string" && Number.isFinite(Date.parse(completed)));
+      return { ...r, state: "suppressed", reason: "report_closed", completed_at: completed };
+    });
+    assert.deepEqual(after, expected, "only this report's two stages closed, without a send or quota hold");
+  };
+}
+
 test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with zero outbound", async t => {
   const on=await allSendFlagsOn(true);
   await setOwnerPaymentFlags(db,true);
@@ -384,10 +419,12 @@ test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with z
       }
       const drained={...spies,network:[...spies.network]};
       const before=await fingerprint();
+      const assertRemindersClosed = await expectReminderClosure(id, owner.contact);
       assert.deepEqual(await decideOwnerPayment(owner.session,"reject",{paymentId:id,reason:"  Synthetic correction  ",bell:false}),{ok:true});
+      await assertRemindersClosed();
       const after=await fingerprint(),diff=changed(before,after);
       t.diagnostic(`OWN-38 AC9 tables changed: ${diff.join(", ")}`);
-      const allowed=[...BELL_WRITES,"app.b010_source_events","app.b017_old_source_transactions","app.b062_rejection_actors"];
+      const allowed=[...BELL_WRITES,"app.b010_source_events","app.b017_old_source_transactions","app.b062_rejection_actors","app.owner_payment_reminders"];
       for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
       assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);
       assert.deepEqual(diff.filter(table=>OUTBOUND.includes(table) && table !== "app.b010_source_events"),[]);
@@ -445,14 +482,16 @@ test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outboun
       }
       const drained={...spies,network:[...spies.network]};
       const before=await fingerprint();
+      const assertRemindersClosed = await expectReminderClosure(id, owner.contact);
       assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:preview.version}),{ok:true});
+      await assertRemindersClosed();
       const after=await fingerprint(),diff=changed(before,after);
       t.diagnostic(`OWN-38 AC6 tables changed: ${diff.join(", ")}`);
-      // Only financial records, immutable attribution, audit, quiet source
+      // Only financial records, immutable attribution, audit, OPR closure, quiet source
       // and payer's in-app bell may change. The two B010 tables are not queues:
       // verify their exact owner-direct receipt and in-app-only source below.
       const confirmationRecords=["app.b010_payment_confirmations","app.b010_source_events"];
-      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions",
+      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions","app.owner_payment_reminders",
         "public.invoices","public.payment_allocations","public.ledger_transactions","public.ledger_entries"];
       for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
       assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);
@@ -542,11 +581,13 @@ test("OWN-38-AC9 P56: owner rejects an ended-lease report with all send flags ON
       }
       const drained = { ...spies, network: [...spies.network] };
       const before = await fingerprint();
+      const assertRemindersClosed = await expectReminderClosure(id, owner.contact);
       assert.deepEqual(await decideOwnerPayment(owner.session, "reject", { paymentId: id, reason: "Synthetic correction" }), { ok: true });
+      await assertRemindersClosed();
       const after = await fingerprint(), diff = changed(before, after);
       t.diagnostic(`OWN-38 AC9 ended lease tables changed: ${diff.join(", ")}`);
       for (const table of OUTBOUND) assert.ok(before.has(table), `${table} exists`);
-      const allowed = [...BELL_WRITES, "app.b010_source_events", "app.b017_old_source_transactions", "app.b062_rejection_actors"];
+      const allowed = [...BELL_WRITES, "app.b010_source_events", "app.b017_old_source_transactions", "app.b062_rejection_actors", "app.owner_payment_reminders"];
       assert.deepEqual(diff.filter(table => OUTBOUND.includes(table) && table !== "app.b010_source_events"), [], "no LINE, email, SMS or other outbound table changed");
       assert.deepEqual(diff.filter(table => !allowed.includes(table)), [], "no invoice, allocation, ledger, balance or other financial table changed");
       assert.deepEqual((await db.query("SELECT kind,source,actor_id::text FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2", [ORG_ID, id])).rows,

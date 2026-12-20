@@ -1,0 +1,937 @@
+// OPR-AC1–AC6 / RD-08: normal B-137 entrypoint with disposable data only.
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { changeTenantReport } from "./b117-report-change";
+import { confirmPayment, recordPayment, rejectPayment } from "./domain";
+import { asApiRole } from "./esign/line-source-guard.test";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { providerUserHash } from "./line/identity-hash";
+import { createLiveLineTransport } from "./line/live-transport";
+import { noRecipientResolver, runLinePushes as runWithReleasePolicy } from "./line/push-runner";
+import { admittedOwnerReminderFixture } from "./line/test-first-release-events";
+import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
+import type { LineRecipientResolver } from "./line/rent-pushes";
+import { createCapturedLineTransport, type PushOutcome } from "./line/transport";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+// The delivery cases exercise downstream behavior assuming the two OPR events
+// are admitted. The AC14 test below uses the real runner and policy instead.
+const { runLinePushes } = admittedOwnerReminderFixture();
+const env = {
+  B137_LINE_PUSH_ENABLED: "true",
+  LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true",
+  LINE_PUSH_MONTHLY_LIMIT: "50", BRAND_V2: "true",
+  LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+};
+const pepper = randomBytes(32).toString("hex");
+const resolver = createLineRecipientResolver(env, async () => ({
+  secret: randomBytes(32).toString("hex"), identityPepper: pepper, destination: "synthetic-bot",
+}));
+const site = "https://staging.condola.app";
+const originalFetch = globalThis.fetch;
+const originalSite = process.env.CONDOLA_SITE_URL, originalEnvironment = process.env.CONDOLA_ENV;
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+let db: Client;
+let channel: string, provider: string;
+let fetchCalls = 0;
+
+test.before(() => {
+  process.env.CONDOLA_SITE_URL = site;
+  process.env.CONDOLA_ENV = "staging";
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    throw new Error("External HTTP forbidden in OPR test");
+  };
+});
+
+test.beforeEach(async () => {
+  // Every case starts from the seeded disposable database, including empty
+  // reminder and quota state. The suite can stay in staging mode throughout.
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: clone.url });
+  await db.connect();
+  await setOwnerPaymentFlags(db, true);
+  await setOwnerPaymentFlags(db, true, ["owner_payment_reminders", "brand_v2", "brand_v3", "tenant_report_edit",
+    "line_platform", "line_push", "notification_delivery_v2", "line_owner_portal"]);
+  // This exercise owns only the OPR lane.
+  await setOwnerPaymentFlags(db, false, ["line_rent_push", "line_repair_push", "line_dispatch_push", "handoff_notifications_v3"]);
+  const selected = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
+  channel = selected.id; provider = selected.line_provider_id;
+  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
+  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref' WHERE id=$1", [channel]);
+  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
+  for (const org of [ORG_ID, ORG2_ID]) {
+    await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel, org]);
+  }
+});
+
+test.afterEach(async () => {
+  const completedClone = clone;
+  clone = undefined;
+  if (!completedClone) return;
+  try { await db.end(); } finally { await completedClone.cleanup(); }
+});
+
+test.after(() => {
+  globalThis.fetch = originalFetch;
+  if (originalSite === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = originalSite;
+  if (originalEnvironment === undefined) delete process.env.CONDOLA_ENV; else process.env.CONDOLA_ENV = originalEnvironment;
+  assert.equal(fetchCalls, 0, "OPR tests use captured transport only");
+});
+
+type Owner = Awaited<ReturnType<typeof syntheticOwner>>;
+async function allowContacts(contacts: string[]) {
+  await db.query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_contact_ids}',to_jsonb($1::text[])) WHERE key='line_push'", [contacts]);
+}
+async function asService<T>(fn: () => Promise<T>): Promise<T> {
+  await db.query("BEGIN");
+  try {
+    await asApiRole(db, "service_role");
+    const value = await fn();
+    await db.query("COMMIT");
+    return value;
+  } catch (error) {
+    await db.query("ROLLBACK");
+    throw error;
+  }
+}
+async function one(sql: string, values: unknown[]) {
+  return (await db.query<{ id: string }>(sql, values)).rows[0].id;
+}
+async function bindOwner(owner: Owner, capture = true) {
+  const subject = "U" + randomBytes(16).toString("hex");
+  const orgId = owner.session.orgId;
+  const identity = await one(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
+    VALUES($1,$2,$3,'owner',true) RETURNING id`, [channel, providerUserHash(provider, subject, pepper), owner.session.userId]);
+  const linkId = await one(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,
+    identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
+    VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','owner') RETURNING id`,
+    [orgId, owner.contact, channel, identity]);
+  if (capture) {
+    const written = await asService(() => rememberVerifiedRecipientOn(db, {
+      orgId, channelId: channel, contactId: owner.contact, persona: "owner",
+      providerId: provider, subject, identityPepper: pepper,
+    }, env));
+    assert.equal(written, 1, "OPR fixture captures through B-137");
+  }
+  return { subject, linkId };
+}
+
+async function fixture(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean;
+  propertyLabel?: string; chargeTypes?: ("rent" | "utility")[]; currency?: "TWD" | "USD" } = {}) {
+  const owner = await syntheticOwner(db);
+  const payer = await decisionSession(db, USERS.tenant, "tenant");
+  const manager = await decisionSession(db, USERS.manager, "staff", "manager");
+  const contact = await one("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant AND archived_at IS NULL LIMIT 1", [ORG_ID, payer.userId]);
+  const currency = options.currency ?? "TWD";
+  const property = await one("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW',$3,'Asia/Taipei') RETURNING id", [ORG_ID, options.propertyLabel ?? "Synthetic property", currency]);
+  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,10000,true,current_date-365)", [ORG_ID, property, owner.contact]);
+  const unit = await one("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'Synthetic') RETURNING id", [ORG_ID, property]);
+  const lease = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported',current_date-60,current_date+365,$4,0) RETURNING id", [ORG_ID, property, unit, currency]);
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, contact]);
+  await selectOwnerAccount(db, ORG_ID, property, lease, owner.contact);
+  for (const period of options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]) {
+    const invoice = await one("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$6,$5::date,$5::date,'open') RETURNING id", [ORG_ID, property, lease, randomUUID(), period, currency]);
+    for (const [index, chargeType] of (options.chargeTypes ?? ["rent"]).entries()) {
+      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',100000,100000)", [ORG_ID, invoice, index + 1, chargeType]);
+    }
+  }
+  const payment = (await recordPayment(payer, { leaseId: lease, amountMajor: options.multiMonth ? 1500 : 100,
+    paidOn: "2026-11-29", last5: "12345", reference: "" })).paymentId;
+  const binding = options.bind === false ? null : await bindOwner(owner, options.capture);
+  await allowContacts([owner.contact]);
+  return { owner, payer, manager, property, lease, payment, binding };
+}
+
+type StageRow = { id: string; stage: string; state: string; claim_id: string | null; retry_after: Date | null;
+  reason: string | null; held: boolean };
+async function stages(payment: string) {
+  return (await db.query<StageRow>(`SELECT id,stage,state,claim_id,retry_after,reason,line_quota_claim_id IS NOT NULL AS held
+    FROM app.owner_payment_reminders WHERE org_id=$1 AND payment_id=$2 ORDER BY due_at`, [ORG_ID, payment])).rows;
+}
+async function advanceToDay3(payment: string) {
+  await db.query("UPDATE app.owner_payment_reminders SET reported_at=reported_at-interval '72 hours',due_at=due_at-interval '72 hours' WHERE org_id=$1 AND payment_id=$2", [ORG_ID, payment]);
+}
+async function run(resolve: LineRecipientResolver = resolver, mode: PushOutcome["status"] = "accepted") {
+  const transport = createCapturedLineTransport({ mode });
+  const result = await runLinePushes({ env, transport, resolver: resolve, origin: "https://example.invalid",
+    limits: { maxClaimsPerRunner: 10, wallClockMs: 25_000 } });
+  return { result, calls: transport.calls };
+}
+async function usage() {
+  return (await db.query<{ pushed: number; reserved: number }>(`SELECT coalesce(sum(pushed_count),0)::int AS pushed,
+    coalesce(sum(reserved_count),0)::int AS reserved FROM public.line_push_usage WHERE line_channel_id=$1`, [channel])).rows[0];
+}
+async function budgetUsage() {
+  return (await db.query<{ used: number; reserved: number }>(`SELECT coalesce(sum(used),0)::int AS used,
+    coalesce(sum(reserved),0)::int AS reserved FROM app.b033_org_push_budgets WHERE line_channel_id=$1 AND org_id=$2`, [channel, ORG_ID])).rows[0];
+}
+async function expireBackoff(stageId: string) {
+  await db.query("UPDATE app.owner_payment_reminders SET retry_after=clock_timestamp()-interval '1 second' WHERE org_id=$1 AND id=$2", [ORG_ID, stageId]);
+}
+function assertDeferred(row: StageRow, message: string) {
+  assert.deepEqual({ state: row.state, reason: row.reason, held: row.held, claim: row.claim_id },
+    { state: "pending", reason: "pre_send_failure", held: false, claim: null }, message);
+  assert.ok(row.retry_after instanceof Date && row.retry_after.getTime() > Date.now() + 4 * 60_000, message);
+}
+async function stageAndQuotaSnapshot(payments: string[]) {
+  return {
+    stages: (await db.query("SELECT * FROM app.owner_payment_reminders WHERE payment_id=ANY($1::uuid[]) ORDER BY id", [payments])).rows,
+    budgets: (await db.query("SELECT * FROM app.b033_org_push_budgets WHERE line_channel_id=$1 ORDER BY org_id,period_month", [channel])).rows,
+    channelUsage: (await db.query("SELECT * FROM public.line_push_usage WHERE line_channel_id=$1 ORDER BY period_month", [channel])).rows,
+  };
+}
+async function claimedContext(payment: string, contact: string) {
+  const [first] = await stages(payment);
+  return asService(async () => {
+    await db.query("SELECT set_config('app.b120_env_v2','true',true)");
+    const claim = (await db.query<{ stage_id: string; payment_id: string; claim_id: string }>(
+      "SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [ORG_ID, first.id])).rows[0];
+    assert.ok(claim, "OPR valid service claim");
+    const args = [ORG_ID, claim.stage_id, claim.payment_id, claim.claim_id];
+    const context = (await db.query("SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS outcome", args)).rows[0].outcome;
+    assert.equal(context.status, "ready", "OPR valid service context");
+    assert.equal(context.contactId, contact);
+    return { claim, args, context };
+  });
+}
+async function gateway(sql: string, args: unknown[]) {
+  return asService(async () => {
+    await db.query("SELECT set_config('app.b120_env_v2','true',true)");
+    return (await db.query(sql, args)).rows[0].outcome;
+  });
+}
+const contextSql = "SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS outcome";
+const reserveSql = "SELECT app.owner_payment_reminder_line_reserve($1,$2,$3,$4,$5,$6) AS outcome";
+const finishSql = "SELECT app.owner_payment_reminder_finish($1,$2,$3,$4) AS outcome";
+async function fallbackCount() {
+  return (await db.query<{ n: number }>(`SELECT ((SELECT count(*) FROM app.b033_push_fallbacks)
+    + (SELECT count(*) FROM app.b028_recipient_claims WHERE channel='email')
+    + (SELECT count(*) FROM public.deliveries WHERE channel='email'))::int AS n`)).rows[0].n;
+}
+function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination: string, payment: string, stageId: string, sentence: string) {
+  assert.equal(calls.length, 1, "OPR exactly one push");
+  const call = calls[0];
+  assert.ok(call?.method === "push", "OPR expected push method");
+  assert.equal(call.request.to === destination, true, "OPR exact current owner recipient");
+  assert.equal(call.request.channelId === channel, true, "OPR selected channel");
+  assert.equal(call.request.headers["X-Line-Retry-Key"] === stageId, true, "OPR stable stage retry key");
+  assert.equal(call.request.messages.length, 1, "OPR one message");
+  assert.equal(call.request.messages[0].text === `${sentence}\n開啟租多啦\n${site}/o?payment=${encodeURIComponent(payment)}`,
+    true, "OPR approved copy and absolute payment link");
+}
+
+test("F14 / OPR-AC1,2: real policy denies both stages once before resolution, quota or fallback", async () => {
+  const f = await fixture();
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  let resolved = 0;
+  const dispatch = () => runWithReleasePolicy({ env, transport, origin: site,
+    resolver: async input => { resolved++; return resolver(input); } });
+  const before = await fallbackCount();
+  for (const stage of ["reported", "day3"]) {
+    if (stage === "day3") await advanceToDay3(f.payment);
+    assert.equal((await dispatch()).claimed, 1);
+    const rows = await stages(f.payment);
+    const denied = rows.find(row => row.stage === stage)!;
+    assert.equal(denied.state, "suppressed");
+    assert.equal(denied.reason, "first_release_event_denied");
+    assert.equal(denied.held, false);
+    assert.equal((await dispatch()).claimed, 0);
+    assert.deepEqual(await stages(f.payment), rows);
+  }
+  assert.equal(resolved, 0);
+  assert.equal(transport.calls.length, 0);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+  assert.equal(await fallbackCount(), before);
+});
+
+test("OPR-AC1_SEND_FIRST_STAGE: B-137 delivers first notice to the current owner exactly once", async () => {
+  const f = await fixture();
+  const before = await fallbackCount();
+  const { result, calls } = await run();
+  // efcf49f8's normal runner never sends this due stage. Assert behavior
+  // before reading any columns introduced by the send migration.
+  assert.equal(result.sent, 1, "OPR_SEND_FIRST_STAGE expected one owner push");
+  const [first] = await stages(f.payment);
+  assertPush(calls, f.binding!.subject, f.payment, first.id,
+    "Synthetic property 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["completed", "pending"]);
+  assert.equal((await stages(f.payment))[0].reason, "delivered");
+  assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+  assert.equal((await run()).calls.length, 0, "OPR first notice cannot repeat");
+  assert.equal(await fallbackCount(), before, "OPR no Email or fallback");
+});
+
+test("OPR-AC2_SEND_DAY3: only the day-3 sentence after 72 hours, once", async () => {
+  const f = await fixture();
+  assert.equal((await run()).result.sent, 1);
+  assert.equal((await run()).calls.length, 0, "OPR day-3 not yet due");
+  await advanceToDay3(f.payment);
+  const [, day3] = await stages(f.payment);
+  const { result, calls } = await run();
+  assert.equal(result.sent, 1);
+  assertPush(calls, f.binding!.subject, f.payment, day3.id,
+    "Synthetic property 12 月租金 NT$100 尚待你確認是否已收到。");
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["completed", "completed"]);
+  assert.deepEqual(await usage(), { pushed: 2, reserved: 0 });
+  assert.equal((await run()).calls.length, 0, "OPR no third stage");
+});
+
+test("OPR-AC6_SEND_FLAG_OFF: previously scheduled due stages stay untouched", async () => {
+  const f = await fixture();
+  await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+  let resolved = 0;
+  const { result, calls } = await run(async input => { resolved++; return resolver(input); });
+  assert.equal(calls.length, 0);
+  assert.equal(resolved, 0);
+  assert.equal(result.claimed, 0);
+  assert.ok(result.runners.some(r => r.runner === "ownerPaymentReminder" && "skipped" in r && r.skipped === "flag_off"));
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["pending", "pending"]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+for (const action of ["confirmed", "rejected", "withdrawn"] as const) {
+  test(`OPR-AC4_SEND_CLOSED: payment ${action} after claim and before final authorization sends nothing`, async () => {
+    const f = await fixture();
+    let closed = false;
+    const { calls } = await run(async input => {
+      const target = await resolver(input);
+      if (action === "confirmed") await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+      else if (action === "rejected") await rejectPayment(f.manager, f.payment, "Synthetic correction", { quiet: true, bell: true });
+      else {
+        const result = await changeTenantReport(f.payer, { paymentId: f.payment, requestId: randomUUID(), kind: "withdraw" });
+        assert.equal(result.state, "changed", "OPR withdrawal succeeded");
+      }
+      closed = true;
+      return target;
+    });
+    assert.equal(closed, true, "OPR closed after the claim but before sending");
+    assert.equal(calls.length, 0);
+    assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assert.equal((await run()).calls.length, 0);
+  });
+}
+
+test("OPR-AC3_SEND_EDIT: an edited report never sends the old payment link and keeps its stage", async () => {
+  const f = await fixture();
+  const [original] = await stages(f.payment);
+  let successor: string | null = null;
+  const first = await run(async input => {
+    const target = await resolver(input);
+    const changed = await changeTenantReport(f.payer, { paymentId: f.payment, requestId: randomUUID(),
+      kind: "edit", amountMajor: 200, paidOn: "2026-11-29", last5: "54321" });
+    assert.equal(changed.state, "changed", "OPR edit succeeded");
+    if (changed.state === "changed") successor = changed.newPaymentId;
+    return target;
+  });
+  assert.ok(successor, "OPR successor exists");
+  assert.equal(first.calls.length, 0, "OPR stale payment link never sent");
+  const [edited] = await stages(successor);
+  assert.equal(edited.id === original.id, true, "OPR same logical stage");
+  assert.equal(edited.state, "pending");
+  assert.equal(edited.reason, "pre_send_failure");
+  await db.query("UPDATE app.owner_payment_reminders SET retry_after=clock_timestamp()-interval '1 second' WHERE org_id=$1 AND id=$2", [ORG_ID, edited.id]);
+  const retry = await run();
+  assertPush(retry.calls, f.binding!.subject, successor, edited.id,
+    "Synthetic property 12 月租金 NT$200，租客回報已繳，請確認是否已收到。");
+});
+
+test("OPR-AC4_SEND_COLLECTOR_CHANGED: final authorization refuses the former collector", async () => {
+  const f = await fixture();
+  let changed = false;
+  const { calls } = await run(async input => {
+    const target = await resolver(input);
+    await db.query("UPDATE leases SET payee_bank_account_id=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, f.lease]);
+    changed = true;
+    return target;
+  });
+  assert.equal(changed, true);
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+});
+
+test("OPR-AC6_SEND_FLAG_RACE: flag or recipient opt-in revoked during resolution prevents a push", async () => {
+  // Exercise the final gate, independently of runner's initial org discovery.
+  const f = await fixture();
+  let resolved = false;
+  const { calls } = await run(async input => {
+    const target = await resolver(input);
+    await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+    resolved = true;
+    return target;
+  });
+  assert.equal(resolved, true);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.equal((await stages(f.payment))[0].state, "suppressed");
+  // Day 3 is a separate stage; turn the feature back on and revoke opt-in
+  // during its resolver call to prove the current binding is rechecked.
+  await setOwnerPaymentFlags(db, true, ["owner_payment_reminders"]);
+  await advanceToDay3(f.payment);
+  resolved = false;
+  const second = await run(async input => {
+    const target = await resolver(input);
+    await db.query("UPDATE line_account_links SET notification_opt_in=false WHERE org_id=$1 AND id=$2", [ORG_ID, f.binding!.linkId]);
+    resolved = true;
+    return target;
+  });
+  assert.equal(resolved, true);
+  assert.equal(second.calls.length, 0);
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+test("OPR-AC4/AC6_SEND_CREDENTIAL_RACE: revocation during live token lookup prevents HTTP on either stage", async () => {
+  const f = await fixture();
+  let tokenLookups = 0, httpCalls = 0;
+  const revoked: string[] = [];
+  const quotaAtLookup: Awaited<ReturnType<typeof usage>>[] = [];
+  const transport = createLiveLineTransport({ env,
+    async resolveAccessToken(channelId) {
+      assert.equal(channelId, channel);
+      tokenLookups++;
+      quotaAtLookup.push(await usage());
+      if (tokenLookups === 1) {
+        await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+        revoked.push("flag");
+      } else {
+        await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+          VALUES($1,'owner',$2,$3,false)`, [ORG_ID, f.owner.contact, f.owner.session.userId]);
+        revoked.push("preference");
+      }
+      return "synthetic-token";
+    },
+    async fetchImpl() { httpCalls++; return new Response(null, { status: 200 }); },
+  });
+  const first = await runLinePushes({ env, transport, resolver, origin: site });
+  assert.equal(tokenLookups, 1, "OPR credential lookup ran");
+  assert.deepEqual(revoked, ["flag"], "OPR flag revocation committed during credential lookup");
+  assert.equal(httpCalls, 0, "OPR_CREDENTIAL_REVOCATION: flag revoked during credential resolution reached HTTP");
+  assert.equal(first.sent, 0);
+  assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "pending"]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  await setOwnerPaymentFlags(db, true, ["owner_payment_reminders"]);
+  await advanceToDay3(f.payment);
+  const day3 = await runLinePushes({ env, transport, resolver, origin: site });
+  assert.equal(tokenLookups, 2, "OPR day-3 credential lookup ran");
+  assert.deepEqual(revoked, ["flag", "preference"], "OPR preference revocation committed during credential lookup");
+  assert.equal(httpCalls, 0, "OPR_CREDENTIAL_REVOCATION: preference revoked during credential resolution reached HTTP");
+  assert.equal(day3.sent, 0);
+  assert.deepEqual(quotaAtLookup, [{ pushed: 0, reserved: 0 }, { pushed: 0, reserved: 0 }], "OPR credentials resolved before any quota hold");
+  assert.deepEqual((await stages(f.payment)).map(row => ({ state: row.state, held: row.held, claim: row.claim_id, reason: row.reason })),
+    [{ state: "suppressed", held: false, claim: null, reason: "suppressed" }, { state: "suppressed", held: false, claim: null, reason: "suppressed" }]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.equal((await runLinePushes({ env, transport, resolver, origin: site })).claimed, 0);
+});
+
+for (const kind of ["unbound", "no encrypted recipient", "resolver returned null"] as const) {
+  test(`OPR-AC5_SEND_NO_RECIPIENT: ${kind} suppresses the stage permanently`, async () => {
+    const f = await fixture({ bind: kind !== "unbound", capture: kind !== "no encrypted recipient" });
+    const count = await fallbackCount();
+    const first = await run(kind === "resolver returned null" ? noRecipientResolver : resolver);
+    assert.equal(first.calls.length, 0);
+    assert.equal(first.result.noRecipient, 1);
+    const row = (await stages(f.payment))[0];
+    assert.deepEqual({ state: row.state, reason: row.reason, retry: row.retry_after, held: row.held },
+      { state: "suppressed", reason: "suppressed", retry: null, held: false });
+    assert.equal((await run()).result.claimed, 0, "OPR missing recipient is not retried");
+    await advanceToDay3(f.payment);
+    assert.equal((await run(kind === "resolver returned null" ? noRecipientResolver : resolver)).calls.length, 0);
+    assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+    assert.equal(await fallbackCount(), count);
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  });
+}
+
+test("OPR-AC6_SEND_ALLOWLIST: another allowed contact cannot authorize the current owner", async () => {
+  const f = await fixture();
+  const other = await syntheticOwner(db, ORG2_ID);
+  await allowContacts([other.contact]);
+  const denied = await run();
+  assert.equal(denied.calls.length, 0);
+  assert.equal(denied.result.noRecipient, 1);
+  assert.equal((await stages(f.payment))[0].state, "suppressed");
+  await allowContacts([f.owner.contact]);
+  assert.equal((await run()).calls.length, 0, "OPR excluded stage is terminal");
+});
+
+test("OPR-AC6_SEND_PREFERENCE: the exact owner identity's action switch stops queued notices", async () => {
+  const f = await fixture();
+  let resolved = false;
+  const first = await run(async input => {
+    const target = await resolver(input);
+    await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+      VALUES($1,'owner',$2,$3,false)`, [ORG_ID, f.owner.contact, f.owner.session.userId]);
+    resolved = true;
+    return target;
+  });
+  assert.equal(resolved, true);
+  assert.equal(first.calls.length, 0);
+  await advanceToDay3(f.payment);
+  let checked = false;
+  const day3 = await run(async input => { checked = true; return resolver(input); });
+  assert.equal(checked, false, "OPR switched off before recipient resolution");
+  assert.equal(day3.calls.length, 0);
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+test("OPR-AC4_SEND_CROSS_ORG: another allowed organization's bound owner cannot receive this report", async () => {
+  const f = await fixture();
+  const other = await syntheticOwner(db, ORG2_ID);
+  const otherBinding = await bindOwner(other);
+  await allowContacts([f.owner.contact, other.contact]);
+  const [first] = await stages(f.payment);
+  assert.equal(await asService(async () => (await db.query("SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [ORG2_ID, first.id])).rowCount), 0);
+  let correct = false;
+  const sent = await run(async input => {
+    correct = input.orgId === ORG_ID && input.contactId === f.owner.contact && input.linkId === f.binding!.linkId;
+    return resolver(input);
+  });
+  assert.equal(correct, true, "OPR resolves only its own exact contact/link");
+  assertPush(sent.calls, f.binding!.subject, f.payment, first.id,
+    "Synthetic property 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+  // Even a resolver that supplies the other owner's usable address cannot
+  // cross the final provider-scoped identity-hash check.
+  await advanceToDay3(f.payment);
+  const denied = await run(async () => resolver({ orgId: ORG2_ID, channelId: channel, contactId: other.contact, linkId: otherBinding.linkId }));
+  assert.equal(denied.calls.length, 0, "OPR wrong identity suppressed");
+  assert.equal((await stages(f.payment))[1].state, "suppressed");
+});
+
+test("OPR-AC6_SEND_GATEWAY_CROSS_ORG: mismatched org cannot read, reserve or settle another org's stage", async () => {
+  const f = await fixture();
+  const other = await syntheticOwner(db, ORG2_ID);
+  await bindOwner(other);
+  await allowContacts([f.owner.contact, other.contact]);
+  assert.equal((await db.query("SELECT app.owner_payment_reminder_line_enabled($1) AS enabled", [ORG2_ID])).rows[0].enabled,
+    true, "OPR other org is also enabled, so the denial must be scoped to the stage");
+  const { claim, args, context } = await claimedContext(f.payment, f.owner.contact);
+  const wrongScope = [ORG2_ID, ...args.slice(1)];
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "first_release_event_denied"]), false);
+  assert.deepEqual(await gateway(contextSql, wrongScope), { status: "suppressed" });
+  assert.equal(await gateway(reserveSql, [...wrongScope, context, 50]), "suppressed");
+  assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "delivered"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before, "OPR mismatched org leaves the unreserved stage and both quotas unchanged");
+
+  assert.equal(await gateway(reserveSql, [...args, context, 50]), "reserved");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 1 });
+  assert.equal((await stages(f.payment))[0].held, true);
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '25 hours' WHERE id=$1", [claim.stage_id]);
+  const held = await stageAndQuotaSnapshot([f.payment]);
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "first_release_event_denied"]), false,
+    "F14 denial cannot release an existing OPR hold");
+  assert.equal(await gateway("SELECT app.owner_payment_reminder_line_reconcile($1,$2) AS outcome", [ORG2_ID, claim.stage_id]), false);
+  assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "suppressed"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), held, "OPR mismatched org cannot release a real quota hold");
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "suppressed"]), true);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+test("OPR-AC6_SEND_GATEWAY_OTHER_OWNER: unrelated same-org owner cannot read, reserve or settle the current owner's stage", async () => {
+  const f = await fixture();
+  const other = await fixture();
+  await allowContacts([f.owner.contact, other.owner.contact]);
+  const { claim, args, context } = await claimedContext(f.payment, f.owner.contact);
+  const unrelated = await claimedContext(other.payment, other.owner.contact);
+  const payments = [f.payment, other.payment];
+  const wrongClaim = [ORG_ID, claim.stage_id, claim.payment_id, unrelated.claim.claim_id];
+  const wrongPayment = [ORG_ID, claim.stage_id, unrelated.claim.payment_id, claim.claim_id];
+  const before = await stageAndQuotaSnapshot(payments);
+  assert.deepEqual(await gateway(contextSql, wrongClaim), { status: "suppressed" });
+  // The old-payment path may report retry to the already-authorized claim
+  // holder (B-117 replacement); it must never return the other payment's data.
+  assert.deepEqual(await gateway(contextSql, wrongPayment), { status: "retry" });
+  assert.equal(await gateway(reserveSql, [...wrongClaim, context, 50]), "suppressed");
+  assert.equal(await gateway(reserveSql, [...wrongPayment, context, 50]), "retry");
+  assert.equal(await gateway(reserveSql, [...args, unrelated.context, 50]), "retry", "OPR mismatched owner context cannot reserve");
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, unrelated.claim.claim_id, "delivered"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot(payments), before, "OPR mismatched owner leaves both claimed stages and quotas unchanged");
+
+  // The unrelated owner's signed-in principal is denied even given a complete
+  // victim tuple. Each call uses a fresh transaction after the expected ACL error.
+  for (const [sql, parameters] of [[contextSql, args], [reserveSql, [...args, context, 50]],
+    [finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "delivered"]]] as const) {
+    await db.query("BEGIN");
+    try {
+      await asApiRole(db, "authenticated");
+      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true)", [other.owner.session.userId, ORG_ID]);
+      await assert.rejects(db.query(sql, [...parameters]), { code: "42501" });
+    } finally { await db.query("ROLLBACK"); }
+  }
+  assert.deepEqual(await stageAndQuotaSnapshot(payments), before, "OPR unrelated principal did not mutate stage or quota");
+
+  assert.equal(await gateway(reserveSql, [...args, context, 50]), "reserved");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 1 });
+  const held = await stageAndQuotaSnapshot(payments);
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, unrelated.claim.claim_id, "suppressed"]), false);
+  assert.deepEqual(await stageAndQuotaSnapshot(payments), held, "OPR unrelated claim cannot release a real quota hold");
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "suppressed"]), true);
+  assert.equal(await gateway(finishSql, [ORG_ID, unrelated.claim.stage_id, unrelated.claim.claim_id, "suppressed"]), true);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+test("OPR-AC5_SEND_PRE_SEND_FAILURE: transient resolver exception retries only after five minutes", async () => {
+  const f = await fixture();
+  const { calls } = await run(async () => { throw new Error("Synthetic resolver error"); });
+  assert.equal(calls.length, 0);
+  const [first] = await stages(f.payment);
+  assert.equal(first.state, "pending");
+  assert.equal(first.reason, "pre_send_failure");
+  assert.ok(first.retry_after instanceof Date && first.retry_after.getTime() > Date.now() + 4 * 60_000);
+  assert.equal(first.held, false);
+  assert.equal((await run()).calls.length, 0);
+  await db.query("UPDATE app.owner_payment_reminders SET retry_after=clock_timestamp()-interval '1 second' WHERE org_id=$1 AND id=$2", [ORG_ID, first.id]);
+  const retry = await run();
+  assertPush(retry.calls, f.binding!.subject, f.payment, first.id,
+    "Synthetic property 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+});
+
+for (const failure of ["exception", "deadline"] as const) {
+  test(`OPR-AC5_SEND_CREDENTIAL_RETRY: transient credential ${failure}, then exactly one accepted push`, async () => {
+    const f = await fixture();
+    let lookups = 0;
+    const keys: string[] = [];
+    const transport = createLiveLineTransport({ env, timeoutMs: 20,
+      async resolveAccessToken() {
+        if (++lookups === 1) {
+          if (failure === "exception") throw new Error("synthetic credential failure");
+          return new Promise<never>(() => {});
+        }
+        return "synthetic-token";
+      },
+      async fetchImpl(_url, init) {
+        keys.push(new Headers(init?.headers).get("X-Line-Retry-Key")!);
+        return new Response(null, { status: 200 });
+      },
+    });
+    const dispatch = () => runLinePushes({ env, transport, resolver, origin: site });
+    assert.equal((await dispatch()).sent, 0);
+    const [first] = await stages(f.payment);
+    assertDeferred(first, "OPR_CREDENTIAL_RETRY: transient credentials lost the stage");
+    assert.deepEqual(keys, []);
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+    assert.equal((await dispatch()).claimed, 0);
+    assert.equal(lookups, 1);
+    await expireBackoff(first.id);
+    assert.equal((await dispatch()).sent, 1);
+    assert.equal((await dispatch()).claimed, 0);
+    assert.deepEqual(keys, [first.id], "OPR exactly one accepted push with the stable stage key");
+    assert.equal(lookups, 2);
+    assert.equal((await stages(f.payment))[0].state, "completed");
+    assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+    assert.deepEqual(await budgetUsage(), { used: 1, reserved: 0 });
+  });
+}
+
+for (const code of [429, 503]) {
+  test(`OPR-AC5_SEND_HTTP_RETRY: ${code} releases both quota holds and retries the original key`, async () => {
+    const f = await fixture();
+    const keys: string[] = [];
+    const transport = createLiveLineTransport({ env, resolveAccessToken: () => "synthetic-token",
+      async fetchImpl(_url, init) {
+        keys.push(new Headers(init?.headers).get("X-Line-Retry-Key")!);
+        return new Response(null, { status: keys.length === 1 ? code : 200 });
+      },
+    });
+    const dispatch = () => runLinePushes({ env, transport, resolver, origin: site });
+    assert.equal((await dispatch()).sent, 0);
+    const [first] = await stages(f.payment);
+    assertDeferred(first, "OPR_HTTP_RETRY: definite non-acceptance must defer");
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+    assert.equal((await dispatch()).claimed, 0);
+    assert.deepEqual(keys, [first.id]);
+    await expireBackoff(first.id);
+    assert.equal((await dispatch()).sent, 1);
+    assert.equal((await dispatch()).claimed, 0);
+    assert.deepEqual(keys, [first.id, first.id]);
+    assert.equal((await stages(f.payment))[0].state, "completed");
+    assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+    assert.deepEqual(await budgetUsage(), { used: 1, reserved: 0 });
+  });
+}
+
+test("OPR-AC5_SEND_CONCURRENCY: competing B-137 runs cannot send the same stage twice", async () => {
+  const f = await fixture();
+  const [oneRun, otherRun] = await Promise.all([run(), run()]);
+  assert.equal(oneRun.calls.length + otherRun.calls.length, 1);
+  assert.equal((await stages(f.payment))[0].state, "completed");
+  assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+});
+
+test("OPR-AC5_SEND_REJECTED: definitive provider rejection releases quota and does not retry", async () => {
+  const f = await fixture();
+  const first = await run(resolver, "failed");
+  assert.equal(first.calls.length, 1);
+  const row = (await stages(f.payment))[0];
+  assert.deepEqual({ state: row.state, reason: row.reason, retry: row.retry_after, held: row.held },
+    { state: "suppressed", reason: "suppressed", retry: null, held: false });
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.equal((await run()).calls.length, 0);
+});
+
+test("OPR-AC5_SEND_IN_FLIGHT: accepted push settles quota even if the report closes during transport", async () => {
+  const f = await fixture();
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env, resolver, origin: site, transport: {
+    async push(request) {
+      const outcome = await transport.push(request);
+      await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+      return outcome;
+    },
+  } });
+  assert.equal(result.sent, 1);
+  assert.equal(transport.calls.length, 1);
+  assert.deepEqual((await stages(f.payment)).map(row => ({ state: row.state, held: row.held })),
+    [{ state: "completed", held: false }, { state: "suppressed", held: false }]);
+  assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+  assert.equal((await run()).calls.length, 0);
+});
+
+test("OPR-AC5_SEND_IN_FLIGHT_UNKNOWN: a timeout after payment closure releases the held quota", async () => {
+  const f = await fixture();
+  const transport = createCapturedLineTransport({ mode: "timeout" });
+  const result = await runLinePushes({ env, resolver, origin: site, transport: {
+    async push(request) {
+      const outcome = await transport.push(request);
+      await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+      return outcome;
+    },
+  } });
+  assert.equal(result.sent, 0);
+  assert.equal(transport.calls.length, 1);
+  assert.deepEqual((await stages(f.payment)).map(row => ({ state: row.state, held: row.held })),
+    [{ state: "suppressed", held: false }, { state: "suppressed", held: false }], "OPR_CLOSED_HOLD: in-flight timeout leaked quota");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+});
+
+test("OPR-AC5_SEND_UNKNOWN: timeout holds quota through the retry-key window then releases it without a duplicate", async () => {
+  const f = await fixture();
+  let httpCalls = 0;
+  const transport = createLiveLineTransport({ env, timeoutMs: 20, resolveAccessToken: () => "synthetic-token",
+    async fetchImpl() { httpCalls++; return new Promise<never>(() => {}); },
+  });
+  const first = await runLinePushes({ env, transport, resolver, origin: site });
+  assert.equal(first.sent, 0);
+  assert.equal(httpCalls, 1);
+  const row = (await stages(f.payment))[0];
+  assert.equal(row.state, "claimed");
+  assert.equal(row.held, true);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 1 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 1 });
+  assert.equal(await gateway(finishSql, [ORG_ID, row.id, row.claim_id, "pre_send_failure"]), false,
+    "OPR_UNKNOWN_RETRY: a recorded uncertain delivery must never be reopened as a definite failure");
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '23 hours 59 minutes' WHERE id=$1", [row.id]);
+  assert.equal((await run()).calls.length, 0, "OPR uncertain stage is not reissued");
+  assert.equal((await stages(f.payment))[0].held, true);
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '24 hours 1 second' WHERE id=$1", [row.id]);
+  const [a, b] = await Promise.all([run(), run()]);
+  assert.equal(a.calls.length + b.calls.length, 0);
+  const reconciled = (await stages(f.payment))[0];
+  assert.deepEqual({ state: reconciled.state, held: reconciled.held, claim: reconciled.claim_id },
+    { state: "suppressed", held: false, claim: null }, "OPR_UNKNOWN_EXPIRY: expired unknown claim still holds quota");
+  assert.equal(reconciled.reason, "unknown_expired");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+  assert.equal((await run()).calls.length, 0);
+});
+
+test("OPR-AC5_SEND_FLAG_OFF_HOLD: expiry cleans a prior hold while new reminder sends are disabled", async () => {
+  const f = await fixture();
+  assert.equal((await run(resolver, "timeout")).calls.length, 1);
+  const [first] = await stages(f.payment);
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '25 hours' WHERE id=$1", [first.id]);
+  await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+  await advanceToDay3(f.payment);
+  assert.equal((await run()).calls.length, 0);
+  assert.deepEqual((await stages(f.payment)).map(row => ({ state: row.state, held: row.held })),
+    [{ state: "suppressed", held: false }, { state: "pending", held: false }], "OPR_UNKNOWN_EXPIRY: flag-off cleanup leaked a hold or opened a send");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+});
+
+for (const action of ["confirmed", "rejected"] as const) {
+  test(`OPR-AC4/AC5_SEND_CLOSED_HOLD: ${action} report releases a recorded unknown quota hold`, async () => {
+    const f = await fixture();
+    assert.equal((await run(resolver, "timeout")).calls.length, 1);
+    assert.deepEqual(await budgetUsage(), { used: 0, reserved: 1 });
+    await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+    if (action === "confirmed") await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+    else await rejectPayment(f.manager, f.payment, "Synthetic correction", { quiet: true, bell: true });
+    assert.deepEqual((await stages(f.payment)).map(row => ({ state: row.state, held: row.held })),
+      [{ state: "suppressed", held: false }, { state: "suppressed", held: false }], "OPR_CLOSED_HOLD: closed report left a quota hold");
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+    assert.equal((await run()).calls.length, 0);
+  });
+}
+
+test("OPR-AC4/AC5_SEND_CLOSED_HOLD_BUSY: quota contention preserves payment closure and the runner retries cleanup", async () => {
+  const f = await fixture();
+  assert.equal((await run(resolver, "timeout")).calls.length, 1);
+  const locker = new Client({ connectionString: clone!.url });
+  await locker.connect();
+  try {
+    await locker.query("BEGIN");
+    await locker.query("SELECT 1 FROM app.b033_org_push_budgets WHERE line_channel_id=$1 AND org_id=$2 FOR UPDATE", [channel, ORG_ID]);
+    await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+    assert.deepEqual((await stages(f.payment)).map(row => ({ state: row.state, held: row.held })),
+      [{ state: "suppressed", held: true }, { state: "suppressed", held: false }]);
+  } finally {
+    await locker.query("ROLLBACK");
+    await locker.end();
+  }
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[0].held, false, "OPR_CLOSED_HOLD: runner did not clean up after quota contention");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+});
+
+test("OPR-AC4/AC5_SEND_ABANDONED_HOLD: a fresh closed in-flight claim is conserved until its settlement grace expires", async () => {
+  const f = await fixture();
+  const { claim, args, context } = await claimedContext(f.payment, f.owner.contact);
+  assert.equal(await gateway(reserveSql, [...args, context, 50]), "reserved");
+  await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[0].held, true);
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '5 minutes 1 second' WHERE id=$1", [claim.stage_id]);
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[0].held, false, "OPR_CLOSED_HOLD: abandoned closed claim still holds quota");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+});
+
+for (const cap of ["missing org budget", "org budget exhausted", "channel quota exhausted"] as const) {
+  test(`OPR-AC5_SEND_QUOTA: ${cap} defers and resumes after capacity is restored`, async () => {
+    const f = await fixture();
+    if (cap === "missing org budget") {
+      await db.query("DELETE FROM app.b033_org_push_budgets WHERE line_channel_id=$1 AND org_id=$2", [channel, ORG_ID]);
+    } else if (cap === "org budget exhausted") {
+      await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,0)", [channel, ORG_ID]);
+    } else {
+      await db.query(`INSERT INTO public.line_push_usage(line_channel_id,period_month,pushed_count)
+        VALUES($1,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,50)
+        ON CONFLICT(line_channel_id,period_month) DO UPDATE SET pushed_count=50`, [channel]);
+    }
+    assert.equal((await run()).calls.length, 0);
+    const [first] = await stages(f.payment);
+    assertDeferred(first, "OPR_QUOTA_DEFER: quota exhaustion permanently lost a stage");
+    assert.deepEqual(await usage(), { pushed: cap === "channel quota exhausted" ? 50 : 0, reserved: 0 });
+    assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+    assert.equal((await run()).result.claimed, 0);
+    await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel, ORG_ID]);
+    await db.query("UPDATE public.line_push_usage SET pushed_count=0 WHERE line_channel_id=$1", [channel]);
+    await expireBackoff(first.id);
+    const retried = await run();
+    assertPush(retried.calls, f.binding!.subject, f.payment, first.id,
+      "Synthetic property 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+    assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+    assert.deepEqual(await budgetUsage(), { used: 1, reserved: 0 });
+  });
+}
+
+test("OPR-AC1_SEND_COPY_SCOPE: multi-month report has no approved push sentence", async () => {
+  const f = await fixture({ multiMonth: true });
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[0].state, "suppressed");
+  await advanceToDay3(f.payment);
+  assert.equal((await run()).calls.length, 0);
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+});
+
+for (const [kind, chargeTypes] of [["utility-only", ["utility"]], ["mixed rent and utility", ["rent", "utility"]]] as const) {
+  test(`OPR-AC1_SEND_RENT_ONLY: ${kind} has no approved rent sentence`, async () => {
+    const f = await fixture({ chargeTypes: [...chargeTypes] });
+    const first = await run();
+    assert.equal(first.calls.length, 0, "OPR_NON_RENT: non-rent allocation reached LINE");
+    assert.equal((await stages(f.payment))[0].state, "suppressed");
+    await advanceToDay3(f.payment);
+    assert.equal((await run()).calls.length, 0, "OPR_NON_RENT: non-rent day-3 allocation reached LINE");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  });
+}
+
+for (const [kind, propertyLabel] of [
+  ["consecutive digits", "Synthetic 000000"],
+  ["Taiwan ID shape", "Synthetic A123456789"],
+  ["email", "Synthetic person@example.invalid"],
+  ["fullwidth digits", "Synthetic ０９００００００００"],
+  ["formatted phone", "Synthetic 0900-000-000"],
+  ["street address", "信義路五段7號3樓"],
+] as const) {
+  test(`OPR-AC1/AC2_SEND_PRIVATE_LABEL: ${kind} is suppressed once per stage`, async t => {
+    const f = await fixture({ propertyLabel });
+    const warning = t.mock.method(console, "warn", () => {});
+    const first = await run();
+    assert.equal(first.calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached LINE");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "pending"]);
+    assert.equal((await run()).result.claimed, 0);
+    assert.equal(warning.mock.callCount(), 1, "OPR unsafe label logged once for reported stage");
+    await advanceToDay3(f.payment);
+    assert.equal((await run()).calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached day-3 LINE");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
+    assert.equal((await run()).result.claimed, 0);
+    assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
+      ["owner_payment_reminder_unsafe_property_label"], ["owner_payment_reminder_unsafe_property_label"],
+    ], "OPR one fixed diagnostic per stage with no private data");
+    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  });
+}
+
+test("OPR-AC1_SEND_DISPLAY_LABEL: approved property slot uses the display label alone", async () => {
+  const f = await fixture({ propertyLabel: "  Synthetic 5F  " });
+  await db.query("UPDATE properties SET address_display='Synthetic private address 000000' WHERE org_id=$1 AND id=$2", [ORG_ID, f.property]);
+  const { calls } = await run();
+  const [first] = await stages(f.payment);
+  assertPush(calls, f.binding!.subject, f.payment, first.id,
+    "Synthetic 5F 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+});
+
+test("OPR-AC1_SEND_LOCALE_SCOPE: English draft copy is not eligible for a send", async () => {
+  const f = await fixture();
+  await db.query("UPDATE contacts SET locale='en' WHERE org_id=$1 AND id=$2", [ORG_ID, f.owner.contact]);
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[0].state, "suppressed");
+  await advanceToDay3(f.payment);
+  assert.equal((await run()).calls.length, 0);
+  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
+});
+
+test("OPR-AC1_SEND_CURRENCY_SCOPE: a non-TWD report is suppressed for both stages", async () => {
+  const f = await fixture({ currency: "USD" });
+  assert.equal((await db.query("SELECT currency FROM payments WHERE org_id=$1 AND id=$2", [ORG_ID, f.payment])).rows[0].currency, "USD");
+  assert.equal((await run()).calls.length, 0, "OPR_NON_TWD: non-TWD amount reached LINE");
+  assert.equal((await stages(f.payment))[0].state, "suppressed");
+  await advanceToDay3(f.payment);
+  assert.equal((await run()).calls.length, 0, "OPR_NON_TWD: non-TWD day-3 amount reached LINE");
+  assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+});
+
+test("OPR-AC6_SEND_ACL: new gateways are service-only and schedule remains private", async () => {
+  for (const signature of ["owner_payment_reminder_line_due(uuid,integer)", "owner_payment_reminder_line_context(uuid,uuid,uuid,uuid)",
+    "owner_payment_reminder_line_reserve(uuid,uuid,uuid,uuid,jsonb,integer)", "owner_payment_reminder_finish(uuid,uuid,uuid,text)",
+    "owner_payment_reminder_line_reconcile(uuid,uuid)"]) {
+    const rights = (await db.query("SELECT has_function_privilege('anon',$1,'EXECUTE') AS anon, has_function_privilege('authenticated',$1,'EXECUTE') AS auth, has_function_privilege('service_role',$1,'EXECUTE') AS service", ["app." + signature])).rows[0];
+    assert.deepEqual(rights, { anon: false, auth: false, service: true });
+  }
+  const acl = (await db.query("SELECT relrowsecurity AS rls,has_table_privilege('service_role','app.owner_payment_reminders','SELECT') AS service FROM pg_class WHERE oid='app.owner_payment_reminders'::regclass")).rows[0];
+  assert.deepEqual(acl, { rls: true, service: false });
+  const triggerAcl = (await db.query(
+    "SELECT has_function_privilege('anon',$1,'EXECUTE') AS anon,has_function_privilege('authenticated',$1,'EXECUTE') AS auth,has_function_privilege('service_role',$1,'EXECUTE') AS service",
+    ["app.owner_payment_reminder_release_closed_hold()"])).rows[0];
+  assert.deepEqual(triggerAcl, { anon: false, auth: false, service: false });
+});

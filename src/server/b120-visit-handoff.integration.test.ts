@@ -152,7 +152,7 @@ async function estimate(ticket: string, amount: number) {
   return String(r.version_id);
 }
 
-const ready = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true",
+const ready = { B137_LINE_PUSH_ENABLED: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true",
   LINE_PUSH_MONTHLY_LIMIT: "50", BRAND_V2: "true", LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
 const pepper = randomBytes(32).toString("hex");
 const resolver = createLineRecipientResolver(ready, async () => ({secret: "synthetic", identityPepper: pepper, destination: "synthetic"}));
