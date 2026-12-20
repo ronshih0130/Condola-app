@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231204000_privacy_id_retention_clock.sql": {
+    addOnly: false,
+    reason: "Privacy F06/F07: revision upload retention and fail-closed lease origin; no data backfill.",
+  },
   "supabase/migrations/20261231203000_id_photo_consent_audit.sql": {
     addOnly: false,
     reason: "Legal audit F02/F03: private RLS acknowledgement table scoped to user, lease and notice hash; scoped immutable access-audit trigger on audit_log. No flag or outbound change.",
