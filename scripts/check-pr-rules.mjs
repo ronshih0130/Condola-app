@@ -158,6 +158,9 @@ function getDiffFromGit(base, head) {
   }
   if (r.status === 0) return r.stdout;
   r = git(['diff', '--find-renames', '-U3', `${base}..${head}`, '--']);
+  if (r.error?.code === 'ENOBUFS') {
+    fail(`the diff ${base}..${head} is larger than ${GIT_MAX_BUFFER / 1024 / 1024} MiB, so R2 cannot read it; split the PR (R2 never runs on a partial diff)`);
+  }
   if (r.status === 0) return r.stdout;
   fail(`git diff failed for ${base}...${head} and ${base}..${head}: ${(r.stderr || '').trim()}`);
 }
