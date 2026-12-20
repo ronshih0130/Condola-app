@@ -1367,3 +1367,28 @@ test("MGT-174-AC2 retains the authenticated-only claim signature and pinned sear
   assert.deepEqual(sql.match(/^GRANT .*$/gm), ["GRANT EXECUTE ON FUNCTION app.b005_resend_claim(uuid,uuid,uuid,integer) TO authenticated;"]);
   assert.ok(read("scripts/check-function-privileges.sh").includes("app.b005_resend_claim(uuid,uuid,uuid,integer)"));
 });
+
+test("F14 inventories all eight functions and restricts their execution privileges", () => {
+  const block = read("scripts/check-function-privileges.sh").match(/DO \$f14\$[\s\S]*?END \$f14\$;/)?.[0];
+  assert.ok(block, "F14 function privilege block missing");
+  for (const signature of [
+    "f14_suppress_line_claim(uuid,uuid,uuid)",
+    "f14_reservation_allowed(uuid,uuid,uuid,jsonb)",
+    "f14_suppress_expiring_pushes(uuid,jsonb)",
+    "f14_suppress_repair_queue(uuid,jsonb)",
+    "f14_suppress_handoff_queue(uuid,boolean,jsonb)",
+    "f14_b120_pending(uuid,boolean,integer)",
+    "f14_email_fallback_scope(uuid,uuid,text)",
+    "f14_suppress_delivery_attempt(uuid,uuid,text,text)",
+  ]) assert.ok(block.includes(`'app.${signature}'`), signature);
+  assert.match(block, /count\(\*\)[\s\S]+?<>8/);
+  assert.match(block, /signature::regprocedure/);
+  assert.match(block, /NOT f\.prosecdef/);
+  assert.match(block, /f\.proowner\s*<>\s*'postgres'::regrole/);
+  assert.match(block, /search_path=pg_catalog, pg_temp/);
+  assert.match(block, /has_function_privilege\('service_role',f\.oid,'EXECUTE'\) IS DISTINCT FROM \(f\.proname<>'f14_reservation_allowed'\)/);
+  for (const role of ["anon", "authenticated"]) assert.ok(block.includes(`has_function_privilege('${role}',f.oid,'EXECUTE')`));
+  assert.match(block, /aclexplode/);
+  assert.match(block, /a\.privilege_type='EXECUTE'/);
+  assert.match(block, /a\.grantee<>f\.proowner/);
+});

@@ -704,6 +704,34 @@ BEGIN
  END LOOP;
 END $b136$;
 
+-- F14: seven service-only gateways and one private predicate, with exact pins.
+DO $f14$
+DECLARE f record; signature text;
+BEGIN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND p.proname LIKE 'f14_%')<>8 THEN RAISE EXCEPTION 'F14 function inventory mismatch'; END IF;
+ FOREACH signature IN ARRAY ARRAY[
+  'app.f14_suppress_line_claim(uuid,uuid,uuid)',
+  'app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)',
+  'app.f14_suppress_expiring_pushes(uuid,jsonb)',
+  'app.f14_suppress_repair_queue(uuid,jsonb)',
+  'app.f14_suppress_handoff_queue(uuid,boolean,jsonb)',
+  'app.f14_b120_pending(uuid,boolean,integer)',
+  'app.f14_email_fallback_scope(uuid,uuid,text)',
+  'app.f14_suppress_delivery_attempt(uuid,uuid,text,text)'
+ ] LOOP
+  SELECT * INTO STRICT f FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT f.prosecdef OR f.proowner<>'postgres'::regrole
+   OR NOT coalesce(f.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname<>'f14_reservation_allowed')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a
+    WHERE a.privilege_type='EXECUTE' AND a.grantee<>f.proowner
+     AND (f.proname='f14_reservation_allowed' OR a.grantee<>'service_role'::regrole OR a.is_grantable))
+  THEN RAISE EXCEPTION 'F14 function ACL/config: %',signature; END IF;
+ END LOOP;
+END $f14$;
+
 -- B001-S3a-30d (20261124130000): trigger-only; no caller may execute it directly.
 DO $b001s3a30$
 DECLARE fn record; role_name text;

@@ -11,6 +11,7 @@ import { LineError } from "./login-token";
 import { dispatchLinePush, expireLinePushes, type LinePushAuthorize } from "./quota";
 import type { LineMessage, LineTransport } from "./transport";
 import { vendorScopeOn } from "./vendor-scope";
+import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim } from "./first-release-events";
 
 export type DispatchKind = "assigned" | "rescheduled" | "cancelled";
 /** Server-only resolution of the raw LINE destination for a trusted link (identities keep only a keyed hash).
@@ -143,6 +144,10 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
     const result = (status: string, reason?: string) => results.push({ notificationId: e.notification_id, kind: e.kind, status, ...(reason ? { reason } : {}) });
     let authorizeThrew = false;
     try {
+      if (!isFirstReleaseLineEvent(`dispatch_${e.kind}`, "vendor")) {
+        await svc(null, c => suppressFirstReleaseLineClaim(c, orgId, e.claim_id, e.notification_id));
+        result("suppressed", FIRST_RELEASE_LINE_DENIED); continue;
+      }
       const target = await svc(null, async c => {
         const channel = (await c.query<{ id: string | null }>("SELECT app.b033_selected_channel($1) AS id", [orgId])).rows[0]?.id ?? null;
         const dependency = (await c.query<{ status: DependencyStatus }>(`SELECT d.status FROM app.b039_dispatch_events e
@@ -198,6 +203,7 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
         to: recipient?.to ?? "", identityPepper: recipient?.identityPepper ?? "",
         messages: vendorDispatchMessages(copyKind, e.locale, link),
       }, deps.transport, env, { timeoutMs: deps.timeoutMs, authorize });
+      if (outcome.status === "suppressed") { result("suppressed", FIRST_RELEASE_LINE_DENIED); continue; }
       if (outcome.status === "unknown" || outcome.status === "busy") {
         // Never re-poll a non-terminal claim without backoff; the same claim/retry key/reservation is reused when due.
         // When authority could not be established there was no LINE call and no Email.

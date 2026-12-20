@@ -92,6 +92,7 @@ export function createWebhookPost(deps: {
       });
       if (!applied) return response(404);
       for (const e of applied) {
+        // B-039 AC16: fresh user-initiated replies are independent of push policy.
         if ((e.type === "message" || e.type === "postback") && e.replyToken) {
           const messages = deps.replyMessages?.(e.type) ?? [];
           if (messages.length) {

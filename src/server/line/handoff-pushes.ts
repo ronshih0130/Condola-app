@@ -9,6 +9,7 @@ import { b120OpenCopy, b120Message } from "@/i18n/b120-handoff";
 import { readLineConfig, type LineEnv } from "./config";
 import { handoffTransaction } from "./handoff-policy";
 import { dispatchLinePush } from "./quota";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 import type { LineTransport } from "./transport";
 import type { LineRecipientResolver } from "./rent-pushes";
 
@@ -17,6 +18,11 @@ export type HandoffContext = { liffMode?: LiffMode;
  claimId: string; notificationId: string; channelId: string | null; linkId: string | null; liffId: string | null;
  name?: string; email: string | null; locale: string; company: string; vars: Record<string, string>; destination: string;
 };
+/** B-120's existing tenant handover Email survives the LINE narrowing. */
+export function isLegacyHandoverEmail(kind: string, persona: string): boolean {
+ return kind === "handover_published" && persona === "tenant";
+}
+
 // PROPOSED (Design hub #506): English payment-result LINE sentences.
 function englishPaymentResult(ctx: HandoffContext): string | null {
  const { month, amount_minor } = ctx.vars;
@@ -52,26 +58,30 @@ export function handoffLiffUrl(liffId: string, orgId: string, path: string, pers
 export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]);
 
 /**
- * B-137 P0.1 LINE-only mode. b120_context writes (attempt time, withhold), so every check runs inside
- * a savepoint first: kind, approved content, persona, LINE fields and the (allowlisted) recipient.
+ * B-137 P0.1 LINE-only mode. Check the pending row before b120_context, which writes
+ * (attempt time, withhold). Recheck its result inside the savepoint before rendering.
  * A row that will not be sent is rolled back to the savepoint, leaving exactly the state of an
  * unprocessed row: other kinds are untouched, and a payer with no LINE recipient stays pending
  * with no B-120 Email, reservation or LINE call. Only a row about to be dispatched commits.
  * No expiry run. A provider failure after dispatch still uses the dispatcher's B-120 fallback.
  * MED2: discovery rotates through authorized pending rows of the requested kinds using immutable
  * admission/claim keys. It commits the cursor before inspecting LINE binding and resolving
- * each recipient within the per-run page bound.
+ * each recipient within the per-run page bound. Only stale repairs in this lane
+ * are settled during discovery. The delivery savepoints never advance the cursor.
  */
 async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: ReadonlySet<string>) {
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
  const results: { claimId: string; status: string }[] = [];
- if (!readLineConfig(env).platformEnabled || kinds.size === 0) return results;
+ const requested = [...kinds].filter(kind => P01_HANDOFF_KINDS.has(kind) && Object.hasOwn(FIRST_RELEASE_LINE_EVENTS, kind));
+ if (!readLineConfig(env).platformEnabled || requested.length === 0) return results;
+ const inScope = (kind: string, persona: string) => requested.includes(kind) && isFirstReleaseLineEvent(kind, persona);
  const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
  const rows = await transaction(null, async c => {
   await c.query("SAVEPOINT b120_discovery");
   try {
-   return (await c.query<{ claim_id: string; recipient_id: string }>(
-    "SELECT * FROM app.b120_pending_line($1,$2,$3,$4)", [orgId, envV2, [...kinds], limit])).rows;
+   return (await c.query<{ claim_id: string; recipient_id: string; kind: string; persona: string }>(
+    "SELECT * FROM app.b120_pending_line($1,$2,$3,$4,$5::jsonb)",
+    [orgId, envV2, requested, limit, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows;
   } catch (error) {
    if ((error as { code?: string } | null)?.code !== "55P03") throw error;
    await c.query("ROLLBACK TO SAVEPOINT b120_discovery");
@@ -81,14 +91,20 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
  });
  let skippedMissingOrigin = 0;
  for (const row of rows) {
+  if (!inScope(row.kind, row.persona)) {
+   results.push({ claimId: row.claim_id, status: "not_in_scope" }); continue;
+  }
   try {
    const decided = await transaction(null, async c => {
     await c.query("SAVEPOINT b137_p01");
     const undo = async (status: "not_in_scope" | "no_recipient" | "origin_unset") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
-    const ctx = await enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
-     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2);
+    const context = (await c.query<{ context: HandoffContext | null }>(
+     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context;
+    if (!context || context.claimId !== row.claim_id || context.kind !== row.kind || context.persona !== row.persona
+      || !inScope(context.kind, context.persona)) return undo("not_in_scope");
+    const ctx = await enrichHandoffContext(c, orgId, context, envV2);
     const content = ctx && handoffContent(ctx);
-    if (!ctx || !content || !kinds.has(ctx.kind)) return undo("not_in_scope");
+    if (!ctx || !content) return undo("not_in_scope");
     const { persona, channelId, linkId, liffId, contactId } = ctx;
     if (persona === "vendor" && !deps.origin) {
      return undo("origin_unset");
@@ -138,13 +154,27 @@ type HandoffDeps = {
 export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
  if (deps.lineOnlyKinds) return runLineOnlyHandoffs(orgId, deps, deps.lineOnlyKinds);
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
- const rows = await transaction(null, async c => (await c.query<{ claim_id: string; recipient_id: string }>(
-  "SELECT * FROM app.b120_pending($1,$2,$3)", [orgId, envV2, deps.limit ?? 25])).rows);
- const results: { claimId: string; status: string }[] = [];
+ const suppressed = await transaction(null, async c => (await c.query<{ claim_id: string }>("SELECT * FROM app.f14_suppress_handoff_queue($1,$2,$3::jsonb)",
+   [orgId, envV2, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+ const rows = await transaction(null, async c => {
+  await bindFirstReleaseLinePolicy(c);
+  return (await c.query<{ claim_id: string; recipient_id: string; kind: string; persona: string }>(
+   "SELECT * FROM app.f14_b120_pending($1,$2,$3) WHERE NOT stale", [orgId, envV2, deps.limit ?? 25])).rows;
+ });
+ const results: { claimId: string; status: string }[] = suppressed.map(row => ({ claimId: row.claim_id, status: "suppressed" }));
  for (const row of rows) {
   try {
+   // Staff and handover Email retain their independent B-120 admission.
+   if (row.persona !== "staff" && !isLegacyHandoverEmail(row.kind, row.persona) && !isFirstReleaseLineEvent(row.kind, row.persona)) {
+    await transaction(null, c => suppressFirstReleaseLineClaim(c, orgId, row.claim_id));
+    results.push({ claimId: row.claim_id, status: "suppressed" }); continue;
+   }
    const ctx = await transaction(null, async c => enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2));
+   if (ctx && ctx.persona !== "staff" && !isLegacyHandoverEmail(ctx.kind, ctx.persona) && !isFirstReleaseLineEvent(ctx.kind, ctx.persona)) {
+    await transaction(null, c => suppressFirstReleaseLineClaim(c, orgId, row.claim_id, ctx.notificationId));
+    results.push({ claimId: row.claim_id, status: "suppressed" }); continue;
+   }
    const content = ctx && handoffContent(ctx);
    if (!ctx || !content) {
     if (ctx && repairTextWithheld(ctx.kind, ctx.vars, vars => handoffContent({ ...ctx, vars }))) {
@@ -155,7 +185,7 @@ export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
     results.push({ claimId: row.claim_id, status: "withheld" }); continue;
    }
    const email = async () => transaction(null, c => c.query("SELECT app.b120_email($1,$2,$3,'line_unavailable')", [orgId, row.recipient_id, envV2]));
-   if (!readLineConfig(env).platformEnabled || ctx.persona === "staff" || !ctx.channelId || !ctx.linkId || !ctx.liffId || !ctx.contactId) {
+   if (ctx.persona === "staff" || isLegacyHandoverEmail(ctx.kind, ctx.persona) || !readLineConfig(env).platformEnabled || !ctx.channelId || !ctx.linkId || !ctx.liffId || !ctx.contactId) {
     await email(); results.push({ claimId: row.claim_id, status: "email_or_bell" }); continue;
    }
    if (ctx.persona === "vendor" && !deps.origin) {
@@ -172,6 +202,12 @@ export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
    results.push({ claimId: row.claim_id, status: outcome.status });
   } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
  }
- await transaction(null, c => c.query("SELECT app.b120_expire($1,$2)", [orgId, envV2]));
+ // Expiry has its own allowlisted selection; denied reservations that could
+ // not be suppressed in this batch remain ineligible for legacy fallback.
+ await transaction(null, c => suppressFirstReleaseLineExpiry(c, orgId));
+ await transaction(null, async c => {
+  await bindFirstReleaseLinePolicy(c);
+  await c.query("SELECT app.b120_expire($1,$2)", [orgId, envV2]);
+ });
  return results;
 }

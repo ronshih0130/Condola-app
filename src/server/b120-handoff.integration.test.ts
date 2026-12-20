@@ -8,7 +8,10 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc } from "./db";
-import { runHandoffPushes } from "./line/handoff-pushes";
+import { handoffContent, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
+import { eventMail } from "./b129-email-copy";
+import { enrichHandoffContext } from "./b129-handoff-context";
 import { createCapturedLineTransport } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
@@ -37,6 +40,16 @@ async function version(actor: string = USERS.admin) {
  await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO NOTHING",[ORG_ID,lease]);
  const record = (await db.query("SELECT r.id FROM app.handover_records r WHERE r.org_id=$1 AND r.lease_id=$2 AND r.phase='move_in'",[ORG_ID,lease])).rows[0].id;
  return (await db.query("INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by) SELECT $1,$2,$3,coalesce(max(revision),0)+1,'',$4 FROM app.handover_versions WHERE record_id=$3 RETURNING id",[ORG_ID,lease,record,actor])).rows[0].id as string;
+}
+// F14 / Round 53 AC14: provider, quota and fallback regressions use an
+// approved tenant payment result. Handover still has independent bell tests.
+async function paymentNotice() {
+ await flag('payment_results_v2');await flag('line_rent_push');
+ const invoice=(await db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD','2090-04-05','2090-04-01','open') RETURNING id",[ORG_ID,property,lease,contact,randomUUID()])).rows[0].id;
+ await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic F14 notice',1000,1000)",[ORG_ID,invoice]);
+ const payment=(await db.query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',1000,'2090-12-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id",[ORG_ID,property,lease,contact,USERS.tenant])).rows[0].id;
+ await confirmPayment(await sessionFor(USERS.manager,'manager'),payment);
+ return payment;
 }
 async function join() {
  return (await db.query("INSERT INTO app.unit_bindings(org_id,unit_id,contact_id,user_id,line_identity_hash,entered_name,status) VALUES($1,$2,$3,$4,$5,'測試租客','pending') RETURNING id",[ORG_ID,unit,contact,USERS.tenant,randomUUID()])).rows[0].id as string;
@@ -267,6 +280,31 @@ test("PLT-55 isolation: foreign org cannot prepare or enqueue another org's occu
  assert.equal((await db.query("SELECT app.b120_email($1,$2,true,'line_unavailable') x",[ORG2_ID,recipient])).rows[0].x,null);
 });
 
+test("F14 / MED2: scoped discovery wraps past handover without preparing either claim",async()=>{
+ const handover=await version();
+ const payment=await paymentNotice();
+ const pending=async()=> (await db.query(`SELECT d.claim_id,d.recipient_id,e.kind,r.persona,d.status,d.attempted_at,d.notification_id,d.email_attempt_id
+  FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+  WHERE d.org_id=$1 AND e.source_id IN ($2,$3) ORDER BY e.admitted_at,d.claim_id`,[ORG_ID,handover,payment])).rows;
+ const before=await pending();
+ assert.ok(before.some(r=>r.kind==='handover_published' && r.persona==='tenant'));
+ const confirmations=before.filter(r=>r.kind==='payment_confirmed' && r.persona==='tenant');
+ assert.equal(confirmations.length,1);
+ const {claim_id,recipient_id}=confirmations[0];
+ const page=(activeOrg:string,policy:Record<string,string>)=>svc(null,async c=>{
+  await c.query("SELECT set_config('app.active_org_id',$1,true)",[activeOrg]);
+  return (await c.query("SELECT * FROM app.b120_pending_line($1,true,$2,100,$3::jsonb)",
+   [ORG_ID,["handover_published","payment_confirmed"],JSON.stringify(policy)])).rows;
+ });
+ assert.deepEqual(await page(ORG2_ID,FIRST_RELEASE_LINE_EVENTS),[]);
+ assert.deepEqual(await page(ORG_ID,{payment_confirmed:"owner"}),[]);
+ const expected=[{claim_id,recipient_id,kind:"payment_confirmed",persona:"tenant"}];
+ assert.deepEqual(await page(ORG_ID,FIRST_RELEASE_LINE_EVENTS),expected);
+ assert.deepEqual(await page(ORG_ID,FIRST_RELEASE_LINE_EVENTS),expected);
+ assert.deepEqual(await pending(),before);
+});
+
 async function linked() {
  for(const key of ['line_platform','line_push','line_tenant_portal']) await flag(key);
  await db.query("SELECT app.b033_liff_configure($1,'b120-test-tenant','b120-test-vendor','b120-test-owner')",[channel]);
@@ -280,7 +318,7 @@ async function linked() {
  return async()=>({to,identityPepper:pepper});
 }
 for(const pushed of [179,180]) test(`PLT-55 quota shared with B033: at ${pushed} one reservation or one Email`,async()=>{
- const resolveRecipient=await linked();await version();
+ const resolveRecipient=await linked();await paymentNotice();
  await db.query("INSERT INTO line_push_usage(line_channel_id,period_month,pushed_count) VALUES($1,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,$2) ON CONFLICT(line_channel_id,period_month) DO UPDATE SET pushed_count=$2",[channel,pushed]);
  const transport=createCapturedLineTransport({mode:'accepted'});
  await runHandoffPushes(ORG_ID,{transport,resolveRecipient,env});
@@ -289,13 +327,13 @@ for(const pushed of [179,180]) test(`PLT-55 quota shared with B033: at ${pushed}
  assert.equal(email.captures.length,pushed===179?0:1);
 });
 test('PLT-55 concurrent workers: one canonical claim, one provider key, one accepted push',async()=>{
- const resolveRecipient=await linked();await version();const transport=createCapturedLineTransport({mode:'accepted'});
+ const resolveRecipient=await linked();await paymentNotice();const transport=createCapturedLineTransport({mode:'accepted'});
  await Promise.all([runHandoffPushes(ORG_ID,{transport,resolveRecipient,env}),runHandoffPushes(ORG_ID,{transport,resolveRecipient,env})]);
  assert.equal(transport.calls.filter(c=>c.method==='push').length,1);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_reservations WHERE org_id=$1",[ORG_ID])).rows[0].n,1);
 });
 test('PLT-55 unknown LINE deadline keeps reservation, tries exactly one Email even when LINE is OFF',async()=>{
- const resolveRecipient=await linked();await version();const transport=createCapturedLineTransport({mode:'timeout'});
+ const resolveRecipient=await linked();await paymentNotice();const transport=createCapturedLineTransport({mode:'timeout'});
  await runHandoffPushes(ORG_ID,{transport,resolveRecipient,env,timeoutMs:1});
  const reservation=(await db.query("SELECT claim_id,period_month FROM app.b033_push_reservations WHERE org_id=$1",[ORG_ID])).rows[0];assert.ok(reservation);
  await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '1 second' WHERE claim_id=$1",[reservation.claim_id]);
@@ -433,21 +471,81 @@ for(const lineOn of [true,false]) test(`PLT-55 B1/S4: real payment_confirmed, LI
  assert.equal((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1",[old[0].id])).rows[0].failure_code,'b120_policy_denied');
 });
 
-test('PLT-55 B1/S4: above-threshold repair approval reaches exactly one Email, competing B028 suppressed',async()=>{
- const source=await approvalFixture();await run(false);
- const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
- assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/6,000/);
- assert.match(email.captures[0].message!.text,/・其他的估價 NT\$6,000/);
- assert.doesNotMatch(email.captures[0].message!.text,/Synthetic approval/);
- assert.equal(new URL(email.captures[0].message!.path,'https://example.invalid').searchParams.get('version'),source.version);
+for (const legacyFirst of [true,false]) test(`F14 authorized repair approval stays in-app in both worker orders (legacy first=${legacyFirst})`,async()=>{
+ const source=await approvalFixture();
+ const handoff=(await db.query(`SELECT d.claim_id,r.id recipient_id,app.b120_authorized(e.org_id,r.id,true) authorized,
+   app.b120_deliverable(e.org_id,r.id,true) deliverable FROM app.b120_handoff_deliveries d
+   JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+   JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+   WHERE e.org_id=$1 AND e.source_id=$2`,[ORG_ID,source.version])).rows;
+ assert.equal(handoff.length,1);
+ assert.equal(handoff[0].authorized,true);
+ assert.equal(handoff[0].deliverable,true);
+ const legacy=(await db.query(`SELECT a.id FROM app.b028_delivery_attempts a
+   JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+   JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
+   WHERE a.org_id=$1 AND a.source_kind='b028_event' AND e.source_row_id=$2 AND r.contact_id=$3`,
+   [ORG_ID,source.version,source.owner.owner_contact_id])).rows;
+ assert.equal(legacy.length,1,"the independent B028 producer must have queued Email");
+ assert.equal((await db.query("SELECT app.b120_legacy_email_allowed($1,$2,true) ok",[ORG_ID,legacy[0].id])).rows[0].ok,false);
+ const email=createCaptureAdapter('email'),line=createCapturedLineTransport({mode:'accepted'});
+ if(legacyFirst) await runDeliveryAttempts(ORG_ID,email,100,{env});
+ const results=await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient:async()=>null,env});
+ assert.ok(results.some(r=>r.claimId===handoff[0].claim_id && r.status==='suppressed'));
+ // Reproduce the ownership predicate reopening after B-120 suppression.
+ assert.equal((await db.query("SELECT app.b120_legacy_email_allowed($1,$2,true) ok",[ORG_ID,legacy[0].id])).rows[0].ok,true);
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient:async()=>null,env});
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(line.calls.length,0);
+ assert.equal(email.captures.length,0,"F14 in-app-only legacy event reached Email adapter");
+ assert.deepEqual((await db.query("SELECT status,failure_code,attempt FROM app.b028_delivery_attempts WHERE id=$1",[legacy[0].id])).rows,
+   [{status:'failed',failure_code:'first_release_event_denied',attempt:1}]);
+ const delivery=(await db.query("SELECT status,reason,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND claim_id=$2",
+   [ORG_ID,handoff[0].claim_id])).rows;
+ assert.deepEqual(delivery,[{status:'suppressed',reason:'first_release_event_denied',email_attempt_id:null}]);
+});
+
+// F14 keeps approval in-app. Inspect F15's real labels and destination before
+// transport, without treating a renderable template as permission to send it.
+test('F15 above-threshold approval template uses the category and exact estimate version',async()=>{
+ const source=await approvalFixture();
+ const ctx=await svc(null,async c=>{
+  const recipient=(await db.query(`SELECT r.id FROM app.b120_handoff_recipients r
+   JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+   WHERE r.org_id=$1 AND e.source_id=$2 AND e.kind='repair_approval_requested' AND r.contact_id=$3`,
+   [ORG_ID,source.version,source.owner.owner_contact_id])).rows;
+  assert.equal(recipient.length,1);
+  const raw=(await c.query<{context:HandoffContext}>('SELECT app.b120_context($1,$2,true) context',[ORG_ID,recipient[0].id])).rows[0].context;
+  return enrichHandoffContext(c,ORG_ID,raw,true);
+ });
+ assert.ok(ctx?.name);
+ const content=handoffContent(ctx);
+ assert.ok(content);
+ const mail=eventMail({...ctx,name:ctx.name,url:new URL(content.path,'https://example.invalid').href});
+ assert.ok(mail);
+ assert.match(mail.text,/6,000/);
+ assert.match(mail.text,/・其他的估價 NT\$6,000/);
+ assert.doesNotMatch(mail.text,/Synthetic approval/);
+ assert.ok(mail.text.includes(content.text));
+ assert.doesNotMatch(content.text + mail.html,/Synthetic approval/);
+ assert.equal(new URL(content.path,'https://example.invalid').searchParams.get('version'),source.version);
+ assert.equal((await counts()).emails,0);
 });
 
 test('F15 cancellation persists the free-text reason and is terminal for Email',async()=>{
- await approvalFixture();await run(false);
+ // Recreate an already queued pre-F14 approval. Today's worker cannot enqueue it.
+ const source=await approvalFixture();
+ const queued=(await db.query(`SELECT app.b120_email(r.org_id,r.id,true,'line_unavailable') id
+  FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+  WHERE r.org_id=$1 AND e.source_id=$2 AND e.kind='repair_approval_requested' AND r.contact_id=$3`,
+  [ORG_ID,source.version,source.owner.owner_contact_id])).rows;
+ assert.equal(queued.length,1);
+ assert.ok(queued[0].id);
  const claim=await svc(null,async c=>{
   await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.b120_env_v2','true',true)",[ORG_ID]);
   const claims=(await c.query("SELECT * FROM app.b028_delivery_claim($1,'email',100,120)",[ORG_ID])).rows;
-  return claims.find(row=>row.source_kind==='b120_handoff');
+  return claims.find(row=>row.source_kind==='b120_handoff' && row.attempt_id===queued[0].id);
  });assert.ok(claim);
  assert.ok((await db.query("SELECT app.b120_email_start($1,$2,$3,true) x",[ORG_ID,claim.attempt_id,claim.token])).rows[0].x);
  await svc(null,async c=>{
@@ -471,15 +569,16 @@ test('PLT-55 AC5: EN repair approval without LINE reaches the owner bell only',a
    AND e.source_row_table='b013_estimate_versions' AND e.source_row_id=$2 AND nr.contact_id=$3`,[ORG_ID,source.version,source.owner.owner_contact_id])).rows;
  assert.equal(legacy.length,1);
  assert.equal(legacy[0].locale,'en');
+ assert.equal((await db.query("SELECT app.b120_legacy_email_allowed($1,$2,true) ok",[ORG_ID,legacy[0].id])).rows[0].ok,false);
  const email=createCaptureAdapter('email');
  await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
  assert.equal(email.captures.length,0);
- assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,[{status:'failed',failure_code:'b120_policy_denied'}]);
- assert.deepEqual((await db.query(`SELECT d.status,d.email_attempt_id FROM app.b120_handoff_deliveries d
+ assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,[{status:'failed',failure_code:'first_release_event_denied'}]);
+ assert.deepEqual((await db.query(`SELECT d.status,d.reason,d.email_attempt_id FROM app.b120_handoff_deliveries d
   JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
   JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
   WHERE e.org_id=$1 AND e.kind='repair_approval_requested' AND e.source_id=$2 AND r.contact_id=$3`,[ORG_ID,source.version,source.owner.owner_contact_id])).rows,
-  [{status:'withheld',email_attempt_id:null}]);
+  [{status:'suppressed',reason:'first_release_event_denied',email_attempt_id:null}]);
  assert.deepEqual((await db.query(`SELECT cr.contact_id FROM app.b028_center_recipients cr
   JOIN app.b028_center_events ce ON ce.org_id=cr.org_id AND ce.id=cr.event_id
   JOIN app.b120_handoff_events e ON e.org_id=ce.org_id AND e.id=ce.b120_event_id
@@ -487,8 +586,9 @@ test('PLT-55 AC5: EN repair approval without LINE reaches the owner bell only',a
   [{contact_id:source.owner.owner_contact_id}]);
 });
 
-// CoS 2026-12-19: EN legacy Email denial is scoped to B-120 sending, independent of bell admission.
-for(const enabled of [true,false])test(`GAP1 EN denial only inside the B-120 rollout: ${enabled?'sending ON':'notification_center_v2 only, sending OFF'}`,async()=>{
+// GAP1 and F14 are separate gates. Approval is always in-app, including when
+// B-120 sending is OFF and the English ownership check releases legacy Email.
+for(const enabled of [true,false])test(`F14 EN owner approval stays in-app: ${enabled?'sending ON':'notification_center_v2 only, sending OFF'}`,async()=>{
  await flag('notification_center_v2');await flag('handoff_notifications_v3',enabled);
  assert.deepEqual((await db.query("SELECT app.b120_enabled($1,true) sending,app.b120_flag($1,'notification_center_v2') center",[ORG_ID])).rows,[{sending:enabled,center:true}]);
  const source=await approvalFixture(USERS.admin,'en');
@@ -503,12 +603,43 @@ for(const enabled of [true,false])test(`GAP1 EN denial only inside the B-120 rol
    AND e.source_row_table='b013_estimate_versions' AND e.source_row_id=$2 AND nr.contact_id=$3`,[ORG_ID,source.version,source.owner.owner_contact_id])).rows;
  assert.equal(legacy.length,1);
  assert.equal(legacy[0].locale,'en');
+ assert.equal((await db.query("SELECT app.b120_legacy_email_allowed($1,$2,true) ok",[ORG_ID,legacy[0].id])).rows[0].ok,!enabled);
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.deepEqual(email.captures,[]);
+ assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,
+   [{status:'failed',failure_code:'first_release_event_denied'}]);
+});
+
+// CoS 2026-12-19: exercise GAP1 with an independently admitted, F14-permitted
+// legacy Email so the enabled and disabled delivery outcomes remain observable.
+for(const enabled of [true,false])test(`GAP1 EN denial only inside the B-120 rollout: ${enabled?'sending ON':'notification_center_v2 only, sending OFF'}`,async()=>{
+ await flag('notification_center_v2');await flag('handoff_notifications_v3',enabled);
+ assert.deepEqual((await db.query("SELECT app.b120_enabled($1,true) sending,app.b120_flag($1,'notification_center_v2') center",[ORG_ID])).rows,[{sending:enabled,center:true}]);
+ await db.query("UPDATE contacts SET locale='en' WHERE org_id=$1 AND id=$2",[ORG_ID,contact]);
+ await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,contact]);
+ const payment=await confirmationSource();
+ const legacy=(await db.query(`SELECT a.id,nr.locale FROM app.b028_delivery_attempts a
+   JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+   JOIN app.b028_notification_event_recipients nr ON nr.org_id=e.org_id AND nr.event_id=e.id AND nr.recipient_key=a.recipient_key
+   JOIN app.b120_handoff_events he ON he.org_id=e.org_id AND he.kind=e.kind AND he.source_table=e.source_row_table AND he.source_id=e.source_row_id
+   JOIN app.b120_handoff_recipients hr ON hr.org_id=he.org_id AND hr.event_id=he.id AND hr.persona=nr.persona AND hr.contact_id=nr.contact_id
+   WHERE a.org_id=$1 AND a.source_kind='b028_event' AND a.channel='email' AND e.kind='payment_confirmed'
+    AND e.source_row_table='payments' AND e.source_row_id=$2 AND nr.contact_id=$3`,[ORG_ID,payment,contact])).rows;
+ assert.equal(legacy.length,1);
+ assert.equal(legacy[0].locale,'en');
+ assert.equal((await db.query("SELECT app.b120_legacy_email_allowed($1,$2,true) ok",[ORG_ID,legacy[0].id])).rows[0].ok,!enabled);
  const email=createCaptureAdapter('email');
  await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
  assert.deepEqual(email.captures.map(c=>({attemptId:c.attemptId,sourceKind:c.sourceKind})),
   enabled?[]:[{attemptId:legacy[0].id,sourceKind:'b028_event'}]);
  assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,
   [enabled?{status:'failed',failure_code:'b120_policy_denied'}:{status:'captured',failure_code:null}]);
+ assert.deepEqual((await db.query(`SELECT d.status,d.email_attempt_id FROM app.b120_handoff_deliveries d
+  JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+  JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+  WHERE e.org_id=$1 AND e.kind='payment_confirmed' AND e.source_id=$2 AND r.contact_id=$3`,[ORG_ID,payment,contact])).rows,
+  enabled?[{status:'withheld',email_attempt_id:null}]:[]);
 });
 
 test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom role and pause before staff Email',async()=>{
@@ -676,8 +807,11 @@ for (const category of ['action','result'] as const)
    await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env:routeEnv});
    await runDeliveryAttempts(ORG_ID,email,100,{env:routeEnv});
   }
-  assert.equal(line.calls.filter(c=>c.method==='push').length,allowed&&route==='LINE'?1:0);
-  assert.equal(email.captures.length,allowed&&route!=='LINE'?1:0);
+  // F14 / CoS 12/19: tenant handover uses independent Email even with LINE enabled or at quota.
+  assert.equal(line.calls.filter(c=>c.method==='push').length,allowed&&category==='result'&&route==='LINE'?1:0);
+  assert.equal(email.captures.length,allowed&&(category==='action'||route!=='LINE')?1:0);
+  if(category==='action'&&allowed)assert.equal(email.captures[0].sourceKind,'b120_handoff');
+  if(category==='action')assert.equal((await db.query("SELECT claim_id FROM app.b033_push_reservations WHERE org_id=$1",[ORG_ID])).rowCount,0);
   // Payment confirmation already owns its neutral B010/B017 center bell.
   // B120 deliberately emits no duplicate payment-confirmation bell.
   const bell=category==='result'
@@ -685,7 +819,7 @@ for (const category of ['action','result'] as const)
    : await db.query("SELECT r.id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b120_handoff_events h ON h.id=e.b120_event_id AND h.org_id=e.org_id WHERE h.org_id=$1 AND h.source_id=$2 AND r.principal_user_id=$3",[ORG_ID,source,USERS.tenant]);
   assert.ok(bell.rowCount,"personal switch must preserve bell");
   const fallback=await db.query("SELECT f.claim_id FROM app.b033_push_fallbacks f JOIN app.b120_handoff_deliveries d ON d.claim_id=f.claim_id AND d.org_id=f.org_id JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2",[ORG_ID,source]);
-  assert.equal(fallback.rowCount,allowed&&route==='fallback'?1:0);
+  assert.equal(fallback.rowCount,allowed&&category==='result'&&route==='fallback'?1:0);
  });
 }
 
@@ -701,7 +835,7 @@ test("PLT-55 same principal other contact OFF does not suppress tenant handover"
 test("PLT-55 queued Email and LINE are suppressed after switching OFF",async()=>{
  const resolveRecipient=await linked();
  await version();await run(false); // Email queued, provider has not started.
- await version(); // Another pending action, LINE eligible.
+ await version(); // Another pending action, Email-only under F14.
  assert.ok((await counts()).emails);
  await switches(false,false);
  const line=createCapturedLineTransport({mode:'accepted'}),email=createCaptureAdapter('email');

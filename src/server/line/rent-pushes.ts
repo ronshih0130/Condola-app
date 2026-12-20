@@ -6,6 +6,7 @@ import { lineRentPushStatusLabel, lineRentPushText, type RentPushKind } from "@/
 import type { Locale } from "@/i18n";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush } from "./quota";
+import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim } from "./first-release-events";
 import type { LineTransport } from "./transport";
 import { reminderClock, type ReminderClock } from "../reminder-foundation";
 
@@ -101,7 +102,7 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
  // B-124: the prepare decision reads its own instant, never one carried from the claim step.
  const p = await transaction(null, async c => {
   const row = (await c.query<Prepared>("SELECT * FROM app.b037_prepare($1,$2,$3)", [orgId, claimId, reminderClock(at)().toISOString()])).rows[0];
-  if (row?.state === "eligible") {
+  if (row?.state === "eligible" && isFirstReleaseLineEvent(row.kind, "tenant")) {
    const entry = await linePushEntryOn(c, orgId, "tenant", row.channel_id, row.liff_id);
    row.liffMode = entry.mode; row.liff_id = entry.liffId;
   }
@@ -111,6 +112,10 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
  if (p.state === "suppressed") return { claimId, outcome: "suppressed", reason: p.reason ?? undefined };
  if (p.state === "sent") return { claimId, outcome: "sent" };
  if (p.state === "fallback") return { claimId, outcome: "fallback", reason: p.reason ?? undefined };
+ if (!isFirstReleaseLineEvent(p.kind, "tenant")) {
+  await transaction(null, c => suppressFirstReleaseLineClaim(c, orgId, claimId, p.notification_id));
+  return { claimId, outcome: "suppressed", reason: FIRST_RELEASE_LINE_DENIED };
+ }
  if (!p.channel_id || !p.notification_id) return { claimId, outcome: "unavailable" };
  // B-137 runner: no LINE recipient (unbound/unfollowed/opted out, or unresolvable) leaves the claim open.
  // Only the read-mostly claim resolver runs; never b037_push_fallback, the dispatcher or an Email path.
@@ -155,6 +160,7 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
     [orgId, sourceFlag])).rows[0]?.ok === true;
    return ok ? "ok" : "off";
   } });
+  if (result.status === "suppressed") return { claimId, outcome: "suppressed", reason: result.reason ?? FIRST_RELEASE_LINE_DENIED };
   if (result.status === "busy") return { claimId, outcome: "busy" };
   if (result.status === "disabled" || result.status === "fallback_unavailable") return { claimId, outcome: "disabled" };
  }

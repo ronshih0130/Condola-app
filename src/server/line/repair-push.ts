@@ -4,6 +4,7 @@ import { svc } from "../db";
 import { lineRepairLocale, lineRepairMessage, type LineRepairKind } from "@/i18n/line-repair-push";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush, LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 import type { LineTransport } from "./transport";
 
 export type RepairPersona = "tenant" | "owner";
@@ -59,8 +60,6 @@ export async function runLineRepairPushes(orgId: string, options: {
   /** Restricted runner: confirmed absent targets close without LINE or Email. */
   skipWithoutRecipient?: boolean;
   beforeDispatch?: (notificationId: string) => Promise<void>;
-  /** B-137 (runLinePushes only): no resolvable target closes the row without the dispatcher, a fallback or Email. */
-  skipWithoutRecipient?: boolean;
 }) {
   const env = options.env ?? process.env;
   const results: RepairPushResult[] = [];
@@ -73,21 +72,43 @@ export async function runLineRepairPushes(orgId: string, options: {
     enqueued = await svc(null, async c => (await c.query<{ n: number }>(
       "SELECT app.b038_repair_enqueue($1) AS n", [orgId])).rows[0].n);
   } catch { results.push({ notificationId: "", status: "enqueue_error" }); }
+  // Drain one bounded denial batch per run in its own transaction. Claim and
+  // expiry predicates independently exclude denied rows, even on contention.
+  try {
+    const suppressed = await svc(null, async c => (await c.query<{ notification_id: string }>(
+      "SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)", [orgId, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+    for (const row of suppressed) results.push({ notificationId: row.notification_id, status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED });
+    await svc(null, c => suppressFirstReleaseLineExpiry(c, orgId));
+  } catch { results.push({ notificationId: "", status: "claim_error" }); }
   const limit = Math.max(1, Math.min(options.limit ?? 25, 100)), handled: string[] = [];
   for (let i = 0; i < limit; i++) {
     // Rows handled this run are excluded, so a requeued row never starves later rows.
     // Per-row failures are isolated in SQL; an unexpected claim failure ends this run only.
     let claim: Claim | undefined;
     try {
-      claim = (await svc(null, async c => (await c.query<Claim>(
-        options.skipWithoutRecipient
+      claim = await svc(null, async c => {
+        await bindFirstReleaseLinePolicy(c);
+        return (await c.query<Claim>(options.skipWithoutRecipient
           ? "SELECT * FROM app.b038_repair_claim_line($1,1,$2,$3::uuid[])"
-          : "SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])", [orgId, REPAIR_PUSH_CLAIM_TTL_SECONDS, handled])).rows))[0];
+          : "SELECT * FROM app.b038_repair_claim($1,1,$2,$3::uuid[])",
+          [orgId, REPAIR_PUSH_CLAIM_TTL_SECONDS, handled])).rows[0];
+      });
     } catch { results.push({ notificationId: "", status: "claim_error" }); break; }
     if (!claim) break;
     handled.push(claim.notification_id);
     const push = (status: string, reason?: string | null) =>
       results.push({ notificationId: claim.notification_id, status, ...(reason ? { reason } : {}) });
+    // A failed denial write must leave the claim for retry. The processing
+    // catch below can expire an aged claim to Email.
+    const suppressDenied = async () => {
+      try {
+        await svc(null, c => suppressFirstReleaseLineClaim(c, orgId, claim.claim_id, claim.notification_id));
+        push("suppressed", FIRST_RELEASE_LINE_DENIED);
+      } catch { push("error"); }
+    };
+    if (!isFirstReleaseLineEvent(claim.source_kind, claim.persona)) {
+      await suppressDenied(); continue;
+    }
     let targetConfirmedAbsent = false;
     try {
       // Resolve the transient target first; both authority checks follow it.
@@ -103,13 +124,16 @@ export async function runLineRepairPushes(orgId: string, options: {
       targetConfirmedAbsent = claim.channel_id != null && target == null;
       const ctx = await svc(null, async c => {
         const row = (await c.query<Context>("SELECT * FROM app.b038_repair_context($1,$2,$3)", [orgId, claim.notification_id, claim.token])).rows[0];
-        if (row?.authority === "ok") {
+        if (row?.authority === "ok" && isFirstReleaseLineEvent(row.kind, claim.persona)) {
           const entry = await linePushEntryOn(c, orgId, claim.persona, row.channel_id, row.liff_id);
           row.liffMode = entry.mode; row.liff_id = entry.liffId;
         }
         return row;
       });
       if (!ctx || ctx.authority === "disabled") { await finish(orgId, claim, "requeue"); push("disabled"); break; }
+      if (!isFirstReleaseLineEvent(ctx.kind, claim.persona)) {
+        await suppressDenied(); continue;
+      }
       if (ctx.authority === "ok" && ctx.channel_id && ctx.channel_id !== claim.channel_id) {
         await finish(orgId, claim, "requeue"); push("channel_changed"); continue; // re-resolve next run
       }
@@ -132,14 +156,6 @@ export async function runLineRepairPushes(orgId: string, options: {
       const text = lineRepairMessage(lineRepairLocale(ctx.locale), { kind: ctx.kind, ticketNumber: Number(ctx.ticket_number ?? 0),
         status: ctx.status_to, versionNo: ctx.version_no === null ? null : Number(ctx.version_no),
         link: repairLiffLink(ctx.liff_id ?? "", orgId, claim.persona, ctx.liffMode) });
-      if (!target?.to && options.skipWithoutRecipient) {
-        // CoS 12/15 (a): close as skipped_no_recipient. A requeue would age the row into b038_repair_claim's
-        // 5-minute SLA close, which queues Email. b038_repair_complete accepts only accepted|fallback|requeue
-        // (no migration allowed), so the row's outcome column reads 'fallback' while its reason is
-        // 'skipped_no_recipient'; no b038_fallback, B-028 Email or deliveries row is written. The app-side
-        // status is skipped_no_recipient, never "fallback".
-        await finish(orgId, claim, "fallback", "skipped_no_recipient"); push("skipped_no_recipient"); continue;
-      }
       if (options.beforeDispatch) await options.beforeDispatch(claim.notification_id);
       // A missing/mismatched target fails the B-033 identity guard: no push, line_guard Email fallback.
       const outcome: { status: string; reason?: string; emailClaim?: string } = await dispatchLinePush({ orgId,
@@ -148,6 +164,7 @@ export async function runLineRepairPushes(orgId: string, options: {
       options.transport, env, { timeoutMs: options.timeoutMs, authorize: { deniedReason: "repair_authority_revoked",
         check: async c => (await c.query<{ a: "allow" | "deny" | "skip" }>(
           "SELECT app.b038_repair_authorize($1,$2,$3) AS a", [orgId, claim.notification_id, claim.token])).rows[0].a } });
+      if (outcome.status === "suppressed") { push("suppressed", outcome.reason ?? FIRST_RELEASE_LINE_DENIED); continue; }
       if (outcome.status === "accepted") await finish(orgId, claim, "accepted");
       // Only a durable B-033 fallback (with its Email claim) is terminal. A disabled dispatcher,
       // deferred/busy owner or unknown provider result keeps the same claim id for a later run;
