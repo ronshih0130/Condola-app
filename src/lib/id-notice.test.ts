@@ -179,3 +179,13 @@ test("a GIF is rejected from its magic bytes even when the label says JPEG", () 
   assert.equal(idFileAllowed("image/jpeg", png), false);
   assert.equal(idFileAllowed("image/heic", Buffer.from("not-a-photo")), false);
 });
+
+// F19 (Ron 2026-12-19 「不說不另行遮蔽 就說會有第三方ai處理就好」, hub #515 id-upload-privacy-notice.proposed-1219.md):
+// exactly three AI additions — the short version, the checkbox tail and a §六 recipient item.
+test("F19 the notice says third-party AI may help process the photos in the short text, checkbox and recipients", () => {
+  assert.equal(shortNotice(VARS).includes("本服務由租多啦 Condola 提供技術支援，受管理公司委託處理上述個人資料。照片可能交由第三方 AI 服務供應商協助處理。照片於傳輸及儲存時均加密"), true);
+  assert.equal(checkboxLabel().endsWith("以辦理本次租約程序，並同意照片得交由第三方 AI 服務供應商協助處理。"), true);
+  assert.equal(fullNotice(VARS).includes("4. 第三方 AI 服務供應商（如 OpenAI、Anthropic、Google），協助處理照片；\n5. 依法有權調取資料之司法或行政機關。"), true);
+  assert.equal(FILE.split("第三方 AI").length - 1, 3, "AI is mentioned exactly three times");
+  assert.equal(ID_NOTICE_SHA256, createHash("sha256").update(FILE).digest("hex"));
+});

@@ -1,3 +1,4 @@
+import { REPAIR_CATS } from "../lib/repair-labels";
 import { brandV2Enabled } from "./brand-v2";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { svc } from "./db";
@@ -31,7 +32,7 @@ function link(origin: string, result: Ready | { status: string }): ShareLink {
   return { url: shareUrl(origin, result.token), expiresAt: result.expiresAt };
 }
 
-/** Vendor (B-105 case token): check eligibility (no write), open the link, or copy it (restarts the 90 days). */
+/** Vendor (B-105 case token): check eligibility (no write), open the link, or copy it (retains the creation deadline). */
 export async function vendorCaseShare(token: string, mode: ShareMode, origin: string): Promise<{ eligible: boolean } | ShareLink> {
   if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");
   try {
@@ -56,7 +57,7 @@ export async function staffCaseShare(session: Session, ticketId: string, copy: b
   } catch (error) { throw refused(error); }
 }
 
-/** Staff revoke (MGT-124-AC3): the old link then shows 「這個分享已撤銷」; the next copy makes a new link. */
+/** Staff revoke (MGT-124-AC3, F18): even on a reopened case, the old link then shows 「這個分享已撤銷」; the next copy makes a new link. */
 export async function staffRevokeCaseShare(session: Session, ticketId: string): Promise<"revoked" | "none"> {
   session = await guardEffectiveSession(session, "tickets.update");
   requireOrgScope(session);
@@ -73,7 +74,7 @@ export async function staffRevokeCaseShare(session: Session, ticketId: string): 
 export type ShareDocument = { id: string; kind: "receipt" | "completion_statement"; docNo: string; status: "issued" | "voided"; totalMinor: string };
 export type ShareView =
   | { state: "expired" | "revoked"; company: string }
-  | { state: "ok"; company: string; title: string; status: string; vendor: string | null; currency: string;
+  | { state: "ok"; company: string; category: string; status: string; vendor: string | null; currency: string;
       photos: { id: string; name: string }[]; documents: ShareDocument[] };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -83,7 +84,8 @@ export function parseShareView(raw: unknown): ShareView | null {
   const v = raw as Record<string, unknown>;
   if (typeof v.company !== "string") return null;
   if (v.state === "expired" || v.state === "revoked") return { state: v.state, company: v.company };
-  if (v.state !== "ok" || typeof v.title !== "string" || typeof v.status !== "string" || !Array.isArray(v.photos) || !Array.isArray(v.documents)) return null;
+  if (v.state !== "ok" || typeof v.category !== "string" || !REPAIR_CATS.some(category => category === v.category)
+    || typeof v.status !== "string" || !Array.isArray(v.photos) || !Array.isArray(v.documents)) return null;
   // All or nothing: one malformed photo or document rejects the whole view (404), never a partial page.
   const photos: { id: string; name: string }[] = [];
   for (const p of v.photos) {
@@ -99,7 +101,7 @@ export function parseShareView(raw: unknown): ShareView | null {
       || !/^\d+$/.test(x.totalMinor)) return null;
     documents.push({ id: x.id, kind: x.kind, docNo: x.docNo, status: x.status, totalMinor: x.totalMinor });
   }
-  return { state: "ok", company: v.company, title: v.title, status: v.status, vendor: typeof v.vendor === "string" ? v.vendor : null,
+  return { state: "ok", company: v.company, category: v.category, status: v.status, vendor: typeof v.vendor === "string" ? v.vendor : null,
     currency: typeof v.currency === "string" ? v.currency : "TWD", photos, documents };
 }
 

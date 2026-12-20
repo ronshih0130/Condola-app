@@ -56,11 +56,16 @@ function validateSeed(v:Controls) {
  if(v.orgs.length!==2||!same(v.orgs.map(x=>x.id).sort(),[ORG_ID,ORG2_ID].sort())||v.orgs.some(x=>x.environment!=='live'||x.live_org_id!==null||!same(x.flags,seedFlags)))throw Error('Unexpected seed organizations or flags');
  const allow=new Set([...v.registry,'deposit_settlement','go_live_lock','id_documents.max_retention_days_after_close','id_documents.org_retention_locked','partner_consent_approved_agreements']);
  if(v.settings.some(x=>!allow.has(x.key))||v.settings.some(x=>x.key===targetKey))throw Error('Unknown setting or B018 already present');
- // Spec-Change: MGT-176 — the migration's OFF control includes a hard expiry; all other registry rows keep the exact existing shape.
+ // Spec-Change: MGT-176 — the migration's OFF control includes a hard expiry.
  // Spec-Change: B-062 S1 (OWN-38) — owner_proxy_confirm's OFF control has the same hard expiry (ops/flags.yaml).
- const HARD_EXPIRY=new Set(['mgt176_payee_s1','owner_proxy_confirm']);
+ // OPR-AC6: 3A seeds the same hard expiry.
+ const HARD_EXPIRY=new Set(['mgt176_payee_s1','owner_proxy_confirm','owner_payment_reminders']);
+ // F12, decision 7A: retention controls use the literal JSON string "off".
+ // F01, decision 5A: applicant purge also seeds "off", never "dry_run" or "on".
+ const STRING_OFF=new Set(['CONSENT_RETENTION_ENABLED','APPLICANT_PURGE_ENABLED']);
  for(const row of v.settings.filter(x=>v.registry.includes(x.key))){
-  const expected=HARD_EXPIRY.has(row.key)?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};
+  const expected=STRING_OFF.has(row.key)?'off':
+   HARD_EXPIRY.has(row.key)?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};
   if(!same(row.value,expected))throw Error('Unexpected registry flag');
  }
  const settlement=v.settings.filter(x=>x.key==='deposit_settlement');
@@ -117,8 +122,8 @@ test('normal tenant report has personal history and separately projected origina
  const own=await tenantPaymentHistory(a.s,f.lease,{view:'current',reportId:result.paymentId});assert.equal(own.state,'ready');if(own.state!=='ready')throw Error('Unavailable');assert.equal(own.reports.length,1);assert.equal(own.reports[0].status,'submitted');assert.equal(own.bill.pending,true);assert.equal(own.reports[0].original.state,'available');if(own.reports[0].original.state!=='available')throw Error('Original unavailable');const amount=own.reports[0].original.amountMinor;
  await query(`UPDATE payments SET amount_minor=amount_minor+100,paid_on='2090-01-18' WHERE id=$1`,[result.paymentId]);
  const changed=await tenantPaymentHistory(a.s,f.lease,{view:'current',reportId:result.paymentId});assert.equal(changed.state,'ready');if(changed.state!=='ready')throw Error('Unavailable');assert.equal(changed.reports[0].current.amountMinor,amount+100);assert.deepEqual(changed.reports[0].original,{state:'available',amountMinor:amount,currency:'TWD',paidOn:'2090-01-17'});
- // Existing broad RLS permits the co-tenant row; this DTO deliberately does not.
- const broad=await tx(b.s.userId,c=>c.query('SELECT id FROM payments WHERE id=$1',[result.paymentId]),{orgId:ORG_ID,environment:'live'},{readOnly:true});assert.equal(broad.rowCount,1);
+ // Spec-Change: docs/privacy/f20-cotenant-inventory.md — F20 removes the co-tenant RLS read as well.
+ const foreign=await tx(b.s.userId,c=>c.query('SELECT id FROM payments WHERE id=$1',[result.paymentId]),{orgId:ORG_ID,environment:'live'},{readOnly:true});assert.equal(foreign.rowCount,0);
  const other=await tenantPaymentHistory(b.s,f.lease,{view:'current'});assert.equal(other.state,'ready');if(other.state==='ready')assert.equal(other.reports.length,0);
  assert.equal((await tenantPaymentHistory(b.s,f.lease,{view:'current',reportId:result.paymentId})).state,'unavailable');
  await query(`INSERT INTO audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,new_row) SELECT org_id,actor_user_id,actor_role,table_name,row_id,action,new_row FROM audit_log WHERE table_name='payments' AND action='insert' AND row_id=$1`,[result.paymentId]);const duplicate=await tenantPaymentHistory(a.s,f.lease,{view:'current',reportId:result.paymentId});assert.equal(duplicate.state,'ready');if(duplicate.state==='ready')assert.equal(duplicate.reports[0].original.state,'unavailable');

@@ -117,10 +117,10 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
         await client.query(
           `INSERT INTO public.leases(
              id,org_id,property_id,unit_id,target_unit_id,
-             start_date,end_date,currency,rent_amount_minor
+             start_date,end_date,status,moved_out_on,currency,rent_amount_minor
            ) VALUES (
              $1::uuid,$2::uuid,$3::uuid,$4::uuid,$4::uuid,
-             $5::date,$6::date,'USD',0
+             $5::date,$6::date,'ended',$6::date,'USD',0
            )`,
           [id, ORG_ID, propertyId, unitId, start, end],
         );
@@ -140,7 +140,7 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
 
       const original = await effective(extensionCase);
       await service(() => client.query(
-        `UPDATE public.leases SET end_date='2030-01-31'::date WHERE id=$1::uuid`,
+        `UPDATE public.leases SET moved_out_on='2030-01-31'::date WHERE id=$1::uuid`,
         [extensionLease],
       ));
       const extended = await effective(extensionCase);
@@ -148,13 +148,13 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
       assert.equal((await client.query(
         `SELECT count(*)::int AS n FROM public.esign_retention_extensions
          WHERE case_id=$1::uuid
-           AND retention_until='2045-01-31T00:00:00Z'::timestamptz
+           AND retention_until='2035-01-31T00:00:00Z'::timestamptz
            AND lease_end_date='2030-01-31'::date`,
         [extensionCase],
       )).rows[0].n, 1);
 
       await service(() => client.query(
-        `UPDATE public.leases SET end_date='2028-01-31'::date WHERE id=$1::uuid`,
+        `UPDATE public.leases SET moved_out_on='2028-01-31'::date WHERE id=$1::uuid`,
         [extensionLease],
       ));
       assert.equal(await effective(extensionCase), extended);
@@ -174,13 +174,13 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
         `INSERT INTO public.esign_retention_extensions(
            org_id,case_id,retention_until,lease_end_date
          ) VALUES
-           ($1::uuid,$2::uuid,'2044-01-31T00:00:00Z'::timestamptz,'2029-01-31'::date),
-           ($1::uuid,$2::uuid,'2050-01-31T00:00:00Z'::timestamptz,'2035-01-31'::date)`,
+           ($1::uuid,$2::uuid,'2034-01-31T00:00:00Z'::timestamptz,'2029-01-31'::date),
+           ($1::uuid,$2::uuid,'2040-01-31T00:00:00Z'::timestamptz,'2035-01-31'::date)`,
         [ORG_ID, extensionCase],
       );
       assert.equal((await client.query(
         `SELECT public.esign_effective_retention($1::uuid)
-                  ='2050-01-31T00:00:00Z'::timestamptz AS ok`,
+                  ='2040-01-31T00:00:00Z'::timestamptz AS ok`,
         [extensionCase],
       )).rows[0].ok, true);
 
@@ -194,7 +194,7 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
           try {
             await asUser(actorId, async () => {
               const updated = await client.query(
-                `UPDATE public.leases SET end_date='2040-01-31'::date
+                `UPDATE public.leases SET moved_out_on='2040-01-31'::date
                  WHERE id=$1::uuid RETURNING id`,
                 [extensionLease],
               );
@@ -209,19 +209,19 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
               `SELECT count(*)::int AS n
                FROM public.esign_retention_extensions
                WHERE org_id=$1::uuid AND case_id=$2::uuid
-                 AND retention_until='2055-01-31T00:00:00Z'::timestamptz
+                 AND retention_until='2045-01-31T00:00:00Z'::timestamptz
                  AND lease_end_date='2040-01-31'::date`,
               [ORG_ID, extensionCase],
             )).rows[0].n, 1);
             assert.equal((await client.query(
               `SELECT public.esign_effective_retention($1::uuid)
-                        ='2055-01-31T00:00:00Z'::timestamptz AS ok`,
+                        ='2045-01-31T00:00:00Z'::timestamptz AS ok`,
               [extensionCase],
             )).rows[0].ok, true);
 
             await asUser(actorId, async () => {
               const updated = await client.query(
-                `UPDATE public.leases SET end_date=NULL
+                `UPDATE public.leases SET moved_out_on=NULL
                  WHERE id=$1::uuid RETURNING id`,
                 [extensionLease],
               );
@@ -239,18 +239,18 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
                  AND retention_until='infinity'::timestamptz
                  AND lease_end_date IS NULL`,
               [ORG_ID, extensionCase],
-            )).rows[0].n, 1);
+            )).rows[0].n, 0);
             assert.equal((await client.query(
               `SELECT count(*)::int AS n
                FROM public.esign_retention_extensions WHERE case_id=$1::uuid`,
               [extensionCase],
-            )).rows[0].n, 5);
+            )).rows[0].n, 4);
             assert.equal(await effective(extensionCase), "infinity");
             assert.equal((await client.query(
               `SELECT retention_until::text AS horizon
                FROM public.esign_cases WHERE id=$1::uuid`,
               [extensionCase],
-            )).rows[0].horizon, original);
+            )).rows[0].horizon, "infinity");
           } finally {
             await client.query(`ROLLBACK TO SAVEPOINT ${scenario}`);
             await client.query(`RELEASE SAVEPOINT ${scenario}`);
@@ -259,15 +259,17 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
       }
 
       await service(() => client.query(
-        `UPDATE public.leases SET end_date=NULL WHERE id=$1::uuid`,
+        `UPDATE public.leases SET moved_out_on=NULL WHERE id=$1::uuid`,
         [extensionLease],
       ));
       assert.equal(await effective(extensionCase), "infinity");
       await service(() => client.query(
-        `UPDATE public.leases SET end_date='2028-01-31'::date WHERE id=$1::uuid`,
+        `UPDATE public.leases SET moved_out_on='2028-01-31'::date WHERE id=$1::uuid`,
         [extensionLease],
       ));
-      assert.equal(await effective(extensionCase), "infinity");
+      assert.equal((await client.query(
+        "SELECT public.esign_effective_retention($1) = '2040-01-31T00:00:00Z'::timestamptz AS ok", [extensionCase],
+      )).rows[0].ok, true);
 
       // Keep this case expired while exercising extension cleanup.
       await client.query(
@@ -552,13 +554,14 @@ for(const consumed of [false,true])test(`S3ALINE-AUTH-7 disposal purges ${consum
         assert.equal(evidence.esign_outcome,'success');assert.ok(evidence.esign_evidence_used_at);
       }
       assert.equal((await c.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE esign_case_id=$1",[f.caseId])).rows[0].n,1);
+      await c.query("UPDATE leases SET status='ended', moved_out_on='1991-01-01' WHERE id=$1", [f.lease]);
       await c.query("INSERT INTO platform_settings(key,value) VALUES('esign_disposal_enabled','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
       await c.query("SELECT * FROM public.esign_dispose_expired(false,10000)");
       assert.equal((await c.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE esign_case_id=$1",[f.caseId])).rows[0].n,0);
       assert.equal((await c.query("SELECT count(*)::int n FROM esign_cases WHERE id=$1",[f.caseId])).rows[0].n,0);
       const tomb=(await c.query("SELECT * FROM esign_disposals WHERE case_id=$1",[f.caseId])).rows[0];
       assert.equal(tomb.line_evidence_count,1);
-      assert.deepEqual(Object.keys(tomb).sort(),['case_id','org_id','lease_id','effective_retention','final_digests','disposed_at','disposed_by','line_evidence_count'].sort());
+      assert.deepEqual(Object.keys(tomb).sort(),['case_id','org_id','lease_id','effective_retention','final_digests','disposed_at','disposed_by','line_evidence_count','evidence_counts'].sort());
     } finally { await c.query("ROLLBACK"); }
   });
 });

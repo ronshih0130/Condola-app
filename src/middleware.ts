@@ -19,7 +19,7 @@ export function middleware(request: NextRequest) {
   if (path === "/auth/enter") {
     for (const line of expiredEnvChoiceCookies()) response.headers.append("Set-Cookie", line);
   }
-  const role = path === "/o" || path.startsWith("/o/") ? "owner" : path === "/t" || path.startsWith("/t/") ? "tenant" : "";
+  const role = path === "/o" || path.startsWith("/o/") ? "owner" : path === "/t" || path.startsWith("/t/") ? "tenant" : path === "/vendor-account/notifications" ? "vendor" : "";
   if (role) {
     response.cookies.set(PORTAL_ROLE_COOKIE, role, { path: "/", sameSite: "lax", httpOnly: true });
   }

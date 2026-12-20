@@ -1,3 +1,4 @@
+import { RevokeSessionForm } from "../../../revoke-session-form";
 import React, { Suspense } from "react";
 import { cookies } from "next/headers";
 import { ErrorBanner, PageHeader } from "../../../ui";
@@ -91,10 +92,10 @@ export async function AccountSection({ session, params }: { session: Session; pa
         <div className="small">{device.userAgent || t("i_unknown_device")}</div>
         <div className="tiny muted">{device.ip || t("i_unknown_place")}</div>
         {device.id === session.sessionId ? <span className="chip">{t("i_this_device")}</span> : null}
-        <form action={actionRevokeSession}>
+        <RevokeSessionForm action={actionRevokeSession} current={device.id === session.sessionId}>
           <input type="hidden" name="sessionId" value={device.id} />
           <button className="btn sm" type="submit">{t("i_sign_out")}</button>
-        </form>
+        </RevokeSessionForm>
       </li>)}
     </ul>
   </>;

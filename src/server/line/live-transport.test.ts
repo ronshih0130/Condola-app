@@ -12,7 +12,7 @@ const messages: readonly LineMessage[] = [{ type: "text", text: "fake-private-me
 const retryKey = "test-retry-key";
 const replyToken = "test-reply-token";
 const push: PushRequest = { channelId, to, messages, headers: { "X-Line-Retry-Key": retryKey } };
-const enabled = { LINE_LIVE_TRANSPORT: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
+const enabled = { B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
 
 async function both(transport: LineTransport) {
   return [await transport.push(push), await transport.reply(replyToken, messages)];
@@ -39,6 +39,7 @@ test("B-137: selector gates every combination and exact switch values; off means
     for (const platform of [false, true]) {
       for (const guard of [false, true]) {
         const transport = selectLineTransport({
+          B137_LINE_PUSH_ENABLED: "true",
           LINE_LIVE_TRANSPORT: String(live),
           LINE_PLATFORM_ENABLED: String(platform),
           LINE_PUSH_QUOTA_GUARD: String(guard),
@@ -51,6 +52,7 @@ test("B-137: selector gates every combination and exact switch values; off means
   }
   for (const env of [
     {},
+    ...[undefined, "false", "TRUE", "1"].map(value => ({ ...enabled, B137_LINE_PUSH_ENABLED: value })),
     ...[undefined, "TRUE", "ON", "1", " true ", ""].map(value => ({ ...enabled, LINE_LIVE_TRANSPORT: value })),
     { ...enabled, LINE_PUSH_MONTHLY_LIMIT: "181" },
   ]) {
@@ -76,6 +78,8 @@ test("B137_TRANSPORT_REFUSES_WITHOUT_GUARD: the live adapter itself makes zero t
   const resolveAccessToken = t.mock.fn(() => token);
   const closed: Record<string, string | undefined>[] = [
     {},
+    { ...enabled, B137_LINE_PUSH_ENABLED: undefined },
+    { ...enabled, B137_LINE_PUSH_ENABLED: "false" },
     { ...enabled, LINE_PUSH_QUOTA_GUARD: undefined },
     { ...enabled, LINE_PUSH_QUOTA_GUARD: "false" },
     { ...enabled, LINE_PUSH_QUOTA_GUARD: "" },
@@ -147,7 +151,59 @@ for (const via of ["direct", "selector"]) {
       });
     }
   }
+
+  for (const gate of Object.keys(enabled)) {
+    for (const timing of ["during token resolution", "between prepare and submit"]) {
+      test(`B137_TRANSPORT_REFUSES_IN_FLIGHT: ${via} prepared push when ${gate} closes ${timing}`, async t => {
+        const env: LineEnv = { ...enabled };
+        const globalFetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected global fetch"); });
+        const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+        const resolveAccessToken = t.mock.fn(async () => {
+          await Promise.resolve();
+          if (timing === "during token resolution") delete env[gate];
+          return token;
+        });
+        const deps = { fetchImpl, resolveAccessToken };
+        const transport = via === "direct" ? createLiveLineTransport({ env, ...deps }) : selectLineTransport(env, deps);
+        assert.ok(transport.preparePush);
+        const prepared = await transport.preparePush(push);
+        if (timing === "during token resolution") {
+          assert.deepEqual(prepared, { status: "suppressed" });
+        } else {
+          assert.equal(prepared.status, "ready");
+          // OPR-AC5: authorization and reservation happen in this interval.
+          env[gate] = gate === "LINE_PUSH_MONTHLY_LIMIT" ? "0" : "false";
+          assert.deepEqual(await prepared.submit(), { status: "failed" });
+        }
+        assert.equal(resolveAccessToken.mock.callCount(), 1);
+        assert.equal(fetchImpl.mock.callCount(), 0);
+        assert.equal(globalFetch.mock.callCount(), 0);
+      });
+    }
+  }
 }
+
+test("B137_TRANSPORT_REFUSES_IN_FLIGHT: prepared submit rechecks readiness after serializing the body", async t => {
+  const env = { ...enabled };
+  const globalFetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected global fetch"); });
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  const transport = live(fetchImpl, { env });
+  // Close the gate after submit's entry check, during JSON.stringify.
+  const message: LineMessage = {
+    type: "text",
+    get text() {
+      env.LINE_PUSH_QUOTA_GUARD = "false";
+      return messages[0].text;
+    },
+  };
+  const prepared = await transport.preparePush!({ ...push, messages: [message] });
+  assert.equal(prepared.status, "ready");
+  assert.equal(env.LINE_PUSH_QUOTA_GUARD, "true");
+  assert.deepEqual(await prepared.submit(), { status: "failed" });
+  assert.equal(env.LINE_PUSH_QUOTA_GUARD, "false");
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  assert.equal(globalFetch.mock.callCount(), 0);
+});
 
 test("B-137: readiness validates the explicit limit without reading it again", () => {
   let reads = 0;
@@ -185,12 +241,12 @@ for (const [code, pushStatus, replyStatus] of [
   [200, "accepted", "accepted"], [201, "accepted", "accepted"], [204, "accepted", "accepted"], [299, "accepted", "accepted"],
   [409, "duplicateAccepted", "failed"],
   [400, "failed", "failed"], [401, "failed", "failed"], [403, "failed", "failed"], [404, "failed", "failed"],
-  [429, "timeout", "timeout"], [500, "timeout", "timeout"], [502, "timeout", "timeout"], [503, "timeout", "timeout"], [599, "timeout", "timeout"],
+  [429, "retryable", "timeout"], [500, "retryable", "timeout"], [502, "retryable", "timeout"], [503, "retryable", "timeout"], [599, "retryable", "timeout"],
   [302, "timeout", "failed"], [418, "timeout", "failed"],
 ] as const) {
   test(`HTTP ${code}: push ${pushStatus}, reply ${replyStatus}`, async () => {
     const transport = live(async () => new Response(null, { status: code }));
-    assert.deepEqual(await both(transport), [{ status: pushStatus }, { status: replyStatus }]);
+    assert.deepEqual(await both(transport), [{ status: pushStatus }, { status: replyStatus }], "OPR_HTTP_CLASSIFICATION: unexpected provider outcome");
   });
 }
 
@@ -220,6 +276,76 @@ test("resolver timeout cannot initiate a late HTTP request", async t => {
   pending.forEach(resolve => resolve(token));
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
+test("B137_CREDENTIAL_GATE: live switch revoked during access-token lookup prevents HTTP", async t => {
+  const env = { ...enabled };
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  const transport = live(fetchImpl, { env, resolveAccessToken: async () => {
+    env.LINE_LIVE_TRANSPORT = "false";
+    return token;
+  } });
+  assert.deepEqual(await transport.push(push), { status: "failed" }, "B137_CREDENTIAL_GATE: revoked live switch still admitted a push");
+  assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
+test("B-137 prepared push resolves credentials before caller authorization and starts HTTP without another lookup", async () => {
+  const events: string[] = [];
+  const transport = live(async () => {
+    events.push("http");
+    return new Response(null, { status: 200 });
+  }, { resolveAccessToken: async id => {
+    assert.equal(id, channelId);
+    events.push("credentials");
+    return token;
+  } });
+  assert.ok(transport.preparePush);
+  const prepared = await transport.preparePush(push);
+  assert.ok(prepared?.status === "ready", "OPR_PREPARE_RESULT: expected a prepared request");
+  assert.deepEqual(events, ["credentials"]);
+  events.push("authorized");
+  const outcome = prepared.submit();
+  assert.deepEqual(events, ["credentials", "authorized", "http"], "HTTP starts synchronously after final authorization");
+  assert.deepEqual(await outcome, { status: "accepted" });
+});
+
+test("B-137 prepared push is closed by a later live switch change, invalid credentials or a lookup deadline", async t => {
+  const env = { ...enabled };
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  const transport = live(fetchImpl, { env });
+  assert.ok(transport.preparePush);
+  const prepared = await transport.preparePush(push);
+  assert.ok(prepared?.status === "ready", "OPR_PREPARE_RESULT: expected a prepared request");
+  env.LINE_LIVE_TRANSPORT = "false";
+  assert.deepEqual(await prepared.submit(), { status: "failed" });
+  assert.deepEqual(await transport.preparePush(push), { status: "suppressed" }, "OPR_PREPARE_RESULT: switch off must suppress");
+  const invalid = live(fetchImpl, { resolveAccessToken: () => "invalid header\n" });
+  assert.deepEqual(await invalid.preparePush!(push), { status: "pre_send_failure" }, "OPR_PREPARE_RESULT: invalid credentials must retry");
+  let resolveLate: ((value: string) => void) | undefined;
+  const timedOut = live(fetchImpl, { timeoutMs: 5, resolveAccessToken: () => new Promise(resolve => { resolveLate = resolve; }) });
+  assert.deepEqual(await timedOut.preparePush!(push), { status: "pre_send_failure" }, "OPR_PREPARE_RESULT: credential deadline must retry");
+  resolveLate!(token);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
+test("OPR-AC5: credential failure remains distinguishable from a closed live gate", async t => {
+  const env = { ...enabled };
+  const fetchImpl = t.mock.fn(async () => new Response(null, { status: 200 }));
+  let lookups = 0;
+  const transport = live(fetchImpl, { env, resolveAccessToken: async () => {
+    if (++lookups === 1) throw new Error("synthetic transient credential failure");
+    return token;
+  } });
+  assert.deepEqual(await transport.preparePush!(push), { status: "pre_send_failure" }, "OPR_PREPARE_RESULT: credential exception must retry");
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  const prepared = await transport.preparePush!(push);
+  assert.ok(prepared?.status === "ready");
+  assert.deepEqual(await prepared.submit(), { status: "accepted" });
+  assert.equal(fetchImpl.mock.callCount(), 1);
+  env.LINE_LIVE_TRANSPORT = "false";
+  assert.deepEqual(await transport.preparePush!(push), { status: "suppressed" });
+  assert.equal(lookups, 2);
 });
 
 test("missing/empty token or resolver error returns failed with no fetch; unbound reply also fails", async t => {

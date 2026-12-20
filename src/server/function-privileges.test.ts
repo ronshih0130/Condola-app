@@ -129,6 +129,31 @@ function walk(dir: string): string[] {
   return found;
 }
 
+test("F12 decision 7A has a bounded service-only retention gateway and separate validation", () => {
+  const sql = read("supabase/migrations/20261231211000_f12_consent_retention.sql");
+  assert.match(sql, /DELETE FROM public\.partner_agreement_consents c/, "F12_EXPIRED_EVIDENCE_DELETE_MISSING");
+  assert.match(sql, /p_count_only boolean DEFAULT true, p_as_of timestamptz DEFAULT now\(\)/);
+  assert.match(sql, /LANGUAGE plpgsql SECURITY DEFINER\s+SET search_path = pg_catalog, pg_temp/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.purge_due_consent_records\(boolean,timestamptz\)\s+FROM PUBLIC, anon, authenticated, service_role/);
+  assert.deepEqual(sql.match(/\bGRANT EXECUTE\b[^;]+/g), [
+    "GRANT EXECUTE ON FUNCTION public.purge_due_consent_records(boolean,timestamptz) TO service_role",
+  ]);
+  assert.match(sql, /ON DELETE SET NULL NOT VALID/);
+  assert.match(sql, /partner_consents_retention_shape_check CHECK \([\s\S]*?\) NOT VALID/);
+  assert.doesNotMatch(sql, /\bVALIDATE CONSTRAINT\b/);
+  const validation = read("supabase/migrations/20261231211100_f12_consent_retention_validate.sql");
+  assert.match(validation, /VALIDATE CONSTRAINT partner_agreement_consents_company_id_fkey/);
+  assert.match(validation, /VALIDATE CONSTRAINT partner_consents_retention_shape_check/);
+  assert.match(validation, /ON public\.partner_agreement_consents \(id\) WHERE company_id IS NULL/);
+  assert.match(sql, /ORDER BY c\.id LIMIT 100[\s\S]*?LOCK TABLE public\.organizations IN SHARE MODE/);
+  assert.match(sql, /name = 'statement_timeout'\)::integer\s+BETWEEN 1 AND 30000/);
+  assert.match(sql, /name = 'idle_in_transaction_session_timeout'\)::integer\s+BETWEEN 1 AND 5000/);
+  assert.doesNotMatch(read("supabase/rpc-allowlist.txt"), /purge_due_consent_records/);
+  for (const file of walk("src").filter(name => !/\.test\.[jt]sx?$/.test(name))) {
+    assert.doesNotMatch(read(file), /purge_due_consent_records/, file);
+  }
+});
+
 test("src does not call PostgREST RPC", () => {
   const sources = walk("src");
   assert.ok(sources.length > 10);
@@ -1341,4 +1366,29 @@ test("MGT-174-AC2 retains the authenticated-only claim signature and pinned sear
   assert.deepEqual(sql.match(/^REVOKE .*$/gm), ["REVOKE ALL ON FUNCTION app.b005_resend_claim(uuid,uuid,uuid,integer) FROM PUBLIC,anon,authenticated,service_role;"]);
   assert.deepEqual(sql.match(/^GRANT .*$/gm), ["GRANT EXECUTE ON FUNCTION app.b005_resend_claim(uuid,uuid,uuid,integer) TO authenticated;"]);
   assert.ok(read("scripts/check-function-privileges.sh").includes("app.b005_resend_claim(uuid,uuid,uuid,integer)"));
+});
+
+test("F14 inventories all eight functions and restricts their execution privileges", () => {
+  const block = read("scripts/check-function-privileges.sh").match(/DO \$f14\$[\s\S]*?END \$f14\$;/)?.[0];
+  assert.ok(block, "F14 function privilege block missing");
+  for (const signature of [
+    "f14_suppress_line_claim(uuid,uuid,uuid)",
+    "f14_reservation_allowed(uuid,uuid,uuid,jsonb)",
+    "f14_suppress_expiring_pushes(uuid,jsonb)",
+    "f14_suppress_repair_queue(uuid,jsonb)",
+    "f14_suppress_handoff_queue(uuid,boolean,jsonb)",
+    "f14_b120_pending(uuid,boolean,integer)",
+    "f14_email_fallback_scope(uuid,uuid,text)",
+    "f14_suppress_delivery_attempt(uuid,uuid,text,text)",
+  ]) assert.ok(block.includes(`'app.${signature}'`), signature);
+  assert.match(block, /count\(\*\)[\s\S]+?<>8/);
+  assert.match(block, /signature::regprocedure/);
+  assert.match(block, /NOT f\.prosecdef/);
+  assert.match(block, /f\.proowner\s*<>\s*'postgres'::regrole/);
+  assert.match(block, /search_path=pg_catalog, pg_temp/);
+  assert.match(block, /has_function_privilege\('service_role',f\.oid,'EXECUTE'\) IS DISTINCT FROM \(f\.proname<>'f14_reservation_allowed'\)/);
+  for (const role of ["anon", "authenticated"]) assert.ok(block.includes(`has_function_privilege('${role}',f.oid,'EXECUTE')`));
+  assert.match(block, /aclexplode/);
+  assert.match(block, /a\.privilege_type='EXECUTE'/);
+  assert.match(block, /a\.grantee<>f\.proowner/);
 });

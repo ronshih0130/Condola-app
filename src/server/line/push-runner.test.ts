@@ -9,9 +9,10 @@ import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./reci
 import { decryptRecipient } from "./recipient-crypto";
 import { providerUserHash } from "./identity-hash";
 
-const enabled = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
+const enabled = { B137_LINE_PUSH_ENABLED: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
 const ready = { ...enabled, LINE_PUSH_MONTHLY_LIMIT: "50" };
-const order = ["legacyRent", "v3Rent", "repair", "dispatch", "handoff"];
+// Spec-Change: RD-08 / OPR-AC1–AC6, the sixth lane has the same outer gates.
+const order = ["legacyRent", "v3Rent", "repair", "dispatch", "handoff", "ownerPaymentReminder"];
 
 test("B137_RUNNER_PLATFORM_OFF / B137_RUNNER_GUARD_NOT_READY: every runner skipped before any DB access or HTTP", async t => {
   const spies = Object.keys(linePushRunners).map(key =>
@@ -30,6 +31,8 @@ test("B137_RUNNER_PLATFORM_OFF / B137_RUNNER_GUARD_NOT_READY: every runner skipp
     [{ ...ready, LINE_PUSH_MONTHLY_LIMIT: "0" }, "guard_not_ready"],
     [{ ...ready, LINE_PUSH_MONTHLY_LIMIT: "181" }, "guard_not_ready"],
     [{ ...ready, LINE_LIVE_TRANSPORT: undefined }, "guard_not_ready"],
+    [{ ...ready, B137_LINE_PUSH_ENABLED: undefined }, "guard_not_ready"],
+    [{ ...ready, B137_LINE_PUSH_ENABLED: "false" }, "guard_not_ready"],
   ];
   for (const [env, skipped] of cases) {
     for (const injected of [transport, undefined]) {
@@ -51,8 +54,98 @@ test("B-137 phase 0: explicit null test resolver returns null", async () => {
   assert.equal(await noRecipientResolver({ orgId: "", channelId: "", linkId: "", contactId: "" }), null);
 });
 
+test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR discovery and admission", async t => {
+  const org = "10000000-0000-4000-8000-000000000001";
+  const events: string[] = [];
+  const policyBound = new WeakSet<Client>();
+  t.mock.method(Client.prototype, "connect", async () => {});
+  t.mock.method(Client.prototype, "end", async () => {});
+  t.mock.method(Client.prototype, "query", async function(this: Client, sql: string, args: unknown[]) {
+    if (sql.includes("allowed_contact_ids")) return { rows: [{ ids: [org] }] };
+    if (sql.includes("set_config('app.f14_line_events'")) {
+      policyBound.add(this);
+      events.push("bind");
+    }
+    if (sql.includes("app.f14_b120_pending")) {
+      assert.ok(policyBound.has(this));
+      events.push("shared");
+      return { rows: [{ org_id: org, handoff: true }] };
+    }
+    if (sql.includes("owner_payment_reminder_line_due")) {
+      if (policyBound.has(this)) events.push("shared OPR query");
+      if (sql.includes("unnest")) {
+        events.push("OPR discovery");
+        return { rows: [{ org_id: org }] };
+      }
+      return { rows: [{ id: "hold" }, { id: "reported" }, { id: "day3" }] };
+    }
+    if (sql.includes("owner_payment_reminder_line_reconcile")) {
+      events.push(`reconcile ${args[1]}`);
+      return { rows: [{ done: args[1] === "hold" }] };
+    }
+    if (sql.includes("owner_payment_reminder_claim")) {
+      return { rows: [{ stage_id: args[1], claim_id: "claim", stage: args[1], payment_id: "payment", owner_contact_id: "owner" }] };
+    }
+    if (sql.includes("owner_payment_reminder_finish")) {
+      events.push(`${args[1]} ${args[3]}`);
+      return { rows: [{ ok: true }] };
+    }
+    if (sql.includes("owner_payment_reminder_line_context")) {
+      events.push(`context ${args[1]}`);
+      return { rows: [{ context: { status: "suppressed" } }] };
+    }
+    if (sql.includes("owner_payment_reminder_line_reserve")) events.push("unexpected reserve");
+    return { rows: [] };
+  });
+  t.mock.method(linePushRunners, "handoff", async (orgId: string, deps: Parameters<typeof linePushRunners.handoff>[1]) => {
+    events.push("handoff");
+    assert.equal(orgId, org);
+    assert.equal(deps.origin, "https://staging.condola.app");
+    assert.deepEqual(deps.lineOnlyKinds, new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]));
+    return [];
+  });
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: ready, origin: "https://staging.condola.app", transport,
+    resolver: async () => { events.push("resolver"); return null; } });
+  assert.deepEqual(events, ["bind", "shared", "handoff", "OPR discovery", "reconcile hold",
+    "reconcile reported", "context reported", "reported suppressed", "reconcile day3", "context day3", "day3 suppressed"]);
+  assert.equal(result.claimed, 2);
+  assert.equal(result.sent, 0);
+  assert.equal(transport.calls.length, 0);
+});
+
+for (const failure of ["discovery", "per-org"] as const) {
+  test(`OPR-AC5: ${failure} due query failure leaves other LINE lanes running`, async t => {
+    const org = "10000000-0000-4000-8000-000000000001";
+    const contact = "10000000-0000-4000-8000-000000000002";
+    const warn = t.mock.method(console, "warn", () => {});
+    t.mock.method(Client.prototype, "connect", async () => {});
+    t.mock.method(Client.prototype, "end", async () => {});
+    t.mock.method(Client.prototype, "query", async (sql: string) => {
+      if (sql.includes("owner_payment_reminder_line_due") &&
+          (failure === "discovery" || sql.includes(" AS id"))) throw new Error("synthetic due query failure");
+      if (sql.includes("allowed_contact_ids")) return { rows: [{ ids: [contact] }] };
+      if (sql.includes("SELECT o.id::text AS org_id")) return { rows: [{
+        org_id: org, legacyRent: true, v3Rent: false, repair: false, dispatch: false, handoff: false, ownerPaymentReminder: true,
+      }] };
+      if (sql.includes("owner_payment_reminder_line_due")) return { rows: [{ org_id: org }] };
+      return { rows: [] };
+    });
+    const legacy = t.mock.method(linePushRunners, "legacyRent", async () => ({ claimed: 1,
+      results: [{ claimId: "synthetic", outcome: "sent" as const }] }));
+    const transport = createCapturedLineTransport({ mode: "accepted" });
+    await assert.doesNotReject(async () => {
+      const result = await runLinePushes({ env: ready, transport, resolver: noRecipientResolver, origin: "https://staging.condola.app" });
+      assert.equal(result.sent, 1);
+      assert.equal(legacy.mock.callCount(), 1);
+      assert.equal(transport.calls.length, 0);
+      assert.equal(warn.mock.callCount(), 1);
+    }, "OPR_LANE_ISOLATION: due query failure must not abort other lanes");
+  });
+}
+
 test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs nothing; response has counts only", async t => {
-  const keys = ["CRON_SECRET", "DEMO_MODE", "LINE_PLATFORM_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT"] as const;
+  const keys = ["CRON_SECRET", "DEMO_MODE", "LINE_PLATFORM_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT", "B137_LINE_PUSH_ENABLED"] as const;
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   t.after(() => {
     for (const key of keys) {
@@ -64,16 +157,32 @@ test("B137_CRON_ROUTE: auth rejects missing/wrong headers; guard not ready runs 
   process.env.DEMO_MODE = "false";
   Object.assign(process.env, enabled);
   delete process.env.LINE_PUSH_MONTHLY_LIMIT; // guard not ready
-  const request = (header?: string) => new Request("https://example.invalid/api/cron/line-push", {
-    method: "POST", headers: header ? { "x-cron-secret": header } : {},
+  const request = (header?: string) => new Request("https://example.invalid/api/cron/line-push?task=line-push", {
+    method: "POST", headers: header !== undefined ? { "x-cron-secret": header } : {},
   });
   const connect = t.mock.method(Client.prototype, "connect", async () => { throw new Error("unexpected DB access"); });
   const http = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP"); });
   assert.equal((await POST(request())).status, 401);
   assert.equal((await POST(request(randomBytes(32).toString("hex")))).status, 401);
+  const configured = process.env.CRON_SECRET;
+  delete process.env.CRON_SECRET; // unset server secret: no header and an empty header both fail closed
+  assert.equal((await POST(request())).status, 401);
+  assert.equal((await POST(request(""))).status, 401);
+  process.env.CRON_SECRET = configured;
+  process.env.DEMO_MODE = "true";
+  assert.equal((await POST(request("demo-cron"))).status, 401);
+  process.env.DEMO_MODE = "false";
   const response = await POST(request(process.env.CRON_SECRET));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 5, runnersRun: 0 });
+  assert.deepEqual(await response.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 6, runnersRun: 0 });
+  Object.assign(process.env, ready);
+  for (const activation of [undefined, "false", "ON"]) {
+    if (activation === undefined) delete process.env.B137_LINE_PUSH_ENABLED;
+    else process.env.B137_LINE_PUSH_ENABLED = activation;
+    const off = await POST(request(process.env.CRON_SECRET));
+    assert.equal(off.status, 200);
+    assert.deepEqual(await off.json(), { claimed: 0, processed: 0, sent: 0, noRecipient: 0, runnersSkipped: 6, runnersRun: 0 });
+  }
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(http.mock.callCount(), 0);
 });

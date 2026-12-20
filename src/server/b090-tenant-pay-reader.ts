@@ -1,5 +1,6 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { tx } from "./db";
+import { billWithLeaseDue, readTenantLeaseDue } from "./tenant-lease-due";
 import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
@@ -16,10 +17,10 @@ import type { Session } from "./types";
  * Brand 3.0 B-090 slice 2, RT-PAY / RT-REPORT (TEN-52, TEN-53): the facts behind the 繳款 page and the 回報已繳 form.
  *
  * Its own reader, called only from the brand_v3 繳款 page (tenantPayView), so the shared tenantPaymentHistory reader
- * (the legacy /t/pay body) keeps running exactly the queries it ran before B-090 (PENDING-RON PR-043). It reuses that
+ * (the legacy /t/pay body) uses the shared F20 lease balance projection (PENDING-RON PR-043). It reuses that
  * reader's admission rules unchanged: the same session shape, org/session context, lease-party check, own-report scope,
  * tenant_payment_history gate ("off" hands the page back to the existing body), stored-consent check and current-lease
- * statuses. Read-only, repeatable read, as the tenant (RLS applies). Adds no database object and writes nothing.
+ * statuses. Read-only, repeatable read, as the tenant (RLS applies). Writes nothing.
  *
  * - the bill and the 首頁 facts, with the lease's waiting reports summed lease-wide by the B-087 guard's own predicate
  *   (any payer on the lease, source tenant_portal, status submitted), so the form's maximum is what the server accepts;
@@ -60,13 +61,13 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,id`, [s.orgId, leaseId]);
       if (invoices.rows.some(i => i.currency !== lease.currency)) return unavailable;
       const now = new Date(), today = localReminderDate(now, lease.timezone);
-      const bill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
-      const waiting = await c.query<{ sum: string }>(
-        `SELECT coalesce(sum(p.amount_minor),0)::text sum FROM public.payments p WHERE p.org_id=$1::uuid AND p.lease_id=$2::uuid AND p.source='tenant_portal' AND p.status='submitted'`,
-        [s.orgId, leaseId]);
+      const visibleBill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
+      const due = await readTenantLeaseDue(c, s.orgId, leaseId);
+      const bill = billWithLeaseDue(visibleBill, due);
       const facts = tenantHomeFacts(
         invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })),
-        today, safeMinor(waiting.rows[0]?.sum ?? "0"));
+        today, due.pendingMinor);
+      if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
       const last = await c.query<{ last5: string }>(
         `SELECT p.payer_account_last5::text last5 FROM public.payments p WHERE ${personal} AND p.payer_account_last5 ~ '^[0-9]{5}$' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
         [s.orgId, s.userId, leaseId]);
@@ -97,10 +98,10 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
         [s.orgId, s.userId, leaseId, OWN_PENDING_LIMIT]);
       // B-117 (PR-061 a): the TEN-51 「輪到你・重新回報」 reason, read directly (never from a paged history list that
       // withdrawn rows could fill): the lease's newest refused tenant report, when it is the caller's own.
-      const refused = await c.query<{ reason: string | null }>(
-        `SELECT p.rejected_reason AS reason FROM (SELECT x.* FROM public.payments x WHERE x.org_id=$1::uuid AND x.lease_id=$3::uuid
-           AND x.source='tenant_portal' AND x.status='rejected' ORDER BY x.submitted_at DESC,x.id DESC LIMIT 1) p WHERE ${personal}`,
-        [s.orgId, s.userId, leaseId]);
+      const refused = due.canReReport ? await c.query<{ reason: string | null }>(
+        `SELECT p.rejected_reason AS reason FROM public.payments p WHERE ${personal}
+           AND p.status='rejected' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
+        [s.orgId, s.userId, leaseId]) : { rows: [] };
       return {
         state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
         pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, olderMonths: months.rows.length > PAY_HISTORY_MONTHS,

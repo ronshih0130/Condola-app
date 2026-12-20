@@ -1,3 +1,5 @@
+import { readOwnerContactNotificationOff } from "@/server/contact-notification-state";
+import { contactNotificationCopy } from "@/i18n/lanes/notification-center";
 import { m176Enabled } from "@/server/mgt176-payee";
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -38,6 +40,8 @@ export default async function EditOwnerPage({
   const t = makeT(session.locale);
   const [owner, properties] = await Promise.all([ownerEditor(session, id), listProperties(session)]);
   if (!owner) notFound();
+  const notificationOff = await readOwnerContactNotificationOff(session, owner.id);
+  const notificationLabel = notificationOff ? contactNotificationCopy[session.locale].off : "";
   const staffInviter = session.role === "admin" || session.role === "manager";
   // B-135(b) PR 4 (S2-custodian): 「帳務設定」 entry, only under Brand 3.0 with the custodian flag on, for roles that can read it.
   const billing = session.kind === "staff" && ["admin", "manager", "accountant"].includes(session.role ?? "")
@@ -71,6 +75,7 @@ export default async function EditOwnerPage({
             key={owner.id}
             t={t}
             action={actionUpdateOwner}
+            notificationLabel={notificationLabel}
             ownerId={owner.id}
             name={owner.name}
             email={owner.email ?? ""}
@@ -98,6 +103,7 @@ export default async function EditOwnerPage({
           key={owner.id}
           t={t}
           action={actionUpdateOwner}
+          notificationLabel={notificationLabel}
           ownerId={owner.id}
           name={owner.name}
           email={owner.email ?? ""}

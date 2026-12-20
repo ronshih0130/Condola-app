@@ -13,6 +13,8 @@ import * as payNote from "./pay-note";
 import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
+import * as leaseDue from "./tenant-lease-due";
+import { withF20TenantHistory } from "./f20-privacy-expectations";
 import { tenantHomeView } from "./b090-tenant-home";
 import { tenantPayView } from "./b090-tenant-pay";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
@@ -230,7 +232,7 @@ function historyFrom(source: string, log: unknown[][]) {
   } });
   const mocks: Record<string, unknown> = {
     "@/server/b017-custom-role-governance": governance, "./consent": consentModule, "./errors": errors, "./money": money, "./pay-note": payNote,
-    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue,
+    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
     "./db": { ...db, tx: (userId: string, fn: (c: never) => Promise<unknown>, ...rest: unknown[]) => (db.tx as (...a: unknown[]) => Promise<unknown>)(userId, (c: never) => fn(spy(c) as never), ...rest) },
   };
   const exports: Record<string, unknown> = {};
@@ -239,7 +241,7 @@ function historyFrom(source: string, log: unknown[][]) {
 }
 
 test("PR-043 / OQ-107: on a real database the shared tenantPaymentHistory reader issues origin/main's statements and parameters", async () => {
-  const before = execFileSync("git", ["show", `${BASE}:src/server/tenant-payment-history.ts`], { encoding: "utf8" });
+  const before = withF20TenantHistory(execFileSync("git", ["show", `${BASE}:src/server/tenant-payment-history.ts`], { encoding: "utf8" }));
   const now = readFileSync("src/server/tenant-payment-history.ts", "utf8");
   const o = await makeOrg(), gateOff = await makeOrg(false);
   const alice = await makeTenant(o.orgId), bob = await makeTenant(o.orgId), carol = await makeTenant(gateOff.orgId);

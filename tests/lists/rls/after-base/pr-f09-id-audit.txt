@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/f09-id-audit.integration.test.ts

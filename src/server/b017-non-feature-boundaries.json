@@ -4,16 +4,16 @@
     "sha256": "f633c7eff3f9c19e4f93b30ff1bb6ec6052b73e612f19888f602357e000bd124"
   },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
-    "reason": "Cron secret; retention operation without member session",
-    "sha256": "b8a7f34810a2c792ae7421432a0a3ce2385387fe2e4909383853bab7dfb31668"
+    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts.",
+    "sha256": "e607d9711b8e6c5940f2024410d2e56ab82dbb9a88af137775ff0c2e7fe41080"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
     "reason": "Cron secret; scheduled operation without member session",
     "sha256": "4c1398e268822005ea9153fefc3a255b70f7745dcc954f23974b518cf860b9ac"
   },
   "src/app/api/cron/line-push/route.ts#POST": {
-    "reason": "Cron secret; B-137 LINE push runner without member session (no cron trigger; every push gated by platform switch, quota guard and per-org flags)",
-    "sha256": "997f3c0c3bae211f093e2606ca393465b525a3b45521ffcda10c81db51c408a2"
+    "reason": "The 09:00 Taipei cron calls B-137 after reminders with a cron secret, no demo fallback and no member session. All six lanes require B137_LINE_PUSH_ENABLED (default off), live transport, platform, quota, allowlists and per-org flags. Owner reminders prepare credentials before reservation and recheck readiness before HTTP.",
+    "sha256": "9b8f7936570b21eeccacbc798d620074b08ef5cc8b161559df51321d53cff3c2"
   },
   "src/app/api/demo/locale/route.ts#GET": {
     "reason": "Public locale cookie only",
@@ -48,8 +48,8 @@
     "sha256": "153114826eaeaec3ffd40389dfd8ae03597d61555a6243cc3a9bedfe8bfdfb6e"
   },
   "src/server/auth-actions.ts#actionSignIn": {
-    "reason": "Establish identity",
-    "sha256": "fb8f4e986e48d9913b7614ac6cfdd6b2c60ae6ddc405b8cf44bdff5fc532ef5f"
+    "reason": "Establish identity through signIn; PLT-55-AC13 preserves only the exact vendor notifications destination after authenticated vendor login, with consent and account admission at the destination.",
+    "sha256": "0b6fabcf2aa454653ea0783270b08be0cef7cb412318fc114e23f93492357c6a"
   },
   "src/server/auth-actions.ts#actionLineLogin": {
     "reason": "Establish identity",
@@ -92,8 +92,8 @@
     "sha256": "25a1101f5316b6d7bf3cca73ae07158dc95f71522167afca3bbcd112db530fd9"
   },
   "src/server/partner-consent.ts#partnerConsentHistory": {
-    "reason": "Own consent history only",
-    "sha256": "df532d8d0b2e5c78c7c206e8e7ef9d9ae1d270a704a46a51d7b271703737763e"
+    "reason": "Own consent history only. Privacy F12/F24: consenter shows the stored consenter_name or '—'; the profiles join (display name / email / user id fallback) is removed, so the boundary reads strictly less.",
+    "sha256": "cca969ed2b03a37bd61b517f269c3e92788064b60b63952cdbe9bb4403984e6a"
   },
   "src/server/partners.ts#requestUpgrade": {
     "reason": "Account upgrade request; action has default-deny custom guard. B-056 PR-2: with pricing_trial ON for the org the settings.plan write is skipped (request + audit only); no new authority, same admin gate.",
@@ -209,7 +209,7 @@
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "34af0fe1e8e52c8992239c501f374df8132f8f37137c5e4740af2389751a5fda"
+    "sha256": "f05c5de334e557d58949a1db256c70cac2b2f29d14406b69ea516fa90161515f"
   },
   "src/server/auth-actions.ts#actionAccept": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -248,8 +248,8 @@
     "sha256": "25f08bb6c0eacd29f9827e2ad835ff41ca18eaec5843b6812a753729584a9012"
   },
   "src/app/m/account/page.tsx#AccountPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first) and posts to today's account actions unchanged",
-    "sha256": "fd06fa85a669b02e23d7e01d1c1289906e8a3f0b0d1bb8999392dd6396d9e558"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
+    "sha256": "b073b53ef6b0393aa80e10f89eb56bcf05b253ebd0478ddf7d47205d23170473"
   },
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -284,8 +284,8 @@
     "sha256": "03347408b7e25541b4f1bfb3cb8e67504c2b3bec40cbc5d40f7379483204340d"
   },
   "src/server/partner-consent.ts#recordPartnerConsentOn": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "4efbd863fefbdc8a0957ad2194d855cdcb3e75e3ac5e97015f9edfca196f6722"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants. Privacy F24: passes the representative's submitted name through to the insert (same checked/authority/staff/live-org and admin gates; no profile write).",
+    "sha256": "0798a1864be139bfa55f71b797fb71741fc5ac226beb2f331b3225fd10ac101a"
   },
   "src/app/m/admin/page.tsx#PlatformAdminPage": {
     "reason": "Platform administrator identity, independent of member role; exact existing platform gate required. B-045 C2 apply queue and 入帳日 render only after that same gate; no member-role authority and no outbound.",
@@ -340,8 +340,8 @@
     "sha256": "0ddd9ba58846da8ffb49009a5adccf7957f769dfa8f1a7424d8b3ad39d916fa7"
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
-    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone. VEN-01: passes the already-allowlisted job.description (shared text only, enhanced path, after sharing approval) to the case view; the heading drops job.title, which is always empty there. No new read, authority or write.",
-    "sha256": "96220f65a277ca59e47f9ced11f724a1a2ee3272825e44090e10f79c574e1b41"
+    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone. PLT-55-AC13 adds only the v3 token notification tab link after loadVendorJob and vendorTokenBrand; the destination re-admits the bearer and provides no account session or preferences. VEN-01: passes the already-allowlisted job.description (shared text only, enhanced path, after sharing approval) to the case view; the heading drops job.title, which is always empty there. No new read, authority or write.",
+    "sha256": "6798786c85398e9c4166d086868d615fd53d92e918f307875573d6cc4b0886ff"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
@@ -880,5 +880,29 @@
   "src/server/b062-owner-payment-context.ts#lockOwnerDecision": {
     "reason": "Internal: authenticated exact-collector transaction authorization helper only; request callers guard first and remain scanned through this body.",
     "sha256": "5f485b5590f0ddae25dd2ce233550221fb10da2d1aad68e8542b0069a83911db"
+  },
+  "src/app/api/notifications/preferences/route.ts#GET": {
+    "classification": "portal-self-service",
+    "reason": "PLT-55-AC9/13 account-cookie self-only admission, current consent and existing portal flags; SQL revalidates exact active contact and denies staff, job tokens and arbitrary identity input.",
+    "sha256": "b455d6a92265052f6e557d947a66871669e0238d7fe286766ebbc85e87ead93e"
+  },
+  "src/app/api/notifications/preferences/route.ts#PATCH": {
+    "classification": "portal-self-service",
+    "reason": "PLT-55-AC9/13 account-cookie self-only admission, current consent and existing portal flags; SQL revalidates exact active contact and denies staff, job tokens and arbitrary identity input.",
+    "sha256": "e50156386ace89dcb8bab3c13195c9855adbdd73d597245674a319e8bbb968d9"
+  },
+  "src/app/api/notifications/channels/route.ts#GET": {
+    "classification": "portal-self-service",
+    "reason": "PLT-55-AC10/12 account-cookie self-service: admitNotificationPreferences requires current consent and a resolved tenant/owner portal session or B-026 vendor account (app.b026_account_actor, current consent, app.b064_vendor_account_orgs and app.b064_vendor_account_profile). The PLT-55 notification switches reuse effective brand_v3 and notification_center_v2 org/platform admission (app.b028_center_session_enabled or app.b064_center_vendor_account_enabled), plus vendor_account and vendor_workbench for vendors. The service-only app.b120_self_channels with agree=false independently resolves the active session, persona and unique contact from the cookie hash and admitted org, rejects active staff in the admitted org and rechecks the contact mapping. Reads only that contact's email, masked phone and verified LINE link, friend and opt-in state, plus the admitted org name and selected LINE OA basic ID (app.b033_selected_channel gated by line_platform). No preference writes or sends. Missing/denied admission, portal flag OFF or failed admission lookup, mismatched page context or gateway denial returns 404. Unexpected gateway errors return 500.",
+    "sha256": "177f0ba6c8d795b51d36d499430e4ae32121e8d03da571beaf8acccbfa63c232"
+  },
+  "src/app/api/notifications/channels/route.ts#POST": {
+    "classification": "portal-self-service",
+    "reason": "PLT-55-AC10/12 vendor account-cookie self-service: same-origin request, current consent, B-026 account actor (app.b026_account_actor), eligible org and own profile (app.b064_vendor_account_orgs and app.b064_vendor_account_profile). The PLT-55 notification switches reuse effective brand_v3, notification_center_v2 org/platform admission (app.b064_center_vendor_account_enabled), vendor_account and vendor_workbench. The service-only app.b120_self_channels with agree=true revalidates and locks the active session, persona and unique vendor contact resolved from the cookie hash and admitted org, then reads only its email, masked phone, verified LINE link, friend and opt-in state, plus the admitted org name and selected LINE OA basic ID (app.b033_selected_channel gated by line_platform). Only the admitted vendor's own selected-channel verified link can change: notification_opt_in=true, consented_at and consent_text_key=line.notification.vendor.v1, with the existing LINE link audit trigger. No category-switch change or send. Cross-origin, missing/denied admission, non-vendor, portal flag OFF or failed admission lookup, mismatched page context, absent verified link or gateway denial returns 404. Unexpected gateway errors return 500.",
+    "sha256": "c0d74e9ed7369f1450b1de0911b0df410a45022343d9c69b1455f6acf5e9278b"
+  },
+  "src/app/v/[token]/notifications/page.tsx#Page": {
+    "reason": "PLT-55-AC13 vendor bearer page (CoS 2026-12-19): the existing notification_center_v2 org/platform gate in app.b028_center_vendor_enabled admits the bearer before any sign-in prompt; disabled or denied admission returns 404 and lock contention renders the existing busy view. After enabled admission, vendorTokenBrand validates and hashes the job token, admits only an active unrevoked unexpired vendor_dispatch job through service-only app.open_vendor_job, then re-admits the same job/org/ticket for vendor name, company and ticket status (property name suppressed). The notification-switch sign-in prompt requires notification_center_v2, effective brand_v3 and B-026 vendor_account admission for that org. It exposes no account preferences or account session. Otherwise app.b028_center_vendor or app.b026_center_vendor (vendor_link gate) reads only the admitted job's assignment notification rows, read status and cursor, with mark=null. The legacy gateway may create a job-scoped pagination cursor and delete up to 100 globally expired pagination cursors as existing maintenance; no mark-read, preference write or outbound send. Invalid cursor or denied list read returns 404; lock contention renders the existing busy view. The token cannot select another job, contact or user or access account preferences.",
+    "sha256": "7b6ef71dc1c151684a2f16cb141e98b61eab79e00de510b382af26717b184b49"
   }
 }

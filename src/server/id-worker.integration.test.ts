@@ -10,6 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { Client } from "pg";
 import { unstable_dev, type Unstable_DevWorker } from "wrangler";
+import { ID_NOTICE_SHA256 } from "../lib/id-notice";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { embedIdWatermarkMark } from "../lib/jpeg-size";
 import { USERS } from "./ids";
@@ -178,10 +179,29 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     });
 
     clock.phase("warmup");
-    const cookie = `condola_session=${token}; condola_portal_role=tenant`;
+    const cookie = `condola_session=${token}; condola_portal_role=tenant; condola_lease=${lease}`;
     const warmup = await worker.fetch("http://127.0.0.1/login");
     await warmup.arrayBuffer();
     assert.ok(warmup.status < 500, `worker warmup failed: ${warmup.status}`);
+
+    clock.phase("render-notice");
+    const noticePage = await worker.fetch("http://127.0.0.1/t/id", { headers: { cookie } });
+    const html = await noticePage.text();
+    assert.equal(noticePage.status, 200);
+    const noticeAcceptance = Object.fromEntries(["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(name => {
+      const field = html.match(new RegExp(`<input\\b(?=[^>]*\\bname="${name}")(?=[^>]*\\bvalue="([0-9a-f]{64})")[^>]*>`));
+      assert.ok(field, `rendered ID notice field missing: ${name}`);
+      return [name, field[1]];
+    }));
+
+    assert.equal(noticeAcceptance.noticeSha, ID_NOTICE_SHA256);
+    clock.phase("acknowledge");
+    const acknowledged = await worker.fetch("http://127.0.0.1/api/id-documents/finalize", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ action: "acknowledge", leaseId: lease, consent: true, noticeSha: noticeAcceptance.noticeSha }),
+    });
+    assert.equal(acknowledged.status, 200, await acknowledged.text());
 
     for (const slot of SLOTS) {
       clock.phase(`upload:${slot}`);
@@ -207,7 +227,7 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     const finalized = await worker.fetch("http://127.0.0.1/api/id-documents/finalize", {
       method: "POST",
       headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ leaseId: lease, docType: "passport", number: "E1234567", consent: true }),
+      body: JSON.stringify({ leaseId: lease, docType: "passport", number: "E1234567", consent: true, ...noticeAcceptance }),
     });
     const finalizeMs = performance.now() - started;
     const finalizeBody = await finalized.text();
@@ -224,9 +244,10 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     clock.phase("verify:client-created");
     await verifyClient.connect();
     clock.phase("verify:connect-resolved");
-    let stored: { n: number; originals: number } | undefined;
+    type Stored = { n: number; originals: number; receipts: number; acknowledged: boolean };
+    let stored: Stored | undefined;
     try {
-      const row = await verifyClient.query<{ n: number; originals: number }>(
+      const row = await verifyClient.query<Stored>(
         `SELECT (SELECT count(*)::int
                    FROM id_document_wm_objects w
                   WHERE w.path LIKE d.org_id::text || '/' || d.id::text || '/%'
@@ -234,10 +255,17 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
                 (SELECT count(*)::int
                    FROM id_document_objects o
                   WHERE o.path LIKE d.org_id::text || '/' || d.id::text || '/%'
-                    AND octet_length(o.ciphertext) > 0) AS originals
+                    AND octet_length(o.ciphertext) > 0) AS originals,
+                (SELECT count(*)::int FROM id_document_consents e
+                  WHERE e.org_id = d.org_id AND e.document_id = d.id AND e.lease_id = d.lease_id
+                    AND e.contact_id = d.contact_id AND e.accepted_by = $2
+                    AND e.document_sha256 = d.sha256_ciphertext AND e.accepted_at = d.accepted_upload_at
+                    AND e.notice_sha256 = $3 AND e.full_notice_sha256 = $4 AND e.upload_page_sha256 = $5) AS receipts,
+                EXISTS (SELECT 1 FROM id_upload_acknowledgements a
+                         WHERE a.lease_id = d.lease_id AND a.user_id = $2) AS acknowledged
            FROM identity_documents d
           WHERE d.lease_id = $1 AND d.deleted_at IS NULL`,
-        [lease],
+        [lease, USERS.tenant2, noticeAcceptance.noticeSha, noticeAcceptance.fullTextSha, noticeAcceptance.uploadTextSha],
       );
       clock.phase("verify:query-resolved");
       stored = row.rows[0];
@@ -248,6 +276,8 @@ test("the built worker uploads and finalizes an ID photo with bundled fonts", { 
     }
     assert.equal(stored?.originals, SLOTS.length);
     assert.equal(stored?.n, SLOTS.length);
+    assert.equal(stored?.receipts, 1, "the rendered notice is bound to the accepted photo revision");
+    assert.equal(stored?.acknowledged, false, "finalization consumes the temporary acknowledgement");
     clock.phase("done");
   } finally {
     // The watchdog stays armed through teardown so a hang in worker.stop() is reported too; t.after cancels it.

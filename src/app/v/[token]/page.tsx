@@ -78,7 +78,7 @@ export default async function VendorJobPage({
       estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={visitRead.failed || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
     const caseMatch = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
-    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}
+    return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={`/v/${encodeURIComponent(token)}/notifications`}
       loginEntry={caseMatch} title="" address={job.address} window={job.window} status=""
       reported={false} canReport={false} caseView={caseView}>{null}</VendorTokenShell>;
   }
@@ -209,7 +209,7 @@ export default async function VendorJobPage({
       open: "i_st_open", triaged: "i_st_triaged", assigned: "i_st_assigned", in_progress: "i_st_progress",
       on_hold: "i_st_hold", resolved: "i_st_resolved", closed: "i_st_closed", cancelled: "i_st_cancelled",
     }[tokenBrand.status];
-    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}
+    return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={`/v/${encodeURIComponent(token)}/notifications`}
       loginEntry={matchEntry}
       title={job!.title} address={job!.address} window={job!.window}
       status={reported ? t("i_vendor_reported_awaiting_company")

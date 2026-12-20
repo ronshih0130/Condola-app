@@ -89,3 +89,22 @@ test('effective v3 rent_due produces no new B037 claim, env-only 2.0',async()=>{
  const line=createCapturedLineTransport({mode:'accepted'});await runLineRentPushes(at,line,async()=>null,env);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b037_rent_push_claims WHERE event_id=$1",[source])).rows[0].n,0,'B120-RED: rent_due legacy claim escaped');assert.equal(line.calls.length,0);
 });
+
+for (const on of [true,false]) test(`PLT-55 legacy repair and dispatch stay bell-only with switches ${on?'ON':'OFF'}`,async()=>{
+ await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result) VALUES($1,'tenant',$2,$3,$4,$4),($1,'vendor',$5,NULL,$4,$4)",[ORG_ID,contact,USERS.tenant,on,vendor]);
+ const repair=await notification('b038_repair');
+ await db.query("INSERT INTO app.b038_repair_pushes(notification_id,org_id,source_kind,source_id,ticket_id,persona,recipient_contact_id) VALUES($1,$2,'ticket_status',$3,$4,'tenant',$5)",[repair,ORG_ID,randomUUID(),ticket,contact]);
+ const prior=await notification('dispatch_assigned',vendor,'repair_vendor_jobs',job);
+ await db.query("INSERT INTO app.b039_dispatch_events(notification_id,org_id,ticket_id,job_id,vendor_contact_id,kind,status,completed_at) VALUES($1,$2,$3,$4,$5,'assigned','sent',now())",[prior,ORG_ID,ticket,job,vendor]);
+ const replacement=(await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,active) VALUES($1,$2,'Synthetic','+886900000001','Later',$3,now()+interval '1 day',$4,false) RETURNING id",[ORG_ID,ticket,randomBytes(32).toString('hex'),vendor])).rows[0].id;
+ const dispatch=await notification('dispatch_rescheduled',vendor,'repair_vendor_jobs',replacement);
+ await db.query("INSERT INTO app.b039_dispatch_events(notification_id,org_id,ticket_id,job_id,vendor_contact_id,kind,depends_on) VALUES($1,$2,$3,$4,$5,'rescheduled',$6)",[dispatch,ORG_ID,ticket,replacement,vendor,prior]);
+ await fallback(repair);await fallback(dispatch,vendor);
+ const line=createCapturedLineTransport({mode:'accepted'}),email=createCaptureAdapter('email');
+ await runLineRepairPushes(ORG_ID,{transport:line,resolveTarget:async()=>null,env});
+ await runVendorDispatchPushes(ORG_ID,{transport:line,resolveRecipient:async()=>null,origin:'https://example.invalid',env});
+ await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(line.calls.length,0);
+ assert.equal(email.captures.length,0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM notifications WHERE id=ANY($1::uuid[])",[[repair,dispatch]])).rows[0].n,2);
+});

@@ -1,33 +1,18 @@
 import { disposableDbUrl } from "./test-disposable-db";
 import { cloneTestDatabase } from "./test-database-clone";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { Client } from "pg";
+import { asApiRole } from "./esign/line-source-guard.test";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let FRESH_URL: string;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const MIGRATION = path.join(
-  ROOT,
-  "supabase/migrations/20261031090000_id_delete_after_move_out.sql",
-);
-
-function psql(databaseUrl: string, file: string) {
-  execFileSync("psql", [databaseUrl, "-v", "ON_ERROR_STOP=1", "-f", file], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-}
-
 test.before(async () => {
   clone = await cloneTestDatabase();
   FRESH_URL = clone.url;
-  psql(FRESH_URL, MIGRATION);
-  psql(FRESH_URL, MIGRATION);
+  // Exercise the current migrated schema. Replaying the old migration would
+  // replace the F06/F07 clock with its historical formula.
 });
 
 test.after(async () => { await clone?.cleanup(); });
@@ -77,16 +62,17 @@ async function withLease(
       const unitId = unit.rows[0]!.id;
       const lease = await client.query<{ id: string; moved_out_on: string | null }>(
         `INSERT INTO leases (
-           org_id, property_id, unit_id, target_unit_id, status,
-           start_date, currency, rent_amount_minor
+           org_id, property_id, unit_id, target_unit_id, status,signed_at,
+           start_date, end_date, currency, rent_amount_minor
          )
-         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', 'TWD', 0)
+         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', DATE '2020-01-01', DATE '2026-12-31', 'TWD', 0)
          RETURNING id::text, moved_out_on::text`,
         [orgId, propertyId, unitId],
       );
       assert.equal(lease.rows[0]!.moved_out_on, null);
       const leaseId = lease.rows[0]!.id;
 
+      await asApiRole(client, "service_role");
       const doc = await client.query<{ id: string; due: string }>(
         `INSERT INTO identity_documents (
            org_id, contact_id, lease_id, doc_type, number_masked,
@@ -98,7 +84,7 @@ async function withLease(
          RETURNING id::text, delete_after::text AS due`,
         [orgId, contact.rows[0]!.id, leaseId, `${orgId}/move-out/front`],
       );
-      assert.equal(doc.rows[0]!.due, "9999-12-31");
+      assert.equal(doc.rows[0]!.due, "2027-03-31");
       await fn(client, leaseId, doc.rows[0]!.id);
     } finally {
       await client.query("ROLLBACK");
@@ -131,16 +117,19 @@ test("moved_out_on is nullable, has no default, and has a comment", async () => 
   });
 });
 
-test("open-ended active lease with no closing dates keeps the sentinel", async () => {
+test("a nonlegacy formed lease refuses an unresolved open-ended deadline", async () => {
   await withLease(async (client, leaseId, documentId) => {
+    await client.query("SAVEPOINT open_end");
+    await assert.rejects(client.query("UPDATE leases SET end_date=NULL WHERE id=$1", [leaseId]), { code: "23514" });
+    await client.query("ROLLBACK TO SAVEPOINT open_end");
     const result = await client.query<{ due: string; calculated: string }>(
       `SELECT delete_after::text AS due,
               id_document_delete_after($1, org_id, created_at)::text AS calculated
          FROM identity_documents WHERE id = $2`,
       [leaseId, documentId],
     );
-    assert.equal(result.rows[0]!.due, "9999-12-31");
-    assert.equal(result.rows[0]!.calculated, "9999-12-31");
+    assert.equal(result.rows[0]!.due, "2027-03-31");
+    assert.equal(result.rows[0]!.calculated, "2027-03-31");
   });
 });
 
@@ -155,7 +144,7 @@ for (const scenario of formedCases) {
   test(`formed lease: ${scenario.name} refreshes the existing document`, async () => {
     await withLease(async (client, leaseId, documentId) => {
       await client.query(
-        `UPDATE leases SET moved_out_on = $2::date, terminated_on = $3::date
+        `UPDATE leases SET end_date = NULL, moved_out_on = $2::date, terminated_on = $3::date
           WHERE id = $1`,
         [leaseId, scenario.moved, scenario.terminated],
       );
@@ -211,7 +200,7 @@ for (const status of ["pending_signature", "cancelled"] as const) {
       );
       const after = await client.query<{ due: string; expected: string }>(
         `SELECT delete_after::text AS due,
-                (DATE '2025-01-02' + id_document_keep_days())::text AS expected
+                ((accepted_upload_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS expected
            FROM identity_documents WHERE id = $1`,
         [documentId],
       );
@@ -254,7 +243,7 @@ test("delete-after signature, security and execute privileges stay unchanged", a
     assert.deepEqual(row.names, ["p_lease_id", "p_org_id", "p_created_at"]);
     assert.equal(row.definer, true);
     assert.equal(row.volatility, "s");
-    assert.deepEqual(row.config, ["search_path=public, pg_temp"]);
+    assert.deepEqual(row.config, ["search_path=pg_catalog, pg_temp"]);
     assert.equal(row.pub, false);
     assert.equal(row.anon, false);
     assert.equal(row.authn, false);

@@ -768,6 +768,10 @@ export async function actionFinalizeId(formData: FormData): Promise<{ error: str
       docType: text(formData.get("docType")),
       number: text(formData.get("number")),
       consent: text(formData.get("consent")) === "on",
+      noticeSha: text(formData.get("noticeSha")),
+      fullTextSha: text(formData.get("fullTextSha")),
+      uploadTextSha: text(formData.get("uploadTextSha")),
+      noticeBinding: text(formData.get("noticeBinding")),
     });
     redirect("/t/id?sent=1");
   } catch (error) {

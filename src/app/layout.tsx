@@ -4,6 +4,7 @@ import { makeT } from "@/i18n";
 import { AuthHashForward } from "@/components/auth-hash";
 import { ChunkReloadListener } from "@/components/chunk-reload";
 import { BrandLink, LocaleLinks, ResetButton, SignOutButton } from "@/components/chrome";
+import { ReportDraftLifecycle } from "@/components/report-draft-lifecycle";
 import { RequiredValidity } from "@/components/required-validity";
 import { EnvBanner } from "@/components/env-mode";
 import { LocaleProvider } from "@/components/locale";
@@ -46,6 +47,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const body = (
     <body>
       <LocaleProvider locale={prefs.locale}>
+        <ReportDraftLifecycle userId={session?.kind === "tenant" ? session.userId : undefined} orgId={session?.kind === "tenant" ? session.orgId : undefined} />
         <RequiredValidity message={t("i_field_required")} />
         <AuthHashForward />
         <ChunkReloadListener />
