@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231212000_applicant_retention_purge.sql": {
+    addOnly: false,
+    reason: "F01 / Ron and CoS 2026-12-19: new functions including a SECURITY DEFINER purge gateway and GRANT/REVOKE; Ron migration GO required under RULES.md §12. Applying the migration does not purge or backfill historical rows.",
+  },
   "supabase/migrations/20261231211100_f12_consent_retention_validate.sql": {
     addOnly: false,
     reason: "F12 / decision 7A: validates the replacement FK and retention shape in a separate transaction and builds the partial detached-candidate index.",

@@ -61,7 +61,8 @@ function validateSeed(v:Controls) {
  // OPR-AC6: 3A seeds the same hard expiry.
  const HARD_EXPIRY=new Set(['mgt176_payee_s1','owner_proxy_confirm','owner_payment_reminders']);
  // F12, decision 7A: retention controls use the literal JSON string "off".
- const STRING_OFF=new Set(['CONSENT_RETENTION_ENABLED']);
+ // F01, decision 5A: applicant purge also seeds "off", never "dry_run" or "on".
+ const STRING_OFF=new Set(['CONSENT_RETENTION_ENABLED','APPLICANT_PURGE_ENABLED']);
  for(const row of v.settings.filter(x=>v.registry.includes(x.key))){
   const expected=STRING_OFF.has(row.key)?'off':
    HARD_EXPIRY.has(row.key)?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};

@@ -427,6 +427,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231209000_f18_case_share_tighten.sql", // F18: fixed case-share expiry and category-only heading
     "20261231211000_f12_consent_retention.sql", // F12 decision 7A: reduce and expire partner consent evidence
     "20261231211100_f12_consent_retention_validate.sql", // Spec-Change: docs/privacy/f12-consent-retention.md — validate separately
+    "20261231212000_applicant_retention_purge.sql", // F01: Ron's applicant retention ruling (12/19)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

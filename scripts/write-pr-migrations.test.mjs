@@ -27,6 +27,7 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.deepEqual([...recorded].sort(), [...expected].sort());
     assert.match(manifest, /^\| 20261231100000_calc_s1_statement_offsets\.sql \| A \| no \|/m);
     assert.match(manifest, /^\| 20261231110000_calc_s1_payment_allocations_invoice_idx\.sql \| A \| yes \|/m);
+    assert.match(manifest, /^\| 20261231212000_applicant_retention_purge\.sql \| A \| no \|.*Ron migration GO/m);
     const copied = readdirSync(out).filter((name) => name.endsWith(".sql"));
     assert.deepEqual([...copied].sort(), [...expected].sort());
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {
@@ -138,4 +139,9 @@ test("historical migration changes examine additions and deletions before classi
 test("B-005 S4a admission gate and privileges are not add-only",()=>{
   const source=readFileSync("scripts/write-pr-migrations.mjs","utf8");
   assert.match(source,/"supabase\/migrations\/20261127180000_b005_s4a_signup.sql": \{\s+addOnly: false/);
+});
+
+test("APPLICANT retention migration requires Ron's migration GO", () => {
+  const source = readFileSync("scripts/write-pr-migrations.mjs", "utf8");
+  assert.match(source, /"supabase\/migrations\/20261231212000_applicant_retention_purge.sql": \{\s+addOnly: false,\s+reason: "[^"]*Ron migration GO/);
 });
