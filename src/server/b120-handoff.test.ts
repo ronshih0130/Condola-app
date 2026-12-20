@@ -23,6 +23,37 @@ const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", con
  name: "測試收件人", company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
 
+// TEN-53-AC7 / PLT-55-AC1: the visit migration runs after payment results and replaces whole functions.
+test("B-137 visit handoff keeps payment results alongside tenant visit questions", () => {
+ const payment = readFileSync("supabase/migrations/20261231200000_payment_rejected_line.sql", "utf8");
+ const visit = readFileSync("supabase/migrations/20261231202000_b120_visit_handoff.sql", "utf8");
+ function kinds(source: string) {
+  const check = source.match(/ADD CONSTRAINT b120_handoff_events_kind_check\b[^;]+/i);
+  assert.ok(check);
+  return new Set([...check[0].matchAll(/'(\w+)'/g)].map(m => m[1]));
+ }
+ assert.deepEqual(kinds(visit), new Set([...kinds(payment), "visit_proposed"]));
+ function body(name: string) {
+  const definition = visit.split("CREATE OR REPLACE FUNCTION app.b120_" + name + "(")[1];
+  assert.ok(definition, name);
+  return definition.split("END $$;")[0];
+ }
+ const emit = body("emit");
+ assert.match(emit, /WHEN s\.status='rejected' THEN 'payment_rejected' ELSE 'payment_confirmed'/);
+ assert.match(emit, /WHEN k IN \([^)]*'payment_rejected'[^)]*\) THEN 'handoff_result'/);
+ assert.match(emit, /k:='visit_proposed'/);
+ for (const name of ["recipient_current", "deliverable", "context"]) {
+  const fn = body(name);
+  for (const kind of ["payment_confirmed", "payment_rejected", "visit_proposed"])
+   assert.ok(fn.includes("e.kind='" + kind + "' THEN"), name + " missing " + kind);
+ }
+ const english = body("deliverable").split("locale IS NOT DISTINCT FROM 'en'")[1]?.split("THEN RETURN false")[0];
+ assert.ok(english);
+ assert.match(english, /r\.persona='tenant' AND e\.kind IN \('payment_confirmed','payment_rejected'\)/);
+ assert.match(english, /e\.kind IN \('visit_proposed','dispatch_assigned','vendor_time_confirmed'\)/);
+ assert.match(body("context"), /IF locale IS DISTINCT FROM 'zh-TW' THEN email:=NULL/);
+});
+
 // The original 20261124 body kept the v3 rollout gate; B120-F1 (20261229090000_b120_f1_bell_center.sql)
 // supersedes it so the bell follows notification_center_v2 only (see b120-f1-bell-center.integration.test.ts).
 test("PLT-55 regression: original bell producer writes only owned rows (rollout gate superseded by B120-F1)", () => {

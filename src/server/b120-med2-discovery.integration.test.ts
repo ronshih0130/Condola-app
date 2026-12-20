@@ -238,7 +238,9 @@ test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", { timeout: 60_000 }, async () => {
     await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG2_ID,key]);
   }
   await backlog("payment_confirmed", 1, ORG2_ID);
-  const lockedPage = await page();
+  // MED2 keys cursors by (org_id, allowed_kinds, env_v2). Lock the runner's full scope
+  // even though this fixture has only a payment_confirmed event.
+  const lockedPage = await page([...P01_HANDOFF_KINDS]);
   assert.equal(lockedPage.length, 1);
   const before = await handoffRows("payment_confirmed");
   const blocker = new Client({ connectionString: process.env.DATABASE_URL });
@@ -247,6 +249,8 @@ test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", { timeout: 60_000 }, async () => {
     await blocker.query("BEGIN");
     const locked = await blocker.query("SELECT * FROM app.b120_line_cursors WHERE org_id=$1 FOR UPDATE", [ORG_ID]);
     assert.equal(locked.rowCount, 1);
+    assert.deepEqual(new Set(locked.rows[0].allowed_kinds), P01_HANDOFF_KINDS);
+    assert.equal(locked.rows[0].env_v2, v3Env.BRAND_V2 === "true");
     const transport = createCapturedLineTransport({ mode: "accepted" });
     const result = await runLinePushes({ env: v3Env, transport, resolver: async () => null, origin });
     assert.deepEqual(result.runners.find(r => r.runner === "handoff"), {

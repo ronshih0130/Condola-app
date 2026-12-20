@@ -1,9 +1,10 @@
 BEGIN;
 
 -- PLT-55-AC1 / PLT-57-AC4: tenant visit question, only while the current proposal needs an answer.
+-- Preserve TEN-53-AC7 payment results from 20261231200000 in each shared B-120 definition.
 
 ALTER TABLE app.b120_handoff_events DROP CONSTRAINT b120_handoff_events_kind_check;
-ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_kind_check CHECK(kind IN ('payment_confirmed','handover_published','repair_approval_requested',
+ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_kind_check CHECK(kind IN ('payment_confirmed','payment_rejected','handover_published','repair_approval_requested',
  'payment_report_edited','payment_report_withdrawn','tenant_joined','dispatch_assigned','vendor_time_confirmed','vendor_acceptance_recorded','report_version_recorded','vendor_case_reopened','visit_proposed'));
 
 ALTER TABLE app.b120_handoff_events DROP CONSTRAINT b120_handoff_events_source_table_check;
@@ -12,7 +13,7 @@ ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_source_ta
  'owner_statements','b014_statement_versions','b097_completions','b013_repair_appointments'));
 
 -- Repair handoffs expire at the source deadline, including deliveries queued before ship.
-CREATE FUNCTION app.b120_repair_fresh(e app.b120_handoff_events) RETURNS boolean
+CREATE OR REPLACE FUNCTION app.b120_repair_fresh(e app.b120_handoff_events) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE freshness_window CONSTANT interval := interval '72 hours';
 BEGIN
@@ -35,9 +36,11 @@ BEGIN
  IF app.b120_brand(p_org,p_env_v2) IS NOT TRUE OR NOT
   (app.b120_enabled(p_org,p_env_v2) OR app.b120_flag(p_org,'notification_center_v2')) THEN RETURN NULL; END IF;
  IF p_source='payments' THEN
-  SELECT * INTO s FROM public.payments WHERE org_id=p_org AND id=p_id AND status='confirmed';
+  SELECT * INTO s FROM public.payments WHERE org_id=p_org AND id=p_id AND (status='confirmed' OR (status='rejected' AND rejected_row_invoice_id IS NOT NULL));
   IF NOT FOUND THEN RETURN NULL; END IF;
-  k:='payment_confirmed';l:=s.lease_id;contact:=s.payer_contact_id;persona:='tenant';actor:=auth.uid();
+  IF s.status='rejected' AND (s.payer_contact_id IS NULL OR NOT app.b120_flag(p_org,'payment_results_v2')
+   OR NOT app.b120_enabled(p_org,p_env_v2)) THEN RETURN NULL; END IF;
+  k:=CASE WHEN s.status='rejected' THEN 'payment_rejected' ELSE 'payment_confirmed' END;l:=s.lease_id;contact:=s.payer_contact_id;persona:='tenant';actor:=auth.uid();
  ELSIF p_source='handover_versions' THEN
   SELECT * INTO s FROM app.handover_versions WHERE org_id=p_org AND id=p_id;
   IF NOT FOUND THEN RETURN NULL; END IF;
@@ -143,7 +146,7 @@ BEGIN
  ELSE
   INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,principal_id,preference_key)
   SELECT DISTINCT ON(coalesce(app.b033_contact_user(c.org_id,c.id,persona),c.id)) p_org,e,persona,c.id,app.b033_contact_user(c.org_id,c.id,persona),
-   CASE WHEN k IN ('payment_confirmed','vendor_time_confirmed','vendor_acceptance_recorded','report_version_recorded') THEN 'handoff_result' ELSE 'handoff_action' END
+   CASE WHEN k IN ('payment_confirmed','payment_rejected','vendor_time_confirmed','vendor_acceptance_recorded','report_version_recorded') THEN 'handoff_result' ELSE 'handoff_action' END
   FROM public.contacts c WHERE c.org_id=p_org AND c.archived_at IS NULL AND (actor IS NULL OR app.b033_contact_user(c.org_id,c.id,persona) IS DISTINCT FROM actor)
   AND ((persona='vendor' AND c.is_vendor AND c.id=contact) OR (persona='owner' AND c.is_owner AND c.id=contact) OR (persona='tenant' AND c.is_tenant
    AND (contact IS NULL OR c.id=contact) AND (k='visit_proposed' OR EXISTS(SELECT 1 FROM public.lease_parties lp WHERE lp.org_id=p_org
@@ -204,6 +207,10 @@ BEGIN
  END IF;
  IF e.kind='payment_confirmed' THEN
   RETURN app.b120_flag(p_org,'payment_results_v2') AND EXISTS(SELECT 1 FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='confirmed' AND p.payer_contact_id=r.contact_id);
+ ELSIF e.kind='payment_rejected' THEN
+  RETURN app.b120_flag(p_org,'payment_results_v2') AND EXISTS(
+   SELECT 1 FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id
+    AND p.status='rejected' AND p.payer_contact_id=r.contact_id AND p.rejected_row_invoice_id IS NOT NULL);
  ELSIF e.kind='visit_proposed' THEN
   RETURN r.persona='tenant' AND app.b088_enabled(p_org,p_env_v2)
    AND EXISTS(SELECT 1 FROM public.maintenance_tickets mt
@@ -309,9 +316,10 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
- -- Hub #509: EN LINE copy exists only for these three repair handoffs.
+ -- EN LINE copy covers tenant payment results and the three repair handoffs (hub #509).
  IF locale IS DISTINCT FROM 'zh-TW' AND NOT (locale IS NOT DISTINCT FROM 'en'
-  AND e.kind IN ('visit_proposed','dispatch_assigned','vendor_time_confirmed')) THEN RETURN false; END IF;
+  AND ((r.persona='tenant' AND e.kind IN ('payment_confirmed','payment_rejected'))
+   OR e.kind IN ('visit_proposed','dispatch_assigned','vendor_time_confirmed'))) THEN RETURN false; END IF;
  IF e.kind='payment_confirmed' THEN
   SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
    count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
@@ -320,6 +328,12 @@ BEGIN
    WHERE p.org_id=p_org AND p.id=e.source_id AND a.amount_minor>0 GROUP BY p.id,p.amount_minor,p.currency;
   IF NOT FOUND OR s.currency<>'TWD' OR s.period_start IS NULL OR s.months<>1
    OR s.amount_minor::text !~ '^[0-9]{1,20}$' THEN RETURN false; END IF;
+  required:=ARRAY[company];
+ ELSIF e.kind='payment_rejected' THEN
+  SELECT i.period_start INTO s FROM public.payments p
+  JOIN public.invoices i ON i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id AND i.lease_id=p.lease_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected';
+  IF NOT FOUND OR s.period_start IS NULL THEN RETURN false; END IF;
   required:=ARRAY[company];
  ELSIF e.kind='visit_proposed' THEN
   SELECT ARRAY[company,to_char(a.proposed_start AT TIME ZONE p.timezone,'YYYY-MM-DD'),
@@ -389,7 +403,7 @@ BEGIN
  IF required IS NULL OR EXISTS(SELECT 1 FROM unnest(required) v WHERE nullif(v,'') IS NULL OR v ~ '[\x01-\x1f]') THEN RETURN false; END IF;
  IF locale='zh-TW' AND email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
  IF r.persona='staff' OR NOT app.b033_push_enabled(p_org) OR NOT app.b033_portal_enabled(p_org,r.persona)
-  OR (e.kind='payment_confirmed' AND NOT app.b120_flag(p_org,'line_rent_push'))
+  OR (e.kind IN ('payment_confirmed','payment_rejected') AND NOT app.b120_flag(p_org,'line_rent_push'))
   OR (e.kind IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded','visit_proposed') AND NOT app.b120_flag(p_org,'line_repair_push'))
   OR (r.persona='vendor' AND NOT app.b120_flag(p_org,'line_dispatch_push')) THEN RETURN false; END IF;
  channel:=app.b033_selected_channel(p_org);
@@ -422,6 +436,8 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
+ -- CoS 2026-12-19: v1 handoff Email copy is zh-TW only, including LINE fallback and claim-time context.
+ IF locale IS DISTINCT FROM 'zh-TW' THEN email:=NULL; END IF;
  IF e.kind='payment_confirmed' THEN
   -- Bill period, not the date the tenant happened to pay. A multi-month allocation
   -- cannot truthfully use this singular-month approved sentence and stays unsent.
@@ -432,6 +448,13 @@ BEGIN
   WHERE p.org_id=p_org AND p.id=e.source_id AND a.amount_minor>0
   GROUP BY p.id,p.amount_minor,p.currency;
   vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text,'amount_minor',s.amount_minor::text);
+  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
+ ELSIF e.kind='payment_rejected' THEN
+  SELECT i.period_start INTO s FROM public.payments p
+  JOIN public.invoices i ON i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id AND i.lease_id=p.lease_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected';
+  IF NOT FOUND OR s.period_start IS NULL THEN RETURN NULL; END IF;
+  vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text);
   dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
  ELSIF e.kind='visit_proposed' THEN
   SELECT jsonb_build_object('date',to_char(a.proposed_start AT TIME ZONE p.timezone,'YYYY-MM-DD'),
@@ -503,7 +526,7 @@ BEGIN
   UPDATE app.b120_handoff_deliveries SET notification_id=n WHERE claim_id=d.claim_id;
  END IF;
  IF r.persona<>'staff' AND app.b033_push_enabled(p_org) AND app.b033_portal_enabled(p_org,r.persona)
- AND (e.kind<>'payment_confirmed' OR app.b120_flag(p_org,'line_rent_push'))
+ AND (e.kind NOT IN ('payment_confirmed','payment_rejected') OR app.b120_flag(p_org,'line_rent_push'))
  AND (e.kind NOT IN ('repair_approval_requested','vendor_time_confirmed','vendor_acceptance_recorded','visit_proposed') OR app.b120_flag(p_org,'line_repair_push'))
  AND (r.persona<>'vendor' OR app.b120_flag(p_org,'line_dispatch_push')) THEN
   channel:=app.b033_selected_channel(p_org);
@@ -553,7 +576,7 @@ END $$;
 REVOKE ALL ON FUNCTION app.b120_pending(uuid,boolean,integer) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b120_pending(uuid,boolean,integer) TO service_role;
 
-CREATE FUNCTION app.b120_visit_proposed() RETURNS trigger
+CREATE OR REPLACE FUNCTION app.b120_visit_proposed() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF app.b120_enabled(NEW.org_id,current_setting('app.b120_env_v2',true)='true') IS NOT TRUE THEN RETURN NULL; END IF;
@@ -564,6 +587,6 @@ BEGIN
  RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION app.b120_visit_proposed() FROM PUBLIC,anon,authenticated,service_role;
-CREATE TRIGGER b120_visit_proposed AFTER INSERT ON app.b095_requests
+CREATE OR REPLACE TRIGGER b120_visit_proposed AFTER INSERT ON app.b095_requests
 FOR EACH ROW WHEN (NEW.kind='propose' AND NEW.actor_kind='vendor') EXECUTE FUNCTION app.b120_visit_proposed();
 COMMIT;
