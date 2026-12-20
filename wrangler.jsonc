@@ -32,8 +32,11 @@
         "mode": "targeted",
         "region": "aws:ap-northeast-1"
       },
+      // Staging Hyperdrive config (query caching disabled). Not a secret; origin details live only in Cloudflare.
+      "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "574ba4a2c2ec4c8fa6a25e00535a79b0" }],
       "vars": {
         "CONDOLA_ENV": "staging",
+        "HYPERDRIVE_ENABLED": "false",
         "BRAND_V2": "true",
         "CONDOLA_SITE_URL": "https://staging.condola.app",
         "DEMO_MODE": "false",

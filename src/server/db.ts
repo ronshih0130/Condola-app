@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { Client, type QueryResultRow } from "pg";
 import { finishAfterResponse } from "./after-response";
 import { logServerError, mapDbError } from "./errors";
@@ -82,6 +83,22 @@ async function endOnce(client: Client, ended: { current: boolean }) {
   }
 }
 
+/** Text vars use process.env. Only read the request-local Worker binding when opted in. */
+export function resolveConnectionString(
+  env: Record<string, string | undefined> = process.env,
+  readBinding = () => getCloudflareContext().env.HYPERDRIVE,
+) {
+  if (env.HYPERDRIVE_ENABLED === "true") {
+    try {
+      const value = readBinding()?.connectionString;
+      if (typeof value === "string" && value.trim()) return value;
+    } catch {
+      // Missing Worker context or unavailable binding. Never log connection details.
+    }
+  }
+  return env.DATABASE_URL;
+}
+
 /**
  * One database connection for a single operation.
  * Cloudflare Workers close sockets when a request ends, so a module-level Pool
@@ -89,7 +106,7 @@ async function endOnce(client: Client, ended: { current: boolean }) {
  */
 export async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
   const client = new Client({
-    connectionString: process.env.DATABASE_URL,
+    connectionString: resolveConnectionString(),
     connectionTimeoutMillis: 8000,
   });
   const ended = { current: false };
@@ -112,7 +129,7 @@ export async function withDeferredClient<T>(
   fn: (client: Client, defer: (sql: string, params?: unknown[]) => void) => Promise<T>,
 ): Promise<T> {
   const client = new Client({
-    connectionString: process.env.DATABASE_URL,
+    connectionString: resolveConnectionString(),
     connectionTimeoutMillis: 8000,
   });
   const ended = { current: false };
