@@ -63,16 +63,13 @@ test("F24 signed evidence cannot be detached, changed or deleted while the compa
 
 test("F24 partner consent refuses absent or overlong submitted representative name", () => fixture(async (db, org, user) => {
   const docs = await documents();
-  const invalidNames = [null, "", "   ", "x".repeat(201), "😀".repeat(201)];
-  for (const name of [...invalidNames, "\t"]) {
+  for (const name of [null, "", "   ", "\t", "x".repeat(201), "😀".repeat(201)]) {
     await saved(db, async () => {
       await asApiRole(db, "service_role");
       await assert.rejects(insertPartnerDocumentsOn(db, org, user, docs, { ip: null, ua: null }, name),
         { message: "errors.partnerConsenterNameRequired" }, "F24_MISSING_NAME_ACCEPTED");
     });
-  }
-  // The original SQL check trims spaces. F12 owns the stricter whitespace check.
-  for (const name of invalidNames) {
+    // F12 also rejects whitespace-only names when the F24 writer is bypassed.
     await saved(db, async () => {
       await asApiRole(db, "service_role");
       await assert.rejects(db.query(`INSERT INTO partner_agreement_consents

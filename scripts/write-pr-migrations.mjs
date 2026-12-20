@@ -14,6 +14,14 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231211100_f12_consent_retention_validate.sql": {
+    addOnly: false,
+    reason: "F12 / decision 7A: validates the replacement FK and retention shape in a separate transaction and builds the partial detached-candidate index.",
+  },
+  "supabase/migrations/20261231211000_f12_consent_retention.sql": {
+    addOnly: false,
+    reason: "F12 / Ron 2026-12-19 decision 7A. f12ret owns retention and depends on F24 from la-consent for representative names. Replaces the partner consent organization FK with ON DELETE SET NULL NOT VALID, retains the original company ID without a company-name snapshot, adjusts the shape and legacy attestation constraints and append-only guard, and creates a default-OFF service-only gateway for reduction at organization deletion and deletion after five years. No migration-time evidence deletion or historical row rewrite.",
+  },
   "supabase/migrations/20261231209000_f18_case_share_tighten.sql": {
     addOnly: false,
     reason: "F18 / Ron 2026-12-19 decision A: backfills fixed case-share deadlines capped at the previous expiry, requires the deadline on new links, and replaces the expiry, creation, staff revoke and public summary functions. Existing grants and photo/document admission are preserved.",

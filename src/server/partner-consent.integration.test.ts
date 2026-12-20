@@ -13,11 +13,18 @@ import { partnerTestRuntime } from "./partner-consent-test-fixture";
 import { createFirm } from "./signup";
 import type { Session } from "./types";
 import { FlowError } from "./errors";
+import { cloneTestDatabase } from "./test-database-clone";
 import { asApiRole } from "./esign/line-source-guard.test";
 
 const migration = readFileSync(new URL("../../supabase/migrations/20261030151300_partner_agreement_consents.sql", import.meta.url), "utf8");
 const attestationMigration = readFileSync(new URL("../../supabase/migrations/20261030151301_partner_consent_attestation.sql", import.meta.url), "utf8");
 const runtime = partnerTestRuntime();
+
+// F12 retains the concurrency test's evidence after fixture organization deletion.
+// Keep all of this file's fixtures in a disposable clone.
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+test.before(async () => { clone = await cloneTestDatabase(); });
+test.after(async () => { await clone?.cleanup(); });
 
 function session(userId: string, companyId: string): Session {
   return {
@@ -36,7 +43,8 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
   await withClient(async (client) => {
     await client.query("BEGIN");
     try {
-      // Keep the historical replay isolated from the current schema checks.
+      // Check the historical migrations' replay without replacing the current
+      // F12 guard for the behavioral checks that follow.
       await client.query("SAVEPOINT historical_partner_migrations");
       await client.query(migration);
       await client.query(migration);
@@ -158,8 +166,30 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       assert.equal(publicGrant.rowCount, 0);
       await client.query("DELETE FROM auth.users WHERE id = $1", [own]);
       assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 2);
+      // Compare complete rows, including timestamp precision beyond JS milliseconds.
+      const before = await client.query(
+        "SELECT to_jsonb(c) AS evidence FROM partner_agreement_consents c WHERE company_id = $1 ORDER BY id", [ownOrg],
+      );
       await client.query("DELETE FROM organizations WHERE id = $1", [ownOrg]);
+      // Spec-Change: docs/privacy/f12-consent-retention.md — detachment retains evidence.
       assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 0);
+      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE retained_company_id = $1 AND company_id IS NULL", [ownOrg])).rowCount, 2);
+      const after = await client.query(
+        "SELECT to_jsonb(c) AS evidence FROM partner_agreement_consents c WHERE retained_company_id = $1 ORDER BY id", [ownOrg],
+      );
+      assert.deepEqual(after.rows.map(row => row.evidence), before.rows.map(({ evidence }) => ({
+        ...evidence, company_id: null, retained_company_id: ownOrg,
+      })));
+      const fk = await client.query(`SELECT convalidated, confdeltype FROM pg_constraint
+        WHERE conrelid = 'public.partner_agreement_consents'::regclass
+          AND conname = 'partner_agreement_consents_company_id_fkey'`);
+      assert.deepEqual(fk.rows, [{ convalidated: true, confdeltype: "n" }]);
+      await client.query("SAVEPOINT reattach");
+      await assert.rejects(client.query(
+        "UPDATE partner_agreement_consents SET company_id = $2 WHERE retained_company_id = $1", [ownOrg, otherOrg],
+      ), denied);
+      await client.query("ROLLBACK TO SAVEPOINT reattach");
+      await client.query("RELEASE SAVEPOINT reattach");
     } finally {
       await client.query("ROLLBACK");
     }
@@ -510,7 +540,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
       if (pending) await pending;
       if (connected.includes(observer)) {
         await observer.query("BEGIN");
-        // Parent deletion is the append-only trigger's permitted cascade.
+        // Parent deletion detaches the live reference and retains the evidence in the clone.
         await observer.query("DELETE FROM organizations WHERE id = $1", [org]);
         await observer.query("DELETE FROM org_members WHERE user_id = $1", [user]);
         await observer.query("DELETE FROM profiles WHERE id = $1", [user]);
