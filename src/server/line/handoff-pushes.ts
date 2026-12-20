@@ -5,7 +5,7 @@ import { enrichHandoffContext } from "../b129-handoff-context";
 import { vendorScopeOn } from "./vendor-scope";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { vendorJobUrl } from "../vendor-repair";
-import { b120ButtonCopy, b120Message } from "@/i18n/b120-handoff";
+import { b120OpenCopy, b120Message } from "@/i18n/b120-handoff";
 import { readLineConfig, type LineEnv } from "./config";
 import { handoffTransaction } from "./handoff-policy";
 import { dispatchLinePush } from "./quota";
@@ -39,12 +39,15 @@ export function handoffContent(ctx: HandoffContext): { text: string; path: strin
  if (!text || !/^\/(t|o|m|v|vendor-account)(\/|\?)/.test(ctx.destination) || /[\\\r\n#]/.test(ctx.destination)) return null;
  return { text, path: ctx.destination };
 }
+export function handoffLineText(text: string, locale: string, url: string) {
+ return `${text}\n${b120OpenCopy(locale)}\n${url}`;
+}
 export function handoffLiffUrl(liffId: string, orgId: string, path: string, persona: LinePersona = "tenant", mode: LiffMode = "legacy") {
  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona, next: path });
  return `https://liff.line.me/${encodeURIComponent(liffId)}?${new URLSearchParams({ org: orgId, next: path })}`;
 }
-/** B-137 P0.1 (CoS 12/15): the only B-120 event the LINE-only runner sends (the payment-confirmed result). */
-export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed"]);
+/** B-137 P0.1: tenant payment results (TEN-53-AC7) and repair handoffs for the LINE-only runner. */
+export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]);
 
 /**
  * B-137 P0.1 LINE-only mode. b120_context writes (attempt time, withhold), so every check runs inside
@@ -74,33 +77,52 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
    return [];
   }
  });
+ let skippedMissingOrigin = 0;
  for (const row of rows) {
   try {
    const decided = await transaction(null, async c => {
     await c.query("SAVEPOINT b137_p01");
-    const undo = async (status: "not_in_scope" | "no_recipient") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
+    const undo = async (status: "not_in_scope" | "no_recipient" | "origin_unset") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
     const ctx = await enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
      "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context, envV2);
     const content = ctx && handoffContent(ctx);
     if (!ctx || !content || !kinds.has(ctx.kind)) return undo("not_in_scope");
     const { persona, channelId, linkId, liffId, contactId } = ctx;
+    if (persona === "vendor" && !deps.origin) {
+     return undo("origin_unset");
+    }
     if (persona === "staff" || !channelId || !linkId || !liffId || !contactId) return undo("no_recipient");
     const target = await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
     if (!target?.to) return undo("no_recipient");
     return { status: "send" as const, ctx, content, persona, channelId, liffId, target };
    });
+   if (decided.status === "origin_unset") {
+    skippedMissingOrigin++;
+    results.push({ claimId: row.claim_id, status: "not_in_scope" });
+    continue;
+   }
    if (decided.status !== "send") { results.push({ claimId: row.claim_id, status: decided.status }); continue; }
    const { ctx, content, persona, channelId, liffId, target } = decided;
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
     channelId, persona, entry: { liffId, mode: ctx.liffMode ?? "legacy" }, to: target.to, identityPepper: target.identityPepper,
-    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode)}` }] },
-   deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c =>
-    (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off" });
+    messages: [{ type: "text", text: handoffLineText(content.text, ctx.locale, persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode)) }] },
+   deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
+    if (persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
+    const flags = ctx.kind === "payment_confirmed" || ctx.kind === "payment_rejected" ? ["line_rent_push"]
+     : ctx.kind === "dispatch_assigned" ? ["line_dispatch_push"]
+     : ctx.kind === "vendor_time_confirmed" ? ["line_repair_push", "line_dispatch_push"] : ["line_repair_push"];
+    return (await c.query<{ ok: boolean }>(`SELECT app.b120_authorized($1,$2,$3) AND NOT EXISTS (
+     SELECT 1 FROM unnest($4::text[]) AS required(key) WHERE NOT EXISTS (
+      SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key=required.key
+      WHERE o.id=$1 AND o.feature_flags->required.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
+       AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))) AS ok`,
+     [orgId, row.recipient_id, envV2, flags])).rows[0]?.ok ? "ok" : "off"; } });
    // A settled reservation replays as "accepted", so a retry after a failed b120_sent still marks it.
    if (outcome.status === "accepted") await transaction(null, c => c.query("SELECT app.b120_sent($1,$2)", [orgId, ctx.claimId]));
    results.push({ claimId: row.claim_id, status: outcome.status });
   } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
  }
+ if (skippedMissingOrigin > 0) console.error("b120_vendor_push_origin_unset", skippedMissingOrigin);
  return results;
 }
 
@@ -130,10 +152,13 @@ export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
    if (!readLineConfig(env).platformEnabled || ctx.persona === "staff" || !ctx.channelId || !ctx.linkId || !ctx.liffId || !ctx.contactId) {
     await email(); results.push({ claimId: row.claim_id, status: "email_or_bell" }); continue;
    }
+   if (ctx.persona === "vendor" && !deps.origin) {
+    results.push({ claimId: row.claim_id, status: "origin_unset" }); continue;
+   }
    const target = await deps.resolveRecipient({ orgId, channelId: ctx.channelId, linkId: ctx.linkId, contactId: ctx.contactId }).catch(() => null);
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
     channelId: ctx.channelId, persona: ctx.persona, entry: { liffId: ctx.liffId, mode: ctx.liffMode ?? "legacy" }, to: target?.to ?? "", identityPepper: target?.identityPepper ?? "",
-    messages: [{ type: "text", text: `${content.text}\n${b120ButtonCopy(ctx.locale).open}\n${(ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode))}` }] },
+    messages: [{ type: "text", text: handoffLineText(content.text, ctx.locale, ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode)) }] },
    deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
     if (ctx.persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
     return (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off"; } });

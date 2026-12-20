@@ -1,5 +1,5 @@
 /** PLT-57 Round 26 All a, hub #110. Approved zh-TW only, like the S3a mail lane.
- * English has no approved source; do not synthesize a fallback. */
+ * Email is zh-TW only; see eventCopyEn for the separate EN LINE drafts. */
 export const emailShared = {
   behalf: "此信由租多啦代{company}寄出。租多啦是{company}使用的管理軟體，不經手租金與押金；如有疑問，請聯絡{company}。",
   staff: "此信依你的通知設定寄出，可在「設定 › 通知設定」關閉。",
@@ -115,4 +115,20 @@ export const eventCopy = {
     "subject": "到場時間已確認",
     "body": "{property}的到場時間 {date} {time} 已確認。"
   }
+} as const;
+
+// Hub #509, Design 2026-12-19: PROPOSED EN LINE repair handoff copy.
+export const eventCopyEn = {
+  visit_proposed: {
+    subject: "Arrival time awaiting confirmation",
+    body: `{company}'s technician would like to come on {date} at {time} to handle "{item}". Please confirm whether that works for you.`,
+  },
+  dispatch_assigned: {
+    subject: "New repair job",
+    body: "{company} has assigned you a repair job: {property} · {item}.",
+  },
+  vendor_time_confirmed: {
+    subject: "Arrival time confirmed",
+    body: "The arrival time for {property}, {date} at {time}, is confirmed.",
+  },
 } as const;

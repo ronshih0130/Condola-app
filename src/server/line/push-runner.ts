@@ -122,7 +122,7 @@ const counted = (statuses: string[], processed = statuses.length) => ({
 
 /**
  * B-137 phase 0 runner for B-037 (legacy rent), B-136 (3.0 rent, P0.1), B-038 (repair progress), B-039 (vendor
- * dispatch) and B-120 payment_confirmed (P0.1).
+ * dispatch) and B-120 payment and repair handoffs.
  * Gates, in order, before any DB access or HTTP:
  *   1. LINE_PLATFORM_ENABLED, else nothing (zero DB).
  *   2. liveLineTransportReady: B137_LINE_PUSH_ENABLED, LINE_LIVE_TRANSPORT, quota guard and an explicit LINE_PUSH_MONTHLY_LIMIT, else nothing.
@@ -130,7 +130,7 @@ const counted = (statuses: string[], processed = statuses.length) => ({
  *   4. Per org and lane, the lane's SQL gate (line_push + notification_delivery_v2 + lane flag + allowlists).
  * Each runner rechecks its gates again inside the dispatcher's decision transaction. A recipient that
  * cannot be resolved (or is not on the allowlist) is skipped: no reservation, LINE call or fallback.
- * P0.1 adds B-136 3.0 rent (v3Rent) and the B-120 payment_confirmed handoff (LINE only)
+ * P0.1 adds B-136 3.0 rent (v3Rent) and the B-120 approved handoffs (LINE only)
  * under the same gates.
  * The existing daily reminder cron calls this through the protected LINE push route.
  */
@@ -170,8 +170,8 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
         if (Date.now() >= deadline) break;
         visited++;
         if (lane === "handoff") {
-          // B-137 P0.1: B-120 payment_confirmed only, LINE only: no B-120 Email, no expiry run.
-          const result = await linePushRunners.handoff(orgId, { transport, resolveRecipient: resolvers.rent, env, limit, lineOnlyKinds: P01_HANDOFF_KINDS });
+          // B-137 P0.1: B-120 payment and approved repair handoffs, LINE only: no expiry run.
+          const result = await linePushRunners.handoff(orgId, { transport, resolveRecipient: resolvers.rent, env, limit, origin: origin ?? undefined, lineOnlyKinds: P01_HANDOFF_KINDS });
           statuses.push(...result.filter(r => r.status !== "not_in_scope").map(r => r.status));
         } else if (lane === "v3Rent") {
           // B-137 P0.1: 3.0 rent (B-136). No Email fallback exists on this lane; no recipient leaves the claim open.
