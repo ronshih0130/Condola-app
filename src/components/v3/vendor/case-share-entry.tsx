@@ -7,7 +7,7 @@ import { caseShareCopy } from "../../../i18n/lanes/brand-v3-case-share";
 /**
  * B-110 ven-copy-link on a closed case (VEN-25): 其他 › 「複製唯讀連結」 opens the sheet in place. It appears only
  * when the gateway says this case is eligible (closed, with an issued or voided document, B-110 on). Opening shows
- * the case's link; 「複製連結」 records a copy (restarting its 90 days, GS-54) and puts it on the clipboard, then
+ * the case's link; 「複製連結」 records a copy (keeping its creation deadline, F18) and puts it on the clipboard, then
  * 「已複製連結」 and the sheet stays. The system never sends the link. Vendors cannot revoke it (MGT-124-AC3).
  */
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
