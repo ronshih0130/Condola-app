@@ -11,6 +11,10 @@
     "reason": "Cron secret; scheduled operation without member session",
     "sha256": "4c1398e268822005ea9153fefc3a255b70f7745dcc954f23974b518cf860b9ac"
   },
+  "src/app/api/cron/line-push/route.ts#POST": {
+    "reason": "Cron secret only, no demo fallback; B-137 LINE push runner without member session, called by the existing 09:00 scheduled tick; every push gated by B137_LINE_PUSH_ENABLED (false everywhere), platform switch, quota guard and per-org flags",
+    "sha256": "9b8f7936570b21eeccacbc798d620074b08ef5cc8b161559df51321d53cff3c2"
+  },
   "src/app/api/demo/locale/route.ts#GET": {
     "reason": "Public locale cookie only",
     "sha256": "6dd6c8b9a6e6cb05190c9d64ce37523a7f810ac685a13f64eb0a9849e6c16587"

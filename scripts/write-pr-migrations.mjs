@@ -34,6 +34,10 @@ const added = {
     addOnly: false,
     reason: "Privacy F: replaces the consent subject foreign key with ON DELETE SET NULL NOT VALID, makes user_id nullable, and changes the append-only guard to admit only FK detachment. Linked inserts still require an auth user. Retained events keep their existing ID and payload.",
   },
+  "supabase/migrations/20261231180000_b137_line_recipient.sql": {
+    addOnly: false,
+    reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
+  },
   "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": {
     addOnly: false,
     reason: "STMT-V1b-1 / MGT-27, OWN-02: immutable private RLS detail, scoped reader and B086 owner source binding. New corrections require matching detail at commit. Deploy with the new writer. No historical backfill, flag or delivery change.",

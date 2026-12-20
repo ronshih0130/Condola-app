@@ -23,7 +23,7 @@
   // Secret values are not stored here. Set each name with:
   //   npx wrangler secret put <NAME> --env staging
   //   npx wrangler secret put <NAME> --env production
-  "vars": { "ESIGN_V3_MAIL_ENABLED": "false" },
+  "vars": { "ESIGN_V3_MAIL_ENABLED": "false", "B137_LINE_PUSH_ENABLED": "false" },
   "env": {
     "staging": {
       "compatibility_flags": ["nodejs_compat"],
@@ -38,10 +38,12 @@
         "CONDOLA_SITE_URL": "https://staging.condola.app",
         "DEMO_MODE": "false",
         "LINE_LOGIN_ENABLED": "false",
+        "B137_LINE_PUSH_ENABLED": "false",
         "MAIL_PROVIDER": "cloudflare",
         "ESIGN_V3_MAIL_ENABLED": "false"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
+      // Optional runtime secret LINE_RECIPIENT_ENCRYPTION_KEY: base64 32 bytes; missing/invalid closes B137.
       "secrets": {
         "required": [
           "DATABASE_URL",
@@ -83,11 +85,13 @@
         "CONDOLA_SITE_URL": "https://app.condola.app",
         "DEMO_MODE": "false",
         "LINE_LOGIN_ENABLED": "false",
+        "B137_LINE_PUSH_ENABLED": "false",
         "STAGING_AUTODEPLOY": "false",
         "MAIL_PROVIDER": "cloudflare",
         "ESIGN_V3_MAIL_ENABLED": "false"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
+      // Optional runtime secret LINE_RECIPIENT_ENCRYPTION_KEY: base64 32 bytes; missing/invalid closes B137.
       "secrets": {
         "required": [
           "DATABASE_URL",
