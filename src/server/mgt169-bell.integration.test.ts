@@ -18,6 +18,8 @@ import { runLineRentPushes, runV3RentPushes } from "./line/rent-pushes";
 import { runLineRepairPushes } from "./line/repair-push";
 import { runVendorDispatchPushes } from "./line/dispatch-push";
 import { runHandoffPushes } from "./line/handoff-pushes";
+import { providerUserHash } from "./line/webhook";
+import type { LineRecipientResolver } from "./line/rent-pushes";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -26,10 +28,11 @@ import type { Session } from "./types";
 
 // MGT-169 J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」; hub stories.md § MGT-169 build clarifications, "Bell for a rejected
 // report"): the notification-flag review. With EVERY delivery / send flag of ops/flags.yaml ON (and the Worker send
-// gates set), the 3.0 quiet 不通過 with the bell adds exactly one in-app bell row for the payer and nothing an outbound
+// gates set) and payment_results_v2 OFF, the 3.0 quiet 不通過 adds one in-app bell row for the payer and nothing an outbound
 // sender can pick up: a whole-database fingerprint shows which tables changed (none of them a queue or outbox), the pull
 // workers (B-028 Email/LINE delivery, B-037 rent, B-038 repair, B-039 dispatch, B-120 handoff) capture nothing, and no
-// network call or email binding call happens. The row is readable by the payer only. Synthetic data only.
+// network call or email binding call happens. The v2-ON case exercises Ron 12/13’s payer-only B-120 LINE result.
+// Synthetic data only.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
@@ -90,7 +93,7 @@ async function withSenderSpies<T>(run: (spies: Spies) => Promise<T>) {
   try { return await run(spies); } finally { globalThis.fetch = realFetch; setEmailBinding(undefined); }
 }
 /** Runs every pull-based sender once for both organizations, with captured transports, and counts what they send. */
-async function runSenders(spies: Spies) {
+async function runSenders(spies: Spies, handoffResolver?: LineRecipientResolver) {
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const resolve = async () => { spies.resolved++; return { to: `U${randomBytes(16).toString("hex")}`, identityPepper: "local-mgt169-bell" }; };
   const env = { ...process.env, ...ENV_GATES };
@@ -103,7 +106,7 @@ async function runSenders(spies: Spies) {
     await runV3RentPushes(org, new Date(), transport, resolve, env, { limit: 100 });
     await runLineRepairPushes(org, { transport, resolveTarget: resolve, env, limit: 100 });
     await runVendorDispatchPushes(org, { transport, origin: "https://example.test", resolveRecipient: resolve, env, limit: 100 });
-    await runHandoffPushes(org, { transport, resolveRecipient: resolve, env, limit: 100, origin: "https://example.test" });
+    await runHandoffPushes(org, { transport, resolveRecipient: handoffResolver ? async target => { spies.resolved++; return handoffResolver(target); } : resolve, env, limit: 100, origin: "https://example.test" });
   }
   await runLineRentPushes(new Date(), transport, resolve, env, { limit: 100 });
   spies.line += transport.calls.length;
@@ -267,25 +270,36 @@ test("J3 bell: a 3.0 不通過 without the bell (bell: false) writes no bell row
   await setFlags(on, false);
 });
 
-test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection writes only its B-010 source and optional in-app bell, never delivery", async t => {
+test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection sends one payer B-120 LINE result and optional in-app bell", async t => {
   const on = await allSendFlagsOn(true);
   await withEnvGates(() => withSenderSpies(async spies => {
     const sources: string[] = [];
+    const channel = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active LIMIT 1")).rows[0];
+    await db.query("SELECT app.b033_liff_configure($1,'b120-test-tenant','b120-test-vendor','b120-test-owner')",[channel.id]);
+    await db.query("SELECT app.b033_liff_configure_unified($1,$2)",[channel.id,"1234567890-b120-test"]);
+    await db.query("SELECT app.b033_channel_verify($1)",[channel.id]);
+    await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)",[channel.id,ORG_ID]);
     for (const withBell of [true, false]) {
       const f = await lease();
       const id = await report(f.payer.s, f.lease);
       await runSenders(spies);
       const drained = { ...spies, network: [...spies.network] };
+      const to = 'U'+randomBytes(16).toString("hex"), identityPepper = "local-mgt169-bell";
+      const identity = (await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state) VALUES($1,$2,$3,'tenant',true) RETURNING id",[channel.id,providerUserHash(channel.line_provider_id,to,identityPepper),f.payer.s.userId])).rows[0].id;
+      await db.query("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','tenant')",[ORG_ID,f.payer.contact,channel.id,identity]);
+      const priorRecipients = (await db.query<{ id: string }>("SELECT id::text FROM app.b120_handoff_recipients")).rows.map(r => r.id);
+      const priorDeliveries = (await db.query<{ id: string }>("SELECT id::text FROM public.deliveries")).rows.map(r => r.id);
       const before = await fingerprint();
       assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Synthetic" }, { bell: withBell }), { ok: true });
       const after = await fingerprint();
       const diff = changed(before, after);
       t.diagnostic(`v2 ON, bell=${withBell}: tables changed: ${diff.join(", ")}`);
       const SOURCE = ["app.b010_source_events", "app.b017_old_source_transactions"];
-      const allowed = [...SOURCE, ...(withBell ? BELL_WRITES : ["public.payments", "public.audit_log", "app.usage_events"])];
+      const HANDOFF = ["app.b120_handoff_events", "app.b120_handoff_recipients", "app.b120_handoff_deliveries"];
+      const allowed = [...SOURCE, ...HANDOFF, ...(withBell ? BELL_WRITES : ["public.payments", "public.audit_log", "app.usage_events"])];
       for (const table of OUTBOUND) assert.ok(before.has(table), `${table} exists`);
-      assert.deepEqual(diff.filter(table => OUTBOUND.includes(table) && !SOURCE.includes(table)), [], "no outbound table changed");
-      assert.deepEqual(diff.filter(table => !allowed.includes(table)), [], "only the payment, B-010 source/provenance, audit and optional bell changed");
+      assert.deepEqual(diff.filter(table => OUTBOUND.includes(table) && !SOURCE.includes(table)).sort(), [...HANDOFF].sort(), "only B-120 queues changed");
+      assert.deepEqual(diff.filter(table => !allowed.includes(table)), [], "only the payment, B-010 source/provenance, B-120 queues, audit and optional bell changed");
       const events = (await db.query<{ id: string; kind: string; source: string }>(
         "SELECT id::text,kind,source FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2", [ORG_ID, id])).rows;
       assert.deepEqual(events.map(e => [e.kind, e.source]), [["payment_rejected", "payment_result_in_app_only"]]);
@@ -302,9 +316,26 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection write
       assert.equal((await bell(f.co.s)).v3.filter(i => i.kind === "payment_rejected").length, 0);
       const pending = (await db.query<{ event_id: string }>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows;
       assert.ok(!pending.some(row => row.event_id === events[0].id), "quiet source is not discoverable even with all send flags ON");
-      await runSenders(spies);
-      assert.deepEqual(spies, drained, "no additional captured delivery, resolver, email, or network call");
-      assert.deepEqual(changed(after, await fingerprint()).filter(table => OUTBOUND.includes(table)), [], "pull workers leave outbound tables unchanged");
+      await runSenders(spies, async target => {
+        assert.equal(target.contactId, f.payer.contact);
+        return { to, identityPepper };
+      });
+      assert.deepEqual(spies, { ...drained, line: drained.line + 1, resolved: drained.resolved + 1 }, "exactly one B-120 LINE push and no other delivery, resolver, email, or network call");
+      const recipients = (await db.query(`SELECT org_id::text,persona,contact_id::text,principal_id::text
+        FROM app.b120_handoff_recipients WHERE NOT (id = ANY($1::uuid[]))`, [priorRecipients])).rows;
+      assert.deepEqual(recipients, [{ org_id: ORG_ID, persona: "tenant", contact_id: f.payer.contact, principal_id: f.payer.s.userId }],
+        "all new B-120 recipient rows belong to the payer");
+      const deliveries = (await db.query(`SELECT org_id::text,channel,recipient_contact_id::text
+        FROM public.deliveries WHERE NOT (id = ANY($1::uuid[]))`, [priorDeliveries])).rows;
+      assert.deepEqual(deliveries, [{ org_id: ORG_ID, channel: "line", recipient_contact_id: f.payer.contact }],
+        "all new public deliveries are LINE for the payer");
+      const sent = (await db.query(`SELECT r.contact_id::text,d.status FROM app.b120_handoff_events e
+        JOIN app.b120_handoff_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+        JOIN app.b120_handoff_deliveries d ON d.org_id=r.org_id AND d.recipient_id=r.id
+        WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='payment_rejected'`, [ORG_ID,id])).rows;
+      assert.deepEqual(sent, [{contact_id:f.payer.contact,status:"sent"}]);
+      const SEND_WRITES = ["app.b120_handoff_deliveries", "app.b033_org_push_budgets", "app.b033_push_reservations", "public.line_push_usage", "public.notifications", "public.deliveries"];
+      assert.deepEqual(changed(after, await fingerprint()).filter(table => OUTBOUND.includes(table) && !SEND_WRITES.includes(table)), [], "pull workers write only B-120 LINE delivery tables");
       assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Retry" }, { bell: withBell }), { ok: true });
       assert.equal((await db.query("SELECT 1 FROM app.b010_source_events WHERE payment_id=$1", [id])).rowCount, 1);
     }

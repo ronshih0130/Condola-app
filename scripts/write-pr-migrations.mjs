@@ -22,6 +22,22 @@ const added = {
     addOnly: false,
     reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
   },
+  "supabase/migrations/20261231200000_payment_rejected_line.sql": {
+    addOnly: false,
+    reason: "TEN-53 / PLT-55: extends existing B120 result delivery and kind constraint for staff rejection; no flag activation or backfill.",
+  },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+  },
+  "supabase/migrations/20261231170100_privacy_f_validate.sql": {
+    addOnly: false,
+    reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
+  },
+  "supabase/migrations/20261231170000_privacy_f_consent_retention.sql": {
+    addOnly: false,
+    reason: "Privacy F: replaces the consent subject foreign key with ON DELETE SET NULL NOT VALID, makes user_id nullable, and changes the append-only guard to admit only FK detachment. Linked inserts still require an auth user. Retained events keep their existing ID and payload.",
+  },
   "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": {
     addOnly: false,
     reason: "STMT-V1b-1 / MGT-27, OWN-02: immutable private RLS detail, scoped reader and B086 owner source binding. New corrections require matching detail at commit. Deploy with the new writer. No historical backfill, flag or delivery change.",

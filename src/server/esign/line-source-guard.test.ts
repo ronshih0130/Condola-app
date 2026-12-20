@@ -82,6 +82,8 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // Privacy F uses one transaction-local role statement for disposable DB consent visibility and denial checks.
+  "src/server/privacy-f.integration.test.ts": "60c20cf966c91a64e63f5adb8360b19806f884080f0e8d0b8328684dd66a274b",
   // Spec-Change: CALC-S1 / MGT-62. Only the fixed local role pair around the
   // admitted offset insert, and anon/authenticated/anon in disposable DB probes.
   "src/server/statement-offset-history.ts": "9492786ff92dcb275485b728f5437e3790a400899e2966dcf21de06220da0ec2",

@@ -1,5 +1,6 @@
 /** Approved zh-TW sentences. PLT-55 R8 + stories:1347,1373–1375,1388; tone-formal-r16.
- * Missing sentence copy/parameters means no outbound. */
+ * Missing sentence copy or parameters prevent delivery.
+ * The EN LINE button is PROPOSED (Design 2026-12-19, hub #508). */
 export const b120Copy = {
   payment_confirmed: "{company}已確認你 {month} 月的繳款 NT${amount}。",
   handover_published: "{company}已留下{phase}點交紀錄，請查看。",
@@ -21,7 +22,6 @@ export const b120Copy = {
   dispatch_assigned: "{company}已將此案派給你，下一步：決定是否接單。",
   open: "開啟租多啦",
 } as const;
-// Hub #508, Design 2026-12-19: PROPOSED EN button copy.
 const en = { open: "Open Condola" } as const;
 export const b120OpenCopy = (locale: string) => locale === "en" ? en.open : b120Copy.open;
 

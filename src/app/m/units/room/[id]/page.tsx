@@ -37,13 +37,13 @@ export default async function EditRoomPage({
   const archivedView = await archiveView(session,{kind:"room",id});
   if (archivedView.state !== "ready") notFound();
   if (archivedView.observed.archivedAtUtc || archivedView.observed.inherited.length) redirect(`/m/archive/room/${id}`);
-  const [space, properties, owners, repairs] = await Promise.all([
+  const [space, properties, repairs] = await Promise.all([
     spaceEditor(session, "room", id),
     listProperties(session),
-    listOwners(session),
     spaceRepairs(session, { roomId: id }, v3),
   ]);
   if (!space) notFound();
+  const owners = await listOwners(session, space.propertyId);
   const propertyName = properties.find((property) => property.id === space.propertyId)?.name ?? "";
   let roomRows;
   if (v3 && await roomInviteEnabledForOrg(session.orgId)) {
