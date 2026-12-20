@@ -212,9 +212,12 @@ CREATE OR REPLACE FUNCTION app.owner_payment_reminder_finish(p_org uuid,p_id uui
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE r app.owner_payment_reminders; quota_settled boolean:=false;
 BEGIN
- IF p_claim IS NULL OR p_outcome IS NULL OR p_outcome NOT IN ('delivered','pre_send_failure','suppressed','unknown','unknown_expired') THEN RETURN false; END IF;
+ IF p_claim IS NULL OR p_outcome IS NULL OR p_outcome NOT IN ('delivered','pre_send_failure','suppressed','unknown','unknown_expired','first_release_event_denied') THEN RETURN false; END IF;
  SELECT * INTO r FROM app.owner_payment_reminders q WHERE q.org_id=p_org AND q.id=p_id FOR UPDATE;
  IF NOT FOUND THEN RETURN false; END IF;
+ -- F14 denies new claims before recipient work. Never clear an outstanding
+ -- hold with a policy denial in place of settlement or reconciliation.
+ IF p_outcome='first_release_event_denied' AND r.line_quota_claim_id IS NOT NULL THEN RETURN false; END IF;
  IF p_outcome='unknown' THEN
   IF r.line_quota_claim_id IS DISTINCT FROM p_claim THEN RETURN false; END IF;
   IF r.state='claimed' AND r.claim_id=p_claim THEN

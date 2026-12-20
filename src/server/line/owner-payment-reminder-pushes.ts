@@ -4,8 +4,10 @@ import { svc } from "../db";
 import type { Client } from "pg";
 import { portalInviteOrigin } from "../portal-invite";
 import { readLineConfig, type LineEnv } from "./config";
+import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent } from "./first-release-events";
 import { providerUserHash } from "./identity-hash";
 import { liveLineTransportReady } from "./live-transport";
+import { submitOwnerReminderPush } from "./quota";
 import type { LineRecipientResolver } from "./rent-pushes";
 import type { LineTransport, PushRequest } from "./transport";
 
@@ -105,18 +107,31 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       const next = await transaction(async c => {
         const reconciled = (await c.query<{ done: boolean }>(
           "SELECT app.owner_payment_reminder_line_reconcile($1,$2) AS done", [orgId, id])).rows[0]?.done === true;
-        if (reconciled) return { reconciled: true } as const;
-        const claimed = (await c.query<Claim>(
+        if (reconciled) return { status: "reconciled" } as const;
+        const candidate = (await c.query<Claim>(
           "SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [orgId, id])).rows[0];
-        return { reconciled: false, claim: claimed } as const;
+        if (!candidate) return;
+        // The persisted 3A stage determines the candidate, never a caller or a
+        // copy key. Both provisional owner events are currently disabled by F14.
+        const eventKind = candidate.stage === "reported" ? "owner_receipt_confirmation_requested"
+          : candidate.stage === "day3" ? "owner_receipt_confirmation_reminder" : null;
+        if (!isFirstReleaseLineEvent(eventKind, "owner")) {
+          // Commit the denial with the claim so a failed settlement cannot
+          // strand a stage or leave it eligible for recipient work.
+          const closed = await c.query<{ ok: boolean }>("SELECT app.owner_payment_reminder_finish($1,$2,$3,$4) AS ok",
+            [orgId, candidate.stage_id, candidate.claim_id, FIRST_RELEASE_LINE_DENIED]);
+          if (closed.rows[0]?.ok !== true) throw new Error("owner_payment_reminder_denial_failed");
+          return { status: "denied" } as const;
+        }
+        return { status: "admitted", claim: candidate, eventKind } as const;
       });
-      if (next.reconciled) {
+      if (!next) continue;
+      if (next.status !== "reconciled") claimed++;
+      if (next.status !== "admitted") {
         results.push("suppressed");
         continue;
       }
       claim = next.claim;
-      if (!claim) continue;
-      claimed++;
       const args = [orgId, claim.stage_id, claim.payment_id, claim.claim_id];
       const context = await transaction(async c => (await c.query<{ context: Context }>(
         "SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS context", args)).rows[0]?.context);
@@ -156,13 +171,12 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         messages: [{ type: "text", text: message }], headers: { "X-Line-Retry-Key": claim.stage_id } };
       // The live transport prepares the channel credential without performing
       // HTTP. Test-only captured transports require no credential resolution.
-      const prepared = transport.preparePush ? await transport.preparePush(request)
-        : { status: "ready" as const, submit: () => transport.push(request) };
-      if (!liveLineTransportReady(env) || prepared.status === "suppressed") {
+      const prepared = await transport.preparePush?.(request);
+      if (!liveLineTransportReady(env) || prepared?.status === "suppressed") {
         await finishRefusal("suppressed");
         continue;
       }
-      if (prepared.status === "pre_send_failure") {
+      if (prepared?.status === "pre_send_failure" || (transport.preparePush && !prepared)) {
         await finishRefusal("retry");
         continue;
       }
@@ -188,13 +202,11 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       }
       // A stage ID survives report replacement and every definite failure
       // retry. Unknown attempts await hold reconciliation.
-      // TODO(F14): authorize both owner reminder stages through the centralized
-      // first-release persona/event allowlist before activation.
       attempted = true;
-      const outcome = await prepared.submit();
+      const outcome = await submitOwnerReminderPush(transport, request, next.eventKind, prepared);
       if (outcome.status === "accepted" || outcome.status === "duplicateAccepted") {
         await close("delivered", "sent");
-      } else if (outcome.status === "failed") {
+      } else if (outcome.status === "failed" || outcome.status === "suppressed") {
         // The live adapter groups definitive permanent HTTP rejections with
         // local failures. Do not turn those into an unlimited retry loop.
         await finishRefusal("suppressed");

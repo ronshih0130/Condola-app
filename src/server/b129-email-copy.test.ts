@@ -47,7 +47,7 @@ for (const kind of ['tenant','owner','staff'] as const) test(`PLT-57-AC5 ${kind}
  for(const expiry of ['invalid','2026-11-26T12:00:00Z','2026-11-25T12:00:00Z'])
   assert.equal(invitationMail({...base,kind,expires_at:expiry},url,true,now),null);
 });
-const vars = { company:'測試公司',month:'11',amount_minor:'123400',date:'2026-11-26',time:'12:00',item:'冷氣',phase:'move_in',property:'測試物件',expiry:'2026-12-31',source:'電話',case:'冷氣維修',tenant:'租客甲',vendor:'廠商甲',owner:'屋主甲',decision:'approved' };
+const vars = { company:'測試公司',month:'11',amount_minor:'123400',date:'2026-11-26',time:'12:00',item:'冷氣',repair_category:'冷氣',phase:'move_in',property:'測試物件',expiry:'2026-12-31',source:'電話',case:'冷氣維修',tenant:'租客甲',vendor:'廠商甲',owner:'屋主甲',decision:'approved' };
 test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closings', () => {
  for(const kind of Object.keys(eventCopy)) for(const persona of ['tenant','owner','vendor','staff'] as const) {
   const sentence=eventSentence(kind,'zh-TW',vars)!; assert.ok(sentence,kind);
@@ -59,13 +59,14 @@ test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closing
  }
  for(const kind of ['handover_confirmed_on_behalf','owner_agreement_recorded','vendor_acceptance_recorded'])
   assert.match(eventSentence(kind,'zh-TW',vars)!.text,/如非本人.*可在租多啦告知。/);
- assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'more_information'})!.text,'屋主甲要求補充「冷氣維修」的估價資料。');
- assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'rejected'})!.text,'屋主甲已拒絕「冷氣維修」的估價。');
+ assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'more_information'})!.text,'屋主甲要求補充「冷氣」的估價資料。');
+ assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'rejected'})!.text,'屋主甲已拒絕「冷氣」的估價。');
  assert.equal(eventSentence('payment_confirmed','zh-TW',vars)!.text,'測試公司已確認你 11 月的繳款 NT$1,234。');
  assert.equal(eventSentence('visit_agreed_in_slots','zh-TW',vars)!.text,'測試公司安排的師傅將於 2026-11-26 12:00 到場處理「冷氣」，在你方便的時段內。如不方便，可更改時間。');
 });
 test('PLT-57 missing data/unapproved locale cannot fabricate outbound; HTML escapes names', () => {
- for(const kind of Object.keys(eventCopy)) assert.equal(eventSentence(kind,'en',vars),null);
+ // Spec-Change: hub #509 adds EN LINE sentences for these three repair kinds.
+ for(const kind of Object.keys(eventCopy).filter(kind => !['visit_proposed','dispatch_assigned','vendor_time_confirmed'].includes(kind))) assert.equal(eventSentence(kind,'en',vars),null);
  assert.equal(eventSentence('tenant_joined','zh-TW',{tenant:'甲'}),null);
  assert.equal(eventSentence('payment_confirmed','zh-TW',{...vars,amount_minor:'NaN'}),null);
  assert.equal(eventSentence('handover_published','zh-TW',{...vars,phase:'other'}),null);
@@ -244,6 +245,7 @@ for(const edge of ['no-token','no-email','en','missing-event','signing'] as cons
   if(sql.includes('b028_delivery_complete')) completions.push(args);
   return {rows:
    sql.includes('b028_delivery_claim')?[{attempt_id:'attempt',token:'opaque',source_kind:'b028_event',source_id:'event',recipient_key:'contact:opaque',attempt:1}]:
+   sql.includes('f14_email_fallback_scope')?[{kind:'invite_issued',personas:['tenant']}]:
    sql.includes('b120_legacy_email_allowed')?[{ok:true}]:
    sql.includes('feature_flags')?[{v2:true,v3:true}]:
    sql.includes('b129_invitation_labels')?(edge==='missing-event'?[]:[{...base,kind:'tenant',locale:edge==='en'?'en':'zh-TW',email:edge==='no-email'?null:'synthetic@example.invalid',status:'pending',suppressed:edge==='signing'}]):

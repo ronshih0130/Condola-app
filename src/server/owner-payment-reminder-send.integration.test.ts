@@ -10,7 +10,8 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { providerUserHash } from "./line/identity-hash";
 import { createLiveLineTransport } from "./line/live-transport";
-import { noRecipientResolver, runLinePushes } from "./line/push-runner";
+import { noRecipientResolver, runLinePushes as runWithReleasePolicy } from "./line/push-runner";
+import { admittedOwnerReminderFixture } from "./line/test-first-release-events";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { createCapturedLineTransport, type PushOutcome } from "./line/transport";
@@ -18,6 +19,9 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+// The delivery cases exercise downstream behavior assuming the two OPR events
+// are admitted. The AC14 test below uses the real runner and policy instead.
+const { runLinePushes } = admittedOwnerReminderFixture();
 const env = {
   B137_LINE_PUSH_ENABLED: "true",
   LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true",
@@ -221,6 +225,31 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
   assert.equal(call.request.messages[0].text === `${sentence}\n開啟租多啦\n${site}/o?payment=${encodeURIComponent(payment)}`,
     true, "OPR approved copy and absolute payment link");
 }
+
+test("F14 / OPR-AC1,2: real policy denies both stages once before resolution, quota or fallback", async () => {
+  const f = await fixture();
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  let resolved = 0;
+  const dispatch = () => runWithReleasePolicy({ env, transport, origin: site,
+    resolver: async input => { resolved++; return resolver(input); } });
+  const before = await fallbackCount();
+  for (const stage of ["reported", "day3"]) {
+    if (stage === "day3") await advanceToDay3(f.payment);
+    assert.equal((await dispatch()).claimed, 1);
+    const rows = await stages(f.payment);
+    const denied = rows.find(row => row.stage === stage)!;
+    assert.equal(denied.state, "suppressed");
+    assert.equal(denied.reason, "first_release_event_denied");
+    assert.equal(denied.held, false);
+    assert.equal((await dispatch()).claimed, 0);
+    assert.deepEqual(await stages(f.payment), rows);
+  }
+  assert.equal(resolved, 0);
+  assert.equal(transport.calls.length, 0);
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+  assert.equal(await fallbackCount(), before);
+});
 
 test("OPR-AC1_SEND_FIRST_STAGE: B-137 delivers first notice to the current owner exactly once", async () => {
   const f = await fixture();
@@ -487,6 +516,7 @@ test("OPR-AC6_SEND_GATEWAY_CROSS_ORG: mismatched org cannot read, reserve or set
   const { claim, args, context } = await claimedContext(f.payment, f.owner.contact);
   const wrongScope = [ORG2_ID, ...args.slice(1)];
   const before = await stageAndQuotaSnapshot([f.payment]);
+  assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "first_release_event_denied"]), false);
   assert.deepEqual(await gateway(contextSql, wrongScope), { status: "suppressed" });
   assert.equal(await gateway(reserveSql, [...wrongScope, context, 50]), "suppressed");
   assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "delivered"]), false);
@@ -497,6 +527,8 @@ test("OPR-AC6_SEND_GATEWAY_CROSS_ORG: mismatched org cannot read, reserve or set
   assert.equal((await stages(f.payment))[0].held, true);
   await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '25 hours' WHERE id=$1", [claim.stage_id]);
   const held = await stageAndQuotaSnapshot([f.payment]);
+  assert.equal(await gateway(finishSql, [ORG_ID, claim.stage_id, claim.claim_id, "first_release_event_denied"]), false,
+    "F14 denial cannot release an existing OPR hold");
   assert.equal(await gateway("SELECT app.owner_payment_reminder_line_reconcile($1,$2) AS outcome", [ORG2_ID, claim.stage_id]), false);
   assert.equal(await gateway(finishSql, [ORG2_ID, claim.stage_id, claim.claim_id, "suppressed"]), false);
   assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), held, "OPR mismatched org cannot release a real quota hold");

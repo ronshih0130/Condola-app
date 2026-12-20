@@ -54,6 +54,62 @@ test("B-137 phase 0: explicit null test resolver returns null", async () => {
   assert.equal(await noRecipientResolver({ orgId: "", channelId: "", linkId: "", contactId: "" }), null);
 });
 
+test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR discovery and denial", async t => {
+  const org = "10000000-0000-4000-8000-000000000001";
+  const events: string[] = [];
+  const policyBound = new WeakSet<Client>();
+  t.mock.method(Client.prototype, "connect", async () => {});
+  t.mock.method(Client.prototype, "end", async () => {});
+  t.mock.method(Client.prototype, "query", async function(this: Client, sql: string, args: unknown[]) {
+    if (sql.includes("allowed_contact_ids")) return { rows: [{ ids: [org] }] };
+    if (sql.includes("set_config('app.f14_line_events'")) {
+      policyBound.add(this);
+      events.push("bind");
+    }
+    if (sql.includes("app.f14_b120_pending")) {
+      assert.ok(policyBound.has(this));
+      events.push("shared");
+      return { rows: [{ org_id: org, handoff: true }] };
+    }
+    if (sql.includes("owner_payment_reminder_line_due")) {
+      if (policyBound.has(this)) events.push("shared OPR query");
+      if (sql.includes("unnest")) {
+        events.push("OPR discovery");
+        return { rows: [{ org_id: org }] };
+      }
+      return { rows: [{ id: "hold" }, { id: "reported" }, { id: "day3" }] };
+    }
+    if (sql.includes("owner_payment_reminder_line_reconcile")) {
+      events.push(`reconcile ${args[1]}`);
+      return { rows: [{ done: args[1] === "hold" }] };
+    }
+    if (sql.includes("owner_payment_reminder_claim")) {
+      return { rows: [{ stage_id: args[1], claim_id: "claim", stage: args[1] }] };
+    }
+    if (sql.includes("owner_payment_reminder_finish")) {
+      events.push(`${args[1]} ${args[3]}`);
+      return { rows: [{ ok: true }] };
+    }
+    if (/owner_payment_reminder_line_(context|reserve)/.test(sql)) events.push("delivery access");
+    return { rows: [] };
+  });
+  t.mock.method(linePushRunners, "handoff", async (orgId: string, deps: Parameters<typeof linePushRunners.handoff>[1]) => {
+    events.push("handoff");
+    assert.equal(orgId, org);
+    assert.equal(deps.origin, "https://staging.condola.app");
+    assert.deepEqual(deps.lineOnlyKinds, new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]));
+    return [];
+  });
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  const result = await runLinePushes({ env: ready, origin: "https://staging.condola.app", transport,
+    resolver: async () => { events.push("resolver"); return null; } });
+  assert.deepEqual(events, ["bind", "shared", "handoff", "OPR discovery", "reconcile hold",
+    "reconcile reported", "reported first_release_event_denied", "reconcile day3", "day3 first_release_event_denied"]);
+  assert.equal(result.claimed, 2);
+  assert.equal(result.sent, 0);
+  assert.equal(transport.calls.length, 0);
+});
+
 for (const failure of ["discovery", "per-org"] as const) {
   test(`OPR-AC5: ${failure} due query failure leaves other LINE lanes running`, async t => {
     const org = "10000000-0000-4000-8000-000000000001";

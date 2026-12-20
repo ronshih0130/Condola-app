@@ -7,7 +7,7 @@ Spec-Change: `docs/owner-payment-reminders/story.md` (OPR-AC1–AC6, PLT-55-AC8 
 - Resolve the live channel credential first, then reserve quota through the existing final authorization gateway and submit the prepared request. Both stages use this ordering. The live adapter also rechecks process switches before HTTP.
 - F15: the existing property display name is the only available short label on this branch. Reject personal-data patterns and unsafe formatting, record one fixed diagnostic per suppressed stage, and keep addresses and contact data out of copy.
 - Eligible allocations must touch rent-only invoices from one billing month. Mixed/non-rent and multi-month wording remain pending Ron's decision.
-- **F14 activation dependency:** no centralized first-release persona/event allowlist exists on this branch. Integrate both `reported` and `day3` owner reminder stages with the F14 lane before activation (TODO at the transport call).
+- **F14 activation dependency after integration.** Both `reported` and `day3` now check the [first-release policy](../privacy/f14-line-allowlist.md). The provisional owner events remain disabled. A due claim closes with `first_release_event_denied` even if the product and transport switches are on. The captured delivery tests use a test-only admission fixture. Separate tests exercise both denials with the real policy.
 - Add the quota consistency CHECK as `NOT VALID`, then validate it in a separate transaction within the unmerged migration.
 - Exercise wrong-org, unrelated same-org owner claim/context, and authenticated unrelated owner ACL denials. Assert unchanged stage records, org budgets and channel usage, including an existing quota hold.
 

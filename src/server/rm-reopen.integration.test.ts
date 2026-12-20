@@ -23,6 +23,7 @@ import { centerSessionPage, centerVendorAccountOpen, centerVendorAccountPage } f
 import { claimVendorAccount, inviteVendorAccount, syncVendorAccount } from "./vendor-accounts";
 import { approveVendorSharing, dispatchVendor } from "./vendor-repair";
 import { handoffContent } from "./line/handoff-pushes";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { eventMail } from "./b129-email-copy";
 import { FlowError } from "./errors";
 import {
@@ -781,6 +782,7 @@ test("PLT-55-AC5: deferred same-contact reopen creates one bell and no delivery 
 test("PLT-55-AC5: the existing B120 delivery admits a reopen with handoff ON and center OFF", async () => {
   await bellFlags(false);
   const f = await fixture(), vendor = await vendorAccount(); await claimJob(f, vendor); await close(f);
+  await db.query("UPDATE public.maintenance_tickets SET title='Synthetic Alice 0900000000', repair_category='漏水' WHERE org_id=$1 AND id=$2", [ORG_ID, f.ticket]);
   await db.query("UPDATE public.contacts SET email='vendor@example.invalid' WHERE org_id=$1 AND id=$2", [ORG_ID, f.contact]);
   await bellFlags(false, true);
   try {
@@ -793,13 +795,18 @@ test("PLT-55-AC5: the existing B120 delivery admits a reopen with handoff ON and
     // Inspect the existing SQL context and both approved renderers without running a worker.
     await db.query("BEGIN");
     try {
+      await asApiRole(db, "service_role");
       const ctx = (await db.query("SELECT app.b120_context($1,$2,false) context", [ORG_ID, recipients[0].recipient_id])).rows[0].context;
       assert.ok(ctx);
+      const labels = (await db.query("SELECT * FROM app.b129_handoff_labels($1,$2,false)", [ORG_ID, ctx.claimId])).rows[0];
+      assert.equal(labels.item, "漏水");
+      assert.doesNotMatch(JSON.stringify(ctx.vars), /Synthetic Alice|0900000000/);
       const path = `/v/${f.token}`;
-      assert.deepEqual(handoffContent(ctx), { path, text: `${row.company}已於 ${row.date} 重開「${row.title}」，請再約時間。` });
+      assert.deepEqual(handoffContent(ctx), { path, text: `${row.company}已於 ${row.date} 重開「漏水」，請再約時間。` });
       const email = eventMail({ ...ctx, name: "測試廠商", url: `https://example.invalid${path}` });
+      assert.doesNotMatch(JSON.stringify({line: handoffContent(ctx), email}), /Synthetic Alice|0900000000/, "F15 repair title leaked into outbound body");
       assert.equal(email?.subject, "租多啦｜維修已重新開啟");
-      assert.ok(email?.text.includes(`${row.company}於 ${row.date} 重新開啟「${row.title}」，請再約時間。`));
+      assert.ok(email?.text.includes(`${row.company}於 ${row.date} 重新開啟「漏水」，請再約時間。`));
     } finally { await db.query("ROLLBACK"); }
   } finally { await bellFlags(false); }
 });

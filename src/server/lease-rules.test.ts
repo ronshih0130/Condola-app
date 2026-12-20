@@ -399,10 +399,19 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231110000_calc_s1_payment_allocations_invoice_idx.sql", // CALC-S1 / #523 prior consumption
     "20261231120000_b3_staff_proxy_decline.sql", // Spec-Change: 20-build/specs/BRAND-3.0-batch3b-repairs-spec.md Q-M2
     "20261231130000_stmt_v1b_version_details.sql", // MGT-27 / OWN-02
+    "20261231140000_j32_a1_set_based_full_bill_plan.sql", // MGT-169-AC6 amended / MGT-170
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231180000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
+    "20261231182000_b038_truthful_repair_outcome.sql", // B-038 PR 4A: truthful repair outcome and restricted claim
     "20261231184000_owner_payment_reminders.sql", // 3A: owner payment-confirmation reminders
+    "20261231187000_notify_switch_prefs.sql", // PLT-55 notification preferences
+    "20261231188000_notify_switch_gates.sql", // PLT-55 notification switch gates
+    "20261231196000_b120_pending_line.sql", // Gate 4B MED2 scoped LINE discovery
+    "20261231200000_payment_rejected_line.sql", // TEN-53 / PLT-55 rejected payment LINE result
+    "20261231202000_b120_visit_handoff.sql", // PLT-55-AC1: tenant visit question
+    "20261231207000_f15_fixed_notification_templates.sql", // F15 privacy notification copy
+    "20261231213000_f14_line_event_allowlist.sql", // F14 terminal suppression gateways
     "20261231216000_owner_payment_reminder_send.sql", // OPR-AC1–AC6 B-137 owner delivery and quota
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");

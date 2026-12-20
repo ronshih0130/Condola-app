@@ -123,7 +123,7 @@ async function queued(linkId: string): Promise<LinePush> {
  await db.query("UPDATE app.b033_line_identities SET friend_state=true WHERE id=(SELECT login_identity_id FROM line_account_links WHERE id=$1)", [linkId]);
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [linkId]);
  const notificationId = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-  VALUES($1,$2,'b036_test','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+  VALUES($1,$2,'owner_receipt_confirmation_requested','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
  return { orgId: ORG_ID, notificationId, claimId: randomUUID(), channelId: channel, persona: "owner", to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local fixture" }] };
 }
 
@@ -286,8 +286,12 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
    // are authorized. This distinguishes owner scope denial from a broken fixture.
    const ownershipId = randomUUID();
    try {
+    // app.statement_document checks ownership against two clocks: rent mode uses the org-local
+    // date, detail mode the DB session's current_date. They differ for hours each day whenever
+    // the session timezone is not the org's (e.g. a UTC CI server), so start on the earlier one.
     await db.query(`INSERT INTO property_owners(id,org_id,property_id,owner_contact_id,is_primary,effective_from)
-     VALUES($1,$2,$3,$4,false,current_date)`, [ownershipId, ORG_ID, otherLease!.property_id, contact]);
+     VALUES($1,$2,$3,$4,false,(SELECT LEAST(current_date,(clock_timestamp() AT TIME ZONE timezone)::date) FROM organizations WHERE id=$2))`,
+     [ownershipId, ORG_ID, otherLease!.property_id, contact]);
     assert.ok(await statementDetail(s, statementId));
     assert.deepEqual(await ownerStatementRentSource(s, statementId), { count: 2, date: "2095-01-10" });
     assert.deepEqual(await ownerStatementRentPayments(s, statementId), expectedPayments.sort((a, b) => a.paymentId.localeCompare(b.paymentId)));
@@ -455,19 +459,19 @@ test("signed unfollow is monotonic, preserves account, and follow never revives 
  const link = (await db.query("SELECT status,notification_opt_in FROM line_account_links WHERE id=$1", [a.linkId])).rows[0];
  assert.deepEqual(link, { status: "unlinked", notification_opt_in: false });
 });
-for (const global of [false, true]) test(`${global ? "global" : "org"} unlink preserves verified Email access and queued work falls back without LINE calls`, async () => {
+for (const global of [false, true]) test(`${global ? "global" : "org"} unlink preserves verified Email access and provisional owner pushes stay in-app`, async () => {
  const a = await accepted(), email = await emailSession(), push = await queued(a.linkId);
  if (global) await parsed(await revoke(req("/api/line/identity", {}, email, "DELETE")));
  else await parsed(await unlinkWith(a.linkId, email));
  const transport = createCapturedLineTransport({ mode: "accepted" });
  const result = await dispatchLinePush(push, transport, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" });
- assert.equal(result.status, "skipped"); assert.ok("emailClaim" in result && result.emailClaim); assert.equal(transport.calls.length, 0);
+ assert.deepEqual(result, { status: "suppressed", reason: "first_release_event_denied" }); assert.equal(transport.calls.length, 0);
  const capturedEmail = createCaptureAdapter("email");
- assert.equal(await runDeliveryAttempts(ORG_ID, capturedEmail, 10), 1);
  assert.equal(await runDeliveryAttempts(ORG_ID, capturedEmail, 10), 0);
- assert.equal(capturedEmail.captures.length, 1);
- assert.equal((await dispatchLinePush(push, transport, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" })).status, "skipped");
- assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_fallbacks WHERE claim_id=$1", [push.claimId])).rows[0].n, 1);
+ assert.equal(await runDeliveryAttempts(ORG_ID, capturedEmail, 10), 0);
+ assert.equal(capturedEmail.captures.length, 0);
+ assert.equal((await dispatchLinePush(push, transport, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" })).status, "suppressed");
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_fallbacks WHERE claim_id=$1", [push.claimId])).rows[0].n, 0);
  assert.equal((await db.query("SELECT revoked_at FROM auth_sessions WHERE token_hash=$1", [lineHash(email)])).rows[0].revoked_at, null);
  assert.equal((await pdf(report, email)).status, 200);
  if (global) {

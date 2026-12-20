@@ -112,7 +112,7 @@ async function pending(job: Awaited<ReturnType<typeof issue>>, linkId: string): 
  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)",[channel,ORG_ID]);
  await db.query("UPDATE app.b033_line_identities SET friend_state=true WHERE id=(SELECT login_identity_id FROM line_account_links WHERE id=$1)",[linkId]);
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1",[linkId]);
- const notificationId = (await db.query("INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'b035_test','local-test','en') RETURNING id",[ORG_ID,job.contact])).rows[0].id;
+ const notificationId = (await db.query("INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'vendor_time_confirmed','local-test','en') RETURNING id",[ORG_ID,job.contact])).rows[0].id;
  return {orgId:ORG_ID,notificationId,claimId:randomUUID(),channelId:channel,persona:"vendor",to:sub,identityPepper:pepper,messages:[{type:"text",text:"local"}]};
 }
 

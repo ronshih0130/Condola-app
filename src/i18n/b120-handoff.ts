@@ -1,5 +1,6 @@
-/** Approved zh-TW only. PLT-55 R8 + stories:1347,1373–1375,1388; tone-formal-r16.
- * No English translation is approved. Missing copy/parameters means no outbound. */
+/** Approved zh-TW sentences. PLT-55 R8 + stories:1347,1373–1375,1388; tone-formal-r16.
+ * Missing sentence copy or parameters prevent delivery.
+ * The EN LINE button is PROPOSED (Design 2026-12-19, hub #508). */
 export const b120Copy = {
   payment_confirmed: "{company}已確認你 {month} 月的繳款 NT${amount}。",
   handover_published: "{company}已留下{phase}點交紀錄，請查看。",
@@ -21,6 +22,9 @@ export const b120Copy = {
   dispatch_assigned: "{company}已將此案派給你，下一步：決定是否接單。",
   open: "開啟租多啦",
 } as const;
+const en = { open: "Open Condola" } as const;
+export const b120OpenCopy = (locale: string) => locale === "en" ? en.open : b120Copy.open;
+
 export type B120CopyKind = Exclude<keyof typeof b120Copy, "open" | "report_version_updated" | "reportPlaceMany">;
 /** Shared formatting for the approved bell, LINE and Email sentence. */
 export function b120Message(kind: string, locale: string, input: Record<string, string | undefined>): string | null {

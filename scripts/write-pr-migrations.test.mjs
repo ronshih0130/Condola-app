@@ -32,6 +32,13 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {
       assert.match(manifest, new RegExp(`\\| ${file.replaceAll(".", "\\.")} \\| A \\| no \\|`));
     }
+    // F14 / RULES.md rule 12: privileged functions and EXECUTE changes need Ron GO.
+    const f14 = manifest.split("\n").find(line => line.startsWith("| 20261231213000_f14_line_event_allowlist.sql |"));
+    assert.ok(f14);
+    assert.match(f14, /\| A \| no \|/);
+    assert.match(f14, /f14_suppress_line_claim/);
+    assert.match(f14, /f14_email_fallback_scope/);
+    assert.match(f14, /Ron migration GO/);
     // MGT-131-AC9 / TEN-57-AC8: new grants and constraints are not add-only.
     const r34 = manifest.split("\n").find(line => line.startsWith("| 20261127190000_mgt131_handover_schedule.sql |"));
     assert.ok(r34);

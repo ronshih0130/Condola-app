@@ -29,6 +29,12 @@ Approved P52 copy for 3B:
 - **OPR-AC1/AC2, F15** Given a property label containing an Arabic digit and any of 路、街、段、巷、弄、號、樓 (including fullwidth digits after normalization), then suppress the stage and log the same fixed diagnostic once. A non-TWD payment also remains suppressed.
 - **OPR-AC5** Given the OPR lane's due lookup or per-org runner throws, log a fixed diagnostic and continue the B-137 run for the other lanes and organizations.
 
+### F14 / Round 53 AC14 and OPR-AC1, AC2, AC5
+
+The first-release LINE policy applies to the private schedule too. The provisional owner events for `reported` and `day3` are `owner_receipt_confirmation_requested` and `owner_receipt_confirmation_reminder`. Both are disabled in [F14](../privacy/f14-line-allowlist.md).
+
+Given a due stage whose owner event is denied, when the OPR worker claims it, then it records terminal `suppressed` with reason `first_release_event_denied` before reading delivery context, resolving a recipient, preparing credentials or reserving quota. Replays cannot send or trigger Email. Previously held attempts still undergo reconciliation. The delivery cases above require admission of the exact event and owner persona.
+
 3B owns event/context, preference and LINE binding checks, copy, deep link and transport reconciliation. 3C owns scheduling. Actual delivery and activation require separate approval.
 
 The database uses clock_timestamp() as its authoritative report and claim clock, stored as timestamptz. Adding interval '72 hours' advances absolute elapsed time even across daylight-saving transitions.
