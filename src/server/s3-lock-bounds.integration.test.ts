@@ -34,8 +34,9 @@ const SHORT_HOLD_MS = 300;
 const SLACK_MS = 1500; // scheduling/connection margin above a bound
 const PROBE_DEADLINE_MS = MUTATOR_MS + 3000; // test-side cancel of an unbounded waiter
 
-// (C) intentionally unchanged B-010 r3 / BLK-MAC-11 polling functions.
+// (C) F01 mixed-mode batch and B-010 r3 / BLK-MAC-11 polling functions.
 const POLLING_EXEMPT = [
+  "app.applicant_retention_lock_batch(boolean,boolean,boolean,boolean)",
   "app.b010_fence_legacy_reminders()",
   "app.b010_guard_payment_transition()",
   "app.b010_lock_payment_context(uuid,uuid,text,uuid,uuid,text)",
@@ -183,7 +184,7 @@ test.after(async () => { await db?.end(); await clone?.cleanup(); });
 test("catalog: no single-shot table-level NOWAIT remains; helper is private and bounded; B-013 mutators carry lock_timeout", async () => {
   const offenders = (await db.query<{ sig: string }>(`SELECT p.oid::regprocedure::text sig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
     WHERE n.nspname IN ('app','public') AND p.prosrc ~* $1 ORDER BY 1`, [NOWAIT_TABLE_LOCK])).rows.map(r => r.sig);
-  // Only (C) the B-010 polling loops and the (B) retry helper itself keep NOWAIT.
+  // Only the verified polling loops and the generic retry helper keep table NOWAIT.
   assert.deepEqual(offenders, [...POLLING_EXEMPT, RETRY_HELPER]);
   for (const sig of POLLING_EXEMPT) {
     const src = (await db.query<{ src: string }>("SELECT prosrc src FROM pg_proc WHERE oid=$1::regprocedure", [sig])).rows[0].src;
@@ -277,6 +278,31 @@ test("BLK-MAC-17 audit_log / B-013 private tables: vacuum truncation (brief ACCE
     await released;
     t.diagnostic(`owner policy view vs ${table} ${mode} ${SHORT_HOLD_MS}ms: ${view.ms}ms ${(view.value as { state?: string })?.state}`);
     assert.equal((view.value as { state?: string })?.state, "enabled", `${table} ${mode}`);
+  }
+});
+
+test("F01 / BLK-MAC-17 retries a brief conflict on the last table and times out on the first", async () => {
+  const holder = await connect(), caller = await connect();
+  try {
+    await caller.query("SET statement_timeout = '5s'");
+    const pid = (await caller.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const attempt = () => timed(() => caller.query("SELECT app.applicant_retention_lock_batch(true,true,true,true)"));
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE app.b056_org_trials IN SHARE UPDATE EXCLUSIVE MODE");
+    const short = attempt();
+    const state = await untilParked(db, pid);
+    await holder.query("ROLLBACK");
+    assert.equal((await short).error, undefined);
+    assert.equal(state, "retrying");
+
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE public.platform_settings IN SHARE UPDATE EXCLUSIVE MODE");
+    const long = await attempt();
+    assert.equal(codeOf(long.error), "55P03");
+    assert.ok(long.ms >= 900 && long.ms < 1000 + SLACK_MS, `${long.ms}ms`);
+  } finally {
+    await holder.query("ROLLBACK").catch(() => {});
+    await Promise.allSettled([holder.end(), caller.end()]);
   }
 });
 

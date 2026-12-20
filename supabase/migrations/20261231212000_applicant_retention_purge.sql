@@ -561,6 +561,54 @@ $$;
 REVOKE ALL ON FUNCTION app.applicant_retention_batch(timestamptz, integer, uuid[], uuid[], uuid[], uuid[], boolean)
   FROM PUBLIC, anon, authenticated, service_role;
 
+-- F01 / BLK-MAC-17. The shared retry helper cannot take SHARE ROW EXCLUSIVE.
+-- Roll back the whole attempt before sleeping. Never queue behind a writer.
+CREATE FUNCTION app.applicant_retention_lock_batch(
+  p_qr boolean, p_bound boolean, p_anonymous boolean, p_plan boolean
+) RETURNS void
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_deadline constant timestamptz := clock_timestamp() + interval '1 second';
+  v_remaining double precision;
+BEGIN
+  LOOP
+    BEGIN
+      LOCK TABLE public.platform_settings IN SHARE MODE NOWAIT;
+      IF p_qr OR p_bound OR p_anonymous THEN
+        LOCK TABLE public.organizations IN SHARE MODE NOWAIT;
+      END IF;
+      IF p_qr THEN
+        -- Row locks cannot fence new cross-org memberships or bindings.
+        LOCK TABLE public.contacts, public.lease_parties, public.org_members,
+          app.b005_unit_qr_applicants, app.unit_bindings, app.b026_vendor_accounts
+          IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      ELSIF p_bound THEN
+        LOCK TABLE app.b005_unit_qr_applicants IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      END IF;
+      IF p_qr OR p_bound OR p_anonymous THEN
+        LOCK TABLE app.b005_unit_qr_contexts IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      END IF;
+      IF p_qr THEN
+        LOCK TABLE app.b005_unit_qr_contacts, app.b026_vendor_link_events IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+        -- Dispatch has no contact FK. Invitation status can change without an FK check.
+        LOCK TABLE public.repair_vendor_jobs, public.invitations IN SHARE MODE NOWAIT;
+      END IF;
+      IF p_plan THEN
+        LOCK TABLE public.pricing_apply_requests, app.b056_org_trials IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      END IF;
+      RETURN;
+    EXCEPTION WHEN lock_not_available THEN
+      v_remaining := extract(epoch FROM v_deadline - clock_timestamp());
+      IF v_remaining <= 0 THEN RAISE; END IF;
+      PERFORM pg_sleep(least(v_remaining, 0.02 + random() * 0.03));
+      IF clock_timestamp() >= v_deadline THEN RAISE; END IF;
+    END;
+  END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION app.applicant_retention_lock_batch(boolean, boolean, boolean, boolean)
+  FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public.purge_due_applicants(p_count_only boolean DEFAULT true)
 RETURNS TABLE(
   qr_count bigint, plan_count bigint, qr_context_count bigint, qr_anonymous_context_count bigint,
@@ -636,41 +684,21 @@ BEGIN
     PERFORM set_config('app.applicant_retention_batch_started', 'true', true);
     -- Fence only after the expensive discovery. Settings-first ordering
     -- matches the QR admission gateway. Fence org settings before applicant rows.
-    LOCK TABLE public.platform_settings IN SHARE MODE NOWAIT;
+    PERFORM app.applicant_retention_lock_batch(
+      v_batch.qr_count > 0, v_batch.qr_context_count > 0,
+      v_batch.qr_anonymous_context_count > 0, v_batch.plan_count > 0
+    );
     SELECT value INTO v_mode FROM public.platform_settings WHERE key = 'APPLICANT_PURGE_ENABLED';
     IF v_mode IS DISTINCT FROM '"on"'::jsonb THEN
       RAISE EXCEPTION 'applicant purge is disabled' USING ERRCODE = '42501';
     END IF;
 
-    IF v_batch.qr_count + v_batch.qr_context_count + v_batch.qr_anonymous_context_count > 0 THEN
-      LOCK TABLE public.organizations IN SHARE MODE NOWAIT;
-    END IF;
     IF v_batch.qr_count > 0 THEN
-      -- Missing cross-org relationships must also be protected (row locks on
-      -- existing relationships alone cannot fence a new membership or binding).
-      LOCK TABLE public.contacts, public.lease_parties, public.org_members,
-        app.b005_unit_qr_applicants, app.unit_bindings, app.b026_vendor_accounts
-        IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-    END IF;
-    IF v_batch.qr_count = 0 AND v_batch.qr_context_count > 0 THEN
-      LOCK TABLE app.b005_unit_qr_applicants IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-    END IF;
-    IF v_batch.qr_count + v_batch.qr_context_count + v_batch.qr_anonymous_context_count > 0 THEN
-      LOCK TABLE app.b005_unit_qr_contexts IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-    END IF;
-    IF v_batch.qr_count > 0 THEN
-      LOCK TABLE app.b005_unit_qr_contacts, app.b026_vendor_link_events IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-      -- The dispatch contact reference has no FK; changing an invitation's
-      -- pending status need not reacquire its contact FK. Fence both writers.
-      LOCK TABLE public.repair_vendor_jobs, public.invitations IN SHARE MODE NOWAIT;
       -- Parent key locks fence concurrent business-reference inserts and
       -- directory dependencies, including references added by future schema.
       PERFORM 1 FROM public.contacts c
       WHERE c.id IN (SELECT a.contact_id FROM app.b005_unit_qr_applicants a WHERE a.id = ANY(v_batch.qr_ids))
       ORDER BY c.id FOR UPDATE OF c NOWAIT;
-    END IF;
-    IF v_batch.plan_count > 0 THEN
-      LOCK TABLE public.pricing_apply_requests, app.b056_org_trials IN SHARE ROW EXCLUSIVE MODE NOWAIT;
     END IF;
 
     -- Prevent concurrent child creation for the selected contexts, without
