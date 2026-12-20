@@ -52,7 +52,8 @@ export default async function VendorJobPage({
   // B-105: the RV case replaces the V-TOKEN job content only when vendor_job_v3 admits this shared link.
   const vendorCase = tokenBrand && job.vendorLink?.sharingApproved ? await loadVendorCase(token) : null;
   if (tokenBrand && vendorCase) {
-    const heading = [tokenBrand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");
+    // VEN-01 / J5.2: the admitted link's description is the manager-approved work text.
+    const heading = tokenBrand.property || t("i_vendor_page_title");
     const stage = vendorCase.state === "ready" ? vendorCaseStage(vendorCase.value) : "unavailable";
     // PLT-52-AC9/AC10: relay only for an open case, read again with the turn in one snapshot (null draws none).
     const relay = vendorCase.state === "ready" && stage === "open"
@@ -71,14 +72,14 @@ export default async function VendorJobPage({
     // The existing time page also supports a phone-only turn when B095 is unavailable.
     const reopenCanSchedule = stage === "open" && !!reopened && (visit?.choice === "home" && visit.blocker === null ||
       !!await vendorTenantPhone(token).catch(() => null));
-    const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading}
+    const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description}
       company={vendorCase.value.company} stage={stage} presetDate={null}
       proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn} ownerWaitVersion={vendorCase.value.ownerWaitVersion}
       estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={visitRead.failed || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
     const caseMatch = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
     return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={`/v/${encodeURIComponent(token)}/notifications`}
-      loginEntry={caseMatch} title={job.title} address={job.address} window={job.window} status=""
+      loginEntry={caseMatch} title="" address={job.address} window={job.window} status=""
       reported={false} canReport={false} caseView={caseView}>{null}</VendorTokenShell>;
   }
   const vendorState = job.vendorLink && (!job.vendorLink.sharingApproved || job.vendorLink.capability !== "write")

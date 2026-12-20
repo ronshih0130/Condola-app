@@ -220,7 +220,21 @@ import { estimateDay } from "@/lib/b066-estimate";
         return exact(source, ' visitUnavailable={visitRead.failed || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} ',
           ' visitUnavailable={visitRead.failed} ');
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(source))))
+      // VEN-01 / J5.2 (#558): the case heading drops the tenant's private title, the case view gets the
+      // manager-approved shared description and the shell title is blank. Undo exactly those three edits first.
+      const withoutVen01 = (source: string) => source
+        .replace(`    // VEN-01 / J5.2: the admitted link's description is the manager-approved work text.
+    const heading = tokenBrand.property || t("i_vendor_page_title");`, `    const heading = [tokenBrand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");`)
+        .replace(' heading={heading} sharedDescription={job.description}\n', ' heading={heading}\n')
+        .replace('loginEntry={caseMatch} title="" address={job.address}', 'loginEntry={caseMatch} title={job.title} address={job.address}');
+      // PLT-55 PR 4 (通知 pages): both V-TOKEN shell returns gain one notificationHref to the token's
+      // notification page. Remove exactly those two reviewed attributes first.
+      const withoutPlt55Pr4 = (source: string) => {
+        const attr = " notificationHref={`/v/${encodeURIComponent(token)}/notifications`}";
+        assert.equal(source.split(attr).length, 3, "exact reviewed PLT-55 PR 4 attribute occurs twice");
+        return source.split(attr).join("");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(source))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

@@ -286,8 +286,12 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
    // are authorized. This distinguishes owner scope denial from a broken fixture.
    const ownershipId = randomUUID();
    try {
+    // app.statement_document checks ownership against two clocks: rent mode uses the org-local
+    // date, detail mode the DB session's current_date. They differ for hours each day whenever
+    // the session timezone is not the org's (e.g. a UTC CI server), so start on the earlier one.
     await db.query(`INSERT INTO property_owners(id,org_id,property_id,owner_contact_id,is_primary,effective_from)
-     VALUES($1,$2,$3,$4,false,current_date)`, [ownershipId, ORG_ID, otherLease!.property_id, contact]);
+     VALUES($1,$2,$3,$4,false,(SELECT LEAST(current_date,(clock_timestamp() AT TIME ZONE timezone)::date) FROM organizations WHERE id=$2))`,
+     [ownershipId, ORG_ID, otherLease!.property_id, contact]);
     assert.ok(await statementDetail(s, statementId));
     assert.deepEqual(await ownerStatementRentSource(s, statementId), { count: 2, date: "2095-01-10" });
     assert.deepEqual(await ownerStatementRentPayments(s, statementId), expectedPayments.sort((a, b) => a.paymentId.localeCompare(b.paymentId)));
