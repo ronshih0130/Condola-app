@@ -22,6 +22,10 @@ const added = {
     addOnly: false,
     reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
   },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+  },
   "supabase/migrations/20261231170100_privacy_f_validate.sql": {
     addOnly: false,
     reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
@@ -450,6 +454,7 @@ const added = {
     addOnly: true,
     reason: "B-070 3b M3: one new token-only VOLATILE service-only SECURITY DEFINER read gateway. Locks for admission, no business writes or existing privilege changes.",
   },
+
   "supabase/migrations/20261115160000_b104_vendor_b013_read_helpers.sql": {
     addOnly: true,
     reason: "B-104 / PR-024(a): creates three new service-only STABLE SECURITY DEFINER scalar read helpers in app for current repair version, vendor command existence and latest appointment event. Add-only: ACLs apply only to these new functions; no existing function, table grant, policy, column, data or flag changes. Migration role retains ownership; fixed pg_catalog, pg_temp search_path and org-scoped non-null inputs. Not RPC-exposed.",
