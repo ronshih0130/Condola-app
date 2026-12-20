@@ -11,7 +11,7 @@ import { ORG_ID, USERS } from "./ids";
 import { submitEstimate } from "./repair-approval";
 import { buildStoredConsent } from "./consent";
 import type { Session } from "./types";
-import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
+import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { dispatchLinePush, expireLinePushes } from "./line/quota";
 import { runLineRepairPushes } from "./line/repair-push";
 import { runHandoffPushes } from "./line/handoff-pushes";
@@ -343,7 +343,7 @@ test("F14 inconsistent reservation is isolated while other rows suppress, expire
   // The same inconsistency is encountered from the other side of the claim.
   // Only that locally selected repair row may be closed by the scope-error handler.
   const sweep = () => svc(null, async c => (await c.query("SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)",
-    [org, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+    [org, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);
   assert.deepEqual(await sweep(), [{ notification_id: otherRepair.notification }]);
   assert.deepEqual(await sweep(), []);
   assert.deepEqual((await db.query("SELECT state,outcome,reason FROM app.b038_repair_pushes WHERE claim_id=$1", [inconsistent.claim])).rows,
@@ -448,7 +448,7 @@ test("F14 B120 owner claim suppresses even when its authorized notification has 
     await holder.query("BEGIN");
     await holder.query("SELECT 1 FROM app.b120_handoff_deliveries WHERE claim_id=$1 FOR UPDATE", [filler[0]]);
     const sweep = () => svc(null, async c => (await c.query("SELECT * FROM app.f14_suppress_handoff_queue($1,true,$2::jsonb)",
-      [ORG_ID, JSON.stringify(FIRST_RELEASE_LINE_EVENTS)])).rows);
+      [ORG_ID, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);
     assert.equal((await sweep()).length, 25);
     assert.equal((await db.query("SELECT status FROM app.b120_handoff_deliveries WHERE claim_id=$1", [overflow.claim_id])).rows[0].status, "pending");
     const expired = await svc(null, async c => {

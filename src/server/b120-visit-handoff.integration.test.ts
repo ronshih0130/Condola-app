@@ -8,7 +8,7 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import { createCapturedLineTransport } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
 import { runLinePushes } from "./line/push-runner";
-import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
+import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -335,7 +335,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       const stale=await c.query("SELECT * FROM app.f14_b120_pending($1,true,100) WHERE stale",[ORG_ID]);
       // A payment-only pass must leave this dispatch to its own lane.
       await c.query("SELECT * FROM app.b120_pending_line($1,true,$2,1,$3::jsonb)",
-        [ORG_ID,["payment_confirmed"],JSON.stringify(FIRST_RELEASE_LINE_EVENTS)]);
+        [ORG_ID,["payment_confirmed"],JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
       return stale.rows;
     });
     assert.ok(markers.length>0);

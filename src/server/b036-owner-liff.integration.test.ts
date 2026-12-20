@@ -459,7 +459,7 @@ test("signed unfollow is monotonic, preserves account, and follow never revives 
  const link = (await db.query("SELECT status,notification_opt_in FROM line_account_links WHERE id=$1", [a.linkId])).rows[0];
  assert.deepEqual(link, { status: "unlinked", notification_opt_in: false });
 });
-for (const global of [false, true]) test(`${global ? "global" : "org"} unlink preserves verified Email access and provisional owner pushes stay in-app`, async () => {
+for (const global of [false, true]) test(`${global ? "global" : "org"} unlink preserves verified Email access and shared OPR-only pushes are suppressed`, async () => {
  const a = await accepted(), email = await emailSession(), push = await queued(a.linkId);
  if (global) await parsed(await revoke(req("/api/line/identity", {}, email, "DELETE")));
  else await parsed(await unlinkWith(a.linkId, email));

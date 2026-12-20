@@ -9,7 +9,7 @@ import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc } from "./db";
 import { handoffContent, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
-import { FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
+import { SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { eventMail } from "./b129-email-copy";
 import { enrichHandoffContext } from "./b129-handoff-context";
 import { createCapturedLineTransport } from "./line/transport";
@@ -297,11 +297,11 @@ test("F14 / MED2: scoped discovery wraps past handover without preparing either 
   return (await c.query("SELECT * FROM app.b120_pending_line($1,true,$2,100,$3::jsonb)",
    [ORG_ID,["handover_published","payment_confirmed"],JSON.stringify(policy)])).rows;
  });
- assert.deepEqual(await page(ORG2_ID,FIRST_RELEASE_LINE_EVENTS),[]);
+ assert.deepEqual(await page(ORG2_ID,SHARED_FIRST_RELEASE_LINE_EVENTS),[]);
  assert.deepEqual(await page(ORG_ID,{payment_confirmed:"owner"}),[]);
  const expected=[{claim_id,recipient_id,kind:"payment_confirmed",persona:"tenant"}];
- assert.deepEqual(await page(ORG_ID,FIRST_RELEASE_LINE_EVENTS),expected);
- assert.deepEqual(await page(ORG_ID,FIRST_RELEASE_LINE_EVENTS),expected);
+ assert.deepEqual(await page(ORG_ID,SHARED_FIRST_RELEASE_LINE_EVENTS),expected);
+ assert.deepEqual(await page(ORG_ID,SHARED_FIRST_RELEASE_LINE_EVENTS),expected);
  assert.deepEqual(await pending(),before);
 });
 

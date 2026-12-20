@@ -54,7 +54,7 @@ test("B-137 phase 0: explicit null test resolver returns null", async () => {
   assert.equal(await noRecipientResolver({ orgId: "", channelId: "", linkId: "", contactId: "" }), null);
 });
 
-test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR discovery and denial", async t => {
+test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR discovery and admission", async t => {
   const org = "10000000-0000-4000-8000-000000000001";
   const events: string[] = [];
   const policyBound = new WeakSet<Client>();
@@ -84,13 +84,17 @@ test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR disco
       return { rows: [{ done: args[1] === "hold" }] };
     }
     if (sql.includes("owner_payment_reminder_claim")) {
-      return { rows: [{ stage_id: args[1], claim_id: "claim", stage: args[1] }] };
+      return { rows: [{ stage_id: args[1], claim_id: "claim", stage: args[1], payment_id: "payment", owner_contact_id: "owner" }] };
     }
     if (sql.includes("owner_payment_reminder_finish")) {
       events.push(`${args[1]} ${args[3]}`);
       return { rows: [{ ok: true }] };
     }
-    if (/owner_payment_reminder_line_(context|reserve)/.test(sql)) events.push("delivery access");
+    if (sql.includes("owner_payment_reminder_line_context")) {
+      events.push(`context ${args[1]}`);
+      return { rows: [{ context: { status: "suppressed" } }] };
+    }
+    if (sql.includes("owner_payment_reminder_line_reserve")) events.push("unexpected reserve");
     return { rows: [] };
   });
   t.mock.method(linePushRunners, "handoff", async (orgId: string, deps: Parameters<typeof linePushRunners.handoff>[1]) => {
@@ -104,7 +108,7 @@ test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR disco
   const result = await runLinePushes({ env: ready, origin: "https://staging.condola.app", transport,
     resolver: async () => { events.push("resolver"); return null; } });
   assert.deepEqual(events, ["bind", "shared", "handoff", "OPR discovery", "reconcile hold",
-    "reconcile reported", "reported first_release_event_denied", "reconcile day3", "day3 first_release_event_denied"]);
+    "reconcile reported", "context reported", "reported suppressed", "reconcile day3", "context day3", "day3 suppressed"]);
   assert.equal(result.claimed, 2);
   assert.equal(result.sent, 0);
   assert.equal(transport.calls.length, 0);
