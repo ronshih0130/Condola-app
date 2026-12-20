@@ -285,23 +285,23 @@ test("TEN-53-AC6: field checks, the server's refusal on its field, failure keeps
   // the live region is in the markup from the start and empty, so the text filled in after mount is announced
   assert.match(failed, /<div class="t-pay-sr" role="alert" aria-live="assertive" aria-atomic="true" data-testid="tenant-report-errors"><\/div>/);
   assert.match(failed, /data-testid="tenant-report-submit">再試一次<\/button>/);
-  // TEN-53-AC6 draft: bound to tenant + org + lease in the key and the payload; only the four values are stored
+  // TEN-53-AC6 draft: bound to tenant + org + lease in the key and the payload; only amount and date are stored (F22)
   assert.equal(reportDraftKey(owner), "condola:b090-report:user-a:org-1:lease-1");
   const v = { amount: "1,000", paidOn: "2026-11-01", last5: "11111", note: "分兩次" };
-  assert.deepEqual(JSON.parse(writeDraft(owner, { ...v, extra: "x" } as typeof v)), { v: 1, userId: "user-a", orgId: "org-1", leaseId: "lease-1", values: v });
-  assert.deepEqual(readDraft(writeDraft(owner, v), owner), v);
+  assert.deepEqual(JSON.parse(writeDraft(owner, { ...v, extra: "x" } as typeof v, 0)), { v: 2, userId: "user-a", orgId: "org-1", leaseId: "lease-1", expiresAt: 86400000, values: { amount: v.amount, paidOn: v.paidOn } });
+  assert.deepEqual(readDraft(writeDraft(owner, v), owner), { amount: v.amount, paidOn: v.paidOn });
   for (const other of [{ ...owner, userId: "user-b" }, { ...owner, orgId: "org-2" }, { ...owner, leaseId: "lease-2" }]) {
     assert.equal(readDraft(writeDraft(owner, v), other), null, "another tenant, org or lease never gets this draft");
   }
   for (const bad of [null, "", "{", JSON.stringify(v), JSON.stringify({ v: 1, ...owner, values: { ...v, amount: 1 } }), JSON.stringify({ v: 1, ...owner, values: { ...v, note: "x".repeat(501) } })]) assert.equal(readDraft(bad, owner), null);
   const store = new Map<string, string>([[reportDraftKey(owner), "a"], [reportDraftKey({ ...owner, userId: "user-b" }), "b"], ["condola:payment-request:x", "keep"]]);
-  const storage = { get length() { return store.size; }, key: (i: number) => [...store.keys()][i] ?? null, removeItem: (k: string) => { store.delete(k); } };
+  const storage = { get length() { return store.size; }, key: (i: number) => [...store.keys()][i] ?? null, getItem: (k: string) => store.get(k) ?? null, removeItem: (k: string) => { store.delete(k); } };
   sweepDrafts(storage, reportDraftKey(owner));
   assert.deepEqual([...store.keys()], [reportDraftKey(owner), "condola:payment-request:x"], "another account's draft is swept; other keys stay");
   sweepDrafts(storage, null);
   assert.deepEqual([...store.keys()], ["condola:payment-request:x"], "繳款 (after a successful send) clears this tenant's draft too");
   const client = source("src/components/v3/tenant/pay-client.tsx");
-  assert.match(client, /sweepDrafts\(sessionStorage, key\);\s*const draft = readDraft\(sessionStorage\.getItem\(key\), me\);\s*sessionStorage\.removeItem\(key\);\s*if \(serverError && draft\) setValues\(draft\);/,
+  assert.match(client, /const draft = consumeDraft\(sessionStorage, me\);\s*if \(serverError && draft\) setValues\(\{ \.\.\.draft, last5: "", note: "" \}\);/,
     "other drafts are swept, this one is read once, removed, and restored only after a failed send");
   assert.match(source("src/components/v3/tenant/pay.tsx"), /<ReportDraftSweep \/>/, "繳款 sweeps drafts");
   assert.match(source("src/components/v3/tenant/pay-route.tsx"), /renderId: globalThis\.crypto\.randomUUID\(\)/, "each server render remounts the form");

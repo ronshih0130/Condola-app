@@ -109,7 +109,7 @@ export function PartnerConsentScreen({
             />
           </form>
         ) : null}
-        <form action={logout}>
+        <form action={logout} data-report-draft-logout>
           <button className="btn" type="submit" data-testid="partner-consent-logout">{copy.logout}</button>
         </form>
       </section>

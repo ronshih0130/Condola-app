@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/f22-report-draft.test.ts
