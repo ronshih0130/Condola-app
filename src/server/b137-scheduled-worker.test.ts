@@ -32,7 +32,7 @@ test("B137_SCHEDULED_TICK: existing reminder tick posts LINE task with cron auth
   }
   const post = (path: string) => ({ path, method: "POST", auth: secret });
   assert.deepEqual(await tick("0 1 * * *"), [post("/api/cron/reminders"), post("/api/cron/line-push?task=line-push")]);
-  assert.deepEqual(await tick("0 19 * * *"), [post("/api/cron/purge-id-documents?maintenance=1")]);
+  assert.deepEqual(await tick("0 19 * * *"), [post("/api/cron/purge-id-documents?task=esign-disposal"), post("/api/cron/purge-id-documents?maintenance=1")]);
   assert.deepEqual(await tick("0 2 * * *"), []);
   assert.deepEqual(await tick("0 1 * * *", { ...env, CRON_SECRET: "" }), []);
   assert.deepEqual(await tick("0 19 * * *", { ...env, CRON_SECRET: "" }), []);

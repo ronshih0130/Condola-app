@@ -354,16 +354,18 @@ test("role visibility matrix exposes technical data to company management", () =
   assert.throws(() => auditView(version, "o", { id: "o", role: "tenant" }));
 });
 
-test("Q9 calendar retention, leap day and Taipei midnight boundary", () => {
-  assert.equal(retentionUntil("2026-10-26"), "2041-10-26");
-  assert.equal(retentionUntil("2024-02-29"), "2039-02-28");
-  assert.equal(retentionUntil("2084-02-29"), "2099-02-28");
+test("Q9 five-year actual-end retention, leap day and UTC midnight boundary", () => {
+  assert.equal(retentionUntil("2026-10-26"), "2031-10-26");
+  assert.equal(retentionUntil("2024-02-29"), "2029-02-28");
+  assert.equal(retentionUntil("2084-02-29"), "2089-02-28");
+  assert.equal(retentionUntil(null), "infinity");
+  assert.equal(retentionAction("2099-01-01", null), "retain");
   assert.throws(() => retentionUntil("2023-02-29"));
   assert.throws(() => retentionUntil(""));
-  assert.equal(retentionAction("2041-10-25T15:59:59Z", "2026-10-26"), "retain");
-  assert.equal(retentionAction("2041-10-25T16:00:00Z", "2026-10-26"), "eligible_for_delete_or_anonymize");
-  assert.equal(retentionAction("2041-10-26", "2026-10-26"), "eligible_for_delete_or_anonymize");
-  assert.equal(retentionAction(new Date("2041-10-25T16:00:00Z"), "2026-10-26"), "eligible_for_delete_or_anonymize");
+  assert.equal(retentionAction("2031-10-25T23:59:59Z", "2026-10-26"), "retain");
+  assert.equal(retentionAction("2031-10-26T00:00:00Z", "2026-10-26"), "eligible_for_delete_or_anonymize");
+  assert.equal(retentionAction("2031-10-26", "2026-10-26"), "eligible_for_delete_or_anonymize");
+  assert.equal(retentionAction(new Date("2031-10-26T00:00:00Z"), "2026-10-26"), "eligible_for_delete_or_anonymize");
 });
 
 test("ID-photo purge cannot delete any e-sign record kind", () => {
