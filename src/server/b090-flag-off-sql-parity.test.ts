@@ -499,7 +499,42 @@ test("PR-043 (B-090 slice 3): ID document operations match the F02/F03, F06/F07 
     .replace("    await client.query(\n      `INSERT INTO identity_document_access_log", append + consume + "$&")
     .replace("    const existing = await liveIdDocument(client, party.org_id, party.contact_id, input.leaseId);\n    if (idLocked(existing?.review_status)) {", notice + "$&")
     .replace("    await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);\n" + consume, append + "$&");
-  assert.equal(readFileSync(file, "utf8"), expected);
+  // Spec-Change: Hyperdrive staging — watermark lock is transaction-scoped.
+  const watermark = section(expected, "/**\n * Build the watermarked copy", "/**\n * One `id_photo_open` call");
+  const watermarkBody = section(watermark, "    const existing = await readCiphertext(", "  } finally {\n")
+    .replace(/^  /gm, "");
+  const expectedWithWatermarkTransaction = expected
+    .replace(watermark,
+      `type WatermarkInput = { orgId: string; documentId: string; slot: string; storagePath: string; firm: string; keyRef: string };
+
+/** Photo delivery owns this transaction. Backfill already runs inside svc(). */
+async function materializeWatermark(client: Client, input: WatermarkInput) {
+  await client.query("BEGIN");
+  try {
+    const made = await materializeWatermarkInTransaction(client, input);
+    // A handled image or storage failure returns null, possibly after a partial write.
+    await client.query(made ? "COMMIT" : "ROLLBACK");
+    return made;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
+/**
+ * Build the watermarked copy when a row has none. The original is decrypted
+ * only as input to the burn. A failure returns null and never the original.
+ */
+async function materializeWatermarkInTransaction(client: Client, input: WatermarkInput): Promise<Buffer | null> {
+  const lockKey = \`\${input.documentId}:\${input.slot}:wm\`;
+  await client.query(\`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)\`, [lockKey]);
+${watermarkBody}}
+
+`)
+    .replace("    for (const row of missing.rows) {\n      const made = await materializeWatermark(client, {",
+      "    for (const row of missing.rows) {\n      const made = await materializeWatermarkInTransaction(client, {");
+  // Spec-Change: Hyperdrive staging — watermark lock is transaction-scoped.
+  assert.equal(readFileSync(file, "utf8"), expectedWithWatermarkTransaction);
 });
 
 test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我的租約 routes call the slice-3 view", () => {
