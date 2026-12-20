@@ -67,6 +67,9 @@
 
 **Entities.** `leases` (`status`, `esign_status`, `start_date`, `end_date`, generated `term`, `target_unit_id` xor `target_room_id`, `signed_at`), `lease_parties`, `contacts` (`is_owner`/`is_tenant`/`is_vendor`, optional `user_id`), `contact_channels`, `lease_charges`, `lease_templates`/`lease_template_versions`, `lease_signatures`, `lease_signature_events`, `lease_signed_pdfs`; e-sign `esign_cases`, `esign_versions`, `esign_signers`, `esign_signature_images`, `esign_audit_events`, `esign_disposals`, `esign_retention_extensions`; paper lease versions (`20261030151500_paper_lease_versions.sql`; table names not re-read); tenant directory edits `app.b015_edit_commands`; move-in/out and handover `app.handover_*`.
 
+**Privacy E retention (Ron 2026-12-18 「5 年」).** E-sign evidence is eligible for disposal five calendar years after the actual tenancy end, using the later recorded `terminated_on` or `moved_out_on` for ended/terminated leases, at UTC midnight. Active leases (including month-to-month holdovers) and leases without a recorded actual end retain an infinite horizon. Existing case metadata is corrected without deleting evidence; finite recorded extensions remain effective. Scheduled disposal defaults to OFF and returns aggregate preview counts only. Invitation-linked cases remain blocked.
+
+
 | Invariant | Enforced where |
 |---|---|
 | A lease targets exactly one of unit or room (`num_nonnulls(...) = 1`) | DB CHECK |

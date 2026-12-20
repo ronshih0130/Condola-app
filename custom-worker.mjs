@@ -38,6 +38,23 @@ const worker = {
       console.warn("cron id-purge skipped: CRON_SECRET missing");
       return;
     }
+    // Independent retention job, even when ID purge is disabled.
+    ctx.waitUntil((async () => {
+      try {
+        const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents?task=esign-disposal"), env, ctx);
+        if (!response.ok) throw new Error("status");
+        const body = await response.json();
+        console.log(JSON.stringify({
+          event: "esign-disposal",
+          eligible: Number(body.eligible) || 0,
+          blocked: Number(body.blocked) || 0,
+          disposed: Number(body.disposed) || 0,
+        }));
+      } catch {
+        console.error("esign-disposal failed");
+        throw new Error("esign-disposal failed");
+      }
+    })());
     ctx.waitUntil((async () => {
       try {
         const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents?maintenance=1"), env, ctx);
