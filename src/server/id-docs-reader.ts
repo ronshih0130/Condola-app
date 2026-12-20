@@ -43,7 +43,7 @@ function asCheck(row: CheckRow): IdCheckView {
 const CHECK_SQL = `SELECT l.id::text AS lease_id, c.id::text AS contact_id, c.display_name AS tenant_name,
             o.name AS firm_name,
             d.id::text AS document_id, d.review_status::text AS review_status, d.doc_type::text AS doc_type,
-            d.number_masked, d.created_at::text AS uploaded_at, d.return_reason, d.is_sample,
+            d.number_masked, coalesce(d.accepted_upload_at, d.consent_accepted_at, d.created_at)::text AS uploaded_at, d.return_reason, d.is_sample,
             (SELECT coalesce(array_agg(p.slot ORDER BY p.slot), '{}')
                FROM identity_document_photos p WHERE p.document_id = d.id) AS slots
        FROM leases l

@@ -24,14 +24,14 @@ test("B002 fixed retention, photo boundaries and direct purge guard", async () =
     const unit = await client.query<{ id: string }>(
       `INSERT INTO units (org_id,property_id,label,rental_mode) VALUES ($1,$2,'B002','whole_unit') RETURNING id::text`, [org, property.rows[0].id]);
     const lease = await client.query<{ id: string }>(
-      `INSERT INTO leases (org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor)
-       VALUES ($1,$2,$3,$3,'active',(timezone('Asia/Taipei',now()))::date-1000,'2026-01-01','TWD',0) RETURNING id::text`, [org, property.rows[0].id, unit.rows[0].id]);
+      `INSERT INTO leases (org_id,property_id,unit_id,target_unit_id,status,signed_at,start_date,end_date,currency,rent_amount_minor)
+       VALUES ($1,$2,$3,$3,'active','2025-01-01',(timezone('Asia/Taipei',now()))::date-1000,'2026-01-01','TWD',0) RETURNING id::text`, [org, property.rows[0].id, unit.rows[0].id]);
     const leaseId = lease.rows[0].id;
     const indefiniteUnit = (await client.query<{ id: string }>(
       `INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,'B002 indefinite','whole_unit') RETURNING id::text`, [org, property.rows[0].id])).rows[0].id;
     const indefinite = (await client.query<{ id: string }>(
-      `INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor,id_retention_auto_end)
-       VALUES ($1,$2,$3,$3,'active','2025-01-01','TWD',0,false) RETURNING id::text`, [org, property.rows[0].id, indefiniteUnit])).rows[0].id;
+      `INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,signed_at,start_date,currency,rent_amount_minor,id_retention_auto_end)
+       VALUES ($1,$2,$3,$3,'active','2025-01-01','2025-01-01','TWD',0,false) RETURNING id::text`, [org, property.rows[0].id, indefiniteUnit])).rows[0].id;
     assert.equal((await client.query(`SELECT id_retention_auto_end FROM leases WHERE id=$1`, [indefinite])).rows[0].id_retention_auto_end, false);
     await client.query(`UPDATE leases SET status='terminated',terminated_on='2025-10-01',id_retention_auto_end=false WHERE id=$1`, [indefinite]);
     const auto = (await client.query(`SELECT end_date::text,id_retention_auto_end FROM leases WHERE id=$1`, [indefinite])).rows[0];
