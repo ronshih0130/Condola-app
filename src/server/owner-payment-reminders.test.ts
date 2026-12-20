@@ -52,6 +52,16 @@ test("OPR-AC5 / F14: the send migration pins the 3A finish gateway and preserves
   assert.match(send, /IF p_outcome='first_release_event_denied' AND r.line_quota_claim_id IS NOT NULL THEN RETURN false/);
 });
 
+test("OPR-AC5: the settle-once migration pins the 216000 finish body it replaces", () => {
+  const send = readFileSync(new URL("../../supabase/migrations/20261231216000_owner_payment_reminder_send.sql", import.meta.url), "utf8");
+  const once = readFileSync(new URL("../../supabase/migrations/20261231220000_owner_payment_reminder_settle_once.sql", import.meta.url), "utf8");
+  const prior = send.split("CREATE OR REPLACE FUNCTION app.owner_payment_reminder_finish(")[1].split("AS $$")[1].split("$$;")[0];
+  const hash = createHash("md5").update(prior).digest("hex");
+  assert.ok(once.split("END $preflight$;")[0].includes(`IS DISTINCT FROM '${hash}'`), "preflight must pin the exact 216000 finish body");
+  const body = once.split("AS $$")[1].split("$$;")[0];
+  assert.equal((body.match(/IF NOT FOUND THEN RAISE EXCEPTION 'owner reminder hold missing after settlement'/g) ?? []).length, 1);
+});
+
 test("OPR-AC1,2 / F14: the final guard admits both owner stages for prepared and direct pushes", async () => {
   const request = { channelId: "channel", to: "fixture", messages: [], headers: { "X-Line-Retry-Key": "stage" } };
   let calls = 0;

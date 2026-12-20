@@ -65,6 +65,8 @@ BEGIN
   UPDATE app.owner_payment_reminders q SET
     line_quota_claim_id=NULL,line_quota_channel_id=NULL,line_quota_month=NULL,line_quota_unknown=false
   WHERE q.org_id=p_org AND q.id=p_id AND q.line_quota_claim_id=p_claim;
+  -- Fail closed: never return success with both counters released and the hold still set.
+  IF NOT FOUND THEN RAISE EXCEPTION 'owner reminder hold missing after settlement'; END IF;
  END IF;
  RETURN FOUND OR quota_settled;
 END $$;
