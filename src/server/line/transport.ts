@@ -1,4 +1,4 @@
-/** Only captured, local transport exists in Slice 1. Never performs HTTP. */
+/** Shared contract and captured local transport. This module never performs HTTP. */
 export type LineMessage = { type: "text"; text: string };
 export type PushRequest = { channelId: string; to: string; messages: readonly LineMessage[]; headers: { "X-Line-Retry-Key": string } };
 export type PushOutcome = { status: "accepted" | "duplicateAccepted" | "failed" | "timeout" };
