@@ -187,6 +187,12 @@ jobs:
       - run: npm ci
         timeout-minutes: 15
 
+      # Mounted (Playwright) unit tests need a browser; hosted images have no Playwright Chromium.
+      - name: Install Playwright Chromium on Ubuntu
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 10
+        run: npx playwright install --with-deps chromium
+
       - name: PR context for gate:pr
         if: matrix.shard == 1
         timeout-minutes: 5
