@@ -1,5 +1,6 @@
 import { publicSiteOrigin } from "./signup-gotrue";
-import { query } from "./db";
+import { query, svc } from "./db";
+import { logServerError } from "./errors";
 import { mailReady, replyToAddress, sendMail, type MailMessage, type MailResult } from "./mail";
 import {
   contactMethod,
@@ -25,10 +26,10 @@ export type ReminderPlan = {
   kind: ReminderKind;
   targetId: string;
   threshold: number;
-  messages: MailMessage[];
+  messages: (MailMessage & { contactId?: string })[];
 };
 
-export type Person = { name: string; email: string };
+export type Person = { name: string; email: string; contactId?: string };
 
 export function taipeiToday(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -72,7 +73,8 @@ function people(value: unknown): Person[] {
     if (!email || seen.has(key)) continue;
     seen.add(key);
     const name = String((row as { name?: string }).name ?? "").trim() || "租客";
-    out.push({ name, email });
+    const contactId = (row as { contactId?: string }).contactId;
+    out.push({ name, email, ...(contactId ? { contactId } : {}) });
   }
   return out;
 }
@@ -150,7 +152,7 @@ export function planLeaseReminders(row: LeaseReminderInput, today: string): Remi
         contact,
         url: `${row.origin}/t/lease`,
       });
-      return { to: tenant.email, subject: rendered.subject, text: rendered.text, html: rendered.html, replyTo };
+      return { to: tenant.email, ...(tenant.contactId ? { contactId: tenant.contactId } : {}), subject: rendered.subject, text: rendered.text, html: rendered.html, replyTo };
     });
     if (messages.length) {
       plans.push({ orgId: row.orgId, kind: "lease_expiry_tenant", targetId: row.leaseId, threshold: 30, messages });
@@ -257,7 +259,7 @@ export function planOverdueReminders(row: OverdueReminderInput, today: string, a
         contact,
         url: `${row.origin}/t/pay`,
       });
-      return { to: tenant.email, subject: rendered.subject, text: rendered.text, html: rendered.html, replyTo };
+      return { to: tenant.email, ...(tenant.contactId ? { contactId: tenant.contactId } : {}), subject: rendered.subject, text: rendered.text, html: rendered.html, replyTo };
     });
     if (messages.length) {
       plans.push({ orgId: row.orgId, kind: "rent_overdue_tenant", targetId: row.invoiceId, threshold: 1, messages });
@@ -377,6 +379,7 @@ type ClaimStore = {
   complete(id: string, messageId: string): Promise<void>;
   release(id: string): Promise<void>;
   send(message: MailMessage): Promise<MailResult>;
+  preferenceAllowed?(orgId: string, contactId: string): Promise<boolean>;
 };
 
 export async function deliverReminders(plans: ReminderPlan[], io: ClaimStore) {
@@ -386,14 +389,42 @@ export async function deliverReminders(plans: ReminderPlan[], io: ClaimStore) {
     const id = await io.claim(plan);
     if (!id) continue;
     const ids: string[] = [];
+    let suppressed = false;
+    let failed = false;
     for (const message of plan.messages) {
-      const result = await io.send(message);
-      if (!result.ok) break;
-      ids.push(result.messageId);
-      sent += 1;
+      try {
+        if ((plan.kind === "lease_expiry_tenant" || plan.kind === "rent_overdue_tenant")
+          && message.contactId && io.preferenceAllowed
+          && !await io.preferenceAllowed(plan.orgId, message.contactId)) {
+          suppressed = true;
+          continue;
+        }
+      } catch (error) {
+        logServerError("reminder_preference_read_failed", error);
+        failed = true;
+        break;
+      }
+      const { contactId: _contactId, ...mail } = message;
+      try {
+        const result = await io.send(mail);
+        if (!result.ok) {
+          failed = true;
+          break;
+        }
+        ids.push(result.messageId);
+        sent += 1;
+      } catch (error) {
+        logServerError("reminder_send_failed", error);
+        failed = true;
+        break;
+      }
     }
-    if (ids.length === 0) await io.release(id);
-    else await io.complete(id, ids.join(","));
+    // As on main, a claim that delivered to anyone is completed, so a later
+    // run never re-sends to a recipient who already got it. Release only
+    // when nothing was sent and either a send/read failed (retry) or nothing
+    // was suppressed; an all-suppressed cycle keeps its claim (PLT-55).
+    if (ids.length) await io.complete(id, ids.join(","));
+    else if (failed || !suppressed) await io.release(id);
   }
   return sent;
 }
@@ -446,10 +477,10 @@ type InvoiceSqlRow = ReminderBrandFlags & {
 type StaffSqlRow = { org_id: string; name: string | null; email: string | null; email_prefs: unknown };
 
 const TENANTS_SQL = `
-  SELECT coalesce(json_agg(json_build_object('name', c.display_name, 'email', c.email::text)), '[]'::json)
+  SELECT coalesce(json_agg(json_build_object('name', c.display_name, 'email', c.email::text, 'contactId', c.id::text)), '[]'::json)
     FROM lease_parties lp
-    JOIN contacts c ON c.id = lp.contact_id
-   WHERE lp.lease_id = l.id
+    JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+   WHERE lp.lease_id = l.id AND lp.org_id = l.org_id
      AND c.email IS NOT NULL
      AND btrim(c.email::text) <> ''
      AND (c.is_tenant OR lp.role IN ('primary', 'co_tenant'))`;
@@ -611,6 +642,15 @@ export function legacyReminderStore(execute: typeof query = query, send: ClaimSt
     },
     async release(id) {
       await execute(`DELETE FROM email_log WHERE id = $1 AND message_id IS NULL`, [id]);
+    },
+    async preferenceAllowed(orgId, contactId) {
+      const sql = "SELECT app.b120_category_allowed($1,'tenant',$2,'handoff_action') AS allowed";
+      const params = [orgId, contactId];
+      // Injected executors use the integration test's transaction and role.
+      const result = execute === query
+        ? await svc(null, client => client.query<{ allowed: boolean }>(sql, params))
+        : await execute<{ allowed: boolean }>(sql, params);
+      return result.rows[0]?.allowed === true;
     },
     send,
   };
