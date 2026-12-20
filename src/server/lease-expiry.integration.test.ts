@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
-import { cloneTestDatabase } from "./test-database-clone";
 import { svcOn } from "./db";
+import { cloneTestDatabase } from "./test-database-clone";
 import { USERS } from "./ids";
 import { BILLABLE_ACTIVE_LEASE } from "./billing";
 import { planOverdueReminders } from "./reminders";
@@ -24,8 +24,8 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
     async function lease(days: number | null, status = "active") {
       const unit = (await db.query(`INSERT INTO units(org_id,property_id,label,rental_mode)
         VALUES ($1,$2,'Expiry fixture '||gen_random_uuid()::text,'whole_unit') RETURNING id`, [org, property])).rows[0].id;
-      return (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
-        VALUES ($1,$2,$3,$3,$4,'imported',(now() AT TIME ZONE 'Asia/Taipei')::date-365,
+      return (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,signed_at,start_date,end_date,currency,rent_amount_minor)
+        VALUES ($1,$2,$3,$3,$4,'imported','2025-01-01',(now() AT TIME ZONE 'Asia/Taipei')::date-365,
         (now() AT TIME ZONE 'Asia/Taipei')::date-$5::integer,'TWD',0) RETURNING id`, [org, property, unit, status, days])).rows[0].id;
     }
     const yesterday = await lease(1);
@@ -74,13 +74,13 @@ test("Privacy D: yesterday's formed lease ends after maintenance; retention and 
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`);
     // Deliberately reach the lifecycle assertion on base, where there is no writer.
     const present = (await db.query(`SELECT to_regprocedure('public.expire_formed_leases(integer)') IS NOT NULL AS present`)).rows[0].present;
-    // Commit fixtures in the disposable clone before the role-scoped transaction.
-    // The clone cleanup removes committed fixtures as well.
-    await db.query("COMMIT");
     if (present) {
+      // The disposable clone owns these fixtures. Commit setup so the real
+      // service transaction can acquire its locks and observe the leases.
+      await db.query("COMMIT");
       await svcOn(db, null, (client) => client.query("SELECT public.expire_formed_leases(1000)"));
+      await db.query("BEGIN");
     }
-    await db.query("BEGIN");
     const status = async (id: string) => (await db.query("SELECT status FROM leases WHERE id=$1", [id])).rows[0].status;
     assert.equal(await status(yesterday), "ended", "Privacy D contractual expiry must end yesterday's lease");
     assert.equal(await deadline(yesterday), before);
@@ -162,8 +162,8 @@ test("Privacy D: migration backfill ends proven declined renewal and preserves h
     await db.query("ALTER TABLE leases DISABLE TRIGGER aaa_b002_capture_end_origin");
     async function legacy(status: string) {
       const unit = (await db.query(`INSERT INTO units(org_id,property_id,label) VALUES ($1,$2,'Legacy fixture '||gen_random_uuid()::text) RETURNING id`, [org, property])).rows[0].id;
-      return (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor)
-        VALUES ($1,$2,$3,$3,$4,'2020-01-01','2021-01-01','TWD',0) RETURNING id`, [org, property, unit, status])).rows[0].id;
+      return (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,signed_at,start_date,end_date,currency,rent_amount_minor)
+        VALUES ($1,$2,$3,$3,$4,'2020-01-01','2020-01-01','2021-01-01','TWD',0) RETURNING id`, [org, property, unit, status])).rows[0].id;
     }
     const proven = await legacy("active");
     const ambiguous = await legacy("terminated");
