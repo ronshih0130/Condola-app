@@ -58,6 +58,8 @@ async function finish(orgId: string, claim: Claim, outcome: "accepted" | "fallba
 export async function runLineRepairPushes(orgId: string, options: {
   transport: Pick<LineTransport, "push">; resolveTarget: RepairTargetResolver; env?: LineEnv; limit?: number; timeoutMs?: number;
   beforeDispatch?: (notificationId: string) => Promise<void>;
+  /** B-137 (runLinePushes only): no resolvable target closes the row without the dispatcher, a fallback or Email. */
+  skipWithoutRecipient?: boolean;
 }) {
   const env = options.env ?? process.env;
   const results: RepairPushResult[] = [];
@@ -129,6 +131,14 @@ export async function runLineRepairPushes(orgId: string, options: {
       const text = lineRepairMessage(lineRepairLocale(ctx.locale), { kind: ctx.kind, ticketNumber: Number(ctx.ticket_number ?? 0),
         status: ctx.status_to, versionNo: ctx.version_no === null ? null : Number(ctx.version_no),
         link: repairLiffLink(ctx.liff_id ?? "", orgId, claim.persona, ctx.liffMode) });
+      if (!target?.to && options.skipWithoutRecipient) {
+        // CoS 12/15 (a): close as skipped_no_recipient. A requeue would age the row into b038_repair_claim's
+        // 5-minute SLA close, which queues Email. b038_repair_complete accepts only accepted|fallback|requeue
+        // (no migration allowed), so the row's outcome column reads 'fallback' while its reason is
+        // 'skipped_no_recipient'; no b038_fallback, B-028 Email or deliveries row is written. The app-side
+        // status is skipped_no_recipient, never "fallback".
+        await finish(orgId, claim, "fallback", "skipped_no_recipient"); push("skipped_no_recipient"); continue;
+      }
       if (options.beforeDispatch) await options.beforeDispatch(claim.notification_id);
       // A missing/mismatched target fails the B-033 identity guard: no push, line_guard Email fallback.
       const outcome: { status: string; reason?: string; emailClaim?: string } = await dispatchLinePush({ orgId,

@@ -107,6 +107,43 @@ for (const route of ["direct", "legacy runner", "v3 runner"]) test(`F14 ${route}
   assert.equal(suppressed, 1);
 });
 
+test("F14 B-137 rent denial precedes the missing-recipient skip and retains terminal outcomes", async () => {
+  let state = "eligible", suppressed = 0;
+  const mod = load<typeof import("./line/rent-pushes")>("line/rent-pushes", workerMocks(async sql => {
+    if (sql.includes("b037_prepare")) return rows([{ state, kind: "future_event", channel_id: null, line_reason: "line_guard" }]);
+    if (sql.includes("f14_suppress_line_claim")) { suppressed++; return rows(); }
+    assert.fail("denied rent reached LIFF, mark or fallback");
+  }));
+  const run = () => mod.dispatchRentPush("org", "claim", new Date(), pushTransport, forbidden, env, { skipWithoutRecipient: true });
+  assert.equal((await run()).outcome, "suppressed");
+  for (state of ["sent", "fallback", "disabled", "suppressed"]) assert.equal((await run()).outcome, state);
+  assert.equal(suppressed, 1);
+});
+
+test("F14 PLT-55 rent returns the dispatcher's preference suppression without marking or starting Email", async () => {
+  const calls: string[] = [];
+  const mocks = workerMocks(async (sql, params) => {
+    if (sql.includes("b037_prepare")) return rows([{ state: "eligible", kind: "rent_due", notification_id: "notice",
+      channel_id: "channel", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy" }]);
+    if (sql.startsWith("SET LOCAL") || sql.includes("pg_advisory_xact_lock") || sql.includes("b033_push_reservations")
+      || sql.includes("b033_push_fallbacks")) return rows();
+    if (sql.includes("AS eligible")) return rows([{ event_kind: "rent_due", enabled: true, eligible: true, fallback_ready: true }]);
+    if (sql.includes("b033_unified_enabled")) return rows([{ enabled: false }]);
+    if (sql.includes("b120_notification_allowed")) return rows([{ allowed: false }]);
+    if (sql.includes("b037_push_fallback(")) {
+      calls.push(String(params?.[4]));
+      return rows([{ state: "suppressed", reason: "suppressed_by_preference", email_claim: null }]);
+    }
+    assert.fail("unexpected rent dispatch query");
+  });
+  const mod = load<typeof import("./line/rent-pushes")>("line/rent-pushes", {
+    ...mocks, "./quota": load("line/quota", mocks),
+  });
+  const result = await mod.dispatchRentPush("org", "claim", new Date(), pushTransport, async () => fixed, env, { skipWithoutRecipient: true });
+  assert.deepEqual(result, { claimId: "claim", outcome: "suppressed", reason: "suppressed_by_preference" });
+  assert.deepEqual(calls, ["suppressed_by_preference"]);
+});
+
 test("F14 repair worker closes older pending owner events and refuses an unlisted claim before resolution", async () => {
   let claimed = false, oldPending = true, suppressed = 0, sweeps = 0, expirySweeps = 0;
   const query = async (sql: string) => {
@@ -168,6 +205,72 @@ test("F14 handoff worker retains handover Email and closes in-app-only owner app
   assert.deepEqual(email, ["tenant-recipient"]);
   assert.equal(resolved, 0);
   assert.equal(pushed, 0);
+});
+
+// ns2's app.b120_pending can update unrelated deliveries even inside EXISTS.
+function handoffPolicyMock(query: (sql: string, params?: unknown[]) => Promise<unknown>) {
+  return { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => unknown) => {
+    let bound = false;
+    return fn({ query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("set_config('app.f14_line_events'")) {
+        bound = JSON.parse(String(params?.[0])).payment_confirmed === "tenant";
+        return rows();
+      }
+      if (sql.includes("b120_pending(")) {
+        assert.match(sql, /app\.f14_b120_pending\(/);
+        assert.ok(bound, "policy must be bound in the pending read transaction");
+      }
+      return query(sql, params);
+    } });
+  } };
+}
+
+test("F14 B-137 P0.1 discovery reads handoff eligibility without mutating other pending rows", async () => {
+  const policy = handoffPolicyMock(async sql => {
+    if (sql.includes("allowed_contact_ids")) return rows([{ ids: ["00000000-0000-4000-8000-000000000001"] }]);
+    assert.match(sql, /app\.f14_b120_pending\(o\.id,\$2::boolean,1\)/);
+    return rows();
+  });
+  const mod = load<typeof import("./line/push-runner")>("line/push-runner", { "./handoff-policy": policy, "./rent-pushes": {} });
+  const run = await mod.runLinePushes({ env: { ...env, LINE_LIVE_TRANSPORT: "true", LINE_PUSH_MONTHLY_LIMIT: "50" },
+    transport: pushTransport, resolver: forbidden });
+  assert.deepEqual(run.runners.find(r => r.runner === "handoff"), { runner: "handoff", skipped: "flag_off" });
+});
+
+test("F14 B-137 P0.1 checks both row and context before rendering, rolls back skips and sends only tenant payment confirmation", async () => {
+  const calls: string[] = [];
+  const payment = { kind: "payment_confirmed", persona: "tenant" };
+  const policy = handoffPolicyMock(async (sql, params) => {
+    if (sql.includes("f14_b120_pending")) {
+      assert.match(sql, /,100\)/);
+      return rows(["wrong-kind", "wrong-persona", "changed-kind", "changed-persona", "missing", "ok"].map(id => ({
+        claim_id: id, recipient_id: id, kind: id === "wrong-kind" ? "payment_rejected" : payment.kind,
+        persona: id === "wrong-persona" ? "owner" : payment.persona,
+      })));
+    }
+    if (sql.startsWith("SAVEPOINT")) { calls.push("save"); return rows(); }
+    if (sql.startsWith("ROLLBACK TO SAVEPOINT")) { calls.push("rollback"); return rows(); }
+    if (sql.includes("b120_context")) {
+      const id = params?.[1];
+      calls.push(String(id));
+      return rows([{ context: { kind: id === "changed-kind" ? "payment_rejected" : payment.kind,
+        persona: id === "changed-persona" ? "vendor" : payment.persona, claimId: id, notificationId: "notice",
+        contactId: id, channelId: "channel", linkId: "link", liffId: "legacy", destination: "/t/payments" } }]);
+    }
+    if (sql.includes("b129_handoff_labels")) return rows([{ name: "Fixture" }]);
+    if (sql.includes("b120_sent")) { calls.push("sent"); return rows(); }
+    assert.fail("unexpected handoff write, Email or expiry");
+  });
+  const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", {
+    "./handoff-policy": policy,
+    "../b129-email-copy": { eventSentence: () => { calls.push("render"); return { text: "fixture" }; } },
+    "./quota": { dispatchLinePush: async () => { calls.push("dispatch"); return { status: "accepted" }; } },
+  });
+  const result = await mod.runHandoffPushes("org", { env, limit: 2, lineOnlyKinds: mod.P01_HANDOFF_KINDS, transport: pushTransport,
+    resolveRecipient: async ({ contactId }) => { calls.push("resolve"); return contactId === "ok" ? fixed : null; } });
+  assert.deepEqual(result.map(r => r.status), ["not_in_scope", "not_in_scope", "not_in_scope", "not_in_scope", "no_recipient", "accepted"]);
+  assert.deepEqual(calls, ["save", "changed-kind", "rollback", "save", "changed-persona", "rollback",
+    "save", "missing", "render", "resolve", "rollback", "save", "ok", "render", "resolve", "dispatch", "sent"]);
 });
 
 test("F14 vendor dispatch worker suppresses the source kind before selecting channel or dependency", async () => {

@@ -1,5 +1,6 @@
 // PLT-34-AC4 — Ron's review-r1 edge cases, .oneliff-ref/ONE-LIFF-DESIGN-r1.md.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -249,13 +250,22 @@ test("PLT-34-AC4 L4 server passes only current org/persona admission and can ena
  }
 });
 
-test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async () => {
- let staffReads = 0;
+test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async t => {
+ const prior = process.env.LINE_RECIPIENT_ENCRYPTION_KEY;
+ t.after(() => { if (prior === undefined) delete process.env.LINE_RECIPIENT_ENCRYPTION_KEY; else process.env.LINE_RECIPIENT_ENCRYPTION_KEY = prior; });
+ process.env.LINE_RECIPIENT_ENCRYPTION_KEY = randomBytes(32).toString("base64");
+ let staffReads = 0, captures = 0;
  const mod = load<typeof import("./entry")>("src/server/line/entry.ts", {
-  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async () => `U${"a".repeat(32)}` },
+  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async () => "U" + randomBytes(16).toString("hex") },
   "./login-link": { sessionOn: async () => null, lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
    if (sql.includes("b033_liff_bound")) { assert.match(sql, /o\.name AS company/); return fromRows([{ org_id: org, persona: "tenant", identity_id: "identity", user_id: "user", company: "Company" }]); }
    if (sql.includes("b033_liff_preference")) return fromRows([]);
+   if (sql.includes("SAVEPOINT b137_recipient_capture")) return fromRows([]);
+   if (sql.includes("b137_recipient_save")) {
+    captures++;
+    assert.deepEqual(params.slice(0,4), [org, admission.channel.id, null, "tenant"], "B137 verified LIFF capture is scoped");
+    return fromRows([{ n: 1 }]);
+   }
    if (sql.includes("FROM org_members")) {
     staffReads++; assert.match(sql, /m\.status='active' AND o\.environment='live'/); assert.deepEqual(params, ["user"]);
     return fromRows([{ org_id: other, persona: "manager", company: "Staff company", sample_allowed: true }]);
@@ -265,6 +275,7 @@ test("PLT-34-AC4 L6 verified server entry loads company order and active live st
  });
  const selected = await mod.resolveBoundLineEntry(admission, "verified fixture", undefined, async () => ({ secret: "fixture", identityPepper: "fixture", destination: "fixture" }));
  assert.equal(selected?.showSwitch, true); assert.equal(selected?.context.persona, "tenant"); assert.equal(staffReads, 1);
+ assert.equal(captures, 1, "B137 verified entry captures once");
 });
 
 test("PLT-34-AC4 push builders never throw on missing/invalid unified configuration", async () => {
