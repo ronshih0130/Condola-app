@@ -11,3 +11,17 @@ const words = {
     esign_sign_requested:"Lease awaiting your signature",esign_signer_assigned:"Lease awaiting your signature for the company",esign_objected:"A signer declined to sign electronically",esign_identity_failed:"A signer's identity check failed",esign_expired:"Signing expired",esign_document_checked:"Your ID has been checked. Continue signing."}},
 } satisfies Record<Locale,{delivery:Record<DeliveryStatus,string>;title:string;empty:string;read:string;unread:string;mark:string;next:string;busy:string;retry:string;unknown:string;scope:string;kinds:Record<Exclude<CenterKind,B120CenterKind>,string>}>;
 export function centerCopy(locale:Locale){return words[locale] as (typeof words)[Locale] & { kinds: Partial<Record<CenterKind, string>> };}
+
+// MGT-181 G4 (Design hub #503). Keep canonical status copy and translations together.
+export const reminderEvidenceCopy = {
+  "zh-TW": {
+    sent: "已發送提醒（{channels}）",
+    no_channel: "無法發送提醒：租客未綁定 LINE，也沒有 Email。",
+    channelSeparator: "、",
+  },
+  en: {
+    sent: "Reminder sent ({channels})",
+    no_channel: "Can't send reminder: the tenant hasn't linked LINE and has no email.",
+    channelSeparator: ", ",
+  },
+} as const satisfies Record<Locale, { sent: string; no_channel: string; channelSeparator: string }>;
