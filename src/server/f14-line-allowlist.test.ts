@@ -41,15 +41,10 @@ test("F14 explicit approved kind/persona pairs pass and all other kinds fail clo
     ticket_status: "tenant", visit_proposed: "tenant", visit_agreed_in_slots: "tenant", visit_agreed: "tenant",
     dispatch_assigned: "vendor", dispatch_rescheduled: "vendor", dispatch_cancelled: "vendor",
     vendor_time_confirmed: "vendor", vendor_acceptance_recorded: "vendor", vendor_case_reopened: "vendor",
+    owner_receipt_confirmation_requested: "owner", owner_receipt_confirmation_reminder: "owner",
   };
   assert.deepEqual(FIRST_RELEASE_LINE_EVENTS, approved);
-  assert.deepEqual(DISABLED_FIRST_RELEASE_LINE_EVENTS, {
-    owner_receipt_confirmation_requested: "owner", owner_receipt_confirmation_reminder: "owner",
-  });
-  for (const kind of Object.keys(DISABLED_FIRST_RELEASE_LINE_EVENTS)) {
-    assert.equal(Object.hasOwn(FIRST_RELEASE_LINE_EVENTS, kind), false);
-    assert.equal(isFirstReleaseLineEvent(kind, "owner"), false);
-  }
+  assert.deepEqual(DISABLED_FIRST_RELEASE_LINE_EVENTS, {});
   for (const [kind, persona] of Object.entries(approved)) {
     assert.equal(isFirstReleaseLineEvent(kind, persona), true);
     assert.equal(isFirstReleaseLineEvent(kind, "staff"), false);
@@ -541,7 +536,8 @@ test("F14 expiry maintenance suppresses disallowed reservations before any LINE 
       const policy = JSON.parse(String(params?.[1]));
       assert.equal(policy.ticket_status, "tenant");
       assert.equal(Object.hasOwn(policy, "approval_requested"), false);
-      assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_requested"), false);
+      assert.equal(policy.owner_receipt_confirmation_requested, "owner");
+      assert.equal(policy.owner_receipt_confirmation_reminder, "owner");
       operations.push("policy"); return rows();
     }
     if (sql.includes("b033_push_expire")) { operations.push("expire"); return rows([{ expired: 0 }]); }

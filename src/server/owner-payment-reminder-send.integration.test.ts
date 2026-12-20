@@ -10,8 +10,7 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { providerUserHash } from "./line/identity-hash";
 import { createLiveLineTransport } from "./line/live-transport";
-import { noRecipientResolver, runLinePushes as runWithReleasePolicy } from "./line/push-runner";
-import { admittedOwnerReminderFixture } from "./line/test-first-release-events";
+import { noRecipientResolver, runLinePushes } from "./line/push-runner";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { createCapturedLineTransport, type PushOutcome } from "./line/transport";
@@ -19,9 +18,6 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-// The delivery cases exercise downstream behavior assuming the two OPR events
-// are admitted. The AC14 test below uses the real runner and policy instead.
-const { runLinePushes } = admittedOwnerReminderFixture();
 const env = {
   B137_LINE_PUSH_ENABLED: "true",
   LINE_PLATFORM_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true",
@@ -226,28 +222,30 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
     true, "OPR approved copy and absolute payment link");
 }
 
-test("F14 / OPR-AC1,2: real policy denies both stages once before resolution, quota or fallback", async () => {
+test("F14 / OPR-AC1,2: real policy admits both stages once with quota and no fallback", async () => {
   const f = await fixture();
   const transport = createCapturedLineTransport({ mode: "accepted" });
   let resolved = 0;
-  const dispatch = () => runWithReleasePolicy({ env, transport, origin: site,
+  const dispatch = () => runLinePushes({ env, transport, origin: site,
     resolver: async input => { resolved++; return resolver(input); } });
   const before = await fallbackCount();
   for (const stage of ["reported", "day3"]) {
     if (stage === "day3") await advanceToDay3(f.payment);
-    assert.equal((await dispatch()).claimed, 1);
+    const result = await dispatch();
+    assert.equal(result.claimed, 1);
+    assert.equal(result.sent, 1);
     const rows = await stages(f.payment);
-    const denied = rows.find(row => row.stage === stage)!;
-    assert.equal(denied.state, "suppressed");
-    assert.equal(denied.reason, "first_release_event_denied");
-    assert.equal(denied.held, false);
+    const admitted = rows.find(row => row.stage === stage)!;
+    assert.equal(admitted.state, "completed");
+    assert.equal(admitted.reason, "delivered");
+    assert.equal(admitted.held, false);
     assert.equal((await dispatch()).claimed, 0);
     assert.deepEqual(await stages(f.payment), rows);
   }
-  assert.equal(resolved, 0);
-  assert.equal(transport.calls.length, 0);
-  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
-  assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+  assert.equal(resolved, 2);
+  assert.equal(transport.calls.length, 2);
+  assert.deepEqual(await usage(), { pushed: 2, reserved: 0 });
+  assert.deepEqual(await budgetUsage(), { used: 2, reserved: 0 });
   assert.equal(await fallbackCount(), before);
 });
 
@@ -294,6 +292,23 @@ test("OPR-AC6_SEND_FLAG_OFF: previously scheduled due stages stay untouched", as
   assert.ok(result.runners.some(r => r.runner === "ownerPaymentReminder" && "skipped" in r && r.skipped === "flag_off"));
   assert.deepEqual((await stages(f.payment)).map(r => r.state), ["pending", "pending"]);
   assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+});
+
+test("F14 / OPR-AC6: both admitted stages remain blocked when owner_payment_reminders is false", async () => {
+  const f = await fixture();
+  await advanceToDay3(f.payment);
+  await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  const beforeFallback = await fallbackCount();
+  let resolved = 0;
+  const { result, calls } = await run(async input => { resolved++; return resolver(input); });
+  assert.equal(result.claimed, 0);
+  assert.equal(result.sent, 0);
+  assert.equal(resolved, 0);
+  assert.ok(result.runners.some(r => r.runner === "ownerPaymentReminder" && "skipped" in r && r.skipped === "flag_off"));
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before);
+  assert.equal(await fallbackCount(), beforeFallback);
 });
 
 for (const action of ["confirmed", "rejected", "withdrawn"] as const) {

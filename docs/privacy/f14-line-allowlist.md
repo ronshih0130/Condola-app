@@ -20,10 +20,10 @@ An unlisted event or recipient persona is suppressed before transport, recipient
 | `vendor_time_confirmed` | Vendor | B-120 PLT-55-AC1, VEN-30 |
 | `vendor_acceptance_recorded` | Vendor | B-120 PLT-55-AC1, MGT-152-AC4 |
 | `vendor_case_reopened` | Vendor | B-120 PLT-55-AC1, VEN-29-AC5 |
-| `owner_receipt_confirmation_requested` (disabled) | Owner | RD-08 #458, #461; MGT-120-AC9; owner-direct collection |
-| `owner_receipt_confirmation_reminder` (disabled) | Owner | RD-08 #461; MGT-120-AC9; one reminder after three days |
+| `owner_receipt_confirmation_requested` | Owner | RD-08 #458, #461; MGT-120-AC9; gap2 OPR first notice when the owner-direct payment report is submitted |
+| `owner_receipt_confirmation_reminder` | Owner | RD-08 #461; MGT-120-AC9; gap2 OPR one reminder 72 hours after submission |
 
-The last two identifiers are provisional and disabled in the executable mapping until their canonical producer and scheduling are confirmed. Ron confirmed this choice in the December 19 architect-review fix. The three `visit_*` keys are existing copy keys. This change does not add producers or authorize new sends.
+The canonical producer for these two owner events is gap2's owner payment reminders (OPR, OPR-AC1–AC2). The CoS December 19 scope admits both pairs to F14 once gap2 is stacked: a first notice when the report is submitted and one reminder 72 hours later. Delivery still requires the `owner_payment_reminders` flag, which defaults to false, and all existing OPR delivery gates. The allowlist change requires Ron's exact-SHA GO before merge. The three `visit_*` keys are existing copy keys.
 
 **AC14 clarification (CoS, tier 2, December 19).** The first-release allowlist restricts LINE pushes and their LINE-triggered fallback. Independently admitted legacy Email retains the existing B-028 recipient rules. Tenant `payment_reversed` and owner `repair_emergency_notice` retain mandatory legacy Email regardless of the personal PLT-55-AC5 switches, as on origin/main. Tenant `rent_manual` and `handover_published` honour the action switch, and owner `report_version_recorded` honours the result switch. In v1, `handover_published` goes by Email (including the independent B-120 Email path). Preference-suppressed legacy Email is recorded as terminal `skipped` with reason `preference`. An opted-out manual reminder claim closes at claim time, so re-enabling the switch cannot send that reminder later. Existing B-010 reminder claim ownership and B-120 handover Email admission still apply. An independent legacy event for an AC14 in-app-only kind (such as `repair_approval_requested`) remains barred from Email even when the B-120 ownership gate would release it.
 
@@ -112,7 +112,7 @@ The following table records the earlier conflicts in five predecessor cases. App
 
 ## Open questions
 
-- Confirm the owner-direct receipt-confirmation producer, its canonical event identifiers, and the one-time reminder scheduling before activation. Its approved business scope is already recorded in RD-08.
+- Ron’s exact-SHA GO for the OPR allowlist extension is pending.
 - RD-08 still requires the recipients, internal organizations, time windows and scoped real-send approval. The transport in this checkout is capture-only.
 
 ## Earlier F14 verification
@@ -339,3 +339,44 @@ Three focused pure regressions failed on the original production files before im
 | `npm run test:unit` | All 489 files attempted. 457 files passed; 32 files failed on the two socket restrictions and 30 Chromium launch restrictions. TAP: 5,364 pass, 145 fail, 1 skipped. |
 | DB suites, DB red-on-base and live catalog verification | Excluded by Ron's instruction. Migration unapplied. |
 | Independent reviewer | Pending |
+
+### OPR allowlist extension on `6b3e60dc` (CoS December 19)
+
+Spec-Change: `docs/privacy/f14-line-allowlist.md:23` and `docs/privacy/f14-line-allowlist.md:24` — gap2 OPR-AC1–AC2 supplies the two owner events. The following assertion references use the stacked base `6b3e60dc` line numbers.
+
+- Spec-Change: `src/server/f14-line-allowlist.test.ts:45` — Exact approved map contains both new owner pairs.
+- Spec-Change: `src/server/f14-line-allowlist.test.ts:46` — The disabled map is empty after both entries move.
+- Spec-Change: `src/server/f14-line-allowlist.test.ts:50` — The two identifiers are now present in the approved map.
+- Spec-Change: `src/server/f14-line-allowlist.test.ts:51` — The owner persona passes for both identifiers via the existing approved-pair loop, which still checks refusals for other personas.
+- Spec-Change: `src/server/f14-line-allowlist.test.ts:544` — The expiry policy passed to SQL contains both owner pairs.
+- Spec-Change: `src/server/line/push-runner.test.ts:106` and `src/server/line/push-runner.test.ts:107` — Both stages reach context authorization after isolated discovery. The fixture suppresses them without reserving or sending, and hold reconciliation still runs first.
+- Spec-Change: `src/server/owner-payment-reminders.test.ts:61` — Direct push admits both OPR kinds; separate refusal coverage retains the wrong-persona and unlisted cases.
+- Spec-Change: `src/server/owner-payment-reminders.test.ts:62` — Prepared push admits both OPR kinds; separate refusal coverage retains the wrong-persona and unlisted cases.
+- Spec-Change: `src/server/owner-payment-reminders.test.ts:64` — Four captured calls for the two admitted kinds across both final-guard routes; zero calls for denied kinds.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:238` — Each stage still claims once and now also sends once through the real policy.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:241` — Each admitted stage reaches completed.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:242` — The captured acceptance settles as delivered.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:243` — An accepted stage releases its hold on settlement.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:247` — Both due stages reach exact owner resolution.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:248` — One captured send per admitted stage.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:249` — Both accepted pushes count toward channel quota; no reservation remains.
+- Spec-Change: `src/server/owner-payment-reminder-send.integration.test.ts:250` — Both accepted pushes count toward the org budget; no reservation remains.
+- Spec-Change: `src/server/b036-owner-liff.integration.test.ts:468` — The synthetic shared-dispatch owner event passes F14, then the unlink guard routes it to Email with zero LINE calls.
+- Spec-Change: `src/server/b036-owner-liff.integration.test.ts:470` and `src/server/b036-owner-liff.integration.test.ts:471` — One captured fallback attempt on the first worker pass and zero on replay.
+- Spec-Change: `src/server/b036-owner-liff.integration.test.ts:472` — Exactly one captured fallback Email for the synthetic notification.
+- Spec-Change: `src/server/b036-owner-liff.integration.test.ts:473` — Replaying the shared claim returns skipped after unlink.
+- Spec-Change: `src/server/b036-owner-liff.integration.test.ts:474` — Exactly one durable B-033 fallback claim.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:185` — The synthetic owner event is admitted for its matching recipient.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:186` — Capture both tenant and owner pushes with their respective retry keys.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:190` — Wrong-identity push remains skipped with the two previously accepted captures.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:195` — Full-quota push remains skipped with the two previously accepted captures.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:257` — The synthetic owner event after revoke is skipped by the LINE identity guard.
+- Spec-Change: `src/server/b039-three-portal-rehearsal.integration.test.ts:264` — The admitted shared-dispatch owner fixture receives the same captured fallback as the tenant and vendor fixtures.
+
+The OPR tests now use the actual policy instead of the hypothetical-admission fixture. OPR uses its private quota hold and the two-stage delivery test still checks zero fallback. The new flag-OFF test advances both stages to due, disables `owner_payment_reminders`, and checks zero claims, recipient resolutions or transport calls, with unchanged stage, quota and Email snapshots.
+
+The SQL in `20261231213000_f14_line_event_allowlist.sql` consumes `p_allowed` and the bound `app.f14_line_events` setting. `20261231216000_owner_payment_reminder_send.sql` has no duplicate event map. No migration or manifest change is required.
+
+Local verification with Node 22.22.0: three focused admission tests failed on the original map, then all 349 requested pure tests passed. The literal requested globs also selected three DB suites, which stopped during the disposable-database guard (13 F14 hook failures and two OPR suite-load failures). TypeScript and targeted ESLint passed. DB verification and independent review are pending. Ron's exact-SHA GO is required before merge.
+
+Claude's targeted DB suites (under `src/server/`, all ending `.integration.test.ts`) are `owner-payment-reminders`, `owner-payment-reminder-send`, `f14-line-allowlist`, `b036-owner-liff`, `b039-three-portal-rehearsal`, `b033-line-foundation`, `b028-delivery-claims`, `b137-p0-runner`, `b137-line-recipient` and `notification-preferences`. Use a disposable database migrated through 216000 and run the full RLS gate before merge.

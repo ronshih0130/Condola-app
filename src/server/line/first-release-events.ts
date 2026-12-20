@@ -17,14 +17,12 @@ export const FIRST_RELEASE_LINE_EVENTS = Object.freeze({
   vendor_time_confirmed: "vendor", // B-120 PLT-55-AC1 / VEN-30
   vendor_acceptance_recorded: "vendor", // B-120 PLT-55-AC1 / MGT-152-AC4
   vendor_case_reopened: "vendor", // B-120 PLT-55-AC1 / VEN-29-AC5
+  owner_receipt_confirmation_requested: "owner", // gap2 OPR-AC1 / RD-08 #458/#461
+  owner_receipt_confirmation_reminder: "owner", // gap2 OPR-AC2 / RD-08 #461
 } as const);
 
-/** Provisional RD-08 #458/#461, MGT-120-AC9 identifiers; disabled until
- * the canonical producer and reminder schedule are confirmed. Never sent to SQL. */
-export const DISABLED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
-  owner_receipt_confirmation_requested: "owner",
-  owner_receipt_confirmation_reminder: "owner",
-} as const);
+/** Disabled provisional identifiers, if any. Never sent to SQL. */
+export const DISABLED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({} as const);
 
 export const FIRST_RELEASE_LINE_DENIED = "first_release_event_denied";
 
