@@ -7,6 +7,7 @@ import { tenantPayeeVisible } from './pay-note';
 import { isUuid } from './repair-rules';
 import { historyFlagEnabled, safeMinor, summarizeBill, sumMinor, type BillState } from './tenant-payment-history-rules';
 import { monthlyDuePeriods, type MonthlyDuePeriod } from './tenant-monthly-due-rules';
+import { billWithLeaseDue, readTenantLeaseDue } from './tenant-lease-due';
 import type { Session } from './types';
 
 export type TenantPaymentReport = { id:string; status:'submitted'|'confirmed'|'rejected'|'reversed'; current:{amountMinor:number;currency:string;paidOn:string}; submittedAt:string; confirmedAt:string|null; rejectionReason:string|null; reversalReason:'unavailable'; original:{state:'unavailable'}|{state:'available';amountMinor:number;currency:string;paidOn:string} };
@@ -42,7 +43,8 @@ export async function tenantPaymentHistory(s:Session,leaseId:string,options:{vie
   const invoices=await c.query<InvoiceRow>(`SELECT id::text,status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,currency::text FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,id`,[s.orgId,leaseId]);
   if(invoices.rows.some(i=>i.currency!==lease.currency))return unavailable;
   const parsed=invoices.rows.map(i=>({status:i.status,total:safeMinor(i.total),paid:safeMinor(i.paid),balance:safeMinor(i.balance),dueOn:i.due_on}));
-  const bill=summarizeBill(lease.status,parsed,lease.timezone,new Date());
+  const due=await readTenantLeaseDue(c,s.orgId,leaseId);
+  const bill=billWithLeaseDue(summarizeBill(lease.status,parsed,lease.timezone,new Date()),due);
   const open=invoices.rows.filter(i=>i.status==='open'||i.status==='partially_paid');
   let lines:TenantBillLine[]=[],monthlyDue:MonthlyDuePeriod[]=[];
   if(open.length) {
@@ -69,8 +71,7 @@ export async function tenantPaymentHistory(s:Session,leaseId:string,options:{vie
   if(options.turn===true){
    const waiting=await c.query<{amount:string;currency:string}>(`SELECT p.amount_minor::text amount,p.currency::text FROM public.payments p WHERE ${personal} AND p.status='submitted' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,[s.orgId,s.userId,leaseId]);
    turnWaiting=waiting.rows[0]??null;
-   const redo=await c.query<{own:boolean}>(`SELECT EXISTS(SELECT 1 FROM (SELECT x.org_id,x.lease_id,x.source,x.submitted_by,x.payer_contact_id FROM public.payments x WHERE x.org_id=$1::uuid AND x.lease_id=$3::uuid AND x.source='tenant_portal' AND x.status='rejected' ORDER BY x.submitted_at DESC,x.id DESC LIMIT 1) p WHERE ${personal} AND NOT EXISTS(SELECT 1 FROM public.payments q WHERE q.org_id=$1::uuid AND q.lease_id=$3::uuid AND q.source='tenant_portal' AND q.status='submitted')) own`,[s.orgId,s.userId,leaseId]);
-   turnLatestRejectedOwn=redo.rows[0]?.own===true;
+   turnLatestRejectedOwn=due.canReReport;
   }
   const selected=reports.rows.slice(0,50);
   // Existing service role has SELECT on audit_log. This fixed projection runs only after
@@ -87,12 +88,12 @@ export async function tenantPaymentHistory(s:Session,leaseId:string,options:{vie
   });
   const canReport=options.view==='current'&&['active','pending_signature'].includes(lease.status)&&bill.balanceMinor>0;
   const turn:TenantPaymentTurnSummary|undefined=options.turn===true?{waiting:turnWaiting?{amountMinor:safeMinor(turnWaiting.amount),currency:turnWaiting.currency}:null,reReport:turnLatestRejectedOwn&&canReport}:undefined;
-  return {state:'ready',lease:{id:leaseId,status:lease.status,currency:lease.currency,canReport,legacyPayeeVisible:options.view==='current'&&tenantPayeeVisible(lease.status,lines.length===0,lines)},bill:{...bill,pending:pendingResult.rows[0]?.pending===true,currency:lease.currency,lines},monthlyDue,reports:result,nextCursor:reports.rows.length>50?encodeCursor(selected[selected.length-1].id):null,...(turn?{turn}:{})};
+  return {state:'ready',lease:{id:leaseId,status:lease.status,currency:lease.currency,canReport,legacyPayeeVisible:options.view==='current'&&tenantPayeeVisible(lease.status,lines.length===0&&bill.balanceMinor<=0,lines.length===0&&bill.balanceMinor>0?undefined:lines)},bill:{...bill,pending:pendingResult.rows[0]?.pending===true,currency:lease.currency,lines},monthlyDue,reports:result,nextCursor:reports.rows.length>50?encodeCursor(selected[selected.length-1].id):null,...(turn?{turn}:{})};
  }),{orgId:s.orgId,environment:s.environment},{isolation:'repeatable read',readOnly:true});}catch(error){logServerError('tenant_payment_history',error);return unavailable;}
 }
 /**
  * B-090 RT-HOME and RT-PAY reuse these admission rules (session shape, org/session context, lease party, own-report
- * scope) in their own readers, b090-tenant-home-reader.ts and b090-tenant-pay-reader.ts. Exported as they are: this
- * reader's own queries are not changed.
+ * scope) in their own readers, b090-tenant-home-reader.ts and b090-tenant-pay-reader.ts. All three readers use
+ * the F20 lease balance projection.
  */
 export { valid as tenantHistorySessionValid, ctx as TENANT_HISTORY_CONTEXT_SQL, party as TENANT_HISTORY_PARTY_SQL, personal as TENANT_HISTORY_OWN_REPORT_SQL };

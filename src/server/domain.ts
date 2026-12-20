@@ -29,6 +29,7 @@ import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveA
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
+import { readTenantLeaseDue } from "./tenant-lease-due";
 import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
 import { deliveryPlan, outboundNote, SANDBOX_NOT_SENT } from "./outbound";
@@ -1980,14 +1981,8 @@ export async function simulateTenantSignature(session: Session, leaseId: string)
 }
 
 
-export async function openBalance(client: Client, leaseId: string) {
-  const row = await one<{ balance: string }>(
-    client,
-    `SELECT coalesce(sum(balance_minor), 0)::text AS balance
-       FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')`,
-    [leaseId],
-  );
-  return Number(row.balance);
+export async function openBalance(client: Client, leaseId: string, orgId: string) {
+  return (await readTenantLeaseDue(client, orgId, leaseId)).balanceMinor;
 }
 
 type LockedInvoice = AllocationInvoice;
@@ -2070,7 +2065,7 @@ export async function recordPayment(
         [input.leaseId],
       );
       if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
-      const balance = await openBalance(client, input.leaseId);
+      const balance = await openBalance(client, input.leaseId, lease.org_id);
       if (balance <= 0) throw new FlowError("errors.noInvoice");
       if (amount > balance) throw new FlowError("errors.amountTooHigh");
       // B-087 TEN-DUP: under effective brand_v3, only the part pending reports do not cover can be reported.
