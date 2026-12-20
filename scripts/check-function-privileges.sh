@@ -145,6 +145,32 @@ BEGIN
   END IF;
 END $privacy_f$;
 
+-- F03/F09: the private writer is not an RPC. No API role may mint a marker.
+DO $f09$
+DECLARE
+  writer regprocedure := 'app.f09_minimize_id_audit(public.audit_log,uuid)'::regprocedure;
+  markers regclass := 'app.f09_audit_minimizations'::regclass;
+  audit_owner oid := (SELECT relowner FROM pg_class WHERE oid='public.audit_log'::regclass);
+  r text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid=writer AND p.proowner=audit_owner
+      AND p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+      AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        WHERE a.grantee<>audit_owner))
+     OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid='app.id_photo_audit_immutable()'::regprocedure
+       AND NOT prosecdef AND proconfig @> ARRAY['search_path=pg_catalog, pg_temp'])
+     OR NOT EXISTS (SELECT 1 FROM pg_class WHERE oid=markers AND relowner=audit_owner AND relrowsecurity) THEN
+    RAISE EXCEPTION 'F03/F09 audit ownership, ACL or configuration mismatch';
+  END IF;
+  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_function_privilege(r,writer,'EXECUTE')
+       OR has_table_privilege(r,markers,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(r,markers,'SELECT,INSERT,UPDATE,REFERENCES') THEN
+      RAISE EXCEPTION 'F09 unexpected privilege for %',r;
+    END IF;
+  END LOOP;
+END $f09$;
+
 DO $stmt_v1b$
 DECLARE
   t regclass := 'app.owner_statement_details'::regclass;
