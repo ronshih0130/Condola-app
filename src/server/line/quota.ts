@@ -121,6 +121,15 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
       if (terminal || prior?.status === "released") { fallbackResult = await fallback(c, "line_failed"); return; }
       if (prior?.status === "settled") { state = "settled"; return; }
       if (prior?.status === "expired") { fallbackResult = await fallback(c, "line_unknown_possible_duplicate"); return; }
+      // PLT-55-AC8/11: a denied preference is terminal, not LINE unavailability.
+      authorizeFailed = true;
+      const allowed = (await c.query<{ allowed: boolean }>(
+        "SELECT app.b120_notification_allowed($1,$2) AS allowed", [req.orgId, req.notificationId])).rows[0]?.allowed === true;
+      if (!allowed) {
+        fallbackResult = await fallback(c, "suppressed_by_preference");
+        return;
+      }
+      authorizeFailed = false;
       // PLT-34-AC4: do not send a URL built for a different rollout/channel snapshot.
       // Keep terminal replay semantics above; a fresh/midflight mode change defers without writes.
       if (req.entry && ctx.eligible) {

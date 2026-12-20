@@ -740,3 +740,17 @@ test("an authorize failure other than lock contention sends neither LINE nor Ema
   await run(t);
   assert.equal(pushes(t).length, 1);
 });
+
+for (const on of [true, false]) test(`PLT-55 F1: legacy B038 repair LINE push with switches ${on ? "ON" : "OFF"}`, async () => {
+  await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1", [ORG_ID]);
+  assert.equal((await db.query("SELECT app.b120_legacy_allowed($1) AS allowed", [ORG_ID])).rows[0].allowed, true);
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result)
+    VALUES($1,'tenant',$2,$3,$4,$4)`, [ORG_ID, tenantContact, USERS.tenant2, on]);
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
+  const t = transport();
+  await run(t);
+  assert.equal(pushes(t).length, 1);
+  assert.equal(pushes(t)[0].to, TENANT_TO);
+  const id = await only("ticket_status");
+  assert.deepEqual(await deliveries(id), [{ channel: "line", status: "sent", error: null, counts_toward_quota: true }]);
+});

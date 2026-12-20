@@ -410,6 +410,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231184000_owner_payment_reminders.sql", // 3A: owner payment-confirmation reminders
     "20261231186000_b136_status_dates.sql", // MGT-181: versioned reminder status dates
     "20261231187000_notify_switch_prefs.sql", // PLT-55 notification preferences
+    "20261231188000_notify_switch_gates.sql", // PLT-55 notification switch gates
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
