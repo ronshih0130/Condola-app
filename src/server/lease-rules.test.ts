@@ -399,6 +399,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231110000_calc_s1_payment_allocations_invoice_idx.sql", // CALC-S1 / #523 prior consumption
     "20261231120000_b3_staff_proxy_decline.sql", // Spec-Change: 20-build/specs/BRAND-3.0-batch3b-repairs-spec.md Q-M2
     "20261231130000_stmt_v1b_version_details.sql", // MGT-27 / OWN-02
+    "20261231140000_j32_a1_set_based_full_bill_plan.sql", // MGT-169-AC6 amended / MGT-170
     "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
     "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
     "20261231187000_notify_switch_prefs.sql", // PLT-55 notification preferences

@@ -158,14 +158,17 @@ matches_postmaster() {
 }
 
 stop_postgres() {
-    local ctl status
+    local ctl status pg_out pg_ver
     matches_postmaster "$PGDATA" || return 0
     for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
-        /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-        /usr/local/opt/postgresql@16/bin/pg_ctl \
-        /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+        /opt/homebrew/opt/postgresql@17/bin/pg_ctl \
+        /usr/local/opt/postgresql@17/bin/pg_ctl \
+        /Applications/Postgres.app/Contents/Versions/17/bin/pg_ctl \
         "$(command -v pg_ctl || true)"; do
         if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+            pg_out="$("$ctl" --version 2>/dev/null)" || continue
+            pg_ver="$(printf '%s' "$pg_out" | grep -oE '[0-9]+(\.[0-9]+)+' | head -1 || true)"
+            [ "${pg_ver%%.*}" = "17" ] || continue
             matches_postmaster "$PGDATA" || return 0
             "$ctl" -D "$PGDATA" -m immediate stop || true
             [ -e "$PGDATA/postmaster.pid" ] || return 0
