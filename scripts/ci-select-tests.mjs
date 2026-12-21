@@ -15,6 +15,45 @@ export const authPaths = [
   /^src\/server\/portal-role/, // portal role resolution
   /^src\/server\/b017-/, // admission and entry permission inventories
   /^src\/server\/consent-gate/, // consent before data access
+  /^src\/server\/b041-session-context\.ts$/, // LINE session creation and binding
+  /^src\/server\/staff-entry-session\.ts$/, // staff getSession and admission redirect
+  /^src\/server\/b041-account-context\.ts$/, // account switch and session rotation
+  /^src\/server\/org-guard\.ts$/, // enforce the session organization
+  /^src\/server\/org-scope\.ts$/, // resolve organization and environment cookies
+  /^src\/server\/db\.ts$/, // project request session identity into RLS
+  /^src\/server\/perms\.ts$/, // role and path authorization
+  /^src\/server\/cron-auth\.ts$/, // authenticate scheduled requests
+  /^src\/server\/public-origin\.ts$/, // session cookie scope and options
+  /^src\/server\/sign-out\.ts$/, // expire authentication cookies
+  /^src\/server\/consent(-actions)?\.ts$/, // current consent validation and acceptance
+  /^src\/server\/partner-consent(-gate|-rules)?\.ts$/, // staff partner consent checks
+  /^src\/server\/(page-)?flag-gate\.ts$/, // consent and session checks before flag access
+  /^src\/server\/payee(-action-context|-consent)?\.ts$/, // payee session fallback and consent checks
+  /^src\/server\/tenant-account(-actions)?\.ts$/, // tenant session access and revocation
+  /^src\/server\/vendor-(accounts|notification-access|workbench)\.ts$/, // vendor account cookie admission
+  /^src\/server\/notification-preferences\.ts$/, // portal session and consent checks
+  /^src\/server\/signup(-actions|-admission|-gotrue|-v3)?\.ts$/, // signup identity, admission and session issuance
+  /^src\/server\/reset-limit\.ts$/, // password reset throttling
+  /^src\/server\/unit-qr-(cookie|signup)\.ts$/, // signup cookie and token validation
+  /^src\/server\/line\/oauth-[^/]*\.ts$/, // LINE OAuth authorization and exchange
+  /^src\/server\/line\/login-(link|routes|token)\.ts$/, // verify login claims and issue sessions
+  /^src\/server\/line\/(bootstrap|entry|portal|switch)\.ts$/, // bind LINE entry and portal choice to a session
+  /^src\/server\/line\/invite-handoff-route\.ts$/, // handoff browser and CSRF checks
+  /^src\/server\/line\/vendor-(entry|job-routes|match-routes|scope)\.ts$/, // vendor sign-in and job cookies
+  /^src\/server\/actions\.ts$/, // bind ID photo access to the signed-in session
+  /^src\/server\/line\/webhook\.ts$/, // authenticate LINE callbacks
+  /^src\/server\/esign\/(access|line-identity|line-routes)\.ts$/, // signer access and LINE identity checks
+  /^src\/app\/api\/auth\//, // authentication endpoints
+  /^src\/app\/api\/(account\/contexts?|env)\/route\.ts$/, // active account and environment selection
+  /^src\/app\/api\/line\/session\/route\.ts$/, // exchange LINE proof for a session
+  /^src\/app\/api\/line\/(login\/(start|callback)|reauth|bind|flows|identity|links(\/\[id\])?)\/route\.ts$/, // LINE login and account links
+  /^src\/app\/api\/line\/(portal|switch|entry|invites\/accept|handoff\/redeem)\/route\.ts$/, // LINE portal admission
+  /^src\/app\/api\/line\/vendor-job\/route\.ts$/, // vendor job cookie authorization
+  /^src\/app\/api\/vendor-account\/(address|issuer-type|stamp)\/route\.ts$/, // cookie and workbench admission
+  /^src\/app\/api\/id-documents\/photo\/route\.ts$/, // validate the photo token against the session
+  /^src\/app\/api\/demo\/reset\/route\.ts$/, // admin authorization and session cookie removal
+  /^src\/app\/api\/line\/webhook\/route\.ts$/, // signed LINE webhook entry
+  /^src\/app\/api\/esign\/line\/(start|callback)\/route\.ts$/, // signer reauthentication
 ];
 const code = /\.[cm]?[jt]sx?$/;
 const testFile = /\.test\.[^/]+$/;

@@ -49,6 +49,48 @@ test('full triggers and test-only exceptions', () => {
   }
 });
 
+test('session, cookie, consent and authorization guards escalate even with mapped tests', () => {
+  const guards = [
+    ...['session', 'staff-entry-session', 'auth', 'auth-actions', 'rls-drizzle', 'b017-admission',
+      'b041-session-context', 'b041-account-context', 'org-guard', 'org-scope', 'cron-auth', 'db', 'perms',
+      'portal-role', 'public-origin', 'sign-out', 'consent', 'consent-actions', 'consent-gate',
+      'partner-consent', 'partner-consent-gate', 'partner-consent-rules', 'flag-gate', 'page-flag-gate',
+      'payee', 'payee-action-context', 'payee-consent', 'tenant-account', 'tenant-account-actions',
+      'vendor-accounts', 'vendor-notification-access', 'vendor-workbench', 'notification-preferences',
+      'signup', 'signup-actions', 'signup-admission', 'signup-gotrue', 'signup-v3', 'reset-limit',
+      'unit-qr-cookie', 'unit-qr-signup', 'line/oauth-authorize', 'line/oauth-exchange', 'line/login-link',
+      'line/login-token', 'line/login-routes', 'line/bootstrap', 'line/entry', 'line/portal', 'line/switch',
+      'line/invite-handoff-route', 'line/vendor-entry', 'line/vendor-job-routes', 'line/vendor-match-routes',
+      'line/vendor-scope', 'line/webhook', 'actions',
+      'esign/line-identity', 'esign/line-routes', 'esign/access'].map(name => 'src/server/' + name + '.ts'),
+    ...['auth/enter', 'auth/sign-out', 'account/context', 'account/contexts', 'env', 'line/session',
+      'line/login/start', 'line/login/callback', 'line/reauth', 'line/bind', 'line/flows', 'line/identity',
+      'line/links', 'line/links/[id]', 'line/portal', 'line/switch', 'line/entry', 'line/invites/accept',
+      'line/handoff/redeem', 'line/webhook', 'line/vendor-job', 'esign/line/start', 'esign/line/callback',
+      'vendor-account/address', 'vendor-account/issuer-type', 'vendor-account/stamp', 'id-documents/photo',
+      'demo/reset']
+      .map(name => 'src/app/api/' + name + '/route.ts'),
+    'src/middleware.ts',
+  ];
+  const files = new Map(guards.map(file => [file, '']));
+  files.set('src/guard.test.ts', JSON.stringify(guards));
+  files.set('src/other.integration.test.ts', '');
+  for (const file of guards) {
+    assert.ok(existsSync(file), file);
+    const result = select(files, [file], '', false, []);
+    assert.deepEqual(result.reasons, ['permissions'], file);
+    assert.equal(result.escalate, true, file);
+    assert.deepEqual(result.rls, ['src/other.integration.test.ts'], file);
+  }
+  for (const file of ['src/server/line/oauth-new.ts', 'src/app/api/auth/nested/new.ts']) {
+    assert.equal(trigger(file), 'permissions', file);
+  }
+  for (const file of ['src/server/line/oauth-exchange.test.ts', 'src/app/api/auth/enter/route.test.ts',
+    'src/server/line/transport.ts', 'src/components/v3/signup/signup-shell.tsx']) {
+    assert.equal(trigger(file), undefined, file);
+  }
+});
+
 test('transitive imports, cycles, re-exports, alias, literal paths and changed tests', () => {
   const files = new Map(Object.entries({
     'tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',

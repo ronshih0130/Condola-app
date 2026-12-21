@@ -76,6 +76,9 @@ export async function report(run, list, read, pause) {
     throw Error('Missing or inconsistent coverage');
   }
   if (run.pull_requests?.length && !run.pull_requests.some(p => p.number === pr)) throw Error('Wrong PR');
+  // Another workflow on this SHA could publish a matching selection-* artifact
+  // and skew the counts. This is acceptable only while the summary is advisory
+  // and no merge decision consumes it.
   const name = `selection-${pr}-${base}-${run.head_sha}-${full}`;
   for (let attempt = 0; attempt < 5; attempt++) {
     const found = list('artifacts?name=' + name).find(a => a.name === name &&

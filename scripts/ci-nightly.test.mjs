@@ -49,3 +49,24 @@ test('shadow and comparison have read-only permissions and no gate dependencies'
   assert.deepEqual(compare.on.workflow_run.types, ['completed']);
   assert.equal(compare.jobs.compare.steps[0].with.ref, 'refs/heads/main');
 });
+
+test('full CI failure uploads have a five-minute timeout and remain optional', () => {
+  for (const name of ['ci', 'ci-shadow-linux']) {
+    const step = workflow(name).jobs.check.steps.find(s => s.with?.name?.startsWith('failures-'));
+    assert.equal(step['timeout-minutes'], 5, name);
+    assert.equal(step['continue-on-error'], true, name);
+  }
+});
+
+test('selection shadow uses the existing pinned actions and omits PR edits', () => {
+  const shadow = workflow('ci-select-shadow');
+  assert.deepEqual(shadow.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled']);
+  const pins = ['ci-shadow', 'pg17-synthetic-rehearsal'].flatMap(name =>
+    Object.values(workflow(name).jobs).flatMap(job => job.steps.map(step => step.uses)));
+  const actions = shadow.jobs.selection.steps.map(step => step.uses).filter(Boolean);
+  assert.equal(actions.length, 3);
+  for (const action of actions) {
+    assert.match(action, /^actions\/[a-z-]+@[a-f0-9]{40}$/);
+    assert.ok(pins.includes(action), action);
+  }
+});

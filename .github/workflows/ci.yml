@@ -145,6 +145,7 @@ jobs:
           fi
           npm run test:e2e
       - uses: actions/upload-artifact@v4
+        timeout-minutes: 5
         if: always() && github.event_name == 'pull_request'
         continue-on-error: true
         with:

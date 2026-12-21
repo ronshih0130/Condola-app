@@ -165,7 +165,7 @@ function summarize(commands, codes, log) {
 export function runRls(commands, spawn = spawnSync, { keepGoing = false, log = console.error } = {}) {
   const codes = [];
   for (const [i, [executable, ...args]] of commands.entries()) {
-    log(`# test-lists segment ${i + 1}/${commands.length}`);
+    if (keepGoing) log(`# test-lists segment ${i + 1}/${commands.length}`);
     const result = spawn(executable, args, { stdio: 'inherit' });
     if (!keepGoing) {
       // Match the legacy && chain's first-failure exit status.
@@ -185,7 +185,7 @@ export async function runUnit(commands, { keepGoing = false, run = runChunk, log
   const { code, results } = await runAll(argv, {
     log,
     run(command, options) {
-      log(`# test-lists segment ${++started}/${commands.length}`);
+      if (keepGoing) log(`# test-lists segment ${++started}/${commands.length}`);
       return run(command, options);
     },
   });

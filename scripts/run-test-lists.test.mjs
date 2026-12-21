@@ -56,7 +56,7 @@ test('default RLS stops at the first failing segment and keeps its status', t =>
   const result = runRls(commands, (command, args) => {
     calls.push([command, ...args]);
     return { status: calls.length === 2 ? 17 : 0, signal: null };
-  });
+  }, { log: line => assert.fail('unexpected default output ' + line) });
   assert.deepEqual(calls, commands.slice(0, 2));
   assert.deepEqual(result, { status: 17, signal: null });
 });
@@ -77,7 +77,7 @@ test('unit keeps its default aggregate exit and returns the first failed chunk s
     });
     assert.deepEqual(calls, commands);
     assert.equal(status, keepGoing ? 124 : 1);
-    assert.equal(lines.filter(line => line.startsWith('# test-lists segment ')).length, 5);
+    assert.equal(lines.filter(line => line.startsWith('# test-lists segment ')).length, keepGoing ? 5 : 0);
     if (keepGoing) {
       assert.deepEqual(lines.slice(-3), [
         '# test-lists summary: total=5 run=5 failed=2',

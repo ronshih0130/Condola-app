@@ -1,7 +1,7 @@
 name: CI selection shadow
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -12,12 +12,12 @@ jobs:
     timeout-minutes: 10
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
       - run: npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1
@@ -27,7 +27,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') && 'full-ci' || '' }}
         run: node scripts/ci-select-tests.mjs "$BASE" "$HEAD" "$LABEL" > "$RUNNER_TEMP/selection.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: selection-${{ github.event.number }}-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}-${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           path: ${{ runner.temp }}/selection.json
