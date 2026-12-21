@@ -1,0 +1,14 @@
+/* MGT-179 物件頁「新增房間」 (room-1214 frame 6). Layout only; the dialog reuses invite-card.css and the fields the kit.
+   GS-04: a centred dialog on desktop, a bottom sheet on the phone. */
+html[data-brand="v2"][data-brand-v3] .mgt179-card-head { display:flex; align-items:center; gap:8px; padding:16px 16px 0; }
+html[data-brand="v2"][data-brand-v3] .mgt179-card-head > h2 { margin:0; }
+html[data-brand="v2"][data-brand-v3] .mgt179-add { margin-inline-start:auto; min-height:44px; padding:0 8px; border:0; background:transparent; color:var(--c-primary); font:inherit; font-weight:600; text-decoration:underline; text-underline-offset:.22em; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .mgt179-dialog { width:min(480px,calc(100% - 32px)); }
+html[data-brand="v2"][data-brand-v3] .mgt179-fields { display:grid; gap:16px; margin:0 0 16px; padding:0; border:0; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .mgt179-fix { margin:0 0 12px; color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .mgt179-failed { display:grid; gap:8px; justify-items:start; margin:0 0 12px; }
+html[data-brand="v2"][data-brand-v3] .mgt179-failed p { margin:0; color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .mgt179-actions { justify-content:flex-start; align-items:center; }
+@media (max-width:50em) {
+  html[data-brand="v2"][data-brand-v3] .mgt179-dialog { width:100%; max-width:100%; margin:auto 0 0; border-radius:var(--r-lg) var(--r-lg) 0 0; max-height:90dvh; }
+}

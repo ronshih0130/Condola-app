@@ -11,7 +11,11 @@ import { moneyLabel } from "../../../../server/format";
 import type { RoomInviteRow } from "../../../../server/room-invite";
 import type { MoneyMonthRowStatus } from "../../../../server/b3-money-month";
 import { ManagerStatusTag } from "../status-tag";
+import { EmptyState } from "../../../empty-state";
 import { RoomInvitePanel } from "./room-invite-panel";
+import { Mgt179AddRoomEntry } from "./room-new";
+import { mgt179Copy } from "../../../../i18n/lanes/brand-v3-mgt179";
+import { mgt179OpenUnits, type Mgt179AddRoom } from "../../../../server/mgt179-room-new-rules";
 
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
@@ -20,7 +24,8 @@ export type Mgt172Room = {
   endDate?: string | null;
   rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
 };
-export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string };
+export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string;
+  /** MGT-179-AC1: R41 only, for admin/manager on a property with a 分房 戶. */ addRoom?: Mgt179AddRoom };
 
 export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:Mgt172Rooms;locale:Locale;groups?:Record<string,{id:string;label:string}>;
   /** MGT-178-AC2: the room page shows its own row with no card heading. */ heading?:boolean;
@@ -28,14 +33,17 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
   const c=mgt172Copy(locale), t=makeT(locale), m=moneyPageCopy(locale), p=propertyCopy(locale);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   return <div className="v3-property-card mgt172-rooms" data-testid="mgt172-room-rows">
-    {heading && <h2>{t("i_room")}</h2>}
+    {heading && (data.addRoom && mgt179OpenUnits(data.addRoom.units).length > 0 ? <div className="mgt179-card-head"><h2>{t("i_room")}</h2>
+      <Mgt179AddRoomEntry data={data.addRoom} locale={locale} onCreated={label => setToast({id: Date.now(), text: mgt179Copy.created.replace("{房間}", () => label)})}/>
+    </div> : <h2>{t("i_room")}</h2>)}
     <ToastRegion toast={toast} onDone={()=>setToast(null)} />
-    <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
+    {!data.rows.length && <EmptyState id="UNIT" locale={locale} compact />}
+    {data.rows.length > 0 && <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
       <span>{t("i_room")}</span><span>{p.status}</span><span>{t("s_74f19b0")}</span>
       {data.money && <><span className="mgt172-rent">{t("i_rent_label")}</span><span className="mgt172-month-status">{c.rentMonth.replace("{month}",data.month ?? "—")}</span></>}
       {/* Frame prop-0: the two fixed places are unlabelled (MGT-173-AC2). */}
       {data.manage && <><span/><span/></>}
-    </div>
+    </div>}
     {data.rows.map((row,index)=>{
       const {status,canonical}=mgt172RoomStatus(row,locale);
       const bill=row.rent?.status;
