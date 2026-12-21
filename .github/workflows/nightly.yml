@@ -1,0 +1,67 @@
+name: Nightly
+on:
+  schedule:
+    - cron: '0 10 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    if: github.ref == 'refs/heads/main'
+    name: nightly (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, rls-1, rls-2, rls-3, rls-4, rls-5, rls-6, e2e, perf-lock]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Prepare test tools
+        run: |
+          exec >/dev/null 2>&1
+          npm ci
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client poppler-utils
+          npx playwright install --with-deps chromium
+      - run: node scripts/ci-nightly.mjs "${{ matrix.suite }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: nightly-${{ matrix.suite }}.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    needs: tests
+    if: always() && github.ref == 'refs/heads/main' && needs.tests.result == 'failure'
+    concurrency: nightly-red-issue
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - run: mkdir -p .nightly
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: nightly-*-${{ github.run_attempt }}
+          path: .nightly
+          merge-multiple: true
+      - run: node scripts/ci-nightly.mjs notify
+        env:
+          GH_TOKEN: ${{ github.token }}

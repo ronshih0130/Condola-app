@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'no
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { runAll, SEPARATOR } from './test-chunks.mjs';
+import { runAll, runChunk, SEPARATOR, splitCommand } from './test-chunks.mjs';
 
 const repo = new URL('../', import.meta.url);
 const testPattern = /^(?:src|scripts)\/[\w./\[\]-]+\.test\.(?:tsx?|mjs)$/;
@@ -150,29 +150,71 @@ export function rlsCommands(suite, lists = loadTestLists()) {
   return [...commands(lists.before), ['npm', 'run', 'test:rls:b021-base'], ...commands(lists.after)];
 }
 
-export function runRls(commands, spawn = spawnSync) {
-  // Match the legacy && chain's first-failure exit status.
-  for (const [executable, ...args] of commands) {
-    const result = spawn(executable, args, { stdio: 'inherit' });
-    if (result.error) throw result.error;
-    if (result.signal || result.status !== 0) return { status: result.status ?? 1, signal: result.signal };
+function summarize(commands, codes, log) {
+  const failures = [];
+  for (const [i, code] of codes.entries()) {
+    if (!code) continue;
+    const { prefix, files } = splitCommand(commands[i]);
+    failures.push(`# segment ${i + 1}/${commands.length} exit=${code} command=${prefix.join(' ')}\n# files: ${files.join(' ')}`);
   }
-  return { status: 0, signal: null };
+  log(`# test-lists summary: total=${commands.length} run=${codes.length} failed=${failures.length}`);
+  for (const failure of failures) log(failure);
+  return codes.find(code => code !== 0) ?? 0;
+}
+
+export function runRls(commands, spawn = spawnSync, { keepGoing = false, log = console.error } = {}) {
+  const codes = [];
+  for (const [i, [executable, ...args]] of commands.entries()) {
+    if (keepGoing) log(`# test-lists segment ${i + 1}/${commands.length}`);
+    const result = spawn(executable, args, { stdio: 'inherit' });
+    if (!keepGoing) {
+      // Match the legacy && chain's first-failure exit status.
+      if (result.error) throw result.error;
+      if (result.signal || result.status !== 0) return { status: result.status ?? 1, signal: result.signal };
+    } else {
+      if (result.error) log(`# test-lists: ${result.error.message}`);
+      codes.push(result.error ? 2 : result.status ?? 1);
+    }
+  }
+  return { status: keepGoing ? summarize(commands, codes, log) : 0, signal: null };
+}
+
+export async function runUnit(commands, { keepGoing = false, run = runChunk, log = console.error } = {}) {
+  const argv = commands.flatMap((command, i) => i ? [SEPARATOR, ...command] : command);
+  let started = 0;
+  const { code, results } = await runAll(argv, {
+    log,
+    run(command, options) {
+      if (keepGoing) log(`# test-lists segment ${++started}/${commands.length}`);
+      return run(command, options);
+    },
+  });
+  if (!keepGoing) return code;
+  // runAll already continues through failures, but normally collapses them to 1.
+  const firstFailure = summarize(commands, results.map(result => result.code), log);
+  return code === 130 || code === 143 ? code : firstFailure || code;
 }
 
 async function main() {
   const [suite, ...args] = process.argv.slice(2);
-  if (args.length && !(args.length === 1 && args[0] === '--list')) throw new Error('Usage: run-test-lists.mjs unit|rls|rls:b021-base [--list]');
+  if (args.length > 1 || (args.length && !['--list', '--keep-going'].includes(args[0]))) {
+    throw new Error('Usage: run-test-lists.mjs unit|rls|rls:b021-base [--list|--keep-going]');
+  }
   const batches = listSuite(suite);
   if (args[0] === '--list') {
     console.log(JSON.stringify(batches, null, 2));
     return;
   }
+  const keepGoing = args[0] === '--keep-going';
+  // Expand b021-base in keep-going mode so its nested fail-fast command cannot skip tests.
+  const commands = suite === 'unit' || keepGoing
+    ? batches.map(({ prefix, files }) => [...prefix, ...files])
+    : rlsCommands(suite);
   if (suite === 'unit') {
-    process.exitCode = (await runAll(batches.flatMap((batch, i) => [...(i ? [SEPARATOR] : []), ...batch.prefix, ...batch.files]))).code;
+    process.exitCode = await runUnit(commands, { keepGoing });
     return;
   }
-  const result = runRls(rlsCommands(suite));
+  const result = runRls(commands, spawnSync, { keepGoing });
   if (result.signal) process.kill(process.pid, result.signal);
   else process.exitCode = result.status;
 }
