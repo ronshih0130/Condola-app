@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
-import { ownerHistory, ownerPending, repairApprovalsEnabled } from "./repair-approval";
+import { approvalActorAdmitted, ownerHistory, ownerPending, repairApprovalsEnabled } from "./repair-approval";
 import { approvalAmount } from "./repair-approval-rules";
 import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
@@ -19,6 +19,9 @@ export async function ownerHomeEstimates(input: Session): Promise<OwnerHomeState
   const session = await guardEffectiveSession(input, null);
   try {
     if (!(await repairApprovalsEnabled(session.orgId))) return { status: "ready", rows: [] };
+    // Design self-test 12/21 #5: an owner with no current property (newly invited, or every authority ended)
+    // has nothing pending. Any other gateway refusal still shows the load failure.
+    if (!(await approvalActorAdmitted(session))) return { status: "ready", rows: [] };
     const pending = await ownerPending(session, { homeDetails: true });
     const rows = await Promise.all(pending.map(async row => {
       if (typeof row.property_name !== "string" || typeof row.item !== "string") throw new Error("Estimate details unavailable");

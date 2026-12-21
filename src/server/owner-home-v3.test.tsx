@@ -390,6 +390,7 @@ test("OQ-055 / O-EST: ON redirects list and pending detail; decided and unknown 
 
 test("O-HOME / OWN-26-AC9: reader admission, emergency completeness, errors and exact scaled money", async () => {
   let enabled = false; let fail = false; let hasEmergency = false; let history = false; let pendingCalls = 0; let guarded = 0;
+  let admitted: boolean | "fail" = true;
   const reader = compile(source("src/server/owner-home-v3.ts"), {
     // B-017: the effective-session guard runs (with no permission key, as on owner pages) before any read.
     "./b017-custom-role-governance": { guardEffectiveSession: async (session: unknown, key: unknown) => { assert.equal(key, null); guarded++; return session; } },
@@ -398,6 +399,7 @@ test("O-HOME / OWN-26-AC9: reader admission, emergency completeness, errors and 
       ownerPending: async (_session: unknown, options: unknown) => { pendingCalls++; assert.deepEqual(options, { homeDetails: true }); if (fail) throw new Error("unavailable");
         return [{ ticket_id: row.ticketId, version_id: row.versionId, version_no: "2", property_name: row.property, item: row.item, vendor_name: row.vendor, amount_minor: "520000", currency: "TWD", minor_unit: 2, work_scope: row.scope, has_emergency: hasEmergency }]; },
       ownerHistory: async () => history ? [{ version_id: row.versionId, emergency_category: "water" }] : [],
+      approvalActorAdmitted: async () => { if (admitted === "fail") throw new Error("unavailable"); return admitted; },
     }, "./repair-approval-rules": rules, "./sandbox-data": { displaySampleName: (name: string) => name },
   });
   const read = reader.ownerHomeEstimates as (session: unknown) => Promise<OwnerHomeState>;
@@ -407,6 +409,11 @@ test("O-HOME / OWN-26-AC9: reader admission, emergency completeness, errors and 
   fail = true; assert.deepEqual(await read(actor), { status: "error" }); fail = false;
   hasEmergency = true; assert.deepEqual(await read(actor), { status: "error" }); history = true;
   assert.equal((await read(actor)).status, "ready");
+  // Design self-test 12/21 #5: an owner with no current property has nothing pending, never a load failure;
+  // the gateway is not called. A failed admission read still fails closed.
+  const calls = pendingCalls; admitted = false;
+  assert.deepEqual(await read(actor), { status: "ready", rows: [] }); assert.equal(pendingCalls, calls);
+  admitted = "fail"; assert.deepEqual(await read(actor), { status: "error" }); assert.equal(pendingCalls, calls); admitted = true;
   const amount = reader.ownerEstimateAmount as (amount: string, currency: string, scale: number) => string;
   assert.equal(amount("900719925474099312", "USD", 2), "USD 9,007,199,254,740,993.12");
   assert.equal(amount("5200", "TWD", 0), "NT$5,200");
