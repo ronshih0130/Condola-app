@@ -1,3 +1,4 @@
+import { contactNotificationCopy } from "../../../../i18n/lanes/notification-center";
 import React from "react";
 import { randomUUID } from "node:crypto";
 import { taipeiDate } from "../../../../lib/b071-renewal-ui";
@@ -21,6 +22,7 @@ import { displaySampleName } from "../../../../server/sandbox-data";
 import type { OverviewReach, TenantOverview } from "../../../../server/b3-tenant-one";
 import { statusKey } from "../../../ui";
 import { ManagerStatusTag } from "../../m/status-tag";
+import { ReminderEvidenceLines, type ReminderEvidence } from "./reminder-evidence";
 import { tenantOneLead, TenantOneView } from "./tenant-one";
 
 type Section = keyof OverviewReach;
@@ -62,7 +64,7 @@ export function TenantOverviewLoading({ reach }: { reach: Readonly<OverviewReach
     </Grid>
   </section>;
 }
-export function TenantOverviewView({ data, id }: { data: TenantOverview; id: string }) {
+export function TenantOverviewView({ data, id, reminderEvidence = [] }: { data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
   if (data.state !== "ready") return <TenantOneView data={data} locale="zh-TW" id={id} />;
   const { lease, payments, repairs, messages } = data;
   const leases = lease?.state === "ready" ? lease.leases : [];
@@ -99,6 +101,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
           <div><dt>{contact.line}</dt><dd>{data.contact.lineLinked ? contact.joined : contact.notJoined}</dd></div>
           <div><dt>{tenantOneCopy("zh-TW").email}</dt><dd>{data.contact.email || c.absent}</dd></div>
         </dl>
+        {data.contact.notificationOff && <p>{contactNotificationCopy["zh-TW"].off}</p>}
         {data.contact.phoneHistory && <Action href={phoneHistoryHref(data.id)}>{phoneHistoryCopy("zh-TW").entry}</Action>}
       </OverviewCard>}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>
@@ -135,6 +138,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
                 {month.status !== "stopped" && month.status !== "paid" && BigInt(month.remainingMinor) > BigInt(0) &&
                   <span className="num">{c.remaining.replace("{amount}", moneyLabel(month.remainingMinor, month.currency, "zh-TW"))}</span>}
               </span>
+              <ReminderEvidenceLines month={month} evidence={reminderEvidence} />
             </li>;
           })}</ul>}
       </OverviewCard>}

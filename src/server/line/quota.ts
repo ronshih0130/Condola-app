@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { handoffTransaction } from "./handoff-policy";
 import { readLineConfig, type LineEnv } from "./config";
-import type { LineMessage, LineTransport, PushOutcome } from "./transport";
+import type { LineMessage, LineTransport, PushOutcome, PushPreparation, PushRequest } from "./transport";
 import { providerUserHash } from "./webhook";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 
 export type LinePush = {
   entry?: { liffId: string | null; mode: LiffMode };
@@ -13,13 +14,14 @@ export type LinePush = {
   // Transient trusted service input. Never persisted in new tables or log output.
   to: string; identityPepper: string; messages: readonly LineMessage[];
 };
-type Context = { recipient_contact_id: string; link_id: string | null; line_provider_id: string;
+type Context = { event_kind: string | null; recipient_contact_id: string; link_id: string | null; line_provider_id: string;
   provider_user_hash: string | null; eligible: boolean; fallback_ready: boolean; enabled: boolean };
 type Reservation = { period_month: string; status: "reserved" | "dispatching" | "unknown" | "settled" | "released" | "expired" | "line_budget" | "fallback"; pushed_count: number; reserved_count: number };
 async function context(c: Client, req: LinePush): Promise<Context | undefined> {
   // Slice-2 links own their persona; identity.persona only describes the first binding.
   // Preserve slice-1 eligibility for legacy links without a link persona.
-  return (await c.query<Context>(`SELECT n.recipient_contact_id,ch.line_provider_id,l.id AS link_id,i.provider_user_hash,app.b028_delivery_enabled(n.org_id) AS fallback_ready,
+  return (await c.query<Context>(`SELECT CASE WHEN n.event_type='b038_repair' THEN n.payload->>'kind' ELSE n.event_type END AS event_kind,
+    n.recipient_contact_id,ch.line_provider_id,l.id AS link_id,i.provider_user_hash,app.b028_delivery_enabled(n.org_id) AS fallback_ready,
     app.b033_push_enabled(n.org_id) AS enabled,
     (app.b033_push_enabled(n.org_id) IS TRUE AND ch.id=app.b033_selected_channel(n.org_id)
       AND ch.is_active AND ch.tenant_config_verified_at IS NOT NULL
@@ -58,19 +60,40 @@ export const LINE_TRANSPORT_TIMEOUT_MS = 10_000;
 export async function expireLinePushes(orgId: string, env: LineEnv = process.env) {
   if (!readLineConfig(env).platformEnabled) return 0;
   const svc = handoffTransaction(env);
-  return svc(null, async c => (await c.query<{ expired: number }>(
-    "SELECT app.b033_push_expire($1) AS expired", [orgId])).rows[0].expired);
+  // Commit the bounded suppression batch before the independent expiry pass.
+  // A slow expiry query cannot roll back completed suppressions.
+  await svc(null, c => suppressFirstReleaseLineExpiry(c, orgId));
+  return svc(null, async c => {
+    await bindFirstReleaseLinePolicy(c);
+    return (await c.query<{ expired: number }>("SELECT app.b033_push_expire($1) AS expired", [orgId])).rows[0].expired;
+  });
 }
-async function boundedPush(transport: Pick<LineTransport, "push">, req: LinePush, timeoutMs: number): Promise<PushOutcome> {
+type PreparedPush = Extract<PushPreparation, { status: "ready" }>;
+type PushTarget = Pick<LinePush, "channelId" | "to" | "messages" | "claimId" | "persona">;
+async function boundedPush(transport: Pick<LineTransport, "push">, req: PushTarget, timeoutMs: number,
+  eventKind: string | null, lane: "shared" | "opr", prepared?: PreparedPush): Promise<PushOutcome | { status: "suppressed" }> {
+  if (!isFirstReleaseLineEvent(eventKind, req.persona, lane)) return { status: "suppressed" };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      transport.push({ channelId: req.channelId, to: req.to, messages: req.messages,
+      prepared ? prepared.submit() : transport.push({ channelId: req.channelId, to: req.to, messages: req.messages,
         headers: { "X-Line-Retry-Key": req.claimId } }),
       new Promise<PushOutcome>(resolve => { timer = setTimeout(() => resolve({ status: "timeout" }), timeoutMs); }),
     ]);
   } catch { return { status: "timeout" }; }
   finally { if (timer) clearTimeout(timer); }
+}
+/** Preflight only. The persisted stage and the final submit must each pass F14 again. */
+export function ownerReceiptRequestAllowed(): boolean {
+  return isFirstReleaseLineEvent("owner_receipt_confirmation_requested", "owner", "opr");
+}
+
+/** OPR owns its private quota hold and has no B-033 notification or fallback.
+ * Both prepared and captured requests still pass the same final F14 check. */
+export function submitOwnerReminderPush(transport: Pick<LineTransport, "push">, request: PushRequest,
+  eventKind: string | null, prepared?: PreparedPush) {
+  return boundedPush(transport, { ...request, persona: "owner", claimId: request.headers["X-Line-Retry-Key"] },
+    LINE_TRANSPORT_TIMEOUT_MS, eventKind, "opr", prepared);
 }
 /** Business caller authorizes notification scope. There are no legacy producer callers in slice 1. */
 /** B-039: business re-authorization inside the dispatcher's decision transaction (after replay checks,
@@ -95,6 +118,7 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
   let reservation: Reservation | undefined;
   // Set when the business re-authorization itself throws; such a failure must never fall back to Email.
   let authorizeFailed = false;
+  let eventAllowed = false;
   let state: string | undefined;
   let fallbackResult: Awaited<ReturnType<typeof fallback>> | undefined;
   async function fallback(c: Client, why: string, dispatchOwner: string | null = null) {
@@ -109,6 +133,12 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
       if (!ctx) throw new Error("Notification unavailable");
       if (!ctx.fallback_ready) { state = "fallback_unavailable"; return; }
       if (!config.platformEnabled || !ctx.enabled) { state = "disabled"; return; }
+      // Use the persisted event, never an event label supplied by a transport caller.
+      eventAllowed = isFirstReleaseLineEvent(ctx.event_kind, req.persona);
+      if (!eventAllowed) {
+        await suppressFirstReleaseLineClaim(c, req.orgId, req.claimId, req.notificationId);
+        state = "suppressed"; return;
+      }
       // Serialize the decision before inspecting health. Settled/fallback claims never
       // change channel on replay, even when configuration or identity later changes.
       await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,33))", [req.claimId]);
@@ -121,6 +151,15 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
       if (terminal || prior?.status === "released") { fallbackResult = await fallback(c, "line_failed"); return; }
       if (prior?.status === "settled") { state = "settled"; return; }
       if (prior?.status === "expired") { fallbackResult = await fallback(c, "line_unknown_possible_duplicate"); return; }
+      // PLT-55-AC8/11: a denied preference is terminal, not LINE unavailability.
+      authorizeFailed = true;
+      const allowed = (await c.query<{ allowed: boolean }>(
+        "SELECT app.b120_notification_allowed($1,$2) AS allowed", [req.orgId, req.notificationId])).rows[0]?.allowed === true;
+      if (!allowed) {
+        fallbackResult = await fallback(c, "suppressed_by_preference");
+        return;
+      }
+      authorizeFailed = false;
       // PLT-34-AC4: do not send a URL built for a different rollout/channel snapshot.
       // Keep terminal replay semantics above; a fresh/midflight mode change defers without writes.
       if (req.entry && ctx.eligible) {
@@ -174,13 +213,14 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
     // Counter failures may fall back only after a new transaction rechecks flags and
     // durable claim ownership. Failed/uncertain authorization never permits writes.
     state = undefined; fallbackResult = undefined;
-    if (authorizeFailed) return { status: "unknown" };
     if (!config.platformEnabled) return { status: "skipped", reason: "line_guard" };
+    if (authorizeFailed || !eventAllowed) return { status: "unknown" };
     try { return await svc(null, c => fallback(c, "line_guard")); }
     catch { return { status: "unknown" }; }
   }
   if (fallbackResult) return fallbackResult;
   if (state === "disabled") return { status: "skipped", reason: "line_guard" };
+  if (state === "suppressed") return { status: "suppressed" as const, reason: FIRST_RELEASE_LINE_DENIED };
   if (state === "superseded") return { status: "superseded" };
   if (state === "deferred") return { status: "deferred" };
   if (state === "fallback_unavailable") return { status: "fallback_unavailable" };
@@ -195,7 +235,11 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
   const requestedTimeout = options.timeoutMs ?? LINE_TRANSPORT_TIMEOUT_MS;
   const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
     ? Math.min(requestedTimeout, LINE_TRANSPORT_TIMEOUT_MS) : LINE_TRANSPORT_TIMEOUT_MS;
-  const outcome = await boundedPush(transport, req, timeoutMs);
+  const outcome = await boundedPush(transport, req, timeoutMs, target.event_kind, "shared");
+  if (outcome.status === "suppressed") {
+    await svc(null, c => suppressFirstReleaseLineClaim(c, req.orgId, req.claimId, req.notificationId));
+    return { status: "suppressed" as const, reason: FIRST_RELEASE_LINE_DENIED };
+  }
   if (outcome.status === "accepted" || outcome.status === "duplicateAccepted") {
     const settled = await svc(null, async c => {
       const done = (await c.query<{ done: boolean }>("SELECT app.b033_push_settle($1,$2) AS done", [req.claimId, owner])).rows[0].done;

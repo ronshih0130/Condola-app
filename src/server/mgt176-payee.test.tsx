@@ -28,6 +28,17 @@ const staff=(over:Partial<M176StaffView>={}):M176StaffView=>({status:"ok",name:"
 const staffHtml=(view:M176StaffView,kind:"owner"|"property"="owner")=>render(<StaffPayeeSettings view={view} kind={kind} target="fixture" locale="zh-TW"/>);
 const portal=(over:Partial<M176PortalView>={}):M176PortalView=>({status:"ok",accounts:[a],rows:[{id:"p",name:"甲物件",accountId:"a",version:1}],logs:[],ownerId:"o1",country:"TW",...over});
 
+test("F21 / MGT-176 staff and owner displays use only the projected suffix", () => {
+  for (const [suffix, shown] of [["03", "03"], ["123456", "—"]]) {
+    const account = {...a, account_last5: suffix, account_number: "1234567003"};
+    const staffView = staffHtml(staff({accounts: [account], previous: account}));
+    const ownerView = render(<OwnerPayeePage view={portal({accounts: [account]})} locale="zh-TW"/>);
+    assert.ok(staffView.includes("帳號末碼 " + shown));
+    assert.ok(ownerView.includes("末碼 " + shown));
+    assert.doesNotMatch(staffView + ownerView, /末五碼|123456/);
+  }
+});
+
 test("MGT-176 AC1/AC5/AC8: current lease account drives B-010 proxy attribution, with no per-period storage",()=>{
  const s=sql();
  assert.match(s,/UPDATE public.leases SET payee_bank_account_id=CASE WHEN affected.mode='owner'/);
@@ -63,9 +74,9 @@ test("MGT-176 AC3/AC7: co-owned chooser includes every co-owner and read-only ro
  assert.equal(coownedMissing,"共有物件的匯款帳戶尚未設定");
 });
 test("MGT-176 AC9/AC10: owner portal has account picker and log but no confirm surface",()=>{
- const line="屋主甲屋主於 2026-12-08 21:40 修改了匯款帳戶（末五碼 54321 → 20087）";
+ const line="屋主甲屋主於 2026-12-08 21:40 修改了匯款帳戶（末碼 54321 → 20087）";
  const html=render(<OwnerPayeePage view={portal({logs:[{line,staff:false}]})} locale="zh-TW"/>);
- for(const text of ["租金匯到哪裡","我的帳戶","修改紀錄","甲物件","末五碼 54321","新增帳戶","修改",line]) assert.ok(html.includes(text),text);
+ for(const text of ["租金匯到哪裡","我的帳戶","修改紀錄","甲物件","末碼 54321","新增帳戶","修改",line]) assert.ok(html.includes(text),text);
  assert.doesNotMatch(html,/等待確認|確認已繳款|匯到公司帳戶|乙屋主|管理方修改了你的匯款帳戶|下一期起/);
  const coownerHtml=render(<OwnerPayeePage view={portal({rows:[]})} locale="zh-TW"/>);
  assert.doesNotMatch(coownerHtml,/甲物件|確認已繳款|>修改<\/button>/);
@@ -74,7 +85,7 @@ test("MGT-176 AC9/AC10: owner portal has account picker and log but no confirm s
  assert.ok(!ownerNavigationV3(user("owner",null),[],[],"disabled").more.some(e=>e.href==="/o/payee"));
 });
 test("MGT-176 AC10: exact confirmation copy, immutable log and in-app-only notice",()=>{
- const line="管理員甲於 2026-12-08 21:40 修改了匯款帳戶（末五碼 54321 → 20087）";
+ const line="管理員甲於 2026-12-08 21:40 修改了匯款帳戶（末碼 54321 → 20087）";
  const html=staffHtml(staff({latest:line}));
  assert.match(html,/修改屋主的匯款帳戶/); assert.match(html,/這是屋主自己的帳戶設定。修改會留下紀錄，並通知屋主。/);assert.match(html,/確認修改/);assert.ok(html.includes(line));
  assert.equal(entryText("zh-TW",{key:"k",who:"甲",item:"",when:"",reason:"",plain:null,legacy:null,event:{kind:"m176_payee_change",line}}),line);

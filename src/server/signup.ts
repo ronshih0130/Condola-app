@@ -705,6 +705,8 @@ export async function createFirm(input: {
 }) {
   if (input.entryCheck !== SIGNUP_ENTRY_CHECKED && await brandV3SignupEnabled() !== (input.v3 === true)) return { ok: false as const, error: "required" as const };
   if (input.v3 && input.kind !== "firm") return { ok: false as const, error: "required" as const };
+  const contactName = input.contactName.trim();
+  if (contactName.length > 200) return { ok: false as const, error: "contactName" as const };
   const gate = await passConsentGate(input.userId, "reconsent", input.consent === true, input.consentRepo);
   if (!gate.ok) return { ok: false as const, error: "consent" as const };
   if (!input.v3 && input.entryCheck !== SIGNUP_ENTRY_CHECKED && await signupCohort(input.userId)) return { ok: false as const, error: "required" as const };
@@ -716,7 +718,6 @@ export async function createFirm(input: {
     return { ok: false as const, error: "consent" as const };
   }
   const kind = input.kind === "firm" || input.kind === "self" ? input.kind : null;
-  const contactName = input.contactName.trim();
   if (!kind || !contactName) return { ok: false as const, error: "required" as const };
   const firmName = firmDisplayName(kind, input.name, input.email);
   if (!firmName) return { ok: false as const, error: "required" as const };

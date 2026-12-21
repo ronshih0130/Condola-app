@@ -199,7 +199,8 @@ test("PLT-55-AC1: record one vendor result and one bell; replay and vendor decli
     const context = (await db.query("SELECT app.b120_context($1,$2,false) context", [ORG_ID, recipient])).rows[0].context;
     assert.equal(context.kind, KIND);
     assert.equal(context.company, expected.company);
-    assert.deepEqual(context.vars, { date: expected.date, case: expected.title });
+    assert.deepEqual(context.vars, { date: expected.date, repair_category: (await db.query(
+      "SELECT category FROM public.maintenance_tickets WHERE org_id=$1 AND id=$2", [ORG_ID, f.ticket])).rows[0].category });
     assert.equal(context.destination, "/v/" + f.token);
     assert.equal(context.channelId, null);
     assert.equal(context.linkId, null);

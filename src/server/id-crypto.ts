@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { acceptIdJpeg, acceptIdPng, jpegHasWatermarkMark, maxJpegBase64Chars, sniffIdImage, stripJpegMetadata } from "@/lib/jpeg-size";
+import { ID_NOTICE_SHA256, fullNoticeSha256Subtle, uploadPageSha256Subtle, type IdNoticeAcceptance, type NoticeVars } from "@/lib/id-notice";
 import { productionLikeEnv } from "./demo";
 import { configuredIdKey, DEMO_KEY_MATERIAL, type IdKeyName } from "./id-keys";
 
@@ -148,6 +149,25 @@ type PhotoToken = { d: string; s: string; u: string; e: number };
 
 function signSecret() {
   return key32("ID_DOC_SIGNING_SECRET");
+}
+
+type IdNoticeScope = { userId: string; orgId: string; contactId: string; leaseId: string };
+
+/** Bind the exact rendered wording to this tenant and lease using the existing ID signing key. */
+export async function createIdNoticeAcceptance(scope: IdNoticeScope, vars: NoticeVars): Promise<IdNoticeAcceptance> {
+  const [fullTextSha, uploadTextSha] = await Promise.all([fullNoticeSha256Subtle(vars), uploadPageSha256Subtle(vars)]);
+  const noticeSha = ID_NOTICE_SHA256;
+  const message = JSON.stringify(["id-notice-v1", scope.userId, scope.orgId, scope.contactId, scope.leaseId,
+    vars.fullNoticeUrl, noticeSha, fullTextSha, uploadTextSha]);
+  const noticeBinding = createHmac("sha256", signSecret()).update(message).digest("hex");
+  return { noticeSha, fullTextSha, uploadTextSha, noticeBinding };
+}
+
+export function matchesIdNoticeAcceptance(rendered: IdNoticeAcceptance, submitted: IdNoticeAcceptance) {
+  if (submitted.noticeSha !== rendered.noticeSha || submitted.fullTextSha !== rendered.fullTextSha ||
+      submitted.uploadTextSha !== rendered.uploadTextSha || typeof submitted.noticeBinding !== "string" ||
+      !/^[0-9a-f]{64}$/.test(submitted.noticeBinding)) return false;
+  return timingSafeEqual(Buffer.from(submitted.noticeBinding, "hex"), Buffer.from(rendered.noticeBinding, "hex"));
 }
 
 export function signPhotoToken(input: { documentId: string; slot: string; userId: string; exp: number }) {

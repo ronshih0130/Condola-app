@@ -6,11 +6,13 @@ import {CustodianStyles} from "../m/custodian/loading";
 import {brandV3CustodianCopy} from "../../../i18n/lanes/brand-v3-custodian";
 import type {Locale} from "../../../i18n";
 import type {M176Account,M176StaffView,M176PortalView,PayeeMode,M176Answer} from "../../../server/mgt176-payee";
+import {payeeSuffix} from "../../../server/payee-rules";
 
 import {payeeTitle} from "../../../server/mgt176-copy";
 const company="匯到公司帳戶", owner="直接匯給屋主", choiceLabel="匯到哪個帳戶";
 const bank=(a:M176Account|null|undefined)=>a ? [a.bank_name??"",a.bank_code ? `（${a.bank_code}）` : ""].join("") : "—";
-const masked=(a:M176Account|null|undefined)=>a ? `${bank(a)}・末五碼 ${a.account_last5 ?? "—"}` : "—";
+const suffix=(a:M176Account)=>payeeSuffix(a.account_last5) ?? "—";
+const masked=(a:M176Account|null|undefined)=>a ? `${bank(a)}・末碼 ${suffix(a)}` : "—";
 
 async function post(input:object):Promise<M176Answer> {
   try {
@@ -40,7 +42,7 @@ function AddAccount({owners,country,locale,onAdd,onCancel}:AddProps) {
 export function AccountChoices({accounts,selected,onSelect,disabled=false}:{accounts:M176Account[];selected:string|null;onSelect:(id:string)=>void;disabled?:boolean}) {
   const group=useId();
   return <fieldset className="v3-custodian-choices" disabled={disabled}><legend>{choiceLabel}</legend>
-    {accounts.map(a=><label className="v3-custodian-choice" data-selected={a.id===selected} key={a.id}><input type="radio" name={group} checked={a.id===selected} onChange={()=>onSelect(a.id)}/><span><strong>{a.ownerName ?? a.holder_name}・{bank(a)}</strong><br/><small>帳號末五碼 {a.account_last5 ?? "—"}</small></span></label>)}
+    {accounts.map(a=><label className="v3-custodian-choice" data-selected={a.id===selected} key={a.id}><input type="radio" name={group} checked={a.id===selected} onChange={()=>onSelect(a.id)}/><span><strong>{a.ownerName ?? a.holder_name}・{bank(a)}</strong><br/><small>帳號末碼 {suffix(a)}</small></span></label>)}
   </fieldset>;
 }
 export function StaffPayeeSettings({view,kind,target,locale}:{view:M176StaffView;kind:"owner"|"property";target:string;locale:Locale}) {
@@ -94,7 +96,7 @@ export function OwnerPayeePage({view,locale}:{view:M176PortalView;locale:Locale}
         }}>儲存變更</button></div></>:<button type="button" className="btn" onClick={()=>{setEditing(row.id);setAccount(row.accountId);setError("");}}>修改</button>}
     </div>)}
     {error&&<p role="alert">{error}</p>}
-    </section><section className="card v3-custodian"><h2>我的帳戶</h2>{accounts.map(a=><p key={a.id}>{bank(a)}<br/><small>戶名 {a.holder_name}・末五碼 {a.account_last5}</small></p>)}
+    </section><section className="card v3-custodian"><h2>我的帳戶</h2>{accounts.map(a=><p key={a.id}>{bank(a)}<br/><small>戶名 {a.holder_name}・末碼 {suffix(a)}</small></p>)}
       {add?<AddAccount owners={[{id:view.ownerId,name:""}]} country={view.country} locale={locale} onCancel={()=>setAdd(false)} onAdd={a=>{setAccounts(prev=>[...prev,a]);setAdd(false);}}/>:<button type="button" className="btn" onClick={()=>setAdd(true)}>新增帳戶</button>}</section>
     <section className="card v3-custodian"><h2>修改紀錄</h2>{view.logs.map((l,i)=><p key={i} className="v3-custodian-note">{l.line}</p>)}</section></>;
 }

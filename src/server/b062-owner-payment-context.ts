@@ -55,3 +55,9 @@ export async function lockOwnerDecision(c: Client, s: Session, paymentId: string
   if (!row?.lease_id) throw new FlowError("errors.notFound");
   return row.lease_id;
 }
+
+/** Same report and collector witness even when a payment cannot be allocated. */
+export function rejectionVersion(snapshot: PendingReportSnapshot) {
+  const { report, invoices } = snapshot;
+  return createHash("sha256").update(JSON.stringify([report, invoices])).digest("hex");
+}

@@ -14,7 +14,7 @@ Requirement: hub `20-build/MAC-CLAUDE-HANDOFF-1112.md` §2. Read hub `INDEX.md` 
 |---|---|
 | [`architecture-map.md`](architecture-map.md) | Runtime, surfaces, data-access paths and when RLS applies, migrations, flags, CI; gaps G1–G16 |
 | [`domain-model.md`](domain-model.md) | Ten domains with invariants and where each is enforced; proposed target for plans/trials (§11) |
-| [`test-infra.md`](test-infra.md) | Local Mac + disposable PG16; how to run the QA-STANDARD gates; evidence a PR must carry |
+| [`test-infra.md`](test-infra.md) | Local Mac + disposable PG17; how to run the QA-STANDARD gates; evidence a PR must carry |
 
 ## ADRs (PROPOSED)
 

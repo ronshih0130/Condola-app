@@ -137,7 +137,9 @@ async function login(token?: string, fields: Record<string, string> = {}) {
  const response = await session(req("/api/line/session", { flow: f.flow, idToken: jwt() }, { session: token }));
  return { response, flow: f.flow };
 }
-async function queued(linkId: string): Promise<LinePush> {
+// Both are allowlisted for tenants. Only rent_due checks the PLT-55 action switch and requires a lease.
+const queuedEvents = ["ticket_status", "rent_due"] as const;
+async function queued(linkId: string, eventType: (typeof queuedEvents)[number]): Promise<LinePush> {
  for (const key of ["line_push", "notification_delivery_v2"]) {
   await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
@@ -145,8 +147,8 @@ async function queued(linkId: string): Promise<LinePush> {
  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel, ORG_ID]);
  await db.query("UPDATE app.b033_line_identities SET friend_state=true WHERE id=(SELECT login_identity_id FROM line_account_links WHERE id=$1)", [linkId]);
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [linkId]);
- const id = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-  VALUES($1,$2,'b034_test','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+ const id = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+  VALUES($1,$2,$3,$4,'local-test','en') RETURNING id`, [ORG_ID, contact, eventType === "rent_due" ? lease : null, eventType])).rows[0].id;
  return { orgId: ORG_ID, notificationId: id, claimId: randomUUID(), channelId: channel,
   persona: "tenant", to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
@@ -194,9 +196,9 @@ for (const conflict of ["current account", "provider identity"] as const) test(`
  const after = await snapshot();
  for (const table of ["auth.users", "contacts", "invitations", "line_account_links", "auth_sessions", "app.b033_line_identities", "consents", "audit_log"]) assert.deepEqual(after[table], before[table], table);
 });
-test("A3 org unlink falls back queued work to one Email, preserving the other-company link", async () => {
+for (const eventType of queuedEvents) test(`A3 org unlink falls back queued work to one Email, preserving the other-company link (${eventType})`, async () => {
  const a = await accepted(), password = await steppedSession(USERS.tenant, false, meta), other = await secondCompanyLink(password);
- const work = await queued(a.linkId);
+ const work = await queued(a.linkId, eventType);
  await parsed(await unlinkRequest(a.linkId, password));
  const transport = createCapturedLineTransport({ mode: "accepted" });
  for (let i=0; i<2; i++) await dispatchLinePush(work, transport, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" });
@@ -208,13 +210,13 @@ test("A3 org unlink falls back queued work to one Email, preserving the other-co
  const unlinkedLogin = await login(); assert.deepEqual(await parsed(unlinkedLogin.response), { action: "account_required" });
  const otherLogin = await login(undefined, { orgId: ORG2_ID }); await parsed(otherLogin.response);
 });
-test("A4 global unlink revokes every LINE session across orgs, retains verified Email/password and password session", async () => {
+for (const eventType of queuedEvents) test(`A4 global unlink revokes every LINE session across orgs, retains verified Email/password and password session (${eventType})`, async () => {
  const a = await accepted(), password = await steppedSession(USERS.tenant, false, meta);
  await secondCompanyLink(password);
  const second = await login(); await parsed(second.response);
  const third = await login(undefined, { orgId: ORG2_ID }); await parsed(third.response);
  const account = (await db.query("SELECT email,email_confirmed_at,encrypted_password FROM auth.users WHERE id=$1", [USERS.tenant])).rows[0];
- const work = await queued(a.linkId);
+ const work = await queued(a.linkId, eventType);
  await parsed(await revoke(req("/api/line/identity", {}, { method: "DELETE", session: password })));
  for (const token of [a.token, sessionCookie(second.response), sessionCookie(third.response)]) assert.equal(await lineTransaction(c => sessionOn(c, token)), null);
  assert.ok(await lineTransaction(c => sessionOn(c, password)));

@@ -1,3 +1,4 @@
+import { ownerPaymentCopy } from "../i18n/lanes/brand-v3-owner-payment";
 import { payeePageTitle } from "./mgt176-copy";
 import { receiptTitleCopy } from "../i18n/owner-finance-replies";
 import { ownerRepairCopy } from "../i18n/lanes/repair-owner-policy";
@@ -152,7 +153,7 @@ export type OwnerEntryV3 = { id: string; href: string; label: string; icon: "tod
 export type OwnerNavigationV3 = { areas: OwnerEntryV3[]; more: OwnerEntryV3[] };
 
 /** OWN-27-AC5: local interim live entries only; do not infer access from property membership alone. */
-export function ownerNavigationV3(session: Session, properties: { id: string; name: string }[], repairPolicyIds: string[], admission: CenterAdmission, receiptTitleAvailable = false, decidedAvailable = false, rulesAvailable = false, overviewAvailable = false, payeeAvailable = false): OwnerNavigationV3 {
+export function ownerNavigationV3(session: Session, properties: { id: string; name: string }[], repairPolicyIds: string[], admission: CenterAdmission, receiptTitleAvailable = false, decidedAvailable = false, rulesAvailable = false, overviewAvailable = false, payeeAvailable = false, paymentRecordsAvailable = false): OwnerNavigationV3 {
   if (session.kind !== "owner") return { areas: [], more: [] };
   const copy = brandV3OwnerShellCopy(session.locale);
   const areas: OwnerEntryV3[] = [
@@ -164,6 +165,7 @@ export function ownerNavigationV3(session: Session, properties: { id: string; na
   // Exactly NotificationCenterEntry's admission rule, including its busy/retry destination.
   if (admission !== "disabled" && admission !== "denied") areas.push({ id: "notifications", href: "/o/notifications", label: centerCopy(session.locale).title, icon: "bell" });
   const more: OwnerEntryV3[] = [
+    ...(paymentRecordsAvailable ? [{id:"payment-records",href:"/o?paymentRecords=1",label:ownerPaymentCopy(session.locale).records,icon:"doc" as const}] : []),
     ...(payeeAvailable ? [{id:"payee",href:"/o/payee",label:payeePageTitle,icon:"doc" as const}] : []),
     // RO-MORE: 授權規則 then 核准紀錄 at the top of 更多 (B-094 / B-093); each hidden until its page is live.
     ...(rulesAvailable ? [{ id: "rules", href: "/o/rules", label: brandV3OwnerRulesCopy(session.locale).title, icon: "tool" as const }] : []),

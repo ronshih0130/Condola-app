@@ -111,6 +111,7 @@ const openRoutes: Record<string, Record<string, string>> = {
   "api/auth/enter/route.ts": { GET: "Authentication continuation checks consent" },
   "api/auth/sign-out/route.ts": { POST: "Always permit leaving" },
   "api/cron/reminders/route.ts": { POST: "Cron secret, no human identity" },
+  "api/cron/line-push/route.ts": { POST: "B-137 phase 0 cron secret, no human identity, no claim or outbound" },
   "api/mock-subscription/route.ts": { POST: "Loopback-only signed local mock provider fixture; environment switch and HMAC, no human identity" },
   "api/cron/purge-id-documents/route.ts": { POST: "Retention must continue" },
   "api/demo/locale/route.ts": { GET: "Public preference" },
@@ -260,6 +261,69 @@ function assertPayeeAdapter(body: ts.Node, route: boolean, label: string, typeCh
 
 function guarded(body: ts.Node, route: boolean, label: string, typeChecker = checker) {
   const all = nodes(body);
+  // PLT-55 has two account-session shapes, including vendors without a human
+  // portal Session. Verify the real adapter and its consent admission instead
+  // of listing these endpoints as open routes.
+  if (route && label.startsWith("app/api/notifications/preferences/route.ts#")) {
+    const method = label.split("#")[1];
+    assert.ok(method === "GET" || method === "PATCH");
+    assert.ok(ts.isBlock(body) && body.statements.length === 1);
+    const statement = body.statements[0];
+    assert.ok(ts.isReturnStatement(statement) && statement.expression && ts.isCallExpression(statement.expression));
+    const call = statement.expression;
+    const symbol = typeChecker.getSymbolAtLocation(call.expression);
+    assert.ok(symbol && unalias(symbol, typeChecker).name === "notificationPreferenceRequest");
+    const target = unalias(symbol, typeChecker).valueDeclaration;
+    assert.ok(target && ts.isFunctionDeclaration(target) && target.body);
+    assert.ok(target.getSourceFile().fileName.endsWith("/server/notification-preferences.ts"));
+    assert.deepEqual(call.arguments.map(a => a.getText()), ["request", JSON.stringify(method)]);
+    assert.equal(target.parameters.length, 3);
+    assert.equal(target.parameters[2].initializer?.getText(), "{ admit: admitNotificationPreferences, read, patch }");
+    const source = target.getSourceFile();
+    const admission = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === "admitNotificationPreferences");
+    assert.ok(admission && ts.isFunctionDeclaration(admission) && admission.body);
+    assert.match(admission.body.getText(), /await withClient\(readPortalSessionOn\)/);
+    const portalSession = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === "readPortalSessionOn");
+    assert.ok(portalSession && ts.isFunctionDeclaration(portalSession) && portalSession.body);
+    assert.match(portalSession.body.getText(), /await readSessionOn\(client, \{ touch: false \}\)/);
+    assert.match(portalSession.body.getText(), /loaded.session\?\.kind === "staff" \? \{ session: null, seedSample: false \} : loaded/);
+    assert.match(admission.body.getText(), /if \(!consentCoversCurrent\(session.consent \?\? null\)\) return null/);
+    assert.match(admission.body.getText(), /await vendorNotificationAccess\(credential,/);
+    assert.match(admission.body.getText(), /if \(vendor.state !== "on"\) return null/);
+    const implementation = target.body.getText();
+    assert.match(implementation, /const identity = await deps.admit\(request\).catch\(\(\) => null\);\s*if \(!identity\) return empty\(404\)/);
+    assert.match(implementation, /if \(!matchesNotificationPage\(request, identity\)\) return empty\(404\)/);
+    assert.ok(implementation.indexOf("matchesNotificationPage") < implementation.indexOf("await deps.read"));
+    assert.ok(implementation.indexOf("matchesNotificationPage") < implementation.indexOf("await readCappedJson"));
+    assert.ok(implementation.indexOf("await deps.admit") < implementation.indexOf("await deps.read"));
+    assert.ok(implementation.indexOf("await deps.admit") < implementation.indexOf("await readCappedJson"));
+    assert.ok(implementation.indexOf("await deps.admit") < implementation.indexOf("await deps.patch"));
+    return;
+  }
+  if (route && label.startsWith("app/api/notifications/channels/route.ts#")) {
+    const method = label.split("#")[1];
+    assert.ok(method === "GET" || method === "POST");
+    assert.ok(ts.isBlock(body) && body.statements.length === 1);
+    const statement = body.statements[0];
+    assert.ok(ts.isReturnStatement(statement) && statement.expression && ts.isCallExpression(statement.expression));
+    const call = statement.expression;
+    assert.deepEqual(call.arguments.map(a => a.getText()), ["request", String(method === "POST")]);
+    const symbol = typeChecker.getSymbolAtLocation(call.expression);
+    assert.ok(symbol);
+    const target = unalias(symbol, typeChecker).valueDeclaration;
+    assert.ok(target && ts.isFunctionDeclaration(target) && target.body);
+    const admission = nodes(target.body).find(node => ts.isCallExpression(node) && node.expression.getText() === "admitNotificationPreferences");
+    assert.ok(admission && ts.isCallExpression(admission));
+    const admitSymbol = typeChecker.getSymbolAtLocation(admission.expression);
+    assert.ok(admitSymbol && unalias(admitSymbol, typeChecker).valueDeclaration?.getSourceFile().fileName.endsWith("/server/notification-preferences.ts"));
+    const implementation = target.body.getText();
+    assert.match(implementation, /const identity = await admitNotificationPreferences\(request\)\.catch\(\(\) => null\);/);
+    assert.match(implementation, /if \(!identity \|\| \(agree && identity.persona !== "vendor"\)\)\s*return new Response\(null, \{ status: 404, headers \}\)/);
+    assert.match(implementation, /if \(!matchesNotificationPage\(request, identity\)\) return new Response\(null, \{ status: 404, headers \}\)/);
+    assert.ok(implementation.indexOf("matchesNotificationPage") < implementation.indexOf("await svc"));
+    assert.ok(implementation.indexOf("await admitNotificationPreferences") < implementation.indexOf("await svc"));
+    return;
+  }
   const payee = route ? label === "app/api/payee/[leaseId]/route.ts#POST"
     : ["server/payee-actions.ts#actionSavePayee", "server/payee-actions.ts#actionSetLeasePayee"].includes(label);
   if (payee) {

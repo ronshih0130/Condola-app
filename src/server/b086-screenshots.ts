@@ -4,6 +4,7 @@ import { svc } from './db';
 import { FlowError } from './errors';
 import { isUuid } from './repair-rules';
 import { screenshotMeta, screenshotBytes, sealScreenshotObject, readScreenshotObject, SCREENSHOT_MAX_BYTES } from './b086-storage';
+import { scheduleOwnerReportKick } from './line/owner-report-kick';
 import type { Session } from './types';
 
 type Deps = { transaction?: typeof svc; seal?: typeof sealScreenshotObject; read?: typeof readScreenshotObject };
@@ -71,13 +72,15 @@ export async function discardScreenshot(input: Session, intentId: string, deps: 
 export async function submitScreenshotReport(input: Session, form: {leaseId: string; screenshotIntentId: string; amountMinor: number; paidOn: string; last5: string; reference: string}, deps: Deps = {}) {
   if (input.kind !== 'tenant') throw new FlowError('errors.forbidden');
   ids(form.leaseId,form.screenshotIntentId);
-  return run(input,deps,async(c,s) => {
+  const { paymentId, freshScope } = await run(input,deps,async(c,s) => {
     const v = result((await c.query<{result: Record<string,unknown>}>(
       'SELECT app.b086_submit($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint,$8::date,$9::text,$10::text,$11::boolean) result',
       [...pins(s),form.leaseId,form.screenshotIntentId,form.amountMinor,form.paidOn,form.last5,form.reference,brandV2Enabled()])).rows[0]?.result);
     if (v.status !== 'submitted' || typeof v.paymentId !== 'string' || !isUuid(v.paymentId)) throw new FlowError('errors.generic');
-    return { status: 'submitted' as const, paymentId: v.paymentId };
+    return { paymentId: v.paymentId, freshScope: v.replayed === false ? s : null };
   });
+  if (freshScope) scheduleOwnerReportKick(freshScope, paymentId);
+  return { status: 'submitted' as const, paymentId };
 }
 export async function openScreenshot(input: Session, form: {paymentId: string; view: 'own'|'confirm'|'history'|'owner'; statementId?: string}, deps: Deps = {}) {
   ids(form.paymentId); if (form.statementId) ids(form.statementId);

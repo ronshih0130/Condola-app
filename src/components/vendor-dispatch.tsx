@@ -1,3 +1,4 @@
+import { contactNotificationCopy } from "@/i18n/lanes/notification-center";
 import { dictionary, type T, type Locale } from "@/i18n";
 import { actionAddVendor, actionConfirmVendor, actionDispatchVendor, actionRevokeVendor } from "@/server/actions";
 import { formatDate, moneyLabel } from "@/server/format";
@@ -69,6 +70,7 @@ export function VendorDispatch({
           {job.vendorName} · {job.phone}
           <br />
           {job.window}
+          {job.notificationOff && contactNotificationCopy[locale].off && <><br />{contactNotificationCopy[locale].off}</>}
         </p>
       ) : null}
       {job?.linkOpen && job.link ? (

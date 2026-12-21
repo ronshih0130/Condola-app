@@ -1,4 +1,4 @@
-import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPreview, ownerPaymentsEnabled } from "./b062-owner-payment-context";
+import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPreview, rejectionVersion, ownerPaymentsEnabled } from "./b062-owner-payment-context";
 import { planPaymentAllocation, type AllocationInvoice, type PaymentAllocation } from "./payment-allocation";
 import { lockRepairAssignment } from "./b073-offboarding";
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
@@ -6,6 +6,7 @@ import { reportRowSql } from "./b3-money-month";
 import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { readRenewalPrefill } from './b071-renewal';
 import { prepareRenewalSave, recordRenewalCreated } from './b071-renewal-save';
+import { scheduleOwnerReportKick } from "./line/owner-report-kick";
 import { submitScreenshotReport } from "./b086-screenshots";
 import { REPAIR_CATEGORY_TICKET_CATEGORY } from "../lib/repair-category";
 import { parseRepairCategory } from "./b128-repair-category";
@@ -29,6 +30,7 @@ import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveA
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
+import { readTenantLeaseDue } from "./tenant-lease-due";
 import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
 import { deliveryPlan, outboundNote, SANDBOX_NOT_SENT } from "./outbound";
@@ -1677,10 +1679,17 @@ async function signLeaseOn(client: Client, session: Session, input: SignLeaseInp
     const role = asTenant ? "tenant" : "manager";
     const signature = await maybe<{ id: string }>(
       client,
-      `SELECT id FROM lease_signatures
-        WHERE lease_id = $1 AND signer_role = $2::signer_role AND status <> 'signed'
-          AND ($3::uuid IS NULL OR (contact_id = $3::uuid AND id = $4::uuid AND status IN ('pending','viewed')))
-        ORDER BY signing_order LIMIT 1`,
+      `SELECT s.id FROM lease_signatures s
+        WHERE s.lease_id = $1 AND s.signer_role = $2::signer_role AND s.status <> 'signed'
+          AND ($3::uuid IS NULL OR (s.contact_id = $3::uuid AND s.id = $4::uuid AND s.status IN ('pending','viewed')))
+          AND (s.signer_role <> 'tenant' OR $3::uuid IS NOT NULL OR (
+            s.status IN ('pending','viewed') AND EXISTS (
+              SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+               WHERE lp.lease_id = s.lease_id AND lp.org_id = s.org_id AND lp.contact_id = s.contact_id
+                 AND c.user_id = auth.uid() AND c.archived_at IS NULL
+            )
+          ))
+        ORDER BY s.signing_order LIMIT 1`,
       [input.leaseId, role, simulation?.contactId ?? null, simulation?.signatureId ?? null],
     );
     if (!signature) throw new FlowError("errors.alreadySigned");
@@ -1980,14 +1989,8 @@ export async function simulateTenantSignature(session: Session, leaseId: string)
 }
 
 
-export async function openBalance(client: Client, leaseId: string) {
-  const row = await one<{ balance: string }>(
-    client,
-    `SELECT coalesce(sum(balance_minor), 0)::text AS balance
-       FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')`,
-    [leaseId],
-  );
-  return Number(row.balance);
+export async function openBalance(client: Client, leaseId: string, orgId: string) {
+  return (await readTenantLeaseDue(client, orgId, leaseId)).balanceMinor;
 }
 
 type LockedInvoice = AllocationInvoice;
@@ -2070,7 +2073,7 @@ export async function recordPayment(
         [input.leaseId],
       );
       if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
-      const balance = await openBalance(client, input.leaseId);
+      const balance = await openBalance(client, input.leaseId, lease.org_id);
       if (balance <= 0) throw new FlowError("errors.noInvoice");
       if (amount > balance) throw new FlowError("errors.amountTooHigh");
       // B-087 TEN-DUP: under effective brand_v3, only the part pending reports do not cover can be reported.
@@ -2112,6 +2115,7 @@ export async function recordPayment(
       }
       return payment.id;
     }), requireOrgScope(session));
+    scheduleOwnerReportKick(session, paymentId);
     return { paymentId, status: "submitted" as const };
   }
 
@@ -2370,13 +2374,14 @@ async function mutateQuietPaymentRejection(client: Client, session: Session, pay
 }
 
 /**
- * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment and queues nothing to send. It
+ * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment. It
  * never calls the B-028 notification-event producer, whatever
  * notification_center_v2 or notification_events_v2 say, and it caps the reason at 500 characters. Without options.bell
  * it also never opens the B-028 center ticket. options.bell (MGT-169 J3 bell, TEN-53-AC7; Ron 2026-11-30 「B」) opens
  * that ticket as well, so a notification_center_v2 organization also gets the payer's in-app bell row
- * (app.b017_occurrences → app.b028_center_events → app.b028_center_recipients, read only by the bell readers); no
- * delivery, push or email table is written (mgt169-bell.integration.test.ts). Under payment_results_v2 the database
+ * (app.b017_occurrences → app.b028_center_events → app.b028_center_recipients, read only by the bell readers).
+ * Ron 2026-12-13 「一起推」 allows the payer’s B-120 result delivery with payment_results_v2 and a pinned bill month.
+ * Under payment_results_v2 the database
  * requires a B-010 result source event for every rejection. The quiet emitter marks that source in-app-only
  * in the same transaction; B-037 ignores it in both discovery and claim. Every other caller omits the option
  * and keeps today's behaviour.
@@ -2417,7 +2422,7 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
 
 /** OWN-38-AC9: a separate owner-persona entry. Always quiet, always bell.
  * No client-controlled delivery policy; only the existing submitted mutation. */
-export async function rejectOwnerPayment(session: Session, paymentId: string, reason: string) {
+export async function rejectOwnerPayment(session: Session, paymentId: string, reason: string, witness?: string) {
   session = await guardEffectiveSession(session, null);
   if (!isOwnerPaymentPersona(session) || !(await ownerPaymentsEnabled(session))) throw new FlowError("errors.forbidden");
   const trimmed = reason.trim();
@@ -2432,8 +2437,9 @@ export async function rejectOwnerPayment(session: Session, paymentId: string, re
       const payment = await maybe<{status:string;lease_id:string}>(c,
         `SELECT status::text,lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
       if (!payment || payment.lease_id !== leaseId || payment.status !== "submitted"
-        || !await lockOwnerPaymentResultContext(c,session,leaseId)
-        || !(await pendingReportsOn(c,session,paymentId)).length) throw new FlowError("errors.paymentChangedByTenant");
+        || !await lockOwnerPaymentResultContext(c,session,leaseId)) throw new FlowError("errors.paymentChangedByTenant");
+      const snapshot = (await pendingReportsOn(c,session,paymentId))[0];
+      if (!snapshot || (witness !== undefined && rejectionVersion(snapshot) !== witness)) throw new FlowError("errors.paymentChangedByTenant");
       const updated = await mutateQuietPaymentRejection(c,session,paymentId,trimmed,leaseEnd);
       if (updated.rowCount !== 1) throw new FlowError("errors.paymentChangedByTenant");
     });

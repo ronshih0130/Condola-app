@@ -598,10 +598,22 @@ test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; ever
   assert.ok(R16_REPLACED.length >= 170, "the whole r16 table");
   const hits = new Set<string>();
   for (const file of sourceFiles()) for (const value of r16Values(file)) for (const old of R16_REPLACED) {
+    if (r16ApprovedSwitchValue(relative(root, file), value)) continue;
     if (value.includes(old)) hits.add(`${relative(root, file)} :: ${old}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_REPLACED_PENDING].sort(), "A new r16-replaced string: use the r16 「改成」 wording. A fixed one: drop it from R16_REPLACED_PENDING.");
 });
+
+// PLT-55-AC5/AC8…AC14 notification switch: Ron re-approved these 6 strings verbatim on 2026-12-18, after r16.
+// Source: hub 07-brand/brand-3.0-1113/tone-formal-r16.md「核准例外：通知開關文字」. Exact whole values, switch lane only.
+const R16_SWITCH_LANE = "src/i18n/lanes/brand-v3-notification-switch.ts";
+const R16_SWITCH_APPROVED: readonly string[] = [
+  "輪到我", "有結果了", "輪到我處理時，用 LINE 或 Email 告訴我。", "輪到我處理時（包括繳費提醒），用 LINE 或 Email 告訴我。",
+  "我處理過的事有結果時，用 LINE 或 Email 告訴我。", "關掉也不會漏：App 裡的鈴鐺照樣會有。",
+];
+function r16ApprovedSwitchValue(rel: string, value: string) {
+  return rel === R16_SWITCH_LANE && R16_SWITCH_APPROVED.includes(value);
+}
 
 // The r16 rules themselves, on Brand 3.0 copy (the brand-v3 lanes and src/components/v3). R16_RULE_PENDING lists the
 // approved strings that predate r16 and are not in its table (so r16 did not replace them); they are reported to
@@ -623,6 +635,7 @@ function brandV3CopyFiles() {
 test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the listed pre-r16 strings remain", () => {
   const hits = new Set<string>();
   for (const file of brandV3CopyFiles()) for (const value of r16Values(file)) {
+    if (r16ApprovedSwitchValue(relative(root, file), value)) continue;
     if (R16_RULES.some(([, rule]) => rule.test(value))) hits.add(`${relative(root, file)}: ${value}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_RULE_PENDING].sort(), "New Brand 3.0 copy follows tone-formal-r16; a fixed string leaves R16_RULE_PENDING.");
@@ -895,4 +908,15 @@ test("MGT-170 approved electricity card copy",async()=>{
  const {R3MO_COPY:c}=await import("./lanes/brand-v3-r3mo");
  assert.deepEqual([c.postLeaseElectricity,c.electricityUnbilled,c.electricityPeriod,c.electricityCalculation,c.electricityShared,c.electricityCategory,c.electricityNote,c.electricitySharedNote,c.electricitySentLocked,c.electricityAdd,c.electricityAdded,c.electricityDeducted],
  ["尚未列入帳單的電費","未列帳","電費・{起}–{迄}","NT${金額}・{n} 度 × NT${單價}","分攤","電費","{起}–{迄}，{n} 度","{起}–{迄}，分攤","結算已送出，請按「更正」加入扣款。","從押金扣","已加入扣款","已用押金扣抵"]);
+});
+
+test("PLT-55 R16-TONE: the notification-switch exception is the 6 exact approved values in the switch lane only", () => {
+  assert.equal(R16_SWITCH_APPROVED.length, 6);
+  for (const value of R16_SWITCH_APPROVED) assert.equal(r16ApprovedSwitchValue(R16_SWITCH_LANE, value), true);
+  for (const value of R16_SWITCH_APPROVED) {
+    assert.equal(r16ApprovedSwitchValue("src/i18n/lanes/brand-v3-kit.ts", value), false);
+    assert.equal(r16ApprovedSwitchValue(R16_SWITCH_LANE, value + "。"), false);
+    assert.equal(r16ApprovedSwitchValue(R16_SWITCH_LANE, "現在" + value), false);
+  }
+  assert.equal(r16ApprovedSwitchValue(R16_SWITCH_LANE, "輪到你、有結果了會用 LINE 告訴你。"), false);
 });

@@ -14,6 +14,150 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231225000_pgcrypto_core_hash.sql": {
+    addOnly: false,
+    reason: "Pin-30 stop 2026-12-20: Supabase keeps pgcrypto in `extensions`, so nine plpgsql bodies calling public.digest/public.gen_random_bytes raise 42883 when run. Replaces only those calls with core sha256(convert_to(...,'UTF8')) and a gen_random_uuid() token, md5-pinned preflight per body; owner, ACL and config unchanged. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231220000_owner_payment_reminder_settle_once.sql": {
+    addOnly: false,
+    reason: "OPR-AC5 replaces the service-only settlement function to remove a payment FK lock inversion. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231230000_owner_payment_reminder_reported_due.sql": {
+    addOnly: false,
+    reason: "OPR-AC1_REPORT_TIME / RD-08: new SECURITY DEFINER lookup for one untouched reported stage. REVOKE and service_role EXECUTE change privileges. No table access, backfill or flag activation.",
+  },
+  "supabase/migrations/20261231216000_owner_payment_reminder_send.sql": {
+    addOnly: false,
+    reason: "OPR-AC1–AC6 / RD-08: scoped LINE context and shared quota hold; hash-pinned finish settles the hold with the existing stage outcome. Three nullable columns with a consistency check. No new flags, backfill, historical sends or Email fallback.",
+  },
+  "supabase/migrations/20261231215000_f25_id_consent_row.sql": {
+    addOnly: false,
+    reason: "F25 / TEN-02: append-only ID-upload consent evidence with ADR-112 scoped reader and validated service-only append. Evidence survives photo purge; no evidence disposal, backfill or flag activation.",
+  },
+  "supabase/migrations/20261231214000_f21_audited_account_read.sql": {
+    addOnly: false,
+    reason: "Legal audit F21 builds on J2's disclosure audit. Pins gateway bodies, centralizes account projections, bounds and repairs cached suffixes with a verified display limit, retires the historical reader and enforces effective settings permission. No flag activation or outbound.",
+  },
+  "supabase/migrations/20261231213000_f14_line_event_allowlist.sql": {
+    addOnly: false,
+    reason: "F14 / Round 53 AC14: creates privileged f14_suppress_line_claim, f14_suppress_repair_queue, f14_suppress_handoff_queue, f14_suppress_expiring_pushes, f14_b120_pending, f14_email_fallback_scope, f14_suppress_delivery_attempt and the scoped b120_pending_line overload, plus private f14_reservation_allowed and b120_close_stale_repairs; replaces b033_push_expire, b038_repair_claim, b038_repair_claim_line, b120_expire, b120_legacy_email_allowed and b028_claim_manual; extends B-028 attempt/claim checks for skipped:preference and changes EXECUTE grants. RULES.md rule 12 requires Ron migration GO.",
+  },
+  "supabase/migrations/20261231212000_applicant_retention_purge.sql": {
+    addOnly: false,
+    reason: "F01 / Ron and CoS 2026-12-19: new functions including a SECURITY DEFINER purge gateway and GRANT/REVOKE; Ron migration GO required under RULES.md §12. Applying the migration does not purge or backfill historical rows.",
+  },
+  "supabase/migrations/20261231211100_f12_consent_retention_validate.sql": {
+    addOnly: false,
+    reason: "F12 / decision 7A: validates the replacement FK and retention shape in a separate transaction and builds the partial detached-candidate index.",
+  },
+  "supabase/migrations/20261231211000_f12_consent_retention.sql": {
+    addOnly: false,
+    reason: "F12 / Ron 2026-12-19 decision 7A. f12ret owns retention and depends on F24 from la-consent for representative names. Replaces the partner consent organization FK with ON DELETE SET NULL NOT VALID, retains the original company ID without a company-name snapshot, adjusts the shape and legacy attestation constraints and append-only guard, and creates a default-OFF service-only gateway for reduction at organization deletion and deletion after five years. No migration-time evidence deletion or historical row rewrite.",
+  },
+  "supabase/migrations/20261231209000_f18_case_share_tighten.sql": {
+    addOnly: false,
+    reason: "F18 / Ron 2026-12-19 decision A: backfills fixed case-share deadlines capped at the previous expiry, requires the deadline on new links, and replaces the expiry, creation, staff revoke and public summary functions. Existing grants and photo/document admission are preserved.",
+  },
+  "supabase/migrations/20261231208000_f20_cotenant_privacy.sql": {
+    addOnly: false,
+    reason: "F20 / Ron 2026-12-19: narrows tenant-party, signature, payment and addressed invoice policies, and grants an authenticated lease-scoped aggregate. Existing staff and owner/vendor policies remain intact.",
+  },
+  "supabase/migrations/20261231207000_f15_fixed_notification_templates.sql": {
+    addOnly: false,
+    reason: "F15: replace scoped outbound copy gateways with controlled repair categories; no flag or data changes.",
+  },
+  "supabase/migrations/20261231205000_f09_id_audit_minimize.sql": {
+    addOnly: false,
+    reason: "F09 / privacy v2.1 §4.3.5: minimize ID audit inserts and document-specific history on purge or deletion; preserve event rows and non-ID append-only guard. Separate GO for historical cleanup; no migration backfill or flag activation.",
+  },
+  "supabase/migrations/20261231204500_privacy_e_esign_dispose.sql": {
+    addOnly: false,
+    reason: "Privacy E: not add-only because it backfills existing case retention metadata to five years after actual tenancy end (infinity for unconfirmed ends), replaces retention and immutability triggers and existing disposal functions, and changes function EXECUTE privileges. Adds nullable evidence counts to disposal receipts and a service-only aggregate batch function; internal helpers have no API-role EXECUTE. Disposal excludes invitation-linked cases and deletes eligible evidence only on execution behind the existing esign_disposal_enabled flag. No deletion during migration, flag activation or outbound change.",
+  },
+  "supabase/migrations/20261231204000_privacy_id_retention_clock.sql": {
+    addOnly: false,
+    reason: "Privacy F06/F07: revision upload retention and fail-closed lease origin; no data backfill.",
+  },
+  "supabase/migrations/20261231203000_id_photo_consent_audit.sql": {
+    addOnly: false,
+    reason: "Legal audit F02/F03: private RLS acknowledgement table scoped to user, lease and notice hash; scoped immutable access-audit trigger on audit_log. No flag or outbound change.",
+  },
+  "supabase/migrations/20261231202000_b120_visit_handoff.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC1: admit tenant visit questions to existing B-120 handoff delivery.",
+  },
+  "supabase/migrations/20261231201000_b062_owner_payment_records.sql": {
+    addOnly: true,
+    reason: "OWN-38-AC7 scoped read-only confirmation history gateway.",
+  },
+  "supabase/migrations/20261231200000_payment_rejected_line.sql": {
+    addOnly: false,
+    reason: "TEN-53 / PLT-55: extends existing B120 result delivery and kind constraint for staff rejection; no flag activation or backfill.",
+  },
+  "supabase/migrations/20261231197000_notify_switch_channels.sql": {
+    addOnly: true,
+    reason: "PLT-55-AC10/12: adds the service-only app.b120_self_channels (read own channels, record LINE opt-in) for the 通知 pages; reuses the PR 1 self-identity resolver, takes no client contact or role inputs.",
+  },
+  "supabase/migrations/20261231196000_b120_pending_line.sql": {
+    addOnly: false,
+    reason: "Gate 4B MED2: private RLS continuation and service-only scoped LINE discovery; no delivery mutations or legacy gateway changes.",
+  },
+  "supabase/migrations/20261231195000_property_address_display_backfill.sql": {
+    addOnly: false,
+    reason: "Backfills missing cached property address lines from existing structured address parts; retains normal audit and address-key synchronization triggers.",
+  },
+  "supabase/migrations/20261231189000_b136_status_suppressed.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC11: dated B136 status reports durable preference suppression; existing overload ACL and owner preserved.",
+  },
+  "supabase/migrations/20261231188000_notify_switch_gates.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC8/9/11/14: exact contact delivery gates, durable suppression, and fallback rechecks.",
+  },
+  "supabase/migrations/20261231187000_notify_switch_prefs.sql": {
+    addOnly: false,
+    reason: "PLT-55-AC8/9/11/13: service-only self preference gateways and private identity resolver, exact contact mapping and transactional audit. No table, flag activation or sender changes.",
+  },
+  "supabase/migrations/20261231186000_b136_status_dates.sql": {
+    addOnly: false,
+    reason: "MGT-181: creates a SECURITY DEFINER B136 status overload with admission/source dates and accepted timestamps, revokes its execute privileges, grants execution to service_role, and aligns its owner with the legacy function. These function and privilege changes require non-add-only classification. The four-argument function and its ACLs remain unchanged. No constraints, triggers, data, flag or outbound changes.",
+  },
+  "supabase/migrations/20261231184000_owner_payment_reminders.sql": {
+    addOnly: false,
+    reason: "OPR-AC1–AC6: private RLS schedule, payment lifecycle trigger, default-OFF setting and restricted claim/final-authorization gateways. No outbound transport or backfill.",
+  },
+  "supabase/migrations/20261231183000_privacy_d_lease_expiry.sql": {
+    addOnly: false,
+    reason: "Privacy D: creates a SECURITY DEFINER contractual lease expiry function with pinned search_path, revokes EXECUTE from PUBLIC and client roles, and grants EXECUTE only to service_role. Backfills eligible active leases to ended using known contractual provenance and departure evidence, with the existing retention trigger refreshing cached dates. No new constraints or triggers, flag changes or outbound change. Ron exact-SHA GO required.",
+  },
+  "supabase/migrations/20261231182000_b038_truthful_repair_outcome.sql": {
+    addOnly: false,
+    reason: "B-038 PR 4A: replaces and validates the repair push outcome constraint to admit skipped_no_recipient, creates the restricted claim function, replaces the completion function, and revokes and grants their EXECUTE privileges for service-only access. The functions change claim, expiry, retry and Email fallback behavior, including reservation and delivery bookkeeping. No historical backfill or flag activation.",
+  },
+  "supabase/migrations/20261231181500_privacy_ik_contact_audit.sql": {
+    addOnly: false,
+    reason: "Privacy I/K: replaces the private contact audit trigger and MGT-76 phone history reader, adds two private masking/projection helpers, and scrubs historical generic contact and LINE link/channel snapshots under a transactional audit table lock. Preserves masked phone history, event metadata and existing ACLs. Requires Ron exact-SHA GO.",
+  },
+  "supabase/migrations/20261231181000_privacy_j2_payee_audit.sql": {
+    addOnly: false,
+    reason: "Privacy J2 / TEN-06: adds nullable bank code and name audit columns with CHECK constraints and a private SECURITY DEFINER insert trigger that snapshots scoped bank metadata while suppressing full account digits. Adds a private MGT-176 implementation with EXECUTE revoked from public and API roles, and replaces the existing MGT-176 and payee gateways to require an atomic audit event for full tenant account disclosure and correlate delegated reads to one attempt. Historical audit metadata remains NULL without backfill; no flag activation or outbound change.",
+  },
+  "supabase/migrations/20261231180000_b137_line_recipient.sql": {
+    addOnly: false,
+    reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
+  },
+  "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": {
+    addOnly: false,
+    reason: "J3.2 A1 / MGT-169-AC6 and MGT-170: adds a private set-based planner and replaces the preview's planning query. Issuance still recomputes the digest through the scalar planner. No data rewrite or flag change.",
+  },
+  "supabase/migrations/20261231170100_privacy_f_validate.sql": {
+    addOnly: false,
+    reason: "Privacy F: validates the replacement consent subject foreign key in a separate transaction after the initial DDL locks are released.",
+  },
+  "supabase/migrations/20261231170000_privacy_f_consent_retention.sql": {
+    addOnly: false,
+    reason: "Privacy F: replaces the consent subject foreign key with ON DELETE SET NULL NOT VALID, makes user_id nullable, and changes the append-only guard to admit only FK detachment. Linked inserts still require an auth user. Retained events keep their existing ID and payload.",
+  },
   "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": {
     addOnly: false,
     reason: "STMT-V1b-1 / MGT-27, OWN-02: immutable private RLS detail, scoped reader and B086 owner source binding. New corrections require matching detail at commit. Deploy with the new writer. No historical backfill, flag or delivery change.",

@@ -129,6 +129,7 @@ export type VendorChoice = {
 
 export type VendorDispatchView = {
   jobId: string;
+  notificationOff?: boolean;
   vendorName: string;
   phone: string;
   window: string;
@@ -655,6 +656,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
   const job = await tx(session.userId, (client) =>
     maybe<{
       id: string;
+      vendor_contact_id: string | null;
       vendor_name: string;
       vendor_phone: string;
       contact_window: string;
@@ -667,7 +669,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
       expense_id: string | null;
     }>(
       client,
-      `SELECT j.id::text, j.vendor_name, j.vendor_phone, j.contact_window, j.expires_at::text,
+      `SELECT j.id::text, j.vendor_contact_id::text, j.vendor_name, j.vendor_phone, j.contact_window, j.expires_at::text,
               (j.active AND j.revoked_at IS NULL AND j.expires_at > now()) AS link_open,
               j.reported_at IS NOT NULL AS reported,
               j.reported_cost_minor::text AS reported_cost,
@@ -707,6 +709,9 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
     lastOn: row.last_on,
   }));
   if (!job) return { job: null as VendorDispatchView | null, vendors: choices };
+  const notificationOff = job.vendor_contact_id && choices.some(choice => choice.id === job.vendor_contact_id)
+    ? await (await import("./contact-notification-state")).readVendorContactNotificationOff(session, job.vendor_contact_id)
+    : false;
   let link = "";
   if (canTicketPhotos(session) && job.link_open) {
     const secret = await svc(session.userId, (client) =>
@@ -741,6 +746,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
   return {
     job: {
       jobId: job.id,
+      ...(notificationOff ? { notificationOff: true } : {}),
       ...(sharing ? { sharing } : {}),
       vendorName: job.vendor_name,
       phone: displayVendorPhone(job.vendor_phone),
