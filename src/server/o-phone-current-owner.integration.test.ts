@@ -45,16 +45,16 @@ async function lease(orgId = ORG_ID) {
 }
 
 type Fixture = Awaited<ReturnType<typeof lease>>;
-type Period = { allow?: boolean; from?: number; to?: number | null };
+type Period = { allow?: boolean; primary?: boolean; from?: number; to?: number | null };
 
 async function addPeriod(
   { orgId, propertyId }: Fixture,
   contactId: string,
-  { allow = false, from = -10, to = null }: Period,
+  { allow = false, primary = true, from = -10, to = null }: Period,
 ) {
   await query(`WITH org AS (SELECT (clock_timestamp() AT TIME ZONE timezone)::date AS today FROM organizations WHERE id=$1)
-    INSERT INTO property_owners(org_id,property_id,owner_contact_id,can_view_tenant_phone,effective_from,effective_to)
-    SELECT $1,$2,$3,$4,today + $5::int,today + $6::int FROM org`, [orgId, propertyId, contactId, allow, from, to]);
+    INSERT INTO property_owners(org_id,property_id,owner_contact_id,can_view_tenant_phone,is_primary,effective_from,effective_to)
+    SELECT $1,$2,$3,$4,$5,today + $6::int,today + $7::int FROM org`, [orgId, propertyId, contactId, allow, primary, from, to]);
 }
 
 async function ownership(
@@ -139,6 +139,49 @@ test("O_PHONE_CURRENT_OWNER staff see phones and retain the legacy ownership joi
   assert.deepEqual(await read(USERS.admin, future.leaseId), visible);
   await ownership(f, await login());
   assert.deepEqual(await read(USERS.admin, f.leaseId), visible);
+});
+
+test("O_PHONE_CURRENT_OWNER staff who also own a property see each lease tenant's phone once", async () => {
+  const owned = await lease(), other = await lease();
+  await ownership(owned, USERS.admin, { allow: false });
+  await ownership(owned, await login(), { primary: false });
+  await ownership(other, await login());
+  assert.deepEqual(await read(USERS.admin, owned.leaseId), visible);
+  assert.deepEqual(await read(USERS.admin, other.leaseId), visible);
+});
+
+test("O_PHONE_CURRENT_OWNER staff in A retain only current owner access in B and no access in C", async () => {
+  const userId = USERS.manager, orgC = randomUUID();
+  await query("INSERT INTO organizations(id,name,country_code,default_currency) VALUES($1,'Synthetic third org','TW','TWD')",
+    [orgC]);
+  const staff = await lease(), allowed = await lease(ORG2_ID), denied = await lease(ORG2_ID);
+  const expired = await lease(ORG2_ID), unrelated = await lease(orgC);
+  await ownership(staff, await login());
+  const contactId = await ownership(allowed, userId, { allow: true });
+  await addPeriod(denied, contactId, { allow: false });
+  await addPeriod(expired, contactId, { allow: true, to: -5 });
+  await ownership(unrelated, await login(), { allow: true });
+
+  // read pins app.active_org_id. app.is_member(A) only passes with A active,
+  // but the owner branch follows auth.uid() across orgs even when B is inactive.
+  assert.deepEqual(await read(userId, staff.leaseId, ORG_ID), visible);
+  assert.deepEqual(await read(userId, staff.leaseId, ORG2_ID), []);
+  for (const activeOrg of [ORG_ID, ORG2_ID]) {
+    assert.deepEqual(await read(userId, allowed.leaseId, activeOrg), visible);
+    assert.deepEqual(await read(userId, denied.leaseId, activeOrg), hidden);
+    assert.deepEqual(await read(userId, expired.leaseId, activeOrg), []);
+    assert.deepEqual(await read(userId, unrelated.leaseId, activeOrg), []);
+  }
+});
+
+test("O_PHONE_CURRENT_OWNER a current secondary grant counts alongside a primary denial unless archived", async () => {
+  const f = await lease(), userId = await login();
+  const contactId = await ownership(f, userId, { primary: true, allow: false });
+  await ownership(f, userId, { archived: true, primary: false, allow: true });
+  assert.deepEqual(await read(userId, f.leaseId), hidden);
+  // B-092 combines current rows with bool_or, regardless of is_primary.
+  await addPeriod(f, contactId, { primary: false, allow: true, from: -2 });
+  assert.deepEqual(await read(userId, f.leaseId), visible);
 });
 
 test("O_PHONE_CURRENT_OWNER an owner in another organization sees only their own lease", async () => {
