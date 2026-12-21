@@ -201,7 +201,7 @@ test("PLT-51 / TEN-54-AC1: settled through the staff confirmation path; an older
   assert.deepEqual(read.state === "ready" && read.bill, { state: "paid", overdue: false, balanceMinor: 0, paidMinor: 0, currency: "TWD" });
 });
 
-test("TEN-51-AC5: home and pay follow a changed payee while the same report is pending", async () => {
+test("TEN-51-AC5: pay follows a changed payee; home names no party and writes no payee disclosure", async () => {
   const o = await makeOrg();
   const tenant = await makeTenant(o.orgId);
   const fixture = await makeLease(o, [tenant]);
@@ -223,11 +223,14 @@ test("TEN-51-AC5: home and pay follow a changed payee while the same report is p
       await query("UPDATE leases SET payee_bank_account_id=$3 WHERE org_id=$1 AND id=$2", [o.orgId, lease, selected]);
       const pay = await tenantPayView(tenant.s, lease);
       assert.equal(pay.state === "ready" && pay.account?.kind === "account" && pay.account.payee, selected ? "owner" : "company");
+      const disclosures = async () => Number((await query("SELECT count(*) n FROM app.payee_access_log WHERE org_id=$1", [o.orgId])).rows[0].n);
+      const before = await disclosures();
+      assert.ok(before > 0, "the probe sees the pay page's own disclosure row");
       const view = await tenantHomeView(tenant.s, lease);
       assert.equal(view.state, "ready");
       assert.equal(view.waiting, true);
-      assert.equal(view.ownerPendingMinor, selected ? 1_500_000 : undefined);
-      assert.doesNotMatch(JSON.stringify(view), /Synthetic|0000054321|0000011111/);
+      assert.equal(await disclosures(), before, "home must not write a payee disclosure row (CoS 12/21)");
+      assert.doesNotMatch(JSON.stringify(view), /Synthetic|0000054321|0000011111|owner/);
     }
   } finally {
     await query("UPDATE platform_settings SET value=$1::jsonb WHERE key='payee_details'", [JSON.stringify(before)]);

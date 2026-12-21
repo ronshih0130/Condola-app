@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantHomeV3 } from "../components/v3/tenant/home";
 import { TenantPayState, type TenantPayMode } from "../components/v3/tenant/pay";
 import { tenantHomeView } from "./b090-tenant-home";
 import type { TenantPayView } from "./b090-tenant-pay";
-import { tenantPayState } from "./b090-tenant-pay-rules";
+import { payHistoryLines, tenantPayState, type PayReport } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
 const bill = { state: "due", overdue: false, balanceMinor: 1_850_000, paidMinor: 0, currency: "TWD" } as const;
@@ -15,10 +17,10 @@ const facts = (pendingMinor: number) => ({
 });
 const company = "測試公司";
 const noop = async () => {};
-function pay(payee: "owner" | "company", pending: number, mode: Partial<TenantPayMode> = {}) {
+function pay(payee: "owner" | "company", pending: number, mode: Partial<TenantPayMode> = {}, history: ReturnType<typeof payHistoryLines> = []) {
   const view: TenantPayView = {
     state: "ready", currency: "TWD", pay: tenantPayState(bill, facts(pending), true),
-    today: "2026-12-01", lastLast5: null, redo: null, history: [], olderMonths: false,
+    today: "2026-12-01", lastLast5: null, redo: null, history, olderMonths: false,
     account: { kind: "account", payee, holder: null, bank: null, bankCode: null, number: "12345", swift: null, routing: null },
     editEnabled: true, ownPending: [{ id: "p", amountMinor: pending, currency: "TWD", paidOn: "2026-12-01", last5: null, reference: null }],
   };
@@ -35,39 +37,51 @@ test("TEN-51-AC5: payment wait follows the current collector", () => {
   assert.equal(line(html), "已回報 NT$18,500・等待屋主確認", "TEN-51-AC5 owner wait must name 屋主");
   assert.doesNotMatch(html, /測試公司確認/);
   assert.equal(line(pay("company", 1_850_000)), "已回報 NT$18,500・等待測試公司確認");
-  for (const mode of [{}, { report: true }, { edit: "p" }, { withdraw: "p" }]) {
-    assert.equal(line(pay("owner", 1_500_000, mode)), "已回報 NT$15,000・等待屋主確認；還差 NT$3,500");
+  // Review LOW: each mode must render its own screen, not fall back to the main pay screen.
+  for (const [mode, marker] of [[{}, "tenant-pay-v3"], [{ report: true }, "tenant-report-v3"],
+    [{ edit: "p" }, "tenant-edit-v3"], [{ withdraw: "p" }, "tenant-withdraw-v3"]] as const) {
+    const screen = pay("owner", 1_500_000, mode);
+    assert.ok(screen.includes(`data-testid="${marker}"`), "screen not rendered: " + marker);
+    assert.equal(line(screen), "已回報 NT$15,000・等待屋主確認；還差 NT$3,500");
   }
 });
 
-test("TEN-51-AC5: home shows the current collector and preserves the remainder", async () => {
+test("TEN-51-AC5 (CoS 12/21): home names no party and never reads the audited payee gateway", async () => {
+  const source = readFileSync(join(__dirname, "b090-tenant-home.ts"), "utf8");
+  assert.doesNotMatch(source, /from "\.\/payee"|tenantPayee\(/, "home must not call the disclosure-auditing payee gateway");
   const session = { orgId: "o" } as Session;
-  let reads = 0;
-  async function home(pending: number, owner: boolean) {
+  async function home(pending: number) {
     const view = await tenantHomeView(session, "l", {
       read: async () => ({ state: "ready", bill, facts: facts(pending), redo: false }),
       repairs: async () => [],
-      payee: async (s, leaseId, denied) => {
-        reads++;
-        assert.deepEqual([s, leaseId, denied], [session, "l", true]);
-        return { enabled: true, last5: null, account: {
-          id: "a", holder_name: "private", bank_name: null, bank_code: null, branch_code: null,
-          account_number: "12345", account_last5: null, owner_contact_id: owner ? "owner" : null,
-          is_default_payee: false, details: {},
-        } };
-      },
     });
     assert.equal(view.state, "ready");
-    assert.doesNotMatch(JSON.stringify(view), /private|12345/);
     return renderToStaticMarkup(React.createElement(TenantHomeV3, { view, locale: "zh-TW", name: "", company }));
   }
-  const full = await home(1_850_000, true);
-  assert.match(full, /已回報 NT\$18,500・等待屋主確認/);
-  assert.doesNotMatch(full, /測試公司確認/);
-  const part = await home(1_500_000, true);
-  assert.match(part, /已回報 NT\$15,000・等待屋主確認/);
+  const full = await home(1_850_000);
+  assert.match(full, /<h1 class="t-home-lead">已回報 NT\$18,500，等待確認。<\/h1>/, "TEN-51-AC5 home must not name the company");
+  assert.match(full, /data-testid="tenant-home-wait">.*確認後此處會打勾。<\/p>/);
+  assert.doesNotMatch(full, /測試公司|屋主/);
+  const part = await home(1_500_000);
   assert.match(part, /還差 NT\$3,500/);
-  assert.match(await home(1_850_000, false), /已回報 NT\$18,500，等測試公司確認。/);
-  assert.doesNotMatch(await home(0, true), /tenant-home-wait/);
-  assert.equal(reads, 3);
+  assert.doesNotMatch(part, /測試公司|屋主/);
+  assert.doesNotMatch(await home(0), /tenant-home-wait/);
+});
+
+test("TEN-51-AC5 (CoS 12/21): confirmed lines and the race notice name the current payee", () => {
+  const confirmed: PayReport = { id: "c", status: "confirmed", paidOn: "2026-11-05", amountMinor: 1_850_000, currency: "TWD", rejectionReason: null };
+  const history = payHistoryLines([{ month: "2026-11", count: 1, countedMinor: 1_850_000, anySubmitted: false, anyConfirmed: true,
+    newestStatus: "confirmed", newestAmountMinor: 1_850_000, currency: "TWD", newestRejectedReason: null, reports: [confirmed],
+    newestLiveStatus: "confirmed", newestLiveAmountMinor: 1_850_000 }], []);
+  for (const [payee, party] of [["owner", "屋主"], ["company", company]] as const) {
+    const other = payee === "owner" ? company : "屋主";
+    const page = (mode: Partial<TenantPayMode>) => pay(payee, 0, mode, history);
+    const line = page({}).match(/data-testid="tenant-report-confirmed-line">([^<]+)</)?.[1];
+    assert.equal(line, `已確認。如需更正，請傳訊息給${party}。`, "history confirmed line must name " + party);
+    const race = page({ edit: "c", errorKey: "errors.reportConfirmed" }).match(/data-testid="tenant-pay-notice">([^<]+)</)?.[1];
+    assert.equal(race, `${party}已確認此筆，無法再修改。`);
+    const stale = page({ withdraw: "c" }).match(/data-testid="tenant-pay-notice">([^<]+)</)?.[1];
+    assert.equal(stale, `已確認。如需更正，請傳訊息給${party}。`);
+    assert.ok(!(line + race + stale).includes(other));
+  }
 });
