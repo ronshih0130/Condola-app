@@ -1,7 +1,8 @@
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import { basename } from "node:path";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -124,26 +125,15 @@ test("T-ROWS-2: the link follows Next pending, blocks repeat activation and rese
   assert.match(source("public/brand/v3/today.css"), /\.v3-today-row\[aria-busy="true"\] *\{[^}]*opacity: \.55/);
 });
 
-test("MGT-116-AC7 / G-LOAD: ticket fallback is v3 only, delayed and contains no text", async () => {
-  for (const enabled of [false, true]) {
-    const loading = compile(source("src/app/m/tickets/[id]/loading.tsx"), {
-      "@/server/session": { readSession: async () => session },
-      "@/server/brand-v3": { brandV3EnabledForOrg: async (id: string) => enabled && id === session.orgId },
-      "@/components/v3/kit/skeleton": requireHere("../components/v3/kit/skeleton"),
-    }).default as () => Promise<React.ReactNode>;
-    const html = renderToStaticMarkup(await loading());
-    if (!enabled) { assert.equal(html, ""); continue; }
-    assert.match(html, /aria-busy="true"/);
-    assert.match(html, /href="\/brand\/v3\/components.css"/);
-    for (const shape of ["line", "block", "rows"]) assert.match(html, new RegExp('data-skeleton="' + shape + '"'));
-    const delay = html.match(/<div class="[^"]* (\S+-skel-delay)">/)?.[1];
-    assert.ok(delay && html.indexOf(delay) < html.indexOf("data-skeleton"));
-    const css = source("public/brand/v3/components.css");
-    const rule = css.split("." + delay + " {")[1]?.split("}")[0];
-    assert.match(rule, /visibility: hidden;/);
-    assert.match(rule, /animation: [\w-]+ 0s linear (?:\.3s|300ms) forwards;/);
-    assert.equal(html.replace(/<[^>]*>/g, ""), "");
-  }
+test("MGT-116-AC7 / G-LOAD: no route loading boundary; only v3 staff get the in-page fallback", () => {
+  assert.deepEqual(readdirSync("src/app", { recursive: true, encoding: "utf8" }).filter(file => basename(file) === "loading.tsx"), []);
+  const page = source("src/app/m/tickets/[id]/page.tsx");
+  assert.match(page, /const detail = await ticketDetail\(session, id, brandV3\);\s*if \(!detail\) notFound\(\);[\s\S]*?if \(brandV3 && session\.kind === "staff"\) \{\s*return <Suspense fallback=\{<TicketSkeleton \/>\}>\s*<TicketDetailBody \{\.\.\.bodyProps\} \/>\s*<\/Suspense>;\s*\}\s*return TicketDetailBody\(bodyProps\);/);
+  assert.match(page, /function TicketSkeleton\(\) \{\s*return <PageSkeleton>\s*<Skeleton delay=\{false\} kind="line" width=\{60\} \/>\s*<Skeleton delay=\{false\} kind="block" height=\{80\} \/>\s*<Skeleton delay=\{false\} kind="rows" rows=\{3\} columns=\{2\} \/>\s*<\/PageSkeleton>;\s*\}/);
+  assert.match(source("src/components/v3/kit/skeleton.tsx"), /<KitRegion className="v3k-skel-delay"><Card as="div">\{children\}<\/Card><\/KitRegion>/);
+  const rule = source("public/brand/v3/components.css").split(".v3k-skel-delay {")[1]?.split("}")[0];
+  assert.match(rule, /visibility: hidden;/);
+  assert.match(rule, /animation: [\w-]+ 0s linear (?:\.3s|300ms) forwards;/);
 });
 
 test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per row, whole-row links, no buttons", () => {

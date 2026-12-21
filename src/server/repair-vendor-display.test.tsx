@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { createElement, type ReactElement } from "react";
+import { createElement, Suspense, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { prerenderToNodeStream } from "react-dom/static";
 import ts from "typescript";
 import * as i18n from "../i18n";
 import * as repairsOps from "../i18n/lanes/brand-v3-repairs-ops";
@@ -28,6 +29,7 @@ const stale = "Stale Vendor Text";
 const omit = () => null;
 
 async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
+  let dispatchReads = 0;
   const mocks: Record<string, unknown> = {
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "next/headers": { headers: async () => new Headers() },
@@ -50,7 +52,7 @@ async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
     "@/server/sandbox-data": sampleName,
     "@/server/session": { getSession: async () => session },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => brandV3 },
-    "@/server/vendor-repair": { loadVendorDispatch: async () => null },
+    "@/server/vendor-repair": { loadVendorDispatch: async () => { dispatchReads++; return null; } },
     "@/server/upload-recovery": { ticketPhotoRecovery: async () => null },
     "@/server/b3-ticket-relay": { loadTicketRelay: async () => ({ state: "unavailable" }) },
     "@/server/b097-vendor-close": { loadStaffReopenOffer: async () => null },
@@ -69,17 +71,33 @@ async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
     "@/components/v3/m/tickets/ticket-estimates": { TicketEstimatesV3: omit },
     "@/components/v3/m/tickets/ticket-visit": { TicketVisitCard: omit },
     "@/components/v3/m/tickets/vendor-acceptance-host": { VendorAcceptanceHost: omit },
+    "@/components/v3/kit/skeleton": requireHere("../components/v3/kit/skeleton"),
   };
   const exports = {} as { default: typeof import("../app/m/tickets/[id]/page").default };
   new Function("require", "exports", compiled)((name: string) => {
-    if (name === "react/jsx-runtime") return requireHere(name);
+    if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     assert.ok(name in mocks, `Missing mock for ${name}`);
     return mocks[name];
   }, exports);
   const page: ReactElement = await exports.default({
     params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}),
   });
-  const form = renderToStaticMarkup(page).match(/<form[^>]*data-testid="repair-record"[^>]*>[\s\S]*?<\/form>/)?.[0];
+  assert.equal(page.type === Suspense, brandV3);
+  assert.equal(dispatchReads, brandV3 ? 0 : 1);
+  if (brandV3) {
+    const { fallback } = page.props as { fallback: ReactNode };
+    const html = renderToStaticMarkup(fallback);
+    assert.match(html, /aria-busy="true"/);
+    assert.match(html, /href="\/brand\/v3\/components.css"/);
+    for (const shape of ["line", "block", "rows"]) assert.match(html, new RegExp('data-skeleton="' + shape + '"'));
+    assert.match(html, /<div class="[^"]* v3k-skel-delay">/);
+    assert.equal(html.replace(/<[^>]*>/g, ""), "");
+  }
+  const { prelude } = await prerenderToNodeStream(page);
+  let html = "";
+  for await (const chunk of prelude) html += chunk.toString();
+  assert.equal(dispatchReads, 1);
+  const form = html.match(/<form[^>]*data-testid="repair-record"[^>]*>[\s\S]*?<\/form>/)?.[0];
   assert.ok(form, "expected the repair record form");
   return form;
 }

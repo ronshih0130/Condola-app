@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { headers } from "next/headers";
@@ -31,6 +32,8 @@ import { VendorAcceptanceHost } from "@/components/v3/m/tickets/vendor-acceptanc
 import { loadStaffReopenOffer } from "@/server/b097-vendor-close";
 import { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
+import { PageSkeleton, Skeleton } from "@/components/v3/kit/skeleton";
+import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
 
@@ -48,8 +51,35 @@ export default async function TicketDetailPage({
   const t = makeT(session.locale);
   const query = await searchParams;
   const brandV3 = await brandV3EnabledForOrg(session.orgId);
+  // Resolve the 404 before streaming any fallback (a streamed response may already be 200).
   const detail = await ticketDetail(session, id, brandV3);
   if (!detail) notFound();
+  const bodyProps = { session, id, t, query, brandV3, detail };
+  if (brandV3 && session.kind === "staff") {
+    return <Suspense fallback={<TicketSkeleton />}>
+      <TicketDetailBody {...bodyProps} />
+    </Suspense>;
+  }
+  return TicketDetailBody(bodyProps);
+}
+
+/** MGT-116-AC7 / G-LOAD. */
+function TicketSkeleton() {
+  return <PageSkeleton>
+    <Skeleton delay={false} kind="line" width={60} />
+    <Skeleton delay={false} kind="block" height={80} />
+    <Skeleton delay={false} kind="rows" rows={3} columns={2} />
+  </PageSkeleton>;
+}
+
+async function TicketDetailBody({ session, id, t, query, brandV3, detail }: {
+  session: Session;
+  id: string;
+  t: ReturnType<typeof makeT>;
+  query: { error?: string; vendor?: string };
+  brandV3: boolean;
+  detail: NonNullable<Awaited<ReturnType<typeof ticketDetail>>>;
+}) {
   const canWrite = can(session, "tickets.update");
   const canPost = can(session, "exp.add");
   const headerList = await headers();

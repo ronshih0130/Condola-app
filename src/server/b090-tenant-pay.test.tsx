@@ -209,6 +209,9 @@ test("TEN-52-AC4: never 收款 or 入帳 on the tenant pay files or rendered pag
     assert.ok(/^html\[data-brand="v2"\]\[data-brand-v3\] \.v3-tenant-(home|pay|repair|lease)\b/.test(selector), selector);
   }
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(/i, "tokens only");
+  // Design 12/21 (a): standalone text controls are navy; only links inside a running sentence stay --c-brand-ink.
+  assert.match(css, /\.v3-tenant-pay a\.t-pay-text \{ color:var\(--c-primary\); \}/, "pay standalone text links are navy");
+  assert.doesNotMatch(css, /\.v3-tenant-pay[^{]*\.t-pay-text[^{]*\{[^}]*--c-brand-ink/, "no v2 blue on pay text controls");
 });
 
 test("TEN-52-AC5: loading has no amount; a failed read shows the approved line with 「再試一次」", () => {
