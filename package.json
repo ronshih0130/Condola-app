@@ -20,6 +20,7 @@
     "evidence:negfix": "tsx --test src/server/negfix-evidence.test.ts",
     "copy:check": "tsx --test src/i18n/copy-guard.test.ts",
     "test:rls": "node scripts/run-test-lists.mjs rls",
+    "test:rls:all": "node scripts/run-test-lists.mjs rls --keep-going",
     "test:rls:shards": "node scripts/rls-shards.mjs",
     "test:rls:b021-base": "node scripts/run-test-lists.mjs rls:b021-base",
     "id:purge": "tsx scripts/purge-id-documents.ts",
