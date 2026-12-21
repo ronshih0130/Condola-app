@@ -72,6 +72,12 @@ const REFERENCE_TIMEOUT = "60s";
 
 async function compare(month: string, who: Who = "admin", org = ORG_ID,
   { planIds, referenceTimeout = REFERENCE_TIMEOUT }: { planIds?: string[]; referenceTimeout?: string } = {}) {
+  // One clone accumulates the electricity fixtures and then jumps to 2,000 candidates.
+  // Refresh the join inputs as the fixture owner before both gateways share a read-only snapshot.
+  await h.db.query(`ANALYZE public.properties, public.units, public.rooms, public.leases, public.lease_parties,
+    public.contacts, public.invoices, public.invoice_lines, public.meters, public.utility_allocation_runs,
+    public.utility_allocation_lines, app.j32_electricity_registrations, app.j32_electricity_withdrawals,
+    app.deposit_settlement_records, app.deposit_settlement_lines`);
   return snapshot(who, org, async () => {
     const values = [org, org, "live", h.sessions[who], month];
     const readGateway = async (fn: string) => (await h.db.query<{ result: Preview; bytes: Buffer }>(`
