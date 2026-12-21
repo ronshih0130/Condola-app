@@ -12,13 +12,16 @@ import { tenantBillLines } from "./money";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
 import type { Session } from "./types";
 
-async function pages({ paid = 0, pending = 0, late = false, rentOnly = false, hidden = false, nextMonth = false, depositOnly = false, prorated = false } = {}) {
-  const session = { kind: "tenant", locale: "zh-TW" } as Session;
+async function pages({ paid = 0, pending = 0, late = false, rentOnly = false, hidden = false, nextMonth = false, depositOnly = false, prorated = false, credit = false } = {}, locale: "zh-TW" | "en" = "zh-TW") {
+  const session = { kind: "tenant", locale } as Session;
   const periodStart = "2026-11-01", dueOn = "2026-11-05", today = late ? "2026-11-08" : dueOn;
   const lines = [{ charge_type: "rent", amount_minor: 1_280_000, description: "private text", period_start: periodStart }];
   if (prorated) lines.unshift({ ...lines[0], amount_minor: 640_000 });
   if (!rentOnly) lines.push({ ...lines[0], charge_type: "deposit", amount_minor: 4_800_000 });
   if (depositOnly) lines.splice(0, lines.length, { ...lines[0], charge_type: "deposit", amount_minor: 4_800_000 });
+  if (credit) lines.push(
+    { ...lines[0], charge_type: "utility", amount_minor: 0 },
+    { ...lines[0], charge_type: "discount", amount_minor: -10_000 });
   if (nextMonth) lines.push(
     { ...lines[0], charge_type: "utility", amount_minor: 90_000, period_start: "2026-12-01" },
     { ...lines[0], charge_type: "late_fee", amount_minor: 10_000, period_start: "2026-12-01" });
@@ -43,11 +46,16 @@ async function pages({ paid = 0, pending = 0, late = false, rentOnly = false, hi
   assert.equal(home.state, "ready");
   assert.equal(pay.state, "ready");
   assert.equal(pay.pay.restMinor, balance - pending);
-  const common = { locale: "zh-TW" as const, company: "A" };
+  const common = { locale, company: "A" };
   return [
     renderToStaticMarkup(createElement(TenantHomeV3, { ...common, view: home, name: "T" })),
     renderToStaticMarkup(createElement(TenantPayV3, { ...common, view: pay, place: "B", brand: "C" })),
   ];
+}
+
+function detailRows(html: string) {
+  const details = html.match(/查看明細<\/summary>(.*?)<\/details>/)?.[1] ?? "";
+  return Array.from(details.matchAll(/<dt>(.*?)<\/dt><dd[^>]*>(.*?)<\/dd>/g), ([, label, amount]) => `${label} ${amount}`);
 }
 
 test("TEN-52-AC6 / TEN-54-AC6: home and pay disclose the same first bill", async () => {
@@ -58,6 +66,28 @@ test("TEN-52-AC6 / TEN-54-AC6: home and pay disclose the same first bill", async
     const details = html.match(/<details\b[^>]*><summary[^>]*>查看明細<\/summary>([\s\S]*?)<\/details>/);
     assert.ok(details, "查看明細 expands the bill");
     assert.match(details[1].replace(/<[^>]+>/g, ""), /租金NT\$12,800.*押金NT\$48,000.*合計NT\$60,800/);
+    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "電費 NT$0", "押金 NT$48,000", "其他 NT$0", "合計 NT$60,800"]);
+    assert.ok(html.includes("11/5 前繳。"));
+  }
+});
+
+test("TEN-52-AC6: unpaid overdue leads keep both the days overdue and the full bill amount", async () => {
+  for (const [locale, expected] of [
+    ["zh-TW", "11 月帳單已逾期 3 天，應繳 NT$60,800。"],
+    ["en", "November bill is 3 days overdue. NT$60,800 due."],
+  ] as const) {
+    for (const html of await pages({ late: true }, locale)) {
+      assert.equal(html.match(/<h1[^>]*>(.*?)<\/h1>/)?.[1], expected);
+    }
+  }
+  for (const html of await pages({ late: true, rentOnly: true })) {
+    assert.equal(html.match(/<h1[^>]*>(.*?)<\/h1>/)?.[1], "11 月租金尚未繳納，已逾期 3 天。");
+  }
+});
+
+test("TEN-52-AC6: Q6-PAY-390 keeps zero electricity and shows an actual credit after the fixed rows", async () => {
+  for (const html of await pages({ credit: true })) {
+    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "電費 NT$0", "押金 NT$48,000", "其他 NT$0", "抵扣 -NT$100", "合計 NT$60,700"]);
   }
 });
 
@@ -72,7 +102,8 @@ test("TEN-52-AC6: pending preserves the cap, original charges and overdue date",
   for (const html of await pages({ pending: 800_000, late: true })) {
     const text = html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
     assert.match(text, /\|11 月還差 NT\$52,800。\|/);
-    assert.match(text, /\|11 月帳單應繳 NT\$60,800 · 逾期未繳 · 11\/5\|查看明細\|租金\|NT\$12,800\|押金\|NT\$48,000\|合計\|NT\$60,800\|/);
+    // Spec-Change: CoS 12/21 TEN-52-AC6 copy
+    assert.match(text, /\|11 月帳單應繳 NT\$60,800 · 逾期未繳 · 11\/5\|查看明細\|租金\|NT\$12,800\|電費\|NT\$0\|押金\|NT\$48,000\|其他\|NT\$0\|合計\|NT\$60,800\|/);
   }
 });
 
@@ -92,6 +123,11 @@ test("TEN-52-AC6: a balance spanning months does not put later charges under the
     assert.match(html, /應繳總額 NT\$61,800/);
     assert.doesNotMatch(html, /月租金|11 月帳單應繳/);
     assert.match(html.replace(/<[^>]+>/g, ""), /11 月 · 押金NT\$48,000.*12 月 · 電費NT\$900.*12 月 · 其他NT\$100.*合計NT\$61,800/);
+    assert.deepEqual(detailRows(html), [
+      "2026 年 11 月 · 租金 NT$12,800", "2026 年 11 月 · 電費 NT$0", "2026 年 11 月 · 押金 NT$48,000", "2026 年 11 月 · 其他 NT$0",
+      "2026 年 12 月 · 租金 NT$0", "2026 年 12 月 · 電費 NT$900", "2026 年 12 月 · 押金 NT$0", "2026 年 12 月 · 其他 NT$100",
+      "合計 NT$61,800",
+    ]);
   }
 });
 

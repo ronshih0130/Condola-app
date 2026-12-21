@@ -25,6 +25,10 @@ function billDueText(detail: TenantBillDetail, currency: string, locale: Locale)
 /** TEN-54-AC1: the one sentence for the tenant's current month. */
 export function tenantHomeSentence(headline: TenantHomeHeadline, currency: string, locale: Locale, name: string, company: string, detail?: TenantBillDetail): string {
   const copy = brandV3TenantHomeCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale);
+  if (detail?.month && headline.kind === "overdue") {
+    return copy.billOverdue.replace("{month}", copy.month(detail.month)).replace("{amount}", money(detail.balanceMinor))
+      .replace("{days}", copy.days(headline.days));
+  }
   if (detail && (headline.kind === "due" || headline.kind === "overdue")) return billDueText(detail, currency, locale);
   if (detail?.month && headline.kind === "partial" && detail.overdueDays > 0 && detail.pendingMinor === 0) {
     return copy.billLatePartial.replace("{month}", copy.month(detail.month)).replace("{amount}", money(detail.balanceMinor))
@@ -46,6 +50,21 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
   }
 }
 
+// Q6-PAY-390: keep the four fixed rows in frame order for each month, without adding charges to the bill.
+function billDisplayRows(rows: TenantBillDetail["rows"]) {
+  type Kind = TenantBillDetail["rows"][number]["key"];
+  const months = new Map<string, Map<Kind, number>>();
+  for (const { month, key, amountMinor } of rows) {
+    const amounts = months.get(month) ?? new Map<Kind, number>([
+      ["rent", 0], ["utility", 0], ["deposit", 0], ["other", 0],
+    ]);
+    if (amountMinor !== 0) amounts.set(key, amountMinor);
+    months.set(month, amounts);
+  }
+  return Array.from(months).flatMap(([month, amounts]) =>
+    Array.from(amounts, ([key, amountMinor]) => ({ month, key, amountMinor })));
+}
+
 export function TenantBillDetails({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
   const copy = brandV3TenantHomeCopy(locale);
   const date = copy.date(detail.dueOn);
@@ -56,7 +75,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
     </div>
     <details><summary>{copy.details}</summary>
       <dl>
-        {detail.rows.map((row, i) => <div key={i}>
+        {billDisplayRows(detail.rows).map(row => <div key={`${row.month}-${row.key}`}>
           <dt>{detail.month ? null : pay.monthWithYear.replace("{year}", row.month.slice(0, 4)).replace("{month}", copy.month(row.month)) + " · "}{copy.charges[row.key]}</dt>
           <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
         </div>)}
