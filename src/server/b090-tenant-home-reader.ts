@@ -32,7 +32,7 @@ export type TenantHomeRead =
 type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
 
-export async function tenantHomeRead(s: Session, leaseId: string): Promise<TenantHomeRead> {
+export async function tenantHomeRead(s: Session, leaseId: string, readHistory = tenantPaymentHistory): Promise<TenantHomeRead> {
   s = await guardEffectiveSession(s, null);
   if (!tenantHistorySessionValid(s) || !isUuid(leaseId)) return unavailable;
   try {
@@ -71,7 +71,7 @@ export async function tenantHomeRead(s: Session, leaseId: string): Promise<Tenan
     // A failed turn read only hides the card; it never makes the whole 首頁 unavailable.
     let redo = false;
     try {
-      const history = await tenantPaymentHistory(s, leaseId, { view: "current", turn: true });
+      const history = await readHistory(s, leaseId, { view: "current", turn: true });
       redo = history.state === "ready" && !!history.turn &&
         tenantReportRedo(history.turn.reReport, tenantPayState(home.bill, home.facts, history.lease.canReport).canReport);
     } catch (error) {

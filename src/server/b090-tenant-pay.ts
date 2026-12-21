@@ -1,3 +1,4 @@
+import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
 import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
@@ -27,7 +28,7 @@ export type TenantPayView =
   | { state: "off" }
   | { state: "error" }
   | {
-    state: "ready"; currency: string; pay: TenantPayState; today: string; lastLast5: string | null;
+    state: "ready"; currency: string; detail?: TenantBillDetail; pay: TenantPayState; today: string; lastLast5: string | null;
     redo: { reason: string | null } | null; account: TenantPayAccount | null; history: PayHistoryLine[]; olderMonths: boolean;
     /** B-117 TEN-53-AC8: the caller's own waiting reports (修改／撤回, edit prefill). */
     ownPending?: OwnPendingReport[];
@@ -59,6 +60,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     if (facts.state !== "ready") return { state: "error" };
     const history = await readHistory(session, leaseId, { view: "current", turn: true });
     if (history.state !== "ready" || !history.turn) return { state: "error" };
+    const detail = tenantBillDetail(facts.bill, facts.facts, history, leaseId);
     const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.
     let account: TenantPayAccount | null = null;
@@ -81,7 +83,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     const redo = tenantReportRedo(history.turn.reReport, pay.canReport)
       ? { reason: facts.pay.redoReason !== undefined ? facts.pay.redoReason : newestRejected?.rejectionReason ?? null } : null;
     return {
-      state: "ready", currency: facts.bill.currency, pay, today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
+      state: "ready", currency: facts.bill.currency, pay, ...(detail && { detail }), today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
       history: payHistoryLines(facts.pay.months, facts.pay.billMonths), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
       editEnabled, ...(noticeMonth ? {noticeMonth}:{}),
