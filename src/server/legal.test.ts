@@ -120,7 +120,9 @@ test("privacy v2 (2026-10-27) is archived unchanged", () => {
 
 test("PLT-06 privacy v3.0 links to the unchanged v2.1 policy", () => {
   const markdown = read("content/legal/privacy.md").toString("utf8");
-  assert.doesNotMatch(markdown, /DRAFT|TODO-律師|待確認|待修正|待 Ron|新增，草稿|修改對照表|房東|您/);
+  assert.doesNotMatch(markdown, /DRAFT|TODO-律師|待確認|待修正|待 Ron|新增，草稿|修改對照表|您/);
+  // The banned owner word (r16: 屋主) stays a quoted escape so the copy guard can read this check.
+  assert.equal(markdown.includes("\u623f\u6771"), false);
   assert.match(markdown, /傳送時不另行遮蔽/);
   assert.ok(renderLegalMarkdown(markdown).includes('<a href="/privacy/archive/v2-1">v2.1（2026-10-29）</a>'));
   const archive = "content/legal/archive/privacy-v2.1-2026-10-29.md";
