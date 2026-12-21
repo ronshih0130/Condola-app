@@ -1,3 +1,7 @@
+import { PaymentRecords } from "@/components/v3/owner/payment-records";
+import { ownerPaymentRecords } from "@/server/b062-owner-payments";
+import { ownerPaymentsEnabled, isOwnerPaymentPersona } from "@/server/b062-owner-payment-context";
+import { ownerPendingPaymentsAction } from "@/server/b062-owner-payment-actions";
 import { Suspense } from "react";
 import { SigningHome3 } from "@/components/esign-signer-v3-route";
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
@@ -73,6 +77,9 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   // B-062 (PENDING-RON PR-008 a): owner_home_v1 OFF, or a failed lookup, renders 首頁 exactly as before.
   const overview = await ownerHomeV1EnabledForOrg(session.orgId);
   const params = (await searchParams) ?? {};
+  const paymentEnabled = isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session);
+  if (paymentEnabled && params.paymentRecords === "1") return <PaymentRecords locale={session.locale} rows={await ownerPaymentRecords(session)} />;
+  const payments = paymentEnabled ? await ownerPendingPaymentsAction() : undefined;
   // B-064 notification landing (via=n only): N-DEEP, O-EST, the unit page, or 首頁 with the PLT-43-AC8 line.
   const landing = await ownerLanding(session, params, state.status === "ready" ? state.rows.map(row => row.ticketId) : null, privacy.name);
   if (landing.kind === "denied") return landing.page;
@@ -91,6 +98,7 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
     {/* B-062 O-HOME / O-EMPTY / O-STATES: the summary row streams in (a skeleton with no amount meanwhile) and shows
         only with data; 「看總覽」 on O-EMPTY while 總覽 is live (owner_home_v1). */}
     <OwnerHomeV3 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
+      payments={payments} payment={typeof params.payment === "string" ? params.payment : undefined}
       renewal={renewal} firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}
       summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).

@@ -399,7 +399,42 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231110000_calc_s1_payment_allocations_invoice_idx.sql", // CALC-S1 / #523 prior consumption
     "20261231120000_b3_staff_proxy_decline.sql", // Spec-Change: 20-build/specs/BRAND-3.0-batch3b-repairs-spec.md Q-M2
     "20261231130000_stmt_v1b_version_details.sql", // MGT-27 / OWN-02
-    "20261231190000_b042b_room_type_unspecified.sql", // B-042b: room_type unspecified (OQ-B042-08)
+    "20261231140000_j32_a1_set_based_full_bill_plan.sql", // MGT-169-AC6 amended / MGT-170
+    "20261231170000_privacy_f_consent_retention.sql", // Privacy F: keep consent events after auth-user deletion
+    "20261231170100_privacy_f_validate.sql", // Validate the replacement consent FK separately
+    "20261231180000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
+    "20261231181000_privacy_j2_payee_audit.sql", // Privacy J2: audit full payee account disclosures
+    "20261231181500_privacy_ik_contact_audit.sql", // Privacy I/K: contact-change audit
+    "20261231182000_b038_truthful_repair_outcome.sql", // B-038 PR 4A: truthful repair outcome and restricted claim
+    "20261231183000_privacy_d_lease_expiry.sql", // Privacy D: contractual lease expiry
+    "20261231184000_owner_payment_reminders.sql", // 3A: owner payment-confirmation reminders
+    "20261231186000_b136_status_dates.sql", // MGT-181: versioned reminder status dates
+    "20261231187000_notify_switch_prefs.sql", // PLT-55 notification preferences
+    "20261231188000_notify_switch_gates.sql", // PLT-55 notification switch gates
+    "20261231189000_b136_status_suppressed.sql", // Spec-Change: PLT-55-AC11 dated suppression
+    "20261231195000_property_address_display_backfill.sql", // Repair missing cached property address lines
+    "20261231196000_b120_pending_line.sql", // Gate 4B MED2 scoped LINE discovery
+    "20261231197000_notify_switch_channels.sql", // Spec-Change: PLT-55-AC10/12 self channels
+    "20261231200000_payment_rejected_line.sql", // TEN-53 / PLT-55 rejected payment LINE result
+    "20261231201000_b062_owner_payment_records.sql", // OWN-38-AC7
+    "20261231202000_b120_visit_handoff.sql", // PLT-55-AC1: tenant visit question
+    "20261231203000_id_photo_consent_audit.sql", // Legal audit F02/F03
+    "20261231204000_privacy_id_retention_clock.sql",
+    "20261231204500_privacy_e_esign_dispose.sql", // Privacy E: actual tenancy end and evidence disposal
+    "20261231205000_f09_id_audit_minimize.sql", // F09 / privacy v2.1 §4.3.5
+    "20261231207000_f15_fixed_notification_templates.sql", // F15 privacy notification copy
+    "20261231208000_f20_cotenant_privacy.sql", // Spec-Change: F20 (Ron 2026-12-19) own party, signature and payment rows
+    "20261231209000_f18_case_share_tighten.sql", // F18: fixed case-share expiry and category-only heading
+    "20261231211000_f12_consent_retention.sql", // F12 decision 7A: reduce and expire partner consent evidence
+    "20261231211100_f12_consent_retention_validate.sql", // Spec-Change: docs/privacy/f12-consent-retention.md — validate separately
+    "20261231212000_applicant_retention_purge.sql", // F01: Ron's applicant retention ruling (12/19)
+    "20261231213000_f14_line_event_allowlist.sql", // F14 terminal suppression gateways
+    "20261231214000_f21_audited_account_read.sql", // F21: single audited full receiving-account reader
+    "20261231215000_f25_id_consent_row.sql", // F25: immutable consent per ID upload
+    "20261231216000_owner_payment_reminder_send.sql", // OPR-AC1–AC6 B-137 owner delivery and quota
+    "20261231220000_owner_payment_reminder_settle_once.sql", // OPR-AC5 settle a hold without a second stage update
+    "20261231225000_pgcrypto_core_hash.sql", // pin-30 stop: core sha256/random in place of public.digest/gen_random_bytes
+    "20261231231000_b042b_room_type_unspecified.sql", // B-042b: room_type unspecified (OQ-B042-08)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

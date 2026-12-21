@@ -118,3 +118,19 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent[dat
 html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent a { color:inherit; text-decoration:underline; }
 html[data-brand="v2"][data-brand-v3] .v3-overview-card .v3-overview-payment { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
 html[data-brand="v2"][data-brand-v3] .v3-overview-due { text-align:end; }
+
+/* MGT-181 / Round 52: evidence sits under the existing payment row. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-reminders {
+  grid-column:1 / -1; container-type:inline-size; display:grid; gap:4px; margin:0 0 4px 12px;
+  padding-inline-start:10px; border-inline-start:2px solid var(--c-divider); color:var(--c-text-2); font-size:.85rem;
+}
+html[data-brand="v2"][data-brand-v3] .v3-tenant-reminder {
+  display:grid; grid-template-columns:7em minmax(0,1fr) auto; align-items:start; gap:2px 8px;
+}
+html[data-brand="v2"][data-brand-v3] .v3-tenant-reminder-value { color:var(--c-text); min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-reminder-value > span { white-space:normal; height:auto; max-width:100%; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-reminder time { white-space:nowrap; }
+@container (max-width:520px) {
+  html[data-brand="v2"][data-brand-v3] .v3-tenant-reminder { grid-template-columns:minmax(0,1fr) auto; }
+  html[data-brand="v2"][data-brand-v3] .v3-tenant-reminder-value { grid-column:1 / -1; order:3; }
+}

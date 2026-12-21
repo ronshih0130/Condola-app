@@ -16,6 +16,7 @@ import { LIFF_ID, parseLiffSelectors, type LiffSelectors } from "./liff-url";
 import { resolveLocalLineSecret } from "./secrets";
 import { vendorScopeOn } from "./vendor-scope";
 import { providerUserHash, type SecretResolver } from "./webhook";
+import { rememberVerifiedRecipientOn } from "./recipient";
 
 export type EntryAdmission = { scopes: { org_id: string; persona: LinePersona }[];
  channel: { id: string; liff_id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string } };
@@ -61,6 +62,12 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
   const selected = chooseBoundContext(rows, last, staff.length, persona)!;
   const session = await sessionOn(c, sessionToken);
   if (session && session.user_id !== selected.context.user_id) rejectLine(409, "account_mismatch");
+  if (admission.scopes.some(scope => scope.org_id === selected.context.org_id && scope.persona === selected.context.persona)) {
+   await rememberVerifiedRecipientOn(c, {
+    orgId: selected.context.org_id, channelId: ch.id, persona: selected.context.persona,
+    providerId: ch.line_provider_id, subject, identityPepper: secret.identityPepper,
+   });
+  }
   return selected;
  });
 }

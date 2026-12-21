@@ -30,6 +30,8 @@ export type VendorCaseViewProps = {
   locale: Locale;
   token: string;
   heading: string;
+  /** VEN-01: approved shared work description from the admitted vendor link. */
+  sharedDescription?: string;
   company: string;
   /** unavailable: the case read failed (GS-02 read error in place). */
   stage: VendorCaseStage | "unavailable";
@@ -142,7 +144,10 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
-      {badge ? <dl><div><dt>{copy.status}</dt><dd><span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span></dd></div></dl> : null}
+      {badge || props.sharedDescription ? <dl>
+        {badge ? <div><dt>{copy.status}</dt><dd><span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span></dd></div> : null}
+        {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
+      </dl> : null}
       {props.stage === "accept" || proxy ? <CaseDecision {...props} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
       {estimate?.kind === "fill" ? <div className="v-case-est" data-testid="vendor-case-fill">

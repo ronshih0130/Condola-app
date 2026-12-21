@@ -525,8 +525,12 @@ test("AC9b: the withdrawn line through the real reader — two-month regression,
     await new Promise(r => setTimeout(r, 20));
     await change(f.a.s, { kind: "withdraw", paymentId: r1 });
     const w = await at(r1);
+    // F20: co-tenant B can no longer read A's payment row under RLS, so the fixture reads it as the owner.
+    const src = (await db.query<{ org_id: string; property_id: string; lease_id: string; currency: string; paid_on: string; method: string }>(
+      "SELECT org_id::text, property_id::text, lease_id::text, currency, paid_on::text, method FROM payments WHERE id=$1", [r1])).rows[0];
     const id = (await t2.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
-      SELECT org_id,property_id,lease_id,$2,currency,40000,paid_on,method,'22222','submitted','tenant_portal',$3 FROM payments WHERE id=$1 RETURNING id::text`, [r1, f.b.contact, f.b.s.userId])).rows[0].id;
+      VALUES ($1,$2,$3,$4,$5,40000,$6,$7,'22222','submitted','tenant_portal',$8) RETURNING id::text`,
+      [src.org_id, src.property_id, src.lease_id, f.b.contact, src.currency, src.paid_on, src.method, f.b.s.userId])).rows[0].id;
     await t2.query("COMMIT");
     const seq = (await db.query<{ submitted: boolean; later: boolean }>(`SELECT (SELECT submitted_at FROM payments WHERE id=$2) < (SELECT tenant_changed_at FROM payments WHERE id=$1) submitted,
       (SELECT event_seq FROM app.b117_report_captures WHERE payment_id=$2 AND kind='sent') > (SELECT event_seq FROM app.b117_report_captures WHERE payment_id=$1 AND kind='withdrawn') later`, [r1, id])).rows[0];

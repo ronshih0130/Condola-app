@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import { can } from "./perms";
+import { R2_ROOM_OWNER_PAGE_REVERSALS } from "./r2-room-owner-reviewed-edits";
 import type { Session } from "./types";
 import type { Mgt172Room, Mgt172Rooms } from "../components/v3/m/properties/room-rows";
 import { withoutMgt172HostEdits, MGT172_HOST_BASE } from "./mgt172-reviewed-edits";
@@ -94,6 +95,8 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
     const vendorDisplayEdits = spaceTarget ? [
       [`spaceRepairs(session, { ${spaceTarget}: id }, v3)`, `spaceRepairs(session, { ${spaceTarget}: id })`],
       ['      <SpaceRepairs\n        brandV3={v3}\n', '      <SpaceRepairs\n'],
+      // Spec-Change: audit R-2 (prop-audit-1214) — reverse only the property-scoped owner list.
+      ...R2_ROOM_OWNER_PAGE_REVERSALS,
     ] : file === "src/components/v3/m/properties/page.tsx" ? [["propertyDetail(session,id,true)", "propertyDetail(session,id)"]] : [];
     for (const [before, after] of vendorDisplayEdits) {
       assert.equal(source.split(before).length, 2);

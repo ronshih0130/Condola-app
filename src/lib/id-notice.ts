@@ -8,7 +8,7 @@ export { ID_NOTICE_MARKDOWN };
 export const ID_NOTICE_PATH = "/t/id/notice";
 
 /** sha256 of id-upload-privacy-notice.md. This is the consent version id. */
-export const ID_NOTICE_SHA256 = "7497e7197a549702b3fe8093ec5c6bd949fe35fa23230f0741056366a878af79";
+export const ID_NOTICE_SHA256 = "66d23be45384b9e3cca46acf6b8cbb7f0d3ac5fd6f0e4a0e4370a96cacc26dea";
 
 /**
  * Used only when the firm has no stored phone or email and the billing owner
@@ -27,6 +27,13 @@ export type NoticeVars = {
   firmName: string;
   firmContact: string;
   fullNoticeUrl: string;
+};
+
+export type IdNoticeAcceptance = {
+  noticeSha: string;
+  fullTextSha: string;
+  uploadTextSha: string;
+  noticeBinding: string;
 };
 
 /** Replace the three allowed placeholders and leave every other character alone. */

@@ -19,6 +19,7 @@ type Ready = Extract<TenantHomeView, { state: "ready" }>;
 export function tenantHomeSentence(headline: TenantHomeHeadline, currency: string, locale: Locale, name: string, company: string): string {
   const copy = brandV3TenantHomeCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale);
   switch (headline.kind) {
+    case "total_due": return `${tenantPaymentHistoryCopy(locale).dueTotal} ${money(headline.amountMinor)}`;
     case "due": return (name.trim() ? copy.due : copy.dueNoName).replace("{name}", name.trim()).replace("{month}", copy.month(headline.month))
       .replace("{amount}", money(headline.amountMinor)).replace("{date}", copy.date(headline.dueOn));
     case "reported": return copy.reported.replace("{amount}", money(headline.amountMinor)).replace("{company}", company);

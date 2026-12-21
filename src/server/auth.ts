@@ -1112,9 +1112,9 @@ async function describeInviteOnce(
   if (await tokenInviteLocked(token)) return bare({ state: "locked", kind: "unknown" });
   if (meta && (await inviteAttemptLocked(meta.ip))) return bare({ state: "locked", kind: "unknown" });
   const row = await withClient(async (client) => {
-    await client.query(`SET statement_timeout = '8s'`);
     await client.query("BEGIN");
     try {
+      await client.query(`SET LOCAL statement_timeout = '8s'`);
       await purgePortalInviteSecrets(client, "reset");
       const result = await client.query<{
         status: string;

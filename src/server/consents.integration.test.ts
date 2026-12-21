@@ -12,7 +12,7 @@ const backfill = readFileSync(new URL("../../supabase/ops/consents_backfill.sql"
 const current = buildStoredConsent("signup", new Date("2026-10-25T00:00:00Z"));
 const stale = { ...current, terms_version: "old", privacy_version: "old" };
 
-test("consents enforce RLS, append-only evidence, cascading user deletion and idempotent backfill", async () => {
+test("consents enforce RLS, append-only evidence, retention after user deletion and idempotent backfill", async () => {
   await withClient(async (client) => {
     await client.query("BEGIN");
     try {
@@ -38,7 +38,8 @@ test("consents enforce RLS, append-only evidence, cascading user deletion and id
           "2026-10-25T00:00:00", "2026-10-25"]
           .map((accepted_at) => ({ ...current, accepted_at })),
       ]) await user({ consent: bad });
-      // Run both actual files twice, including migration DDL and privilege resets.
+      // Replay both files twice, then restore the current trigger and run just the backfill.
+      await client.query("SAVEPOINT historical_migration");
       for (let attempt = 0; attempt < 2; attempt++) {
         // The migration bounds its work, then RESETs session timeouts so it
         // cannot leak those limits into subsequent migrations. Start away from
@@ -61,6 +62,14 @@ test("consents enforce RLS, append-only evidence, cascading user deletion and id
         assert.equal(rows.rows.find((row) => row.user_id === own)?.terms_version, current.terms_version);
         assert.equal(rows.rows.find((row) => row.user_id === other)?.terms_version, "old");
       }
+      await client.query("ROLLBACK TO SAVEPOINT historical_migration");
+      await client.query("RELEASE SAVEPOINT historical_migration");
+      await client.query(backfill);
+      const fixtureConsents = () => client.query("SELECT 1 FROM public.consents WHERE user_id = ANY($1::uuid[])", [ids]);
+      const beforeRerun = await fixtureConsents();
+      assert.equal(beforeRerun.rowCount, 2);
+      await client.query(backfill);
+      assert.equal((await fixtureConsents()).rowCount, beforeRerun.rowCount, "backfill rerun must insert no fixture rows");
       async function asRole<T>(role: "authenticated" | "anon" | "service_role", id: string, run: (db: Client) => Promise<T>) {
         await client.query("SAVEPOINT role_check");
         try {
@@ -111,8 +120,15 @@ test("consents enforce RLS, append-only evidence, cascading user deletion and id
       const latest = await client.query<typeof current>(
         "SELECT accepted_at::text, terms_version, privacy_version, source FROM public.consents WHERE user_id = $1 ORDER BY recorded_at DESC, id DESC LIMIT 1", [own]);
       assert.equal(consentCoversCurrent(latest.rows[0]), false);
+      const linked = await client.query<{ id: string }>(
+        "SELECT id FROM public.consents WHERE user_id = $1 ORDER BY id", [own]);
+      assert.equal(linked.rowCount, 2);
       await client.query("DELETE FROM auth.users WHERE id = $1", [own]);
       assert.equal((await client.query("SELECT 1 FROM public.consents WHERE user_id = $1", [own])).rowCount, 0);
+      const detached = await client.query<{ id: string }>(
+        "SELECT id FROM public.consents WHERE id = ANY($1::uuid[]) AND user_id IS NULL ORDER BY id",
+        [linked.rows.map(({ id }) => id)]);
+      assert.deepEqual(detached.rows, linked.rows);
     } finally {
       await client.query("ROLLBACK");
     }

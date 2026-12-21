@@ -16,6 +16,9 @@ import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { VendorTokenShell } from "../components/v3/vendor/token-shell";
 import type { VendorReopenFacts } from "./b097-vendor-close";
 import type { VendorJobPage } from "./vendor-repair";
+import { NotificationCenter, NotificationCenterBusy } from "../components/notification-center";
+import { TokenNotificationSignIn } from "../components/v3/notifications/preferences";
+import type { CenterAdmission, CenterPage } from "./notification-center";
 import type { VendorTokenBrand } from "./vendor-token-brand";
 
 const requireHere = createRequire(import.meta.url);
@@ -38,7 +41,7 @@ const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
 
-type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; reopenFacts?: VendorReopenFacts };
+type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
 function page(text: string, scenario: Scenario) {
   const locale = scenario.locale ?? "zh-TW";
   const v2 = scenario.v2 ?? false;
@@ -109,7 +112,7 @@ function page(text: string, scenario: Scenario) {
     // PLT-52-AC9: the relay read; these scenarios draw none.
     "@/server/b3-vendor-case-relay": { loadVendorCaseRelay: async () => null, relayForPage: () => null },
     "@/lib/b066-estimate": { estimateDay },
-    "@/components/v3/vendor/vendor-case": { VendorCaseView: scenario.reopenFacts ? VendorCaseView
+    "@/components/v3/vendor/vendor-case": { VendorCaseView: scenario.renderCase || scenario.reopenFacts ? VendorCaseView
       : (props: { stage: string; heading: string; company: string }) => <section data-testid="vendor-case" data-stage={props.stage}>{props.heading}|{props.company}</section> },
     "./vendor-job-controls": { VendorJobControls: ({ children }: { children: React.ReactNode }) => <section data-testid="appointment-controls">{children}</section> },
     "./vendor-line-entry": { VendorLineEntry: () => <aside data-testid="line-entry" /> },
@@ -162,11 +165,11 @@ test("ON: exact token job only; existing photo, report and appointment forms sur
   assert.doesNotMatch(html, /legacy-notifications|line-entry|href="\/login|Other job|History job/);
 });
 
-test("ON token page: no bell and 通知 opens V-TOKEN-TABS whatever the legacy admission (VEN-16-AC6)", async () => {
+test("ON token page: no header bell and 通知 links to the token notifications page (VEN-16-AC6 / PLT-55-AC13)", async () => {
   // Spec-Change: hub 07-brand/brand-3.0-1113/stories.md § Round 10 batch 2 (VEN-16-AC6, Q33) and Grill 5 = A
-  // (10-product/workbench-four-party-1112/screens.md:107): a single-job token has no notification page, so the
-  // 3.0 token page shows no bell and its 通知 tab opens V-TOKEN-TABS like the other two. The legacy (OFF) page keeps
-  // its notification entry exactly as before.
+  // (10-product/workbench-four-party-1112/screens.md:107): the header has no bell.
+  // Spec-Change: PLT-55-AC13, CoS 12/19 (66c704db): the notification tab opens the token page;
+  // the other two tabs retain their sheet, and the legacy entry stays as before.
   for (const admission of ["enabled", "busy", "disabled", "denied"] as const) {
     for (const fixture of [job, ...[false, true].flatMap(sharingApproved =>
       (["write", "read_only"] as const).map(capability => ({ ...job, vendorLink: { capability, sharingApproved, typeFields: [] } })))]) {
@@ -175,8 +178,10 @@ test("ON token page: no bell and 通知 opens V-TOKEN-TABS whatever the legacy a
       const legacyHref = legacy.match(/data-testid="notification-center-entry" href="([^"]+)"/)?.[1];
       if ((!fixture.vendorLink || fixture.vendorLink.sharingApproved) && (admission === "enabled" || admission === "busy")) assert.equal(legacyHref, `/v/${encodeURIComponent(token)}/notifications`);
       else assert.equal(legacyHref, undefined);
-      assert.doesNotMatch(html, /class="v-token-bell"|href="[^"]*\/notifications"/);
-      assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3);
+      assert.doesNotMatch(html, /class="v-token-bell"/);
+      assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 2);
+      assert.equal(html.split(`href="/v/${encodeURIComponent(token)}/notifications"`).length, 2);
+      assert.match(html, /<nav class="v-token-tabs"[^>]*>.*<a href="[^"]*\/notifications">.*<span>通知<\/span><\/a><\/nav>/);
     }
   }
 });
@@ -223,6 +228,85 @@ test("server brand reader: org comes only from bearer gateway; exact job/org/tic
   assert.equal(await reader(token, true), null, "re-admission failure does not return stale metadata");
 });
 
+function tokenNotificationsPage(accountsEnabled: boolean, admission: CenterAdmission = "enabled") {
+  const calls: string[] = [];
+  const items: CenterPage = { items: [{ recipient_id: "recipient-a", kind: "vendor_job_assigned",
+    occurred_at: "2026-12-19T00:00:00Z", read_at: "2026-12-19T01:00:00Z" }], continuation: null };
+  const brandReader = compile(source("src/server/vendor-token-brand.ts"), {
+    "./db": { svc: async (actor: unknown, work: (client: unknown) => unknown) => {
+      assert.equal(actor, null);
+      return work({ query: async (query: string, params: unknown[]) => {
+        if (query.includes("AS property")) {
+          assert.match(query, /AND app\.b026_accounts_enabled\(j\.org_id\)/);
+          assert.deepEqual(params, [rules.hashVendorToken(token), "job-a", "org-a", "ticket-a", false]);
+          calls.push("account gate");
+          return { rows: accountsEnabled ? [context] : [] };
+        }
+        assert.deepEqual(params, [rules.hashVendorToken(token)]);
+        return { rows: [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] };
+      } });
+    } },
+    "./brand-v3": { brandV3EnabledForOrg: async (org: string) => {
+      assert.equal(org, "org-a"); return true;
+    } },
+    "./vendor-repair-rules": rules,
+  });
+  const render = compile(source("src/app/v/[token]/notifications/page.tsx"), {
+    "@/server/vendor-token-brand": brandReader,
+    "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }) },
+    "@/server/repair-rules": { isUuid: () => false },
+    "next/navigation": { notFound: () => { throw new Error("notFound"); } },
+    "@/components/notification-center": { NotificationCenter, NotificationCenterBusy },
+    "@/components/v3/vendor/token-shell": { VendorTokenShell },
+    "@/components/v3/notifications/preferences": { TokenNotificationSignIn },
+    "@/server/notification-center": {
+      centerVendorAdmission: async (value: string) => {
+        assert.equal(value, token); calls.push("center admission"); return admission;
+      },
+      centerVendorItems: async (value: string, mark: unknown, cursor: unknown) => {
+        assert.equal(value, token); assert.equal(mark, null); assert.equal(cursor, undefined);
+        calls.push("legacy items"); return items;
+      },
+    },
+  }).default as (props: { params: Promise<{ token: string }>; searchParams: Promise<object> }) => Promise<React.ReactNode>;
+  return { calls, items, html: async () => renderToStaticMarkup(await render({ params: Promise.resolve({ token }), searchParams: Promise.resolve({}) })) };
+}
+
+// Spec-Change: CoS 2026-12-19, PLT-55-AC13 requires center admission before the B-026-gated prompt.
+for (const accountsEnabled of [true, false]) {
+  test(`PLT-55 AC13 brand_v3 ON, vendor accounts ${accountsEnabled ? "ON shows sign-in prompt" : "OFF preserves token notification list"}`, async () => {
+    const page = tokenNotificationsPage(accountsEnabled);
+    const html = await page.html();
+    if (accountsEnabled) {
+      assert.match(html, /登入後才能設定通知。/);
+      assert.match(html, /href="\/login\?next=%2Fvendor-account%2Fnotifications"/);
+      assert.doesNotMatch(html, /data-testid="notification-center"|role="switch"/);
+      assert.deepEqual(page.calls, ["center admission", "account gate"]);
+    } else {
+      assert.equal(html, renderToStaticMarkup(<div style={{maxWidth:560,margin:"24px auto"}}>
+        <NotificationCenter page={page.items} locale="zh-TW" kind="vendor" />
+      </div>));
+      assert.match(html, /維修案件更新/);
+      assert.match(html, /已讀/);
+      assert.doesNotMatch(html, /登入後才能設定通知。/);
+      assert.deepEqual(page.calls, ["center admission", "account gate", "legacy items"]);
+    }
+  });
+}
+
+test("PLT-55-AC13 vendor token notifications page 404s while notification_center_v2 is off", async () => {
+  const off = tokenNotificationsPage(true, "disabled");
+  await assert.rejects(off.html(), /^Error: notFound$/);
+  assert.deepEqual(off.calls, ["center admission"]);
+
+  const on = tokenNotificationsPage(true, "enabled");
+  const html = await on.html();
+  assert.match(html, /登入後才能設定通知。/);
+  assert.match(html, /href="\/login\?next=%2Fvendor-account%2Fnotifications"/);
+  assert.doesNotMatch(html, /data-testid="notification-center"|role="switch"/);
+  assert.deepEqual(on.calls, ["center admission", "account gate"]);
+});
+
 test("server brand reader failure falls back to legacy without a new error or fabricated empty list", async () => {
   const reader = compile(source("src/server/vendor-token-brand.ts"), {
     "./db": { svc: async () => { throw new Error("unavailable"); } }, "./brand-v3": {}, "./vendor-repair-rules": rules,
@@ -238,16 +322,49 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    const actual = file === "src/server/vendor-repair.ts" ? withoutReopenDispatchClock(source(file)) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutPlt55Pr3(withoutReopenDispatchClock(source(file))) : source(file);
+    actual = withoutPlt55Pr4(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
   }
 });
+
+// Spec-Change: PLT-55-AC13, CoS 12/19. Strip only the gated token prompt additions.
+function withoutPlt55Pr4(file: string, text: string) {
+  if (file !== "src/app/v/[token]/notifications/page.tsx") return text;
+  for (const addition of [
+    '\nimport { vendorTokenBrand } from "@/server/vendor-token-brand";\nimport { VendorTokenShell } from "@/components/v3/vendor/token-shell";\nimport { TokenNotificationSignIn } from "@/components/v3/notifications/preferences";\n',
+    '  const brand = await vendorTokenBrand(token, false, true);\n  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly\n    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;\n',
+  ]) {
+    assert.equal(text.split(addition).length, 2, addition);
+    text = text.replace(addition, "");
+  }
+  return text;
+}
 
 function withoutReopenDispatchClock(text: string) {
   for (const [from, to] of [
     ["    // Use the insertion clock for reopen ordering after waiting on the ticket lock.\n", ""],
     ["         vendor_contact_id, created_at\n       ) VALUES (", "         vendor_contact_id\n       ) VALUES ("],
     ["now() + make_interval(days => $7), $8,$9, clock_timestamp()", "now() + make_interval(days => $7), $8,$9"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, to);
+  }
+  return text;
+}
+
+// Spec-Change: PLT-55 PR 3 (AC11), read-only vendor notification-off label on the staff dispatch view.
+function withoutPlt55Pr3(text: string) {
+  for (const [from, to] of [
+    ["  notificationOff?: boolean;\n", ""],
+    ["      vendor_contact_id: string | null;\n", ""],
+    ["`SELECT j.id::text, j.vendor_contact_id::text, j.vendor_name, j.vendor_phone, j.contact_window, j.expires_at::text,",
+      "`SELECT j.id::text, j.vendor_name, j.vendor_phone, j.contact_window, j.expires_at::text,"],
+    [`  const notificationOff = job.vendor_contact_id && choices.some(choice => choice.id === job.vendor_contact_id)
+    ? await (await import("./contact-notification-state")).readVendorContactNotificationOff(session, job.vendor_contact_id)
+    : false;
+`, ""],
+    ["      ...(notificationOff ? { notificationOff: true } : {}),\n", ""],
   ]) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, to);
@@ -319,7 +436,9 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
   assert.match(html, /data-testid="vendor-case" data-stage="accept">Property A\|Company A</);
   for (const marker of ["vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete", "vendor-photo", "existing-error"]) assert.ok(!html.includes(marker), marker);
   assert.doesNotMatch(html, /v-token-warning|>回報進度</);
-  assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3, "V-TOKEN-TABS stay");
+  // Spec-Change: PLT-55-AC13 — case view retains all three tabs; 通知 is a link.
+  assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 2, "workbench and collection sheets stay");
+  assert.match(html, /<nav class="v-token-tabs"[^>]*>.*<a href="[^"]*\/notifications">.*<span>通知<\/span><\/a><\/nav>/);
   const unavailable = await page(pageSource, { enabled: true, job: shared, vendorCase: { state: "unavailable" } }).html();
   assert.match(unavailable, /data-stage="unavailable"/);
   const legacy = page(pageSource, { enabled: true, vendorCase: { state: "ready", value } });
@@ -329,5 +448,34 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
     const unshared = page(pageSource, { enabled: true, vendorCase: { state: "ready", value }, job: { ...job, vendorLink: { capability: "write", sharingApproved, typeFields: [] } } });
     assert.doesNotMatch(await unshared.html(), /vendor-case/);
     assert.ok(!unshared.calls.includes("case"), "unshared links never ask for the case");
+  }
+});
+
+test("VEN-01 J5.2: vendor case shows only the approved work description before acceptance", async () => {
+  const description = "檢查浴室天花板漏水並確認水管接頭。";
+  const privateTitle = "Private tenant title";
+  const value = { company: "Company A", closed: false, decision: null, agreedCompletionOn: null, scheduledOn: null,
+    ownerWaitVersion: null, estimates: false, photos: [], estimate: null };
+  const scenario: Scenario = { enabled: true, renderCase: true, vendorCase: { state: "ready", value } };
+  const fixture: VendorJobPage = { ...job, title: privateTitle, description,
+    vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
+
+  for (const [locale, label] of [["zh-TW", "工作說明"], ["en", "Work description"]] as const) {
+    const approved = await page(pageSource, { ...scenario, locale, job: fixture }).html();
+    assert.match(approved, /data-stage="accept"/);
+    assert.ok(approved.includes(description), "approved work description is visible in the case");
+    assert.ok(approved.includes(label), "the work description has a localized label");
+    assert.ok(approved.indexOf(description) < approved.indexOf('<form class="v-case-form"'), "description precedes the acceptance controls");
+    assert.ok(!approved.includes(privateTitle), "the tenant title is never shown in the case");
+
+    const empty = await page(pageSource, { ...scenario, locale, job: { ...fixture, description: "" } }).html();
+    assert.ok(!empty.includes(label) && !empty.includes(privateTitle), "an empty shared description draws no row or private fallback");
+
+    const unshared = page(pageSource, { ...scenario, locale, job: { ...fixture, title: "", address: "", place: "", window: "",
+      issuePhotos: [], donePhotos: [], vendorLink: { capability: "write", sharingApproved: false, typeFields: [] } } });
+    const waiting = await unshared.html();
+    assert.match(waiting, /data-testid="vendor-sharing-waiting"/);
+    assert.ok(!waiting.includes(description) && !waiting.includes(label) && !waiting.includes(privateTitle), "unapproved work details stay hidden");
+    assert.ok(!unshared.calls.includes("case"), "the unapproved link never reads the case");
   }
 });

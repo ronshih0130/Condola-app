@@ -357,10 +357,25 @@ export async function ensureOwner(client: Client, orgId: string, propertyId: str
   );
 }
 
+/** Space and property edits resubmit the owner select (audit R-2). The
+ * property's current primary owner (even one archived since) is kept with no
+ * write; any other value, co-owners included, must pass ensureOwner's
+ * firm/active-owner check. */
+async function keepOrEnsureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
+  const linked = await maybe<{ id: string }>(
+    client,
+    `SELECT id::text FROM property_owners
+      WHERE org_id = $1 AND property_id = $2 AND owner_contact_id = $3 AND is_primary`,
+    [orgId, propertyId, ownerContactId],
+  );
+  if (linked) return;
+  await ensureOwner(client, orgId, propertyId, ownerContactId);
+}
+
 /** Edits (B-042b): a blank 屋主 is accepted only while the property has no primary owner link, the same link the
- * edit form reads (spaceEditor). Otherwise the legacy rule holds: ensureOwner requires an org owner. */
+ * edit form reads (spaceEditor). Supplied owners follow the R-2 primary-owner rule above. */
 async function ensureOwnerOrKeepEmpty(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
-  if (ownerContactId) return ensureOwner(client, orgId, propertyId, ownerContactId);
+  if (ownerContactId) return keepOrEnsureOwner(client, orgId, propertyId, ownerContactId);
   const primary = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM property_owners WHERE org_id = $1 AND property_id = $2 AND is_primary LIMIT 1`,
@@ -619,7 +634,7 @@ export async function updateProperty(
       propertyId,
       input.ownerContactId,
     ]);
-    await ensureOwner(client, session.orgId, propertyId, input.ownerContactId);
+    await keepOrEnsureOwner(client, session.orgId, propertyId, input.ownerContactId);
     await client.query(
       `UPDATE property_owners SET is_primary = true WHERE property_id = $1 AND owner_contact_id = $2`,
       [propertyId, input.ownerContactId],

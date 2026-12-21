@@ -227,6 +227,17 @@ test('requires test:worker to run exactly its dedicated test file', t => {
   assert.throws(() => loadTestLists(root), { message: `Missing test file: ${workerCiFile} (in test:worker)` });
 });
 
+test('accepts test:worker with --test-force-exit after the optional timeout', t => {
+  for (const command of [`tsx --test --test-force-exit ${workerCiFile}`, `tsx --test --test-timeout=180000 --test-force-exit ${workerCiFile}`]) {
+    const root = fixture(t, {}, { 'test:worker': command });
+    assert.doesNotThrow(() => loadTestLists(root), command);
+  }
+  for (const command of [`tsx --test --test-force-exit --test-timeout=1 ${workerCiFile}`, `tsx --test --test-force-exit --test-force-exit ${workerCiFile}`]) {
+    const root = fixture(t, {}, { 'test:worker': command });
+    assert.throws(() => loadTestLists(root), { message: `test:worker must run only ${workerCiFile}` }, command);
+  }
+});
+
 test('rejects the dedicated worker test in a manifest', t => {
   for (const [directory, prefix] of [['unit/01', unit], ['rls/after-base', rlsSerial]]) {
     const root = fixture(t, {

@@ -1,3 +1,4 @@
+import { contactNotificationCopy } from "../../../../i18n/lanes/notification-center";
 import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
@@ -43,6 +44,7 @@ export function TenantOneView({ data,locale,id,canAddLease=false }: {
         {data.lineVisible !== false && <div><dt>{c.line}</dt><dd>{data.lineLinked ? c.joined : c.notJoined}</dd></div>}
         {data.canViewContact && <div><dt>{d.email}</dt><dd>{data.email || c.absent}</dd></div>}
       </dl>
+      {data.canViewContact && data.notificationOff && contactNotificationCopy[locale].off && <p>{contactNotificationCopy[locale].off}</p>}
       {data.phoneHistory && <Link className="v3-tenant-one-history" href={phoneHistoryHref(id)} data-testid="phone-history-link">{phoneHistoryCopy(locale).entry}</Link>}
     </section>
     {data.canViewContact && data.mobileRequired && <aside className="v3-tenant-one-note"><p>{d.note}</p></aside>}

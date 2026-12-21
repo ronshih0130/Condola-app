@@ -34,8 +34,9 @@ const SHORT_HOLD_MS = 300;
 const SLACK_MS = 1500; // scheduling/connection margin above a bound
 const PROBE_DEADLINE_MS = MUTATOR_MS + 3000; // test-side cancel of an unbounded waiter
 
-// (C) intentionally unchanged B-010 r3 / BLK-MAC-11 polling functions.
+// (C) F01 mixed-mode batch and B-010 r3 / BLK-MAC-11 polling functions.
 const POLLING_EXEMPT = [
+  "app.applicant_retention_lock_batch(boolean,boolean,boolean,boolean)",
   "app.b010_fence_legacy_reminders()",
   "app.b010_guard_payment_transition()",
   "app.b010_lock_payment_context(uuid,uuid,text,uuid,uuid,text)",
@@ -51,6 +52,8 @@ const NOWAIT_RETRY = [
   // Integration tip: shared flag helpers reached from LINE push paths after row pins.
   "app.b028_delivery_enabled(uuid)",
   "app.b033_line_enabled(uuid)",
+  // B-137 capture: reached from LINE bind paths that may already hold the contact row (CoS 12/09 N-4 round).
+  "app.b137_recipient_save(uuid,uuid,uuid,text,text,text,timestamp with time zone,text)",
 ];
 // Mixed: ACCESS SHARE on its private tables stays (A); the regional_defaults SHARE
 // after b013_owner_context's row pins is (B).
@@ -181,7 +184,7 @@ test.after(async () => { await db?.end(); await clone?.cleanup(); });
 test("catalog: no single-shot table-level NOWAIT remains; helper is private and bounded; B-013 mutators carry lock_timeout", async () => {
   const offenders = (await db.query<{ sig: string }>(`SELECT p.oid::regprocedure::text sig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
     WHERE n.nspname IN ('app','public') AND p.prosrc ~* $1 ORDER BY 1`, [NOWAIT_TABLE_LOCK])).rows.map(r => r.sig);
-  // Only (C) the B-010 polling loops and the (B) retry helper itself keep NOWAIT.
+  // Only the verified polling loops and the generic retry helper keep table NOWAIT.
   assert.deepEqual(offenders, [...POLLING_EXEMPT, RETRY_HELPER]);
   for (const sig of POLLING_EXEMPT) {
     const src = (await db.query<{ src: string }>("SELECT prosrc src FROM pg_proc WHERE oid=$1::regprocedure", [sig])).rows[0].src;
@@ -203,7 +206,7 @@ test("catalog: no single-shot table-level NOWAIT remains; helper is private and 
     ["lock_tables_bounded", "'app.b013_default_roots','app.b013_default_revisions','app.b013_override_revisions'", "ACCESS SHARE"],
     ["lock_tables_nowait_retry", "'app.b013_regional_defaults'", "SHARE"],
   ]);
-  assert.deepEqual([BOUNDED.length, NOWAIT_RETRY.length], [20, 7]);
+  assert.deepEqual([BOUNDED.length, NOWAIT_RETRY.length], [20, 8]);
   // (A) keeps no SHARE request in a function that has row-locked before it: every
   // remaining bounded SHARE is on platform_settings as a gateway's first lock.
   const shareTargets = new Set<string>();
@@ -227,6 +230,13 @@ test("catalog: no single-shot table-level NOWAIT remains; helper is private and 
     FROM pg_proc p WHERE p.oid=$1::regprocedure`, [RETRY_HELPER])).rows[0];
   assert.deepEqual(retry, { prosecdef: false, proconfig: ["search_path=pg_catalog"], provolatile: "v",
     service: false, authenticated: false, anon: false, public: false, polls: true });
+  const applicantBatch = (await db.query(`SELECT p.prosecdef,p.proconfig,p.provolatile,
+      has_function_privilege('service_role',p.oid,'EXECUTE') service,has_function_privilege('authenticated',p.oid,'EXECUTE') authenticated,
+      has_function_privilege('anon',p.oid,'EXECUTE') anon,
+      EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public
+    FROM pg_proc p WHERE p.oid='app.applicant_retention_lock_batch(boolean,boolean,boolean,boolean)'::regprocedure`)).rows[0];
+  assert.deepEqual(applicantBatch, { prosecdef: false, proconfig: ["search_path=pg_catalog, pg_temp"], provolatile: "v",
+    service: false, authenticated: false, anon: false, public: false });
   for (const sig of MUTATORS) {
     const cfg = (await db.query<{ cfg: string[] }>("SELECT proconfig cfg FROM pg_proc WHERE oid=$1::regprocedure", [sig])).rows[0].cfg;
     assert.ok(cfg.includes(`lock_timeout=${MUTATOR_MS / 1000}s`), `${sig}: ${JSON.stringify(cfg)}`);
@@ -275,6 +285,43 @@ test("BLK-MAC-17 audit_log / B-013 private tables: vacuum truncation (brief ACCE
     await released;
     t.diagnostic(`owner policy view vs ${table} ${mode} ${SHORT_HOLD_MS}ms: ${view.ms}ms ${(view.value as { state?: string })?.state}`);
     assert.equal((view.value as { state?: string })?.state, "enabled", `${table} ${mode}`);
+  }
+});
+
+test("F01 / BLK-MAC-17 retries a brief conflict on the last table and times out on the first", async () => {
+  const holder = await connect(), caller = await connect();
+  try {
+    await caller.query("SET statement_timeout = '5s'");
+    const pid = (await caller.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const attempt = () => timed(() => caller.query("SELECT app.applicant_retention_lock_batch(true,true,true,true)"));
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE app.b056_org_trials IN SHARE UPDATE EXCLUSIVE MODE");
+    const short = attempt();
+    // Observe the caller's retry sleep and its partial locks in the same probe,
+    // while the last table is still held by the competing transaction.
+    const started = performance.now();
+    let sleeping: { locks: number } | undefined;
+    while (!sleeping && performance.now() - started < 1500) {
+      sleeping = (await db.query<{ locks: number }>(`SELECT count(l.pid)::int AS locks
+        FROM pg_stat_activity a LEFT JOIN pg_locks l ON l.pid=a.pid
+          AND l.relation IN ('public.platform_settings'::regclass, 'public.contacts'::regclass)
+        WHERE a.pid=$1 AND a.wait_event='PgSleep'
+        GROUP BY a.pid`, [pid])).rows[0];
+      if (!sleeping) await pause(10);
+    }
+    assert.ok(sleeping, "the applicant retention caller must retry in pg_sleep");
+    assert.equal(sleeping.locks, 0, "partial locks on platform_settings and contacts must be released before retry sleep");
+    await holder.query("ROLLBACK");
+    assert.equal((await short).error, undefined);
+
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE public.platform_settings IN SHARE UPDATE EXCLUSIVE MODE");
+    const long = await attempt();
+    assert.equal(codeOf(long.error), "55P03");
+    assert.ok(long.ms >= 900 && long.ms < 1000 + SLACK_MS, `${long.ms}ms`);
+  } finally {
+    await holder.query("ROLLBACK").catch(() => {});
+    await Promise.allSettled([holder.end(), caller.end()]);
   }
 });
 

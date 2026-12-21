@@ -69,7 +69,7 @@ def fail(message):
 pattern = re.compile(r"[A-Z][A-Z0-9_]*")
 deny = {
     "SUPABASE_SERVICE_ROLE_KEY_PROD", "ID_DOC_ENCRYPTION_KEY",
-    "ID_DOC_HMAC_KEY", "ID_DOC_SIGNING_SECRET", "CLOUDFLARE_API_TOKEN_PROD"
+    "ID_DOC_HMAC_KEY", "ID_DOC_SIGNING_SECRET", "LINE_RECIPIENT_ENCRYPTION_KEY", "CLOUDFLARE_API_TOKEN_PROD"
 }
 def forbidden(name):
     return "PROD" in name or name in deny or name.startswith("ID_DOC_")
