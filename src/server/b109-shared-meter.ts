@@ -75,6 +75,17 @@ async function admit(input: Session, deps: Deps): Promise<Session | { state: "of
   return session;
 }
 
+/** MGT-173-AC5 (audit P-2): whether 物件設定 may show 「進階設定 › 公用電表」. The page's own admission (brand_v3,
+ * shared_meter, native admin/manager), so the link never leads to a 404 or a no-permission page. */
+export async function sharedMeterEntryVisible(input: Session, deps: Deps = {}): Promise<boolean> {
+  try {
+    const session = await admit(input, deps);
+    return !("state" in session);
+  } catch {
+    return false;
+  }
+}
+
 /** The page's read: spaces, the latest saved revision (form prefill) and the next effective month. */
 export async function sharedMeterView(input: Session, propertyId: string, deps: Deps = {}): Promise<SharedMeterView> {
   try {

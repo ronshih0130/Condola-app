@@ -504,6 +504,7 @@
   "src/server/b058-import-grid.ts#authorizeImportGrid": "props.edit",
   "src/server/b058-import-grid.ts#rememberedImportMapping": "props.edit",
   "src/server/b109-shared-meter.ts#sharedMeterView": "props.edit",
+  "src/server/b109-shared-meter.ts#sharedMeterEntryVisible": "props.edit",
   "src/server/b109-shared-meter.ts#saveSharedMeter": "props.edit",
   "src/server/b109-shared-meter.ts#sharedMeterSplit": "props.edit",
   "src/server/b076a-phone-history.ts#phoneHistory": "props.view",

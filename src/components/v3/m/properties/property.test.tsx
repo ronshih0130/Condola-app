@@ -97,7 +97,7 @@ async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query
   const AuditHistory=auditComponent(s,query);
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
-    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
+    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined,readPropertyLeaseRents:async()=>undefined},
     "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
     "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>ready},
@@ -220,6 +220,18 @@ test("custom edit restrictions and unchecked visibility retain the legacy condit
   assert.equal(newForms.length,2); // Legacy checks native role for these forms.
   for(const form of oldForms)assert.equal(formMarkup(newForms.find(e=>e.props.action===form.props.action)!),formMarkup(form));
 });
+test("R41 #557 M2: v2 and v3 omit the phone visibility form without a current owner",async()=>{
+  const d={...detail,owner:null};
+  for(const role of ["admin","manager"] as const){
+    const s={...session,role};
+    for(const tree of [await legacyPage(s,d),PropertyLegacyControls({session:s,detail:d,...actions})]){
+      const forms=elements(tree).filter(e=>e.type==="form");
+      assert.ok(forms.some(e=>e.props.action===actions.actionSetMeter));
+      assert.ok(!forms.some(e=>e.props.action===actions.actionPhoneVisibility));
+      assert.doesNotMatch(renderToStaticMarkup(tree),/name="(?:propertyOwnerId|canView)"/);
+    }
+  }
+});
 test("real phone checkbox belongs to a v3 label with a 44px hit area",()=>{
   for(const role of ["admin","manager"] as const){
     const tree=PropertyLegacyControls({session:{...session,role},detail,...actions});
@@ -284,7 +296,7 @@ test("v3 wrapper wires the existing reader/actions and preserves action error qu
   const query={error:"forbidden",created:"1",audit:"previous cursor"};
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
-    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
+    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined,readPropertyLeaseRents:async()=>undefined},
     "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
     "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>data},

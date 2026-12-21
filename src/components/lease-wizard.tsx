@@ -71,6 +71,7 @@ export function LeaseWizard({
   initialRoomId,
   initialTenantId,
   wizardSigningOn = false,
+  roomFixed = false,
 }: {
   rooms: RoomOption[];
   tenants: TenantOption[];
@@ -82,6 +83,9 @@ export function LeaseWizard({
   initialRoomId?: string;
   initialTenantId?: string;
   wizardSigningOn?: boolean;
+  /** Audit C-2 (principle 5): a room carried in from a room row is not asked again; the wizard opens on
+   * step 2 with that room shown read only. Only a room in the session-scoped options qualifies. */
+  roomFixed?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -129,9 +133,10 @@ export function LeaseWizard({
     t("s_a611841"),
     t("s_642b1c1"),
   ];
-  const [step, setStep] = useState(1);
+  const [step, setStep] = useState(roomFixed && !renewal && rooms.some(item => item.id === initialRoomId) ? 2 : 1);
   // Only accept a target present in the session-scoped, non-archived options.
   const initialRoom = rooms.find(item => item.id === initialRoomId) ?? null;
+  const firstStep = roomFixed && !renewal && initialRoom ? 2 : 1;
   const [roomId, setRoomId] = useState(initialRoom?.id ?? "");
   const [space, setSpace] = useState<RoomOption | null>(initialRoom);
   const initialTenant = initialRoom ? tenants.find(item => item.id === initialTenantId) : undefined;
@@ -385,7 +390,7 @@ export function LeaseWizard({
     if (armSubmit.current) window.clearTimeout(armSubmit.current);
     armSubmit.current = null;
     setSubmitReady(false);
-    setStep(step - 1);
+    setStep(Math.max(firstStep, step - 1));
   }
 
   const step8Footer = () => (
@@ -526,6 +531,11 @@ export function LeaseWizard({
       </div>
       <div hidden={step !== 2}>
         <div className="card pad" style={{ maxWidth: 760 }}>
+          {firstStep === 2 && room ? (
+            <p data-testid="lease-room-fixed">
+              <span className="muted">{t("s_8569bc8")}</span> {room.propertyName} · {room.unitLabel}{room.label ? ` ${room.label}` : ""}
+            </p>
+          ) : null}
           <label className="radio">
             <input type="radio" data-testid="tenant-mode-new" checked={tenantMode === "new"} disabled={locked} onChange={chooseNewTenant} />
             <span>{t("i_new_tenant")}</span>
@@ -797,7 +807,7 @@ export function LeaseWizard({
         </div>
       </div>
       {!(signingOn && step === 8) ? <div className="row" style={{ marginTop: 16, maxWidth: 760 }}>
-        {step > 1 ? (
+        {step > firstStep ? (
           <button className="btn" type="button" onClick={goBack} disabled={pending || Boolean(state.leaseHref)}>
             ← {t("s_5bf6faa")}
           </button>

@@ -1,4 +1,10 @@
 /* Round 43. Only the four gated Brand 3.0 lists opt into this layout. */
+/* The approved v2 spacing and type scale (data-tokens.css values), resolved on the list root: outside .v3-wide-only
+   these tokens were undefined, so the toolbar, tabs and search lost their gaps, padding and 44px height (audit U-1). */
+html[data-brand="v2"][data-brand-v3] .mgt175-list {
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-6:24px; --sp-8:32px; --lh-zh:1.6;
+  --fs-body:1rem; --fs-small:.875rem; --fw-regular:400; --fw-medium:500; --fw-bold:700; --tap-min:44px;
+}
 html[data-brand="v2"][data-brand-v3] .mgt175-list {display:grid;gap:var(--sp-4);min-width:0}
 html[data-brand="v2"][data-brand-v3] .mgt175-toolbar {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-3);padding:var(--sp-4);background:var(--c-surface-2);border-radius:var(--r-lg)}
 html[data-brand="v2"][data-brand-v3] .mgt175-toolbar p {margin:0}
@@ -22,3 +28,11 @@ html[data-brand="v2"][data-brand-v3] .mgt175-card .v3-wide-table .v3-wide-number
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row .v3-wide-row-link {min-width:0;overflow-wrap:anywhere}
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row .v3-wide-status {flex:none}
 html[data-brand="v2"][data-brand-v3] .mgt175-room-actions>* {min-width:7rem}
+/* R43-ULIST: the MGT-172 room row (property.css grid); the whole row opens the room page, the two places stay on top. */
+html[data-brand="v2"][data-brand-v3] .mgt175-card.mgt175-unit-rows {padding:var(--sp-2) 0}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-row {position:relative}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-row:last-child {border-bottom:0}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-row .mgt175-room-actions {display:contents}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-name {min-width:0;overflow-wrap:anywhere}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-name small {display:block;color:var(--c-text-2);font-size:var(--fs-small)}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-rows .mgt172-room-header {color:var(--c-text-2);font-size:var(--fs-small);padding-block:var(--sp-2)}

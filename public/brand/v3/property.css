@@ -58,7 +58,9 @@ html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="ok"] {color
 @media(max-width:760px) {
   html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-manage] {grid-template-columns:repeat(2,minmax(0,1fr));}
   html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="true"][data-manage="true"] {grid-template-columns:repeat(2,minmax(0,1fr));}
-  html[data-brand="v2"][data-brand-v3] .mgt172-room-header,html[data-brand="v2"][data-brand-v3] .mgt172-month-status {display:none;}
+  /* MGT-172-AC1: on the phone only the 「—」 is hidden; a rent status word stays on the card (audit P-9). */
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-header,html[data-brand="v2"][data-brand-v3] .mgt172-month-status:not([data-tone]) {display:none;}
+  html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone] {order:1;grid-column:1/-1;text-align:right;}
   html[data-brand="v2"][data-brand-v3] .mgt172-rent {grid-column:2;}
   html[data-brand="v2"][data-brand-v3] .mgt172-room-state {align-items:flex-end;}
   html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="false"] .mgt172-room-person {grid-column:1/-1;}
@@ -68,6 +70,11 @@ html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="ok"] {color
 html[data-brand="v2"][data-brand-v3] .mgt172-rooms > h2 {padding:16px 16px 0;}
 html[data-brand="v2"][data-brand-v3] .mgt172-room-place > a:not(.btn) {text-decoration:underline;}
 html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog form {display:grid;gap:8px;}
+/* The dialog sits inside a centred row place; its form reads left-aligned (audit P-7). */
+html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog {text-align:start;}
+html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog .v3-invite-dialog-actions {margin-top:8px;}
+/* MGT-173-AC5: a settings row's second line (「進階設定」 › 「公用電表」). */
+html[data-brand="v2"][data-brand-v3] .v3-property-sub {display:block;color:var(--c-text-2);font-size:.875rem;font-weight:400;}
 
 /* MGT-173 R41: record header, rare actions and property cards.
    MGT-172 row grid and its responsive rules above are unchanged. */

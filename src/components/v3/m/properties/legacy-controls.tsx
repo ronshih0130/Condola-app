@@ -63,12 +63,13 @@ export function PropertyLegacyControls({ session, detail, actionSetMeter, action
   </>;
 }
 
-/** MGT-173: keep interim functions until their equivalent homes exist. */
-export function PropertyLegacyForms({session,detail,actionSetMeter,actionPhoneVisibility}:LegacyPropertyControls) {
+/** MGT-173: keep interim functions until their equivalent homes exist. meterMoved: the 公用電表 home
+ * (進階設定 › 公用電表, ADV-METER) is open to this viewer, so the inline form leaves (MGT-173-AC6, audit P-2). */
+export function PropertyLegacyForms({session,detail,actionSetMeter,actionPhoneVisibility}:LegacyPropertyControls,meterMoved=false) {
   const t=makeT(session.locale), id=detail.property.id, archived=detail.property.archiveState==="archived";
   return (
     <div className="v3-property-card v3-property-legacy v3-property-legacy-forms">
-      <div data-testid="shared-meter">
+      {!meterMoved && <div data-testid="shared-meter">
         <h3>{t("s_66a6e8b")}</h3>
         {detail.meterSerial ? (
           <p>{t("s_1dd5e87")} <b data-testid="meter-number">{detail.meterSerial}</b></p>
@@ -85,7 +86,7 @@ export function PropertyLegacyForms({session,detail,actionSetMeter,actionPhoneVi
             <button className="btn sm pri" type="submit" data-testid="save-meter">{t("i_save_meter")}</button>
           </form>
         ) : null}
-      </div>
+      </div>}
       {!archived && detail.owner && (session.role === "admin" || session.role === "manager") ? (
         <form action={actionPhoneVisibility}>
           <input type="hidden" name="propertyId" value={id} />

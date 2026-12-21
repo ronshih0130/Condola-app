@@ -46,6 +46,7 @@ export default async function NewLeasePage({ searchParams }: { searchParams: Pro
         rooms={rooms}
         initialRoomId={params.roomId}
         initialTenantId={initialTenantId}
+        roomFixed={Boolean(params.roomId) && await brandV3EnabledForOrg(session.orgId)}
         wizardSigningOn={wizardSigningOn}
         tenants={tenants}
         firmLocale={firm.defaultLocale}
