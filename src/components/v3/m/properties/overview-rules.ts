@@ -56,7 +56,8 @@ export function missingPropertyItems(rows: PropertyRoom[], id: string, moneyMiss
   const room = rows.find(row => row.pending.includes("roomType"));
   const address = rows.find(row => row.pending.includes("address"));
   return [
-    ...(room ? [{key:"roomType" as const, href:space(room)}] : []),
+    // MGT-178-AC8: 「補房型」 opens the first such room with the 房間資料 dialog open on 房型.
+    ...(room ? [{key:"roomType" as const, href:`${space(room)}?edit=roomType`}] : []),
     ...(address || !propertyAddressPresent ? [{key:"address" as const, href:address && (address.propertyAddressReady ?? propertyAddressPresent) ? space(address) : edit}] : []),
     ...(ownerMissing || rows.some(row => row.pending.includes("owner")) ? [{key:"owner" as const,href:edit}] : []),
     ...(moneyMissing ? [{key:"money" as const,href:`/m/properties/${encodeURIComponent(id)}/financial`}] : []),

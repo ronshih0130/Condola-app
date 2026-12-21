@@ -1,6 +1,7 @@
 import { Mgt172RoomRows, type Mgt172Rooms } from "./room-rows";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
+import { PropertyCreatedToast } from "./created-toast";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
@@ -15,6 +16,8 @@ import type { PropertyQuery } from "./page";
 import { PropertyOverview } from "./overview";
 import type { RoomUrgency } from "./overview-rules";
 import { PropertyLegacyControls, type LegacyPropertyControls } from "./legacy-controls";
+import { can } from "../../../../server/perms";
+import { mgt178RoomHrefs } from "./room-page-rules";
 
 export function PropertyLoading({locale}:{locale:Locale}) {
   const c=propertyCopy(locale);
@@ -38,7 +41,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
   const rooms = roomRows && data.rows.length ? <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       <link rel="stylesheet" href="/brand/v3/invite-card.css"/>
-      <Mgt172RoomRows data={roomRows} locale={locale} groups={groups}/>
+      <Mgt172RoomRows data={roomRows} locale={locale} groups={groups} roomHref={legacy && !data.archived && can(legacy.session,"props.edit") ? mgt178RoomHrefs(data.rows) : undefined}/>
     </> : !data.rows.length ? <div className="v3-property-card v3-property-empty"><EmptyState id="UNIT" locale={locale} /></div> : <>
       <div className="v3-property-card"><table className="v3-property-table">
         <thead><tr><th scope="col">{c.room}</th><th scope="col">{c.type}</th><th scope="col">{c.status}</th><th scope="col">{c.pending}</th>
@@ -79,6 +82,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       {legacy && <p className="muted">{legacy.detail.property.address_display}</p>}
     </header>
     {query.created === "1" && <p className="alert ok" data-testid="property-created">{t("i_created_prop")}</p>}
+    {query.created === "v3" && <PropertyCreatedToast name={displaySampleName(data.name)} />}
     <ErrorBanner t={t} error={query.error} />
     {legacy && <div className="v3-property-card v3-property-legacy">
       <h3>{t("s_a757163")}</h3>
