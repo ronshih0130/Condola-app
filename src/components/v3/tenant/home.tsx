@@ -99,11 +99,11 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
   const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent && !view.redo;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
-    <h1 className="t-home-lead">{headline.kind === "reported"
+    <header className="v3-lead"><h1 className="t-home-lead">{headline.kind === "reported"
       ? copy.reportedHome.replace("{amount}", moneyLabel(headline.amountMinor, view.currency, locale))
       : tenantHomeSentence(headline, view.currency, locale, name, company, view.detail)}
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
-    </h1>
+    </h1></header>
     {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
     {signing}
     {intent}
@@ -138,7 +138,7 @@ export function TenantHomeLoading() {
 export function TenantHomeError({ locale }: { locale: Locale }) {
   const copy = brandV3TenantHomeCopy(locale);
   return <section className="v3-tenant-home" data-testid="tenant-home-error">
-    <h1 className="t-home-lead">{copy.tabs.home}</h1>
+    <header className="v3-lead"><h1 className="t-home-lead">{copy.tabs.home}</h1></header>
     <div className="t-home-card" role="alert"><p>{copy.readFailed}</p><Link className="t-home-outline" href="/t">{copy.retry}</Link></div>
   </section>;
 }

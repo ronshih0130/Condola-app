@@ -3,6 +3,7 @@ import Link from "next/link";
 import { makeT, type Locale } from "@/i18n";
 import { brandV3OwnerReportCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
+import { MonthSwitch } from "../../month-switch";
 import { moneyLabel } from "@/server/format";
 import { ConfirmScreenshot } from "../../m/money/screenshot";
 import { listDate } from "../../m/wide-list-format";
@@ -41,11 +42,9 @@ export function OwnerReportView({ data, locale }: { data: OwnerReportData; local
   return <section className="v3-owner-report" data-testid="owner-report" data-month={data.month}>
     <header className="report-title-row">
       <h2>{title(data.month)}</h2>
-      <nav className="report-month" aria-label={t("i_owner_nav_stmt")}>
-        {data.previous && <Link href={`/o/statements?month=${data.previous}`} aria-label={title(data.previous)} data-testid="report-previous">‹</Link>}
-        <span className="num">{data.month}</span>
-        {data.next && <Link href={`/o/statements?month=${data.next}`} aria-label={title(data.next)} data-testid="report-next">›</Link>}
-      </nav>
+      <MonthSwitch month={data.month} locale={locale} label={`${t("i_owner_nav_stmt")} ${data.month}`}
+        previous={data.previous && <Link href={`/o/statements?month=${data.previous}`} aria-label={data.previous} data-testid="report-previous">‹</Link>}
+        next={data.next && <Link href={`/o/statements?month=${data.next}`} aria-label={data.next} data-testid="report-next">›</Link>} />
     </header>
     {data.reports.map(report => <article key={report.id} data-testid="owner-report-item" data-statement-id={report.id}>
       {"unavailable" in report ? <>

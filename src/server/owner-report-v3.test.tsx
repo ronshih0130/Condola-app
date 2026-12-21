@@ -22,6 +22,7 @@ import * as statementFormat from "./statement-format";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
+import { MonthSwitch } from "../components/v3/month-switch";
 import * as privacy from "./privacy";
 import { resolveStatements } from "./statement-current";
 import type { Session } from "./types";
@@ -65,6 +66,7 @@ function ui(loader: unknown = async () => { throw new Error("unavailable"); }) {
     OwnerReportLoading: React.ComponentType<{ locale: i18n.Locale }>;
     OwnerReportPage: (props: { session: Session; month: unknown }) => Promise<React.ReactElement>;
   }>(source("src/components/v3/o/report/page.tsx"), {
+    "../../month-switch": { MonthSwitch },
     "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy,
     "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
     "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
@@ -138,6 +140,29 @@ test("O-RPT: latest default, invalid/absent/array months and nearest issued navi
   const middle = selectReportMonth(rows, "2026-07"); assert.equal(middle.previous, "2025-12"); assert.equal(middle.next, "2026-10");
   assert.equal(selectReportMonth(rows, "2025-12").previous, undefined);
   assert.equal(selectReportMonth([], undefined).month, undefined);
+});
+
+test("O-RPT / OWN-27-AC4: payment month switch, issued neighbours across years and fixed empty slots", async () => {
+  const { OwnerReportView } = ui();
+  const nav = async (...neighbours: string[]) => {
+    const rows = ["2026-12", ...neighbours].map(month => ({ ...row, id: month, period_start: month + "-01" }));
+    const data = await model({ listStatements: async () => rows }).loadOwnerReport(actor, "2026-12");
+    const html = renderToStaticMarkup(<OwnerReportView data={data} locale="zh-TW" />);
+    const control = html.match(/<nav class="v3-money-month"[^>]*>(.*?)<\/nav>/);
+    assert.ok(control);
+    return control[1];
+  };
+  const both = await nav("2026-10", "2027-01");
+  assert.equal(both.replace(/<[^>]+>/g, ""), "‹12 月›");
+  assert.match(both, /href="\/o\/statements\?month=2026-10"/);
+  assert.match(both, /href="\/o\/statements\?month=2027-01"/);
+  assert.match(await nav("2026-10"), /‹<\/a><span>12 月<\/span><span aria-hidden="true"><\/span>$/);
+  assert.match(await nav("2027-01"), /^<span aria-hidden="true"><\/span><span>12 月<\/span><a [^>]+>›/);
+  const only = await nav();
+  assert.doesNotMatch(only, /<a\b|‹|›/);
+  assert.equal((only.match(/aria-hidden="true"/g) ?? []).length, 2);
+  // WebKit excludes a flex-basis-only spacer from the switch's intrinsic width.
+  assert.match(source("public/brand/v3/money.css"), /\.v3-money-month \[aria-hidden="true"\] *\{[^}]*width: 44px/);
 });
 
 test("O-RPT / OWN-02: every issued statement in the month, ordered property then currency", async () => {

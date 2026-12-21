@@ -4,6 +4,7 @@ import { normalizeStatusTags } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 D2 icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
+import { MonthSwitch } from "../components/v3/month-switch";
 import { moneyViews, renderFixture } from "./b131-render-fixtures";
 import { billActionCell } from "../components/v3/m/money/action-cell";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
@@ -58,6 +59,7 @@ const model = compile(source("src/server/money-page.ts"), {
 const session: Session = { kind: "staff", role: "admin", orgId: "org", liveOrgId: "org", userId: "user", sessionId: "session", name: "王怡君", email: "fixture@example.invalid", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null };
 const confirm = async () => {};
 const view = compile(source("src/components/v3/m/money/money.tsx"), {
+  "../../month-switch": { MonthSwitch },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
   "../../../../i18n/lanes/notification-center": center,

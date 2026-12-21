@@ -34,6 +34,7 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
   const copy = brandV3NavigationCopy(locale);
   const hasName = name.trim() !== "";
   const current = areas.find(area => area.id === currentId);
+  const phoneLead = party !== "m" && lead !== null ? <div className="shell-phone-lead"><h1>{lead ?? title}</h1></div> : null;
   const [popup, setPopup] = useState<null | { kind: "avatar" | "org" | "more"; top: number; left: number }>(lineSwitchEnabled && initialLineSwitch?.autoOpen && initialLineSwitch.rows.filter(row => !row.sample).length > 1 ? { kind: "org", top: 64, left: 8 } : null);
   const lineClose = useRef<(() => void) | null>(null);
   const popupState = useRef(popup); popupState.current = popup;
@@ -113,7 +114,7 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
     </aside>
     <div className={`main shell-content${search?.active ? " shell-search-active" : ""}`}>
       <div className="deskbar"><span className="page-title-desk">{search?.active ? t("i_search") : title}</span>{search?.field}{bell}{avatar}{search?.close}</div>
-      {party !== "m" && lead !== null ? <div className="shell-phone-lead"><h1>{lead ?? title}</h1></div> : null}
+      {phoneLead && party === "o" && path === "/o/statements" ? <header className="v3-lead">{phoneLead}</header> : phoneLead}
       {!search?.active && banner}
       {!search?.active && current && (current.links?.length ?? 0) > 1 ? <nav className="subchips" aria-label={current.label}>{current.links?.map(item => <Link key={item.href} href={item.href} className={subLinkCurrent(path, item.href) ? "on" : undefined} aria-current={subLinkCurrent(path, item.href) ? "page" : undefined}>{item.label}</Link>)}</nav> : null}
       {search ? <><div className="shell-search-origin" hidden={search.active}>{children}</div>{search.results}</> : children}

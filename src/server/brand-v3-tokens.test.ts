@@ -9,6 +9,46 @@ const css = readFileSync("public/brand/v3/theme.css", "utf8");
 const tree = postcss.parse(css);
 const scope = 'html[data-brand="v2"][data-brand-v3]';
 
+test("D2 / PLT-47: body, table data and controls use the v3 root rem scale outside the kit", () => {
+  assert.match(readFileSync("public/brand/v3/shell.css", "utf8"), /@import url\("\.\/data-tokens\.css"\)/);
+  const scale = postcss.parse(readFileSync("public/brand/v3/data-tokens.css", "utf8"));
+  const value = (selector: string, property: string) => {
+    let result: string | undefined;
+    for (const sheet of [tree, scale]) sheet.walkRules(rule => {
+      if (rule.selectors.includes(scope + selector)) rule.walkDecls(property, d => { result = d.value; });
+    });
+    return result;
+  };
+  assert.equal(value("", "--fs-body"), "1rem");
+  assert.equal(value("", "--fs-small"), ".875rem");
+  assert.equal(value("", "--fs-caption"), ".75rem");
+  for (const target of ["", " body", " table", " .btn"]) assert.equal(value(target, "font-size"), "var(--fs-body)", target);
+  for (const target of [" th", " label", " .small"]) assert.equal(value(target, "font-size"), "var(--fs-small)", target);
+  assert.equal(value(" .caption", "font-size"), "var(--fs-caption)");
+  for (const target of [" input", " select", " textarea"]) assert.equal(value(target, "font-size"), "max(16px, var(--fs-body))", target);
+});
+
+test("TEN-54 / TEN-52 / O-RPT: padded manager lead and navy disclosure on both tenant pages", () => {
+  const lead = new Map<string, string>();
+  tree.walkRules(rule => {
+    if (rule.selectors.includes(scope + " .v3-lead") && rule.parent?.type === "root") {
+      rule.walkDecls(d => { lead.set(d.prop, d.value); });
+    }
+  });
+  assert.equal(lead.get("border-radius"), "var(--r-lg)");
+  assert.equal(lead.get("padding"), "20px");
+  const tenant = postcss.parse(readFileSync("public/brand/v3/tenant.css", "utf8"));
+  for (const page of ["home", "pay"]) {
+    let ink: string | undefined;
+    tenant.walkRules(rule => {
+      if (rule.selectors.includes(scope + " .v3-tenant-" + page + " .t-bill-detail summary")) {
+        rule.walkDecls("color", d => { ink = d.value; });
+      }
+    });
+    assert.equal(ink, "var(--c-primary)", page);
+  }
+});
+
 test("PLT-47-AC1 / PLT-50-AC2: every v3 delta token is present and exact; unchanged tokens stay inherited", () => {
   const expected = Object.fromEntries([tokens.color, tokens.radius].flatMap(group =>
     Object.entries(group).map(([name, token]) => {

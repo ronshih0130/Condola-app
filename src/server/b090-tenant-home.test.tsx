@@ -229,6 +229,7 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
 
 test("PLT-51 / TEN-54-AC1: the tick only when the manager confirmed; the clock when a report is waiting", () => {
   const paid = html(ready({ kind: "paid", month: "2026-11" }));
+  assert.match(paid, /<header class="v3-lead"><h1 class="t-home-lead">/);
   assert.match(paid, /class="v3-check"/);
   assert.match(paid, /11 月已繳清。.*已確認/);
   assert.doesNotMatch(paid, /v3-wait/);

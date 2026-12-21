@@ -14,6 +14,7 @@ import { OnboardingProgress } from "../../../onboarding-progress";
 import { EmptyPrimary, EmptyState } from "../../../empty-state";
 import { RoleAvatar } from "../../role-avatar";
 import { ClearDrawing } from "./clear-drawing";
+import { TodayRowLink } from "./row-link";
 import { SignupNotice } from "./signup-notice";
 import { SnoozeControl, SnoozedList, SnoozeProvider, type SnoozedRow } from "./snooze";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
@@ -106,11 +107,11 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
   }
   // One holder avatar, one sentence, the whole row is the link; nothing actionable inside it (T-ROWS-2).
   return <li data-turn-kind={kind} data-testid={item.type === "inviteFailure" ? "mgt172-today-invite-failure" : undefined}>
-    <Link className="v3-today-row" href={todayRowHref(item, roomUnits)}>
+    <TodayRowLink href={todayRowHref(item, roomUnits)}>
       <span className="v3-today-row-main"><strong>{displaySampleName(main)}</strong>{subline && <span>{subline}</span>}</span>
       {badge ? <ManagerStatusTag status={item.type === "overdue" ? "逾期 N 天" : badge === copy.reported ? "已回報・待確認" : badge === copy.vacantBadge ? "待出租" : badge === copy.earlyBadge ? "即將空出" : "續租倒數"}>{badge}</ManagerStatusTag> : <span />}
       <span className="v3-today-turn"><RoleAvatar role={avatar} locale={session.locale} /><span>{turn}</span></span>
-    </Link>
+    </TodayRowLink>
     {/* B-077 / MGT-142-AC1: a sibling of the row link, so the row stays one link (T-ROWS-2). */}
     {choices.length > 0 && <SnoozeControl rowKey={rowKey(item)} choices={choices} copy={brandV3SnoozeCopy(session.locale)} />}
   </li>;

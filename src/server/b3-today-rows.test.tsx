@@ -46,6 +46,7 @@ const avatar = compile(source("src/components/v3/role-avatar.tsx"), { "../../i18
 const emptyState = compile(source("src/components/empty-state.tsx"), { "next/link": link, "@/i18n": i18n, "./empty-illustration": { EmptyIllustration: () => null } });
 const onboarding = compile(source("src/components/onboarding-progress.tsx"), { "@/i18n": i18n, "./empty-state": emptyState });
 const today = compile(source("src/components/v3/m/today/today.tsx"), {
+  "./row-link": requireHere("../components/v3/m/today/row-link"),
   "next/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
@@ -98,6 +99,52 @@ const kinds = {
 };
 const turnTexts = (html: string, group: "mine" | "others") =>
   [...(html.split(`data-testid="today-${group}"`)[1] ?? "").split("</section>")[0].matchAll(/<span class="v3-today-turn">.*?<\/span><span>(.*?)<\/span>/g)].map(m => m[1]);
+
+test("T-ROWS-2: the link follows Next pending, blocks repeat activation and resets without changing content", () => {
+  assert.match(source("src/components/v3/m/today/today.tsx"), /<TodayRowLink href=\{todayRowHref/);
+  let pending = false, busy = false;
+  let activate!: React.MouseEventHandler<HTMLAnchorElement>;
+  const { TodayRowLink } = compile(source("src/components/v3/m/today/row-link.tsx"), {
+    "next/link": { __esModule: true, useLinkStatus: () => ({ pending }),
+      default: ({ onClick, ...props }: React.ComponentProps<"a">) => { activate = onClick!; return <a {...props} />; } },
+    react: { ...React, useState: () => [busy, (value: boolean) => { busy = value; }], useLayoutEffect: (effect: () => void) => effect() },
+  }) as { TodayRowLink: React.ComponentType<{ href: string; children: React.ReactNode }> };
+  const row = () => renderToStaticMarkup(<TodayRowLink href="/m/tickets/a">A</TodayRowLink>);
+  const idle = row();
+  assert.match(idle, /^<a [^>]*class="v3-today-row"[^>]*>A<\/a>$/);
+  for (pending of [true, false]) {
+    row(); // flush the status child's layout effect, then render the link with its new state
+    const html = row();
+    assert.equal(html.includes('aria-busy="true"'), pending);
+    assert.equal(html.replace(' aria-busy="true"', ""), idle);
+    let blocked = false;
+    activate({ preventDefault: () => { blocked = true; } } as React.MouseEvent<HTMLAnchorElement>);
+    assert.equal(blocked, pending);
+  }
+  assert.match(source("public/brand/v3/today.css"), /\.v3-today-row\[aria-busy="true"\] *\{[^}]*opacity: \.55/);
+});
+
+test("MGT-116-AC7 / G-LOAD: ticket fallback is v3 only, delayed and contains no text", async () => {
+  for (const enabled of [false, true]) {
+    const loading = compile(source("src/app/m/tickets/[id]/loading.tsx"), {
+      "@/server/session": { readSession: async () => session },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async (id: string) => enabled && id === session.orgId },
+      "@/components/v3/kit/skeleton": requireHere("../components/v3/kit/skeleton"),
+    }).default as () => Promise<React.ReactNode>;
+    const html = renderToStaticMarkup(await loading());
+    if (!enabled) { assert.equal(html, ""); continue; }
+    assert.match(html, /aria-busy="true"/);
+    assert.match(html, /href="\/brand\/v3\/components.css"/);
+    for (const shape of ["line", "block", "rows"]) assert.match(html, new RegExp('data-skeleton="' + shape + '"'));
+    const delay = html.match(/<div class="[^"]* (\S+-skel-delay)">/)?.[1];
+    assert.ok(delay && html.indexOf(delay) < html.indexOf("data-skeleton"));
+    const css = source("public/brand/v3/components.css");
+    const rule = css.split("." + delay + " {")[1]?.split("}")[0];
+    assert.match(rule, /visibility: hidden;/);
+    assert.match(rule, /animation: [\w-]+ 0s linear (?:\.3s|300ms) forwards;/);
+    assert.equal(html.replace(/<[^>]*>/g, ""), "");
+  }
+});
 
 test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per row, whole-row links, no buttons", () => {
   const mineRepairs = [repair("manager", "in_progress", { place: "松仁匯 7F", title: "冷氣不冷", rule: "R8-blocked", why: "link", since: "2026-11-01T00:00:00Z" }),

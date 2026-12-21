@@ -58,6 +58,7 @@ const reportHtml = (view: Ready, errorKey?: string) =>
 
 test("TEN-52-AC1: lead and the 物件／金額／狀態 card per state; 「回報已繳」 is the only solid button", () => {
   const due = payHtml(ready(state()));
+  assert.match(due, /<header class="v3-lead"><h1 class="t-pay-lead">/);
   assert.match(due, /<h1 class="t-pay-lead">11 月租金 NT\$18,500，11\/5 前繳。<\/h1>/, "the frame's lead, verbatim");
   assert.match(due, /<p class="t-pay-kv"><span>物件<\/span><b>信義路四段 120 號 2 樓<\/b><\/p><p class="t-pay-kv"><span>金額<\/span><b class="num" data-testid="tenant-pay-amount">NT\$18,500<\/b><\/p><div class="t-pay-kv"><span>狀態<\/span><span class="t-pay-badge t-pay-warn" data-testid="tenant-pay-status">待繳<\/span><\/div><a class="t-pay-solid" data-testid="tenant-pay-report" href="\/t\/pay\?report=1">回報已繳<\/a>/);
   assert.equal((due.match(/t-pay-solid/g) ?? []).length, 1, "one solid button on the page");
@@ -123,7 +124,10 @@ test("TEN-52-AC2: 「匯到這個帳戶」 with 戶名／銀行（代碼）／�
   assert.match(none, /<a class="t-pay-text" data-testid="tenant-pay-message" href="\/t\/messages">傳訊息<\/a>/, "the existing tenant messages route");
   assert.doesNotMatch(none, /t-pay-solid|<button/);
   // Spec-Change: copy audit Ruling 3, Z1
-  assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶帳號末碼 12345租金請直接匯入屋主／管理方帳戶，租多啦 不經手任何款項。");
+  // Spec-Change: 07-brand/brand-3.0-1113/stories.md TEN-52-AC2, CoS 12/21 v3 payee_details OFF wording.
+  assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶帳號末碼 12345請直接匯入上面的帳戶，租多啦不經手款項。");
+  const en = renderToStaticMarkup(<TenantPayAccountCard account={{ kind: "legacy", last5: "12345" }} locale="en" brand="Condola" />);
+  assert.ok(en.includes('<p class="t-pay-note">Please pay directly into the account above. Condola never handles the money.</p>'));
   const failed = card({ kind: "error" });
   assert.match(failed, /role="alert" class="t-pay-alert"><p>目前無法載入，請再試一次。<\/p><a class="t-pay-outline" href="\/t\/pay">再試一次<\/a>/, "TEN-52-AC5 in place");
   // the card is absent when the existing payee rule hides it

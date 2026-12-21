@@ -109,6 +109,8 @@ html[data-brand="v2"][data-brand-v3] .v3-shell .appbar.navy .shell-bell{ grid-co
 html[data-brand="v2"][data-brand-v3] .v3-shell .appbar.navy:has(.shell-bell) .shell-avatar{ grid-column:3; }
 html[data-brand="v2"][data-brand-v3] .v3-shell .shell-phone-lead{ background:var(--c-tint-soft); color:var(--c-text); padding:8px 0 16px; }
 html[data-brand="v2"][data-brand-v3] .v3-shell .shell-phone-lead h1{ margin:0; font-family:var(--font-display); }
+html[data-brand="v2"][data-brand-v3] .v3-owner-shell .shell-content > .v3-lead{ margin-bottom:16px; }
+html[data-brand="v2"][data-brand-v3] .v3-shell .v3-lead > .shell-phone-lead{ margin:0; padding:0; }
 html[data-brand="v2"][data-brand-v3] .v3-shell .shell-popup-more{ left:0; right:0; bottom:0; padding-bottom:calc(16px + env(safe-area-inset-bottom,0px)); border-bottom-left-radius:0; border-bottom-right-radius:0; }
 html[data-brand="v2"][data-brand-v3] .v3-shell .shell-more-entry{ padding:12px; gap:12px; }
 html[data-brand="v2"][data-brand-v3] .v3-shell .shell-more-entry svg{ flex:none; }
@@ -155,7 +157,7 @@ html[data-brand="v2"][data-brand-v3] .v3-wide-overdue-days { color:var(--c-dange
 }
 /* The threshold measures available list content, not the viewport. The existing drawer overlays
    rather than resizing its parent, so explicitly keep its background list in the narrow layout. */
-/* MGT-166-AC1 / hub PR 135: 960px list; container em inherits 14px, not the intended 16px base. */
+/* MGT-166-AC1 / hub PR 135: match the 960px ResizeObserver threshold at every font size. */
 @container wide-list (min-width:960px) {
   html[data-brand="v2"][data-brand-v3] .v3-wide-container > .v3-wide-only { overflow-x:auto; }
   html[data-brand="v2"][data-brand-v3] .v3-wide-container > .v3-wide-only { display:block; }

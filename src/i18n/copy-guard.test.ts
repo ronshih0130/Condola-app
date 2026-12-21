@@ -855,6 +855,8 @@ test("C4: directly referenced 3.0 catalog keys obey the English glossary", () =>
     "i_repair_empty", "i_repair_empty_hint", "i_repair_own_hint",
     "i_deposit_cap", "i_deposit_separate"]);
   const sharedSurfaces = new Set([
+    // TEN-52-AC2: keep scanning i_pay_direct through the shared pay route after v3 moved to its own copy.
+    "src/app/t/pay/page.tsx",
     "src/app/t/repair/page.tsx",
     "src/app/t/layout.tsx",
     "src/app/m/reports/page.tsx",

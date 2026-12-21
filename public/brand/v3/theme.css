@@ -72,7 +72,13 @@ html[data-brand="v2"][data-brand-v3] .ph > div { min-width: 0; max-width: 100%; 
 html[data-brand="v2"][data-brand-v3] .ph h1 { margin: 0; overflow-wrap: anywhere; }
 html[data-brand="v2"][data-brand-v3] .ph a:not(.btn) { color: var(--c-brand-ink); }
 html[data-brand="v2"][data-brand-v3] .ph .party { border-color: var(--c-primary); }
-html[data-brand="v2"][data-brand-v3] .v3-lead { background: var(--c-tint-soft); color: var(--c-text); border-radius: var(--r-lg); }
+/* Standalone pay form and error headings keep their existing h1 markup. */
+html[data-brand="v2"][data-brand-v3] .v3-lead,
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay > .t-pay-lead { background: var(--c-tint-soft); color: var(--c-text); border-radius: var(--r-lg); padding: 20px; overflow-wrap: anywhere; }
+@media (min-width: 64em) {
+  html[data-brand="v2"][data-brand-v3] .v3-lead,
+  html[data-brand="v2"][data-brand-v3] .v3-tenant-pay > .t-pay-lead { padding: 16px 20px; }
+}
 html[data-brand="v2"][data-brand-v3] .v3-lead a:not(.btn) { color: var(--c-brand-ink); }
 html[data-brand="v2"][data-brand-v3] .v3-lead .party { border-color: var(--c-primary); }
 html[data-brand="v2"][data-brand-v3] .main { min-width: 0; }
@@ -138,8 +144,6 @@ html[data-brand="v2"][data-brand-v3] :is(dialog, [role="dialog"]) .btn.pri:focus
 html[data-brand="v2"][data-brand-v3] .v3-owner-report { display: grid; gap: var(--sp-6, 24px); min-width: 0; color: var(--c-text); }
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .report-title-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-4, 16px); }
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .report-title-row h2 { margin: 0; }
-html[data-brand="v2"][data-brand-v3] .v3-owner-report .report-month { display: flex; align-items: center; gap: var(--sp-2, 8px); }
-html[data-brand="v2"][data-brand-v3] .v3-owner-report .report-month a { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--c-border-strong); border-radius: var(--r-btn); text-decoration: none; color: var(--c-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-owner-report :is(a, button, summary) { min-width: 44px; min-height: 44px; }
 html[data-brand="v2"][data-brand-v3] .v3-owner-report :is(a, button, summary):focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .report-source summary { display: flex; align-items: center; cursor: pointer; color: var(--c-primary); text-decoration: underline; }

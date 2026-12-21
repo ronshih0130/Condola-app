@@ -98,7 +98,7 @@ export function TenantPayAccountCard({ account, locale, brand }: { account: Tena
     </>;
   } else if (account.kind === "legacy") {
     // payee_details OFF uses only the gateway's projected receiving-account suffix.
-    body = <><p>{t("i_account_last5", { last5: account.last5 })}</p><p className="t-pay-note">{t("i_pay_direct", { brand })}</p></>;
+    body = <><p>{t("i_account_last5", { last5: account.last5 })}</p><p className="t-pay-note">{copy.directFallback.replace("{brand}", brand)}</p></>;
   } else if (account.kind === "none") {
     body = <><p>{copy.noAccount}</p><Link className="t-pay-text" href="/t/messages" data-testid="tenant-pay-message">{copy.message}</Link></>;
   } else {
@@ -173,7 +173,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const actions: HistoryActions = { enabled: view.editEnabled === true, company,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   return <section className="v3-tenant-pay" data-testid="tenant-pay-v3" data-headline={pay.headline.kind}>
-    <h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1>
+    <header className="v3-lead"><h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
     <TenantPayWaiting view={view} locale={locale} company={company} />
