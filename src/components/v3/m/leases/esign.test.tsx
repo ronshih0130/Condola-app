@@ -469,6 +469,8 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
   });
   const signingPanel = await panel.EsignPanelV3({ session, leaseId: id, paper: { esign: lease.esign } });
   const page = compile("src/app/m/leases/[id]/page.tsx", {
+    // MGT-180: this test drives the shipped host below the 3.0 page (which yields null here), as before.
+    "@/components/v3/m/leases/mgt180-page": { mgt180LeasePage: async () => null },
     "@/components/v3/m/leases/create-invite-banner": { CreateInviteBanner },
     "@/i18n/lanes/brand-v3-mgt172": { mgt172Copy },
     "@/server/room-invite": { roomInviteEnabledForOrg: async () => true },
