@@ -68,8 +68,9 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
       hasDirectRent: n("direct_rent_minor") !== BigInt(0),
     };
   };
-  // Redact before serializing client props. Read-only staff still see names.
-  const actorLabel = (name: string | null) => ledger.staff ? name : null;
+  // Ron 12/21 「都顯示角色和姓名」 (OWN-38-AC7): owners and staff both see the operator's name.
+  // A missing name (unknown operator) falls back to the panel's 「管理方」 label, never a UUID.
+  const actorLabel = (name: string | null) => name;
   const time = (value: string | null) => statementHistoryTime(value, ledger.timezone);
   const items = (lines: Ledger["original"]["lines"]) => lines?.map(line => ({
     label: line.description ?? "—", amount: fmt(BigInt(line.amount)),

@@ -41,8 +41,8 @@ test("period-net label follows net, not closing (opening 1000 / net -100 and ope
   }, { statementId: "s", locale: "en" });
   assert.equal(view(make(1000, 200)).latest?.negative, true);
   assert.equal(view(make(-1000, 0)).latest?.negative, false);
-  // Spec-Change: J7 self-test #4 (OWN-02) — named actors are visible only to staff.
-  assert.equal(view(make(1000, 200)).versions[1].actor, null);
+  // Ron 12/21 (OWN-38-AC7): owners see the operator's name too.
+  assert.equal(view(make(1000, 200)).versions[1].actor, "Staff A");
   const v = view(make(1000, 200), true);
   assert.equal(v.versions[1].actor, "Staff A");
   assert.ok(v.versions[1].breakdown, "each later version keeps its own breakdown");

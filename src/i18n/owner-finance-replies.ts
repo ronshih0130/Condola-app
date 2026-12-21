@@ -33,7 +33,8 @@ export function receiptTitleCopy(locale: string) {
 export function reportRepliesCopy(locale: string) {
   return locale === 'zh-TW' ? {
     transfersTitle: '管理公司轉帳紀錄',
-    transfersNote: '此為管理公司人工記錄的轉帳，會列入「公司已匯給屋主」並從應匯扣除；Condola 不經手任何資金。新增或沖銷轉帳後，須產生新版本，報表才會更新。',
+    transfersNote: '此為管理公司人工記錄的轉帳，會列入「公司已匯給屋主」並從應匯扣除；Condola 不經手任何資金。',
+    transfersStaffNote: '新增或沖銷轉帳後，須產生新版本，報表才會更新。',
     payout: '轉帳',
     reversal: '沖銷',
     noTransfers: '本期沒有轉帳紀錄。',
@@ -57,7 +58,8 @@ export function reportRepliesCopy(locale: string) {
     byOwner: '屋主',
   } : {
     transfersTitle: 'Company transfer records',
-    transfersNote: 'The property manager records this transfer manually. It counts toward “Recorded company-to-owner transfers” and reduces the amount to transfer. Condola does not handle funds. A new version is required to update the statement after adding or reversing a transfer.',
+    transfersNote: 'The property manager records this transfer manually. It counts toward “Recorded company-to-owner transfers” and reduces the amount to transfer. Condola does not handle funds.',
+    transfersStaffNote: 'A new version is required to update the statement after adding or reversing a transfer.',
     payout: 'Transfer',
     reversal: 'Reversal',
     noTransfers: 'No transfer records this period.',

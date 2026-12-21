@@ -935,7 +935,7 @@ test("J7 self-test #3: issue, correction, delivery and reply times use the org's
   }
 });
 
-test("J7 self-test #4: the owner's report and client props omit named staff across versions", async () => {
+test("J7 self-test #4: owners see the operator's name on every version (Ron 12/21, OWN-38-AC7); never a user id", async () => {
   const { OwnerReportView } = ui(undefined, {
     "@/components/owner-net-ledger-panel": compile(source("src/components/owner-net-ledger-panel.tsx"), {
       "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy }, "@/server/owner-net-ledger-actions": {},
@@ -949,19 +949,37 @@ test("J7 self-test #4: the owner's report and client props omit named staff acro
     const panels = statementHistoryPanels(false, "Asia/Taipei", locale);
     Object.assign(data.reports[0], panels);
     const html = renderToStaticMarkup(<OwnerReportView data={data} locale={locale} />);
-    assert.doesNotMatch(html, /Named Issuer|Named Accountant|staff-id/);
-    assert.doesNotMatch(JSON.stringify(panels), /Named Issuer|Named Accountant|staff-id/);
-    assert.equal(html.split("<td>" + ownerNetLedgerCopy(locale).staffActor + "</td>").length - 1, 2);
+    assert.match(html, /Named Issuer/);
+    assert.match(html, /Named Accountant/);
+    assert.doesNotMatch(html + JSON.stringify(panels), /staff-id/);
+    assert.deepEqual(panels.ledger.versions.map(v => v.actor), ["Named Issuer", "Named Accountant"]);
     assert.deepEqual(statementHistoryPanels(true, "Asia/Taipei", locale).ledger.versions.map(v => v.actor), ["Named Issuer", "Named Accountant"]);
+    // The owner never sees the staff-only version-generation instruction.
+    assert.doesNotMatch(html, new RegExp(reportRepliesCopy(locale).transfersStaffNote.slice(0, 8)));
   }
+});
+
+test("J7 self-test #6: the transfer note's new-version sentence renders for staff only", async () => {
+  const { OwnerReportReplies } = compile(source("src/components/owner-report-replies.tsx"), {
+    "@/i18n/owner-finance-replies": { reportRepliesCopy }, "@/server/owner-finance-replies-actions": {},
+  });
+  const view = { transfers: [], replies: null };
+  const staffNote = reportRepliesCopy("zh-TW").transfersStaffNote;
+  assert.ok(renderToStaticMarkup(<OwnerReportReplies view={view} locale="zh-TW" staff />).includes(staffNote));
+  const owner = renderToStaticMarkup(<OwnerReportReplies view={view} locale="zh-TW" />);
+  assert.ok(owner.includes(reportRepliesCopy("zh-TW").transfersNote));
+  assert.ok(!owner.includes(staffNote));
 });
 
 test("J7 self-test #6: transfer copy explains the deduction and the need for a new version", () => {
   assert.equal(reportRepliesCopy("zh-TW").transfersNote,
-    "此為管理公司人工記錄的轉帳，會列入「公司已匯給屋主」並從應匯扣除；Condola 不經手任何資金。新增或沖銷轉帳後，須產生新版本，報表才會更新。");
+    "此為管理公司人工記錄的轉帳，會列入「公司已匯給屋主」並從應匯扣除；Condola 不經手任何資金。");
+  // CoS 12/21: the version-generation instruction is for staff only; owners cannot generate versions.
+  assert.equal(reportRepliesCopy("zh-TW").transfersStaffNote, "新增或沖銷轉帳後，須產生新版本，報表才會更新。");
   const en = reportRepliesCopy("en").transfersNote;
   assert.ok(en.includes(i18n.makeT("en")("i_payouts")));
-  assert.match(en, /reduces the amount to transfer.*does not handle funds.*new version.*adding or reversing/i);
+  assert.match(en, /reduces the amount to transfer.*does not handle funds\.$/i);
+  assert.match(reportRepliesCopy("en").transfersStaffNote, /new version.*adding or reversing/i);
 });
 
 test("J7 self-test #7: preview prices use bill currency and service periods end on the last covered day", async () => {
@@ -973,15 +991,15 @@ test("J7 self-test #7: preview prices use bill currency and service periods end 
   ] }] }];
   const input = { ...row, directRent: "0" };
   const html = await renderPreview(input, "zh-TW", "0", payments, true);
-  assert.match(html, /單價（最小貨幣單位）：NT\$8,000/);
+  assert.match(html, /單價：NT\$8,000/);
   assert.match(html, /服務期間：2026-12-01 – 2026-12-31/);
   assert.match(html, /服務期間：2024-02-29 – 2024-02-29/);
-  assert.match(html, /單價（最小貨幣單位）：NT\$3\.455/);
+  assert.match(html, /單價：NT\$3\.455/);
   assert.ok(html.includes(billingPreview.billingPreviewCopy("zh-TW").pending));
   assert.match(html, /代管費規則：—/);
   assert.doesNotMatch(html, /800000\.000000|\[2026-12-01,2027-01-01\)/);
   const en = await renderPreview({ ...input, currency: "USD" }, "en", "0", payments, true);
-  assert.match(en, /Unit amount \(minor units\): \$8,000\.00/);
+  assert.match(en, /Unit amount: \$8,000\.00/);
   assert.match(en, /Service period: 2026-12-01 – 2026-12-31/);
   assert.match(await renderPreview(input, "zh-TW", "0", payments, false), /800000\.000000/);
 });
