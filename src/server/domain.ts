@@ -17,7 +17,7 @@ import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
 import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
-import { assertMonthCloseReadyOn } from "./b3-month-close";
+import { assertMonthCloseReadyOn, monthCloseError } from "./b3-month-close";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { maybe, many, one, svc, tx } from "./db";
@@ -3111,6 +3111,7 @@ export async function closeMonth(session: Session, month: string, note: string) 
   session = await guardEffectiveSession(session, "month.close");
   assertPerm(session, "month.close");
   if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
+  let checked: boolean | undefined;
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "month.close", async () => {
     await assertCustomAuthorityOn(client, session, "month.close");
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
@@ -3124,12 +3125,17 @@ export async function closeMonth(session: Session, month: string, note: string) 
       if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
       throw new FlowError("errors.paymentState");
     }
-    const checked = await assertMonthCloseReadyOn(client, session, month);
+    checked = await assertMonthCloseReadyOn(client, session, month);
     await client.query(
       `INSERT INTO month_closes (org_id, period_month, closed_by, note) VALUES ($1, $2::date, $3, $4)`,
       [session.orgId, `${month}-01`, session.userId, note.trim() || null],
     );
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     return checked;
-  }), { orgId: session.orgId, environment: session.environment });
+  }), { orgId: session.orgId, environment: session.environment }).catch(async error => {
+    // The period lock precedes the brand check. Only change v3 error handling.
+    const mapped = monthCloseError(error);
+    if (mapped !== error && (checked ?? await brandV3EnabledForOrg(session.orgId))) throw mapped;
+    throw error;
+  });
 }

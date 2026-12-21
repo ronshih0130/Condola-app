@@ -3,7 +3,20 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { CloseChecks } from "./b3-month-close";
+import type { Client } from "pg";
+import { makeT } from "../i18n";
+import { errorText } from "../i18n/errors";
+import { MonthCloseChecklist } from "../components/v3/m/month-close";
+import { BANK_ADMISSION_SQL_FOR_TEST, BANK_SUMMARY_SQL_FOR_TEST } from "./b3-bank-month";
+import { assertMonthCloseReadyOn, closeStatus, monthCloseError, monthCloseReadiness, type CloseChecks } from "./b3-month-close";
+import type { tx } from "./db";
+import { FlowError, mapDbError, sqlStateForLog } from "./errors";
+import type { Session } from "./types";
+
+const clear: CloseChecks = { bank: 0, statements: 0, changed: 0, expenses: 0, totals: [], closedAt: null };
+const render = (changes: Partial<CloseChecks>, locale: "zh-TW" | "en" = "zh-TW") =>
+  renderToStaticMarkup(createElement(MonthCloseChecklist,
+    { month: "2030-11", locale, checks: { ...clear, ...changes }, action: async () => {} }));
 
 test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four checks clear", async () => {
   const page = readFileSync("src/app/m/close/page.tsx", "utf8");
@@ -14,10 +27,6 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   const gate = close.indexOf("await assertMonthCloseReadyOn(client, session, month)");
   assert.ok(lock >= 0 && lock < gate && gate < close.indexOf("INSERT INTO month_closes"),
     "R1-CLOSE: recheck the selected month under the period lock before inserting");
-  const { MonthCloseChecklist } = await import("../components/v3/m/month-close");
-  const clear: CloseChecks = { bank: 0, statements: 0, changed: 0, expenses: 0, totals: [], closed: false };
-  const render = (changes: Partial<CloseChecks>) => renderToStaticMarkup(createElement(MonthCloseChecklist,
-    { month: "2030-11", locale: "zh-TW", checks: { ...clear, ...changes }, action: async () => {} }));
   const submit = (html: string) => {
     const button = html.match(/<button[^>]*data-testid="close-month-submit"[^>]*>/)?.[0];
     assert.ok(button);
@@ -32,9 +41,9 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   assert.match(all, /2 筆支出尚未確認/);
   assert.match(all, /尚未解釋的差額/);
   assert.match(all, /NT\$79\.99/);
-  assert.match(all, /INV-1/);
+  assert.doesNotMatch(all, /查來源|<details|INV-1|\/m\/rent/);
   assert.equal(all.match(/data-passed="false"/g)?.length, 4);
-  for (const path of ["bank", "statements", "expenses", "rent"]) assert.ok(all.includes(`/m/${path}?month=2030-11`));
+  for (const path of ["bank", "statements", "expenses"]) assert.ok(all.includes(`/m/${path}?month=2030-11`));
   const stale = render({ changed: 1, statements: 0 });
   assert.match(stale, /11 月月報的期初已變動，請更正並重新交付。/);
   assert.match(submit(stale), /disabled/);
@@ -45,7 +54,7 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
     assert.match(html, /還有 1 件事沒處理完。/);
     assert.match(submit(html), /disabled/);
   }
-  assert.match(submit(render({ closed: true })), /disabled/);
+  assert.match(all, /name="note"/);
   const ready = render({ totals: [{ ...mismatch, open: "8000", issues: [] }] });
   assert.match(ready, /11 月月結：還有 0 件事沒處理完。/);
   assert.match(ready, /應繳和已確認繳款對得起來/);
@@ -57,3 +66,124 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
     { ...mismatch, issues: [], currency: "USD", open: "8001" },
   ] })), /disabled/);
 });
+
+test("MGT-26 R1-CLOSE: a closed month replaces the checklist with its local close time", () => {
+  const closed = { closedAt: "2025-12-01 08:09" };
+  const zh = render(closed);
+  assert.match(zh, /這個月已結束/);
+  assert.match(zh, /結束於 2025-12-01 08:09/);
+  assert.doesNotMatch(zh, /還有 0 件事|close-month-submit|name="note"|data-check=/);
+  const en = render(closed, "en");
+  assert.match(en, /This month is closed/);
+  assert.match(en, /Closed at 2025-12-01 08:09/);
+});
+
+const retry = "目前有其他資料正在更新，請稍後再試一次。";
+test("MGT-26 R1-CLOSE: raw and wrapped lock/statement timeouts map to retry and retain SQLSTATE", () => {
+  for (const code of ["55P03", "57014"]) {
+    const pg = Object.assign(new Error("synthetic"), { code });
+    for (const error of [pg, mapDbError(pg, "caller")]) {
+      const result = monthCloseError(error);
+      assert.ok(result instanceof FlowError);
+      assert.equal(result.key, "errors.monthCloseRetry");
+      assert.equal(sqlStateForLog(result), code);
+    }
+  }
+  const duplicate = new FlowError("errors.paymentState");
+  assert.equal(monthCloseError(duplicate), duplicate);
+  assert.equal(errorText(makeT("zh-TW"), "errors.monthCloseRetry"), retry);
+  assert.equal(errorText(makeT("en"), "errors.monthCloseRetry"),
+    "Other data is being updated right now. Please try again in a moment.");
+});
+
+test("MGT-26 R1-CLOSE: both retry and stale banners retain the selected month", () => {
+  assert.equal(errorText(makeT("zh-TW"), "errors.monthClosePending"), "本月尚有未完成的項目，請重新整理後確認。");
+  assert.equal(errorText(makeT("en"), "errors.monthClosePending"), "This month still has open items. Refresh and check again.");
+  const page = readFileSync("src/app/m/close/page.tsx", "utf8");
+  assert.doesNotMatch(page, /params.error !== "errors.monthClosePending"/);
+  assert.match(page, /<ErrorBanner t=\{t\} error=\{params.error\}/);
+  const action = readFileSync("src/server/auth-actions.ts", "utf8").split("export async function actionCloseMonth")[1].split("\n}")[0];
+  assert.match(action, /errors\.monthClosePending.*errors\.monthCloseRetry[^]*bounce\(`\/m\/close\?month=\$\{encodeURIComponent/);
+});
+
+const org = "00000000-0000-4000-8000-000000000001";
+const session: Session = {
+  orgId: org, liveOrgId: org, userId: "00000000-0000-4000-8000-000000000002",
+  sessionId: "00000000-0000-4000-8000-000000000003", role: "accountant", kind: "staff",
+  environment: "live", locale: "en", calendar: "gregorian", leaseId: null, email: "", name: "Synthetic",
+};
+
+test("MGT-26 R1-CLOSE: the v3 lock path reports contention even if no further reads can run", async () => {
+  for (const code of ["55P03", "57014"]) {
+    let failed = false;
+    const client = { query: async (sql: string) => {
+      assert.equal(failed, false, "no additional query after a failed lock");
+      if (sql.includes("current_user")) return { rows: [{ role: "authenticated" }] };
+      if (sql.includes("brand_v3")) return { rows: [{ v2: true, v3: true }] };
+      if (sql.includes("AT TIME ZONE")) return { rows: [{ future: false }] };
+      if (sql.includes("FOR UPDATE NOWAIT")) {
+        failed = true;
+        throw Object.assign(new Error("synthetic contention"), { code });
+      }
+      return { rowCount: 1 };
+    } } as unknown as Client;
+    await assert.rejects(assertMonthCloseReadyOn(client, session, "2025-11"),
+      error => error instanceof FlowError && error.key === "errors.monthCloseRetry" && sqlStateForLog(error) === code);
+    assert.equal(failed, true);
+  }
+});
+
+function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
+  const reads: string[] = [];
+  const transaction: typeof tx = async (_, fn) => fn({ query: async (sql: string, args: string[]) => {
+    if (/^(SET LOCAL|SAVEPOINT|RELEASE|ROLLBACK TO)/.test(sql)) return { rows: [] };
+    const flag = (key: string) => {
+      if (key !== feature) return true;
+      if (mode === "lookup-error") throw new Error("synthetic lookup failure");
+      return mode !== "off";
+    };
+    if (sql.includes("brand_v3")) return { rows: [{ v2: true, v3: flag("brand_v3") }] };
+    if (sql.includes("public.org_members")) return { rowCount: 1 };
+    if (sql.includes("month_closes")) return { rows: [{ closedAt: null }] };
+    if (sql === BANK_ADMISSION_SQL_FOR_TEST) return { rows: [{ valid_session: true, valid_scope: true, enabled: flag("bank_matching") }] };
+    if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [org] },
+      feature_flags: { [args[1]]: flag(args[1]) } }] };
+    if (sql.includes("public.expenses")) return { rows: [{ count: 0 }] };
+    if (sql.includes("public.invoices")) return { rows: [] };
+    const line = sql === BANK_SUMMARY_SQL_FOR_TEST ? "bank" : "statements";
+    reads.push(line);
+    if (mode === "timeout" && line === (feature === "bank_matching" ? "bank" : "statements")) {
+      throw Object.assign(new Error("synthetic timeout"), { code: "57014" });
+    }
+    return { rows: [line === "bank" ? { all: 0, review: 0, matched: 0, ignored: 0 } : { statements: 0, changed: 0 }] };
+  } } as unknown as Client);
+  return { reads, result: monthCloseReadiness(session, "2025-11", transaction) };
+}
+
+test("MGT-26 R1-CLOSE: failed brand lookup renders the legacy page", async () => {
+  assert.equal(await preview("brand_v3", "lookup-error").result, null);
+});
+
+for (const feature of ["bank_matching", "owner_net_ledger", "monthly_report_delivery"]) {
+  test(`MGT-26 R1-CLOSE: ${feature} disabled passes without a source read, unavailable blocks only its line`, async () => {
+    const line = feature === "bank_matching" ? "bank" : "statements";
+    const off = preview(feature, "off");
+    const checks = await off.result;
+    assert.ok(checks);
+    assert.equal(off.reads.includes(line), false);
+    assert.equal(closeStatus(checks).enabled, true);
+    assert.match(render(checks), /未啟用/);
+    assert.match(render(checks, "en"), /Not enabled/);
+    for (const mode of ["lookup-error", "timeout"] as const) {
+      const failed = preview(feature, mode);
+      const result = await failed.result;
+      assert.ok(result);
+      assert.equal(failed.reads.includes(line), mode === "timeout");
+      assert.equal(closeStatus(result).passed[line], false);
+      assert.equal(closeStatus(result).pending, 1);
+      assert.equal(closeStatus(result).enabled, false);
+      assert.ok(render(result).includes(retry));
+      assert.doesNotMatch(render(result), /未啟用/);
+    }
+  });
+}

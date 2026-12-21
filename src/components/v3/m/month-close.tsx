@@ -26,49 +26,53 @@ type Props = {
 
 export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   const t = makeT(locale), copy = monthCloseCopy(locale), money = moneyPageCopy(locale);
+  if (checks.closedAt !== null) {
+    return <section className="v3-close">
+      <header><div><h1>{copy.closed}</h1><p>{translate(copy, "closedAt", { time: checks.closedAt })}</p></div></header>
+    </section>;
+  }
   const { passed, pending, enabled } = closeStatus(checks);
   const period = locale === "en" ? month : Number(month.slice(5));
   const text = (key: keyof typeof copy, n = 0) => translate(copy, key, { month: period, n });
   const unavailable = brandV3OwnerStateCopy(locale).error;
-  function row(key: keyof typeof passed, label: string, link: string, href: string, detail?: React.ReactNode) {
-    const missing = checks[key] === null;
+  function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
+    const value = checks[key];
+    const missing = value === null || value === "retry";
     return <li data-check={key} data-passed={passed[key]}>
       <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8"
         strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={passed[key] ? t("i_st_resolved") : money.yours}>
         <circle cx="10" cy="10" r="8.5" />
         <path d={passed[key] ? "M6 10l3 3 5-6" : "M10 5.5v5M10 14v.2"} />
       </svg>
-      <div><strong>{label}</strong>{missing ? <p role="alert">{unavailable}</p> : detail}</div>
-      {!missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
+      <div>
+        <strong>{label}</strong>
+        {value === "off" ? <p>{copy.off}</p> : missing ?
+          <p role="alert">{value === "retry" ? t("i_month_close_retry") : unavailable}</p> : detail}
+      </div>
+      {href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
     </li>;
   }
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{text("lead", pending)}</h1><p>{checks.closed ? t("i_month_closed") : text("hint")}</p></div>
+      <div><h1>{text("lead", pending)}</h1><p>{text("hint")}</p></div>
       <button type="submit" data-testid="close-month-submit" className="btn pri" disabled={!enabled}>{text("submit")}</button>
     </header>
     <ul className="card">
-      {row("bank", checks.bank === null ? money.bank : text("bank", checks.bank), copy.review, "/m/bank",
+      {row("bank", typeof checks.bank === "number" ? text("bank", checks.bank) : money.bank, copy.review, "/m/bank",
         !passed.bank && <p>{copy.bankNote}</p>)}
-      {row("statements", checks.statements === null || (checks.changed && !checks.statements) ? t("i_nav_stmt") : text("statements", checks.statements),
+      {row("statements", typeof checks.statements !== "number" || (checks.changed && !checks.statements) ? t("i_nav_stmt") : text("statements", checks.statements),
         checks.changed ? copy.correct : copy.prepare, "/m/statements", checks.changed > 0 && <p>{text("changed")}</p>)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
-      {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : billingPreviewCopy(locale).discrepancy, copy.source, "/m/rent",
+      {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : billingPreviewCopy(locale).discrepancy, null, null,
         checks.totals?.map(total => {
           const format = (value: string) => amount(value, total.currency, locale);
           if (reconciles(total)) return total.open === "0" ? null :
             <p key={total.currency}>{translate(copy, "explained", { amount: format(total.open) })}</p>;
-          return <div key={total.currency}>
-            <p>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</p>
-            {total.issues.length > 0 && <details>
-              <summary>{t("i_invoice")} ({total.issues.length})</summary>
-              {total.issues.map(number => <p key={number}>{number}</p>)}
-            </details>}
-          </div>;
+          return <p key={total.currency}>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</p>;
         }))}
     </ul>
-    {!checks.closed && <label className="fg">{t("i_note")}<input className="inp" name="note" /></label>}
+    <label className="fg">{t("i_note")}<input className="inp" name="note" /></label>
   </form>;
 }

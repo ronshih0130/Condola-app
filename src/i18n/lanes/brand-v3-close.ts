@@ -8,7 +8,8 @@ const zh = {
   statements: "{n} 份屋主報表尚未製作", prepare: "去做",
   changed: "{month} 月月報的期初已變動，請更正並重新交付。", correct: "去更正",
   expenses: "{n} 筆支出尚未確認", expenseNote: "尚未確認的不會算進月報", confirm: "去確認",
-  balanced: "應繳和已確認繳款對得起來", explained: "差額 {amount} 都有對應的未繳帳單", source: "查來源",
+  balanced: "應繳和已確認繳款對得起來", explained: "差額 {amount} 都有對應的未繳帳單",
+  off: "未啟用", closed: "這個月已結束", closedAt: "結束於 {time}",
 };
 
 const en: typeof zh = {
@@ -19,7 +20,8 @@ const en: typeof zh = {
   statements: "Owner statements pending · {n}", prepare: "Review statements",
   changed: "The opening balance for {month} changed. Correct and redeliver the statement.", correct: "Correct",
   expenses: "Unconfirmed expenses · {n}", expenseNote: "Unconfirmed expenses are excluded from statements.", confirm: "Review expenses",
-  balanced: "Billed amounts and confirmed payments reconcile", explained: "Unpaid bills account for the {amount} difference.", source: "View sources",
+  balanced: "Billed amounts and confirmed payments reconcile", explained: "Unpaid bills account for the {amount} difference.",
+  off: "Not enabled", closed: "This month is closed", closedAt: "Closed at {time}",
 };
 
 export const monthCloseCopy = (locale: Locale) => locale === "en" ? en : zh;

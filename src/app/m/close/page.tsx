@@ -40,7 +40,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
         // eslint-disable-next-line @next/next/no-css-tags
         <link rel="stylesheet" href="/brand/v3/month-close.css" />
       ) : <PageHeader title={t("i_nav_close")} />}
-      {params.error !== "errors.monthClosePending" && <ErrorBanner t={t} error={params.error} />}
+      <ErrorBanner t={t} error={params.error} />
       {!checks && params.saved === "1" ? <div className="alert ok">{t("i_month_closed")}</div> : null}
       {checks && periodPicker}
       {utility ? <section className="card pad" data-testid="utility-reconciliation">

@@ -4,7 +4,7 @@ import { assertCustomAuthorityOn, customAuthorityAllowsOn, guardEffectiveSession
 import { asService } from "./b109b-run-split";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { one, tx } from "./db";
-import { FlowError, logServerError } from "./errors";
+import { FlowError, logServerError, sqlStateForLog } from "./errors";
 import { APPROVABLE_EXPENSE_STATUSES } from "./expenses";
 import { requireOrgScope } from "./org-guard";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
@@ -13,13 +13,16 @@ import { assertPerm, can, type PermKey } from "./perms";
 import type { Session } from "./types";
 
 type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
+// null is missing authority. An optional source can pass only on a known
+// disabled flag or a successful read with no work outstanding.
+type FeatureCheck = number | "off" | "retry" | null;
 export type CloseChecks = {
-  bank: number | null;
-  statements: number | null;
+  bank: FeatureCheck;
+  statements: FeatureCheck;
   changed: number;
   expenses: number | null;
   totals: Total[] | null;
-  closed: boolean;
+  closedAt: string | null;
 };
 
 export function reconciles(t: Total) {
@@ -28,13 +31,13 @@ export function reconciles(t: Total) {
 
 export function closeStatus(checks: CloseChecks) {
   const passed = {
-    bank: checks.bank === 0,
-    statements: checks.statements === 0 && checks.changed === 0,
+    bank: checks.bank === "off" || checks.bank === 0,
+    statements: checks.statements === "off" || (checks.statements === 0 && checks.changed === 0),
     expenses: checks.expenses === 0,
     totals: checks.totals !== null && checks.totals.every(reconciles),
   };
   const pending = Object.values(passed).filter(ok => !ok).length;
-  return { passed, pending, enabled: pending === 0 && !checks.closed };
+  return { passed, pending, enabled: pending === 0 && checks.closedAt === null };
 }
 
 // MGT-26. Use the same authenticated current document as the statement list.
@@ -103,9 +106,9 @@ const TOTALS = `WITH selected AS (
          THEN i.invoice_number END AS issue
   FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id
   UNION ALL
-  -- Drafts and write-offs are exceptions only, never collectible amounts.
+  -- Drafts require review. B-124 written_off and void are terminal.
   SELECT currency,0,0,0,invoice_number FROM selected
-   WHERE status NOT IN ('open','partially_paid','paid','void')
+   WHERE status = 'draft'
 )
 SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS confirmed,
        sum(outstanding)::text AS open,
@@ -118,19 +121,51 @@ async function effectiveBrand(client: Client, orgId: string) {
        FROM public.organizations WHERE id=$1`, [id]));
 }
 
+export function monthCloseError(error: unknown) {
+  if (error instanceof FlowError && error.key === "errors.monthCloseRetry") return error;
+  const code = sqlStateForLog(error);
+  if (code !== "55P03" && code !== "57014") return error;
+  const retry = new FlowError("errors.monthCloseRetry");
+  retry.cause = { code };
+  return retry;
+}
+
+// PostgreSQL aborts the transaction on a failed statement. Recover just this
+// read so the other lines still use the same snapshot and all prior locks.
+// An unreadable flag is never evidence that the feature is off.
+async function featureCheck(client: Client, read: () => Promise<FeatureCheck>): Promise<FeatureCheck> {
+  await client.query("SAVEPOINT close_feature");
+  try {
+    const result = await read();
+    await client.query("RELEASE SAVEPOINT close_feature");
+    return result;
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
+    await client.query("ROLLBACK TO SAVEPOINT close_feature");
+    await client.query("RELEASE SAVEPOINT close_feature");
+    logServerError("month_close_feature", error);
+    return "retry";
+  }
+}
+
 async function checksOn(client: Client, s: Session, month: string): Promise<CloseChecks> {
   const period = [s.orgId, month + "-01"];
   const allowed = async (key: PermKey) => can(s, key) && await customAuthorityAllowsOn(client, s, key);
-  const { closed } = await one<{ closed: boolean }>(client,
-    "SELECT EXISTS (SELECT 1 FROM public.month_closes WHERE org_id=$1 AND period_month >= $2::date) AS closed", period);
-  const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, totals: null, closed };
+  const { closedAt } = await one<{ closedAt: string | null }>(client,
+    `SELECT to_char((SELECT min(created_at) FROM public.month_closes
+                       WHERE org_id=o.id AND period_month >= $2::date)
+                    AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt"
+       FROM public.organizations o WHERE o.id=$1`, period);
+  const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, totals: null, closedAt };
+  if (closedAt !== null) return checks;
   if (await allowed("bank.reconcile")) {
-    const admission = await one<{ valid_scope: boolean; valid_session: boolean; enabled: boolean }>(client, BANK_ADMISSION_SQL_FOR_TEST, [s.orgId,s.sessionId,s.userId,s.environment,s.liveOrgId]);
-    if (!admission.valid_scope || !admission.valid_session) throw new FlowError("errors.forbidden");
-    if (admission.enabled) {
+    checks.bank = await featureCheck(client, async () => {
+      const admission = await one<{ valid_scope: boolean; valid_session: boolean; enabled: boolean }>(client, BANK_ADMISSION_SQL_FOR_TEST, [s.orgId,s.sessionId,s.userId,s.environment,s.liveOrgId]);
+      if (!admission.valid_scope || !admission.valid_session) throw new FlowError("errors.forbidden");
+      if (!admission.enabled) return "off";
       const counts = await one<{ all: number; review: number; matched: number; ignored: number }>(client, BANK_SUMMARY_SQL_FOR_TEST, period);
-      if (counts.all === counts.review + counts.matched + counts.ignored) checks.bank = counts.review;
-    }
+      return counts.all === counts.review + counts.matched + counts.ignored ? counts.review : "retry";
+    });
   }
   if (await allowed("exp.add")) {
     checks.expenses = (await one<{ count: number }>(client,
@@ -139,25 +174,29 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
           AND status = ANY($3::expense_status[])`, [...period, APPROVABLE_EXPENSE_STATUSES])).count;
   }
   if (await allowed("stmt.view")) {
-    if (await ownerNetLedgerEnabled(client, s.orgId) && await ownerNetLedgerEnabled(client, s.orgId, "monthly_report_delivery")) {
-      const row = await one<Pick<CloseChecks, "statements" | "changed">>(client, STATEMENTS, [...period, s.sessionId]);
-      checks.statements = row.statements;
+    checks.statements = await featureCheck(client, async () => {
+      if (!await ownerNetLedgerEnabled(client, s.orgId) ||
+          !await ownerNetLedgerEnabled(client, s.orgId, "monthly_report_delivery")) return "off";
+      const row = await one<{ statements: number | null; changed: number }>(client, STATEMENTS, [...period, s.sessionId]);
       checks.changed = row.changed;
-    }
+      return row.statements ?? "retry";
+    });
     checks.totals = (await client.query<Total>(TOTALS, period)).rows;
   }
   return checks;
 }
 
-/** null means legacy. Operational failures leave all four categories blocked. */
-export async function monthCloseReadiness(session: Session, month: string): Promise<CloseChecks | null> {
+/** Only a confirmed v3 read can select the checklist. */
+export async function monthCloseReadiness(session: Session, month: string, transaction: typeof tx = tx): Promise<CloseChecks | null> {
   const s = await guardEffectiveSession(session, "month.close");
   assertPerm(s, "month.close");
+  let v3 = false;
   try {
-    return await tx(s.userId, async client => {
+    return await transaction(s.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, s, "month.close", async () => {
-        if (!await effectiveBrand(client, s.orgId)) return null;
+        v3 = await effectiveBrand(client, s.orgId);
+        if (!v3) return null;
         if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
         if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
         return checksOn(client, s, month);
@@ -166,7 +205,8 @@ export async function monthCloseReadiness(session: Session, month: string): Prom
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
     logServerError("month_close_readiness", error);
-    return { bank: null, statements: null, changed: 0, expenses: null, totals: null, closed: false };
+    if (!v3) return null;
+    return { bank: "retry", statements: "retry", changed: 0, expenses: null, totals: null, closedAt: null };
   }
 }
 
@@ -205,25 +245,37 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
   if (scope.rowCount !== 1) throw new FlowError("errors.forbidden");
   if (!await effectiveBrand(client, session.orgId)) return false;
 
-  await assertCustomAuthorityOn(client, session, "bank.reconcile");
-  await assertCustomAuthorityOn(client, session, "stmt.view");
-  await assertCustomAuthorityOn(client, session, "exp.add");
-  await client.query("SET LOCAL statement_timeout = '2s'");
-  await asService(client, async () => {
-    await client.query("SELECT 1 FROM public.organizations WHERE id=$1 FOR UPDATE NOWAIT", org);
-    await client.query(`SELECT 1 FROM public.org_members m JOIN public.auth_sessions a ON a.user_id=m.user_id
-      WHERE m.org_id=$1 AND m.user_id=$2 AND a.id=$3 FOR SHARE OF m,a NOWAIT`,
-      [session.liveOrgId, session.userId, session.sessionId]);
-    await client.query(`SELECT 1 FROM public.platform_settings
-      WHERE key IN ('bank_matching','owner_net_ledger','monthly_report_delivery') FOR SHARE NOWAIT`);
-    await client.query(PARENTS, org);
-    await client.query(SOURCES, org);
-    await client.query(`SELECT count(*) FROM (
-      SELECT 1 FROM public.payment_allocations WHERE org_id=$1 FOR SHARE NOWAIT
-    ) locked`, org);
-  });
-  if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
-  const checks = await checksOn(client, session, month);
-  if (!closeStatus(checks).enabled) throw new FlowError("errors.monthClosePending");
-  return true;
+  // The org is locked and v3 is confirmed. Map contention here without a
+  // second brand lookup against the busy database.
+  try {
+    const { future } = await one<{ future: boolean }>(client,
+      `SELECT $2::date > (CURRENT_TIMESTAMP AT TIME ZONE timezone)::date AS future
+         FROM public.organizations WHERE id=$1`, [session.orgId, month + "-01"]);
+    if (future) throw new FlowError("errors.required");
+
+    await assertCustomAuthorityOn(client, session, "bank.reconcile");
+    await assertCustomAuthorityOn(client, session, "stmt.view");
+    await assertCustomAuthorityOn(client, session, "exp.add");
+    await client.query("SET LOCAL statement_timeout = '2s'");
+    await asService(client, async () => {
+      await client.query("SELECT 1 FROM public.organizations WHERE id=$1 FOR UPDATE NOWAIT", org);
+      await client.query(`SELECT 1 FROM public.org_members m JOIN public.auth_sessions a ON a.user_id=m.user_id
+        WHERE m.org_id=$1 AND m.user_id=$2 AND a.id=$3 FOR SHARE OF m,a NOWAIT`,
+        [session.liveOrgId, session.userId, session.sessionId]);
+      await client.query(`SELECT 1 FROM public.platform_settings
+        WHERE key IN ('bank_matching','owner_net_ledger','monthly_report_delivery') FOR SHARE NOWAIT`);
+      await client.query(PARENTS, org);
+      await client.query(SOURCES, org);
+      await client.query(`SELECT count(*) FROM (
+        SELECT 1 FROM public.payment_allocations WHERE org_id=$1 FOR SHARE NOWAIT
+      ) locked`, org);
+    });
+    if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
+    const checks = await checksOn(client, session, month);
+    if (checks.bank === "retry" || checks.statements === "retry") throw new FlowError("errors.monthCloseRetry");
+    if (!closeStatus(checks).enabled) throw new FlowError("errors.monthClosePending");
+    return true;
+  } catch (error) {
+    throw monthCloseError(error);
+  }
 }
