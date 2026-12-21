@@ -45,6 +45,7 @@ const bill = (over: Partial<TenantHomeBill> = {}): TenantHomeBill =>
 const state = (b: Partial<TenantHomeBill> = {}, pending = 0, f: Partial<TenantHomeFacts> = {}, canReport = true) =>
   tenantPayState(bill(b), facts({ pendingMinor: pending, ...f }), canReport);
 const account: TenantPayAccount = { kind: "account", holder: "林美華", bank: "台新銀行", bankCode: "812", number: "2048-01-0012345", swift: null, routing: null, payee: "owner" };
+const companyAccount: TenantPayAccount = { ...account, payee: "company" };
 type Ready = Extract<TenantPayView, { state: "ready" }>;
 const ready = (pay: TenantPayState, over: Partial<Ready> = {}): Ready =>
   ({ state: "ready", currency: "TWD", pay, today: "2026-11-15", lastLast5: null, redo: null, account, history: [], olderMonths: false, ...over });
@@ -93,11 +94,11 @@ test("TEN-52-AC1 / TEN-53-AC4: 「回報已繳」 hidden when nothing is owed, e
 });
 
 test("TEN-53-AC3 / AC4: the clock line 「已回報 …・等待{company}確認」, with 「；還差 …」 while part is unreported", () => {
-  const part = payHtml(ready(state({}, 1_500_000)));
+  const part = payHtml(ready(state({}, 1_500_000), { account: companyAccount }));
   assert.match(part, /<p class="t-pay-wait" data-testid="tenant-pay-wait"><span class="v3-wait"[^]*?<\/span><span>已回報 NT\$15,000・等待安居物業確認；還差 NT\$3,500<\/span><\/p>/);
   assert.match(part, /data-testid="tenant-pay-status">已送出</, "badge 已送出 (TEN-51-AC1)");
   assert.doesNotMatch(part, /v3-check/, "no tick until confirmed");
-  const all = payHtml(ready(state({}, 1_850_000)));
+  const all = payHtml(ready(state({}, 1_850_000), { account: companyAccount }));
   assert.match(all, /<span>已回報 NT\$18,500・等待安居物業確認<\/span>/);
   assert.match(all, /<h1 class="t-pay-lead">已回報 NT\$18,500，等安居物業確認。<\/h1>/);
   assert.doesNotMatch(payHtml(ready(state())), /tenant-pay-wait/);
@@ -216,7 +217,7 @@ test("TEN-52-AC5: loading has no amount; a failed read shows the approved line w
 });
 
 test("TEN-53-AC1: the report form — 金額 = the unreported rest (max), 匯款日期 today, 末五碼 required, no 轉帳截圖, 送出回報 / 取消", () => {
-  const html = reportHtml(ready(state({}, 1_500_000), { lastLast5: "54321" }));
+  const html = reportHtml(ready(state({}, 1_500_000), { account: companyAccount, lastLast5: "54321" }));
   assert.match(html, /<h1 class="t-pay-lead">回報已繳<\/h1>/);
   assert.match(html, /<span>已回報 NT\$15,000・等待安居物業確認；還差 NT\$3,500<\/span>/);
   assert.match(html, /<span>金額<\/span><input data-field="amount" inputMode="numeric" class="num" value="3,500"\/><small>最多 NT\$3,500（尚未回報的部分）。<\/small>/);
