@@ -3,7 +3,7 @@ import { createCipheriv, randomBytes } from "node:crypto";
 import test from "node:test";
 import { SAMPLE_JPEG_BASE64 } from "../lib/idv";
 import { embedIdWatermarkMark, MAX_LONG_EDGE, MAX_PHOTO_BYTES, readJpegSize } from "../lib/jpeg-size";
-import { ENCRYPTION_KEY_REF, LEGACY_ENCRYPTION_KEY_REF, assertIdDocKeys, decryptBytes, encryptBytes, hashIdNumber, hashIdNumberSubtle, keyForRef, parsePhotoPayload, photoTypeRejected, readPhotoToken, signPhotoToken } from "./id-crypto";
+import { ENCRYPTION_KEY_REF, LEGACY_ENCRYPTION_KEY_REF, assertIdDocKeys, createIdNoticeAcceptance, matchesIdNoticeAcceptance, decryptBytes, encryptBytes, hashIdNumber, hashIdNumberSubtle, keyForRef, parsePhotoPayload, photoTypeRejected, readPhotoToken, signPhotoToken } from "./id-crypto";
 
 const BINDING = { orgId: "org-1", documentId: "doc-1", slot: "front" };
 
@@ -65,6 +65,27 @@ test("a photo token expires and a tampered signature is rejected", () => {
   assert.equal(readPhotoToken(expired), null);
   const [body] = token.split(".");
   assert.equal(readPhotoToken(`${body}.not-the-signature`), null);
+});
+
+test("F25: rendered notice hashes and acceptance signature are bound to wording and tenant scope", async () => {
+  const scope = { userId: "actor", orgId: "org", contactId: "contact", leaseId: "lease" };
+  const vars = { firmName: "Firm", firmContact: "Contact", fullNoticeUrl: "/t/id/notice" };
+  const rendered = await createIdNoticeAcceptance(scope, vars);
+  assert.equal(matchesIdNoticeAcceptance(await createIdNoticeAcceptance(scope, vars), rendered), true);
+  for (const field of ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"] as const) {
+    assert.match(rendered[field], /^[0-9a-f]{64}$/);
+    assert.equal(matchesIdNoticeAcceptance(rendered, { ...rendered, [field]: "" }), false);
+  }
+  for (const field of ["firmName", "firmContact", "fullNoticeUrl"] as const) {
+    const changed = await createIdNoticeAcceptance(scope, { ...vars, [field]: "changed" });
+    assert.equal(matchesIdNoticeAcceptance(changed, rendered), false);
+    assert.equal(matchesIdNoticeAcceptance(changed, { ...changed, noticeBinding: rendered.noticeBinding }), false);
+  }
+  for (const field of ["userId", "orgId", "contactId", "leaseId"] as const) {
+    const changed = await createIdNoticeAcceptance({ ...scope, [field]: "different" }, vars);
+    assert.equal(changed.uploadTextSha, rendered.uploadTextSha, "same wording can belong to different scopes");
+    assert.equal(matchesIdNoticeAcceptance(changed, rendered), false);
+  }
 });
 
 test("photo payloads must be a JPEG within 800 KB and the long-edge cap", () => {

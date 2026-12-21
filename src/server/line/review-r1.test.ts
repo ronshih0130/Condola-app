@@ -1,5 +1,6 @@
 // PLT-34-AC4 — Ron's review-r1 edge cases, .oneliff-ref/ONE-LIFF-DESIGN-r1.md.
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -49,10 +50,11 @@ for (const unified of [false, true]) for (const missing of ["portal off", "chann
 for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON" : "OFF"}: portal off preserves dispatch/fallback`, async () => {
  let dispatches = 0, configReads = 0;
  const query = async (sql: string) => {
-   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.startsWith("SET LOCAL") || sql.includes("set_config")) return fromRows([]);
   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
-  if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "owner", recipient_contact_id: "contact", channel_id: "channel" }]);
-  if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "legacy owner", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "completed", version_no: null }]);
+  if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
+  if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "tenant", source_kind: "ticket_status", recipient_contact_id: "contact", channel_id: "channel" }]);
+  if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "legacy tenant", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "completed", version_no: null }]);
   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
   if (sql.includes("b033_liff_entry_config")) { configReads++; return fromRows([]); }
   if (sql.includes("b038_repair_complete")) return fromRows([]);
@@ -62,7 +64,7 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) }, "./handoff-policy": { legacyLineAllowed: async () => true },
   "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async (req: import("./quota").LinePush) => {
    dispatches++; const text = (req.messages[0] as { text: string }).text;
-   if (unified) assert.doesNotMatch(text, /liff\.line\.me/); else assert.ok(text.includes(`https://liff.line.me/legacy%20owner?org=${org}`));
+   if (unified) assert.doesNotMatch(text, /liff\.line\.me/); else assert.ok(text.includes(`https://liff.line.me/legacy%20tenant?org=${org}`));
    return { status: unified ? "skipped" : "accepted", emailClaim: "email" };
   } },
  });
@@ -78,11 +80,12 @@ for (const entry of [false, true]) for (const settle of [false, true]) test(`PLT
   if (sql.includes("AS eligible")) {
    // Reproduce the legacy fixture: portal OFF => entry-config has no row; old per-portal ID exists.
    const legacy = /CASE WHEN app\.b033_unified_enabled\(n\.org_id\)/.test(sql);
-   return fromRows([{ eligible: legacy, enabled: true, fallback_ready: true, recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", to, "pepper") }]);
+   return fromRows([{ event_kind: "rent_due", eligible: legacy, enabled: true, fallback_ready: true, recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", to, "pepper") }]);
   }
   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: false }]);
   if (sql.includes("b033_liff_entry_config")) throw new Error("OFF must not query portal config");
   if (sql.includes("b033_push_reservations") || sql.includes("b033_push_fallbacks")) return fromRows([]);
+  if (sql.includes("b120_notification_allowed")) return fromRows([{ allowed: true }]);
   if (sql.includes("b033_push_reserve(")) return fromRows([{ status: "reserved", period_month: "2026-11-01", pushed_count: 0, reserved_count: 1 }]);
   if (sql.includes("b033_push_start")) return fromRows([{ state: "dispatching" }]);
   if (sql.includes("b033_push_settle")) { events.push("settle"); return fromRows([{ done: settle }]); }
@@ -181,10 +184,11 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
  let withheld = 0, dispatches = 0;
  const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
-   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.startsWith("SET LOCAL") || sql.includes("set_config")) return fromRows([]);
    if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
-   if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "reserved-claim", token: "token", persona: "tenant", channel_id: "original-channel" }]);
-   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: null, liff_id: null }]);
+  if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
+   if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "reserved-claim", token: "token", persona: "tenant", source_kind: "ticket_status", channel_id: "original-channel" }]);
+   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: null, liff_id: null, kind: "ticket_status" }]);
    if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
    if (sql.includes("b033_liff_entry_config")) { assert.equal(unified, true); return fromRows([]); }
    if (sql.includes("b038_repair_withhold")) { withheld++; return fromRows([{ state: "fallback", reason: "line_unavailable" }]); }
@@ -200,9 +204,10 @@ for (const prior of [undefined, "unknown", "settled"]) test(`PLT-34-AC4 B-033 mi
  const events: string[] = [];
  const mod = load<typeof import("./quota")>("src/server/line/quota.ts", {
   "./handoff-policy": { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
-   if (sql.includes("AS eligible")) return fromRows([{ eligible: false, enabled: true, fallback_ready: true }]);
+   if (sql.includes("AS eligible")) return fromRows([{ event_kind: "rent_due", eligible: false, enabled: true, fallback_ready: true }]);
    if (sql.includes("b033_push_reservations")) return fromRows(prior ? [{ status: prior, org_id: org, notification_id: "notice", line_channel_id: "original-channel" }] : []);
    if (sql.includes("b033_push_fallbacks")) return fromRows([]);
+   if (sql.includes("b120_notification_allowed")) return fromRows([{ allowed: true }]);
    if (sql.includes("b033_push_fallback(")) { events.push("fallback"); assert.equal(params[4], "line_guard"); return fromRows([{ state: "skipped", email_claim: "email", reason: "line_guard" }]); }
    if (sql.startsWith("SET LOCAL") || sql.includes("pg_advisory_xact_lock")) return fromRows([]);
    throw new Error(`unexpected query: ${sql}`);
@@ -245,13 +250,22 @@ test("PLT-34-AC4 L4 server passes only current org/persona admission and can ena
  }
 });
 
-test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async () => {
- let staffReads = 0;
+test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async t => {
+ const prior = process.env.LINE_RECIPIENT_ENCRYPTION_KEY;
+ t.after(() => { if (prior === undefined) delete process.env.LINE_RECIPIENT_ENCRYPTION_KEY; else process.env.LINE_RECIPIENT_ENCRYPTION_KEY = prior; });
+ process.env.LINE_RECIPIENT_ENCRYPTION_KEY = randomBytes(32).toString("base64");
+ let staffReads = 0, captures = 0;
  const mod = load<typeof import("./entry")>("src/server/line/entry.ts", {
-  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async () => `U${"a".repeat(32)}` },
+  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async () => "U" + randomBytes(16).toString("hex") },
   "./login-link": { sessionOn: async () => null, lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
    if (sql.includes("b033_liff_bound")) { assert.match(sql, /o\.name AS company/); return fromRows([{ org_id: org, persona: "tenant", identity_id: "identity", user_id: "user", company: "Company" }]); }
    if (sql.includes("b033_liff_preference")) return fromRows([]);
+   if (sql.includes("SAVEPOINT b137_recipient_capture")) return fromRows([]);
+   if (sql.includes("b137_recipient_save")) {
+    captures++;
+    assert.deepEqual(params.slice(0,4), [org, admission.channel.id, null, "tenant"], "B137 verified LIFF capture is scoped");
+    return fromRows([{ n: 1 }]);
+   }
    if (sql.includes("FROM org_members")) {
     staffReads++; assert.match(sql, /m\.status='active' AND o\.environment='live'/); assert.deepEqual(params, ["user"]);
     return fromRows([{ org_id: other, persona: "manager", company: "Staff company", sample_allowed: true }]);
@@ -261,6 +275,7 @@ test("PLT-34-AC4 L6 verified server entry loads company order and active live st
  });
  const selected = await mod.resolveBoundLineEntry(admission, "verified fixture", undefined, async () => ({ secret: "fixture", identityPepper: "fixture", destination: "fixture" }));
  assert.equal(selected?.showSwitch, true); assert.equal(selected?.context.persona, "tenant"); assert.equal(staffReads, 1);
+ assert.equal(captures, 1, "B137 verified entry captures once");
 });
 
 test("PLT-34-AC4 push builders never throw on missing/invalid unified configuration", async () => {
@@ -337,3 +352,140 @@ test("PLT-59 persona discovery uses verified bound identity and the existing adm
  assert.equal(staffReads, 0);
  assert.equal(verified, 5); assert.equal(created, 1);
 });
+
+test("PLT-55 LINE preference read failure cannot reach transport or fallback",async()=>{
+ const calls:string[]=[];
+ const mod=load<typeof import("./quota")>("src/server/line/quota.ts",{
+  "./handoff-policy":{handoffTransaction:()=>async (_:unknown,fn:(c:unknown)=>unknown)=>fn({query:async(sql:string)=>{
+   if(sql.includes("AS eligible"))return fromRows([{event_kind:"rent_due",eligible:true,enabled:true,fallback_ready:true}]);
+   if(sql.includes("pg_advisory_xact_lock")||sql.includes("b033_push_reservations")||sql.includes("b033_push_fallbacks"))return fromRows([]);
+   if(sql.includes("b120_notification_allowed")){calls.push("preference");throw new Error("synthetic read failure");}
+   calls.push(sql);
+   throw new Error("unexpected query");
+  }})},
+ });
+ const outcome=await mod.dispatchLinePush({orgId:org,channelId:"synthetic-channel",notificationId:"synthetic-notification",claimId:"synthetic-claim",persona:"tenant",to:"",identityPepper:"",messages:[]},
+  {push:async()=>{calls.push("transport");return {status:"accepted"};}},{LINE_PLATFORM_ENABLED:"true",LINE_PUSH_QUOTA_GUARD:"true"});
+ assert.equal(outcome.status,"unknown");
+ assert.deepEqual(calls,["preference"]);
+});
+
+for (const { restricted, resolved } of [
+ { restricted: false, resolved: false },
+ { restricted: true, resolved: false },
+ { restricted: true, resolved: true },
+]) test(`B038 claim and completion (restricted=${restricted}, resolved=${resolved})`, async () => {
+ let dispatches = 0;
+ const completions: unknown[][] = [], claimQueries: string[] = [];
+ const transaction = () => {
+  let bound = false;
+  return async (sql: string, params: unknown[] = []) => {
+   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
+   if (sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes")) return fromRows([]);
+   if (sql.includes("set_config('app.f14_line_events'")) {
+    bound = JSON.parse(String(params[0])).ticket_status === "tenant";
+    return fromRows([]);
+   }
+   if (sql.includes("b038_repair_claim")) {
+    assert.ok(bound, "each claim needs its own transaction-local policy");
+    claimQueries.push(sql);
+    return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "tenant", source_kind: "ticket_status", recipient_contact_id: "contact", channel_id: "channel" }]);
+   }
+   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "fixture", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "in_progress", version_no: null }]);
+   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: false }]);
+   if (sql.includes("b038_repair_complete")) { completions.push(params.slice(3)); return fromRows([]); }
+   throw new Error("unexpected repair query");
+  };
+ };
+ const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: transaction() }) },
+  "./handoff-policy": { legacyLineAllowed: async () => true },
+  "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async () => {
+   dispatches++;
+   return resolved ? { status: "unknown" } : { status: "skipped", reason: "line_guard", emailClaim: "email" };
+  } },
+ });
+ const result = await mod.runLineRepairPushes(org, {
+  limit: 1, env: { LINE_PLATFORM_ENABLED: "true" }, skipWithoutRecipient: restricted,
+  resolveTarget: async () => resolved ? { to: "fixture", identityPepper: "fixture" } : null, transport: { push: async () => { throw new Error("unexpected transport"); } },
+ });
+ assert.equal(claimQueries.length, 1);
+ assert.match(claimQueries[0], restricted ? /b038_repair_claim_line\(/ : /b038_repair_claim\(/);
+ const skipped = restricted && !resolved;
+ assert.equal(dispatches, skipped ? 0 : 1);
+ assert.deepEqual(completions, [resolved ? ["requeue", null] : skipped ? ["skipped_no_recipient", "skipped_no_recipient"] : ["fallback", "line_guard"]]);
+ assert.equal(result.results[0].status, resolved ? "unknown" : skipped ? "skipped_no_recipient" : "skipped");
+});
+
+test("F14 pins all six post-F15 predecessors and filters both repair claims before LIMIT", () => {
+ const migration = (file: string) => readFileSync(`supabase/migrations/${file}.sql`, "utf8");
+ const f14 = migration("20261231213000_f14_line_event_allowlist");
+ const ns2 = migration("20261231188000_notify_switch_gates");
+ const repair = migration("20261231182000_b038_truthful_repair_outcome");
+ const payment = migration("20261231200000_payment_rejected_line");
+ // S3 (20261107150000) rewrites the manual claim's single NOWAIT lock in place.
+ const manual = migration("20261031100212_b010_b028_local_events").replaceAll(
+  "LOCK TABLE public.platform_settings IN SHARE MODE NOWAIT;",
+  "PERFORM app.lock_tables_bounded(ARRAY['public.platform_settings']::regclass[], 'SHARE');");
+ const body = (sql: string, name: string) => sql.split(`FUNCTION app.${name}(`)[1].split("AS $$")[1].split("$$;")[0];
+ const predecessors = [
+  ["b033_push_expire", ns2], ["b120_legacy_email_allowed", payment], ["b038_repair_claim_line", repair],
+  ["b038_repair_claim", migration("20261107100000_b038_line_repair_pushes")],
+  ["b120_expire", migration("20261124160000_b120_handoff_notifications")], ["b028_claim_manual", manual],
+ ];
+ assert.deepEqual([...f14.matchAll(/^CREATE OR REPLACE FUNCTION app\.(\w+)\(/gm)].map(m => m[1]).sort(),
+  predecessors.map(([name]) => name).sort());
+ for (const [name, predecessor] of predecessors) {
+  const hash = createHash("md5").update(body(predecessor, name)).digest("hex");
+  const pin = f14.split("\n").find(line => line.includes(`md5(prosrc) FROM pg_catalog.pg_proc WHERE oid='app.${name}(`));
+  assert.ok(pin?.includes(`IS DISTINCT FROM '${hash}'`), name);
+ }
+ // GAP1's rollout-scoped English denial and all ownership checks must survive the F14 exception.
+ const legacy = "b120_legacy_email_allowed";
+ const reversal = " AND NOT (a.channel='email' AND e.kind='payment_reversed' AND r.persona='tenant')";
+ assert.equal(body(f14, legacy), body(payment, legacy).replace(" AND NOT app.b120_category_allowed", "\n" + reversal + "\n AND NOT app.b120_category_allowed"));
+ for (const name of ["b038_repair_claim", "b038_repair_claim_line"]) {
+  const selection = body(f14, name).split("FOR r IN SELECT")[1].split("LIMIT")[0];
+  assert.ok(selection.includes("app.f14_reservation_allowed(p_org,p.claim_id,p.notification_id,nullif(current_setting('app.f14_line_events',true),'')::jsonb)"), name);
+ }
+ assert.doesNotMatch(body(f14, "b038_repair_claim_line"), /b033_push_expire|b038_fallback/);
+});
+
+for (const denial of ["source", "context", "write failure", "dispatcher"]) {
+ test(`F14 B038 restricted repair denial at ${denial} cannot complete or fall back`, async () => {
+  const calls: string[] = [];
+  const query = async (sql: string) => {
+   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
+   if (sql.startsWith("SET LOCAL") || sql.includes("f14_suppress_repair_queue") || sql.includes("f14_suppress_expiring_pushes") || sql.includes("set_config")) return fromRows([]);
+   if (sql.includes("b038_repair_claim_line")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token",
+    persona: "tenant", source_kind: denial === "source" ? "approval_requested" : "ticket_status",
+    recipient_contact_id: "contact", channel_id: "channel", expired: denial !== "dispatcher" }]);
+   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "fixture",
+    kind: denial === "dispatcher" ? "ticket_status" : "approval_requested", ticket_number: 1, status_to: "in_progress", version_no: null }]);
+   if (sql.includes("f14_suppress_line_claim")) {
+    calls.push("suppress");
+    if (denial === "write failure") throw new Error("synthetic suppression failure");
+    return fromRows([]);
+   }
+   if (sql.includes("b033_unified_enabled")) { calls.push("liff"); return fromRows([{ enabled: false }]); }
+   calls.push(sql);
+   throw new Error("unexpected query");
+  };
+  const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) },
+   "./handoff-policy": { legacyLineAllowed: async () => true },
+   "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async () => {
+    calls.push("dispatch"); return { status: "suppressed", reason: "suppressed_by_preference" };
+   } },
+  });
+  const result = await mod.runLineRepairPushes(org, {
+   limit: 1, env: { LINE_PLATFORM_ENABLED: "true" }, skipWithoutRecipient: true,
+   resolveTarget: async () => { calls.push("resolve"); return { to: "fixture", identityPepper: "fixture" }; },
+   transport: { push: async () => { throw new Error("unexpected transport"); } },
+  });
+  assert.deepEqual(calls, denial === "source" ? ["suppress"] : denial === "dispatcher" ? ["resolve", "liff", "dispatch"] : ["resolve", "suppress"]);
+  assert.deepEqual(result.results, [denial === "write failure" ? { notificationId: "notice", status: "error" } :
+   { notificationId: "notice", status: "suppressed", reason: denial === "dispatcher" ? "suppressed_by_preference" : "first_release_event_denied" }]);
+ });
+}

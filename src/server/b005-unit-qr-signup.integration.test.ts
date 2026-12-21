@@ -317,10 +317,11 @@ test("privilege catalog is private, service-only, SECURITY DEFINER with pinned p
   assert.ok(completionAudit.some(row => row.table_name === "contacts"));
   assert.ok(completionAudit.some(row => row.event_type === "unit_qr_applied"));
   for (const secret of [a.token,a.handle,a.email,"Private Applicant Name","+14155550123",meta.ip]) {
-    assert.equal(JSON.stringify(completionAudit).includes(secret),false, `completion audit leaked ${secret}`);
+    assert.equal(JSON.stringify(completionAudit).includes(secret),false, "completion audit leaked a sensitive value");
   }
   const contactAudit = completionAudit.find(row => row.table_name === "contacts")!;
-  for (const field of ["display_name","phone_e164","email"]) assert.equal(contactAudit.new_row[field],"[redacted]");
+  for (const field of ["display_name","email"]) assert.equal(Object.hasOwn(contactAudit.new_row,field),false);
+  assert.equal(contactAudit.new_row.phone_e164,"•••‑•••‑123");
   for(const table of ["b005_unit_qr_contexts","b005_unit_qr_applicants","b005_unit_qr_forms","b005_unit_qr_selections","b005_unit_qr_contacts"]) {
     const r=(await query(`SELECT relrowsecurity AS rls FROM pg_class WHERE oid=$1::regclass`,[`app.${table}`])).rows[0];
     assert.equal(r.rls,true);
@@ -503,7 +504,7 @@ test("GET is a static L1 200 regardless of flag while exchange POST stays empty 
   }
 });
 
-test("QR contact update/delete audit stays masked and ordinary contacts keep generic snapshots", async () => {
+test("QR and ordinary contact update/delete audit snapshots keep only masked phone and operational fields", async () => {
   const a=await applicant();
   await completeUnitQr(a.userId,a.id,"QR private name","+14155550123");
   const contact=(await query(`SELECT contact_id FROM app.b005_unit_qr_applicants WHERE user_id=$1`,[a.userId])).rows[0].contact_id;
@@ -516,5 +517,8 @@ test("QR contact update/delete audit stays masked and ordinary contacts keep gen
   const ordinary=(await query(`INSERT INTO contacts(org_id,display_name,phone_e164,email,is_tenant) VALUES($1,'Ordinary name','+14155550888','ordinary@example.invalid',true) RETURNING *`,[ORG_ID])).rows[0];
   const stored=(await query(`SELECT to_jsonb(c) AS row FROM contacts c WHERE id=$1`,[ordinary.id])).rows[0].row;
   const audit=(await query(`SELECT new_row FROM audit_log WHERE table_name='contacts' AND row_id=$1`,[ordinary.id])).rows[0].new_row;
-  assert.deepEqual(audit,stored);
+  const expected=Object.fromEntries(["id","org_id","user_id","is_owner","is_tenant","is_vendor","preferred_channel","archived_at","created_at","updated_at"].map(key=>[key,stored[key]]));
+  expected.phone_e164="•••‑•••‑888";
+  assert.deepEqual(Object.keys(audit).sort(),Object.keys(expected).sort());
+  assert.equal(Object.keys(expected).every(key=>audit[key]===expected[key]),true);
 });

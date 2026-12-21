@@ -783,7 +783,7 @@ const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/a
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -3264,6 +3264,7 @@ test("B062 O-PAY actions: OFF and lookup failure refuse before input or any busi
       "./consent-gate":{requireCurrentConsent:async()=>{calls.push("consent");}},
       "./session":{getSession:async()=>{calls.push("session");return {orgId:ORG,userId:UNIT,kind:"owner",role:null};}},
       "./b017-custom-role-governance":{guardEffectiveSession:()=>assert.fail("guard before item flag")},
+      "./brand-v3":{brandV3EnabledForOrg:()=>assert.fail("brand read while item OFF")},
       "./b062-owner-payment-context":{
         ownerPaymentsEnabled:async()=>{calls.push("flag");if(enabled==="error")throw new Error("lookup");return enabled;},
         isOwnerPaymentPersona:()=>assert.fail("persona before item flag"),
@@ -3276,6 +3277,60 @@ test("B062 O-PAY actions: OFF and lookup failure refuse before input or any busi
       const unread=new Proxy({}, {get:()=>assert.fail("input read while OFF")});
       await assert.rejects((compiled[entry] as (input:unknown)=>Promise<unknown>)(unread),/404/);
       assert.deepEqual(calls,["consent","session","flag"]);
+    }
+  }
+});
+
+test("PLT-55 preference GET and PATCH: existing portal flag OFF or failed lookup before input or preferences", async () => {
+  for (const mode of ["off", "throw"] as const) {
+    const session = { kind: "tenant", orgId: ORG, consent: {} };
+    const mod = compile(read("src/server/notification-preferences.ts"), {
+      "node:crypto": requireHere("node:crypto"),
+      "./auth": { SESSION_COOKIE: "session" },
+      "./org-scope": { ORG_COOKIE: "org" },
+      "./portal-role": { PORTAL_ROLE_COOKIE: "portal" },
+      "./vendor-workbench": { cookieFrom: () => "synthetic" },
+      "./session": { readSessionOn: async () => ({ session }), sessionTokenHash: () => assert.fail("hash while OFF") },
+      "./consent": { consentCoversCurrent: () => true },
+      "./brand-v3": { brandV3EnabledForOrg: async () => { if (mode === "throw") throw Error("lookup"); return false; } },
+      "./notification-center": { centerSessionAdmission: async () => assert.fail("center read while OFF") },
+      "./vendor-notification-access": { vendorNotificationAccess: async () => assert.fail("vendor fallback") },
+      "./db": { svc: async () => assert.fail("preference gateway while OFF"), withClient: async (fn: (c: unknown) => unknown) => fn({}) },
+      "./read-capped-json": { readCappedJson: async () => assert.fail("body while OFF") },
+    });
+    const channelRoute = compile(read("src/app/api/notifications/channels/route.ts"), {
+      "@/server/notification-preferences": mod,
+      "@/server/db": { svc: async () => assert.fail("channel gateway while OFF") },
+    });
+    for (const method of ["GET", "POST"] as const) {
+      const handler = channelRoute[method] as (request: Request) => Promise<Response>;
+      assert.equal((await handler(new Request(URL + "/api/notifications/channels", { method, headers: { origin: URL } }))).status, 404);
+    }
+    const route = compile(read("src/app/api/notifications/preferences/route.ts"), { "@/server/notification-preferences": mod });
+    for (const method of ["GET", "PATCH"] as const) {
+      const handler = route[method] as (request: Request) => Promise<Response>;
+      const response = await handler(new Request(URL + "/api/notifications/preferences", { method, headers: { origin: URL } }));
+      assert.equal(response.status, 404);
+    }
+  }
+});
+
+test("PLT-55 channels GET and POST map gateway denial to 404 and unexpected errors to 500", async () => {
+  for (const [error, status] of [[{ code: "42501" }, 404], [new Error("gateway failure"), 500]] as const) {
+    let calls = 0;
+    const route = compile(read("src/app/api/notifications/channels/route.ts"), {
+      "@/server/notification-preferences": {
+        admitNotificationPreferences: async () => ({ hash: "synthetic", orgId: ORG, persona: "vendor" }),
+        matchesNotificationPage: () => true,
+      },
+      "@/server/db": { svc: async () => { calls++; throw error; } },
+    });
+    for (const method of ["GET", "POST"] as const) {
+      calls = 0;
+      const handler = route[method] as (request: Request) => Promise<Response>;
+      const response = await handler(new Request(URL + "/api/notifications/channels", { method, headers: { origin: URL } }));
+      assert.equal(calls, 1);
+      assert.equal(response.status, status);
     }
   }
 });

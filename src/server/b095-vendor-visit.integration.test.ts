@@ -382,7 +382,7 @@ test("R1 writer denials: each one is a 42501 (not found) or a state refusal, and
   // A share link, an unknown hash and a malformed hash are not vendor bearers.
   const f = await fixture();
   const share = newVendorToken();
-  await db.query("INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by) VALUES($1,$2,$3,$4,$5,'staff',$6)",
+  await db.query("INSERT INTO app.case_shares(org_id,ticket_id,vendor_job_id,token_hash,token,created_by_kind,created_by,created_at,expires_at) VALUES($1,$2,$3,$4,$5,'staff',$6,statement_timestamp(),statement_timestamp()+interval '2160 hours')",
     [ORG_ID, f.ticket, f.job, hashVendorToken(share), share, USERS.admin]);
   const before = await snapshot();
   for (const tokenHash of [hashVendorToken(share), hash(randomUUID()), "x"]) await assert.rejects(vendorSql(tokenHash), sqlRefused, tokenHash);

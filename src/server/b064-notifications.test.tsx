@@ -210,8 +210,10 @@ test("registries: the migration is add-only and pinned; both 今天 flags regist
   assert.doesNotMatch(sql, /GRANT [^;]* TO (authenticated|anon|PUBLIC)/);
 });
 
-test("VEN-16-AC6: the 3.0 token shell has no bell and no notifications link; the legacy token page keeps its entry", () => {
+test("VEN-16-AC6 / PLT-55-AC13: the 3.0 token shell has no header bell; the legacy token page keeps its entry", () => {
   const shell = read("src/components/v3/vendor/token-shell.tsx");
-  assert.doesNotMatch(shell, /notificationHref|v-token-bell"|\/notifications/);
+  // Spec-Change: PLT-55-AC13 — the notification tab opens the token notification page; no header bell.
+  assert.doesNotMatch(shell, /v-token-bell"/);
+  assert.match(shell, /tab.icon === "bell" && notificationHref \? <a key=\{tab.icon\} href=\{notificationHref\}/);
   assert.match(read("src/app/v/[token]/page.tsx"), /<VendorNotificationCenterEntry token=\{token\} locale=\{prefs\.locale\} \/>/);
 });

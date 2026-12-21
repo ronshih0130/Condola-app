@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Client } from "pg";
 import { PartnerConsentFields, PartnerConsentScreen } from "../components/partner-consent-form";
 import { PartnerConsentHistory, PartnerConsentHistoryView } from "../components/partner-consent-history";
+import { makeT } from "../i18n";
 import { partnerConsentStrings } from "../i18n/lanes/partner-consent";
 import { partnerConsentReady } from "../lib/partner-consent-ready";
 import { buildStoredConsent } from "./consent";
@@ -43,7 +44,7 @@ function docs(runtime = partnerTestRuntime()) {
   return selectPartnerDocuments("en", runtime.config, runtime.privacyVersion);
 }
 function fake(options: {
-  role?: string; status?: string; billing?: boolean;
+  role?: string; status?: string; billing?: boolean; consenter?: string | null;
   evidence?: { doc_type: string; version: string }[];
 } = {}) {
   const statements: { sql: string; values: unknown[] }[] = [];
@@ -58,7 +59,7 @@ function fake(options: {
         { role: options.role ?? "admin", is_billing_owner: options.billing ?? false },
       ],
     };
-    if (sql.includes("FROM public.profiles")) return { rows: [{ consenter: "Stored Signer" }] };
+    if (sql.includes("FROM public.profiles")) return { rows: [{ consenter: options.consenter === undefined ? "Stored Signer" : options.consenter }] };
     if (sql.includes("SELECT doc_type, version")) return { rows: options.evidence ?? [] };
     return { rows: [] };
   } } as unknown as Client;
@@ -132,7 +133,7 @@ for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
 
     if (role === "manager") {
       const html = render(React.createElement(PartnerConsentScreen, {
-        locale: session.locale, documents: state.documents, admin: state.admin, action: noop, logout: noop,
+        locale: session.locale, documents: state.documents, admin: state.admin, action: noop, logout: noop, name: "Stored Signer",
       }));
       assert.match(html, /data-testid="partner-consent-waiting"/);
       assert.match(html, /partner-consent-logout/);
@@ -145,7 +146,7 @@ for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
 test("AC4 both boxes start unchecked; either unchecked keeps readiness false and server performs no writes", async () => {
   for (const locale of ["zh-TW", "en"] as const) {
     const html = render(React.createElement(PartnerConsentScreen, {
-      locale, documents: docs(), admin: true, action: noop, logout: noop,
+      locale, documents: docs(), admin: true, action: noop, logout: noop, name: "Stored Signer",
     }));
     assert.match(html, /<button[^>]*disabled=""/);
     assert.doesNotMatch(html, /\schecked(?:=|\s|>)/);
@@ -164,7 +165,7 @@ test("AC4 both boxes start unchecked; either unchecked keeps readiness false and
       assert.equal((fields.match(/\schecked=""/g) ?? []).length, Number(agreement) + Number(authority));
       if (agreement && authority) continue;
       const db = fake();
-      await assert.rejects(recordPartnerConsentOn(db.client, staff(), agreement, authority, meta, partnerTestRuntime()));
+      await assert.rejects(recordPartnerConsentOn(db.client, staff(), agreement, authority, meta, "Stored Signer", partnerTestRuntime()));
       assert.equal(db.statements.length, 0);
     }
   }
@@ -176,12 +177,12 @@ test("AC4 fresh active admin membership is locked; manager, suspended, removed a
     { role: "admin", status: "removed" }, { role: "admin", status: "invited" },
   ]) {
     const db = fake(options);
-    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, partnerTestRuntime()));
+    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", partnerTestRuntime()));
     assert.ok(!db.statements.some((entry) => entry.sql.includes("INSERT")));
   }
   for (const billing of [false, true]) {
     const db = fake({ role: "admin", billing });
-    await recordPartnerConsentOn(db.client, staff(), true, true, meta, partnerTestRuntime());
+    await recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", partnerTestRuntime());
     assert.ok(db.statements.some((entry) => entry.sql.includes("FOR UPDATE")));
     assert.ok(db.statements.some((entry) => entry.sql.includes("FROM public.org_members") && entry.sql.includes("FOR SHARE")));
     const insert = db.statements.find((entry) => entry.sql.includes("INSERT"))!;
@@ -193,6 +194,46 @@ test("AC4 fresh active admin membership is locked; manager, suspended, removed a
     assert.equal(evidence.length, 2);
     assert.ok(evidence.every((entry: { sha256: string }) => /^[0-9a-f]{64}$/.test(entry.sha256)));
   }
+});
+
+test("F24 consent name is required on the form and stored independently of the profile", async () => {
+  for (const consenter of ["", "  ", "\t", "x".repeat(201), "😀".repeat(201)]) {
+    const db = fake({ consenter: "Stored Signer" });
+    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, consenter, partnerTestRuntime()),
+      { message: "errors.partnerConsenterNameRequired" });
+    assert.ok(!db.statements.some(({ sql }) => sql.includes("INSERT")));
+  }
+  for (const [profileName, submitted, expected] of [
+    ["", "  Typed Signer  ", "Typed Signer"],
+    ["Stored Signer", "Stored Signer", "Stored Signer"],
+    ["", "😀".repeat(200), "😀".repeat(200)],
+  ]) {
+    const db = fake({ consenter: profileName });
+    await recordPartnerConsentOn(db.client, { ...staff(), name: profileName }, true, true, meta, submitted, partnerTestRuntime());
+    const insert = db.statements.find(({ sql }) => sql.includes("INSERT"))!;
+    assert.equal(insert.values[6], expected);
+    assert.ok(!db.statements.some(({ sql }) => sql.includes("public.profiles")));
+  }
+  for (const locale of ["zh-TW", "en"] as const) {
+    for (const name of ["", "Stored Signer"]) {
+      const html = render(React.createElement(PartnerConsentScreen, {
+        locale, documents: docs(), admin: true, action: noop, logout: noop, name, error: "name",
+      }));
+      const input = html.match(/<input[^>]*name="consenterName"[^>]*>/)?.[0];
+      assert.ok(input);
+      assert.match(input, /required=""/);
+      assert.ok(input.includes(`value="${name}"`));
+      assert.ok(html.includes(makeT(locale)("i_name")));
+      assert.ok(html.includes(makeT(locale)("i_field_required")));
+      assert.doesNotMatch(html, /href="\/m\/account"/);
+      assert.ok(!html.includes(partnerConsentStrings[locale].required));
+    }
+  }
+  const submit = readFileSync(new URL("./partner-consent-submit.ts", import.meta.url), "utf8");
+  assert.match(submit, /error\.key === "errors\.partnerConsenterNameRequired"\) \{\s*redirect\("\/partner-consent\?error=name"\);\s*\}/);
+  assert.match(submit, /form\.get\("consenterName"\)/);
+  const page = readFileSync(new URL("../app/partner-consent/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /name=\{session\.name\}/);
 });
 
 test("AC6 exact evidence versions and locale fallback; agreement pins match bundled files", async () => {
@@ -235,12 +276,12 @@ test("D privacy minimum/header failures retain an active gate, refuse signing an
     assert.deepEqual(state.documents, []);
     assert.equal((await requireCurrentConsent(staff("admin", state), "api"))?.status, 403);
     const html = render(React.createElement(PartnerConsentScreen, {
-      locale: "en", documents: state.documents, admin: true, action: noop, logout: noop,
+      locale: "en", documents: state.documents, admin: true, action: noop, logout: noop, name: "Stored Signer",
     }));
     assert.ok(html.includes(partnerConsentStrings.en.unavailable));
     assert.match(html, /partner-consent-logout/);
     assert.doesNotMatch(html, /partner-consent-submit|partnerConsentPage|type="checkbox"/);
-    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, runtime));
+    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", runtime));
     assert.ok(!db.statements.some((entry) => entry.sql.includes("INSERT")));
   }
   assert.ok(reports.length >= 4);
@@ -318,15 +359,15 @@ test("AC7 settings renders immutable consenter snapshot, versions and Taipei tim
   const html = render(React.createElement(PartnerConsentHistoryView, {
     locale: "zh-TW", rows: [
       { doc_type: "privacy", version: "v2@2026-10-27", consented_at: date, consenter: "Stored Signer" },
-      { doc_type: "partner_agreement", version: "v0.1", consented_at: date, consenter: "retained-user-id" },
+      { doc_type: "partner_agreement", version: "v0.1", consented_at: date, consenter: "—" },
     ],
   }));
-  for (const text of ["合規同意紀錄", "v2@2026-10-27", "v0.1", formatTaipei(date), "Stored Signer", "retained-user-id"]) {
+  for (const text of ["合規同意紀錄", "v2@2026-10-27", "v0.1", formatTaipei(date), "Stored Signer", "—"]) {
     assert.ok(html.includes(text));
   }
   assert.doesNotMatch(html, /<(?:form|input|button)\b/);
   const history = readFileSync(new URL("./partner-consent.ts", import.meta.url), "utf8");
-  assert.match(history, /coalesce\(c\.consenter_name,/);
+  assert.match(history, /coalesce\(c\.consenter_name, '—'\)/);
 });
 
 test("AC8 new UI copy avoids prohibited terms and uses company terminology", () => {

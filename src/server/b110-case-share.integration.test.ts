@@ -82,8 +82,8 @@ async function fixture(org = ORG_ID, status = "closed"): Promise<Fixture> {
   const ticket = randomUUID(), job = randomUUID(), token = randomBytes(32).toString("base64url");
   const contact = (await db.query("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164) VALUES($1,true,'B-110 Vendor','+886912345678') RETURNING id::text", [org])).rows[0].id;
   const property = (await db.query("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL ORDER BY id LIMIT 1", [org])).rows[0].id;
-  await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,status,title,description,assigned_vendor_contact_id,currency)
-    VALUES($1,$2,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$2),$3,$4,'浴室天花板滴水','租客 林雅婷 0912-000-111 內部備註',$5,'TWD')`,
+  await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,status,category,title,description,assigned_vendor_contact_id,currency)
+    VALUES($1,$2,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$2),$3,$4,'plumbing','浴室天花板滴水','租客 林雅婷 0912-000-111 內部備註',$5,'TWD')`,
   [ticket, org, property, status, contact]);
   await db.query(`INSERT INTO repair_vendor_jobs(id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,scope,sharing_approved_at,shared_description,vendor_contact_id)
     VALUES($1,$2,$3,'王師傅水電','+886912345678','平日',$4,clock_timestamp()+interval '1 day','case_collaboration',clock_timestamp(),'shared',$5)`,
@@ -112,7 +112,7 @@ async function photo(f: Fixture, opts: { vendorJob?: string | null; phase?: stri
   return id;
 }
 const shareToken = (url: string) => decodeURIComponent(new URL(url).pathname.split("/").at(-1)!);
-const shares = async (ticket: string) => (await db.query("SELECT id::text,token_hash,last_copied_at,revoked_at FROM app.case_shares WHERE ticket_id=$1 ORDER BY created_at", [ticket])).rows;
+const shares = async (ticket: string) => (await db.query("SELECT id::text,token_hash,created_at,last_copied_at,revoked_at FROM app.case_shares WHERE ticket_id=$1 ORDER BY created_at", [ticket])).rows;
 const notFound = (error: unknown) => error instanceof FlowError && error.key === "errors.notFound";
 const ago = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
 /** The raw gateway answer (not the decoded view). */
@@ -145,7 +145,7 @@ test("privileges: gateways service-only, helpers unexecutable, case_shares fully
   assert.equal((await db.query("SELECT to_regprocedure('app.b110_share_file(text,boolean,text,uuid)') IS NULL AS gone")).rows[0].gone, true, "no public PDF gateway");
 });
 
-test("vendor and staff eligibility: closed case with an issued or voided document, both paths; one link; copy restarts on the same URL", async () => {
+test("vendor and staff eligibility: closed case with an issued or voided document, both paths; one link; copy keeps the same URL and expiry", async () => {
   const live = await fixture(ORG_ID, "in_progress");
   await document(live, ago(1));
   const empty = await fixture();
@@ -168,7 +168,7 @@ test("vendor and staff eligibility: closed case with an issued or voided documen
   const copied = await vendorCaseShare(f.token, "copy", origin) as { url: string; expiresAt: string };
   assert.equal(copied.url, opened.url, "same URL");
   rows = await shares(f.ticket);
-  assert.equal(new Date(copied.expiresAt).getTime(), new Date(rows[0].last_copied_at).getTime() + H2160, "copy instant + 2160 hours");
+  assert.equal(new Date(copied.expiresAt).getTime(), new Date(rows[0].created_at).getTime() + H2160, "creation instant + 2160 hours");
   const staff = await staffCaseShare(manager, f.ticket, true, origin);
   assert.equal(staff.url, opened.url, "staff and vendor share one link");
   assert.equal((await shares(f.ticket)).length, 1);
@@ -177,36 +177,36 @@ test("vendor and staff eligibility: closed case with an issued or voided documen
   before = await oracle();
 });
 
-test("expiry: exactly the latest of copy, issue and void + 2160 hours; refused at the cutoff instant; reopen moves nothing", async () => {
+test("expiry: exactly creation + 2160 hours; copy, issue and void never extend it; refused at the cutoff instant; reopen moves nothing", async () => {
   const f = await fixture();
-  const issuedAt = "2026-01-01T00:00:00.123Z";
+  const issuedAt = ago(10);
   const doc = await document(f, issuedAt);
   const { url } = await vendorCaseShare(f.token, "open", origin) as { url: string; expiresAt: string };
   const expiry = async () => new Date((await vendorCaseShare(f.token, "open", origin) as { expiresAt: string }).expiresAt).getTime();
-  assert.equal(await expiry(), new Date(issuedAt).getTime() + H2160, "issued + 2160h (never copied)");
-  const voidedAt = "2026-02-03T04:05:06.789Z";
+  const creation = new Date((await shares(f.ticket))[0].created_at).getTime();
+  const creationExpiry = creation + H2160;
+  assert.equal(await expiry(), creationExpiry, "creation + 2160h (never copied)");
+  const voidedAt = new Date(creation + 3600 * 1000).toISOString();
   await db.query("UPDATE vendor_documents SET status='voided',voided_at=$2::timestamptz,void_reason='x' WHERE id=$1", [doc, voidedAt]);
-  assert.equal(await expiry(), new Date(voidedAt).getTime() + H2160, "a later void wins");
-  const laterIssue = "2026-03-01T10:00:00.456Z";
+  assert.equal(await expiry(), creationExpiry, "voiding never extends the link");
+  const laterIssue = new Date(creation + 2 * 3600 * 1000).toISOString();
   await document(f, laterIssue);
-  assert.equal(await expiry(), new Date(laterIssue).getTime() + H2160, "a later issue wins");
-  const copiedAt = "2026-04-01T12:00:00.001Z";
-  await db.query("UPDATE app.case_shares SET last_copied_at=$2::timestamptz WHERE ticket_id=$1", [f.ticket, copiedAt]);
-  assert.equal(await expiry(), new Date(copiedAt).getTime() + H2160, "a later copy wins");
+  assert.equal(await expiry(), creationExpiry, "issuing never extends the link");
+  await db.query("UPDATE app.case_shares SET last_copied_at=created_at+interval '1 day' WHERE ticket_id=$1", [f.ticket]);
+  assert.equal(await expiry(), creationExpiry, "copying never extends the link");
   // Exact boundary with a pinned instant: at expiry itself the share is not live; 1 ms before, it is. A `<=` vs `<`
   // mistake in either direction fails one of these.
-  const live = async (pinned: string) => (await db.query(`SELECT app.b110_live(s,$2::timestamptz) ok FROM app.case_shares s WHERE s.ticket_id=$1`, [f.ticket, pinned])).rows[0].ok;
-  const cutoff = new Date(new Date(copiedAt).getTime() + H2160);
-  assert.equal(await live(cutoff.toISOString()), false, "at the cutoff instant: expired");
-  assert.equal(await live(new Date(cutoff.getTime() - 1).toISOString()), true, "1 ms before: live");
-  assert.equal(await live(new Date(cutoff.getTime() + 1).toISOString()), false, "1 ms after: expired");
+  const live = async (offsetMillis: number) => (await db.query(`SELECT app.b110_live(s,s.expires_at+$2::int*interval '1 millisecond') ok FROM app.case_shares s WHERE s.ticket_id=$1`, [f.ticket, offsetMillis])).rows[0].ok;
+  assert.equal(await live(0), false, "at the cutoff instant: expired");
+  assert.equal(await live(-1), true, "1 ms before: live");
+  assert.equal(await live(1), false, "1 ms after: expired");
   await db.query("UPDATE app.case_shares SET revoked_at=clock_timestamp(),revoked_by=$2 WHERE ticket_id=$1", [f.ticket, USERS.admin]);
-  assert.equal(await live(new Date(cutoff.getTime() - 1).toISOString()), false, "revoked is never live");
+  assert.equal(await live(-1), false, "revoked is never live");
   await db.query("UPDATE app.case_shares SET revoked_at=NULL,revoked_by=NULL WHERE ticket_id=$1", [f.ticket]);
   // The gateways use that same predicate with the clock.
-  await db.query("UPDATE app.case_shares SET last_copied_at=clock_timestamp()-interval '2160 hours' WHERE ticket_id=$1", [f.ticket]);
+  await db.query("UPDATE app.case_shares SET created_at=statement_timestamp()-interval '2160 hours',expires_at=statement_timestamp() WHERE ticket_id=$1", [f.ticket]);
   assert.deepEqual(await rawView(url), { state: "expired", company: await companyOf(ORG_ID) }, "at the cutoff");
-  await db.query("UPDATE app.case_shares SET last_copied_at=clock_timestamp()-interval '2160 hours'+interval '5 seconds' WHERE ticket_id=$1", [f.ticket]);
+  await db.query("UPDATE app.case_shares SET created_at=statement_timestamp()-interval '2160 hours'+interval '5 minutes',expires_at=statement_timestamp()+interval '5 minutes' WHERE ticket_id=$1", [f.ticket]);
   assert.equal((await rawView(url)).state, "ok", "just before the cutoff");
   const kept = await expiry();
   // GS-29: a reopen and close again change nothing.
@@ -214,14 +214,13 @@ test("expiry: exactly the latest of copy, issue and void + 2160 hours; refused a
   assert.equal((await rawView(url)).state, "ok", "a reopen keeps the link");
   await db.query("UPDATE maintenance_tickets SET status='closed' WHERE id=$1", [f.ticket]);
   assert.equal(await expiry(), kept);
-  // Re-copy: same URL, now + 2160 hours.
+  // Re-copy: same URL and original deadline.
   const copied = await vendorCaseShare(f.token, "copy", origin) as { url: string; expiresAt: string };
   assert.equal(copied.url, url);
-  const last = (await shares(f.ticket))[0].last_copied_at;
-  assert.equal(new Date(copied.expiresAt).getTime(), new Date(last).getTime() + H2160);
+  assert.equal(new Date(copied.expiresAt).getTime(), kept);
 });
 
-test("revoke: staff only, closed case only; the old link reads revoked (company only); the next copy is a new link", async () => {
+test("revoke: staff only, including reopened cases; the old link reads revoked (company only); the next copy is a new link", async () => {
   // Isolation with both orgs fully admitted everywhere.
   for (const k of PLATFORM) await setPlatform(k, [ORG_ID, ORG2_ID]);
   try {
@@ -236,17 +235,14 @@ test("revoke: staff only, closed case only; the old link reads revoked (company 
     await assert.rejects(staffCaseShare(coast, f.ticket, true, origin), (e: unknown) => e instanceof FlowError, "another org copy");
     await assert.rejects(staffCaseShare(accountant, f.ticket, true, origin), (e: unknown) => e instanceof FlowError, "accountant copy");
     assert.equal(await oracle(), before, "no writes on denied staff paths");
-    // Revoke on a reopened case is refused, with no write.
+    // F18: an authorized staff member can stop a link on a reopened case.
     await db.query("UPDATE maintenance_tickets SET status='in_progress' WHERE id=$1", [f.ticket]);
-    const reopened = await oracle();
-    await assert.rejects(staffRevokeCaseShare(admin, f.ticket), notFound, "reopened case");
-    assert.equal(await oracle(), reopened, "no write on the refused revoke");
-    await db.query("UPDATE maintenance_tickets SET status='closed' WHERE id=$1", [f.ticket]);
-    assert.equal(await staffRevokeCaseShare(admin, f.ticket), "revoked");
+    assert.equal(await staffRevokeCaseShare(admin, f.ticket), "revoked", "reopened case");
     const afterRevoke = await oracle();
     assert.equal(await staffRevokeCaseShare(admin, f.ticket), "none", "idempotent");
     assert.equal(await oracle(), afterRevoke, "a second revoke writes nothing");
     assert.deepEqual(await rawView(first.url), { state: "revoked", company: await companyOf(ORG_ID) });
+    await db.query("UPDATE maintenance_tickets SET status='closed' WHERE id=$1", [f.ticket]);
     const second = await vendorCaseShare(f.token, "copy", origin) as { url: string };
     assert.notEqual(second.url, first.url);
     assert.deepEqual(await rawView(first.url), { state: "revoked", company: await companyOf(ORG_ID) }, "the old one stays revoked");
@@ -272,7 +268,7 @@ test("content and files: only explicitly 處理後, approved photos and document
   const foreign = await photo(other, { phase: "after", approved: true, name: "foreign.jpg" });
   const { url } = await vendorCaseShare(f.token, "copy", origin) as { url: string };
   const raw = await rawView(url);
-  assert.deepEqual(Object.keys(raw).sort(), ["company", "currency", "documents", "photos", "state", "status", "title", "vendor"]);
+  assert.deepEqual(Object.keys(raw).sort(), ["category", "company", "currency", "documents", "photos", "state", "status", "vendor"]);
   assert.deepEqual(raw.photos, [{ id: after, name: "天花板_修好.jpg" }], "untagged, before, unapproved and tenant photos are not shown");
   const seeded = async (docId: string) => (await db.query("SELECT doc_no FROM vendor_documents WHERE id=$1", [docId])).rows[0].doc_no as string;
   assert.deepEqual(raw.documents, [
@@ -296,6 +292,8 @@ test("content and files: only explicitly 處理後, approved photos and document
     code: "ERR_ASSERTION",
   });
   assertNoShareLeaks(raw);
+  assert.equal(raw.category, "plumbing");
+  assert.ok(!JSON.stringify(raw).includes("浴室天花板滴水"), "the free-text title is absent");
   const token = shareToken(url);
   assert.match(String((await loadSharePhoto(token, after))?.storage_path), new RegExp(`^org/${f.org}/tickets/${f.ticket}/`));
   for (const [label, id] of [["untagged", untagged], ["before", before], ["unapproved", unapproved], ["tenant", tenant], ["foreign", foreign],
@@ -319,12 +317,13 @@ test("content and files: only explicitly 處理後, approved photos and document
   await assert.rejects(import("../app/s/[token]/documents/[id]/route" as string));
   // No public PDF anywhere.
   const html = renderToStaticMarkup(await CaseSharePage({ params: Promise.resolve({ token }) }) as React.ReactElement);
-  for (const text of ["分享的唯讀頁", "浴室天花板滴水", "已完成", "王師傅水電", "已准許的照片", "天花板_修好.jpg", "完工明細 CMP-", "已作廢", "NT$5,200", "NT$5,300", "<s>"]) assert.ok(html.includes(text), text);
+  for (const text of ["分享的唯讀頁", "<h1>給排水</h1>", "已完成", "王師傅水電", "已准許的照片", "天花板_修好.jpg", "完工明細 CMP-", "已作廢", "NT$5,200", "NT$5,300", "<s>"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /<button|林雅婷|untagged|before\.jpg|tenant\.jpg|unapproved|\/documents\/|\.pdf|href="\/login/);
-  // An expired link serves nothing: a case whose only document is far older than 2160 hours, never copied.
+  // An expired link serves nothing: its creation deadline is in the past.
   const g = await fixture(); await document(g, "2025-01-01T00:00:00Z");
   const old = await photo(g, { phase: "after", approved: true, name: "old.jpg" });
   const stale = await vendorCaseShare(g.token, "open", origin) as { url: string };
+  await db.query("UPDATE app.case_shares SET created_at=statement_timestamp()-interval '2161 hours',expires_at=statement_timestamp()-interval '1 hour' WHERE ticket_id=$1", [g.ticket]);
   const before0 = await oracle();
   assert.deepEqual(await rawView(stale.url), { state: "expired", company: await companyOf(ORG_ID) });
   assert.equal(await loadSharePhoto(shareToken(stale.url), old), null, "expired link");
@@ -425,8 +424,8 @@ test("vendor route: same origin, small JSON, check / open / copy; rejected reque
   assert.equal(copied.url, opened.url, "the copy keeps the same URL");
   const row = (await shares(f.ticket))[0];
   assert.ok(row.last_copied_at, "last_copied_at recorded");
-  assert.equal(new Date(copied.expiresAt).getTime(), new Date(row.last_copied_at).getTime() + H2160, "expiry restarted from this copy");
-  assert.ok(new Date(copied.expiresAt).getTime() > new Date(opened.expiresAt).getTime(), "later than the opened expiry");
+  assert.equal(new Date(copied.expiresAt).getTime(), new Date(row.created_at).getTime() + H2160, "expiry remains anchored to creation");
+  assert.equal(copied.expiresAt, opened.expiresAt, "same expiry as when opened");
   assert.equal(await auditCount(), copies + 1, "one copy audit row");
   const expired = renderToStaticMarkup(await SharePage({ locale: "zh-TW", token: "t".repeat(43), view: { state: "expired", company: "安居物業" } }) as React.ReactElement);
   assert.ok(expired.includes("這個分享已過期") && expired.includes("這個連結已過期，文件內容不會再顯示。需要的話請聯絡安居物業。") && expired.includes('data-v3-illustration="26"'));

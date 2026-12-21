@@ -182,7 +182,7 @@ test("persisted status remains authoritative: a suspended kept admin is not resu
 // functions reached only through a CHECK constraint, index expression, rule, event trigger,
 // operator, cast or aggregate; and a '--' inside a string literal, which the comment stripper
 // would cut. A change that introduces one of these needs a manual review of this inventory.
-type Cls = "predicate" | "staff_exclusion" | "invariant" | "via_is_member" | "not_a_caller_grant";
+type Cls = "predicate" | "staff_exclusion" | "invariant" | "via_is_member" | "not_a_caller_grant" | "f01_precheck";
 type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 // active  = number of 'active' literals in the body (comments stripped), whatever the spelling
 //           of the comparison (=, ::text =, = ANY (ARRAY[...]));
@@ -194,12 +194,11 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 //           and the ACL including grant options (r3 finding 2; r4 added support and grant option).
 // S4a Spec-Change: S4-DESIGN-r3 / S4A-AMENDMENTS; body md5 a63cb3b96118eb38c4b64bd3a21de396; context/ACL unchanged.
 const CLASSIFIED: Record<string, Entry> = {
-  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  // Spec-Change: CoS 2026-12-11 RM-REOPEN bell
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "1fa4f6ac405ac6faf877e09f46ee8441" }, // Prior B120-F1 fingerprint: 168cd3f345517ffbbfad408e5a84ae53.
-  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  // Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a)
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "4c735755cf342b6f48c40f213a9fdc96" }, // Prior J7 fingerprint: a4ddf9e5d786ed539d889ade6b72d348.
+  // Spec-Change: 07-brand/brand-3.0-1113/stories.md PLT-55-AC1 (TEN-53 results and TEN-56 visit questions).
+  // B-120 recipient snapshot/preference reads. Effective permission and pause still come from b120_staff.
+  // The one 'active' literal checks current_lease.status for the reporting tenant.
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "ea36b56de71e6d8ffa129c6bb6a55b7d" },
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "750c83d147c5d61dab9add8019bb32c0" },
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate
@@ -211,6 +210,13 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b010_confirmation_audit(p_payment uuid, p_org uuid, p_environment text)": { cls: "predicate", active: 1, guarded: 1, fp: "addeb385ee3ab702c6231df6bbc417b9" },
   "app.b010_lock_payment_context(p_org uuid, p_live_org uuid, p_environment text, p_session uuid, p_lease uuid, p_role text)": { cls: "predicate", active: 2, guarded: 2, fp: "493d694cad43aae09ddee9e1a0f65f0b" },
   "app.b015_edit_context(p_org uuid, p_live uuid, p_env text, p_session uuid)": { cls: "predicate", active: 2, guarded: 2, fp: "4da089b8c46a3256b52c344d0964e2f9" },
+  // F01 (5A), MGT-99-AC1/5. The trigger references the setter by regprocedure to check its owner.
+  // The setter only locks org_members. b011_recheck enforces pause before the write and after audit.
+  "app.set_qr_applicant_retention(p_org uuid, p_session uuid, p_enabled boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "b5d0b6b45bab014aa13687da51e1a285" },
+  "app.b011_recheck(p_live uuid, p_session uuid, p_actor uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "69b8b39d31ee4f52e70f23f3490def26" },
+  // These active checks are preliminary only on the path through that pinned setter.
+  "public.b017_authorize(p_org uuid, p_user uuid, p_session uuid, p_key text, p_photos boolean)": { cls: "f01_precheck", active: 1, guarded: 0, fp: "682578134790e52d8fb3c0437dfd0621" },
+  "app.b017_session(p_org uuid, p_user uuid, p_session uuid)": { cls: "f01_precheck", active: 1, guarded: 0, fp: "333235524ded7d3651039979dee8f8e9" },
   "app.b017_denied_orgs(p_floor text)": { cls: "predicate", active: 2, guarded: 2, fp: "fccd8cab37895a591ec1524073d5abf0" },
   "app.b017_effective(p_org uuid, p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "163667691a61c22e101fa9036e276c58" },
   "app.b017_invite_guard()": { cls: "predicate", active: 2, guarded: 2, fp: "febd7a2dc5daa368fcb90e180e4ccaa5" },
@@ -344,6 +350,12 @@ reach AS (
   SELECT oid FROM roots
   UNION
   SELECT e.dst FROM reach r JOIN edges e ON e.src = r.oid),
+-- Keep full reach above. Separately detect paths to either precheck that bypass the setter.
+outside_f01 AS (
+  SELECT oid FROM roots
+  UNION
+  SELECT e.dst FROM outside_f01 r JOIN edges e ON e.src = r.oid
+   WHERE e.src <> 'app.set_qr_applicant_retention(uuid,uuid,boolean)'::regprocedure),
 -- body + execution context, computed once per function (kept out of fn, which the call graph joins on)
 fpx AS (
   SELECT p.oid,
@@ -366,6 +378,8 @@ fpx AS (
    WHERE n.nspname IN ('public', 'app'))
 SELECT 'fn' AS kind, f.q AS name, f.lanname AS lang, x.fp AS md5, f.prosrc AS src
   FROM reach r JOIN fn f ON f.oid = r.oid JOIN fpx x ON x.oid = f.oid
+UNION ALL
+SELECT 'outside_f01', f.q, '', '', '' FROM outside_f01 r JOIN fn f ON f.oid = r.oid WHERE f.prosrc ~* 'org_members'
 UNION ALL
 SELECT 'expr', e.src, '', md5(e.txt), e.txt FROM exprs e WHERE e.txt ~* 'org_members'
 UNION ALL
@@ -394,6 +408,9 @@ async function inventoryProblems(): Promise<string[]> {
     seen.add(r.name);
     const entry = CLASSIFIED[r.name];
     if (!entry) { problems.push(`unclassified org_members reader: ${r.name}`); continue; }
+    if (entry.cls === "f01_precheck" && rows.some(x => x.kind === "outside_f01" && x.name === r.name)) {
+      problems.push(`active check reachable outside F01: ${r.name}`);
+    }
     const active = body.match(/'active'/g)?.length ?? 0;
     const guarded = body.match(/status\s*=\s*'active'\s+AND NOT app\.b056_member_paused\(/g)?.length ?? 0;
     if (r.md5 !== entry.fp) problems.push(`definition or execution context changed since review: ${r.name}`);
@@ -527,6 +544,11 @@ test("inventory negative fixtures (Codex PR-3a r2): each omission class is caugh
   p = await problemsWith(`${PROBE_HELPER}
     CREATE VIEW public.review_probe_v AS SELECT o.id, app.review_probe_helper(o.id, auth.uid()) AS ok FROM public.organizations o;`);
   assert.deepEqual(p, ["unclassified org_members reader: app.review_probe_helper(p_org uuid, p_user uuid)"]);
+
+  // F01. A new path to an unchanged precheck must still fail.
+  p = await problemsWith(`
+    CREATE VIEW public.review_probe_f01 AS SELECT app.b017_session(NULL::uuid, NULL::uuid, NULL::uuid) AS ok;`);
+  assert.deepEqual(p, ["active check reachable outside F01: app.b017_session(p_org uuid, p_user uuid, p_session uuid)"]);
 
   // 9. positive use of the staff-exclusion helper (r3 finding 1): mixed into USING, into
   //    WITH CHECK, and through a granting wrapper that never mentions org_members

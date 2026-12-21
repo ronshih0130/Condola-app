@@ -34,12 +34,12 @@ export function FirmV3({partnerDocuments=[]}:{partnerDocuments?:SelectedPartnerD
     <ImplicitSubmitSink />
     <label>{c.name}<input name="name" value={name} onChange={e=>setName(e.target.value)} required autoFocus/></label>
     <label>{c.country}<select name="country" defaultValue="TW">{offeredCountries().map(country => <option key={country.code} value={country.code}>{t(country.nameKey)}</option>)}</select></label>
-    <label>{c.contact}<input name="contactName" value={contact} onChange={e=>setContact(e.target.value)} autoComplete="name" required/></label>
+    <label>{c.contact}<input name="contactName" maxLength={200} value={contact} onChange={e=>setContact(e.target.value)} autoComplete="name" required/></label>
     <label>{c.phone}<input name="phone" value={phone} onChange={e=>setPhone(e.target.value)} type="tel" autoComplete="tel" required/></label>
     <p>{c.admin}</p>
     {partnerDocuments === null && <p role="alert">{c.loadFailed}</p>}
     {Boolean(partnerDocuments?.length) && <PartnerConsentFields locale={locale} documents={partnerDocuments!} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority}/>}
-{error && !created && <p role="alert">{c.saveFailed}</p>}
+{error && !created && <p role="alert">{error === "contactName" ? t("i_step_incomplete", { field: c.contact }) : c.saveFailed}</p>}
     {created && <div role="status">{error.includes("duplicate") && <p>{c.duplicate}</p>}{error.includes("lost") && <p>{c.lost}</p>}</div>}
     <button type="submit" data-testid="signup-primary" className="btn pri" disabled={pending || created || partnerDocuments === null || (Boolean(partnerDocuments?.length) && !(partnerChecked && partnerAuthority))}>{error && !created ? c.retry : c.createFirm}</button>
   </form></SignupShell>;

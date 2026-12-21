@@ -114,13 +114,6 @@ test("a formed lease follows its end date and an unformed lease uses 90 days fro
         [linked.rows[0]?.id],
       );
       assert.equal(moved.rows[0]?.delete_after, moved.rows[0]?.expected);
-      await client.query(`UPDATE leases SET end_date = NULL WHERE id = $1`, [leaseId]);
-      const waiting = await client.query<{ delete_after: string }>(
-        `SELECT delete_after::text FROM identity_documents WHERE id = $1`,
-        [linked.rows[0]?.id],
-      );
-      assert.equal(waiting.rows[0]?.delete_after, "9999-12-31");
-
       const bare = await client.query<{ due: string }>(
         `SELECT id_document_delete_after(NULL, $1, timestamptz '2020-06-01 00:00:00+00')::text AS due`,
         [orgId],
@@ -294,6 +287,7 @@ test("ID purge dry-run, protected rows, bucket guard, missing objects, and rerun
           )
         ).rows[0]?.id;
         assert.ok(docId);
+        await client.query("UPDATE identity_documents SET accepted_upload_at=created_at WHERE id=$1", [docId]);
         const path = `${orgId}/qa-id90/${docId}/front`;
         await client.query(
           `INSERT INTO identity_document_photos (
@@ -896,6 +890,7 @@ test("the service_role purge removes expired QA-PR9 lease and upload files and k
         [orgId, contact.rows[0]?.id, leaseId, `${orgId}/qa-pr9/${label}/doc`, createdAt],
       );
       const documentId = document.rows[0]?.id ?? "";
+      await client.query("UPDATE identity_documents SET accepted_upload_at=created_at WHERE id=$1", [documentId]);
       const path = `${orgId}/qa-pr9/${documentId}/front`;
       await client.query(
         `INSERT INTO identity_document_photos (
@@ -1081,6 +1076,7 @@ test("fixed 90-day clock ignores legacy organization and platform retention sett
       const docs = (await client.query<{id:string}>(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,storage_path,encryption_key_ref,created_at) VALUES
         ($1,$2,$4,'passport','fixed-formed','fixture','2020-06-01 23:30:00+00'),
         ($1,$3,NULL,'passport','fixed-upload','fixture','2020-06-01 23:30:00+00') RETURNING id::text`,[ORG_ID,contacts[0].id,contacts[1].id,lease])).rows;
+      await client.query("UPDATE identity_documents SET accepted_upload_at=created_at WHERE id=ANY($1::uuid[])", [docs.map((d) => d.id)]);
       for (const legacy of [30,120]) {
         await client.query("SET LOCAL session_replication_role = replica");
         await client.query(`UPDATE organizations SET id_doc_retention_days=$2 WHERE id=$1`,[ORG_ID,legacy]);

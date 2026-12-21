@@ -1,16 +1,17 @@
 import { renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
 import { prepareInvitationMail } from "./b129-invitation-mail";
-import { eventMail } from "./b129-email-copy";
+import { eventMail, repairTextWithheld } from "./b129-email-copy";
 import { enrichHandoffContext } from "./b129-handoff-context";
 import { publicSiteOrigin } from "./signup-gotrue";
-import { handoffContent, type HandoffContext } from "./line/handoff-pushes";
+import { handoffContent, isLegacyHandoverEmail, type HandoffContext } from "./line/handoff-pushes";
 import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
 import { svc } from "./db";
 import { readLineConfig } from "./line/config";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
 
 export type DeliveryChannel = "email" | "line";
-export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown";
+export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown" | "skipped";
 export type DeliveryResult = {
   result: "captured" | "accepted" | "failed" | "unknown";
   providerRef?: string;
@@ -59,6 +60,20 @@ export async function enqueueDelivery(orgId: string, sourceKind: string, sourceI
 }
 
 type Claim = { attempt_id: string; token: string; source_kind: string; source_id: string; recipient_key: string; attempt: number };
+
+/** B-028 automatic Email recipients. For a separately enqueued scheduled
+ * reminder, pass the claimed key only after f14_email_fallback_scope has
+ * verified the linked B-010 Email claim. A bill kind alone grants nothing. */
+export function isLegacyEventEmail(kind: string, persona: string, verifiedRecipientKey?: string): boolean {
+  if (kind === "rent_due" || kind === "rent_overdue") {
+    const recipient = /^(tenant|staff):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.exec(verifiedRecipientKey ?? "");
+    return recipient?.[1] === persona && (persona === "tenant" || (persona === "staff" && kind === "rent_overdue"));
+  }
+  if (kind === "invite_issued") return persona === "tenant" || persona === "owner";
+  if (["payment_confirmed", "payment_rejected", "payment_reversed", "handover_published"].includes(kind)) return persona === "tenant";
+  if (["report_version_recorded", "repair_emergency_notice"].includes(kind)) return persona === "owner";
+  return kind === "repair_decision_recorded" && persona === "staff";
+}
 /** Claim lease; the adapter call is bounded to half of it so ownership holds for the whole dispatch. */
 export const DELIVERY_CLAIM_TTL_SECONDS = 120;
 export const DELIVERY_ADAPTER_TIMEOUT_MS = (DELIVERY_CLAIM_TTL_SECONDS * 1000) / 2;
@@ -100,17 +115,27 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
   // prevents unrelated Email claims. Log only a classified SQLSTATE, never DB text.
   if (adapter.channel === "email" && readLineConfig().platformEnabled) {
     let maintenanceCode: string | undefined;
+    // Each pass gets a separate bounded transaction so expiry contention cannot
+    // undo a committed suppression batch. Both passes fail closed independently.
+    const maintenance = <T>(fn: (client: Client) => Promise<T>) => deliverySvc(orgId, async client => {
+      try {
+        await client.query("SET LOCAL statement_timeout='750ms'");
+        if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+        return await fn(client);
+      } catch (error) {
+        maintenanceCode = (error as { code?: string })?.code;
+        throw error;
+      }
+    });
     try {
-      await deliverySvc(orgId, async client => {
-        try {
-          await client.query("SET LOCAL statement_timeout='750ms'");
-          if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
-          const installed = (await client.query("SELECT to_regprocedure('app.b033_push_expire(uuid)') IS NOT NULL AS installed")).rows[0].installed;
-          if (installed) await client.query("SELECT app.b033_push_expire($1)", [orgId]);
-        } catch (error) {
-          maintenanceCode = (error as { code?: string })?.code;
-          throw error;
-        }
+      const installed = await maintenance(async client => {
+        const installed = (await client.query("SELECT to_regprocedure('app.b033_push_expire(uuid)') IS NOT NULL AS installed")).rows[0].installed;
+        if (installed) await suppressFirstReleaseLineExpiry(client, orgId);
+        return installed;
+      });
+      if (installed) await maintenance(async client => {
+        await bindFirstReleaseLinePolicy(client);
+        await client.query("SELECT app.b033_push_expire($1)", [orgId]);
       });
     } catch (error) {
       const code = maintenanceCode ?? (error as { code?: string })?.code;
@@ -125,6 +150,37 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       "SELECT * FROM app.b028_delivery_claim($1,$2,1,$3)", [orgId, adapter.channel, DELIVERY_CLAIM_TTL_SECONDS],
     )).rows; }))[0];
     if (!claim) break;
+    // Generic adapter claims lack a verified notification kind and recipient persona.
+    // Approved LINE events use the dedicated push workers and shared dispatcher.
+    if (adapter.channel === "line" && !isFirstReleaseLineEvent(claim.source_kind, null)) {
+      await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3,$4)",
+        [orgId, claim.attempt_id, claim.token, FIRST_RELEASE_LINE_DENIED]));
+      processed++;
+      continue;
+    }
+    if (adapter.channel === "email" && ["line_notification", "b120_handoff", "b028_event"].includes(claim.source_kind)) {
+      // Check the persisted event and recipient before B-120's ownership gate:
+      // suppressing its delivery must not restore an in-app-only legacy Email.
+      // Independent B-028 and B-120 Email retain their own admission. The LINE
+      // policy applies only to a LINE-derived fallback, not a legacy event.
+      const scope = await deliverySvc(orgId, async c => {
+        if (claim.source_kind === "line_notification") await bindFirstReleaseLinePolicy(c);
+        return (await c.query<{ kind: string; personas: string[]; preference_suppressed: boolean }>(
+          "SELECT * FROM app.f14_email_fallback_scope($1,$2,$3)", [orgId, claim.attempt_id, claim.token])).rows[0];
+      });
+      const emailAllowed = scope?.personas?.some(persona => {
+        if (claim.source_kind === "b028_event") return isLegacyEventEmail(scope.kind, persona, claim.recipient_key);
+        if (claim.source_kind === "b120_handoff" && (persona === "staff" || isLegacyHandoverEmail(scope.kind, persona))) return true;
+        return isFirstReleaseLineEvent(scope.kind, persona);
+      });
+      if (!emailAllowed || scope?.preference_suppressed) {
+        const reason = emailAllowed ? "preference" : FIRST_RELEASE_LINE_DENIED;
+        await deliverySvc(orgId, c => c.query("SELECT app.f14_suppress_delivery_attempt($1,$2,$3,$4)",
+          [orgId, claim.attempt_id, claim.token, reason]));
+        processed++;
+        continue;
+      }
+    }
     if (claim.source_kind === "line_notification" || claim.source_kind === "b028_event") {
       const allowed = await deliverySvc(orgId, async c => (await c.query<{ ok: boolean }>(
         "SELECT app.b120_legacy_email_allowed($1,$2,$3) AS ok", [orgId, claim.attempt_id, (options.env ?? process.env).BRAND_V2 === "true"],
@@ -139,9 +195,11 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       const ctx = await deliverySvc(orgId, async c => enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
         "SELECT app.b120_email_start($1,$2,$3,$4) AS context", [orgId, claim.attempt_id, claim.token, (options.env ?? process.env).BRAND_V2 === "true"],
       )).rows[0]?.context, (options.env ?? process.env).BRAND_V2 === "true"));
-      const content = ctx && handoffContent(ctx) && eventMail({ ...ctx, name: ctx.name ?? "", url: new URL(ctx.destination, publicSiteOrigin(options.origin ?? "")).href });
+      const renderMail = (context: HandoffContext) => handoffContent(context) && eventMail({ ...context, name: context.name ?? "", url: new URL(context.destination, publicSiteOrigin(options.origin ?? "")).href });
+      const content = ctx && ctx.email && renderMail(ctx);
       if (!ctx || !content || !ctx.email) {
-        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, "b120_context_unavailable"]));
+        const reason = ctx?.email && repairTextWithheld(ctx.kind, ctx.vars, vars => renderMail({ ...ctx, vars })) ? "f15_free_text_withheld" : "b120_context_unavailable";
+        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, reason]));
         continue; // zero provider calls; started fence is never cleared
       }
       message = { to: ctx.email, ...content, path: ctx.destination };
@@ -189,7 +247,7 @@ export async function deliveryStatus(orgId: string, sourceKind: string, sourceId
   const rows = await deliverySvc(orgId, async (client) => (await client.query<{ status: DeliveryStatus; count: string }>(
     "SELECT * FROM app.b028_delivery_status($1,$2,$3)", [orgId, sourceKind, sourceId],
   )).rows);
-  const counts = { queued: 0, claimed: 0, captured: 0, accepted: 0, failed: 0, unknown: 0 };
+  const counts = { queued: 0, claimed: 0, captured: 0, accepted: 0, failed: 0, unknown: 0, skipped: 0 };
   for (const row of rows) counts[row.status] = Number(row.count);
   return counts;
 }

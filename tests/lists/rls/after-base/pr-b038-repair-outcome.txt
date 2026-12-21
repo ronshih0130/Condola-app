@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b038-repair-outcome.integration.test.ts

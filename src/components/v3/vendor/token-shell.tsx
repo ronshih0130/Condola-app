@@ -24,13 +24,15 @@ export type VendorTokenShellProps = {
   loginEntry?: ReactNode;
   /** B-105 (vendor_job_v3): RV case content replaces the V-TOKEN job content; bar, tabs and sheet stay. */
   caseView?: ReactNode;
+  notificationHref?: string;
+  notificationOnly?: boolean;
 };
 
 /**
- * VEN-16-AC6 (Round 10 batch 2) and Grill 5 = A (N-VEN-TOKEN): a single-job token has no notification page, so the
- * bar shows no bell and 通知 opens V-TOKEN-TABS like the other two tabs. The legacy token page (brand_v3 OFF) is separate.
+ * PLT-55-AC13: the notification tab can open the sign-in-only token page. Other tabs retain their existing sheet.
+ * The legacy token page (brand_v3 OFF) is separate.
  */
-export function VendorTokenShell({ locale, context, title, address, window, status, reported, canReport, loginEntry, caseView, children }: VendorTokenShellProps) {
+export function VendorTokenShell({ locale, context, title, address, window, status, reported, canReport, loginEntry, caseView, children, notificationHref, notificationOnly }: VendorTokenShellProps) {
   const copy = vendorTokenCopy(locale);
   const dialog = useRef<HTMLDialogElement>(null);
   const sheetTitle = useId();
@@ -69,15 +71,15 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
       <div className="v-token-existing" id={reportId} tabIndex={-1}>{children}</div>
       </>}
     </main>
-    <nav className="v-token-tabs" aria-label={copy.navigation}>
-      {tabs.map(tab => <button key={tab.icon} type="button" onClick={open} aria-haspopup="dialog">
+    {!notificationOnly && <nav className="v-token-tabs" aria-label={copy.navigation}>
+      {tabs.map(tab => tab.icon === "bell" && notificationHref ? <a key={tab.icon} href={notificationHref}><ShellIcon name={tab.icon} /><span>{tab.label}</span></a> : <button key={tab.icon} type="button" onClick={open} aria-haspopup="dialog">
         <ShellIcon name={tab.icon} /><span>{tab.label}</span>
       </button>)}
-    </nav>
-    <dialog ref={dialog} className="v-token-sheet" aria-labelledby={sheetTitle} aria-describedby={sheetBody}>
+    </nav>}
+    {!notificationOnly && <dialog ref={dialog} className="v-token-sheet" aria-labelledby={sheetTitle} aria-describedby={sheetBody}>
       <h2 id={sheetTitle}>{copy.sheetTitle}</h2><p id={sheetBody}>{copy.sheetBody}</p>
       <button className="v-token-primary" type="button" onClick={close} autoFocus>{copy.back}</button>
       {loginEntry}
-    </dialog>
+    </dialog>}
   </div>;
 }

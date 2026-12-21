@@ -11,7 +11,7 @@ import { FlowError } from "./errors";
 import type { Session } from "./types";
 const id = (n:number) => `00000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const session:Session = {userId:id(1),sessionId:id(2),orgId:id(3),liveOrgId:id(3),environment:"live",kind:"staff",role:"manager",locale:"en",calendar:"gregorian",leaseId:null,name:"Synthetic",email:""};
-const on = {v3:async()=>true};
+const on = {v3:async()=>true,notificationOff:async()=>false};
 const saved=process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
 test.before(()=>{process.env.CUSTOM_ROLES_ORG_ALLOWLIST="";});
 test.after(()=>{if(saved===undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST;else process.env.CUSTOM_ROLES_ORG_ALLOWLIST=saved;});

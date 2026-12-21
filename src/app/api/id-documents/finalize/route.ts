@@ -2,7 +2,7 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { NextResponse } from "next/server";
 import { FlowError, logServerError } from "@/server/errors";
-import { abandonIdUpload, finalizeTenantId } from "@/server/id-docs";
+import { abandonIdUpload, acknowledgeIdUpload, finalizeTenantId } from "@/server/id-docs";
 import { readSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   if (!session) return NextResponse.json({ error: "errors.forbidden" }, { status: 401 });
   const blocked = await requireCurrentConsent(session, "api");
   if (blocked) return blocked;
-  let body: { leaseId?: unknown; docType?: unknown; number?: unknown; consent?: unknown };
+  let body: { action?: unknown; leaseId?: unknown; docType?: unknown; number?: unknown; consent?: unknown; noticeSha?: unknown; fullTextSha?: unknown; uploadTextSha?: unknown; noticeBinding?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch (error) {
@@ -29,17 +29,29 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "errors.generic" }, { status: 400 });
   }
   try {
+    if (body.action === "acknowledge") {
+      await acknowledgeIdUpload(session, {
+        leaseId: asText(body.leaseId),
+        consent: body.consent === true,
+        noticeSha: asText(body.noticeSha),
+      });
+      return NextResponse.json({ ok: true });
+    }
     await finalizeTenantId(session, {
       leaseId: asText(body.leaseId),
       docType: asText(body.docType),
       number: asText(body.number),
       consent: body.consent === true,
+      noticeSha: asText(body.noticeSha),
+      fullTextSha: asText(body.fullTextSha),
+      uploadTextSha: asText(body.uploadTextSha),
+      noticeBinding: asText(body.noticeBinding),
     });
     return NextResponse.json({ ok: true });
   } catch (error) {
     const key = error instanceof FlowError ? error.key : "errors.generic";
     if (!(error instanceof FlowError)) logServerError("finalizeIdRoute", error);
-    const status = key === "errors.forbidden" ? 403 : key === "errors.notFound" ? 404 : 400;
+    const status = key === "errors.forbidden" ? 403 : key === "errors.notFound" ? 404 : key === "errors.idNoticeStale" ? 409 : 400;
     return NextResponse.json({ error: key }, { status });
   }
 }

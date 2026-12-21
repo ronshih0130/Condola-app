@@ -315,10 +315,13 @@ test("actual disposal of an expired partially signed case keeps basis capture lo
     await repo.recordSignature(owner,caseId,{versionId,signerId:owner.userId,at,strokes:[[{x:0,y:0},{x:8,y:12},{x:20,y:4}]],imageBytes:image,documentDigest:state.versions[0].documentDigest,ip:"127.0.0.1",device:"fixture",userAgent:"fixture"});
     const partial=await client.query<{status:string}>(`SELECT status FROM esign_versions WHERE id=$1`,[versionId]);
     assert.equal(partial.rows[0].status,"partially_signed");
+    await client.query("UPDATE leases SET status='ended', moved_out_on='1901-01-31' WHERE id=$1", [lease]);
     const disposed=await client.query<{case_id:string;disposed:boolean}>(`SELECT case_id::text,disposed FROM esign_dispose_expired(false,10000)`);
     assert.ok(disposed.rows.some(row=>row.case_id===caseId && row.disposed));
     const evidence=await client.query<{cases:string;images:string;tombstones:string;digests:number}>(`SELECT (SELECT count(*) FROM esign_cases WHERE id=$1)::text AS cases,(SELECT count(*) FROM esign_signature_images WHERE version_id=$2)::text AS images,(SELECT count(*) FROM esign_disposals WHERE case_id=$1)::text AS tombstones,(SELECT cardinality(final_digests) FROM esign_disposals WHERE case_id=$1) AS digests`,[caseId,versionId]);
     assert.deepEqual(evidence.rows[0],{cases:"0",images:"0",tombstones:"1",digests:0});
+    // Restore the otherwise eligible lease state so the tombstone itself is the blocker.
+    await client.query("UPDATE leases SET status='draft', moved_out_on=NULL WHERE id=$1", [lease]);
     await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`,[USERS.admin,ORG_ID]);
     const before=(await client.query<{count:string}>(`SELECT count(*)::text AS count FROM audit_log WHERE table_name='leases' AND row_id=$1`,[lease])).rows[0].count;
     await client.query("SAVEPOINT capture");

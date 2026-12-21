@@ -160,3 +160,10 @@ test("B136 G4 manager status lists only accepted channels; no-channel is actual 
  assert.equal(b136RentStatus(base)?.label, "");
  assert.equal(b136RentStatus(null), null);
 });
+
+test("MGT-181 evidence copy pins the exact no-channel sentence and the LINE label the component tests import", async () => {
+ const { reminderEvidenceCopy } = await import("../i18n/lanes/notification-center");
+ const { tenantsCopy } = await import("../i18n/lanes/brand-v3-tenants");
+ assert.equal(reminderEvidenceCopy["zh-TW"].no_channel, "無法發送提醒：租客未綁定 LINE，也沒有 Email。");
+ assert.equal(tenantsCopy("zh-TW").line, "LINE");
+});
