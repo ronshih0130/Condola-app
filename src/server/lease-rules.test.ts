@@ -434,6 +434,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231216000_owner_payment_reminder_send.sql", // OPR-AC1–AC6 B-137 owner delivery and quota
     "20261231220000_owner_payment_reminder_settle_once.sql", // OPR-AC5 settle a hold without a second stage update
     "20261231225000_pgcrypto_core_hash.sql", // pin-30 stop: core sha256/random in place of public.digest/gen_random_bytes
+    "20261231230000_owner_payment_reminder_reported_due.sql", // Spec-Change: docs/owner-payment-reminders/story.md OPR-AC1_REPORT_TIME
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
