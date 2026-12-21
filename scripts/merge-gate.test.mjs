@@ -1,9 +1,11 @@
 // Dec 13 Linux lane decision. All GitHub reads and status writes are in memory.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse, parseDocument } from 'yaml';
-import { decide, reconcile } from './merge-gate.mjs';
+import { decide, reconcile, watch } from './merge-gate.mjs';
 
 const mac = '.github/workflows/ci-shadow.yml';
 const linux = '.github/workflows/ci-shadow-linux.yml';
@@ -19,7 +21,10 @@ const job = (index, conclusion, run = index ? 20 : 10, attempt = 1) => ({
 });
 const green = [job(0, 'success'), job(1, 'success'), job(2, 'success')];
 const [macGreen, one, two] = green;
-const ciChanged = 'CI/gate files changed in PR; needs Ron GO review';
+const shards = Array.from({ length: 6 }, (_, i) => ({
+  ...one, name: `check (shard ${i + 1}/6)`,
+}));
+const ciChanged = 'CI/gate files changed in PR, approval required';
 
 test('every combination of absent, running, successful, failed and interrupted jobs', () => {
   const cases = [undefined, null, 'success', 'failure', 'cancelled', 'skipped', 'timed_out'];
@@ -27,7 +32,8 @@ test('every combination of absent, running, successful, failed and interrupted j
     const conclusions = [m, a, b];
     const jobs = conclusions.flatMap((c, i) => c === undefined ? [] : [job(i, c)]);
     const result = decide(jobs);
-    const expected = conclusions.includes('failure') ? 'failure'
+    const failed = conclusions.findIndex(c => ['failure', 'cancelled', 'timed_out'].includes(c));
+    const expected = failed >= 0 ? 'failure'
       : m === 'success' || (a === 'success' && b === 'success') ? 'success' : 'pending';
     assert.equal(result.state, expected, String(conclusions));
     assert.ok(result.description.length > 0 && result.description.length <= 140);
@@ -35,7 +41,8 @@ test('every combination of absent, running, successful, failed and interrupted j
       assert.match(result.description, m === null ? /Mac running/ : /Mac absent/);
       assert.match(result.description, a === null || b === null ? /Linux running/ : /Linux absent/);
     } else {
-      const deciding = jobs.find(j => j.conclusion === expected);
+      const deciding = failed >= 0 ? jobs.find(j => j.name === names[failed])
+        : jobs.find(j => j.conclusion === expected);
       assert.equal(result.target_url, deciding.html_url);
     }
   }
@@ -50,7 +57,7 @@ test('failure takes precedence and links to the failing run, including a single 
 test('latest attempt per job wins regardless of response order, including partial reruns', () => {
   assert.equal(decide([macGreen, job(0, 'failure', 10, 2)]).state, 'failure');
   assert.equal(decide([job(0, 'success', 10, 3), job(0, 'failure', 10, 2)]).state, 'success');
-  assert.equal(decide([job(0, 'cancelled', 10, 2), macGreen]).state, 'pending');
+  assert.equal(decide([job(0, 'cancelled', 10, 2), macGreen]).state, 'failure');
   assert.equal(decide([one, job(2, 'failure'), job(1, 'success', 20, 2)]).state, 'failure');
   assert.equal(decide([one, job(2, 'failure'), job(2, 'success', 20, 2)]).state, 'success');
   assert.equal(decide([one, two, job(1, null, 20, 2)]).state, 'pending');
@@ -63,8 +70,8 @@ test('a new run starts at attempt one and cannot borrow a green shard from a dif
   assert.equal(decide([job(1, 'success', 20, 2), job(2, 'success', 21, 2)]).state, 'pending');
   assert.equal(decide([{ ...one, run_id: undefined }, { ...two, run_id: undefined }]).state, 'pending');
   assert.equal(decide([job(1, 'failure', 21), one, two]).state, 'failure');
-  assert.equal(decide([macGreen, job(0, 'cancelled', 11)]).state, 'pending');
-  assert.equal(decide([one, two, job(1, 'cancelled', 21), job(2, 'cancelled', 21)]).state, 'pending');
+  assert.equal(decide([macGreen, job(0, 'cancelled', 11)]).state, 'failure');
+  assert.equal(decide([one, two, job(1, 'cancelled', 21), job(2, 'cancelled', 21)]).state, 'failure');
 });
 
 test('only exact (path, job name) pairs count, and workflow edits veto even two green lanes', () => {
@@ -82,7 +89,8 @@ const pr = {
 };
 const run = (id, path, extra = {}) => ({
   id, path, head_sha: sha, head_repository: { full_name: repo }, event: 'pull_request',
-  run_attempt: 1, status: 'completed', html_url: url(id), pull_requests: [], ...extra,
+  run_attempt: 1, status: 'completed', html_url: url(id),
+  pull_requests: [{ number: pr.number, head: { sha }, base: pr.base }], ...extra,
 });
 const macRun = run(10, mac);
 const linuxRun = run(20, linux);
@@ -95,7 +103,7 @@ const row = (j, extra = {}) => ({
 
 function fixture({
   event = { workflow_run: macRun }, runs = [macRun], jobs = { 10: [row(macGreen)] },
-  files = [], fresh = { ...pr, changed_files: files.length }, prs = [pr],
+  files = [], fresh = { ...pr, changed_files: files.length },
 } = {}) {
   const calls = [];
   const posts = [];
@@ -113,11 +121,6 @@ function fixture({
     assert.equal(searchParams.get('per_page'), '100');
     const start = (Number(searchParams.get('page')) - 1) * 100;
     const page = items => items.slice(start, start + 100);
-    if (pathname === '/pulls') {
-      assert.equal(searchParams.get('state'), 'open');
-      assert.equal(searchParams.get('base'), 'main');
-      return page(prs);
-    }
     if (pathname === '/pulls/42/files') return page(files);
     if (pathname === '/actions/runs') {
       assert.equal(searchParams.get('head_sha'), sha);
@@ -131,7 +134,7 @@ function fixture({
     return { total_count: items.length, jobs: page(items) };
   }
   return {
-    calls, posts,
+    calls, posts, request,
     go: () => reconcile({
       eventName: event.pull_request ? 'pull_request_target' : 'workflow_run', event, repo, runId: '99', request,
     }),
@@ -203,16 +206,27 @@ test('different Linux run IDs cannot supply a missing shard', async () => {
   assert.equal(f.posts[0].state, 'pending');
 });
 
-test('requested run, no embedded PRs, missing Mac and partially running Linux', async () => {
-  const requested = { ...linuxRun, status: 'queued' };
+test('event PR, missing Mac and partially running Linux', async () => {
+  const active = { ...linuxRun, status: 'in_progress' };
   const f = fixture({
-    event: { action: 'requested', workflow_run: requested }, runs: [requested],
+    event: { action: 'in_progress', workflow_run: active }, runs: [active],
     jobs: { 20: [row(one), row(job(2, null))] },
   });
   await f.go();
   assert.equal(f.posts[0].state, 'pending');
   assert.equal(f.posts[0].description, 'Mac absent, Linux running');
+  assert.ok(!f.calls.some(path => path.startsWith('/pulls?')));
   assert.equal(f.posts[0].target_url, url(20));
+});
+
+test('number-only event PRs resolve by number and a skipped Linux matrix permits Mac success', async () => {
+  const run = { ...linuxRun, pull_requests: [{ number: pr.number }] };
+  const f = fixture({ event: { workflow_run: run }, runs: [macRun, run],
+    jobs: { 10: [row(macGreen)], 20: [] } });
+  await f.go();
+  assert.equal(f.calls[0], '/pulls/42');
+  assert.equal(f.posts[0].state, 'success');
+  assert.equal(f.posts[0].target_url, url(10));
 });
 
 test('a jobless latest attempt cannot reuse an old green while queued or after cancellation', async () => {
@@ -252,7 +266,6 @@ test('all pages count, including a late failure and a rerun newer than the trigg
   const f = fixture({
     runs: [...unrelated, run(10, mac, { run_attempt: 2 }), linuxRun],
     jobs: { 10: [row(macGreen), ...ignored, row(job(0, 'failure', 10, 2))], 20: [row(one), row(two)] },
-    prs: [...Array(100).fill({ ...pr, state: 'closed' }), pr],
   });
   await f.go();
   assert.equal(f.posts.length, 1);
@@ -281,6 +294,8 @@ test('CI and gate changes veto a green result, including either side of a rename
     '.github/workflows/merge-gate.yml', other, '.github/workflows/subdir/file',
     '.github/actions/check/action.yml', '.github/actions/check/lib/index.js',
     'scripts/merge-gate.mjs', 'scripts/merge-gate.test.mjs', 'scripts/merge-gate-helper',
+    'ci/core-manifest.json', 'ci/subdir/test.json', 'scripts/check-pr-rules.mjs', 'scripts/run-test-lists.mjs',
+    'scripts/ci-select-tests.mjs', 'scripts/ci-select-compare.mjs', 'scripts/ci-nightly.mjs',
     'scripts/ci-pr-context.mjs', 'scripts/ci-check.test.mjs', 'scripts/ci-check.js',
     'scripts/ci-check.sh', 'scripts/ci-check', 'scripts/check-function-privileges.sh', 'scripts/run-e2e.ts',
   ]) {
@@ -321,7 +336,7 @@ test('wrong SHA, fork and unknown workflow results cannot affect a valid Linux r
   const f = fixture({
     event: { workflow_run: linuxRun },
     files: ['.github/workflows.md', '.github/actions-old/index.js', 'scripts/run-e2e.ts.bak',
-      'scripts/check-function-privileges.sh.bak',
+      'scripts/check-function-privileges.sh.bak', 'ci.md', 'scripts/run-test-lists.mjs.bak',
       'scripts/sub/merge-gate.mjs', 'docs/scripts/ci-test.mjs'].map(filename => ({ filename })),
     runs: [run(11, mac, { head_sha: merge }), run(12, mac, { head_repository: { full_name: 'fork/project' } }),
       run(13, other, { name: 'CI shadow (self-hosted)' }), linuxRun],
@@ -359,7 +374,12 @@ test('reject malformed SHAs before any API access on both events', async () => {
 
 test('closed, advanced or unrelated PRs get no status on either SHA', async () => {
   const moved = { ...pr, head: { ...pr.head, sha: merge } };
-  for (const input of [{ prs: [] }, { prs: [moved] }, { fresh: moved }, { fresh: { ...pr, state: 'closed' } }]) {
+  for (const pull_requests of [[], [moved], [{ ...pr, base: { ref: 'other' } }]]) {
+    const f = fixture({ event: { workflow_run: { ...macRun, pull_requests } } });
+    await f.go();
+    assert.deepEqual(f.calls, []);
+  }
+  for (const input of [{ fresh: moved }, { fresh: { ...pr, state: 'closed' } }]) {
     const f = fixture(input);
     await f.go();
     assert.deepEqual(f.posts, []);
@@ -383,22 +403,61 @@ test('incomplete PR diff, missing triggering run or inconsistent job data fails 
   }
 });
 
-test('a failed read attempts a recoverable failure status and a failed write propagates', async () => {
-  for (const failWrite of [false, true]) {
-    const writes = [];
-    const request = async (path, body) => {
-      if (!body) throw new Error('read unavailable');
-      writes.push({ path, body });
-      if (failWrite) throw new Error('write unavailable');
+test('CLI exits red on an API error with one safe line for the PR head and no status write', () => {
+  // Supply the event and API in memory before the CLI imports its dependencies.
+  const setup = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => path === 'event.json' ? process.env.EVENT : read(path, ...args);
+    syncBuiltinESMExports();
+    globalThis.fetch = async (url, options) => {
+      console.log(options.method);
+      throw Object.assign(new Error(url + '\\n' + options.headers.Authorization), { status: 429 });
     };
-    await assert.rejects(reconcile({
+  `;
+  const script = fileURLToPath(new URL('./merge-gate.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(setup), script], {
+    encoding: 'utf8',
+    env: {
+      GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: 'event.json',
+      EVENT: JSON.stringify({ pull_request: pr }), GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'unused',
+    },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, 'GET\n');
+  assert.equal(result.stderr, `ApiError: Merge gate API read failed for ${sha} HTTP 429\n`);
+});
+
+test('API errors and rate limits leave the gate untouched and reject the watch', async () => {
+  for (const status of [403, 429, 503, undefined]) {
+    const writes = [];
+    let reads = 0;
+    const request = async (path, body) => {
+      if (body) return writes.push(body);
+      reads++;
+      throw Object.assign(new Error('read unavailable'), { status });
+    };
+    await assert.rejects(watch({
       eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99', request,
-    }), failWrite ? /write unavailable/ : /read unavailable/);
-    assert.deepEqual(writes, [{ path: '/statuses/' + sha, body: {
-      context: 'condola/merge-gate', state: 'failure', target_url: url(99),
-      description: 'gate read error; re-run Merge gate workflow',
-    } }]);
+    }, () => assert.fail('must stop on API error')), { name: 'ApiError' });
+    assert.equal(reads, 1);
+    assert.deepEqual(writes, []);
   }
+});
+
+test('a failed status write never triggers a replacement failure', async () => {
+  const f = fixture();
+  const writes = [];
+  await assert.rejects(reconcile({ eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99',
+    request(path, body) {
+      if (!body) return f.request(path);
+      writes.push(body.state);
+      throw new Error('write unavailable');
+    },
+  }), { name: 'ApiError' });
+  assert.deepEqual(writes, ['success']);
 });
 
 test('gate follows the real lane names and checks out only the main script', () => {
@@ -429,7 +488,11 @@ test('status writers run only trusted workflow definitions and never execute PR 
   assert.deepEqual(gate.on.pull_request_target, {
     branches: ['main'], types: ['opened', 'synchronize', 'reopened'],
   });
-  assert.deepEqual(gate.on.workflow_run.types, ['completed', 'requested']);
+  assert.deepEqual(gate.on.workflow_run.types, ['completed', 'in_progress']);
+  assert.match(gate.jobs.reconcile.if, /github\.event\.action == 'completed'/);
+  assert.match(gate.jobs.reconcile.concurrency.group, /pull_request\.head\.sha .*workflow_run\.head_sha/);
+  assert.equal(gate.jobs.reconcile.concurrency['cancel-in-progress'], false);
+  assert.equal(gate.jobs.reconcile['timeout-minutes'], 35);
   assert.deepEqual(gate.on.workflow_run.workflows, [mac, linux].map(path =>
     parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8')).name));
   const writers = [];
@@ -464,4 +527,121 @@ test('status writers run only trusted workflow definitions and never execute PR 
   assert.equal(init.env.HEAD_SHA, '${{ github.event.pull_request.head.sha }}');
   assert.equal(steps.at(-1).run, 'node scripts/merge-gate.mjs');
   assert.ok(!steps.at(-1)['continue-on-error'] && !gate.jobs.reconcile['continue-on-error']);
+});
+
+test('a red Linux shard beats green Mac while siblings run and compatibility jobs wait', async () => {
+  for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
+    const partial = shards.map((j, i) => ({ ...j, conclusion: i === 3 ? conclusion : null }));
+    const f = fixture({ runs: [macRun, { ...linuxRun, status: 'in_progress' }],
+      jobs: { 10: [row(macGreen)], 20: partial.map(j => row(j)) } });
+    await f.go();
+    assert.equal(f.posts[0].state, 'failure', 'completed red shard must fail immediately');
+    assert.equal(f.posts[0].target_url, url(20));
+  }
+});
+
+test('either complete lane passes unless a required job has finished red', () => {
+  const all = [...green, ...shards];
+  assert.equal(decide(all).state, 'success');
+  const skipped = [one, two, ...shards].map(j => ({ ...j, conclusion: 'skipped' }));
+  assert.equal(decide([macGreen, ...skipped]).state, 'success');
+  assert.equal(decide([macGreen, { ...shards[0], conclusion: null }]).state, 'success');
+  assert.equal(decide([job(0, null), one, two]).state, 'success');
+  assert.equal(decide([job(0, null), ...shards]).state, 'pending');
+  assert.equal(decide([job(0, null), { ...shards[0], conclusion: null }]).state, 'pending');
+  assert.equal(decide([macGreen, { ...shards[0], conclusion: 'failure' }]).state, 'failure');
+  assert.equal(decide([job(0, 'failure'), one, two]).state, 'failure');
+  for (const current of all) {
+    assert.equal(decide(all.filter(j => j !== current)).state, 'success');
+    assert.equal(decide([...all, { ...current, conclusion: null, run_attempt: 2 }]).state, 'success');
+    for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
+      assert.equal(decide([...all, { ...current, conclusion, run_attempt: 2 }]).state, 'failure');
+    }
+  }
+});
+
+test('watch observes shard failure without waiting for workflow completion', async () => {
+  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
+  const rows = [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })];
+  const f = fixture({ event, runs: [macRun, event.workflow_run], jobs: { 10: [row(macGreen)], 20: rows } });
+  let polls = 0;
+  await watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request }, ms => {
+    assert.equal(ms, 90_000);
+    assert.ok(++polls <= 2);
+    if (polls === 2) Object.assign(rows[0], { status: 'completed', conclusion: 'failure' });
+  });
+  assert.deepEqual(f.posts.map(p => p.state), ['success', 'failure']);
+  assert.equal(f.calls.filter(p => p.startsWith('/pulls/42/files')).length, 1);
+  assert.ok(!f.calls.some(p => p.startsWith('/pulls?')));
+});
+
+test('a mid-watch rate limit leaves the last successful status alone', async () => {
+  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
+  const f = fixture({ event, runs: [macRun, event.workflow_run], jobs: {
+    10: [row(macGreen)], 20: [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })],
+  } });
+  let waits = 0;
+  await assert.rejects(watch({ eventName: 'workflow_run', event, repo, runId: '99', request(path, body) {
+    if (waits && !body) throw Object.assign(new Error('rate limit'), { status: 403 });
+    return f.request(path, body);
+  } }, () => assert.equal(++waits, 1)), { name: 'ApiError' });
+  assert.equal(waits, 1);
+  assert.deepEqual(f.posts.map(p => p.state), ['success']);
+});
+
+test('watch propagates scheduler errors separately from API errors', async () => {
+  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
+  const f = fixture({ event, runs: [event.workflow_run],
+    jobs: { 20: [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })] } });
+  await assert.rejects(watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request },
+    () => { throw new Error('scheduler error'); }), /scheduler error/);
+  assert.deepEqual(f.posts.map(p => p.state), ['pending']);
+});
+
+test('a partial real shard retry can recover while retaining only current-run successes', async () => {
+  const run = { ...linuxRun, run_attempt: 2, status: 'in_progress' };
+  const jobs = [one, two, ...shards].map(j => row(j));
+  jobs[4].conclusion = 'failure';
+  const retry = { ...jobs[4], conclusion: null, run_attempt: 2 };
+  const compat = { ...jobs[1], conclusion: null, run_attempt: 2 };
+  jobs.push(retry, compat);
+  const f = fixture({ event: { workflow_run: run }, runs: [run], jobs: { 20: jobs } });
+  await f.go();
+  retry.conclusion = 'success';
+  compat.conclusion = 'success';
+  await f.go();
+  assert.deepEqual(f.posts.map(p => p.state), ['pending', 'success']);
+  assert.equal(decide([one, two, ...shards, { ...retry, path: linux, run_id: 21 }]).state, 'pending');
+});
+
+test('watch ends when Linux shards stop even if Mac runs and compatibility jobs wait', async () => {
+  const active = { ...linuxRun, status: 'in_progress' };
+  const event = { workflow_run: active };
+  for (const status of ['queued', 'in_progress', 'completed']) {
+    const shard = row(shards[0], { status, conclusion: status === 'completed' ? 'success' : null });
+    const f = fixture({ event, runs: [{ ...macRun, status: 'in_progress' }, active],
+      jobs: { 10: [row(job(0, null), { status: 'in_progress' })], 20: [shard, row(job(1, null), { status: 'queued' })] } });
+    let polls = 0;
+    await watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request }, () => {
+      assert.equal(++polls, 1);
+      Object.assign(shard, { status: 'completed', conclusion: 'success' });
+    });
+    assert.equal(polls, status === 'in_progress' ? 1 : 0);
+    assert.equal(f.posts[0].state, 'pending');
+  }
+});
+
+test('watch is bounded to 30 minutes of active Linux shards and suppresses duplicate statuses', async () => {
+  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
+  const f = fixture({ event, runs: [event.workflow_run],
+    jobs: { 20: [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })] } });
+  let elapsed = 0;
+  await watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request }, ms => {
+    assert.equal(ms, 90_000);
+    elapsed += ms;
+    assert.ok(elapsed <= 30 * 60_000);
+  }, () => elapsed);
+  assert.equal(elapsed, 30 * 60_000);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.calls.filter(p => p.startsWith('/pulls/42/files')).length, 1);
 });

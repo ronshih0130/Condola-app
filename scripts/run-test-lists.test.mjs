@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { loadTestLists, rlsCommands } from './run-test-lists.mjs';
+import { loadTestLists, rlsCommands, runRls, runUnit } from './run-test-lists.mjs';
 import { assignShards, dependencyKey, listUnits } from './rls-shards.mjs';
 
 const unit = 'tsx --test --test-force-exit';
@@ -49,6 +49,113 @@ function fixture(t, files = {}, scripts = {}, reverse = false) {
   }
   return pathToFileURL(`${dir}/`);
 }
+
+test('default RLS stops at the first failing segment and keeps its status', t => {
+  const commands = rlsCommands('rls', loadTestLists(fixture(t)));
+  const calls = [];
+  const result = runRls(commands, (command, args) => {
+    calls.push([command, ...args]);
+    return { status: calls.length === 2 ? 17 : 0, signal: null };
+  }, { log: line => assert.fail('unexpected default output ' + line) });
+  assert.deepEqual(calls, commands.slice(0, 2));
+  assert.deepEqual(result, { status: 17, signal: null });
+});
+
+test('unit keeps its default aggregate exit and returns the first failed chunk status with --keep-going', async t => {
+  const commands = loadTestLists(fixture(t)).unit.map(({ prefix, files }) => [...prefix, ...files]);
+  for (const keepGoing of [false, true]) {
+    const calls = [];
+    const lines = [];
+    const status = await runUnit(commands, {
+      keepGoing,
+      log: line => lines.push(line),
+      run(command) {
+        const code = [0, 124, 0, 9, 0][calls.length];
+        calls.push(command);
+        return { code, files: [{ file: command.at(-1), code }] };
+      },
+    });
+    assert.deepEqual(calls, commands);
+    assert.equal(status, keepGoing ? 124 : 1);
+    assert.equal(lines.filter(line => line.startsWith('# test-lists segment ')).length, keepGoing ? 5 : 0);
+    if (keepGoing) {
+      assert.deepEqual(lines.slice(-3), [
+        '# test-lists summary: total=5 run=5 failed=2',
+        `# segment 2/5 exit=124 command=${unit}\n# files: src/explicit-02.test.ts`,
+        `# segment 4/5 exit=9 command=${unitWithImport}\n# files: src/explicit-04.test.ts`,
+      ]);
+    } else {
+      assert.ok(!lines.some(line => line.includes('test-lists summary')));
+    }
+  }
+});
+
+function stubCli(t, green = false) {
+  const root = fixture(t, {
+    'src/second.integration.test.ts': '',
+    'tests/lists/rls/b021-base/001.txt': 'tsx --test\nsrc/second.integration.test.ts\n',
+    'src/a.integration.test.ts': '',
+    'src/b.integration.test.ts': '',
+  });
+  for (const name of ['run-test-lists.mjs', 'test-chunks.mjs']) {
+    copyFileSync(new URL(name, import.meta.url), new URL(`scripts/${name}`, root));
+  }
+  writeFileSync(new URL('tsx', root), `#!/bin/sh
+echo "$*"
+if [ "$GREEN" = yes ]; then exit 0; fi
+case "$*" in
+  *explicit-b021-base*) exit 17 ;;
+  *a.integration*) exit 9 ;;
+esac
+`, { mode: 0o755 });
+  return (...args) => spawnSync(process.execPath, ['scripts/run-test-lists.mjs', ...args], {
+    cwd: root, encoding: 'utf8', env: { PATH: root.pathname, GREEN: green ? 'yes' : 'no' },
+  });
+}
+
+test('--keep-going runs every RLS batch in order, including later base tests, and reports both failures', t => {
+  const { status, stdout, stderr } = stubCli(t)('rls', '--keep-going');
+  assert.equal(status, 17, stderr);
+  assert.deepEqual(stdout.trim().split('\n'), [
+    '--test --test-concurrency=1 src/explicit-before-base.integration.test.ts',
+    '--test --test-concurrency=1 src/explicit-b021-base.integration.test.ts',
+    '--test src/second.integration.test.ts',
+    '--test --test-concurrency=1 src/explicit-after-base.integration.test.ts',
+    '--test --test-concurrency=1 src/a.integration.test.ts src/b.integration.test.ts',
+  ]);
+  assert.deepEqual(stderr.trim().split('\n'), [
+    ...[1, 2, 3, 4, 5].map(n => `# test-lists segment ${n}/5`),
+    '# test-lists summary: total=5 run=5 failed=2',
+    `# segment 2/5 exit=17 command=${rlsSerial}`,
+    '# files: src/explicit-b021-base.integration.test.ts',
+    `# segment 5/5 exit=9 command=${rlsSerial}`,
+    '# files: src/a.integration.test.ts src/b.integration.test.ts',
+  ]);
+});
+
+test('--keep-going exits zero and prints the summary when every segment passes', t => {
+  const { status, stderr } = stubCli(t, true)('rls', '--keep-going');
+  assert.equal(status, 0, stderr);
+  assert.match(stderr.trim(), /summary: total=5 run=5 failed=0$/);
+});
+
+test('standalone base accepts --keep-going and runs past a failure', t => {
+  const { status, stdout, stderr } = stubCli(t)('rls:b021-base', '--keep-going');
+  assert.equal(status, 17, stderr);
+  assert.match(stdout, /src\/second\.integration\.test\.ts/);
+  assert.match(stderr, /summary: total=2 run=2 failed=1/);
+});
+
+test('rejects unknown, repeated and combined flags before running any tests', t => {
+  const cli = stubCli(t);
+  for (const args of [['--unknown'], ['--keep-going', 'extra'], ['--keep-going', '--keep-going'],
+    ['--list', '--keep-going'], ['--keep-going', '--list']]) {
+    const { status, stdout, stderr } = cli('rls', ...args);
+    assert.equal(status, 2);
+    assert.equal(stdout, '');
+    assert.match(stderr, /Usage: .*\[--list\|--keep-going\]/);
+  }
+});
 
 test('collects a sorted serial batch after explicit RLS batches and keeps it in one shard', t => {
   const files = ['src/a.integration.test.tsx', 'src/x.integration.test.ts'];
