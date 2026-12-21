@@ -437,6 +437,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231230000_owner_payment_reminder_reported_due.sql", // Spec-Change: docs/owner-payment-reminders/story.md OPR-AC1_REPORT_TIME
     "20261231231000_b042b_room_type_unspecified.sql", // B-042b: room_type unspecified (OQ-B042-08)
     "20261231232000_o_phone_current_owner.sql", // Spec-Change: docs/privacy/o-phone-current-owner.md
+    "20261231233000_b074_can_record_money.sql", // MGT-143-AC4 (CoS 12/21): record-money list decision
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

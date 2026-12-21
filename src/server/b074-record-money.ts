@@ -24,7 +24,11 @@ export type RecordMoneyChoice = {
 export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { state: "ready"; choices: RecordMoneyChoice[] };
 
 /** $1 org (session). Active leases with an open balance, one row each; every primary party's name, joined (a lease may
- * have several, and the writer records against the lease, not a chosen tenant). */
+ * have several, and the writer records against the lease, not a chosen tenant).
+ * MGT-143-AC4 / MGT-176-AC1 (CoS 12/21): only leases where recordPayment would accept a new manager entry.
+ * app.b074_can_record_money is the writer's collector decision (MGT-176 effective payee, else the legacy B-010
+ * per-lease collector, else no refusal), bound to the signed-in staff member; it reads false for anyone else.
+ */
 export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesce(pt.names, '') AS tenant,
   CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS "spaceLabel",
   p.name AS "propertyName", l.currency::text AS currency,
@@ -44,6 +48,7 @@ export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesc
      WHERE i.org_id = l.org_id AND i.lease_id = l.id AND i.status IN ('open', 'partially_paid')
   ) inv ON true
  WHERE l.org_id = $1 AND l.status = 'active' AND inv.balance > 0
+   AND app.b074_can_record_money(l.org_id, l.id)
  ORDER BY p.name, 3, l.id`;
 
 /** Only a same-site manager path may be the 「取消」/「返回」 target; anything else, and the form itself (no self-loop),
