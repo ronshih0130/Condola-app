@@ -1,4 +1,4 @@
-import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
+import { CURRENT_PRIMARY_OWNER_SQL, propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { tx } from "./db";
@@ -43,8 +43,8 @@ export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL 
  ${propertyAddressDisplaySql("p")} AS "addressDisplay"
  FROM properties p LEFT JOIN LATERAL (SELECT c.id::text AS id,c.display_name AS name FROM property_owners po
    JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
-   WHERE po.org_id=$1 AND po.property_id=p.id AND po.is_primary AND c.archived_at IS NULL
-     AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date) ORDER BY po.id LIMIT 1) o ON true
+   WHERE po.org_id=$1 AND po.property_id=p.id AND ${CURRENT_PRIMARY_OWNER_SQL}
+   ORDER BY po.id LIMIT 1) o ON true
  WHERE p.org_id=$1 AND p.id=$2::uuid`;
 
 // One row per rentable target, no pagination cap and no lease-party fan-out.
@@ -59,8 +59,7 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
    AND nullif(btrim(t.floor),'') IS NOT NULL) AS "addressReady",
  nullif(btrim(t.floor),'') IS NOT NULL AS "floorReady",
  EXISTS (SELECT 1 FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
-   WHERE po.org_id=$1 AND po.property_id=p.id AND po.is_primary AND c.archived_at IS NULL
-   AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date)) AS "ownerReady",
+   WHERE po.org_id=$1 AND po.property_id=p.id AND ${CURRENT_PRIMARY_OWNER_SQL}) AS "ownerReady",
  NULL::boolean AS "moneyReady",
  CASE WHEN EXISTS (SELECT 1 FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.org_id=l.org_id
    JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id

@@ -9,6 +9,7 @@ import { requireOrgScope } from "./org-guard";
 import { FlowError, logServerError } from "./errors";
 import { TENANTS_ADMISSION_SQL, TENANTS_LIST_SQL } from "./b3-tenants";
 import { PROPERTY_ROOMS_SQL, propertyAddressDisplaySql } from "./b3-property";
+import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { propertyRoomState, type PropertyRoomFacts } from "./b3-property-rules";
 import { leasesListSql, type LeaseListRow } from "./b3-leases";
 import { LEASE_GAP_IDS_SQL } from "./b3-lease-panel";
@@ -91,8 +92,8 @@ export function roomFactsSql(o:Options) {
   return `WITH facts AS MATERIALIZED (
     SELECT p0.id::text AS property,p0.name AS "propertyName",${propertyAddressDisplaySql("p0")} AS address,
       (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
-        WHERE po.org_id=$1 AND po.property_id=p0.id AND po.is_primary AND c.archived_at IS NULL
-          AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date) ORDER BY po.id LIMIT 1) AS owner,
+        WHERE po.org_id=$1 AND po.property_id=p0.id AND ${CURRENT_PRIMARY_OWNER_SQL}
+        ORDER BY po.id LIMIT 1) AS owner,
       f.*,p0.currency::text AS currency,
       ${o.financial ? "(app.b135b_read_custodian($1,$4::uuid,$5::text,$6::uuid,'property',p0.id) @> '{\"status\":\"ok\",\"resolved\":null}'::jsonb)" : "false"} AS "moneyMissing",
       ${o.money ? "coalesce(l.rent_amount_minor,r.base_rent_minor,u.base_rent_minor)::text" : "NULL::text"} AS rent

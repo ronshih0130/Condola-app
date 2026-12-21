@@ -220,6 +220,18 @@ test("custom edit restrictions and unchecked visibility retain the legacy condit
   assert.equal(newForms.length,2); // Legacy checks native role for these forms.
   for(const form of oldForms)assert.equal(formMarkup(newForms.find(e=>e.props.action===form.props.action)!),formMarkup(form));
 });
+test("R41 #557 M2: v2 and v3 omit the phone visibility form without a current owner",async()=>{
+  const d={...detail,owner:null};
+  for(const role of ["admin","manager"] as const){
+    const s={...session,role};
+    for(const tree of [await legacyPage(s,d),PropertyLegacyControls({session:s,detail:d,...actions})]){
+      const forms=elements(tree).filter(e=>e.type==="form");
+      assert.ok(forms.some(e=>e.props.action===actions.actionSetMeter));
+      assert.ok(!forms.some(e=>e.props.action===actions.actionPhoneVisibility));
+      assert.doesNotMatch(renderToStaticMarkup(tree),/name="(?:propertyOwnerId|canView)"/);
+    }
+  }
+});
 test("real phone checkbox belongs to a v3 label with a 44px hit area",()=>{
   for(const role of ["admin","manager"] as const){
     const tree=PropertyLegacyControls({session:{...session,role},detail,...actions});

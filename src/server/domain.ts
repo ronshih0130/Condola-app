@@ -18,6 +18,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
+import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -613,7 +614,11 @@ export async function setOwnerPhoneVisibility(session: Session, propertyOwnerId:
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "settings.edit", async () => {
     await assertCustomAuthorityOn(client, session, "settings.edit");
     const updated = await client.query(
-      `UPDATE property_owners SET can_view_tenant_phone = $2 WHERE id = $1 AND org_id = $3`,
+      `UPDATE property_owners po SET can_view_tenant_phone = $2
+         FROM contacts c
+        WHERE po.id = $1 AND po.org_id = $3
+          AND c.org_id = po.org_id AND c.id = po.owner_contact_id
+          AND ${CURRENT_PRIMARY_OWNER_SQL}`,
       [propertyOwnerId, canView, session.orgId],
     );
     if (updated.rowCount !== 1) throw new FlowError("errors.notFound");

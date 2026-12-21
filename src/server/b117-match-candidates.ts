@@ -80,10 +80,18 @@ const withF21FirmEdits = once("F21 firm metadata", [
   ["bankName: bank?.bank_name ?? \"\", last5: bank?.account_last5 ?? \"\", ", ""],
 ]);
 
+// #557 M2: keep the full queries.ts parity checks, allowing only the staff owner lookup and its import.
+const withR41OwnerEdits = once("R41 propertyDetail", [
+  ['import { propertyOccupancySql } from "./property-occupancy";',
+   'import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";'],
+  ["         FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id\n        WHERE po.property_id = $1 AND po.is_primary LIMIT 1`,\n      [id],",
+   "         FROM property_owners po JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id\n        WHERE po.property_id = $1 AND po.org_id = $2 AND ${CURRENT_PRIMARY_OWNER_SQL}\n        ORDER BY po.id LIMIT 1`,\n      [id, session.orgId],"],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
