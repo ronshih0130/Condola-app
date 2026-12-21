@@ -59,7 +59,7 @@ if (IS_MAIN && args.help) {
     'Usage: node scripts/check-pr-rules.mjs [--base <ref>] [--head <ref>]\n' +
     '  [--pr-body <text>] [--pr-body-file <path>] [--pr-title <text>]\n' +
     '  [--diff-file <path>] [--r2-only | --r3-only | --r4-only | --no-r3]\n' +
-    'With no rule flag, R2, R3 and R4 all run. --no-r3 runs every rule except\n' +
+    'With no rule flag, R2 through R5 run. --no-r3 runs every rule except\n' +
     'R3 (gate:pr runs typecheck and test:unit as its own steps).\n'
   );
   process.exit(0);
@@ -611,6 +611,36 @@ function runR4() {
 }
 
 // ---------------------------------------------------------------------------
+// R5 — new migration filenames must follow the base commit's last pin.
+// Compare against the base tree even when this PR also removes its newest file.
+function runR5() {
+  const base = resolveBase();
+  const head = resolveHead();
+  const dir = 'supabase/migrations/';
+  let added;
+  if (args.diffFile) {
+    const diff = getDiff(base, head);
+    added = [...diff.matchAll(/^--- \/dev\/null\r?\n\+\+\+ (.+)$/gm)]
+      .map(m => parseGitPath(m[1])).filter(file => file.startsWith(dir));
+  } else {
+    const result = git(['diff', '--no-renames', '--diff-filter=A', '--name-only', '-z',
+      `${base}...${head}`, '--', dir]);
+    if (result.status !== 0) fail('R5 cannot enumerate migration additions');
+    added = result.stdout.split('\0').filter(Boolean);
+  }
+  if (!added.length) return [];
+  const tree = git(['ls-tree', '-r', '-z', '--name-only', base, '--', dir]);
+  if (tree.status !== 0) fail('R5 cannot read base migrations');
+  const newest = tree.stdout.split('\0').filter(file => file.endsWith('.sql')).sort().at(-1);
+  if (!newest) return [];
+  const exceptions = new Set(proseLines(stripHtmlComments(resolvePrBody()))
+    .filter(line => SPEC_CHANGE_RE.test(line))
+    .flatMap(line => line.split('Spec-Change:')[1].split(/[\s,`]+/)));
+  return added.filter(file => file < newest && !exceptions.has(file) && !exceptions.has(path.basename(file)))
+    .map(file => `${JSON.stringify(file)} sorts before ${JSON.stringify(newest)}`);
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 function main() {
@@ -673,7 +703,19 @@ function main() {
     }
   }
 
-  process.stdout.write(`\nSummary: R2 ${r2Status}, R3 ${r3Status}, R4 ${r4Status}\n`);
+  let r5Status = 'SKIP';
+  if (!only) {
+    const problems = runR5();
+    r5Status = problems.length ? 'FAIL' : 'PASS';
+    if (problems.length) {
+      ok = false;
+      for (const problem of problems) process.stderr.write(`R5 FAIL: ${problem}\n`);
+    } else {
+      process.stdout.write('R5 OK: migration order\n');
+    }
+  }
+
+  process.stdout.write(`\nSummary: R2 ${r2Status}, R3 ${r3Status}, R4 ${r4Status}, R5 ${r5Status}\n`);
   process.exit(ok ? 0 : 1);
 }
 
