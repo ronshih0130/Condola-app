@@ -131,6 +131,9 @@ function copyScripts(name, { firstDir = "", git = true, config = true, entry = "
     chmodSync(target, 0o755);
   }
   if (git) timedExecFileSync(tools.git, ["init", "-q", root]);
+  // Exercise the original allowlist with the release step completed.
+  mkdirSync(path.join(root, "config"), { recursive: true });
+  writeFileSync(path.join(root, "config/partner-consent-documents.json"), '{"privacy_version_provisional":false}\n');
   if (config) writeFileSync(path.join(root, "wrangler.jsonc"), '{ "name": "fixture-worker", "env": { "production": { "name": "fixture-worker" } } }\n');
   const bin = path.join(root, "node_modules/wrangler/bin");
   mkdirSync(bin, { recursive: true });
