@@ -83,6 +83,11 @@ async function boundedPush(transport: Pick<LineTransport, "push">, req: PushTarg
   } catch { return { status: "timeout" }; }
   finally { if (timer) clearTimeout(timer); }
 }
+/** Preflight only. The persisted stage and the final submit must each pass F14 again. */
+export function ownerReceiptRequestAllowed(): boolean {
+  return isFirstReleaseLineEvent("owner_receipt_confirmation_requested", "owner", "opr");
+}
+
 /** OPR owns its private quota hold and has no B-033 notification or fallback.
  * Both prepared and captured requests still pass the same final F14 check. */
 export function submitOwnerReminderPush(transport: Pick<LineTransport, "push">, request: PushRequest,

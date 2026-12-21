@@ -214,12 +214,28 @@ test("OPR-AC1 two-stage owner reminder lifecycle", async t => {
     }
   });
 
+  await t.test("OPR-AC6 targeted lookup denies unrelated org and never scans a limited batch", async () => {
+    await setOwnerPaymentFlags(db, true, ["line_platform", "line_push", "notification_delivery_v2", "line_owner_portal"]);
+    await db.query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_contact_ids}',jsonb_build_array($1::text)) WHERE key='line_push'", [owner.contact]);
+    const f = await fixture();
+    const form = { leaseId: f.lease, amountMajor: 1, paidOn: "2026-12-18", last5: "12345", reference: "" };
+    for (let i = 0; i < 101; i++) await recordPayment(payer, form);
+    const payment = await f.report(), [first] = await stages(payment);
+    const lookup = async (org: string, id: string) => (await db.query(
+      "SELECT app.owner_payment_reminder_reported_due($1,$2) AS id", [org, id])).rows;
+    assert.deepEqual(await lookup(ORG2_ID, payment), []);
+    assert.deepEqual(await lookup(ORG_ID, first.id), []);
+    assert.deepEqual(await lookup(ORG_ID, payment), [{ id: first.id }]);
+    assert.deepEqual(await claim(first.id).then(rows => rows.length), 1);
+    assert.deepEqual(await lookup(ORG_ID, payment), []);
+  });
+
   await t.test("OPR-AC6 flag OFF and private ACL", async () => {
     await setOwnerPaymentFlags(db, false, ["owner_payment_reminders"]);
     assert.equal((await stages(await (await fixture()).report())).length, 0);
     const rights = (await db.query("SELECT relrowsecurity AS rls, has_table_privilege('anon','app.owner_payment_reminders','SELECT') AS anon, has_table_privilege('authenticated','app.owner_payment_reminders','SELECT') AS auth, has_table_privilege('service_role','app.owner_payment_reminders','SELECT') AS service FROM pg_class WHERE oid='app.owner_payment_reminders'::regclass")).rows[0];
     assert.deepEqual(rights, { rls: true, anon: false, auth: false, service: false });
-    for (const signature of ["owner_payment_reminder_due(uuid,integer)", "owner_payment_reminder_claim(uuid,uuid)", "owner_payment_reminder_authorized(uuid,uuid,uuid,uuid)", "owner_payment_reminder_finish(uuid,uuid,uuid,text)"]) {
+    for (const signature of ["owner_payment_reminder_reported_due(uuid,uuid)", "owner_payment_reminder_due(uuid,integer)", "owner_payment_reminder_claim(uuid,uuid)", "owner_payment_reminder_authorized(uuid,uuid,uuid,uuid)", "owner_payment_reminder_finish(uuid,uuid,uuid,text)"]) {
       const acl = (await db.query("SELECT has_function_privilege('anon',$1,'EXECUTE') AS anon, has_function_privilege('authenticated',$1,'EXECUTE') AS auth, has_function_privilege('service_role',$1,'EXECUTE') AS service", ["app." + signature])).rows[0];
       assert.deepEqual(acl, { anon: false, auth: false, service: true });
     }
