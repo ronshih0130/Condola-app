@@ -283,6 +283,11 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b059_own_members()": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "14cc72b2b38c6b7e06ef6b3bb8491cf1" },
   // B-059 r2: the photo check validates the caller itself (an active, unpaused maintenance member of the ticket's org).
   "app.b059_ticket_visible(p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "65f0c277d3b44bbe50e152239076b9c6" },
+  // B-014 OWN-38-AC7 (Ron 12/21 「都顯示角色和姓名」): display attribution only. The org_members join reads the issuing
+  // staff member's role and name for the version log, status-agnostic by design (a removed or paused member is still the
+  // person who issued that version). It authorises no one: admission is the versions_for predicate (app.is_member /
+  // issued + app.is_my_contact), which already applies pause. No 'active' literal.
+  "app.b014_statement_actors_for(p_statement uuid)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "422fe2d91dd3dce07e1a710d643c90b3" },
 };
 // Reachable plpgsql functions that run dynamic SQL. Each was read: the statement is a fixed
 // LOCK TABLE over regclass arguments and can call no function. Pinned, so a change re-opens it.
