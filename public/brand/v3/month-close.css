@@ -38,6 +38,7 @@ html[data-brand="v2"][data-brand-v3] .v3-close .btn {
   background: transparent;
   text-decoration: none;
 }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-status { flex: none; font-size: .9rem; color: var(--c-text-2); white-space: nowrap; }
 html[data-brand="v2"][data-brand-v3] .v3-close .btn.pri { background: var(--c-brand-ink); color: var(--c-surface); }
 html[data-brand="v2"][data-brand-v3] .v3-close .btn:disabled { opacity: .45; cursor: not-allowed; }
 @media (max-width: 600px) {

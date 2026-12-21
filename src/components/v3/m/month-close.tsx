@@ -1,7 +1,6 @@
 import React from "react";
 import Link from "next/link";
 import { makeT, translate, type Locale } from "@/i18n";
-import { billingPreviewCopy } from "@/i18n/billing-preview";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
@@ -26,14 +25,14 @@ type Props = {
 
 export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   const t = makeT(locale), copy = monthCloseCopy(locale), money = moneyPageCopy(locale);
+  const period = locale === "en" ? month : Number(month.slice(5));
+  const text = (key: keyof typeof copy, n = 0) => translate(copy, key, { month: period, n });
   if (checks.closedAt !== null) {
-    return <section className="v3-close">
-      <header><div><h1>{copy.closed}</h1><p>{translate(copy, "closedAt", { time: checks.closedAt })}</p></div></header>
+    return <section className="v3-close" data-closed-at={checks.closedAt}>
+      <header><div><h1>{text("closed")}</h1><p>{text("closedHint")}</p></div></header>
     </section>;
   }
   const { passed, pending, enabled } = closeStatus(checks);
-  const period = locale === "en" ? month : Number(month.slice(5));
-  const text = (key: keyof typeof copy, n = 0) => translate(copy, key, { month: period, n });
   const unavailable = brandV3OwnerStateCopy(locale).error;
   function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
     const value = checks[key];
@@ -46,10 +45,12 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       </svg>
       <div>
         <strong>{label}</strong>
-        {value === "off" ? <p>{copy.off}</p> : missing ?
+        {value === "off" ? null : missing ?
           <p role="alert">{value === "retry" ? copy.readFailed : unavailable}</p> : detail}
       </div>
-      {href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
+      {/* Design 12/21: a feature that is off keeps its row title and shows 未啟用 where the 「去…」 button sits. */}
+      {value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
+        href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
     </li>;
   }
   return <form className="v3-close" action={action} key={month}>
@@ -65,12 +66,15 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
         checks.changed ? copy.correct : copy.prepare, "/m/statements", checks.changed > 0 && <p>{text("changed")}</p>)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
-      {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : billingPreviewCopy(locale).discrepancy, null, null,
+      {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : copy.unbalanced, copy.review, "/m/bank",
         checks.totals?.map(total => {
           const format = (value: string) => amount(value, total.currency, locale);
           if (reconciles(total)) return total.open === "0" ? null :
             <p key={total.currency}>{translate(copy, "explained", { amount: format(total.open) })}</p>;
-          return <p key={total.currency}>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</p>;
+          const gap = BigInt(total.billed) - BigInt(total.confirmed) - BigInt(total.open);
+          // Design 12/21: 「尚未解釋的差額 NT$X」; a mismatch flagged only by an invoice issue keeps the full breakdown.
+          return <p key={total.currency}>{gap !== BigInt(0) ? translate(copy, "unexplained", { amount: format(gap.toString()) }) :
+            <>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</>}</p>;
         }))}
     </ul>
     <div className="v3k v3k-field close-note"><label className="v3k-field-label" htmlFor="close-note">{t("i_note")}</label><input id="close-note" className="v3k-input" name="note" /></div>

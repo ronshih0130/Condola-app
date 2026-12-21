@@ -34,13 +34,14 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   };
   const mismatch = { currency: "TWD", billed: "10000", confirmed: "2000", open: "7999", issues: ["INV-1"] };
   const all = render({ bank: 4, statements: 3, expenses: 2, totals: [mismatch] });
-  assert.match(all, /11 月月結：還有 4 件事沒處理完。/);
+  assert.match(all, /11 月月結：還有 4 件事尚未處理完。/);
   assert.match(all, /完成 11 月月結/);
-  assert.match(all, /銀行明細有 4 筆待你查看/);
-  assert.match(all, /3 份屋主報表尚未製作/);
+  assert.match(all, /銀行明細有 4 筆待你查看/); // r16 formal tone (Ron 11/23) over the 11/13 frame wording 要你看
+  assert.match(all, /3 份屋主報表尚未做/);
   assert.match(all, /2 筆支出尚未確認/);
-  assert.match(all, /尚未解釋的差額/);
-  assert.match(all, /NT\$79\.99/);
+  assert.match(all, /應繳和已確認繳款對不起來/);
+  assert.match(all, /尚未解釋的差額 NT\$0\.01/);
+  assert.ok(all.includes(`/m/bank?month=2030-11`) && (all.match(/>去對帳</g)?.length ?? 0) === 2, "bank and totals both offer 去對帳");
   assert.doesNotMatch(all, /查來源|<details|INV-1|\/m\/rent/);
   assert.equal(all.match(/data-passed="false"/g)?.length, 4);
   for (const path of ["bank", "statements", "expenses"]) assert.ok(all.includes(`/m/${path}?month=2030-11`));
@@ -51,14 +52,15 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   for (const item of [{ bank: 23 }, { statements: 2 }, { expenses: 4 }, { totals: [mismatch] },
     { bank: null }, { statements: null }, { expenses: null }, { totals: null }]) {
     const html = render(item);
-    assert.match(html, /還有 1 件事沒處理完。/);
+    assert.match(html, /還有 1 件事尚未處理完。/);
     assert.match(submit(html), /disabled/);
   }
   assert.match(all, /name="note"/);
   const ready = render({ totals: [{ ...mismatch, open: "8000", issues: [] }] });
-  assert.match(ready, /11 月月結：都已處理完成，可以月結。/);
+  assert.match(ready, /11 月月結：所有項目皆已處理完。/);
   assert.doesNotMatch(ready, /還有 0 件事|0 份屋主報表|0 筆支出|有 0 筆/);
-  for (const done of ["銀行明細都已核對", "屋主報表都已製作", "支出都已確認"]) assert.ok(ready.includes(done), done);
+  for (const done of ["銀行明細都已核對", "屋主報表都已完成", "支出都已確認"]) assert.ok(ready.includes(done), done);
+  assert.doesNotMatch(ready, /未啟用|去對帳|去做|去確認/, "clear rows show no status and no button");
   assert.match(ready, /<label class="v3k-field-label" for="close-note">[^<]+<\/label><input id="close-note" class="v3k-input" name="note"/);
   // CoS 12/21: a failed read on a check row is neutral; the lock wording stays on the close-submit retry only.
   const failed = render({ bank: "retry" });
@@ -77,12 +79,10 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
 test("MGT-26 R1-CLOSE: a closed month replaces the checklist with its local close time", () => {
   const closed = { closedAt: "2025-12-01 08:09" };
   const zh = render(closed);
-  assert.match(zh, /這個月已結束/);
-  assert.match(zh, /結束於 2025-12-01 08:09/);
+  assert.match(zh, /<h1>11 月已月結。<\/h1><p>11 月的金額已固定；要修改只能更正並重新交付。<\/p>/);
   assert.doesNotMatch(zh, /還有 0 件事|close-month-submit|name="note"|data-check=/);
   const en = render(closed, "en");
-  assert.match(en, /This month is closed/);
-  assert.match(en, /Closed at 2025-12-01 08:09/);
+  assert.match(en, /2030-11 is closed\./);
 });
 
 const retry = "目前有其他資料正在更新，請稍後再試一次。";
@@ -209,4 +209,18 @@ test("R1-CLOSE (CoS 12/21): a month that has not started shows the button disabl
   assert.doesNotMatch(now.match(/<button[^>]*data-testid="close-month-submit"[^>]*>/)?.[0] ?? "", /disabled/);
   const source = readFileSync("src/server/b3-month-close.ts", "utf8");
   assert.match(source, /\$2::date > \(CURRENT_TIMESTAMP AT TIME ZONE o\.timezone\)::date AS future/, "the preview uses the same org-timezone rule as the close");
+});
+
+test("R1-CLOSE (Design 12/21): a feature that is off keeps its title and shows 未啟用 in place of the button; totals never read 未啟用", () => {
+  for (const [key, title] of [["bank", "銀行明細"], ["statements", "屋主報表"]] as const) {
+    const html = render({ [key]: "off" });
+    const line = html.match(new RegExp(`<li data-check="${key}"[^]*?</li>`))?.[0] ?? "";
+    assert.match(line, new RegExp(`<strong>${title}</strong>`));
+    assert.match(line, /<span class="close-status" data-status="off">未啟用<\/span>/);
+    assert.doesNotMatch(line, /<p>|class="btn"/, "no reason sentence and no 去… button");
+  }
+  for (const totals of [[], null, [{ currency: "TWD", billed: "1", confirmed: "0", open: "0", issues: [] }]]) {
+    const line = render({ bank: "off", statements: "off", totals }).match(/<li data-check="totals"[^]*?<\/li>/)?.[0] ?? "";
+    assert.ok(line && !line.includes("未啟用"), "the totals row never reads 未啟用");
+  }
 });
