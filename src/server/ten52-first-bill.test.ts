@@ -73,8 +73,8 @@ test("TEN-52-AC6 / TEN-54-AC6: home and pay disclose the same first bill", async
 
 test("TEN-52-AC6: unpaid overdue leads keep both the days overdue and the full bill amount", async () => {
   for (const [locale, expected] of [
-    ["zh-TW", "11 月帳單已逾期 3 天，應繳 NT$60,800。"],
-    ["en", "November bill is 3 days overdue. NT$60,800 due."],
+    ["zh-TW", "11 月帳單已逾期 3 天，應繳 NT$60,800"], // CoS 12/21: no closing 。, like the frame's on-time lead
+    ["en", "November bill: 3 days overdue, NT$60,800 due"],
   ] as const) {
     for (const html of await pages({ late: true }, locale)) {
       assert.equal(html.match(/<h1[^>]*>(.*?)<\/h1>/)?.[1], expected);
