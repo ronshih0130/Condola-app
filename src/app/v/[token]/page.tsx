@@ -11,7 +11,7 @@ import { vendorLinkCopy } from "@/i18n/lanes/vendor-link";
 import { makeT } from "@/i18n";
 import { VendorLinkDetails } from "@/components/vendor-link-details";
 import { TicketPhotoUpload } from "@/components/ticket-photos";
-import { ErrorBanner } from "@/components/ui";
+import { ErrorBanner, statusKey } from "@/components/ui";
 import { actionVendorReport } from "@/server/actions";
 import { brandV2Enabled } from "@/server/brand-v2";
 import { loadVendorJob } from "@/server/vendor-repair";
@@ -58,7 +58,9 @@ export default async function VendorJobPage({
     // PLT-52-AC9/AC10: relay only for an open case, read again with the turn in one snapshot (null draws none).
     const relay = vendorCase.state === "ready" && stage === "open"
       ? relayForPage(await loadVendorCaseRelay(token), vendorCaseReportReady(vendorCase.value)) : null;
-    const visitRead = stage === "open"
+    // J5.3: owner_wait also reads the visit, only so the 約定到場 row keeps an agreed time; every
+    // other visit use (lead, picker, primary, error banner) stays open-stage only.
+    const visitRead = stage === "open" || stage === "owner_wait"
       ? await loadVendorVisit(token).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
       : {value:null,failed:false};
     const visit = visitRead.value;
@@ -73,13 +75,15 @@ export default async function VendorJobPage({
     const reopenCanSchedule = stage === "open" && !!reopened && (visit?.choice === "home" && visit.blocker === null ||
       !!await vendorTenantPhone(token).catch(() => null));
     const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description}
+      dispatch={job.vendorLink?.capability === "write" && (stage === "accept" || stage === "open" || stage === "owner_wait")
+        ? { address: job.address, contactWindow: job.window, status: t(statusKey(tokenBrand.status)) } : undefined}
       company={vendorCase.value.company} stage={stage} presetDate={null}
       proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn} ownerWaitVersion={vendorCase.value.ownerWaitVersion}
-      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={visitRead.failed || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
+      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={(stage === "open" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
     const caseMatch = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
     return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={`/v/${encodeURIComponent(token)}/notifications`}
-      loginEntry={caseMatch} title="" address={job.address} window={job.window} status=""
+      loginEntry={caseMatch} title="" address="" window="" status=""
       reported={false} canReport={false} caseView={caseView}>{null}</VendorTokenShell>;
   }
   const vendorState = job.vendorLink && (!job.vendorLink.sharingApproved || job.vendorLink.capability !== "write")
