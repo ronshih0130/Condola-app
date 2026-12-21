@@ -14,6 +14,13 @@ import { brandLeasePanel } from "./b3-lease-panel";
 import type { PropertyReady } from "./b3-property";
 import type { Mgt172Rooms, Mgt172Room } from "../components/v3/m/properties/room-rows";
 
+// Same rules as room-row-rules.ts (mgt172ListPrice / mgt172RoomPlace), kept local: this reader's
+// tests load it with every module import mocked. PLT-58-AC7: an unpriced room is 「—」, never NT$0.
+const listPrice = (value: string | null | undefined) => value === null || value === undefined || value === "" || Number(value) === 0 ? undefined : value;
+// MGT-172-AC2 「邀請租客・{物件} {房間}」: a whole unit's label is its 戶 label; never print it twice.
+const roomPlace = (...parts: (string | null | undefined)[]) =>
+  parts.filter((part): part is string => !!part).filter((part, index, all) => index === 0 || part !== all[index - 1]).join(" ");
+
 // Existing rent roll uses stmt.view; do not independently broaden the role set.
 export function mgt172MoneyAllowed(session: Session) {
   return session.kind === "staff" && can(session, "stmt.view");
@@ -76,11 +83,42 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     // Drafts are not in the rent-roll population. Its monthly amount comes
     // from the existing lease reader, only after the same admitted money read.
     const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
-    const rent=roll?.rent ?? draft?.lease.rent ?? (!row.leaseStatus ? saved?.base_rent_minor : undefined);
+    // PLT-58-AC7: an unpriced room (stored NULL, read back as 0) shows 「—」, never NT$0.
+    const rent=roll?.rent ?? draft?.lease.rent ?? (!row.leaseStatus ? listPrice(saved?.base_rent_minor) : undefined);
     const tenantHref = mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
-    return {id:row.id,label:row.label || row.unitLabel,place:[data.name,row.unitLabel,row.label].filter(Boolean).join(" "),
-      leaseId,leaseStatus:row.leaseStatus,callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
+    return {id:row.id,label:row.label || row.unitLabel,place:roomPlace(data.name,row.unitLabel,row.label),
+      leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
       ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
   return {rows,manage,money,month};
+}
+
+/** Audit P-6 (Brand 3.0 property page while room_invite_v1 is OFF): a let room's 月租 is the rent of the SAME
+ * lease the MGT-172 rows and 單位與房間 select (propertyLeaseStatusSql: active, else pending_signature, else draft —
+ * one lease per room, so a renewal never competes). Same money gate; without it, no amounts. */
+export const PROPERTY_LEASE_RENTS_SQL = `SELECT s.space, l.rent_amount_minor::text AS rent, l.currency::text AS currency
+  FROM (SELECT t.id::text AS space, ${propertyLeaseStatusSql("$1","$2::uuid","id")} AS lease_id
+    FROM (${propertyTargetsSql("$1","$2::uuid")}) t) s
+  JOIN leases l ON l.org_id=$1 AND l.id=s.lease_id::uuid
+  WHERE l.rent_amount_minor IS NOT NULL`;
+export async function readPropertyLeaseRents(session: Session, propertyId: string, deps: {transaction?: typeof tx} = {}): Promise<Record<string, {amount: string; currency: string}>> {
+  // B-017: decide money on the LIVE authority (never the session's saved snapshot), then keep both
+  // props.view and stmt.view inside the read transaction, exactly as readMgt172RoomRows / rentRoll do.
+  if (session.kind !== "staff") return {};
+  try {
+    const current = await guardEffectiveSession(session, "props.view");
+    if (!mgt172MoneyAllowed(current)) return {};
+    const admitted = await guardEffectiveSession(current, "stmt.view");
+    // One repeatable-read snapshot for the in-transaction authority checks and the rent rows: a revocation or a rent
+    // change committed between them cannot return an amount the checked authority never covered (#557 review H1).
+    const rows = await (deps.transaction ?? tx)(admitted.userId, c => withEffectiveReadAuthority(c, admitted, "props.view", () =>
+      withEffectiveReadAuthority(c, admitted, "stmt.view", async () =>
+        (await c.query<{space: string; rent: string; currency: string}>(PROPERTY_LEASE_RENTS_SQL, [admitted.orgId, propertyId])).rows)),
+    requireOrgScope(admitted), {isolation: "repeatable read", readOnly: true});
+    return Object.fromEntries(rows.map(row => [row.space, {amount: row.rent, currency: row.currency}]));
+  } catch (error) {
+    // FlowError("errors.forbidden") from the B-017 guards: no money authority now, so no amounts.
+    if ((error as {key?: unknown} | null)?.key === "errors.forbidden") return {};
+    throw error;
+  }
 }

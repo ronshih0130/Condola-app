@@ -1,4 +1,5 @@
 // Spec-Change: MGT-172 — reverse only these exact flag-gated host edits, once each.
+import { withoutR41R43GapEdits } from "./r41-r43-gaps-reviewed-edits";
 export const MGT172_HOST_BASE = "cd3708b2";
 const edits: Record<string, readonly (readonly [string,string])[]> = {
   "src/app/m/leases/[id]/page.tsx": [["", "import { mgt172Copy } from \"@/i18n/lanes/brand-v3-mgt172\";\nimport { roomInviteEnabledForOrg } from \"@/server/room-invite\";\n"],["          {t(\"i_lease_created\")}\n", "          {signingV3 && await roomInviteEnabledForOrg(session.orgId) ? mgt172Copy(session.locale).leaseCreated : t(\"i_lease_created\")}\n"],["", "import { CreateInviteBanner, type CreateInviteBannerData } from \"@/components/v3/m/leases/create-invite-banner\";\nimport { readCreateSigningBannerState } from \"@/server/esign/create-signing-state\";\n"], ["", "  let createInviteBanner: CreateInviteBannerData | undefined;\n  if (query.created === \"1\" && tenantCards && signingV3) {\n    const outcome = await readCreateSigningBannerState(session,id);\n    const accepted = tenantCards.find(card=>card.data.state===\"pending\" && card.data.delivery===\"accepted\" && card.data.channel===\"email\");\n    const link = tenantCards.find(card=>card.data.state===\"pending\" && card.data.delivery===\"link\");\n    if(outcome===\"email\" && accepted?.data.state===\"pending\") createInviteBanner={state:\"email\",email:accepted.data.to};\n    else if(outcome===\"link\" && link) createInviteBanner={state:\"link\",contactId:link.contactId};\n    else if(outcome===\"notified\") createInviteBanner={state:\"notified\"};\n  }\n"], ["      {query.created === \"1\" ? (\n", "      {createInviteBanner ? <CreateInviteBanner data={createInviteBanner} leaseId={id} locale={session.locale}/> : query.created === \"1\" ? (\n"]],
@@ -11,8 +12,9 @@ const edits: Record<string, readonly (readonly [string,string])[]> = {
   "src/components/v3/m/properties/page.tsx": [["", "import {readMgt172RoomRows} from \"../../../../server/mgt172-room-rows\";\n"], ["", "  let roomRows;\n"], ["    if(data.state===\"ready\" && data.canInvite && await staffInviteVisible(session)) {\n", "    if(data.state===\"ready\" && detail) roomRows=await readMgt172RoomRows(session,data,detail);\n    if(!roomRows && data.state===\"ready\" && data.canInvite && await staffInviteVisible(session)) {\n"], ["  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}\n", "  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}\n"]],
 };
 export function withoutMgt172HostEdits(file:string, text:string) {
+  // Spec-Change: audit 2026-12-14 R41/R43 gaps — strip those later host lines first (see r41-r43-gaps-reviewed-edits.ts).
   return (edits[file] ?? []).reduce((out,[before,after])=>{
     if(out.split(after).length-1!==1) throw new Error("MGT-172 host edit must apply exactly once");
     return out.replace(after,before);
-  },text);
+  },withoutR41R43GapEdits(file,text));
 }

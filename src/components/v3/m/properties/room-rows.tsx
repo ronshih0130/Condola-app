@@ -5,7 +5,7 @@ import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
-import { mgt172RoomStatus } from "./room-row-rules";
+import { mgt172RentTone, mgt172RoomPerson, mgt172RoomStatus } from "./room-row-rules";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { moneyLabel } from "../../../../server/format";
 import type { RoomInviteRow } from "../../../../server/room-invite";
@@ -16,6 +16,8 @@ import { RoomInvitePanel } from "./room-invite-panel";
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
+  /** MGT-173-AC2 「租客・到期」: the selected lease's end date. */
+  endDate?: string | null;
   rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
 };
 export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string };
@@ -31,20 +33,21 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
     <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
       <span>{t("i_room")}</span><span>{p.status}</span><span>{t("s_74f19b0")}</span>
       {data.money && <><span className="mgt172-rent">{t("i_rent_label")}</span><span className="mgt172-month-status">{c.rentMonth.replace("{month}",data.month ?? "—")}</span></>}
-      {data.manage && <><span>{t("i_nav_leases")}</span><span>{t("s_74f19b0")}</span></>}
+      {/* Frame prop-0: the two fixed places are unlabelled (MGT-173-AC2). */}
+      {data.manage && <><span/><span/></>}
     </div>
     {data.rows.map((row,index)=>{
       const {status,canonical}=mgt172RoomStatus(row,locale);
       const bill=row.rent?.status;
-      const tone=bill==="paid"?"ok":bill==="reported"?"warn":bill==="overdue"?"danger":"info";
+      const tone=mgt172RentTone(bill);
       return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id !== groups[data.rows[index-1]?.id]?.id && <p className="v3-property-group">{groups[row.id].label}</p>}<div className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>
         <strong data-testid="mgt172-room-label">{roomHref?.[row.id] ? <Link href={roomHref[row.id]} data-testid="mgt178-room-link">{row.label}</Link> : row.label}</strong>
         <div className="mgt172-room-state" data-testid="mgt172-room-status">
           <ManagerStatusTag status={canonical}>{status}</ManagerStatusTag>
         </div>
-        <span className="mgt172-room-person" data-testid="mgt172-room-person">{row.invite?.name ?? row.personName ?? "—"}</span>
+        <span className="mgt172-room-person" data-testid="mgt172-room-person">{mgt172RoomPerson(row,locale)}</span>
         {data.money && <><span className="mgt172-rent num" data-testid="mgt172-room-rent">{row.rent ? moneyLabel(row.rent.amount,row.rent.currency,locale) : "—"}</span>
-          <span className="mgt172-month-status" data-testid="mgt172-room-rent-status" data-tone={bill && bill !== "stopped" ? tone : undefined}>
+          <span className="mgt172-month-status" data-testid="mgt172-room-rent-status" data-tone={tone}>
             {bill && bill !== "stopped" ? m[bill] : "—"}
           </span></>}
         {data.manage && <>

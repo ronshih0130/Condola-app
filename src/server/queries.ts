@@ -1,4 +1,4 @@
-import { propertyOccupancySql } from "./property-occupancy";
+import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
 import { resolveStatements } from "./statement-current";
 import { ownerRentAttribution } from "./owner-rent-payments";
@@ -324,9 +324,10 @@ export async function propertyDetail(session: Session, id: string, brandV3 = fal
       client,
       `SELECT po.id::text, po.owner_contact_id::text AS contact_id, c.display_name AS name,
               po.can_view_tenant_phone AS phone_visible
-         FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id
-        WHERE po.property_id = $1 AND po.is_primary LIMIT 1`,
-      [id],
+         FROM property_owners po JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
+        WHERE po.property_id = $1 AND po.org_id = $2 AND ${CURRENT_PRIMARY_OWNER_SQL}
+        ORDER BY po.id LIMIT 1`,
+      [id, session.orgId],
     );
     const rooms = await many<{
       id: string;

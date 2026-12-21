@@ -20,11 +20,14 @@ import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgenc
 
 
 import { UrgentLine } from "./urgent-line";
+import { sharedMeterCopy } from "../../../../i18n/lanes/brand-v3-shared-meter";
 
-export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,rooms,repairHistoryAllowed}:{
+export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,rooms,repairHistoryAllowed,advancedMeter=false}:{
   data:PropertyReady;locale:Locale;id:string;legacy:LegacyPropertyControls;query:PropertyQuery;
   auditHistory?:React.ReactNode;settingsLinks:{href:string;label:string}[];roomRows?:Mgt172Rooms;
   urgencyFacts:RoomUrgency[];moneyMissing:boolean;payeeMissing?:boolean;rooms:React.ReactNode;repairHistoryAllowed?:boolean;
+  /** MGT-173-AC5/AC6 (audit P-2): 「進階設定 · 公用電表」 links to ADV-METER, and the inline 公用電表 form leaves this page. */
+  advancedMeter?:boolean;
 }) {
   const t=makeT(locale), c=propertyCopy(locale), m=moneyPageCopy(locale), copy=mgt173Copy(locale);
   const {session,detail}=legacy;
@@ -33,8 +36,12 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
   const canSeeAudit = session.role==="admin" && !!auditHistory;
   const canArchive = editable && !!legacy.archiveEntry;
   const base=`/m/properties/${encodeURIComponent(id)}`;
-  const missing=missingPropertyItems(data.rows,id,moneyMissing,!detail.owner,!!detail.property.address_display);
+  // Audit P-4: 物件資料 shows the CURRENT owner (PROPERTY_SQL), the same fact as 補屋主 and the /m/properties list.
+  const owner=data.ownerContactId && data.ownerName ? {contact_id:data.ownerContactId,name:data.ownerName} : null;
+  const addressDisplay=data.addressDisplay ?? detail.property.address_display;
+  const missing=missingPropertyItems(data.rows,id,moneyMissing,!owner,!!addressDisplay);
   const missingCount=missing.length+Number(payeeMissing);
+  const settingCount=settingsLinks.length+Number(advancedMeter);
   const summary=propertySummary(data.rows,roomRows);
   const urgency=propertyUrgency(data.rows,roomRows,urgencyFacts,missingCount);
   const month=roomRows?.month ?? "";
@@ -42,7 +49,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
   const [prefix,countPattern]=copy.rentSummary.replace("{月}",month).split("{狀態}");
   const countSuffix=countPattern.replace(/[,，] …$|，…$/,"");
   const sentenceEnd=locale==="zh-TW"?"。":".";
-  const address=detail.property.address_display || "—";
+  const address=addressDisplay || "—";
   return <section className="v3-property" data-testid="v3-property">
     <Link className="v3-property-back" href="/m/properties">{t("s_e03a6ec")}</Link>
     <header className="v3-property-lead v3-property-overview-head">
@@ -68,7 +75,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
     <ErrorBanner t={t} error={query.error}/>
     {rooms}
     {detail.byRoomUnits.filter(unit=>!data.rows.some(row=>row.unitId===unit.id)).map(unit=><p className="v3-property-group" key={unit.id} data-testid="by-room-unit">{displaySampleName(unit.label)}</p>)}
-    <div className="v3-property-overview-cards" data-three={missingCount>0 && settingsLinks.length>0} data-one={missingCount===0 && settingsLinks.length===0}>
+    <div className="v3-property-overview-cards" data-three={missingCount>0 && settingCount>0} data-one={missingCount===0 && settingCount===0}>
       {missingCount>0 && <section className="v3-property-card v3-property-overview-card" id="property-missing">
         <h2>{leasesCopy(locale).gap} <span className="v3-property-missing-count">{missingCount}</span></h2>
         {payeeMissing && <div className="v3-property-overview-row"><Link href={base+"/financial"}>{coownedMissing}</Link></div>}
@@ -77,16 +84,17 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
       <section className="v3-property-card v3-property-overview-card">
         <h2>{t("i_sec_property")}{editable && <Link href={`${base}/edit`} data-testid="edit-property">{t("s_ab26193")}</Link>}</h2>
         <dl>
-          <div className="v3-property-overview-row"><dt>{t("i_owner")}</dt><dd>{detail.owner ? editable ? <Link href={`/m/owners/${detail.owner.contact_id}`}>{displaySampleName(detail.owner.name)}</Link> : displaySampleName(detail.owner.name) : "—"}</dd></div>
+          <div className="v3-property-overview-row"><dt>{t("i_owner")}</dt><dd>{owner ? editable ? <Link href={`/m/owners/${owner.contact_id}`}>{displaySampleName(owner.name)}</Link> : displaySampleName(owner.name) : "—"}</dd></div>
           <div className="v3-property-overview-row"><dt>{t("i_address")}</dt><dd>{address}</dd></div>
           <div className="v3-property-overview-row"><dt>{t("s_d2c40b1")}</dt><dd>{t(detail.property.rental_mode==="whole_unit"?"i_whole_unit":"i_by_room")}</dd></div>
         </dl>
       </section>
-      {settingsLinks.length>0 && <nav className="v3-property-card v3-property-overview-card" aria-label={c.settings} data-testid="property-settings">
+      {settingCount>0 && <nav className="v3-property-card v3-property-overview-card" aria-label={c.settings} data-testid="property-settings">
         <h2>{c.settings}</h2>
         {settingsLinks.map(link=><div className="v3-property-overview-row" key={link.href}><Link href={link.href}>{link.label}</Link></div>)}
+        {advancedMeter && <div className="v3-property-overview-row" data-testid="property-advanced"><Link href={`${base}/shared-meter`}>{c.advanced}<small className="v3-property-sub">{sharedMeterCopy(locale).title}</small></Link></div>}
       </nav>}
     </div>
-    {PropertyLegacyForms(legacy)}
+    {PropertyLegacyForms(legacy,advancedMeter)}
   </section>;
 }
