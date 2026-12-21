@@ -188,7 +188,7 @@ function assertPropertyRoomTypes(rooms: { roomType: string }[]) {
   }
 }
 
-function uniqueUnitLabel(label: string, floor: string, door: string, used: Set<string>) {
+export function uniqueUnitLabel(label: string, floor: string, door: string, used: Set<string>) {
   const base = label.trim() || [floor.trim(), door.trim()].filter(Boolean).join(" ") || "1";
   let next = base;
   let suffix = 2;

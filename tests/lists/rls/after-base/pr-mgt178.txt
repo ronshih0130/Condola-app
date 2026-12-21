@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/mgt178-room.integration.test.ts

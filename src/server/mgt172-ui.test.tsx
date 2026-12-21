@@ -12,6 +12,7 @@ import { R2_ROOM_OWNER_PAGE_REVERSALS } from "./r2-room-owner-reviewed-edits";
 import type { Session } from "./types";
 import type { Mgt172Room, Mgt172Rooms } from "../components/v3/m/properties/room-rows";
 import { withoutMgt172HostEdits, MGT172_HOST_BASE } from "./mgt172-reviewed-edits";
+import { withoutMgt178HostEdits } from "./mgt178-reviewed-edits";
 import { CreateInviteBanner } from "../components/v3/m/leases/create-invite-banner";
 import { LeaseInviteGuidance } from "../components/staff-invite/lease-guidance";
 
@@ -89,7 +90,8 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
     // Spec-Change: MGT-173 AC1–AC9 — reverse exactly the approved property-host additions before the unchanged MGT-172 byte pin.
     const actual=readFileSync(file,"utf8");
     // Spec-Change: MGT-176 — undo the exact payee additions before the MGT-173 and MGT-172 reversals.
-    let source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(actual)) : actual;
+    // Spec-Change: MGT-178 — undo the exact room-page branch before the R-2, vendor-display and MGT-172 reversals.
+    let source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(actual)) : withoutMgt178HostEdits(file,actual);
     // Spec-Change: reverse only the v3 vendor-display wiring before comparing against the original pin.
     const spaceTarget = file === "src/app/m/units/room/[id]/page.tsx" ? "roomId" : file === "src/app/m/units/whole/[id]/page.tsx" ? "unitId" : null;
     const vendorDisplayEdits = spaceTarget ? [

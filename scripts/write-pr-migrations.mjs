@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231231000_b042b_room_type_unspecified.sql": {
+    addOnly: true,
+    reason: "B-042b / MGT-80-AC3, OQ-B042-08: one new room_type enum value 'unspecified' for rooms created without a 房型. No default, backfill, constraint, grant or flag change; nothing in the file uses the value.",
+  },
   "supabase/migrations/20261231225000_pgcrypto_core_hash.sql": {
     addOnly: false,
     reason: "Pin-30 stop 2026-12-20: Supabase keeps pgcrypto in `extensions`, so nine plpgsql bodies calling public.digest/public.gen_random_bytes raise 42883 when run. Replaces only those calls with core sha256(convert_to(...,'UTF8')) and a gen_random_uuid() token, md5-pinned preflight per body; owner, ACL and config unchanged. No backfill or flag change.",
