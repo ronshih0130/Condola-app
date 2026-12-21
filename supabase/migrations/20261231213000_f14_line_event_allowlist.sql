@@ -349,7 +349,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   SELECT a.source_kind,a.source_id,a.recipient_key FROM app.b028_delivery_attempts a
    WHERE a.org_id=p_org AND a.id=p_attempt AND a.channel='email' AND a.status='claimed'
     AND current_setting('app.active_org_id',true)=p_org::text
-    AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex')
+    AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(sha256(convert_to(p_token,'UTF8')),'hex')
  ), line_scope AS (
   -- Count every owning row before checking its kind/persona. A second owner
   -- is ambiguous even if only one of the owners would otherwise match.
@@ -562,7 +562,7 @@ BEGIN
      JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id AND r.recipient_key=a.recipient_key
      WHERE e.org_id=a.org_id AND e.id=a.source_id
       AND ((e.kind='handover_published' AND r.persona='tenant') OR (e.kind='report_version_recorded' AND r.persona='owner')))))
-   AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex');
+   AND a.claim_expires_at>clock_timestamp() AND a.claim_token_hash=encode(sha256(convert_to(p_token,'UTF8')),'hex');
  IF NOT FOUND THEN RAISE EXCEPTION 'F14 delivery unavailable' USING ERRCODE='42501'; END IF;
  UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='first_release_event_denied',attempted_at=clock_timestamp()
   FROM app.b028_delivery_attempts a WHERE p_reason='first_release_event_denied' AND d.org_id=p_org AND d.email_attempt_id=p_attempt AND d.status='email'
@@ -709,9 +709,9 @@ BEGIN
    END;
    CONTINUE;
   END IF;
-  v_token:=encode(public.gen_random_bytes(32),'hex');
+  v_token:=replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','');
   UPDATE app.b038_repair_pushes p SET state='claimed',attempts=p.attempts+1,retry_after=NULL,reason=NULL,
-   claim_token_hash=encode(public.digest(v_token,'sha256'),'hex'),
+   claim_token_hash=encode(sha256(convert_to(v_token,'UTF8')),'hex'),
    claim_expires_at=clock_timestamp()+make_interval(secs=>p_ttl_seconds)
    WHERE p.notification_id=r.notification_id;
   RETURN QUERY SELECT r.notification_id, r.claim_id, v_token, r.persona, r.recipient_contact_id, r.source_kind,
@@ -741,9 +741,9 @@ BEGIN
    AND (p.retry_after IS NULL OR p.retry_after<=clock_timestamp())
    ORDER BY p.created_at, p.notification_id LIMIT 100 FOR UPDATE OF p SKIP LOCKED LOOP
   v_expired:=r.attempts>=8 OR clock_timestamp()>=r.created_at+interval '5 minutes';
-  v_token:=encode(public.gen_random_bytes(32),'hex');
+  v_token:=replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','');
   UPDATE app.b038_repair_pushes p SET state='claimed',attempts=p.attempts+CASE WHEN v_expired THEN 0 ELSE 1 END,retry_after=NULL,reason=NULL,
-   claim_token_hash=encode(public.digest(v_token,'sha256'),'hex'),
+   claim_token_hash=encode(sha256(convert_to(v_token,'UTF8')),'hex'),
    claim_expires_at=clock_timestamp()+make_interval(secs=>p_ttl_seconds)
    WHERE p.notification_id=r.notification_id;
   RETURN QUERY SELECT r.notification_id, r.claim_id, v_token, r.persona, r.recipient_contact_id, r.source_kind,

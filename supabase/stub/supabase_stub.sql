@@ -7,8 +7,18 @@
 -- those for you. This stub is the only extra DDL, and it is not part of the
 -- Supabase migration history.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- Extension placement mirrors hosted Supabase: pgcrypto and uuid-ossp live in
+-- the `extensions` schema, btree_gist and citext in public, and new sessions get
+-- search_path "$user", public, extensions. A schema-qualified public.digest()
+-- therefore fails here exactly as it does on staging (pin 30, 2026-12-20).
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS citext;
+DO $$ BEGIN
+  EXECUTE format('ALTER DATABASE %I SET search_path = "$user", public, extensions', current_database());
+END $$;
+SET search_path = "$user", public, extensions;
 
 CREATE SCHEMA IF NOT EXISTS auth;
 
@@ -77,6 +87,7 @@ DO $$ BEGIN CREATE ROLE authenticated NOLOGIN NOINHERIT; EXCEPTION WHEN duplicat
 DO $$ BEGIN CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
 -- authenticated may read auth tables. service_role gets no table grants.
 -- Portal users are created by app.provision_portal_user (SECURITY DEFINER).
 GRANT SELECT ON auth.users TO authenticated;
