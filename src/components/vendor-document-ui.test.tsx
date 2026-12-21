@@ -52,6 +52,7 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   for (const [before, after] of [
     ['  const brandV3 = await brandV3EnabledForOrg(session.orgId);\n  const detail = await ticketDetail(session, id, brandV3);', '  const detail = await ticketDetail(session, id);'],
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
+    ['async function TicketDetailBody({\n', 'export default async function TicketDetailPage({\n'],
     ['vendor={dispatch?.job?.vendorName??assignedVendorName}', 'vendor={dispatch?.job?.vendorName??ticket.vendor_name??null}'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {
@@ -72,6 +73,9 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     "import { loadProxyAcceptanceContext } from \"@/server/b119-vendor-acceptance\";\nimport { VendorAcceptanceHost } from \"@/components/v3/m/tickets/vendor-acceptance-host\";\n",
     "  // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.\n  const proxyAcceptance = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {\n      console.error(\"b119: proxy acceptance context unavailable\", error instanceof Error ? error.message : \"unknown\");\n      return null;\n    }) : null;\n",
     "        {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}\n          vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}\n",
+    // Spec-Change: brand-3.0 stories MGT-116-AC7 G-LOAD (CoS 2026-12-21): v3-only in-page Suspense skeleton; the body is the original page function, renamed.
+    'import { Suspense } from "react";\nimport { PageSkeleton, Skeleton } from "@/components/v3/kit/skeleton";\n',
+    '\n\n/** MGT-116-AC7 / G-LOAD (CoS 12/21): Brand 3.0 staff stream the ticket body behind the kit skeleton; v2 renders it directly. */\nexport default async function TicketDetailPage(props: Parameters<typeof TicketDetailBody>[0]) {\n  const session = await getSession();\n  if (session.kind !== "staff" || !(await brandV3EnabledForOrg(session.orgId))) return TicketDetailBody(props);\n  return <Suspense fallback={<TicketSkeleton />}><TicketDetailBody {...props} /></Suspense>;\n}\n\nfunction TicketSkeleton() {\n  return <PageSkeleton>\n    <Skeleton delay={false} kind="line" width={60} />\n    <Skeleton delay={false} kind="block" height={80} />\n    <Skeleton delay={false} kind="rows" rows={3} columns={2} />\n  </PageSkeleton>;\n}',
   ]) {
     assert.equal(page.split(addition).length, 2, 'exact reviewed addition occurs once');
     page = page.replace(addition, '');

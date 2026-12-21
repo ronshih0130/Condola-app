@@ -409,7 +409,8 @@ test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading", 
   for (const html of [
     renderToStaticMarkup(React.createElement(tenant.TenantHomeV3, { view: { headline: { kind: "paid", month: "2026-11" }, repairs: [], currency: "TWD", waiting: false }, name: "Tenant", company: "公司", locale: "zh-TW", signing })),
     renderToStaticMarkup(React.createElement(owner.OwnerHomeV3, { name: "Owner", locale: "zh-TW", state: { status: "ready", rows: [] }, signing })),
-  ]) assert.match(html, /<\/h1><section data-testid="synthetic-signing-card">/);
+  // Spec-Change: brand-3.0 B1 shared lead (Branch D, CoS 12/21): the home heading sits in the lead <header>; the card still follows it directly.
+  ]) assert.match(html, /<\/h1>(?:<\/header>)?<section data-testid="synthetic-signing-card">/);
 });
 
 test("TEN-60 S10: each actionable step heading is focusable and step change focuses it", () => {
