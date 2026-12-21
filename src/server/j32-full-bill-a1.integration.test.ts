@@ -53,6 +53,10 @@ async function snapshot<T>(who: Who, org: string, work: () => Promise<T>, role: 
   await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
     await db.query("SET LOCAL statement_timeout='15s'");
+    // Hosted Postgres (staging/prod) runs with jit off and no JIT provider. The Linux CI
+    // cluster (PGDG postgresql-17) has LLVM JIT on, which can spend the whole 15 s budget
+    // compiling the 2000-candidate plan. Match the hosted setting so the bound measures the query.
+    await db.query("SET LOCAL jit = off");
     await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),
       set_config('app.env','live',true)`, [USERS[who], org]);
     await asApiRole(db, role);
@@ -60,18 +64,24 @@ async function snapshot<T>(who: Who, org: string, work: () => Promise<T>, role: 
   } finally { await db.query("ROLLBACK"); }
 }
 
+// The production gateway (NEW) keeps the snapshot's strict 15 s statement budget. The
+// reference oracle (OLD, the pre-batching gateway that plans each candidate one by one) is
+// deliberately slow and gets its own budget on every compare, so a slow CI runner cannot
+// fail the test on the oracle while the production query is fast.
+const REFERENCE_TIMEOUT = "60s";
+
 async function compare(month: string, who: Who = "admin", org = ORG_ID,
-  { planIds, referenceTimeout }: { planIds?: string[]; referenceTimeout?: string } = {}) {
+  { planIds, referenceTimeout = REFERENCE_TIMEOUT }: { planIds?: string[]; referenceTimeout?: string } = {}) {
   return snapshot(who, org, async () => {
     const values = [org, org, "live", h.sessions[who], month];
     const readGateway = async (fn: string) => (await h.db.query<{ result: Preview; bytes: Buffer }>(`
       WITH preview AS MATERIALIZED (SELECT ${fn}(${args}) AS result)
       SELECT result, convert_to(result::text,'UTF8') AS bytes FROM preview`, values)).rows[0];
     const { result, bytes } = await readGateway(NEW);
-    if (referenceTimeout) await h.db.query("SELECT set_config('statement_timeout',$1,true)", [referenceTimeout]);
+    await h.db.query("SELECT set_config('statement_timeout',$1,true)", [referenceTimeout]);
     const expected = await readGateway(OLD);
+    await h.db.query("SET LOCAL statement_timeout='15s'");
     if (planIds) {
-      if (referenceTimeout) await h.db.query("SET LOCAL statement_timeout='15s'");
       assert.equal(result.status, "ready");
       await h.db.query("RESET ROLE");
       const diff = await h.db.query<{ lease_id: string; reason: string | null; copies: number }>(`
@@ -726,7 +736,7 @@ test("A1 applies the 2000-candidate cap before excluding historical leases", asy
   ) INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
     SELECT org_id,$2,id,id,'ended','imported','2030-01-01','2030-12-31','TWD',3000000 FROM units_added`, [ORG_ID, property]);
   // The old gateway invokes the scalar once or more for each candidate, even when the row is omitted.
-  const atCap = await compare(MONTH, "admin", ORG_ID, { referenceTimeout: "60s" });
+  const atCap = await compare(MONTH);
   assert.equal(atCap.status, "ready");
   assert.equal(atCap.rows?.length, (base.rows?.length ?? 0) + 1);
   await fixture({ status: "ended", end: "2032-01-15" });
