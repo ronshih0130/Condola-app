@@ -54,7 +54,7 @@ ROLLBACK;
 
 Historical `partner_agreement` rows may exist. Admission ignores them, older privacy versions and same-version rows with different hashes. A fresh acceptance appends the missing privacy evidence and leaves all prior rows intact. Signup's personal terms and privacy consent is unchanged.
 
-B-027 override changes have a separate `partner_consent_gate`. When enabled, that check still requires an approved agreement and matching historical agreement evidence.
+B-027 override changes have a separate `partner_consent_gate`. When enabled, that check still requires an approved agreement and matching historical agreement evidence. **Keep `partner_consent_gate` OFF** (platform setting and every org flag): /partner-consent no longer records agreement rows, so with it on every override change is refused (42501). It needs a privacy-only migration of `app.b027_require_partner_consent` first. `src/server/partner-consent.test.ts` pins this.
 
 If any condition fails, do not admit the partner. Report which condition failed and which values were seen.
 

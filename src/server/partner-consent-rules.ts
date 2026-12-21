@@ -121,6 +121,9 @@ export function resolvePartnerDocument(
   return { ...entry, sha256: createHash("sha256").update(text, "utf8").digest("hex") };
 }
 
+// Privacy v3.0 only (no partner agreement). B-027's separate DB check
+// app.b027_require_partner_consent still demands an agreement row, so its
+// partner_consent_gate flag must stay OFF until a privacy-only migration.
 export function partnerConsentCovered(
   docs: readonly SelectedPartnerDocument[],
   rows: readonly PartnerEvidence[],

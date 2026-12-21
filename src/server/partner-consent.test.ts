@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -493,4 +493,21 @@ test("AC4 AC5 request evidence and entrypoint wiring preserve permissions and en
   assert.match(form, /partnerConsentReady\(partnerChecked, partnerAuthority\)/);
   assert.match(form, /data\.get\("partnerAuthority"\) !== "on"/);
   assert.ok(form.includes("disabled={!submitReady}"));
+});
+
+test("B-027 partner_consent_gate stays OFF while its DB check still demands a partner agreement", () => {
+  // /partner-consent records privacy rows only. The newest definition of the B-027
+  // DB check still requires a partner_agreement row, so turning on B-027's
+  // partner_consent_gate would refuse every override change (42501). Keep that flag
+  // OFF; change this pin only together with a privacy-only migration of the check.
+  const dir = resolve("supabase/migrations");
+  const defining = readdirSync(dir).filter(name => name.endsWith(".sql")).sort()
+    .filter(name => /FUNCTION\s+app\.b027_require_partner_consent\s*\(/.test(readFileSync(resolve(dir, name), "utf8")));
+  assert.ok(defining.length > 0, "app.b027_require_partner_consent is defined");
+  const latest = readFileSync(resolve(dir, defining.at(-1)!), "utf8");
+  assert.match(latest, /doc_type\s*=\s*'partner_agreement'/,
+    "the B-027 check changed: update docs/privacy/partner-admission-check.md and this pin");
+  const config = JSON.parse(readFileSync(resolve("config/partner-consent-documents.json"), "utf8"));
+  assert.deepEqual(Object.keys(config.documents), ["privacy"],
+    "/partner-consent asks for privacy only, so B-027 partner_consent_gate must stay OFF");
 });
