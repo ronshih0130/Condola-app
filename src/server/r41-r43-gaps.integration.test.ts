@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { setup, staff } from "./b005-s2b-test-fixture";
-import { query, withClient } from "./db";
+import { query, tx, withClient } from "./db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { insertTestAuthSession } from "./test-auth-session";
 import { buildStoredConsent } from "./consent";
 import { brandProperty } from "./b3-property";
 import { propertyDetail } from "./queries";
-import { readMgt172RoomRows, readPropertyLeaseRents } from "./mgt172-room-rows";
+import { PROPERTY_LEASE_RENTS_SQL, readMgt172RoomRows, readPropertyLeaseRents } from "./mgt172-room-rows";
 import { readMgt175List } from "./mgt175-lists";
 import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
 import type { Session } from "./types";
@@ -119,6 +119,40 @@ test("R41/R43 P-6 lease-rent parity and money gate; P-4 current owner on page an
         await governCustomRole(staff, { operation: "revise", roleId: money.roleId, grants: ["props.view"], requestId: randomUUID() } as never);
         assert.ok(snapshot.customRole?.keys?.includes("stmt.view"), "the session still carries the old snapshot");
         assert.deepEqual(await readPropertyLeaseRents(snapshot, p), {}, "R41_LEASE_RENT_MONEY_GATE revoked mid-session");
+
+        // #557 review H1: authority and rents come from one snapshot. Between the reader's in-transaction authority check
+        // and its rent query, another connection revokes stmt.view and raises the rent. The reader returns the amount its
+        // checked authority covered, never the newer one; the next read sees the revocation.
+        const raced = await member("manager");
+        const racedRole = await governCustomRole(staff, { operation: "create", grants: ["props.view", "stmt.view"], requestId: randomUUID() } as never) as { roleId: string };
+        await governCustomRole(staff, { operation: "assign", roleId: racedRole.roleId, memberId: raced.memberId, requestId: randomUUID() } as never);
+        const racedSession = await resolveCustomRoleSession(raced.session);
+        assert.equal((await readPropertyLeaseRents(racedSession, p))[active.id]?.amount, "1000000", "granted before the race");
+        let options: unknown, fired = false;
+        const racing: typeof tx = (userId, fn, scope, opts) => {
+          options = opts;
+          return tx(userId, async (client) => {
+            const run = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+            (client as unknown as { query: unknown }).query = async (...a: unknown[]) => {
+              if (a[0] === PROPERTY_LEASE_RENTS_SQL && !fired) {
+                fired = true;
+                await governCustomRole(staff, { operation: "revise", roleId: racedRole.roleId, grants: ["props.view"], requestId: randomUUID() } as never);
+                await query("UPDATE leases SET rent_amount_minor=rent_amount_minor+1 WHERE org_id=$1 AND target_room_id=$2 AND status='active'", [ORG_ID, active.id]);
+              }
+              return run(...a);
+            };
+            return fn(client);
+          }, scope, opts);
+        };
+        try {
+          const racedRents = await readPropertyLeaseRents(racedSession, p, { transaction: racing });
+          assert.ok(fired, "the race ran between the authority check and the rent query");
+          assert.deepEqual(options, { isolation: "repeatable read", readOnly: true }, "R41_LEASE_RENT_ONE_SNAPSHOT isolation");
+          assert.equal(racedRents[active.id]?.amount, "1000000", "R41_LEASE_RENT_ONE_SNAPSHOT never the newer amount");
+          assert.deepEqual(await readPropertyLeaseRents(racedSession, p), {}, "R41_LEASE_RENT_ONE_SNAPSHOT the next read sees the revocation");
+        } finally {
+          await query("UPDATE leases SET rent_amount_minor=1000000 WHERE org_id=$1 AND target_room_id=$2 AND status='active'", [ORG_ID, active.id]);
+        }
       } finally {
         await query(`UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key='custom_roles'`);
         await query(`UPDATE organizations SET feature_flags=feature_flags - 'custom_roles' WHERE id=$1`, [ORG_ID]);
