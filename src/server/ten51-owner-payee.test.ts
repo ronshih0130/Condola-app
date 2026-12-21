@@ -68,7 +68,7 @@ test("TEN-51-AC5 (CoS 12/21): home names no party and never reads the audited pa
   assert.doesNotMatch(await home(0), /tenant-home-wait/);
 });
 
-test("TEN-51-AC5 (CoS 12/21): confirmed lines and the race notice name the current payee", () => {
+test("TEN-51-AC5 (CoS 12/21): the race notice names the current payee; corrections go through the company", () => {
   const confirmed: PayReport = { id: "c", status: "confirmed", paidOn: "2026-11-05", amountMinor: 1_850_000, currency: "TWD", rejectionReason: null };
   const history = payHistoryLines([{ month: "2026-11", count: 1, countedMinor: 1_850_000, anySubmitted: false, anyConfirmed: true,
     newestStatus: "confirmed", newestAmountMinor: 1_850_000, currency: "TWD", newestRejectedReason: null, reports: [confirmed],
@@ -77,11 +77,11 @@ test("TEN-51-AC5 (CoS 12/21): confirmed lines and the race notice name the curre
     const other = payee === "owner" ? company : "屋主";
     const page = (mode: Partial<TenantPayMode>) => pay(payee, 0, mode, history);
     const line = page({}).match(/data-testid="tenant-report-confirmed-line">([^<]+)</)?.[1];
-    assert.equal(line, `已確認。如需更正，請傳訊息給${party}。`, "history confirmed line must name " + party);
+    assert.equal(line, `已確認。如需更正，請傳訊息給${company}。`, "corrections go through the company (CoS 12/21)");
     const race = page({ edit: "c", errorKey: "errors.reportConfirmed" }).match(/data-testid="tenant-pay-notice">([^<]+)</)?.[1];
     assert.equal(race, `${party}已確認此筆，無法再修改。`);
     const stale = page({ withdraw: "c" }).match(/data-testid="tenant-pay-notice">([^<]+)</)?.[1];
-    assert.equal(stale, `已確認。如需更正，請傳訊息給${party}。`);
-    assert.ok(!(line + race + stale).includes(other));
+    assert.equal(stale, `已確認。如需更正，請傳訊息給${company}。`);
+    assert.ok(!race.includes(other), "the race notice must not name " + other);
   }
 });

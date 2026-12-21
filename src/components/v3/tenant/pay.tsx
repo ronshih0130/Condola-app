@@ -169,8 +169,8 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
   const single = singleOwnPending(view);
-  // TEN-51-AC5 (CoS 12/21): the confirmed-history line names the current payee, like the waiting line.
-  const actions: HistoryActions = { enabled: view.editEnabled === true, company: waitingParty(view, locale, company),
+  // CoS 12/21: a confirmed report is corrected through the company, which relays to an owner-direct payee.
+  const actions: HistoryActions = { enabled: view.editEnabled === true, company,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   return <section className="v3-tenant-pay" data-testid="tenant-pay-v3" data-headline={pay.headline.kind}>
     <h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company))}</h1>
@@ -307,7 +307,7 @@ export function TenantPayState({ view, locale, place, company, brand, owner, mod
     if (own) return <TenantWithdrawV3 view={view} report={own} locale={locale} company={company} errorKey={mode.errorKey} renderId={mode.renderId} action={change.withdraw} />;
     const confirmed = view.history.some(line => line.reports.some(r => r.id === target && r.status === "confirmed"));
     return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand}
-      notice={confirmed ? copy.confirmedLine.replace("{company}", waitingParty(view, locale, company)) : undefined} />;
+      notice={confirmed ? copy.confirmedLine.replace("{company}", company) : undefined} />;
   }
   if ((mode.report || mode.errorKey) && (view.pay.canReport || mode.errorKey)) {
     return <TenantReportV3 screenshots={screenshots} view={view} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={action} />;
