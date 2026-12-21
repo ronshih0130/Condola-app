@@ -14,7 +14,9 @@ test("legal page effective dates are the signup consent versions", () => {
   assert.equal(privacy.match(/^- 生效日期：(.+)$/m)?.[1], PRIVACY_VERSION);
   assert.equal(TERMS_VERSION, "2026-10-22");
   assert.match(PRIVACY_VERSION, /^\d{4}-\d{2}-\d{2}$/);
-  assert.ok(PRIVACY_VERSION > "2026-10-27", "privacy v2.1 must be newer than v2 (2026-10-27)");
+  assert.ok(PRIVACY_VERSION > "2026-10-29", "privacy v3.0 must be newer than v2.1");
+  assert.equal(privacy.match(/^- 版本：(.+)$/m)?.[1], "v3.0");
+  assert.equal(privacy.match(/^- \*\*修訂日期：\*\* (.+)。$/m)?.[1], PRIVACY_VERSION);
 });
 
 test("the signUp payload carries terms_accepted_at and both versions", () => {

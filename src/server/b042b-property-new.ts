@@ -71,8 +71,8 @@ function cleanEmail(email: string) {
 }
 
 /** A replayed submit (same org, user, token and payload) maps to the same ids, so a retry after a lost response
- * finds the rows it already wrote instead of creating a second property or 戶. */
-function derivedId(kind: string, orgId: string, userId: string, token: string, hash: string) {
+ * finds the rows it already wrote instead of creating a second property or 戶. MGT-179 uses it for an added room. */
+export function derivedId(kind: string, orgId: string, userId: string, token: string, hash: string) {
   const hex = createHash("sha256").update(`b042b:${kind}:${orgId}:${userId}:${token}:${hash}`).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${((parseInt(hex[16], 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
@@ -183,6 +183,18 @@ async function makePrimaryOwner(client: Client, orgId: string, propertyId: strin
   );
 }
 
+/** The room record create makes. MGT-80-AC3 / OQ-B042-08: with no 房型 it is stored as 'unspecified' (R41 lists 補房型).
+ * MGT-179-AC4 (「新增房間」) writes through this too, so a room added later is the same kind of record; `id` lets it
+ * replay a submit. */
+export async function insertB042bRoom(client: Client, room: { orgId: string; unitId: string; label: string; roomType: string | null; areaUnit: string; id?: string }) {
+  return one<{ id: string }>(
+    client,
+    `INSERT INTO rooms (id, org_id, unit_id, label, room_type, area_unit)
+     VALUES (COALESCE($1::uuid, gen_random_uuid()),$2,$3,$4,COALESCE($5::room_type,'unspecified'::room_type),$6) RETURNING id::text`,
+    [room.id ?? null, room.orgId, room.unitId, room.label.trim(), room.roomType || null, room.areaUnit],
+  );
+}
+
 export async function createPropertyV3(session: Session, raw: B042bInput): Promise<B042bCreated> {
   session = await guardEffectiveSession(session, "props.edit");
   assertStaff(session, ["admin", "manager"], "props.edit");
@@ -256,13 +268,7 @@ export async function createPropertyV3(session: Session, raw: B042bInput): Promi
     await recordUsage(client, { orgId: session.orgId, dimension: "units", quantity: BigInt(1), occurredAt: new Date(),
       sourceTable: "units", sourceId: unit.id, dedupeKey: usageDedupeKey("units", "units", unit.id) });
     if (rentalMode === "by_room") {
-      for (const room of input.rooms) {
-        // MGT-80-AC3 / OQ-B042-08: 房型 is not asked, so it is stored as 'unspecified' (R41 lists 補房型).
-        await client.query(
-          `INSERT INTO rooms (org_id, unit_id, label, room_type, area_unit) VALUES ($1,$2,$3,'unspecified'::room_type,$4)`,
-          [session.orgId, unit.id, room.trim(), areaUnit],
-        );
-      }
+      for (const room of input.rooms) await insertB042bRoom(client, { orgId: session.orgId, unitId: unit.id, label: room, roomType: null, areaUnit });
     }
     await assertCurrentArchiveCaller(client, session);
     return { propertyId, unitId: unit.id, propertyName, replay: false };

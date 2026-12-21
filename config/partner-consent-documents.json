@@ -1,14 +1,15 @@
 {
   "default_locale": "zh-TW",
+  "privacy_version_provisional": true,
   "documents": {
     "privacy": [
       {
         "locale": "zh-TW",
-        "version": "v2.1",
-        "effective_date": "2026-10-29",
+        "version": "v3.0",
+        "effective_date": "2099-12-31",
         "full_text_url": "/privacy",
         "source": "content/legal/privacy.md",
-        "min_privacy_version": "2026-10-29"
+        "min_privacy_version": "2099-12-31"
       }
     ],
     "partner_agreement": [

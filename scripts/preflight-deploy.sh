@@ -82,6 +82,10 @@ modules=$base/node_modules
 handler=$base/.open-next/server-functions/default/handler.mjs
 worker=$base/.open-next/worker.js
 
+if grep -Eq '"privacy_version_provisional"[[:space:]]*:[[:space:]]*true' "$base/config/partner-consent-documents.json" 2>/dev/null; then
+    printf 'WARNING: Privacy date is provisional. Run node scripts/set-privacy-ship-date.mjs <date> before production.\n'
+fi
+
 if [[ ! -d $wt ]]; then
     fail "worktree directory does not exist: $wt"
 fi

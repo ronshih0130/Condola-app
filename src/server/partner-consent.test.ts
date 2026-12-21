@@ -260,6 +260,30 @@ test("AC6 exact evidence versions and locale fallback; agreement pins match bund
   }
 });
 
+test("PLT-03 Gate A(e) requires the actual v3.0 text after company v2.1 consent", async () => {
+  const entry = partnerDocumentConfig.documents.privacy[0];
+  assert.equal(entry.version, "v3.0");
+  assert.equal(entry.effective_date, PRIVACY_VERSION);
+  assert.equal(entry.min_privacy_version, PRIVACY_VERSION);
+  const text = readFileSync(resolve(entry.source), "utf8");
+  const runtime = partnerTestRuntime(text);
+  const [privacy, agreement] = (await verifiedPartnerDocuments("zh-TW", runtime))!;
+  assert.equal(privacy.version, `v3.0@${PRIVACY_VERSION}`);
+  assert.equal(privacy.sha256, createHash("sha256").update(text).digest("hex"));
+  const old = { doc_type: "privacy", version: "v2.1@2026-10-29" };
+  const evidence = [old, agreement];
+  const db = fake({ evidence });
+  assert.equal((await readPartnerStateOn(db.client, staff(), runtime)).required, true);
+  await recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", runtime);
+  const insert = db.statements.find(({ sql }) => sql.includes("INSERT INTO public.partner_agreement_consents"))!;
+  const [signed] = JSON.parse(String(insert.values[2]));
+  assert.equal(signed.version, privacy.version);
+  assert.equal(signed.sha256, privacy.sha256);
+  assert.match(insert.sql, /WHERE NOT EXISTS/);
+  assert.ok(!db.statements.some(({ sql }) => /UPDATE public\.partner_agreement_consents/.test(sql)));
+  assert.equal((await readPartnerStateOn(fake({ evidence: [...evidence, privacy] }).client, staff(), runtime)).required, false);
+});
+
 test("D privacy minimum/header failures retain an active gate, refuse signing and hide acceptance", async () => {
   const reports: unknown[] = [];
   for (const runtime of [

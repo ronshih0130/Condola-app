@@ -73,6 +73,16 @@ test("baseline and current privacy consent pass without writes", async () => {
   }
 });
 
+test("PLT-06 v2.1 still covers individual staff and portal access without rewriting evidence", async () => {
+  const previous = { ...buildStoredConsent("signup"), privacy_version: "2026-10-29" };
+  const bucket = memoryRepo(previous);
+  for (const variant of ["reconsent", "portal"] as const) {
+    assert.equal(consentGateTarget(previous, variant, "/auth/continue"), null);
+    assert.deepEqual(await passConsentGate("user-1", variant, true, bucket.repo), { ok: true, recorded: false });
+  }
+  assert.deepEqual(bucket.writes, []);
+});
+
 test("invalid or missing privacy consent blocks until a fresh consent is recorded", async () => {
   const current = buildStoredConsent("signup");
   const { privacy_version, ...withoutPrivacy } = current;
