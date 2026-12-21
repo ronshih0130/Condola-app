@@ -129,7 +129,7 @@ test("MGT-116-AC7 / G-LOAD: no route loading boundary; only v3 staff get the in-
   assert.deepEqual(readdirSync("src/app", { recursive: true, encoding: "utf8" }).filter(file => basename(file) === "loading.tsx"), []);
   const page = source("src/app/m/tickets/[id]/page.tsx");
   // v2 and non-staff render the original body directly; only Brand 3.0 staff stream it behind the kit skeleton.
-  assert.match(page, /export default async function TicketDetailPage\(props: Parameters<typeof TicketDetailBody>\[0\]\) \{\s*const session = await getSession\(\);\s*if \(session\.kind !== "staff" \|\| !\(await brandV3EnabledForOrg\(session\.orgId\)\)\) return TicketDetailBody\(props\);\s*return <Suspense fallback=\{<TicketSkeleton \/>\}><TicketDetailBody \{\.\.\.props\} \/><\/Suspense>;\s*\}/);
+  assert.match(page, /export default async function TicketDetailPage\(props: Parameters<typeof TicketDetailBody>\[0\]\) \{\s*await requireCurrentConsent\(undefined, "page"\);\s*const session = await getSession\(\);\s*if \(session\.kind !== "staff" \|\| !\(await brandV3EnabledForOrg\(session\.orgId\)\)\) return TicketDetailBody\(props\);\s*return <Suspense fallback=\{<TicketSkeleton \/>\}><TicketDetailBody \{\.\.\.props\} \/><\/Suspense>;\s*\}/);
   assert.equal((page.match(/<Suspense\b/g) ?? []).length, 1, "one boundary, v3 staff branch only");
   assert.match(page, /^async function TicketDetailBody\(\{$/m, "the original page body, renamed");
   assert.match(page, /function TicketSkeleton\(\) \{\s*return <PageSkeleton>\s*<Skeleton delay=\{false\} kind="line" width=\{60\} \/>\s*<Skeleton delay=\{false\} kind="block" height=\{80\} \/>\s*<Skeleton delay=\{false\} kind="rows" rows=\{3\} columns=\{2\} \/>\s*<\/PageSkeleton>;\s*\}/);

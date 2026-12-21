@@ -252,6 +252,7 @@ async function TicketDetailBody({
 
 /** MGT-116-AC7 / G-LOAD (CoS 12/21): Brand 3.0 staff stream the ticket body behind the kit skeleton; v2 renders it directly. */
 export default async function TicketDetailPage(props: Parameters<typeof TicketDetailBody>[0]) {
+  await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   if (session.kind !== "staff" || !(await brandV3EnabledForOrg(session.orgId))) return TicketDetailBody(props);
   return <Suspense fallback={<TicketSkeleton />}><TicketDetailBody {...props} /></Suspense>;

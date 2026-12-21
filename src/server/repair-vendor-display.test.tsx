@@ -28,9 +28,8 @@ const session: Session = {
 const stale = "Stale Vendor Text";
 const omit = () => null;
 
-async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
-  let dispatchReads = 0;
-  const mocks: Record<string, unknown> = {
+function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispatch: () => void): Record<string, unknown> {
+  return {
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "next/headers": { headers: async () => new Headers() },
     "next/navigation": { notFound: () => assert.fail("ticket should exist") },
@@ -52,7 +51,7 @@ async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
     "@/server/sandbox-data": sampleName,
     "@/server/session": { getSession: async () => session },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => brandV3 },
-    "@/server/vendor-repair": { loadVendorDispatch: async () => { dispatchReads++; return null; } },
+    "@/server/vendor-repair": { loadVendorDispatch: async () => { onDispatch(); return null; } },
     "@/server/upload-recovery": { ticketPhotoRecovery: async () => null },
     "@/server/b3-ticket-relay": { loadTicketRelay: async () => ({ state: "unavailable" }) },
     "@/server/b097-vendor-close": { loadStaffReopenOffer: async () => null },
@@ -73,13 +72,21 @@ async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
     "@/components/v3/m/tickets/vendor-acceptance-host": { VendorAcceptanceHost: omit },
     "@/components/v3/kit/skeleton": requireHere("../components/v3/kit/skeleton"),
   };
+}
+
+function loadPage(mocks: Record<string, unknown>) {
   const exports = {} as { default: typeof import("../app/m/tickets/[id]/page").default };
   new Function("require", "exports", compiled)((name: string) => {
     if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     assert.ok(name in mocks, `Missing mock for ${name}`);
     return mocks[name];
   }, exports);
-  const page: ReactElement = await exports.default({
+  return exports.default;
+}
+
+async function renderPage(brandV3: boolean, assignedVendorName: string | null) {
+  let dispatchReads = 0;
+  const page: ReactElement = await loadPage(pageMocks(brandV3, assignedVendorName, () => { dispatchReads++; }))({
     params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}),
   });
   assert.equal(page.type === Suspense, brandV3);
@@ -231,5 +238,20 @@ test("room and whole-unit repair histories show the assigned contact or dash onl
       assert.ok(html.includes(`>${v3 ? assigned ?? "—" : stale} · NT$100</div>`));
       if (v3) assert.doesNotMatch(html, /Stale Vendor Text/);
     }
+  }
+});
+
+test("MGT-116-AC7 consent: without current consent the ticket page streams no shell, skeleton or data", async () => {
+  for (const brandV3 of [true, false]) {
+    const reads: string[] = [];
+    const mocks = pageMocks(brandV3, null, () => reads.push("dispatch"));
+    const denied = new Error("NEXT_REDIRECT consent");
+    mocks["@/server/consent-gate"] = { requireCurrentConsent: async (_scope: unknown, kind: string) => { reads.push(`consent:${kind}`); throw denied; } };
+    mocks["@/server/session"] = { getSession: async () => { reads.push("session"); return session; } };
+    mocks["@/server/brand-v3"] = { brandV3EnabledForOrg: async () => { reads.push("brand"); return brandV3; } };
+    mocks["@/server/queries"] = { ticketDetail: async () => { reads.push("ticket"); return null; } };
+    await assert.rejects(loadPage(mocks)({ params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}) }), denied);
+    // The guard dominates the wrapper: nothing is read and no Suspense element is returned before it.
+    assert.deepEqual(reads, ["consent:page"], `brandV3=${brandV3}`);
   }
 });
