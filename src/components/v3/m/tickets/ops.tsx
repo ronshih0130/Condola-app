@@ -10,7 +10,7 @@ import type { RepairListResult, RepairPanel, RepairRow } from "../../../../serve
 import type { ProgressTarget } from "../../../../server/b057-repair-rules";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { EmptyIllustration } from "../../../empty-illustration";
-import { CopyLinkButton, DispatchHandlerSwitch, OpsDrawer } from "../ops-drawer";
+import { DispatchLink, DispatchHandlerSwitch, OpsDrawer } from "../ops-drawer";
 
 // B-057 S2 (MGT-116-AC1…AC8, MGT-112-AC1…AC8; Round 10 batch 4 Q58–Q60, Q62). Server-rendered list; the drawers are
 // URL state (?panel=…&ticket=…) so closing keeps the list place; every write is a form post to b057-actions.
@@ -175,8 +175,7 @@ export function DispatchedDrawer({ locale, closeHref, dispatched, noteRetry = nu
       closeHref={closeHref} label={c.close} />
     {dispatched ? <>
       <p>{c.linkHint}</p>
-      <input className="v3-ops-link" type="text" readOnly value={dispatched.link} aria-label={c.copyLink} />
-      <div className="v3-ops-drawer-foot"><CopyLinkButton link={dispatched.link} label={c.copyLink} copied={c.copied} /></div>
+      <DispatchLink link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} />
     </> : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p></div>}
     {noteRetry && <form action={noteRetry.action} className="v3-ops-form" data-testid="ops-note-retry">
       <input type="hidden" name="ticketId" value={noteRetry.ticketId} />

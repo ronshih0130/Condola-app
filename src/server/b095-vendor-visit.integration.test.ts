@@ -10,6 +10,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+import { loadVendorJob } from "./vendor-repair";
 import {
   loadStaffVisit, loadVendorVisit, proposeVendorVisit, recordStaffPhone, recordVendorPhone, VENDOR_VISIT_EXTENDED_KEYS,
 } from "./b095-vendor-visit";
@@ -278,6 +279,59 @@ test("VEN-27-AC2 / TEN-56-AC3: 送出時間 writes one vendor_proposed row the t
   const v = (await loadVendorVisit(f.token))!;
   assert.deepEqual([v.state, v.phoneAgreed], ["agreed", false]);
   assert.deepEqual(await outbound(), out, "R10: nothing outbound");
+});
+
+test("VEN-01 / VEN-15-AC1: location and agreed start belong only to the active shared job", async () => {
+  const mine = await fixture(), sibling = await fixture({ choice: null, estimate: false });
+  const foreign = await fixture({ org: ORG2_ID }), expiring = await fixture();
+  // The enhanced job reader also requires the original dispatch secret in the disposable clone.
+  for (const f of [mine, sibling, foreign, expiring]) {
+    await db.query("INSERT INTO public.repair_vendor_secrets(job_id,token) VALUES($1,$2)", [f.job, f.token]);
+    await db.query("UPDATE public.repair_vendor_jobs SET contact_window=$2 WHERE id=$1", [f.job, f === mine ? "Window A" : "Window B"]);
+  }
+  const other = (await db.query(`SELECT property_id,id FROM public.units WHERE org_id=$1 AND property_id<>$2 ORDER BY id LIMIT 1`,
+    [ORG_ID, lease.property])).rows[0];
+  await db.query(`UPDATE public.maintenance_tickets SET property_id=$2,unit_id=$3,room_id=NULL,lease_id=NULL WHERE id=$1`,
+    [sibling.ticket, other.property_id, other.id]);
+  recorded(await vendorPhone(mine, T1));
+  recorded(await vendorPhone(expiring, T2));
+  const second = await loadVendorVisit(expiring.token);
+  assert.ok(second?.state === "agreed" && second.start && (await loadVendorJob(expiring.token))?.address);
+  assert.equal(new Date(second.start).toISOString(), T2);
+  const job = await loadVendorJob(mine.token), visit = await loadVendorVisit(mine.token);
+  assert.ok(job?.vendorLink?.sharingApproved && visit?.state === "agreed" && visit.start);
+  const place = (await db.query(`SELECT p.address_display, u.label AS unit, r.label AS room FROM public.properties p
+    LEFT JOIN public.units u ON u.org_id=p.org_id AND u.property_id=p.id AND u.id=$3
+    LEFT JOIN public.rooms r ON r.org_id=p.org_id AND r.unit_id=u.id AND r.id=$4
+    WHERE p.org_id=$1 AND p.id=$2`, [ORG_ID, lease.property, lease.unit, lease.room])).rows[0];
+  assert.equal(job.address, [place.address_display, place.unit, place.room].filter(Boolean).join(" "));
+  assert.equal(job.window, "Window A");
+  assert.equal(new Date(visit.start).toISOString(), T1);
+  assert.deepEqual(Object.keys(job).sort(), ["address", "currency", "description", "donePhotos", "expiresAt",
+    "issuePhotos", "place", "reported", "status", "title", "vendorLink", "window"]);
+  assert.deepEqual(job.vendorLink, { capability: "write", sharingApproved: true, typeFields: [] });
+  const payload = JSON.stringify([job, visit]);
+  assert.ok(!payload.includes(lease.name) && !payload.includes(lease.phone));
+
+  const gates = ["vendor_link", "vendor_job_v3", "tenant_visit", "repair_approvals"];
+  try {
+    for (const key of gates) await setPlatform(key, { enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] });
+    for (const f of [sibling, foreign]) {
+      const own = await loadVendorJob(f.token), ownVisit = await loadVendorVisit(f.token);
+      assert.ok(own?.vendorLink?.sharingApproved && own.address && ownVisit);
+      assert.notEqual(own.address, job.address);
+      assert.equal(own.window, "Window B");
+      assert.equal(ownVisit.start, null);
+      assert.ok(!JSON.stringify([own, ownVisit]).includes(job.address));
+    }
+  } finally {
+    for (const key of gates) await setPlatform(key, ON);
+  }
+  for (const [f, change] of [[mine, "revoked_at=clock_timestamp()"], [expiring, "expires_at=clock_timestamp()-interval '1 second'"]] as const) {
+    await db.query(`UPDATE public.repair_vendor_jobs SET ${change} WHERE id=$1`, [f.job]);
+    assert.equal(await loadVendorJob(f.token), null);
+    assert.equal(await loadVendorVisit(f.token), null);
+  }
 });
 
 test("B118 inside current tenant slot agrees once without a fabricated tenant acceptance",async()=>{

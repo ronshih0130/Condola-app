@@ -228,14 +228,19 @@ import { estimateDay } from "@/lib/b066-estimate";
           assert.equal(text.split(before).length, 2, "exact reviewed VEN-01 edit occurs once");
           return text.replace(before, after);
         };
-        let out = once(source, `    // VEN-01 / J5.2: the admitted link's description is the manager-approved work text.
+        // VEN-01 / J5.3: dispatch details moved from the shell to the active case only.
+        let out = once(source, 'import { ErrorBanner, statusKey } from "@/components/ui";\n', 'import { ErrorBanner } from "@/components/ui";\n');
+        out = once(out, `      dispatch={job.vendorLink?.capability === "write" && (stage === "accept" || stage === "open" || stage === "owner_wait")
+        ? { address: job.address, contactWindow: job.window, status: t(statusKey(tokenBrand.status)) } : undefined}
+`, "");
+        out = once(out, `    // VEN-01 / J5.2: the admitted link's description is the manager-approved work text.
     const heading = tokenBrand.property || t("i_vendor_page_title");
 `, `    const heading = [tokenBrand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");
 `);
         out = once(out, `    const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description}
 `, `    const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading}
 `);
-        out = once(out, `      loginEntry={caseMatch} title="" address={job.address} window={job.window} status=""
+        out = once(out, `      loginEntry={caseMatch} title="" address="" window="" status=""
 `, `      loginEntry={caseMatch} title={job.title} address={job.address} window={job.window} status=""
 `);
         assert.equal(out.includes("sharedDescription"), false, "no other sharedDescription on the page");

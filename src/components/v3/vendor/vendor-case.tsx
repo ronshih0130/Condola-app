@@ -1,12 +1,13 @@
 "use client";
 
 import type { VendorVisit } from "../../../server/b095-vendor-visit";
-import { visitDisplay } from "../../../lib/b095-visit-time";
+import { visitDisplay, visitSelection } from "../../../lib/b095-visit-time";
 import { vendorVisitCopy as visitCopy } from "../../../i18n/lanes/brand-v3-vendor-visit";
 
 import React, { useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
+import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import type { VendorCase, VendorCaseStage } from "../../../server/b105-vendor-case";
 import { createDecisionController } from "./vendor-case-controller";
 import { CaseShareEntry } from "./case-share-entry";
@@ -32,6 +33,8 @@ export type VendorCaseViewProps = {
   heading: string;
   /** VEN-01: approved shared work description from the admitted vendor link. */
   sharedDescription?: string;
+  /** VEN-01: only the active, shared job. Contact hours are not an appointment. */
+  dispatch?: { address: string; contactWindow: string; status: string };
   company: string;
   /** unavailable: the case read failed (GS-02 read error in place). */
   stage: VendorCaseStage | "unavailable";
@@ -103,6 +106,10 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const visit = !reopened && props.stage === "open" && !noPrimary && props.visit?.choice === "home" && props.visit.blocker === null
     && estimate?.kind !== "fill" && estimate?.kind !== "returned" ? props.visit : null;
   const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
+  const dispatch = props.stage === "closed" ? undefined : props.dispatch;
+  const labels = vendorTokenCopy(props.locale);
+  const arrival = visit?.state === "agreed" && !props.visitUnavailable
+    ? visitSelection(visit.start, visit.timezone) : null;
   const visitLead = visit?.state === "question" && when ? visitCopy.waiting.replace("{when}",when)
     : visit?.state === "waiting" ? visitCopy.changed.replace("{slots}",visit.slots.map(slot=>visitCopy.slot[slot]).join("、"))
     : visit?.state === "agreed" && when ? visitCopy.agreed.replace("{when}",when) : null;
@@ -144,8 +151,15 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
-      {badge || props.sharedDescription ? <dl>
-        {badge ? <div><dt>{copy.status}</dt><dd><span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span></dd></div> : null}
+      {badge || dispatch || props.sharedDescription ? <dl>
+        {badge || dispatch ? <div><dt>{copy.status}</dt><dd>{badge
+          ? <span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span>
+          : dispatch?.status}</dd></div> : null}
+        {dispatch ? <>
+          <div><dt>{labels.address}</dt><dd>{dispatch.address || "—"}</dd></div>
+          <div><dt>{labels.appointment}</dt><dd>{arrival ? `${arrival.day} ${arrival.time}` : "—"}</dd></div>
+          {dispatch.contactWindow ? <div><dt>{labels.contactWindow}</dt><dd>{dispatch.contactWindow}</dd></div> : null}
+        </> : null}
         {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
       </dl> : null}
       {props.stage === "accept" || proxy ? <CaseDecision {...props} /> : null}
@@ -167,7 +181,6 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {visit?.state==="question"&&when?<dl><div><dt>{visitCopy.sentTime}</dt><dd>{when}</dd></div>
         {visit.proposalReason?<div><dt>{visitCopy.reason}</dt><dd>{visit.proposalReason}</dd></div>:null}</dl>:null}
       {visit?.state==="waiting"&&visit.priorStart?<dl><div><dt>{visitCopy.sentTime}</dt><dd><s>{visitDisplay(visit.priorStart,visit.timezone)}</s></dd></div></dl>:null}
-      {visit?.state === "agreed" && when ? <dl><div><dt>{visitCopy.arrival}</dt><dd>{when}</dd></div></dl> : null}
       {(reopened && props.stage === "open" && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
