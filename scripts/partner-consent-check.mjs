@@ -26,6 +26,9 @@ export function checkPartnerDocuments(root = process.cwd()) {
     const entries = config.documents?.privacy;
     if (!Array.isArray(entries) || !entries.length || Object.keys(config.documents).length !== 1
         || !entries.some((entry) => entry.locale === config.default_locale)) throw new Error("privacy: entries/fallback");
+    // Partner consent is per company, but evidence is matched to the served locale. A second
+    // privacy locale would re-gate staff of companies that consented in the other one.
+    if (entries.length !== 1) throw new Error("privacy: exactly one locale (consent is matched to the served locale)");
     const locales = new Set();
     for (const entry of entries) {
       try {

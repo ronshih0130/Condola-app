@@ -422,6 +422,14 @@ test("PLT-03 check script rejects minimum, date and privacy version mismatches",
     result = run();
     assert.equal(result.status, 1);
     assert.match(result.stderr, /privacy\/zh-TW: 版本 header must equal v3\.0/);
+    write(runtime.config.documents.privacy[0].source, await runtime.text(runtime.config.documents.privacy[0]));
+    assert.equal(run().status, 0);
+    const twoLocales = structuredClone(runtime.config);
+    twoLocales.documents.privacy.push({ ...twoLocales.documents.privacy[0], locale: "en" });
+    write("config/partner-consent-documents.json", JSON.stringify(twoLocales));
+    result = run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /privacy: exactly one locale/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
