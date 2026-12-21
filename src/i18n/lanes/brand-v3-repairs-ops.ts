@@ -34,7 +34,7 @@ const copy = {
     window: "Contact hours", note: "Note", optional: "Optional", confirmDispatch: "Confirm dispatch", close: "Close",
     current: "Current handler", reassignHint: "A single maintenance request can still be reassigned", progressLabel: "Progress", saveProgress: "Save progress",
     dispatchedTitle: "Sent to {廠商}", linkHint: "The system does not send the link for you. Share or copy it and send it to the vendor yourself.",
-    shareLink: "Share link", copyLink: "Copy link", copied: "Link copied", copyFailed: "The link could not be copied. Copy the selected text manually.",
+    shareLink: "Share", copyLink: "Copy link", copied: "Link copied", copyFailed: "The link could not be copied. Copy the selected text manually.",
     failed: "Could not load data", retry: "Try again", loading: "Loading", saveFailed: "That didn't save. Please try again.",
     // No new English translation approved; retain the existing English empty-state copy.
     maintenanceEmptyTitle: en.es_TIX_title, maintenanceEmptyReason: en.es_TIX_reason,

@@ -43,3 +43,13 @@ test("VEN-15-AC5: no dispatch rows on inactive or unavailable cases", () => {
     assert.doesNotMatch(card({ stage, visit }), /Test site|Weekdays|00:30|約定到場/);
   }
 });
+
+test("J5.3 review LOW: an agreed arrival stays shown in owner_wait and while an estimate is filled or returned", () => {
+  for (const overrides of [{ stage: "owner_wait" as const }, { stage: "open" as const, estimate: { kind: "fill" } },
+    { stage: "open" as const, estimate: { kind: "returned" } }, { stage: "open" as const, relay: "dispatch" }]) {
+    const html = card({ visit, ...overrides } as Partial<VendorCaseViewProps>);
+    assert.ok(html.includes("<dt>約定到場</dt><dd>2026-12-22 00:30</dd>"), "arrival hidden: " + JSON.stringify(overrides));
+  }
+  assert.match(card({ stage: "owner_wait", visit, visitUnavailable: true }), /<dt>約定到場<\/dt><dd>—<\/dd>/);
+  assert.match(card({ stage: "owner_wait", visit: { ...visit, blocker: "no_version" as const } }), /<dt>約定到場<\/dt><dd>—<\/dd>/);
+});
