@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231232000_o_phone_current_owner.sql": {
+    addOnly: false,
+    reason: "O_PHONE_CURRENT_OWNER replaces app.owner_lease_tenants() to restrict owner lease and phone access to current ownership while preserving member access and grants.",
+  },
   "supabase/migrations/20261231225000_pgcrypto_core_hash.sql": {
     addOnly: false,
     reason: "Pin-30 stop 2026-12-20: Supabase keeps pgcrypto in `extensions`, so nine plpgsql bodies calling public.digest/public.gen_random_bytes raise 42883 when run. Replaces only those calls with core sha256(convert_to(...,'UTF8')) and a gen_random_uuid() token, md5-pinned preflight per body; owner, ACL and config unchanged. No backfill or flag change.",
