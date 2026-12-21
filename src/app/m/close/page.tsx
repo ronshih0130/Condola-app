@@ -2,7 +2,7 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader } from "@/components/ui";
-import { MonthCloseChecklist } from "@/components/v3/m/month-close";
+import { CloseMonthSwitch, MonthCloseChecklist } from "@/components/v3/m/month-close";
 import { monthCloseReadiness } from "@/server/b3-month-close";
 import { can } from "@/server/perms";
 import { actionCloseMonth } from "@/server/auth-actions";
@@ -33,6 +33,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
     ),
     requireOrgScope(session),
   );
+  const monthSwitch = <CloseMonthSwitch month={month} today={taipeiToday().slice(0, 7)} title={t("i_nav_close")} locale={session.locale} />;
   const periodPicker = <form method="get"><label>{copy.period} <input type="month" name="month" defaultValue={month} /></label> <button className="btn" type="submit">{copy.select}</button></form>;
   return (
     <>
@@ -42,7 +43,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
       ) : <PageHeader title={t("i_nav_close")} />}
       <ErrorBanner t={t} error={params.error} />
       {!checks && params.saved === "1" ? <div className="alert ok">{t("i_month_closed")}</div> : null}
-      {checks && periodPicker}
+      {checks && monthSwitch}
       {utility ? <section className="card pad" data-testid="utility-reconciliation">
         <h2>{copy.utility}</h2>{!checks && periodPicker}
         <p className="small">{copy.billCaveat}</p>

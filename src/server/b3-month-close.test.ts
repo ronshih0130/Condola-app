@@ -233,3 +233,17 @@ test("R1-CLOSE buttons use the Brand 3.0 navy primary and kit outline, never the
   assert.match(css, /border: 1\.5px solid var\(--c-border-strong\);/);
   assert.match(css, /\.v3-close \.btn:disabled \{ opacity: \.55;/);
 });
+
+test("R1-CLOSE month switch is the 收款 「‹ {月} ›」 control: no native month input, arrows only for existing months", async () => {
+  const { CloseMonthSwitch } = await import("../components/v3/m/month-close");
+  const html = (month: string, today: string) => renderToStaticMarkup(createElement(CloseMonthSwitch, { month, today, title: "月結", locale: "zh-TW" }));
+  const mid = html("2026-11", "2026-12");
+  assert.doesNotMatch(mid, /type="month"/);
+  assert.match(mid, /<span>11 月<\/span>/);
+  assert.match(mid, /href="\/m\/close\?month=2026-10"[^>]*>‹<\/a>/);
+  assert.match(mid, /href="\/m\/close\?month=2026-12"[^>]*>›<\/a>/);
+  const current = html("2026-12", "2026-12");
+  assert.doesNotMatch(current, /month=2027-01/, "no › into a month that has not started");
+  assert.match(current, /<span class="v3-close-month-gap" aria-hidden="true"><\/span><\/nav>/, "the hidden side keeps its place");
+  assert.match(html("2027-01", "2026-12"), /<span>1 月<\/span>/, "a typed future ?month= still renders its label");
+});

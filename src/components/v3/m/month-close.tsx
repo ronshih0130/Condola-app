@@ -5,6 +5,7 @@ import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
+import { adjacentMoneyMonth } from "@/server/money-page";
 import { statementSignedMoney } from "@/server/statement-format";
 
 // The statement formatter rounds TWD to whole dollars. Show any fractional
@@ -79,4 +80,22 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
     </ul>
     <div className="close-note"><label htmlFor="close-note">{t("i_note")}<span>{copy.optional}</span></label><input id="close-note" name="note" /></div>
   </form>;
+}
+
+/** Brand 3.0 title row: the same 「‹ {月} ›」 switch as 收款 (Design/CoS 12/21), replacing the native month input.
+ * An arrow shows only when that month exists: next is offered up to the current month (a typed later ?month= still
+ * opens and reads 尚未開始); the hidden side keeps its 44px place so the label never shifts. */
+export function CloseMonthSwitch({ month, today, title, locale }: { month: string; today: string; title: string; locale: Locale }) {
+  const prev = month !== "0001-01" ? adjacentMoneyMonth(month, -1) : null;
+  const after = adjacentMoneyMonth(month, 1);
+  const next = after <= today ? after : null;
+  const href = (m: string) => `/m/close?month=${m}`;
+  const gap = <span className="v3-close-month-gap" aria-hidden="true" />;
+  return <div className="v3-close-title"><span>{title}</span>
+    <nav className="v3-close-month" aria-label={month}>
+      {prev ? <Link href={href(prev)} aria-label={prev}>‹</Link> : gap}
+      <span>{translate(moneyPageCopy(locale), "month", { month: locale === "en" ? month : Number(month.slice(5)) })}</span>
+      {next ? <Link href={href(next)} aria-label={next}>›</Link> : gap}
+    </nav>
+  </div>;
 }
