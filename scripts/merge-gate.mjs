@@ -74,7 +74,9 @@ export function decide(jobs, { workflowChanged = false, ciChanged = false } = {}
 }
 
 class EvidenceError extends Error {}
-class ApiError extends Error {}
+class ApiError extends Error {
+  name = 'ApiError';
+}
 
 // Keep requests on the repository API. Never follow a link supplied by a run.
 async function list(request, path, field, params = {}) {
@@ -166,6 +168,7 @@ export function reconcile(input) {
 
 // Completion events reconcile either lane. Only an active matrix needs polling
 // between events, including while a green Mac status is already posted.
+// An API error must fail the workflow run without posting a replacement status.
 export async function watch({ eventName, event, repo, runId, request: api }, wait, now = Date.now) {
   const run = eventName === 'workflow_run'
     ? { ...event.workflow_run, path: event.workflow_run?.path ?? event.workflow?.path } : undefined;
@@ -190,7 +193,7 @@ export async function watch({ eventName, event, repo, runId, request: api }, wai
     } catch (error) {
       // Keep response bodies, URLs and exception text out of the job log.
       const status = Number.isInteger(error?.status) ? ' HTTP ' + error.status : '';
-      throw new ApiError('Merge gate API ' + (body ? 'write' : 'read') + ' failed' + status);
+      throw new ApiError(`Merge gate API ${body ? 'write' : 'read'} failed for ${sha}${status}`);
     }
   }
   const post = result => request(`/statuses/${sha}`, {
@@ -225,10 +228,6 @@ export async function watch({ eventName, event, repo, runId, request: api }, wai
   } catch (error) {
     // Contradictory evidence must still fail closed. Transport errors carry no
     // verdict and must never replace an existing status with a failure.
-    if (error instanceof ApiError) {
-      console.warn(error.message + ', deferring to the next event');
-      return;
-    }
     if (error instanceof EvidenceError) {
       await post({ state: 'failure', description: 'Inconsistent CI evidence, re-run Merge gate workflow' });
     }
@@ -256,4 +255,12 @@ async function main() {
   await watch({ eventName, event, repo, runId, request }, ms => new Promise(resolve => setTimeout(resolve, ms)));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await main();
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    console.error(`${error.name}: ${error.message}`);
+    process.exitCode = 1;
+  }
+}

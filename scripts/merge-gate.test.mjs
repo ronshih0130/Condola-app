@@ -1,7 +1,9 @@
 // Dec 13 Linux lane decision. All GitHub reads and status writes are in memory.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse, parseDocument } from 'yaml';
 import { decide, reconcile, watch } from './merge-gate.mjs';
 
@@ -401,7 +403,34 @@ test('incomplete PR diff, missing triggering run or inconsistent job data fails 
   }
 });
 
-test('API errors and rate limits leave the gate untouched and stop the watch', async () => {
+test('CLI exits red on an API error with one safe line for the PR head and no status write', () => {
+  // Supply the event and API in memory before the CLI imports its dependencies.
+  const setup = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => path === 'event.json' ? process.env.EVENT : read(path, ...args);
+    syncBuiltinESMExports();
+    globalThis.fetch = async (url, options) => {
+      console.log(options.method);
+      throw Object.assign(new Error(url + '\\n' + options.headers.Authorization), { status: 429 });
+    };
+  `;
+  const script = fileURLToPath(new URL('./merge-gate.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(setup), script], {
+    encoding: 'utf8',
+    env: {
+      GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: 'event.json',
+      EVENT: JSON.stringify({ pull_request: pr }), GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'unused',
+    },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, 'GET\n');
+  assert.equal(result.stderr, `ApiError: Merge gate API read failed for ${sha} HTTP 429\n`);
+});
+
+test('API errors and rate limits leave the gate untouched and reject the watch', async () => {
   for (const status of [403, 429, 503, undefined]) {
     const writes = [];
     let reads = 0;
@@ -410,9 +439,9 @@ test('API errors and rate limits leave the gate untouched and stop the watch', a
       reads++;
       throw Object.assign(new Error('read unavailable'), { status });
     };
-    await watch({
+    await assert.rejects(watch({
       eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99', request,
-    }, () => assert.fail('must stop on API error'));
+    }, () => assert.fail('must stop on API error')), { name: 'ApiError' });
     assert.equal(reads, 1);
     assert.deepEqual(writes, []);
   }
@@ -421,13 +450,13 @@ test('API errors and rate limits leave the gate untouched and stop the watch', a
 test('a failed status write never triggers a replacement failure', async () => {
   const f = fixture();
   const writes = [];
-  await reconcile({ eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99',
+  await assert.rejects(reconcile({ eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99',
     request(path, body) {
       if (!body) return f.request(path);
       writes.push(body.state);
       throw new Error('write unavailable');
     },
-  });
+  }), { name: 'ApiError' });
   assert.deepEqual(writes, ['success']);
 });
 
@@ -552,10 +581,10 @@ test('a mid-watch rate limit leaves the last successful status alone', async () 
     10: [row(macGreen)], 20: [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })],
   } });
   let waits = 0;
-  await watch({ eventName: 'workflow_run', event, repo, runId: '99', request(path, body) {
+  await assert.rejects(watch({ eventName: 'workflow_run', event, repo, runId: '99', request(path, body) {
     if (waits && !body) throw Object.assign(new Error('rate limit'), { status: 403 });
     return f.request(path, body);
-  } }, () => assert.equal(++waits, 1));
+  } }, () => assert.equal(++waits, 1)), { name: 'ApiError' });
   assert.equal(waits, 1);
   assert.deepEqual(f.posts.map(p => p.state), ['success']);
 });
