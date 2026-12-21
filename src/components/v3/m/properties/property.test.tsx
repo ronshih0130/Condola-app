@@ -159,7 +159,7 @@ function sections(html:string) {
 function textParts(html:string) {
   return html.split(/<[^>]*>/).map(text=>text.replace(/\s+/g," ").trim()).filter(Boolean);
 }
-// Spec-Change: MGT-173 — room_invite OFF restores the complete pre-MGT-173 parity assertions.
+// Spec-Change: MGT-173 — an absent room projection (archived; before R41 also room_invite OFF) restores the complete pre-MGT-173 parity assertions.
 test("v3 replaces archive entries while preserving real audit, forms and section inventory for every role",async()=>{
   for(const locale of ["zh-TW","en"] as const)for(const role of ["admin","manager","accountant"] as const)for(const archived of [false,true]){
     const s={...session,role,locale};
@@ -404,6 +404,8 @@ test("MGT-173 AC1: rent date stays paired with the first bill status",async()=>{
     "./property-occupancy":{propertyTargetsSql:()=>"",propertyLeaseStatusSql:()=>""},
     "./perms":{can},"./room-invite":{roomInviteEnabledForOrg:async()=>true},
     "./org-country":{},"./b3-lease-panel":{},
+    // R41: the B-040 fallback reader is manager-only; accountant never reaches it.
+    "./b040-staff-ui":{staffInviteVisible:async()=>{throw new Error("not for accountant")}},
     "./queries":{rentRoll:async()=>["a","b"].map(id=>({property_id:"p",space_id:id,lease_id:"lease-"+id,rent:1000,currency:"TWD"}))},
     "./b3-money-month":{},
     // MGT-174: tenant-page readiness is read only for managers; accountant never reaches it.

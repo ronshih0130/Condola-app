@@ -16,6 +16,8 @@ import { RoomInvitePanel } from "./room-invite-panel";
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
+  /** R41: the existing B-040 invite link, only while room_invite_v1 is OFF and unit_line_invite is ON. */
+  b040InviteHref?: string;
   rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
 };
 export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string };
@@ -37,6 +39,8 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
       const {status,canonical}=mgt172RoomStatus(row,locale);
       const bill=row.rent?.status;
       const tone=bill==="paid"?"ok":bill==="reported"?"warn":bill==="overdue"?"danger":"info";
+      // R41: room_invite_v1 OFF only. Leased rows keep their tenant entry and add the B-040 link after it.
+      const b040=(className?:string)=>row.b040InviteHref ? <a className={className} href={row.b040InviteHref} data-testid="mgt172-b040-invite" aria-label={`${row.place} ${p.invite}`}>{p.invite}</a> : null;
       return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id !== groups[data.rows[index-1]?.id]?.id && <p className="v3-property-group">{groups[row.id].label}</p>}<div className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>
         <strong data-testid="mgt172-room-label">{roomHref?.[row.id] ? <Link href={roomHref[row.id]} data-testid="mgt178-room-link">{row.label}</Link> : row.label}</strong>
         <div className="mgt172-room-state" data-testid="mgt172-room-status">
@@ -55,7 +59,9 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
           <div className="mgt172-room-place" data-testid="mgt172-tenant-place">
             {row.tenantHref ? <Link href={row.tenantHref} data-testid="mgt172-tenant-link">{t("s_74f19b0")}</Link>
               : row.invite?.state === "pending" || row.leaseStatus ? <span>{t("s_74f19b0")}</span>
-              : row.inviteAvailable ? <RoomInvitePanel targetId={row.id} place={row.place} locale={locale} callingCode={row.callingCode} onQueued={maskedEmail => setToast({id: Date.now(), text: c.inviteSent.replace("{email}", maskedEmail)})}/> : <span>—</span>}
+              : row.inviteAvailable ? <RoomInvitePanel targetId={row.id} place={row.place} locale={locale} callingCode={row.callingCode} onQueued={maskedEmail => setToast({id: Date.now(), text: c.inviteSent.replace("{email}", maskedEmail)})}/>
+              : b040("btn") ?? <span>—</span>}
+            {row.b040InviteHref && (row.tenantHref || row.invite?.state === "pending" || row.leaseStatus) ? <> {b040()}</> : null}
           </div>
         </>}
       </div></React.Fragment>;
