@@ -164,6 +164,10 @@ test("MGT178_RENT_SERVER_GATE: a props.edit role without stmt.view never writes 
     await db.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('custom_roles',$1::boolean) WHERE id=ANY($2::uuid[])`, [on, [ORG_ID, ORG2_ID]]);
   };
   const member = (await db.query(`SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2`, [ORG_ID, sessions.manager.userId])).rows[0].id as string;
+  // customRolesAdmitted() reads the deployment allowlist from the environment, as in the other custom-role DB tests;
+  // without it the admin session resolves no custom-role context and governance refuses (CI shard 6/6, #580).
+  const savedAllow = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+  process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([ORG_ID, ORG2_ID]);
   await flag(true);
   try {
     const created = await governCustomRole(sessions.admin, { operation: "create", grants: ["props.view", "props.edit"], requestId: randomUUID() });
@@ -182,5 +186,6 @@ test("MGT178_RENT_SERVER_GATE: a props.edit role without stmt.view never writes 
   } finally {
     await governCustomRole(sessions.admin, { operation: "unassign", memberId: member, requestId: randomUUID() }).catch(() => undefined);
     await flag(false);
+    if (savedAllow === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = savedAllow;
   }
 });
