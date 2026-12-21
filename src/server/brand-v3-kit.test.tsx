@@ -28,7 +28,9 @@ const PAGE = "src/app/m/settings/components/page.tsx";
 // Spec-Change: DECISIONS 2026-12-06 A3 follow-up + hub #347 (components-basic-spec §4.1 ImageField): 照片報修, behind photo_repair_v1 (OFF).
 const ADOPTERS = new Set(["src/components/v3/m/photo-repair/form.tsx", "public/brand/v3/photo-repair.css",
   // B-042b 新增物件 (R2-UNIT-NEW) and its R41 landing toast.
-  "src/components/v3/m/properties/new-page.tsx", "src/components/v3/m/properties/new-flow.tsx", "src/components/v3/m/properties/created-toast.tsx"]);
+  "src/components/v3/m/properties/new-page.tsx", "src/components/v3/m/properties/new-flow.tsx", "src/components/v3/m/properties/created-toast.tsx",
+  // MGT-178 room page (Round 49).
+  "src/components/v3/m/properties/room-host.tsx", "public/brand/v3/room.css"]);
 const requireHere = createRequire(import.meta.url);
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   ["node_modules", ".next"].includes(entry.name) ? [] : entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
