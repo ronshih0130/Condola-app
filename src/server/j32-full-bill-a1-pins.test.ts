@@ -49,3 +49,13 @@ test("A1 pins the exact scalar planner and inlined helper definitions", () => {
       `update app.j32_full_bill_plans (A1 batch planner) together with app.${name} (${current?.file ?? "definition missing"})`);
   }
 });
+
+test("MGT-169-AC6 / MGT-170: refresh A1 fixture statistics before the read-only comparison", () => {
+  const source = readFileSync(new URL("./j32-full-bill-a1.integration.test.ts", import.meta.url), "utf8");
+  const setup = source.match(/async function compare\([\s\S]*?\breturn\s+snapshot\s*\(/)?.[0] ?? "";
+  const targets = setup.match(/^\s*await\s+h\.db\.query\(\s*`ANALYZE\s+([^`]+)`\s*\)/im)?.[1] ?? "";
+  const tables = new Set(targets.split(",").map(name => name.trim()));
+  for (const table of ["public.leases", "public.units", "public.utility_allocation_lines", "app.j32_electricity_registrations"]) {
+    assert.ok(tables.has(table), `A1 missing pre-snapshot statistics for ${table}`);
+  }
+});
