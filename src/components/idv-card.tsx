@@ -57,7 +57,8 @@ function IdPhoto({
   );
 }
 
-export function IdvCard({ check, toast }: { check: IdCheckView; toast?: string }) {
+/** signingClosed (audit LP-4): the lease is already signed or in force, so 「上傳前無法簽署租約」 no longer applies. */
+export function IdvCard({ check, toast, signingClosed = false }: { check: IdCheckView; toast?: string; signingClosed?: boolean }) {
   const t = useT();
   const router = useRouter();
   const statusKey =
@@ -146,7 +147,7 @@ export function IdvCard({ check, toast }: { check: IdCheckView; toast?: string }
         </div>
       ) : null}
       {error ? <div className="alert bad">{error}</div> : null}
-      {check.status === "missing" ? <p>{t("idv_none_mgr")}</p> : null}
+      {check.status === "missing" && !signingClosed ? <p>{t("idv_none_mgr")}</p> : null}
       {check.docType ? <p>{t(DOC_KEY[check.docType])}</p> : null}
       {check.numberMasked ? <p data-testid="idv-masked">{check.numberMasked}</p> : null}
       {check.uploadedAt ? <p className="small">{t("idv_at", { t: check.uploadedAt })}</p> : null}

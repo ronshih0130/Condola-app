@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231232000_o_phone_current_owner.sql": {
+    addOnly: false,
+    reason: "O_PHONE_CURRENT_OWNER replaces app.owner_lease_tenants() to restrict owner lease and phone access to current ownership while preserving member access and grants.",
+  },
   "supabase/migrations/20261231231000_b042b_room_type_unspecified.sql": {
     addOnly: true,
     reason: "B-042b / MGT-80-AC3, OQ-B042-08: one new room_type enum value 'unspecified' for rooms created without a 房型. No default, backfill, constraint, grant or flag change; nothing in the file uses the value.",
