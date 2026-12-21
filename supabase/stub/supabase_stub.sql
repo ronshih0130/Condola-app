@@ -12,15 +12,45 @@
 -- public.digest() therefore fails here exactly as it does on staging (pin 30,
 -- 2026-12-20). Supabase sets search_path "$user", public, extensions on the
 -- postgres login role for all databases (pg_db_role_setting, read 2026-12-20),
--- so unqualified crypt()/gen_salt() resolve there. Set it on the role that
--- applies this stub the same way: a role setting, unlike a database setting,
--- also holds in CREATE DATABASE ... TEMPLATE clones. Listing a schema that a
--- database lacks is harmless, so other local databases are unaffected.
+-- so unqualified crypt()/gen_salt() resolve there. Two settings give the same
+-- result locally:
+--   * on this database, so every login that connects to it resolves them
+--     (db-setup.sh applies the stub as postgres and seeds as condola);
+--   * on the role that applies the stub, because CREATE DATABASE ... TEMPLATE
+--     clones do not copy database settings and the tests seed clones as that
+--     role. A role setting lasts after its database is dropped and holds in
+--     every database on the cluster, so it is written only when the role has
+--     no all-database search_path yet or already has this one; a role with a
+--     different custom default keeps it.
 CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS citext;
-ALTER ROLE CURRENT_USER SET search_path = "$user", public, extensions;
+DO $stub_search_path$
+DECLARE
+  wanted constant text := 'search_path="$user", public, extensions';
+  existing text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_database d
+             WHERE d.datname = current_database()
+               AND (pg_catalog.pg_has_role(current_user, d.datdba, 'USAGE')
+                    OR (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user))) THEN
+    EXECUTE format('ALTER DATABASE %I SET search_path = "$user", public, extensions', current_database());
+  ELSE
+    RAISE NOTICE 'stub: % cannot set search_path on database %; logins other than the role below need it set', current_user, current_database();
+  END IF;
+  SELECT c INTO existing
+    FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) c
+   WHERE s.setdatabase = 0 AND s.setrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+     AND c LIKE 'search_path=%';
+  IF existing IS NULL OR existing = wanted THEN
+    EXECUTE format('ALTER ROLE %I SET search_path = "$user", public, extensions', current_user);
+  ELSE
+    RAISE NOTICE 'stub: role % keeps its own search_path (%); template clones it seeds must list extensions', current_user, existing;
+  END IF;
+END
+$stub_search_path$;
+SET search_path = "$user", public, extensions;
 SET search_path = "$user", public, extensions;
 
 CREATE SCHEMA IF NOT EXISTS auth;

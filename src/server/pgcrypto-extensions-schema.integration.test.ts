@@ -5,8 +5,11 @@
 // the test DB shaped like Supabase and keep such calls out of every body.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl, withDatabase } from "./test-disposable-db";
 
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 
@@ -81,4 +84,43 @@ test("core random token keeps the 64-hex claim format", async () => {
   const tokens = rows.map(r => r.t as string);
   for (const token of tokens) assert.match(token, /^[0-9a-f]{64}$/);
   assert.equal(new Set(tokens).size, tokens.length);
+});
+
+test("a second login on a stub-built database resolves unqualified pgcrypto calls", async () => {
+  // db-setup.sh applies the stub as postgres and seeds as condola. The setting
+  // on the database, not the one on the applying role, must cover that login.
+  const source = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+  const suffix = randomBytes(8).toString("hex");
+  const name = `condola_pgc_login_${suffix}`, probe = `condola_pgc_probe_${suffix}`, secret = randomBytes(18).toString("hex");
+  const admin = new Client({ connectionString: withDatabase(source, "postgres") });
+  await admin.connect();
+  let dbMade = false, roleMade = false;
+  try {
+    await admin.query(`CREATE DATABASE "${name}" TEMPLATE template0 ENCODING 'UTF8'`); dbMade = true;
+    const builder = new Client({ connectionString: withDatabase(source, name) });
+    await builder.connect();
+    try {
+      await builder.query(readFileSync("supabase/stub/supabase_stub.sql", "utf8"));
+      await admin.query(`CREATE ROLE "${probe}" LOGIN NOSUPERUSER PASSWORD '${secret}'`); roleMade = true;
+      await builder.query(`GRANT CONNECT ON DATABASE "${name}" TO "${probe}"; GRANT USAGE ON SCHEMA extensions TO "${probe}"`);
+    } finally {
+      await builder.end();
+    }
+    const url = new URL(withDatabase(source, name));
+    url.username = probe; url.password = secret;
+    const login = new Client({ connectionString: url.toString() });
+    await login.connect();
+    try {
+      const path = String((await login.query("SHOW search_path")).rows[0].search_path);
+      assert.match(path, /(^|,\s*)extensions$/);
+      const hashed = (await login.query("SELECT crypt('fixture', gen_salt('bf')) AS h")).rows[0].h as string;
+      assert.match(hashed, /^\$2a\$/);
+    } finally {
+      await login.end();
+    }
+  } finally {
+    if (dbMade) await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+    if (roleMade) await admin.query(`DROP ROLE "${probe}"`);
+    await admin.end();
+  }
 });
