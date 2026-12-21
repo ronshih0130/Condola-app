@@ -18,7 +18,7 @@ const added = {
     addOnly: false,
     reason: "OPR-AC5 replaces the service-only settlement function to remove a payment FK lock inversion. No backfill or flag change.",
   },
-  "supabase/migrations/20261231221000_owner_payment_reminder_reported_due.sql": {
+  "supabase/migrations/20261231230000_owner_payment_reminder_reported_due.sql": {
     addOnly: false,
     reason: "OPR-AC1_REPORT_TIME / RD-08: new SECURITY DEFINER lookup for one untouched reported stage. REVOKE and service_role EXECUTE change privileges. No table access, backfill or flag activation.",
   },
