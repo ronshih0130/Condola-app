@@ -83,7 +83,10 @@ test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only
   assert.equal(next("2028-03-02").status, 1);
   expected.documents.privacy[0].sha256 = hash;
   writeFileSync(join(cwd, config), JSON.stringify(expected));
-  assert.equal(next("2028-03-02").status, 0);
-  assert.equal(JSON.parse(read(config)).documents.privacy[0].sha256,
-    createHash("sha256").update(read(policy)).digest("hex"));
+  // A released v3.0 is never re-dated: that would change the partner evidence key v3.0@<date>.
+  const released = files.map(read);
+  const redate = next("2028-03-02");
+  assert.equal(redate.status, 1);
+  assert.match(redate.stderr, /already released on/);
+  assert.deepEqual(files.map(read), released);
 });

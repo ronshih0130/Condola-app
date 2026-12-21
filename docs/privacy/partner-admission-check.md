@@ -44,7 +44,7 @@ ROLLBACK;
    - `global_gate = 'on'` and `org_override` is not `false`;
    - `global_gate = 'org'` and `org_override = true`.
 
-   This is the app's own rule: `partnerGateEnabled()` in `src/server/partner-consent-rules.ts`.
+   This is the app's own rule: `partnerGateEnabled()` in `src/server/partner-consent-rules.ts`. `org_override` must be a JSON boolean: the text `"false"` is not `false`, and the text `"true"` is not `true`.
 2. **Live organization.** `environment = 'live'`.
 3. **Privacy evidence.** At least one `privacy` row has `version = :privacy_version` and `document_sha256 = :privacy_sha`.
 4. **Partner-agreement evidence.** At least one `partner_agreement` row has `version = :pa_version` and `document_sha256 = :pa_sha`.
