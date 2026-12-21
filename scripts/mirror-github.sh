@@ -59,12 +59,16 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 check_lock() {
+  local LC_ALL=C
   if [ -f "$root/scripts/claim.sh" ] &&
      CLAIM_RESOURCE=repo bash "$root/scripts/claim.sh" status >"$tmp/status" 2>/dev/null; then
     # claim.sh reports freshness as effective=ACTIVE/SUSPECT in its header.
-    # Require both this host and the exact supervising ownership session.
+    # Require both this host's claim label and the exact supervising ownership session.
+    # claim.sh records CLAIM_HOST_LABEL, never the system hostname (public repo).
+    [[ "${CLAIM_HOST_LABEL:-}" =~ ^[a-z0-9-]{3,32}$ ]] ||
+      die "CLAIM_HOST_LABEL must match ^[a-z0-9-]{3,32}\$ (the label this host claims with)."
     python3 "$root/scripts/check-mirror-ownership.py" \
-      "$tmp/status" "$(hostname)" "${CONDOLA_SESSION_ID:-}"
+      "$tmp/status" "$CLAIM_HOST_LABEL" "${CONDOLA_SESSION_ID:-}"
   else
     [ "$assert_lock" = yes ] ||
       die "claim.sh status unavailable; --i-hold-the-lock is required."
