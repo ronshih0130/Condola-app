@@ -1,4 +1,5 @@
 import { makeT } from "@/i18n";
+import { ownerActorLabel } from "@/i18n/lanes/brand-v3-owner-payment";
 import { contextInstant } from "@/lib/notification-context";
 import { formatInZone } from "./time";
 import { isS3Statement, s3StatementRows } from "./statement-format";
@@ -68,9 +69,11 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
       hasDirectRent: n("direct_rent_minor") !== BigInt(0),
     };
   };
-  // Ron 12/21 「都顯示角色和姓名」 (OWN-38-AC7): owners and staff both see the operator's name.
-  // A missing name (unknown operator) falls back to the panel's 「管理方」 label, never a UUID.
-  const actorLabel = (name: string | null) => name;
+  // OWN-38-AC7: keep staff labels name-only. Null lets the panel localize the fallback.
+  const actorLabel = (role: string | null, name: string | null) => {
+    if (!role || !name?.trim()) return null;
+    return ledger.staff ? name : ownerActorLabel(role, name, input.locale === "zh-TW" ? "zh-TW" : "en");
+  };
   const time = (value: string | null) => statementHistoryTime(value, ledger.timezone);
   const items = (lines: Ledger["original"]["lines"]) => lines?.map(line => ({
     label: line.description ?? "—", amount: fmt(BigInt(line.amount)),
@@ -85,9 +88,9 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
     latest: ledger.latest && latestBreakdown ? { ...latestBreakdown, versionNo: ledger.latest.version_no } : null,
     latestVersionId: ledger.latest?.id ?? null,
     versions: [
-      { id: null, versionNo: 1, createdAt: time(original.issuedAt), actor: actorLabel(original.issuedBy), reason: null, breakdown: breakdown(original.snapshot), items: items(original.lines), deposit: deposit(original.deposit) },
+      { id: null, versionNo: 1, createdAt: time(original.issuedAt), actor: actorLabel(original.issuedByRole, original.issuedBy), reason: null, breakdown: breakdown(original.snapshot), items: items(original.lines), deposit: deposit(original.deposit) },
       ...[...ledger.versions].sort((a, b) => a.version_no - b.version_no).map((v) => ({
-        id: v.id, versionNo: v.version_no, createdAt: time(v.created_at), actor: actorLabel(v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot), items: items(v.lines), deposit: deposit(v.deposit),
+        id: v.id, versionNo: v.version_no, createdAt: time(v.created_at), actor: actorLabel(v.actor_role, v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot), items: items(v.lines), deposit: deposit(v.deposit),
       })),
     ],
     canRecord: ledger.canRecord,

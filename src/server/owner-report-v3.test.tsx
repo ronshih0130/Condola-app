@@ -554,7 +554,7 @@ for (const locale of ["zh-TW", "en"] as const) {
     assert.doesNotMatch(JSON.stringify(pdf),/period net|本期淨額/i);
 
     const version = (version_no: number, calculationPolicy?: string, other = 17000) => ({
-      id:"v"+version_no, version_no, actor_user_id:"u", actor_name:null, created_at:"t", reason:"fix",
+      id:"v"+version_no, version_no, actor_user_id:"u", actor_role:null, actor_name:null, created_at:"t", reason:"fix",
       snapshot:buildSnapshot({
         opening:BigInt(-200), companyRent:BigInt(30000), otherIncome:BigInt(other), directRent:BigInt(7700),
         managementFee:BigInt(6000), expenses:BigInt(other ? 34000 : 24000), payouts:BigInt(-300), prepayDraws:BigInt(0),
@@ -563,7 +563,7 @@ for (const locale of ["zh-TW", "en"] as const) {
     });
     const latest = version(5,"calc-s3-v1");
     const view = ledgerPanelView({latest,versions:[latest,version(4,"calc-s3-v1",0),version(3,"calc-s1-v1"),version(2)],
-      currency:"TWD",minorUnit:2,timezone:"Asia/Taipei",canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null}},
+      currency:"TWD",minorUnit:2,timezone:"Asia/Taipei",canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null,issuedByRole:null}},
     {statementId:row.id,locale});
     const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
       "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":{ownerNetLedgerCopy}, "@/server/owner-net-ledger-actions":{},
@@ -904,17 +904,17 @@ test("J7 self-test #2: the list routes generation through the selected owner's p
 });
 
 const historyTime = "2026-12-21 18:57:41.779003+00";
-function statementHistoryPanels(staff: boolean, timezone: string, locale: i18n.Locale = "zh-TW") {
+function statementHistoryPanels(staff: boolean, timezone: string, locale: i18n.Locale = "zh-TW", missing?: 1 | 2) {
   const snapshot = buildSnapshot({
     opening: BigInt(0), companyRent: BigInt(800000), directRent: BigInt(0), otherIncome: BigInt(0),
     managementFee: BigInt(0), expenses: BigInt(0), payouts: BigInt(500000), prepayDraws: BigInt(0),
   }, { currency: "TWD", periodStart: row.period_start, periodEnd: row.period_end, statementId: row.id, calculationFingerprint: "f" });
   const latest = { id: "v2", version_no: 2, reason: "Correction", actor_user_id: "staff-id",
-    actor_name: "Named Accountant", created_at: historyTime, snapshot };
+    actor_role: missing === 2 ? null : "accountant", actor_name: missing === 2 ? null : "Named Accountant", created_at: historyTime, snapshot };
   const input = { statementId: row.id, locale };
   const ledger = ledgerPanelView({
     timezone, latest, versions: [latest], currency: "TWD", minorUnit: 2, canRecord: false, staff,
-    original: { issuedAt: historyTime, issuedBy: "Named Issuer" },
+    original: { issuedAt: historyTime, issuedByRole: missing === 1 ? null : "admin", issuedBy: missing === 1 ? null : "Named Issuer" },
     deliveries: staff ? [{ id: "d", version_id: "v2", channel: "email", result: "accepted", adapter: "mock",
       actor_user_id: "staff-id", created_at: historyTime }] : null,
   }, input);
@@ -935,7 +935,7 @@ test("J7 self-test #3: issue, correction, delivery and reply times use the org's
   }
 });
 
-test("J7 self-test #4: owners see the operator's name on every version (Ron 12/21, OWN-38-AC7); never a user id", async () => {
+test("J7 self-test #4: owner history shows each operator's role and name or a row-local fallback (OWN-38-AC7)", async () => {
   const { OwnerReportView } = ui(undefined, {
     "@/components/owner-net-ledger-panel": compile(source("src/components/owner-net-ledger-panel.tsx"), {
       "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy }, "@/server/owner-net-ledger-actions": {},
@@ -946,16 +946,22 @@ test("J7 self-test #4: owners see the operator's name on every version (Ron 12/2
   });
   const data = await model().loadOwnerReport(actor, undefined);
   for (const locale of ["zh-TW", "en"] as const) {
-    const panels = statementHistoryPanels(false, "Asia/Taipei", locale);
-    Object.assign(data.reports[0], panels);
-    const html = renderToStaticMarkup(<OwnerReportView data={data} locale={locale} />);
-    assert.match(html, /Named Issuer/);
-    assert.match(html, /Named Accountant/);
-    assert.doesNotMatch(html + JSON.stringify(panels), /staff-id/);
-    assert.deepEqual(panels.ledger.versions.map(v => v.actor), ["Named Issuer", "Named Accountant"]);
+    const names = locale === "zh-TW" ? ["管理員Named Issuer", "會計Named Accountant"] : ["Admin Named Issuer", "Accountant Named Accountant"];
+    for (const missing of [undefined, 1, 2] as const) {
+      const panels = statementHistoryPanels(false, "Asia/Taipei", locale, missing);
+      Object.assign(data.reports[0], panels);
+      const html = renderToStaticMarkup(<OwnerReportView data={data} locale={locale} />);
+      const expected = names.map((name, i) => missing === i + 1 ? null : name);
+      assert.deepEqual(panels.ledger.versions.map(v => v.actor), expected);
+      const copy = ownerNetLedgerCopy(locale);
+      for (const [i, label] of expected.entries()) {
+        const version = i === 0 ? copy.original : copy.version(2);
+        assert.ok(html.includes(`<td>${version}</td><td>2026-12-22 02:57</td><td>${label ?? copy.staffActor}</td>`));
+      }
+      assert.doesNotMatch(html + JSON.stringify(panels), /staff-id/);
+      assert.doesNotMatch(html, new RegExp(reportRepliesCopy(locale).transfersStaffNote.slice(0, 8)));
+    }
     assert.deepEqual(statementHistoryPanels(true, "Asia/Taipei", locale).ledger.versions.map(v => v.actor), ["Named Issuer", "Named Accountant"]);
-    // The owner never sees the staff-only version-generation instruction.
-    assert.doesNotMatch(html, new RegExp(reportRepliesCopy(locale).transfersStaffNote.slice(0, 8)));
   }
 });
 

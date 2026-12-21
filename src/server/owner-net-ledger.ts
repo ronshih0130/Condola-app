@@ -15,8 +15,10 @@ import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 
 export { ownerNetLedgerEnabled, type OwnerNetFlag } from "./owner-net-ledger-flags";
 
-type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; timezone: string; issued_at: string | null; issued_by: string | null; issued_by_name: string | null };
-export type VersionView = { id: string; version_no: number; reason: string; actor_user_id: string; actor_name: string | null; created_at: string; snapshot: OwnerNetSnapshot; lines?: StatementLine[]; deposit?: string | null };
+type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; timezone: string; issued_at: string | null };
+type StatementActor = { version_no: number; actor_role: string | null; actor_name: string | null };
+type VersionSummary = { id: string; version_no: number; reason: string; actor_user_id: string; created_at: string; snapshot: OwnerNetSnapshot };
+export type VersionView = VersionSummary & StatementActor & { lines?: StatementLine[]; deposit?: string | null };
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
 export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string };
 const unavailable = { state: "unavailable" as const };
@@ -24,14 +26,13 @@ function validSession(s: Session) { return !s.needsSandbox && [s.userId,s.orgId]
 function writer(s: Session) { return validSession(s) && s.kind === "staff" && can(s,"stmt.generate"); }
 async function statementFor(client: Client, s: Session, id: string) {
   return (await client.query<Statement>(`SELECT st.id::text,st.owner_contact_id::text,st.currency::text,st.period_start::text,st.period_end::text,st.status::text,
-    cu.minor_unit,st.issued_at::text,st.issued_by::text,
-    (SELECT timezone FROM public.organizations WHERE id=$1) AS timezone,
-    (SELECT pr.display_name FROM public.profiles pr WHERE pr.id=st.issued_by) AS issued_by_name
+    cu.minor_unit,st.issued_at::text,
+    (SELECT timezone FROM public.organizations WHERE id=$1) AS timezone
     FROM public.owner_statements st JOIN public.currencies cu ON cu.code=st.currency WHERE st.org_id=$1 AND st.id=$2
     AND (app.is_member(st.org_id) OR (st.status='issued' AND app.is_my_contact(st.owner_contact_id)))`,[s.orgId,id])).rows[0] ?? null;
 }
 async function versionsFor(client: Client, id: string) {
-  return (await client.query<VersionView>(`SELECT id::text,version_no,reason,actor_user_id::text,actor_name,created_at::text,snapshot
+  return (await client.query<VersionSummary>(`SELECT id::text,version_no,reason,actor_user_id::text,created_at::text,snapshot
     FROM app.b014_statement_versions_for($1) ORDER BY version_no DESC`,[id])).rows;
 }
 
@@ -49,15 +50,21 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
       if ((summaries[0]?.id ?? null) !== current.versionId || (summaries[0]?.version_no ?? 1) !== current.versionNo) return null;
       const history = await statementHistory(client, session, statement.id, summaries.map(v => v.id));
       if (!history.has(current.versionId)) return null;
+      const { rows } = await client.query<StatementActor>(
+        "SELECT version_no,actor_role,actor_name FROM app.b014_statement_actors_for($1)", [statement.id]);
+      const actors = new Map(rows.map(actor => [actor.version_no, actor]));
+      const issuer = actors.get(1);
       const base = history.get(null);
-      const original: { issuedAt: string | null; issuedBy: string | null; snapshot?: ReturnType<typeof monetarySnapshot>; lines?: StatementLine[]; deposit?: string | null } = {
-        issuedAt: statement.issued_at, issuedBy: statement.issued_by_name,
+      const original: { issuedAt: string | null; issuedBy: string | null; issuedByRole: string | null; snapshot?: ReturnType<typeof monetarySnapshot>; lines?: StatementLine[]; deposit?: string | null } = {
+        issuedAt: statement.issued_at, issuedBy: issuer?.actor_name ?? null, issuedByRole: issuer?.actor_role ?? null,
         ...(base ? { snapshot: monetarySnapshot(base), lines: base.lines, deposit: base.deposit } : {}),
       };
       const versions: VersionView[] = summaries.flatMap(v => {
+        const actor = actors.get(v.version_no);
+        const version = { ...v, actor_role: actor?.actor_role ?? null, actor_name: actor?.actor_name ?? null };
         const document = history.get(v.id);
-        if (!document) return session.kind === "staff" ? [v] : [];
-        return [{ ...v, lines: document.lines, deposit: document.deposit }];
+        if (!document) return session.kind === "staff" ? [version] : [];
+        return [{ ...version, lines: document.lines, deposit: document.deposit }];
       });
       const canRecord = statement.status === "issued" && writer(session) && await currentOwnerTransferStaff(client,session);
       const staff = session.kind === "staff" && (await client.query<{ member: boolean }>(`SELECT app.is_member($1) AS member`,[session.orgId])).rows[0].member;

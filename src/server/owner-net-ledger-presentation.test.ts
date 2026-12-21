@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { formatLedgerMinor, ledgerPanelView } from "./owner-net-ledger-presentation";
 import { buildSnapshot } from "./owner-net-ledger-rules";
 
@@ -15,17 +16,19 @@ test("ledgerPanelView marks negative net, direct rent and keeps version 1 first"
     managementFee: BigInt(100), expenses: BigInt(400), payouts: BigInt(900), prepayDraws: BigInt(0) },
   { currency: "TWD", periodStart: "2028-01-01", periodEnd: "2028-01-31", statementId: "s", calculationFingerprint: "f" });
   const view = ledgerPanelView({
-    latest: { id: "v2", version_no: 2, reason: "fix", actor_user_id: "u", actor_name: null, created_at: "t2", snapshot },
-    versions: [{ id: "v2", version_no: 2, reason: "fix", actor_user_id: "u", actor_name: null, created_at: "t2", snapshot }],
+    latest: { id: "v2", version_no: 2, reason: "fix", actor_user_id: "u", actor_role: null, actor_name: null, created_at: "t2", snapshot },
+    versions: [{ id: "v2", version_no: 2, reason: "fix", actor_user_id: "u", actor_role: null, actor_name: null, created_at: "t2", snapshot }],
     canRecord: false, deliveries: null, currency: "TWD", minorUnit: 2, timezone: "Asia/Taipei",
-    original: { issuedAt: "t1", issuedBy: null }, staff: false,
+    original: { issuedAt: "t1", issuedBy: "林小姐", issuedByRole: "admin" }, staff: false,
   }, { statementId: "s", locale: "zh-TW" });
   assert.equal(view.latest?.negative, true);
   assert.equal(view.latest?.hasDirectRent, true);
   assert.equal(view.latest?.reconciles, true);
   assert.equal(view.latest?.net, "−NT$4");
   assert.deepEqual(view.versions.map((v) => v.versionNo), [1, 2]);
+  assert.equal(view.versions[0].actor, "管理員林小姐");
   assert.equal(view.versions[1].actor, null);
+  assert.deepEqual(view.versions.map(row => row.actor ?? ownerNetLedgerCopy("zh-TW").staffActor), ["管理員林小姐", "管理方"]);
   const direct = view.latest?.lines.find((l) => l.key === "direct_rent");
   assert.equal(direct?.affectsBalance, false);
 });
@@ -34,16 +37,18 @@ test("period-net label follows net, not closing (opening 1000 / net -100 and ope
   const make = (opening: number, payouts: number) => buildSnapshot({ opening: BigInt(opening), companyRent: BigInt(100), directRent: BigInt(0), otherIncome: BigInt(0),
     managementFee: BigInt(0), expenses: BigInt(0), payouts: BigInt(payouts), prepayDraws: BigInt(0) },
   { currency: "USD", periodStart: "2028-01-01", periodEnd: "2028-01-31", statementId: "s", calculationFingerprint: "f" });
-  const view = (snapshot: ReturnType<typeof make>, staff = false) => ledgerPanelView({
-    latest: { id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_name: "Staff A", created_at: "t", snapshot },
-    versions: [{ id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_name: "Staff A", created_at: "t", snapshot }],
-    canRecord: false, deliveries: null, currency: "USD", minorUnit: 2, timezone: "Asia/Taipei", original: { issuedAt: "t1", issuedBy: null }, staff,
-  }, { statementId: "s", locale: "en" });
+  const view = (snapshot: ReturnType<typeof make>, staff = false, locale = "en") => ledgerPanelView({
+    latest: { id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_role: "accountant", actor_name: "Staff A", created_at: "t", snapshot },
+    versions: [{ id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_role: "accountant", actor_name: "Staff A", created_at: "t", snapshot }],
+    canRecord: false, deliveries: null, currency: "USD", minorUnit: 2, timezone: "Asia/Taipei", original: { issuedAt: "t1", issuedBy: "Staff B", issuedByRole: "manager" }, staff,
+  }, { statementId: "s", locale });
   assert.equal(view(make(1000, 200)).latest?.negative, true);
   assert.equal(view(make(-1000, 0)).latest?.negative, false);
-  // Ron 12/21 (OWN-38-AC7): owners see the operator's name too.
-  assert.equal(view(make(1000, 200)).versions[1].actor, "Staff A");
+  // OWN-38-AC7: only owner labels include the localized role.
+  assert.deepEqual(view(make(1000, 200)).versions.map(row => row.actor), ["Property manager Staff B", "Accountant Staff A"]);
+  assert.deepEqual(view(make(1000, 200), false, "zh-TW").versions.map(row => row.actor), ["經理Staff B", "會計Staff A"]);
   const v = view(make(1000, 200), true);
+  assert.equal(v.versions[0].actor, "Staff B");
   assert.equal(v.versions[1].actor, "Staff A");
   assert.ok(v.versions[1].breakdown, "each later version keeps its own breakdown");
 });

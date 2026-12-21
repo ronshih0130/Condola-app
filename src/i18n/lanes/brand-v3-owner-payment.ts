@@ -1,6 +1,17 @@
 import { makeT, type Locale } from "../index";
 import { mgt169Copy } from "./brand-v3-mgt169";
 
+const roles: Record<string, string> = {
+  owner: "i_role_owner", admin: "i_role_admin", manager: "i_role_manager",
+  accountant: "i_role_accountant", maintenance: "i_role_maintenance",
+};
+
+export function ownerActorLabel(role: string | null, name: string | null, locale: Locale) {
+  const key = roles[role ?? ""];
+  const label = key ? makeT(locale)(key) : "—";
+  return locale === "en" ? `${label} ${name ?? "—"}` : `${label}${name ?? "—"}`;
+}
+
 // OWN-38 — PROPOSED hub #507 (EN); approved zh-TW.
 export function ownerPaymentCopy(locale: Locale) {
   const en = locale === "en";
@@ -27,7 +38,10 @@ export function ownerPaymentCopy(locale: Locale) {
     records: en ? "Payment records" : "款項紀錄",
     // Hub #508: the confirmation month is already in the org's local time.
     recordMonth: (year: string, month: number) => en ? `${ownerPaymentMonth(month, locale)} ${year}` : `${year} 年 ${month} 月`,
-    attribution: (role: string, name: string, date: string) => en ? `Confirmed received by ${role} ${name} on ${date}` : `${role}${name}於 ${date} 確認收到`,
+    attribution: (role: string | null, name: string | null, date: string) => {
+      const actor = ownerActorLabel(role, name, locale);
+      return en ? `Confirmed received by ${actor} on ${date}` : `${actor}於 ${date} 確認收到`;
+    },
     empty: en ? "No payment records yet." : "尚無款項紀錄。",
     saveFailed: en ? "That didn't save. Please try again." : "沒有存成功，請再試一次。",
   };
