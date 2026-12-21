@@ -7,8 +7,52 @@
 -- those for you. This stub is the only extra DDL, and it is not part of the
 -- Supabase migration history.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- Extension placement mirrors hosted Supabase: pgcrypto and uuid-ossp live in
+-- the `extensions` schema, btree_gist and citext in public. A schema-qualified
+-- public.digest() therefore fails here exactly as it does on staging (pin 30,
+-- 2026-12-20). Supabase sets search_path "$user", public, extensions on the
+-- postgres login role for all databases (pg_db_role_setting, read 2026-12-20),
+-- so unqualified crypt()/gen_salt() resolve there. Two settings give the same
+-- result locally:
+--   * on this database, so a login with no search_path of its own resolves
+--     them (db-setup.sh applies the stub as postgres and seeds as condola);
+--     a role-level search_path outranks a database one, so a login that has
+--     its own must list extensions itself;
+--   * on the role that applies the stub, because CREATE DATABASE ... TEMPLATE
+--     clones do not copy database settings and the tests seed clones as that
+--     role. A role setting lasts after its database is dropped and holds in
+--     every database on the cluster, so it is written only when the role has
+--     no all-database search_path yet or already has this one; a role with a
+--     different custom default keeps it.
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS citext;
+DO $stub_search_path$
+DECLARE
+  wanted constant text := 'search_path="$user", public, extensions';
+  existing text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_database d
+             WHERE d.datname = current_database()
+               AND (pg_catalog.pg_has_role(current_user, d.datdba, 'USAGE')
+                    OR (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user))) THEN
+    EXECUTE format('ALTER DATABASE %I SET search_path = "$user", public, extensions', current_database());
+  ELSE
+    RAISE NOTICE 'stub: % cannot set search_path on database %; logins other than the role below need it set', current_user, current_database();
+  END IF;
+  SELECT c INTO existing
+    FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) c
+   WHERE s.setdatabase = 0 AND s.setrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+     AND c LIKE 'search_path=%';
+  IF existing IS NULL OR existing = wanted THEN
+    EXECUTE format('ALTER ROLE %I SET search_path = "$user", public, extensions', current_user);
+  ELSE
+    RAISE NOTICE 'stub: role % keeps its own search_path (%); it must list extensions for seed.ts', current_user, existing;
+  END IF;
+END
+$stub_search_path$;
+SET search_path = "$user", public, extensions;
 
 CREATE SCHEMA IF NOT EXISTS auth;
 
@@ -77,6 +121,7 @@ DO $$ BEGIN CREATE ROLE authenticated NOLOGIN NOINHERIT; EXCEPTION WHEN duplicat
 DO $$ BEGIN CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
 -- authenticated may read auth tables. service_role gets no table grants.
 -- Portal users are created by app.provision_portal_user (SECURITY DEFINER).
 GRANT SELECT ON auth.users TO authenticated;
