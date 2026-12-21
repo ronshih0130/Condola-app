@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
-import { approvalActorAdmitted, ownerHistory, ownerPending, repairApprovalsEnabled } from "./repair-approval";
+import { ownerHistory, ownerPending, repairApprovalsEnabled } from "./repair-approval";
+import { approvalActorAdmitted } from "./owner-home-admission";
 import { approvalAmount } from "./repair-approval-rules";
 import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";

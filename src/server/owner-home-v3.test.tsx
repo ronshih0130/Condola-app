@@ -399,6 +399,7 @@ test("O-HOME / OWN-26-AC9: reader admission, emergency completeness, errors and 
       ownerPending: async (_session: unknown, options: unknown) => { pendingCalls++; assert.deepEqual(options, { homeDetails: true }); if (fail) throw new Error("unavailable");
         return [{ ticket_id: row.ticketId, version_id: row.versionId, version_no: "2", property_name: row.property, item: row.item, vendor_name: row.vendor, amount_minor: "520000", currency: "TWD", minor_unit: 2, work_scope: row.scope, has_emergency: hasEmergency }]; },
       ownerHistory: async () => history ? [{ version_id: row.versionId, emergency_category: "water" }] : [],
+    }, "./owner-home-admission": {
       approvalActorAdmitted: async () => { if (admitted === "fail") throw new Error("unavailable"); return admitted; },
     }, "./repair-approval-rules": rules, "./sandbox-data": { displaySampleName: (name: string) => name },
   });

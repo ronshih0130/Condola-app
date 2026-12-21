@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { ownerHomeEstimates } from "./owner-home-v3";
-import { APPROVAL_ACTOR_ADMITTED_SQL, approvalActorAdmitted } from "./repair-approval";
+import { APPROVAL_ACTOR_ADMITTED_SQL, approvalActorAdmitted } from "./owner-home-admission";
 import type { Session } from "./types";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
