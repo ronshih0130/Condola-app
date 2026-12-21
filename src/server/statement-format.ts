@@ -1,4 +1,6 @@
 import { makeT, type Locale } from "@/i18n";
+import { addDays } from "./money";
+import { validIsoDate } from "./monthly-billing-rules";
 import { CALC_S3_POLICY } from "./statement-offsets";
 
 // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
@@ -31,6 +33,25 @@ export function statementSignedMoney(minor: ExactMinor, currency: string, locale
   const value = exactMinor(minor);
   const label = moneyLabel(value, currency, locale);
   return value < 0 ? `\u2212${label}` : label;
+}
+
+/** Invoice rates are numeric(18,6) minor units. Shift the decimal exactly,
+ * retaining fractional rates (e.g. electricity) without rounding the bill. */
+export function statementUnitPrice(minor: string, currency: string, locale: Locale) {
+  if (!/^-?\d+(?:\.\d{1,6})?$/.test(minor)) return "—";
+  const code = currency.trim().toUpperCase();
+  // en-US supplies the statement's NT$ prefix in both languages.
+  const language = code === "TWD" || locale === "en" ? "en-US" : "zh-Hant-TW";
+  return new Intl.NumberFormat(language, {
+    style: "currency", currency: code, minimumFractionDigits: code === "TWD" ? 0 : 2, maximumFractionDigits: 8,
+  }).format(`${minor}e-2` as Intl.StringNumericLiteral).replace(/^-/, "−");
+}
+
+/** Postgres daterange uses an exclusive upper bound. These are calendar days. */
+export function statementServicePeriod(period: string | null) {
+  const bounds = period?.match(/^\[([^,]+),([^,]+)\)$/);
+  if (!bounds || !validIsoDate(bounds[1]) || !validIsoDate(bounds[2]) || bounds[1] >= bounds[2]) return null;
+  return `${bounds[1]} – ${addDays(bounds[2], -1)}`;
 }
 
 export function isS3Statement(policy?: string | null) {

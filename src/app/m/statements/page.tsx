@@ -12,6 +12,7 @@ import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionAddExpense } from "@/server/auth-actions";
 import { actionStatement } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { moneyLabel, ownerSettlementBig, signedMoney } from "@/server/statement-format";
 import { taipeiToday } from "@/server/money";
 import { can, rolesFor } from "@/server/perms";
@@ -24,6 +25,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
+  const v3 = await brandV3EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const params = await searchParams;
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
@@ -55,14 +57,29 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
       <PageHeader title={t("s_423eca6")} />
       {transferView && <p><Link className="btn" href="/m/statements/transfers">{ownerTransferCopy(session.locale).entry}</Link></p>}
       <ErrorBanner t={t} error={params.error} />
-      <StatementForm
+      {v3 && canGenerate ? (
+        <form action="/m/statements/preview" method="get" className="card pad" style={{ maxWidth: 640 }}>
+          <div className="fg">
+            <label className="f" htmlFor="statement-owner">{t("i_owner")}</label>
+            <select className="inp" id="statement-owner" data-testid="statement-owner" name="owner" required defaultValue="">
+              <option value="">{t("i_choose")}</option>
+              {owners.map(owner => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
+            </select>
+          </div>
+          <div className="fg">
+            <label className="f" htmlFor="statement-month">{t("i_month")}</label>
+            <input className="inp" id="statement-month" data-testid="statement-month" type="month" name="month" defaultValue={month} required />
+          </div>
+          <button className={roster.length ? "btn pri" : "btn"} type="submit" data-testid="submit-statement">{t("i_preview")}</button>
+        </form>
+      ) : <StatementForm
         owners={owners}
         existing={statements.map((row) => ({ ownerId: row.owner_id, month: row.period_start }))}
         month={month}
         canGenerate={canGenerate}
         primary={roster.length > 0}
         deniedReason={denied}
-      />
+      />}
       {canExpense ? (
         <>
         <p style={{ marginTop: 16 }}>
@@ -149,6 +166,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                 const label = (minor: bigint) => moneyLabel(minor, row.currency, session.locale);
                 const signed = (minor: bigint) => signedMoney(minor, row.currency, session.locale, v2);
                 const closing = figures?.closing ?? BigInt(0);
+                // The preview binds the fingerprint. Issued rows open their own version history.
                 return (
                   <tr key={`${row.owner_id}-${row.currency}-${period}`} data-version-no={row.versionNo} data-version-id={row.id ? row.versionId ?? "base" : undefined}>
                     <Cell>
@@ -174,10 +192,11 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                       <StatementChangedChip row={row} t={t} />
                     </Cell>
                     <Cell action>
+                      {/* R1-STMT (screens.md:151): list rows are outline 「預覽」; generation happens on the preview page. */}
                       <Link className="btn" href={row.id ? `/m/statements/${row.id}` : `/m/statements/preview?owner=${row.owner_id}&month=${period}`}>
                         {t("i_preview")}
                       </Link>
-                      {canGenerate ? (
+                      {!v3 && (canGenerate ? (
                         <form action={actionStatement}>
                           <input type="hidden" name="ownerContactId" value={row.owner_id} />
                           <input type="hidden" name="month" value={period} />
@@ -189,7 +208,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                         <button className="btn" type="button" disabled title={denied} aria-disabled="true">
                           {row.generated ? t("s_1bd133f") : t("s_705a524")}
                         </button>
-                      )}
+                      ))}
                     </Cell>
                   </tr>
                 );

@@ -13,6 +13,8 @@ import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as billingPreview from "../i18n/billing-preview";
 import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
+import { reportRepliesCopy } from "../i18n/owner-finance-replies";
+import { repliesPanelView } from "./owner-finance-replies-presentation";
 import { buildStatementPdf } from "./pdf-docs";
 import { buildSnapshot } from "./owner-net-ledger-rules";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
@@ -59,7 +61,7 @@ const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
 const repliesPanel = { OwnerReportReplies: ({ view }: { view: unknown }) => <div data-testid="replies">{JSON.stringify(view)}</div> };
-function ui(loader: unknown = async () => { throw new Error("unavailable"); }) {
+function ui(loader: unknown = async () => { throw new Error("unavailable"); }, panels: Record<string, unknown> = {}) {
   return compile<{
     OwnerReportView: React.ComponentType<{ data: OwnerReportData; locale: i18n.Locale }>;
     OwnerReportLoading: React.ComponentType<{ locale: i18n.Locale }>;
@@ -68,6 +70,7 @@ function ui(loader: unknown = async () => { throw new Error("unavailable"); }) {
     "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy,
     "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
     "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
+    ...panels,
     "@/server/owner-report-v3": { loadOwnerReport: loader },
     "@/components/v3/illustrations": { Illustration },
     "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
@@ -463,11 +466,12 @@ test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant 
   }
 });
 
-async function renderPreview(input: typeof row & { directRent: string }, locale: i18n.Locale, prepay = "0") {
+async function renderPreview(input: typeof row & { directRent: string }, locale: i18n.Locale, prepay = "0", payments: unknown[] = [], v3 = false) {
   const ownerId = "00000000-0000-4000-8000-000000000011";
   const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(source("src/app/m/statements/preview/page.tsx"), {
     "next/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
     "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview,
+    "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/session": { getSession: async () => ({...actor, locale}) },
     "@/server/perms": {can: () => false},
@@ -475,7 +479,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
     "@/server/queries": {statementRoster: async () => [{owner_id:ownerId,period_start:"2026-10-01"}]},
     "@/server/statement-preview": {statementPreview: async () => ({
       ...input, start:input.period_start, end:input.period_end, directRent:BigInt(input.directRent), payouts:BigInt(input.payouts),
-      expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments:[],
+      expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments,
     })},
   }).default;
   return renderToStaticMarkup(await Preview({searchParams:Promise.resolve({owner:ownerId,month:"2026-10"})}));
@@ -550,7 +554,7 @@ for (const locale of ["zh-TW", "en"] as const) {
     assert.doesNotMatch(JSON.stringify(pdf),/period net|本期淨額/i);
 
     const version = (version_no: number, calculationPolicy?: string, other = 17000) => ({
-      id:"v"+version_no, version_no, actor_user_id:"u", actor_name:null, created_at:"t", reason:"fix",
+      id:"v"+version_no, version_no, actor_user_id:"u", actor_role:null, actor_name:null, created_at:"t", reason:"fix",
       snapshot:buildSnapshot({
         opening:BigInt(-200), companyRent:BigInt(30000), otherIncome:BigInt(other), directRent:BigInt(7700),
         managementFee:BigInt(6000), expenses:BigInt(other ? 34000 : 24000), payouts:BigInt(-300), prepayDraws:BigInt(0),
@@ -559,7 +563,7 @@ for (const locale of ["zh-TW", "en"] as const) {
     });
     const latest = version(5,"calc-s3-v1");
     const view = ledgerPanelView({latest,versions:[latest,version(4,"calc-s3-v1",0),version(3,"calc-s1-v1"),version(2)],
-      currency:"TWD",minorUnit:2,canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null}},
+      currency:"TWD",minorUnit:2,timezone:"Asia/Taipei",canRecord:false,staff:false,deliveries:null,original:{issuedAt:"t",issuedBy:null,issuedByRole:null}},
     {statementId:row.id,locale});
     const { OwnerNetLedgerPanel } = compile(source("src/components/owner-net-ledger-panel.tsx"), {
       "next/navigation":{useRouter:()=>({})}, "@/i18n/owner-net-ledger":{ownerNetLedgerCopy}, "@/server/owner-net-ledger-actions":{},
@@ -755,13 +759,14 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale) {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
     "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
-    "@/server/perms": { can: () => false, rolesFor: () => [] },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+    "@/server/perms": { can: (_s: Session, permission: string) => generate && permission === "stmt.generate", rolesFor: () => [] },
     "@/server/queries": { ...listMocks["@/server/queries"], listOwners: async () => [], listProperties: async () => [],
       statementRoster: async () => roster },
   }).default;
@@ -879,4 +884,128 @@ test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correctio
     assert.doesNotMatch(html, /已變更/);
     assert.doesNotMatch(html, /statement-document|api\/pdf|replies|\$|<table/);
   }
+});
+
+// MGT-26 / MGT-27 / OWN-02 — 12/21 J7 self-test, list → preview → issued version.
+test("J7 self-test #2: the list routes generation through the selected owner's preview", async () => {
+  const owner_id = "00000000-0000-4000-8000-000000000011";
+  const rows = [{ ...row, id: null, owner_id, generated: false }, { ...row, generated: true }];
+  const html = await renderManagerRoster(rows, "zh-TW", true, true);
+  const [pending, issued] = html.split("<tbody>")[1].split("</tr>");
+  // R1-STMT (screens.md:151): an outline 「預覽」 row link, never a solid primary on the list.
+  assert.match(pending, /<a class="btn" href="\/m\/statements\/preview\?owner=00000000-0000-4000-8000-000000000011&amp;month=2026-10"[^>]*>預覽<\/a>/);
+  assert.doesNotMatch(pending + issued, /btn pri/);
+  assert.match(issued, /href="\/m\/statements\/s1"/);
+  assert.doesNotMatch(pending + issued, /<form|changed=1/);
+  assert.match(html, /<form [^>]*action="\/m\/statements\/preview" method="get".*name="owner".*name="month"/);
+  assert.doesNotMatch(await renderManagerRoster(rows, "zh-TW", false, true), />產生報表<\/a>/);
+  assert.doesNotMatch(html, />產生報表<\/a>/);
+  assert.match(await renderManagerRoster(rows, "zh-TW", true, false), /name="ownerContactId"/);
+});
+
+const historyTime = "2026-12-21 18:57:41.779003+00";
+function statementHistoryPanels(staff: boolean, timezone: string, locale: i18n.Locale = "zh-TW", missing?: 1 | 2) {
+  const snapshot = buildSnapshot({
+    opening: BigInt(0), companyRent: BigInt(800000), directRent: BigInt(0), otherIncome: BigInt(0),
+    managementFee: BigInt(0), expenses: BigInt(0), payouts: BigInt(500000), prepayDraws: BigInt(0),
+  }, { currency: "TWD", periodStart: row.period_start, periodEnd: row.period_end, statementId: row.id, calculationFingerprint: "f" });
+  const latest = { id: "v2", version_no: 2, reason: "Correction", actor_user_id: "staff-id",
+    actor_role: missing === 2 ? null : "accountant", actor_name: missing === 2 ? null : "Named Accountant", created_at: historyTime, snapshot };
+  const input = { statementId: row.id, locale };
+  const ledger = ledgerPanelView({
+    timezone, latest, versions: [latest], currency: "TWD", minorUnit: 2, canRecord: false, staff,
+    original: { issuedAt: historyTime, issuedByRole: missing === 1 ? null : "admin", issuedBy: missing === 1 ? null : "Named Issuer" },
+    deliveries: staff ? [{ id: "d", version_id: "v2", channel: "email", result: "accepted", adapter: "mock",
+      actor_user_id: "staff-id", created_at: historyTime }] : null,
+  }, input);
+  const replies = repliesPanelView({ ...input, transfers: { minorUnit: 2, rows: [] }, displayedVersionId: latest.id,
+    replies: { latestVersionId: latest.id, latestVersionNo: 2, confirmedCurrent: true, canReply: false,
+      replies: [{ id: "r", version_id: latest.id, kind: "confirm", body: null, created_at: historyTime, actor_is_owner: true, timezone }] } });
+  return { ledger, replies };
+}
+
+test("J7 self-test #3: issue, correction, delivery and reply times use the org's local minute", () => {
+  for (const staff of [false, true]) {
+    for (const [zone, expected] of [["Asia/Taipei", "2026-12-22 02:57"], ["America/Los_Angeles", "2026-12-21 10:57"]]) {
+      const { ledger, replies } = statementHistoryPanels(staff, zone);
+      assert.deepEqual(ledger.versions.map(v => v.createdAt), [expected, expected]);
+      assert.equal(replies.replies?.items[0].createdAt, expected);
+      if (staff) assert.equal(ledger.deliveries?.[0].createdAt, expected);
+    }
+  }
+});
+
+test("J7 self-test #4: owner history shows each operator's role and name or a row-local fallback (OWN-38-AC7)", async () => {
+  const { OwnerReportView } = ui(undefined, {
+    "@/components/owner-net-ledger-panel": compile(source("src/components/owner-net-ledger-panel.tsx"), {
+      "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy }, "@/server/owner-net-ledger-actions": {},
+    }),
+    "@/components/owner-report-replies": compile(source("src/components/owner-report-replies.tsx"), {
+      "@/i18n/owner-finance-replies": { reportRepliesCopy }, "@/server/owner-finance-replies-actions": {},
+    }),
+  });
+  const data = await model().loadOwnerReport(actor, undefined);
+  for (const locale of ["zh-TW", "en"] as const) {
+    const names = locale === "zh-TW" ? ["管理員Named Issuer", "會計Named Accountant"] : ["Admin Named Issuer", "Accountant Named Accountant"];
+    for (const missing of [undefined, 1, 2] as const) {
+      const panels = statementHistoryPanels(false, "Asia/Taipei", locale, missing);
+      Object.assign(data.reports[0], panels);
+      const html = renderToStaticMarkup(<OwnerReportView data={data} locale={locale} />);
+      const expected = names.map((name, i) => missing === i + 1 ? null : name);
+      assert.deepEqual(panels.ledger.versions.map(v => v.actor), expected);
+      const copy = ownerNetLedgerCopy(locale);
+      for (const [i, label] of expected.entries()) {
+        const version = i === 0 ? copy.original : copy.version(2);
+        assert.ok(html.includes(`<td>${version}</td><td>2026-12-22 02:57</td><td>${label ?? copy.staffActor}</td>`));
+      }
+      assert.doesNotMatch(html + JSON.stringify(panels), /staff-id/);
+      assert.doesNotMatch(html, new RegExp(reportRepliesCopy(locale).transfersStaffNote.slice(0, 8)));
+    }
+    assert.deepEqual(statementHistoryPanels(true, "Asia/Taipei", locale).ledger.versions.map(v => v.actor), ["Named Issuer", "Named Accountant"]);
+  }
+});
+
+test("J7 self-test #6: the transfer note's new-version sentence renders for staff only", async () => {
+  const { OwnerReportReplies } = compile(source("src/components/owner-report-replies.tsx"), {
+    "@/i18n/owner-finance-replies": { reportRepliesCopy }, "@/server/owner-finance-replies-actions": {},
+  });
+  const view = { transfers: [], replies: null };
+  const staffNote = reportRepliesCopy("zh-TW").transfersStaffNote;
+  assert.ok(renderToStaticMarkup(<OwnerReportReplies view={view} locale="zh-TW" staff />).includes(staffNote));
+  const owner = renderToStaticMarkup(<OwnerReportReplies view={view} locale="zh-TW" />);
+  assert.ok(owner.includes(reportRepliesCopy("zh-TW").transfersNote));
+  assert.ok(!owner.includes(staffNote));
+});
+
+test("J7 self-test #6: transfer copy explains the deduction and the need for a new version", () => {
+  assert.equal(reportRepliesCopy("zh-TW").transfersNote,
+    "此為管理公司人工記錄的轉帳，會列入「公司已匯給屋主」並從應匯扣除；Condola 不經手任何資金。");
+  // CoS 12/21: the version-generation instruction is for staff only; owners cannot generate versions.
+  assert.equal(reportRepliesCopy("zh-TW").transfersStaffNote, "新增或沖銷轉帳後，須產生新版本，報表才會更新。");
+  const en = reportRepliesCopy("en").transfersNote;
+  assert.ok(en.includes(i18n.makeT("en")("i_payouts")));
+  assert.match(en, /reduces the amount to transfer.*does not handle funds\.$/i);
+  assert.match(reportRepliesCopy("en").transfersStaffNote, /new version.*adding or reversing/i);
+});
+
+test("J7 self-test #7: preview prices use bill currency and service periods end on the last covered day", async () => {
+  const line = { description: "Rent", quantity: "1", unit_amount_minor: "800000.000000", amount_minor: "800000" };
+  const payments = [{ unallocated: BigInt(0), allocations: [{ id: "a", attributed: { deposit: BigInt(0) }, residual: BigInt(0), lines: [
+    { ...line, id: "1", service_period: "[2026-12-01,2027-01-01)" },
+    { ...line, id: "2", service_period: "[2024-02-29,2024-03-01)", unit_amount_minor: "345.500000" },
+    { ...line, id: "3", service_period: null },
+  ] }] }];
+  const input = { ...row, directRent: "0" };
+  const html = await renderPreview(input, "zh-TW", "0", payments, true);
+  assert.match(html, /單價：NT\$8,000/);
+  assert.match(html, /服務期間：2026-12-01 – 2026-12-31/);
+  assert.match(html, /服務期間：2024-02-29 – 2024-02-29/);
+  assert.match(html, /單價：NT\$3\.455/);
+  assert.ok(html.includes(billingPreview.billingPreviewCopy("zh-TW").pending));
+  assert.match(html, /代管費規則：—/);
+  assert.doesNotMatch(html, /800000\.000000|\[2026-12-01,2027-01-01\)/);
+  const en = await renderPreview({ ...input, currency: "USD" }, "en", "0", payments, true);
+  assert.match(en, /Unit amount: \$8,000\.00/);
+  assert.match(en, /Service period: 2026-12-01 – 2026-12-31/);
+  assert.match(await renderPreview(input, "zh-TW", "0", payments, false), /800000\.000000/);
 });

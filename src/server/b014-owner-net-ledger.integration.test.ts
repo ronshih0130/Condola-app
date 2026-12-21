@@ -282,7 +282,7 @@ test("private tables deny all API roles; update, delete and truncate reject even
     }
   }
   const functions=(await db.query(`SELECT p.oid::regprocedure::text AS signature,p.prosecdef,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b014_%'`)).rows;
-  assert.equal(functions.length,9);
+  assert.equal(functions.length,10); // Spec-Change: 20-build/specs/B-014.md (OWN-38-AC7)
   for(const f of functions){
     assert.equal(f.prosecdef,true);assert.ok(f.proconfig.includes("search_path=pg_catalog, public, app"));
     for(const role of ["anon","service_role"])assert.equal((await db.query(`SELECT has_function_privilege($1,$2,'EXECUTE') AS allowed`,[role,f.signature])).rows[0].allowed,false);
