@@ -81,6 +81,24 @@ git_bin=$(trusted_tool git)
 
 [ "$#" -gt 0 ] || die "Wrangler subcommand required."
 
+# PLT-06: inspect data only, before any deploy can reach Wrangler. Only an
+# explicit false clears the hold. Bare deploy remains outside the allowlist.
+case "${1:-} ${2:-}" in
+  "deploy "*|"versions upload"|"versions deploy")
+    if ! "$python_bin" -I -c '
+import json, os, stat, sys
+root = os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1])))
+path = os.path.join(root, "config", "partner-consent-documents.json")
+if not stat.S_ISREG(os.lstat(path).st_mode):
+    sys.exit(1)
+with open(path, encoding="utf-8") as source:
+    sys.exit(0 if json.load(source).get("privacy_version_provisional") is False else 1)
+' "$0" 2>/dev/null; then
+      die "Privacy date provisional. Run node scripts/set-privacy-ship-date.mjs <date> on the release tag."
+    fi
+    ;;
+esac
+
 position=0
 for arg in "$@"; do
   position=$((position + 1))
