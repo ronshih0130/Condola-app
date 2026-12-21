@@ -247,3 +247,11 @@ test("R1-CLOSE month switch is the /m/payments 「‹ {月} ›」 control: no n
   assert.match(current, /<span class="v3-close-month-gap" aria-hidden="true"><\/span><\/nav>/, "the hidden side keeps its place");
   assert.match(html("2027-01", "2026-12"), /<span>1 月<\/span>/, "a typed future ?month= still renders its label");
 });
+
+test("R1-CLOSE (Design 12/21): a non-zero difference fully covered by open bills shows the explained line; zero shows none", () => {
+  const explained = render({ totals: [{ currency: "TWD", billed: "10000", confirmed: "5000", open: "5000", issues: [] }] });
+  assert.match(explained, /應繳和已確認繳款對得起來/);
+  assert.match(explained, /差額 NT\$[0-9,.]+ 都有對應的未繳帳單/);
+  const zero = render({ totals: [{ currency: "TWD", billed: "10000", confirmed: "10000", open: "0", issues: [] }] });
+  assert.doesNotMatch(zero, /都有對應的未繳帳單|尚未解釋的差額/);
+});

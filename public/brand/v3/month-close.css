@@ -17,6 +17,7 @@ html[data-brand="v2"][data-brand-v3] .v3-close header {
   flex-wrap: wrap;
 }
 html[data-brand="v2"][data-brand-v3] .v3-close h1 { margin: 0; font-size: 1.375rem; }
+html[data-brand="v2"][data-brand-v3] .v3-close :is(h1, header p) { text-wrap: pretty; }
 html[data-brand="v2"][data-brand-v3] .v3-close p { margin: 4px 0 0; font-size: .9rem; line-height: 1.6; color: var(--c-text-2); }
 html[data-brand="v2"][data-brand-v3] .v3-close ul { list-style: none; padding: 0; margin: 0; }
 html[data-brand="v2"][data-brand-v3] .v3-close li + li { border-top: 1px solid var(--c-divider); }
