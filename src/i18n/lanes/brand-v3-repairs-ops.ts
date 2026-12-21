@@ -16,7 +16,8 @@ const copy = {
     dispatchTitle: "派工", progressTitle: "維修進度", ticket: "報修", assign: "指定處理", internal: "內部維修", vendor: "廠商",
     window: "聯絡時段", note: "備註", optional: "選填", confirmDispatch: "確認派工", close: "關閉",
     current: "目前處理人", reassignHint: "單張工單仍可再指定處理人", progressLabel: "進度", saveProgress: "儲存進度",
-    dispatchedTitle: "已派給{廠商}", linkHint: "系統不會代你寄出連結。請複製後自行傳送給廠商。", copyLink: "複製連結", copied: "已複製連結",
+    dispatchedTitle: "已派給{廠商}", linkHint: "系統不會代你寄出連結。請分享或複製後，自行傳給廠商。",
+    shareLink: "分享連結", copyLink: "複製連結", copied: "已複製連結", copyFailed: "複製未完成，已選取內容，請自行複製。",
     failed: "資料載入失敗", retry: "再試一次", loading: "載入中", saveFailed: "儲存未完成，請再試一次。",
     // Round 23 R23-REPAIR-MNT-EMPTY (MGT-116-AC7, MGT-118-AC3), verbatim.
     maintenanceEmptyTitle: "尚無分派給你的工單。", maintenanceEmptyReason: "管理員將單位分派給你之後，該單位的報修會出現在此處。",
@@ -32,7 +33,8 @@ const copy = {
     dispatchTitle: "Dispatch", progressTitle: "Maintenance request progress", ticket: "Maintenance request", assign: "Assign to", internal: "In-house", vendor: "Vendor",
     window: "Contact hours", note: "Note", optional: "Optional", confirmDispatch: "Confirm dispatch", close: "Close",
     current: "Current handler", reassignHint: "A single maintenance request can still be reassigned", progressLabel: "Progress", saveProgress: "Save progress",
-    dispatchedTitle: "Sent to {廠商}", linkHint: "The system does not send the link for you. Copy it and send it to the vendor yourself.", copyLink: "Copy link", copied: "Link copied",
+    dispatchedTitle: "Sent to {廠商}", linkHint: "The system does not send the link for you. Share or copy it and send it to the vendor yourself.",
+    shareLink: "Share", copyLink: "Copy link", copied: "Link copied", copyFailed: "The link could not be copied. Copy the selected text manually.",
     failed: "Could not load data", retry: "Try again", loading: "Loading", saveFailed: "That didn't save. Please try again.",
     // No new English translation approved; retain the existing English empty-state copy.
     maintenanceEmptyTitle: en.es_TIX_title, maintenanceEmptyReason: en.es_TIX_reason,

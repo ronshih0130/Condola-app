@@ -14,6 +14,8 @@ import * as rules from "./vendor-repair-rules";
 import { estimateDay } from "../lib/b066-estimate";
 import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { VendorTokenShell } from "../components/v3/vendor/token-shell";
+import { statusKey } from "../components/ui";
+import type { VendorVisit } from "./b095-vendor-visit";
 import type { VendorReopenFacts } from "./b097-vendor-close";
 import type { VendorJobPage } from "./vendor-repair";
 import { NotificationCenter, NotificationCenterBusy } from "../components/notification-center";
@@ -41,7 +43,7 @@ const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
 
-type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
+type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; visit?: VendorVisit; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
 function page(text: string, scenario: Scenario) {
   const locale = scenario.locale ?? "zh-TW";
   const v2 = scenario.v2 ?? false;
@@ -90,7 +92,7 @@ function page(text: string, scenario: Scenario) {
       assert.equal(props.extra.token, token);
       return <div data-testid={props.inputTestId} data-sign={props.signPath} data-confirm={props.confirmPath} id={React.useId()} />;
     } },
-    "@/components/ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <p role="alert">{error}</p> : null },
+    "@/components/ui": { statusKey, ErrorBanner: ({ error }: { error?: string }) => error ? <p role="alert">{error}</p> : null },
     "@/server/actions": { actionVendorReport: "/existing-vendor-report" },
     // B-105: the case loader answers null (vendor_job_v3 OFF) unless a scenario supplies a case.
     "@/server/b105-vendor-case": { loadVendorCase: async (value: string) => { assert.equal(value, token); calls.push("case"); return scenario.vendorCase ?? null; },
@@ -99,7 +101,7 @@ function page(text: string, scenario: Scenario) {
       vendorCaseReportReady: () => false },
     // B095 OFF for these parity scenarios; do not hit a real database.
     "@/server/b095-vendor-visit": { loadVendorVisit: async (value:string) => {
-      assert.equal(value,token); return null;
+      assert.equal(value,token); return scenario.visit ?? null;
     } },
     "@/server/b097-vendor-close": { loadVendorReopenFacts: async (value: string) => {
       assert.equal(value, token); calls.push("reopen-facts"); return scenario.reopenFacts ?? null;
@@ -478,4 +480,22 @@ test("VEN-01 J5.2: vendor case shows only the approved work description before a
     assert.ok(!waiting.includes(description) && !waiting.includes(label) && !waiting.includes(privateTitle), "unapproved work details stay hidden");
     assert.ok(!unshared.calls.includes("case"), "the unapproved link never reads the case");
   }
+});
+
+test("VEN-01 J5.3: a shared job passes only its address, contact hours and current visit to the case", async () => {
+  const shared = { ...job, title: "Private title", vendorLink: { capability: "write" as const, sharingApproved: true, typeFields: [] } };
+  const scenario: Scenario = { enabled: true, renderCase: true, job: shared,
+    vendorCase: { state: "ready", value: { decision: "accepted", company: "Company A" } },
+    visit: { choice: "home", state: "agreed", start: "2026-12-21T02:00:00Z", slots: ["weekday_day"],
+      phoneAgreed: false, timezone: "Asia/Taipei", blocker: null } };
+  const html = await page(pageSource, scenario).html();
+  assert.match(html, /<dt>地址<\/dt><dd>Address A<\/dd>.*約定到場.*2026-12-21 10:00.*聯絡時段.*Monday/);
+  assert.doesNotMatch(html, /Private title|Unit A|issue.jpg|done.jpg/);
+  for (const fixture of [null, { ...shared, vendorLink: { ...shared.vendorLink, capability: "invalid" as const } }]) {
+    const denied = page(pageSource, { ...scenario, job: fixture });
+    assert.doesNotMatch(await denied.html(), /Address A|Monday|10:00|約定到場/);
+    assert.deepEqual(denied.calls, ["job"]);
+  }
+  assert.doesNotMatch(await page(pageSource, { ...scenario, vendorCase: { state: "unavailable" } }).html(),
+    /Address A|Monday|10:00|約定到場/);
 });

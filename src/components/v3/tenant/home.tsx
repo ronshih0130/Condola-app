@@ -99,13 +99,15 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
   const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent && !view.redo;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
-    <h1 className="t-home-lead">{tenantHomeSentence(headline, view.currency, locale, name, company, view.detail)}
+    <h1 className="t-home-lead">{headline.kind === "reported"
+      ? copy.reportedHome.replace("{amount}", moneyLabel(headline.amountMinor, view.currency, locale))
+      : tenantHomeSentence(headline, view.currency, locale, name, company, view.detail)}
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
     </h1>
     {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
     {signing}
     {intent}
-    {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting.replace("{company}", company)}</p> : null}
+    {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting}</p> : null}
     {view.redo ? <div className="t-home-card" data-testid="tenant-home-redo">
       <Link className="t-home-text" href="/t/pay">{brandV3TenantPayCopy(locale).redo}</Link>
     </div> : null}

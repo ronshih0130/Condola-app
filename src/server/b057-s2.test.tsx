@@ -125,8 +125,50 @@ test("S2 fix-dispatch + R10-DISPATCH-VEN (D1/D6 = A): 指定處理, 內部維修
 });
 test("S2 R10-DISPATCH-LINK: 「已派給{廠商}」, the 0-outbound line, the link read only and 複製連結", () => {
   const html = renderToStaticMarkup(<DispatchedDrawer locale="zh-TW" closeHref="/m/tickets" dispatched={{ vendor: "Synthetic vendor", link: "http://localhost/v/abc" }} />);
-  for (const text of ["已派給Synthetic vendor", "系統不會代你寄出連結。請複製後自行傳送給廠商。", "複製連結", "關閉"]) assert.ok(html.includes(text), text);
+  // Spec-Change: MGT-116-AC7, R10-DISPATCH-LINK.
+  for (const text of ["已派給Synthetic vendor", "系統不會代你寄出連結。請分享或複製後，自行傳給廠商。", "複製連結", "關閉"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, />分享連結</);
+  assert.match(html, /class="btn pri" data-testid="ops-copy-link">複製連結</);
   assert.match(html, /readOnly=""|readonly=""/); assert.match(html, /value="http:\/\/localhost\/v\/abc"/);
+});
+test("MGT-116-AC7: share only on tap, URL only; cancellation and denied copy keep a manual path", async () => {
+  const link = "https://example.test/v/synthetic";
+  const shares: ShareData[] = [];
+  let supported = true, selected = false;
+  const device = {
+    canShare(data: ShareData) { assert.deepEqual(data, { url: link }); return supported; },
+    async share(data: ShareData) { shares.push(data); throw new DOMException("Cancelled", "AbortError"); },
+    clipboard: { async writeText(value: string) { assert.equal(value, link); throw new Error("denied"); } },
+  };
+  const values: unknown[] = [];
+  let index = 0;
+  const hooks = { ...React, useEffect: (run: () => void) => run(),
+    useRef: (initial: unknown) => ({ current: initial === null ? { focus() {}, select() { selected = true; } } : initial }),
+    useState: (initial: unknown) => {
+      const key = index++;
+      return [values[key] ?? initial, (value: unknown) => { values[key] = value; }];
+    } };
+  const source = 'const navigator = require("device");\n' + read("src/components/v3/m/ops-drawer.tsx");
+  const { DispatchLink } = compile(source, { react: hooks, "./list-focus": {}, device }) as typeof import("../components/v3/m/ops-drawer");
+  function draw() {
+    index = 0;
+    return DispatchLink({ link, shareLabel: "Share", copyLabel: "Copy", copied: "Done", failed: "Manual" });
+  }
+  draw();
+  const active = draw();
+  assert.match(renderToStaticMarkup(active), /class="btn pri">Share<.*class="btn" data-testid="ops-copy-link">Copy</);
+  assert.equal(shares.length, 0);
+  const footer = React.Children.toArray(active.props.children).at(-1) as React.ReactElement<{ children: React.ReactNode }>;
+  const [share, copy] = React.Children.toArray(footer.props.children) as React.ReactElement<{ onClick(): Promise<void> }>[];
+  await share.props.onClick();
+  assert.deepEqual(shares, [{ url: link }]);
+  assert.doesNotMatch(renderToStaticMarkup(draw()), /Manual|Done/);
+  await copy.props.onClick();
+  assert.ok(selected);
+  assert.match(renderToStaticMarkup(draw()), /role="alert">Manual</);
+  supported = false;
+  draw();
+  assert.doesNotMatch(renderToStaticMarkup(draw()), />Share</);
 });
 test("S2 fix-progress + R10-PROGRESS-REASSIGN: 目前處理人, 指定處理 for admin / manager only, the guarded options, 儲存進度", () => {
   const html = renderToStaticMarkup(<ProgressDrawer panel={panel()} locale="zh-TW" params={{}} closeHref="/m/tickets" action={noop} />);
