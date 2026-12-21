@@ -17,7 +17,7 @@ test("ledgerPanelView marks negative net, direct rent and keeps version 1 first"
   const view = ledgerPanelView({
     latest: { id: "v2", version_no: 2, reason: "fix", actor_user_id: "u", actor_name: null, created_at: "t2", snapshot },
     versions: [{ id: "v2", version_no: 2, reason: "fix", actor_user_id: "u", actor_name: null, created_at: "t2", snapshot }],
-    canRecord: false, deliveries: null, currency: "TWD", minorUnit: 2,
+    canRecord: false, deliveries: null, currency: "TWD", minorUnit: 2, timezone: "Asia/Taipei",
     original: { issuedAt: "t1", issuedBy: null }, staff: false,
   }, { statementId: "s", locale: "zh-TW" });
   assert.equal(view.latest?.negative, true);
@@ -34,14 +34,16 @@ test("period-net label follows net, not closing (opening 1000 / net -100 and ope
   const make = (opening: number, payouts: number) => buildSnapshot({ opening: BigInt(opening), companyRent: BigInt(100), directRent: BigInt(0), otherIncome: BigInt(0),
     managementFee: BigInt(0), expenses: BigInt(0), payouts: BigInt(payouts), prepayDraws: BigInt(0) },
   { currency: "USD", periodStart: "2028-01-01", periodEnd: "2028-01-31", statementId: "s", calculationFingerprint: "f" });
-  const view = (snapshot: ReturnType<typeof make>) => ledgerPanelView({
+  const view = (snapshot: ReturnType<typeof make>, staff = false) => ledgerPanelView({
     latest: { id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_name: "Staff A", created_at: "t", snapshot },
     versions: [{ id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_name: "Staff A", created_at: "t", snapshot }],
-    canRecord: false, deliveries: null, currency: "USD", minorUnit: 2, original: { issuedAt: "t1", issuedBy: null }, staff: false,
+    canRecord: false, deliveries: null, currency: "USD", minorUnit: 2, timezone: "Asia/Taipei", original: { issuedAt: "t1", issuedBy: null }, staff,
   }, { statementId: "s", locale: "en" });
   assert.equal(view(make(1000, 200)).latest?.negative, true);
   assert.equal(view(make(-1000, 0)).latest?.negative, false);
-  const v = view(make(1000, 200));
+  // Spec-Change: J7 self-test #4 (OWN-02) — named actors are visible only to staff.
+  assert.equal(view(make(1000, 200)).versions[1].actor, null);
+  const v = view(make(1000, 200), true);
   assert.equal(v.versions[1].actor, "Staff A");
   assert.ok(v.versions[1].breakdown, "each later version keeps its own breakdown");
 });

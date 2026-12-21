@@ -15,7 +15,7 @@ import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 
 export { ownerNetLedgerEnabled, type OwnerNetFlag } from "./owner-net-ledger-flags";
 
-type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; issued_at: string | null; issued_by: string | null; issued_by_name: string | null };
+type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; timezone: string; issued_at: string | null; issued_by: string | null; issued_by_name: string | null };
 export type VersionView = { id: string; version_no: number; reason: string; actor_user_id: string; actor_name: string | null; created_at: string; snapshot: OwnerNetSnapshot; lines?: StatementLine[]; deposit?: string | null };
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
 export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string };
@@ -25,6 +25,7 @@ function writer(s: Session) { return validSession(s) && s.kind === "staff" && ca
 async function statementFor(client: Client, s: Session, id: string) {
   return (await client.query<Statement>(`SELECT st.id::text,st.owner_contact_id::text,st.currency::text,st.period_start::text,st.period_end::text,st.status::text,
     cu.minor_unit,st.issued_at::text,st.issued_by::text,
+    (SELECT timezone FROM public.organizations WHERE id=$1) AS timezone,
     (SELECT pr.display_name FROM public.profiles pr WHERE pr.id=st.issued_by) AS issued_by_name
     FROM public.owner_statements st JOIN public.currencies cu ON cu.code=st.currency WHERE st.org_id=$1 AND st.id=$2
     AND (app.is_member(st.org_id) OR (st.status='issued' AND app.is_my_contact(st.owner_contact_id)))`,[s.orgId,id])).rows[0] ?? null;
@@ -63,7 +64,7 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
       const deliveries = staff && await ownerNetLedgerEnabled(client,session.orgId,"monthly_report_delivery")
         ? (await client.query<DeliveryView>(`SELECT id::text,version_id::text,channel,result,adapter,actor_user_id::text,created_at::text FROM app.b014_delivery_events_for($1)`,[statement.id])).rows : null;
       return { latest: versions[0] ?? null, versions, canRecord, deliveries, currency: statement.currency, minorUnit: statement.minor_unit,
-        original, staff };
+        original, staff, timezone: statement.timezone };
     }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read",readOnly:true});
   } catch { return null; }
 }
