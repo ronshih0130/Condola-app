@@ -56,7 +56,14 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   }
   assert.match(all, /name="note"/);
   const ready = render({ totals: [{ ...mismatch, open: "8000", issues: [] }] });
-  assert.match(ready, /11 月月結：還有 0 件事沒處理完。/);
+  assert.match(ready, /11 月月結：都已處理完成，可以月結。/);
+  assert.doesNotMatch(ready, /還有 0 件事|0 份屋主報表|0 筆支出|有 0 筆/);
+  for (const done of ["銀行明細都已核對", "屋主報表都已製作", "支出都已確認"]) assert.ok(ready.includes(done), done);
+  assert.match(ready, /<label class="v3k-field-label" for="close-note">[^<]+<\/label><input id="close-note" class="v3k-input" name="note"/);
+  // CoS 12/21: a failed read on a check row is neutral; the lock wording stays on the close-submit retry only.
+  const failed = render({ bank: "retry" });
+  assert.match(failed, /暫時無法讀取，請稍後再試一次。/);
+  assert.doesNotMatch(failed, /目前有其他資料正在更新/);
   assert.match(ready, /應繳和已確認繳款對得起來/);
   assert.doesNotMatch(submit(ready), /disabled/);
   assert.equal(ready.match(/data-passed="true"/g)?.length, 4);
@@ -182,7 +189,8 @@ for (const feature of ["bank_matching", "owner_net_ledger", "monthly_report_deli
       assert.equal(closeStatus(result).passed[line], false);
       assert.equal(closeStatus(result).pending, 1);
       assert.equal(closeStatus(result).enabled, false);
-      assert.ok(render(result).includes(retry));
+      assert.ok(render(result).includes("暫時無法讀取，請稍後再試一次。"), "CoS 12/21: neutral read-failure line");
+      assert.ok(!render(result).includes(retry), "the lock wording stays on the close-submit retry only");
       assert.doesNotMatch(render(result), /未啟用/);
     }
   });

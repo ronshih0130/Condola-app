@@ -26,6 +26,12 @@ html[data-brand="v2"][data-brand-v3] .v3-close [data-passed="true"] svg { color:
 html[data-brand="v2"][data-brand-v3] .v3-close .btn {
   border: 1px solid var(--c-brand-ink);
   border-radius: var(--r-btn);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  white-space: nowrap;
+  line-height: 1.2;
   padding: 10px 16px;
   min-height: 44px;
   color: var(--c-brand-ink);

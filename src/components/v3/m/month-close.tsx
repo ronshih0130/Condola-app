@@ -47,7 +47,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       <div>
         <strong>{label}</strong>
         {value === "off" ? <p>{copy.off}</p> : missing ?
-          <p role="alert">{value === "retry" ? t("i_month_close_retry") : unavailable}</p> : detail}
+          <p role="alert">{value === "retry" ? copy.readFailed : unavailable}</p> : detail}
       </div>
       {href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
     </li>;
@@ -55,15 +55,15 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{text("lead", pending)}</h1><p>{text("hint")}</p></div>
+      <div><h1>{pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text("hint")}</p></div>
       <button type="submit" data-testid="close-month-submit" className="btn pri" disabled={!enabled}>{text("submit")}</button>
     </header>
     <ul className="card">
-      {row("bank", typeof checks.bank === "number" ? text("bank", checks.bank) : money.bank, copy.review, "/m/bank",
+      {row("bank", checks.bank === 0 ? copy.bankDone : typeof checks.bank === "number" ? text("bank", checks.bank) : money.bank, copy.review, "/m/bank",
         !passed.bank && <p>{copy.bankNote}</p>)}
-      {row("statements", typeof checks.statements !== "number" || (checks.changed && !checks.statements) ? t("i_nav_stmt") : text("statements", checks.statements),
+      {row("statements", typeof checks.statements !== "number" || (checks.changed && !checks.statements) ? t("i_nav_stmt") : checks.statements === 0 ? copy.statementsDone : text("statements", checks.statements),
         checks.changed ? copy.correct : copy.prepare, "/m/statements", checks.changed > 0 && <p>{text("changed")}</p>)}
-      {row("expenses", checks.expenses === null ? t("i_nav_expenses") : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
+      {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
       {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : billingPreviewCopy(locale).discrepancy, null, null,
         checks.totals?.map(total => {
@@ -73,6 +73,6 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
           return <p key={total.currency}>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</p>;
         }))}
     </ul>
-    <label className="fg">{t("i_note")}<input className="inp" name="note" /></label>
+    <div className="v3k v3k-field close-note"><label className="v3k-field-label" htmlFor="close-note">{t("i_note")}</label><input id="close-note" className="v3k-input" name="note" /></div>
   </form>;
 }
