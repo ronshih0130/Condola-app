@@ -11,6 +11,7 @@ import { mgt173Copy } from "../../../../i18n/lanes/brand-v3-mgt173";
 import type { LegacyPropertyControls } from "./legacy-controls";
 import type { Mgt172Rooms } from "./room-rows";
 import { Mgt172RoomRows } from "./room-rows";
+import { mgt178RoomHrefs } from "./room-page-rules";
 import { readPropertyOverview } from "./overview-data";
 import { can, noPermHref } from "../../../../server/perms";
 import type { RenewalResult } from "../../../../server/b071-renewal";
@@ -82,7 +83,8 @@ test("MGT-174 AC1: manager joined-room destination",()=>{
 test("MGT-173 AC3: unique undone property items and fill destinations",()=>{
   const incomplete=row("A",{roomType:null,addressReady:false,propertyAddressReady:true,ownerReady:false});
   assert.deepEqual(missingPropertyItems([incomplete,{...incomplete,id:"B"}],"p",true,false,true),[
-    {key:"roomType",href:"/m/units/room/A"},{key:"address",href:"/m/units/room/A"},{key:"owner",href:"/m/properties/p/edit"},{key:"money",href:"/m/properties/p/financial"},
+    // Spec-Change: MGT-178-AC8 — 「補房型」 now opens the room page with the 房間資料 dialog open on 房型.
+    {key:"roomType",href:"/m/units/room/A?edit=roomType"},{key:"address",href:"/m/units/room/A"},{key:"owner",href:"/m/properties/p/edit"},{key:"money",href:"/m/properties/p/financial"},
   ]);
   assert.deepEqual(missingPropertyItems(rows,"p",false,false,true),[]);
 });
@@ -93,7 +95,8 @@ test("R41-PROP: summary, warning, incomplete money, data and settings; unchanged
   assert.match(html,/data-tone="danger"><a href="\/m\/leases\/lease-B">B<\/a> 的 12 月租金逾期未繳。/);
   assert.match(html,/id="property-missing"><h2>待補資料 <span[^>]*>1<\/span>/);
   assert.match(html,/物件資料[\s\S]*修改[\s\S]*屋主[\s\S]*陳美華[\s\S]*地址[\s\S]*出租方式[\s\S]*分房出租[\s\S]*物件設定/);
-  const roomMarkup=renderToStaticMarkup(<Mgt172RoomRows data={p} locale="zh-TW"/>);
+  // Spec-Change: MGT-178-AC8 — the property row's room name now links to the room page; the row is otherwise unchanged.
+  const roomMarkup=renderToStaticMarkup(<Mgt172RoomRows data={p} locale="zh-TW" roomHref={mgt178RoomHrefs(rows)}/>);
   assert.ok(html.includes(roomMarkup));
   assert.doesNotMatch(html,/一次邀請全部房間|\+ 新增租約|\/m\/leases\/new"/);
   assert.match(html,/name="serial"|data-testid="meter-serial"/);
@@ -143,7 +146,8 @@ test("MGT-173 AC2: every MGT-172 manage/money state renders byte-identical rows 
   for(const manage of [true,false]) for(const money of [true,false]) {
     const p={...projection(["paid","future","due_today","reported","overdue"]),manage,money};
     p.rows[6].invite={state:"pending",inviteId:"i",contactId:"t",name:"Tenant",invitedAt:"2026-12-01",maskedEmail:"t***@example.invalid"};
-    assert.ok(render(rows,p).includes(renderToStaticMarkup(<Mgt172RoomRows data={p} locale="zh-TW"/>)));
+    // Spec-Change: MGT-178-AC8 — the same rows, with the room name linking to the room page.
+    assert.ok(render(rows,p).includes(renderToStaticMarkup(<Mgt172RoomRows data={p} locale="zh-TW" roomHref={mgt178RoomHrefs(rows)}/>)));
   }
 });
 test("MGT-173 AC7: repair-history entry is conditional and goes to the existing property-filtered list",()=>{
@@ -198,7 +202,8 @@ test("MGT-173 AC2: two units retain byte-identical MGT-172 rows apart from group
   for(const manage of [true,false]) for(const money of [true,false]){
     const p={...projection(["paid","overdue"],source),manage,money};
     const html=render(source,p);
-    assert.ok(html.replace(/<p class="v3-property-group">[^<]*<\/p>/g,"").includes(renderToStaticMarkup(<Mgt172RoomRows data={p} locale="zh-TW"/>)));
+    // Spec-Change: MGT-178-AC8 — the same rows, with the room name linking to the room page.
+    assert.ok(html.replace(/<p class="v3-property-group">[^<]*<\/p>/g,"").includes(renderToStaticMarkup(<Mgt172RoomRows data={p} locale="zh-TW" roomHref={mgt178RoomHrefs(source)}/>)));
   }
 });
 const now=new Date("2026-12-07T18:00:00Z");
