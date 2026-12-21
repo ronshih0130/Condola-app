@@ -1,6 +1,7 @@
 import { Mgt172RoomRows, type Mgt172Rooms } from "./room-rows";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
+import { PropertyCreatedToast } from "./created-toast";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
@@ -81,6 +82,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       {legacy && <p className="muted">{legacy.detail.property.address_display}</p>}
     </header>
     {query.created === "1" && <p className="alert ok" data-testid="property-created">{t("i_created_prop")}</p>}
+    {query.created === "v3" && <PropertyCreatedToast name={displaySampleName(data.name)} />}
     <ErrorBanner t={t} error={query.error} />
     {legacy && <div className="v3-property-card v3-property-legacy">
       <h3>{t("s_a757163")}</h3>
