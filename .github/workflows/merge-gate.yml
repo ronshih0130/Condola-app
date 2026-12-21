@@ -3,7 +3,8 @@ name: Merge gate
 on:
   workflow_run:
     workflows: ["CI shadow (self-hosted)", "CI Shadow Linux"]
-    types: [completed, requested]
+    # Re-runs can skip requested. Start watching when they enter progress.
+    types: [completed, requested, in_progress]
   # Use main's definition. This writer must never run PR code or consume PR artifacts.
   pull_request_target:
     branches: [main]
@@ -28,7 +29,7 @@ jobs:
         ((github.event.workflow_run.path || github.event.workflow.path) == '.github/workflows/ci-shadow.yml' ||
          (github.event.workflow_run.path || github.event.workflow.path) == '.github/workflows/ci-shadow-linux.yml')))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 60
     concurrency:
       group: condola-merge-gate-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
       cancel-in-progress: false

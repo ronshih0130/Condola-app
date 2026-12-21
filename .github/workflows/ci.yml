@@ -88,8 +88,15 @@ jobs:
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:pr -- --base "$(cat "$ctx/base")"
-      - run: npm run copy:check
+      - run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
+          npm run copy:check
       - name: Apply schema and seed
         run: |
           sudo apt-get update
@@ -100,7 +107,14 @@ jobs:
           done
           npm run db:reset
       - name: Check function execute privileges
-        run: bash scripts/check-function-privileges.sh
+        run: |
+          bash scripts/check-function-privileges.sh || {
+            status=$?
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              node scripts/ci-select-compare.mjs collect scripts/check-function-privileges.sh </dev/null || true
+            fi
+            exit "$status"
+          }
       # Lauren 3-W: re-run the red-on-base proofs (every AGENTS.md Rule Table row,
       # and a bug-fix PR's pasted runs against its base) instead of trusting the
       # pasted text; needs the database server for integration-test proofs.
@@ -109,12 +123,32 @@ jobs:
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:proofs -- --base "$(cat "$ctx/base")"
-      - run: npm run test:rls
+      - run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
+          npm run test:rls
       - run: npm run cf:build
-      - run: npm run test:worker
+      - run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
+          npm run test:worker
       - name: Install Playwright Chromium
         if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e')) }}
         run: npx playwright install --with-deps chromium
       - name: Run end-to-end tests
         if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e')) }}
-        run: npm run test:e2e
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
+          npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        with:
+          name: failures-${{ github.run_attempt }}-hosted
+          path: ${{ runner.temp }}/failures.jsonl
+          if-no-files-found: ignore
+          retention-days: 7

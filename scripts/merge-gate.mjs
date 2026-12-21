@@ -6,7 +6,10 @@ import { pathToFileURL } from 'node:url';
 const MAC = '.github/workflows/ci-shadow.yml';
 const LINUX = '.github/workflows/ci-shadow-linux.yml';
 const MAC_JOB = 'shadow (self-hosted macOS)';
-const SHARDS = ['check (shard 1/2)', 'check (shard 2/2)'];
+// Compatibility jobs wait for the whole matrix. Inspect the actual shards too.
+const SHARDS = [6, 2].flatMap(n =>
+  Array.from({ length: n }, (_, i) => `check (shard ${i + 1}/${n})`));
+const red = job => ['failure', 'cancelled', 'timed_out'].includes(job.conclusion);
 const isLane = path => path === MAC || path === LINUX;
 const relevant = (path, name) => path === MAC ? name === MAC_JOB : path === LINUX && SHARDS.includes(name);
 const validId = n => Number.isSafeInteger(n) && n > 0;
@@ -32,7 +35,7 @@ function newer(a, b) {
 // workflow's path and html_url, plus its own run_id, run_attempt and conclusion.
 export function decide(jobs, { workflowChanged = false, ciChanged = false } = {}) {
   if (workflowChanged || ciChanged) {
-    return { state: 'failure', description: 'CI/gate files changed in PR; needs Ron GO review' };
+    return { state: 'failure', description: 'CI/gate files changed in PR, approval required' };
   }
   const latest = new Map();
   for (const job of jobs) {
@@ -41,26 +44,25 @@ export function decide(jobs, { workflowChanged = false, ciChanged = false } = {}
     if (!previous || newer(job, previous) > 0) latest.set(job.name, job);
   }
   const mac = latest.get(MAC_JOB);
-  const [one, two] = SHARDS.map(name => latest.get(name));
-  const selected = [mac, one, two].filter(Boolean);
-  const failed = selected.find(j => j.conclusion === 'failure');
+  const linux = SHARDS.map(name => latest.get(name)).filter(Boolean);
+  const selected = mac ? [mac, ...linux] : linux;
+  const failed = selected.find(red);
   const running = j => j.conclusion === null;
   const macGreen = mac?.conclusion === 'success';
-  // "Re-run failed jobs" leaves successful shards on their original attempts.
-  // Only the run ID must match between the two latest shard results.
-  const linuxGreen = one?.conclusion === 'success' && two?.conclusion === 'success'
-    && validId(one.run_id) && one.run_id === two.run_id;
-  const green = macGreen ? mac : linuxGreen ? one : undefined;
-  const target = failed ?? green ?? selected.find(running) ?? selected[0];
+  // Re-running failed jobs can carry successes from earlier attempts of this run.
+  const linuxGreen = linux.length === SHARDS.length && validId(linux[0].run_id)
+    && linux.every(j => j.run_id === linux[0].run_id && j.conclusion === 'success');
+  const green = macGreen && linuxGreen;
+  const target = failed ?? selected.find(running) ?? selected[0];
 
   function label(green, jobs) {
-    if (jobs.some(j => j.conclusion === 'failure')) return 'failed';
+    if (jobs.some(red)) return 'failed';
     if (green) return 'green';
     return jobs.some(running) ? 'running' : 'absent';
   }
   return {
     state: failed ? 'failure' : green ? 'success' : 'pending',
-    description: `Mac ${label(macGreen, mac ? [mac] : [])}, Linux ${label(linuxGreen, [one, two].filter(Boolean))}`,
+    description: `Mac ${label(macGreen, mac ? [mac] : [])}, Linux ${label(linuxGreen, linux)}`,
     target_url: target?.html_url,
   };
 }
@@ -96,13 +98,15 @@ async function readJobs(request, repo, sha, trigger) {
       throw new Error('Completed lane is missing from the run list');
     }
   }
+  // A newer run supersedes every job in an older run of that lane.
   const jobs = [];
   for (const run of lanes) {
+    if (lanes.some(other => other.path === run.path && other.id > run.id)) continue;
     if (!validId(run.id) || !validId(run.run_attempt)) throw new Error('Invalid run identity');
     const rows = await list(request, `/actions/runs/${run.id}/jobs`, 'jobs', { filter: 'all' });
     // The run summary is a consistency check only. It cannot award a pass.
     if (run.conclusion === 'failure' && !rows.some(j =>
-      j.run_attempt === run.run_attempt && j.conclusion === 'failure')) {
+      j.run_attempt === run.run_attempt && red(j))) {
       throw new Error('Incomplete job list for failed run');
     }
     const matching = rows.filter(job => relevant(run.path, job.name));
@@ -116,8 +120,10 @@ async function readJobs(request, repo, sha, trigger) {
     // Queued runs and skipped matrices may have no named jobs yet. Represent
     // that attempt explicitly so it cannot inherit a previous pair of greens.
     // For partial reruns, retain the actual per-job history above.
-    if (!matching.some(job => job.run_attempt === run.run_attempt)) {
+    const newAttempt = !matching.some(job => job.run_attempt === run.run_attempt);
+    if (newAttempt || run.path === LINUX) {
       for (const name of run.path === MAC ? [MAC_JOB] : SHARDS) {
+        if (!newAttempt && matching.some(job => job.name === name)) continue;
         jobs.push({ name, path: run.path, run_id: run.id, run_attempt: run.run_attempt,
           html_url: run.html_url, conclusion: run.status === 'completed' ? 'skipped' : null });
       }
@@ -188,6 +194,31 @@ export async function reconcile({ eventName, event, repo, runId, request }) {
     throw error;
   }
   if (result) await post(result);
+  return result;
+}
+
+// workflow_run has no per-shard completion event. Re-read while a lane runs,
+// keeping the per-head writer serialized. Completion events still reconcile
+// after this bounded watch, including partial reruns. Avoid duplicate statuses.
+export async function watch(input, wait) {
+  const deadline = Date.now() + 55 * 60_000;
+  let last;
+  let polls = 0;
+  const request = (path, body) => {
+    if (body) {
+      const key = JSON.stringify(body);
+      if (last === key) return;
+      last = key;
+    }
+    return input.request(path, body);
+  };
+  do {
+    const result = await reconcile({ ...input, request });
+    if (input.eventName !== 'workflow_run' || result?.state !== 'pending' || Date.now() >= deadline) return;
+    // Allow the run list to catch up to a requested event.
+    if (!result.description.includes('running') && ++polls > 2) return;
+    await wait(30_000);
+  } while (true);
 }
 
 async function main() {
@@ -207,7 +238,7 @@ async function main() {
     if (!res.ok) throw new Error(`GitHub API ${body ? 'status write' : 'read'} HTTP ${res.status}`);
     return res.json();
   }
-  await reconcile({ eventName, event, repo, runId, request });
+  await watch({ eventName, event, repo, runId, request }, ms => new Promise(resolve => setTimeout(resolve, ms)));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
