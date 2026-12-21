@@ -16,13 +16,13 @@ import { TenantHandoverCard } from "./handover-card";
 type Ready = Extract<TenantHomeView, { state: "ready" }>;
 
 /** TEN-54-AC1: the one sentence for the tenant's current month. */
-export function tenantHomeSentence(headline: TenantHomeHeadline, currency: string, locale: Locale, name: string, company: string): string {
+export function tenantHomeSentence(headline: TenantHomeHeadline, currency: string, locale: Locale, name: string, collector: string): string {
   const copy = brandV3TenantHomeCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale);
   switch (headline.kind) {
     case "total_due": return `${tenantPaymentHistoryCopy(locale).dueTotal} ${money(headline.amountMinor)}`;
     case "due": return (name.trim() ? copy.due : copy.dueNoName).replace("{name}", name.trim()).replace("{month}", copy.month(headline.month))
       .replace("{amount}", money(headline.amountMinor)).replace("{date}", copy.date(headline.dueOn));
-    case "reported": return copy.reported.replace("{amount}", money(headline.amountMinor)).replace("{company}", company);
+    case "reported": return copy.reported.replace("{amount}", money(headline.amountMinor)).replace("{company}", collector);
     case "paid": return copy.paid.replace("{month}", copy.month(headline.month));
     case "overdue": return copy.overdue.replace("{month}", copy.month(headline.month)).replace("{days}", copy.days(headline.days));
     case "partial": return copy.partial.replace("{month}", copy.month(headline.month)).replace("{amount}", money(headline.restMinor));
@@ -44,18 +44,22 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
   handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode; intent?: ReactNode;
 }) {
   const copy = brandV3TenantHomeCopy(locale), visit = brandV3TenantVisitCopy(locale);
-  const { headline } = view;
+  const { headline, ownerPendingMinor } = view;
+  const pay = brandV3TenantPayCopy(locale);
+  const collector = ownerPendingMinor === undefined ? company : pay.payeeOwner;
+  const wait = ownerPendingMinor === undefined ? copy.waiting.replace("{company}", company)
+    : pay.waiting.replace("{pending}", moneyLabel(ownerPendingMinor, view.currency, locale)).replace("{company}", collector);
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
   const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent && !view.redo;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
-    <h1 className="t-home-lead">{tenantHomeSentence(headline, view.currency, locale, name, company)}
+    <h1 className="t-home-lead">{tenantHomeSentence(headline, view.currency, locale, name, collector)}
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
     </h1>
     {signing}
     {intent}
-    {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting.replace("{company}", company)}</p> : null}
+    {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{wait}</p> : null}
     {view.redo ? <div className="t-home-card" data-testid="tenant-home-redo">
-      <Link className="t-home-text" href="/t/pay">{brandV3TenantPayCopy(locale).redo}</Link>
+      <Link className="t-home-text" href="/t/pay">{pay.redo}</Link>
     </div> : null}
     {view.repairs.map(repair => {
       const href = `/t/repair?id=${encodeURIComponent(repair.id)}`, time = repair.time;

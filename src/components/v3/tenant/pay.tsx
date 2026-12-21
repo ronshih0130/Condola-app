@@ -58,13 +58,17 @@ export function singleOwnPending(view: Ready): OwnPendingReport | null {
   return view.editEnabled && own.length === 1 && own[0].amountMinor === view.pay.pendingMinor ? own[0] : null;
 }
 
-/** TEN-53-AC3 / AC4: the clock line while reports wait for the company. */
+function waitingParty(view: Ready, locale: Locale, company: string) {
+  return view.account?.kind === "account" && view.account.payee === "owner" ? brandV3TenantPayCopy(locale).payeeOwner : company;
+}
+
+/** TEN-51-AC5 / TEN-53-AC4: the clock line follows the current payee. */
 export function TenantPayWaiting({ view, locale, company }: { view: Ready; locale: Locale; company: string }) {
   const w = view.pay.waiting;
   if (!w) return null;
   const copy = brandV3TenantPayCopy(locale);
   const text = (w.restMinor > 0 ? copy.waitingRest : copy.waiting).replace("{pending}", money(w.pendingMinor, view.currency, locale))
-    .replace("{company}", company).replace("{rest}", money(w.restMinor, view.currency, locale));
+    .replace("{company}", waitingParty(view, locale, company)).replace("{rest}", money(w.restMinor, view.currency, locale));
   const single = singleOwnPending(view);
   return <p className="t-pay-wait" data-testid="tenant-pay-wait"><WaitMark /><span>{text}</span>{single ? <ReportActions id={single.id} locale={locale} /> : null}</p>;
 }
@@ -168,7 +172,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const actions: HistoryActions = { enabled: view.editEnabled === true, company,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   return <section className="v3-tenant-pay" data-testid="tenant-pay-v3" data-headline={pay.headline.kind}>
-    <h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", company)}</h1>
+    <h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company))}</h1>
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
     <TenantPayWaiting view={view} locale={locale} company={company} />

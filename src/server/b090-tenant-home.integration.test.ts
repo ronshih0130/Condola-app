@@ -201,6 +201,39 @@ test("PLT-51 / TEN-54-AC1: settled through the staff confirmation path; an older
   assert.deepEqual(read.state === "ready" && read.bill, { state: "paid", overdue: false, balanceMinor: 0, paidMinor: 0, currency: "TWD" });
 });
 
+test("TEN-51-AC5: home and pay follow a changed payee while the same report is pending", async () => {
+  const o = await makeOrg();
+  const tenant = await makeTenant(o.orgId);
+  const fixture = await makeLease(o, [tenant]);
+  const { lease } = fixture;
+  const owner = randomUUID(), account = randomUUID(), company = randomUUID();
+  const before = (await query("SELECT value FROM platform_settings WHERE key='payee_details'")).rows[0].value;
+  await report(fixture, tenant, 1_500_000);
+  try {
+    await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))
+      WHERE key='payee_details'`, [o.orgId]);
+    await query(`UPDATE organizations SET feature_flags=feature_flags || '{"payee_details":true}'::jsonb WHERE id=$1`, [o.orgId]);
+    await query(`INSERT INTO contacts(id,org_id,is_owner,display_name) VALUES ($1,$2,true,'Synthetic owner')`, [owner, o.orgId]);
+    await query(`INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,is_default_payee,owner_contact_id)
+      VALUES ($1,$3,'Owner','Synthetic owner','Test bank','013','1234','TW','TWD',false,$4),
+             ($2,$3,'Company','Synthetic company','Test bank','013','1234','TW','TWD',true,NULL)`, [account, company, o.orgId, owner]);
+    await query(`INSERT INTO payee_account_numbers(org_id,bank_account_id,account_number)
+      VALUES ($1,$2,'0000054321'),($1,$3,'0000011111')`, [o.orgId, account, company]);
+    for (const selected of [account, null]) {
+      await query("UPDATE leases SET payee_bank_account_id=$3 WHERE org_id=$1 AND id=$2", [o.orgId, lease, selected]);
+      const pay = await tenantPayView(tenant.s, lease);
+      assert.equal(pay.state === "ready" && pay.account?.kind === "account" && pay.account.payee, selected ? "owner" : "company");
+      const view = await tenantHomeView(tenant.s, lease);
+      assert.equal(view.state, "ready");
+      assert.equal(view.waiting, true);
+      assert.equal(view.ownerPendingMinor, selected ? 1_500_000 : undefined);
+      assert.doesNotMatch(JSON.stringify(view), /Synthetic|0000054321|0000011111/);
+    }
+  } finally {
+    await query("UPDATE platform_settings SET value=$1::jsonb WHERE key='payee_details'", [JSON.stringify(before)]);
+  }
+});
+
 test("TEN-54-AC2: repair cards come from the tenant's own selected lease only, open ones only", async () => {
   const o = await makeOrg();
   const mine = await makeTenant(o.orgId), stranger = await makeTenant(o.orgId);
