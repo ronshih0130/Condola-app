@@ -167,7 +167,6 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                 const signed = (minor: bigint) => signedMoney(minor, row.currency, session.locale, v2);
                 const closing = figures?.closing ?? BigInt(0);
                 // The preview binds the fingerprint. Issued rows open their own version history.
-                const startGeneration = v3 && canGenerate && !row.id;
                 return (
                   <tr key={`${row.owner_id}-${row.currency}-${period}`} data-version-no={row.versionNo} data-version-id={row.id ? row.versionId ?? "base" : undefined}>
                     <Cell>
@@ -193,8 +192,9 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                       <StatementChangedChip row={row} t={t} />
                     </Cell>
                     <Cell action>
-                      <Link className={startGeneration ? "btn pri" : "btn"} href={row.id ? `/m/statements/${row.id}` : `/m/statements/preview?owner=${row.owner_id}&month=${period}`}>
-                        {startGeneration ? t("s_705a524") : t("i_preview")}
+                      {/* R1-STMT (screens.md:151): list rows are outline 「預覽」; generation happens on the preview page. */}
+                      <Link className="btn" href={row.id ? `/m/statements/${row.id}` : `/m/statements/preview?owner=${row.owner_id}&month=${period}`}>
+                        {t("i_preview")}
                       </Link>
                       {!v3 && (canGenerate ? (
                         <form action={actionStatement}>

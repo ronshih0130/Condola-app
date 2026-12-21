@@ -892,11 +892,14 @@ test("J7 self-test #2: the list routes generation through the selected owner's p
   const rows = [{ ...row, id: null, owner_id, generated: false }, { ...row, generated: true }];
   const html = await renderManagerRoster(rows, "zh-TW", true, true);
   const [pending, issued] = html.split("<tbody>")[1].split("</tr>");
-  assert.match(pending, /href="\/m\/statements\/preview\?owner=00000000-0000-4000-8000-000000000011&amp;month=2026-10"[^>]*>產生報表<\/a>/);
+  // R1-STMT (screens.md:151): an outline 「預覽」 row link, never a solid primary on the list.
+  assert.match(pending, /<a class="btn" href="\/m\/statements\/preview\?owner=00000000-0000-4000-8000-000000000011&amp;month=2026-10"[^>]*>預覽<\/a>/);
+  assert.doesNotMatch(pending + issued, /btn pri/);
   assert.match(issued, /href="\/m\/statements\/s1"/);
   assert.doesNotMatch(pending + issued, /<form|changed=1/);
   assert.match(html, /<form [^>]*action="\/m\/statements\/preview" method="get".*name="owner".*name="month"/);
   assert.doesNotMatch(await renderManagerRoster(rows, "zh-TW", false, true), />產生報表<\/a>/);
+  assert.doesNotMatch(html, />產生報表<\/a>/);
   assert.match(await renderManagerRoster(rows, "zh-TW", true, false), /name="ownerContactId"/);
 });
 
