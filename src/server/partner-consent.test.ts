@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -17,11 +17,11 @@ import { buildStoredConsent } from "./consent";
 import { requireCurrentConsent } from "./consent-gate";
 import {
   partnerConsentCovered, partnerDocumentConfig, partnerGateEnabled,
-  parsePartnerDocumentConfig, selectPartnerDocuments, resolvePartnerDocument,
+  parsePartnerDocumentConfig, selectPartnerDocuments, type PartnerEvidence, type SelectedPartnerDocument,
 } from "./partner-consent-rules";
 import {
   partnerRequestMeta, readPartnerStateOn, recordPartnerConsentOn, verifiedPartnerDocuments,
-  type PartnerConsentState, type PartnerRuntime,
+  insertPartnerDocumentsOn, type PartnerConsentState, type PartnerRuntime,
 } from "./partner-consent";
 import { partnerTestRuntime } from "./partner-consent-test-fixture";
 import { formatTaipei } from "./time";
@@ -43,9 +43,14 @@ function staff(role: Session["role"] = "admin", state?: PartnerConsentState): Se
 function docs(runtime = partnerTestRuntime()) {
   return selectPartnerDocuments("en", runtime.config, runtime.privacyVersion);
 }
+function attested(doc: SelectedPartnerDocument): PartnerEvidence {
+  return { doc_type: doc.doc_type, version: doc.version, locale: doc.locale,
+    document_sha256: doc.sha256, attested: true };
+}
 function fake(options: {
   role?: string; status?: string; billing?: boolean; consenter?: string | null;
-  evidence?: { doc_type: string; version: string }[];
+  evidence?: PartnerEvidence[];
+  evidenceUnavailable?: boolean;
 } = {}) {
   const statements: { sql: string; values: unknown[] }[] = [];
   const client = { query: async (sql: string, values: unknown[] = []) => {
@@ -60,7 +65,10 @@ function fake(options: {
       ],
     };
     if (sql.includes("FROM public.profiles")) return { rows: [{ consenter: options.consenter === undefined ? "Stored Signer" : options.consenter }] };
-    if (sql.includes("SELECT doc_type, version")) return { rows: options.evidence ?? [] };
+    if (sql.includes("SELECT doc_type, version")) {
+      if (options.evidenceUnavailable) throw new Error("evidence unavailable");
+      return { rows: options.evidence ?? [] };
+    }
     return { rows: [] };
   } } as unknown as Client;
   return { client, statements };
@@ -143,16 +151,24 @@ for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
   });
 }
 
-test("AC4 both boxes start unchecked; either unchecked keeps readiness false and server performs no writes", async () => {
+test("PLT-03 AC4 only privacy v3.0 is shown, with separate unchecked consent and authority boxes", async () => {
   for (const locale of ["zh-TW", "en"] as const) {
+    const documents = await verifiedPartnerDocuments(locale, partnerTestRuntime());
+    assert.ok(documents);
     const html = render(React.createElement(PartnerConsentScreen, {
-      locale, documents: docs(), admin: true, action: noop, logout: noop, name: "Stored Signer",
+      locale, documents, admin: true, action: noop, logout: noop, name: "Stored Signer",
     }));
     assert.match(html, /<button[^>]*disabled=""/);
     assert.doesNotMatch(html, /\schecked(?:=|\s|>)/);
     assert.equal((html.match(/type="checkbox"/g) ?? []).length, 2);
     assert.match(html, /name="partnerAuthority"/);
-    assert.equal((html.match(/target="_blank" rel="noopener"/g) ?? []).length, 2);
+    assert.equal((html.match(/target="_blank" rel="noopener"/g) ?? []).length, 1);
+    assert.deepEqual(html.match(/data-testid="partner-document-[^"]+"/g), ['data-testid="partner-document-privacy"']);
+    assert.match(html, /name="partnerConsent"/);
+    assert.match(html, /href="\/privacy"/);
+    assert.ok(html.includes(`v3.0@${PRIVACY_VERSION}`));
+    assert.ok(html.includes(partnerConsentStrings[locale].privacy));
+    assert.doesNotMatch(html, /partner[-_ ]?agreement|合作夥伴合約|備忘錄|MOU\b/i);
     assert.ok(html.indexOf(partnerConsentStrings[locale].summary) < html.indexOf("<h2>"));
   }
   for (const agreement of [false, true]) {
@@ -191,7 +207,8 @@ test("AC4 fresh active admin membership is locked; manager, suspended, removed a
     assert.equal(insert.values[6], "Stored Signer");
     assert.equal(String(insert.values[4]).length, 512);
     const evidence = JSON.parse(String(insert.values[2]));
-    assert.equal(evidence.length, 2);
+    assert.equal(evidence.length, 1);
+    assert.equal(evidence[0].doc_type, "privacy");
     assert.ok(evidence.every((entry: { sha256: string }) => /^[0-9a-f]{64}$/.test(entry.sha256)));
   }
 });
@@ -236,7 +253,7 @@ test("F24 consent name is required on the form and stored independently of the p
   assert.match(page, /name=\{session\.name\}/);
 });
 
-test("AC6 exact evidence versions and locale fallback; agreement pins match bundled files", async () => {
+test("PLT-03 AC6 privacy evidence uses the served locale and requires a complete matching row", async () => {
   assert.equal(parsePartnerDocumentConfig(partnerDocumentConfig), partnerDocumentConfig);
   assert.throws(() => parsePartnerDocumentConfig({}));
   const duplicate = structuredClone(partnerDocumentConfig);
@@ -245,19 +262,31 @@ test("AC6 exact evidence versions and locale fallback; agreement pins match bund
   const runtime = partnerTestRuntime();
   const selected = docs(runtime);
   assert.equal(selected[0].fallback, true);
-  assert.equal(selected[1].locale, "en");
-  assert.equal(selected[1].fallback, false);
+  assert.equal(selected[0].locale, "zh-TW");
+  assert.equal(selectPartnerDocuments("zh-TW")[0].fallback, false);
   assert.ok(selectPartnerDocuments("unavailable", runtime.config, runtime.privacyVersion).every((doc) => doc.fallback));
   const verified = await verifiedPartnerDocuments("en", runtime);
   assert.ok(verified);
-  const evidence = verified.map((doc) => ({ doc_type: doc.doc_type, version: doc.version }));
+  const evidence = verified.map(attested);
   assert.equal(partnerConsentCovered(verified, evidence), true);
-  assert.equal(partnerConsentCovered(verified, evidence.slice(0, 1)), false);
-  runtime.config.documents.partner_agreement.find((doc) => doc.locale === "en")!.version = "v0.2";
-  assert.equal((await readPartnerStateOn(fake({ evidence }).client, staff(), runtime)).required, true);
-  for (const entry of selectPartnerDocuments("zh-TW", partnerDocumentConfig).filter((doc) => doc.doc_type === "partner_agreement")) {
-    assert.equal(resolvePartnerDocument(entry, readFileSync(resolve(entry.source), "utf8")).sha256, entry.sha256);
+  assert.equal(partnerConsentCovered(verified, []), false);
+  assert.equal((await readPartnerStateOn(fake({ evidence }).client, staff(), runtime)).required, false);
+  const row = evidence[0];
+  const mismatches = [
+    { ...row, doc_type: "partner_agreement" }, { ...row, attested: false },
+    { ...row, version: `v3.0@${LATER}` }, { ...row, locale: "en" },
+    { ...row, document_sha256: "0".repeat(64) },
+  ];
+  for (const rows of [[], ...mismatches.map(item => [item]), mismatches]) {
+    assert.equal((await readPartnerStateOn(fake({ evidence: rows }).client, staff(), runtime)).required, true);
   }
+  const db = fake();
+  // Simulate stale data from the two-document flow, outside today's type.
+  const archived = { ...verified[0], doc_type: "partner_agreement" } as unknown as SelectedPartnerDocument;
+  for (const invalid of [[], [archived], [...verified, archived], [...verified, ...verified]]) {
+    await assert.rejects(insertPartnerDocumentsOn(db.client, staff().liveOrgId, staff().userId, invalid, meta));
+  }
+  assert.equal(db.statements.length, 0);
 });
 
 test("PLT-03 Gate A(e) requires the actual v3.0 text after company v2.1 consent", async () => {
@@ -267,30 +296,50 @@ test("PLT-03 Gate A(e) requires the actual v3.0 text after company v2.1 consent"
   assert.equal(entry.min_privacy_version, PRIVACY_VERSION);
   const text = readFileSync(resolve(entry.source), "utf8");
   const runtime = partnerTestRuntime(text);
-  const [privacy, agreement] = (await verifiedPartnerDocuments("zh-TW", runtime))!;
+  const [privacy] = (await verifiedPartnerDocuments("zh-TW", runtime))!;
   assert.equal(privacy.version, `v3.0@${PRIVACY_VERSION}`);
   assert.equal(privacy.sha256, createHash("sha256").update(text).digest("hex"));
-  const old = { doc_type: "privacy", version: "v2.1@2026-10-29" };
-  const evidence = [old, agreement];
+  const old = { ...attested(privacy), version: "v2.1@2026-10-29" };
+  const evidence = [old, { ...old, doc_type: "partner_agreement", version: "v0.1" }];
   const db = fake({ evidence });
   assert.equal((await readPartnerStateOn(db.client, staff(), runtime)).required, true);
   await recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", runtime);
   const insert = db.statements.find(({ sql }) => sql.includes("INSERT INTO public.partner_agreement_consents"))!;
+  assert.equal(db.statements.filter(({ sql }) => sql.includes("INSERT")).length, 1);
+  const lookup = db.statements.find(({ sql }) => sql.includes("SELECT doc_type, version"))!;
+  for (const { sql } of [lookup, insert]) {
+    assert.match(sql, /c\.authority_attested IS TRUE/);
+    assert.match(sql, /c\.actor_role IN \('owner', 'admin'\)/);
+  }
+  assert.match(insert.sql, /c\.document_sha256 = d\.sha256/);
+  assert.deepEqual(JSON.parse(String(insert.values[2])), [{ ...privacy, fallback: true }]);
   const [signed] = JSON.parse(String(insert.values[2]));
   assert.equal(signed.version, privacy.version);
   assert.equal(signed.sha256, privacy.sha256);
   assert.match(insert.sql, /WHERE NOT EXISTS/);
   assert.ok(!db.statements.some(({ sql }) => /UPDATE public\.partner_agreement_consents/.test(sql)));
-  assert.equal((await readPartnerStateOn(fake({ evidence: [...evidence, privacy] }).client, staff(), runtime)).required, false);
+  assert.equal((await readPartnerStateOn(fake({ evidence: [...evidence, attested(privacy)] }).client, staff(), runtime)).required, false);
+});
+
+test("PLT-03 an enabled company stays gated if its privacy evidence cannot be read", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const db = fake({ evidenceUnavailable: true });
+  const runtime = partnerTestRuntime();
+  const state = await readPartnerStateOn(db.client, staff(), runtime);
+  assert.deepEqual(state, { active: true, required: true, admin: true, documents: [] });
+  assert.equal((await requireCurrentConsent(staff("admin", state), "api"))?.status, 403);
+  await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Signer", runtime));
+  assert.ok(!db.statements.some(({ sql }) => sql.includes("INSERT")));
 });
 
 test("D privacy minimum/header failures retain an active gate, refuse signing and hide acceptance", async () => {
   const reports: unknown[] = [];
   for (const runtime of [
     partnerTestRuntime(undefined, "2026-10-22"),
-    partnerTestRuntime(`# Privacy\n- 版本：v2.1\n- 生效日期：${LATER}\n`),
+    partnerTestRuntime(`# Privacy\n- 版本：v3.0\n- 生效日期：${LATER}\n`),
+    partnerTestRuntime(`# Privacy\n- 版本：v2.1\n- 生效日期：${PRIVACY_VERSION}\n`),
     partnerTestRuntime("# Privacy\n- 生效日期：2026-10-27\n"),
-    { ...partnerTestRuntime(), text: () => "changed agreement and privacy" },
+    { ...partnerTestRuntime(), text: () => "changed privacy" },
   ]) {
     runtime.report = (entry) => reports.push(entry);
     const db = fake();
@@ -312,35 +361,35 @@ test("D privacy minimum/header failures retain an active gate, refuse signing an
   for (const report of reports) assert.deepEqual(Object.keys(report as object).sort(), ["doc_type", "locale"]);
 });
 
-test("D same privacy header accepts v4.2-style body changes with fresh signing hash; canonical bump requires consent", async () => {
+test("PLT-03 changed privacy bytes require fresh consent even with an unchanged version", async () => {
   const first = partnerTestRuntime();
-  const second = partnerTestRuntime(`# Privacy\n- 版本：v2.1\n- 生效日期：${PRIVACY_VERSION}\n\nHosting backups follow the provider's backup process.\n`);
+  const second = partnerTestRuntime(`# Privacy\n- 版本：v3.0\n- 生效日期：${PRIVACY_VERSION}\n\nRevised backup clause.\n`);
   const before = (await verifiedPartnerDocuments("en", first))!;
   const after = (await verifiedPartnerDocuments("en", second))!;
-  assert.equal(after[0].version, `v2.1@${PRIVACY_VERSION}`);
+  assert.equal(after[0].version, `v3.0@${PRIVACY_VERSION}`);
   assert.equal(before[0].version, after[0].version);
   assert.notEqual(before[0].sha256, after[0].sha256);
   assert.equal(after[0].sha256, createHash("sha256").update(await second.text(after[0])).digest("hex"));
-  const evidence = before.map((doc) => ({ doc_type: doc.doc_type, version: doc.version }));
+  const evidence = before.map(attested);
   const state = await readPartnerStateOn(fake({ evidence }).client, staff(), second);
   assert.equal(state.active, true);
-  assert.equal(state.required, false);
-  const badAgreement: PartnerRuntime = {
+  assert.equal(state.required, true);
+  const badPrivacy: PartnerRuntime = {
     ...second,
-    text: (entry) => entry.source.includes("partner-agreement") ? "tampered" : second.text(entry),
+    text: () => "tampered",
   };
-  const covered = await readPartnerStateOn(fake({ evidence }).client, staff(), badAgreement);
+  const covered = await readPartnerStateOn(fake({ evidence }).client, staff(), badPrivacy);
   assert.equal(covered.active, true);
-  assert.equal(covered.required, false);
+  assert.equal(covered.required, true);
   assert.deepEqual(covered.documents, []);
-  const bumped = partnerTestRuntime(`# Privacy\n- 版本：v2.2\n- 生效日期：${LATER}\n`, LATER);
+  const bumped = partnerTestRuntime(`# Privacy\n- 版本：v3.0\n- 生效日期：${LATER}\n`, LATER);
+  bumped.config.documents.privacy[0].effective_date = LATER;
   assert.equal((await readPartnerStateOn(fake({ evidence }).client, staff(), bumped)).required, true);
-  // v2 consent (2026-10-27) does not cover v2.1: design partners must accept v2.1.
-  const v2Evidence = evidence.map((doc) => doc.doc_type === "privacy" ? { ...doc, version: "v2@2026-10-27" } : doc);
+  const v2Evidence = after.map(doc => ({ ...attested(doc), version: "v2@2026-10-27" }));
   assert.equal((await readPartnerStateOn(fake({ evidence: v2Evidence }).client, staff(), second)).required, true);
 });
 
-test("D check script fails specifically for minimum, header and agreement hash; body-only privacy change passes", async () => {
+test("PLT-03 check script rejects minimum, date and privacy version mismatches", async () => {
   const root = mkdtempSync(resolve(tmpdir(), "partner-consent-check-"));
   function write(path: string, text: string) {
     const target = resolve(root, path);
@@ -363,16 +412,24 @@ test("D check script fails specifically for minimum, header and agreement hash; 
     assert.match(result.stderr, new RegExp(`privacy/zh-TW: PRIVACY_VERSION 2026-10-22 < min ${PRIVACY_VERSION}`));
     write("src/server/legal-versions.ts", `export const PRIVACY_VERSION = "${PRIVACY_VERSION}";\n`);
     assert.equal(run().status, 0);
-    write(runtime.config.documents.privacy[0].source, `# Privacy\n- 版本：v2.1\n- 生效日期：${LATER}\n`);
+    write(runtime.config.documents.privacy[0].source, `# Privacy\n- 版本：v3.0\n- 生效日期：${LATER}\n`);
     result = run();
     assert.equal(result.status, 1);
     assert.match(result.stderr, new RegExp(`生效日期 header must equal PRIVACY_VERSION ${PRIVACY_VERSION}`));
-    write(runtime.config.documents.privacy[0].source, `# Privacy\n- 版本：v2.1\n- 生效日期：${PRIVACY_VERSION}\n\nRevised backup clause.\n`);
+    write(runtime.config.documents.privacy[0].source, `# Privacy\n- 版本：v3.0\n- 生效日期：${PRIVACY_VERSION}\n\nRevised backup clause.\n`);
     assert.equal(run().status, 0);
-    write(runtime.config.documents.partner_agreement[0].source, "tampered");
+    write(runtime.config.documents.privacy[0].source, `# Privacy\n- 版本：v2.1\n- 生效日期：${PRIVACY_VERSION}\n`);
     result = run();
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /partner_agreement\/zh-TW: sha256 expected=[0-9a-f]{64} actual=[0-9a-f]{64}/);
+    assert.match(result.stderr, /privacy\/zh-TW: 版本 header must equal v3\.0/);
+    write(runtime.config.documents.privacy[0].source, await runtime.text(runtime.config.documents.privacy[0]));
+    assert.equal(run().status, 0);
+    const twoLocales = structuredClone(runtime.config);
+    twoLocales.documents.privacy.push({ ...twoLocales.documents.privacy[0], locale: "en" });
+    write("config/partner-consent-documents.json", JSON.stringify(twoLocales));
+    result = run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /privacy: exactly one locale/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -386,6 +443,7 @@ test("AC7 settings renders immutable consenter snapshot, versions and Taipei tim
       { doc_type: "partner_agreement", version: "v0.1", consented_at: date, consenter: "—" },
     ],
   }));
+  assert.match(html, /合作夥伴合約/);
   for (const text of ["合規同意紀錄", "v2@2026-10-27", "v0.1", formatTaipei(date), "Stored Signer", "—"]) {
     assert.ok(html.includes(text));
   }
@@ -443,4 +501,21 @@ test("AC4 AC5 request evidence and entrypoint wiring preserve permissions and en
   assert.match(form, /partnerConsentReady\(partnerChecked, partnerAuthority\)/);
   assert.match(form, /data\.get\("partnerAuthority"\) !== "on"/);
   assert.ok(form.includes("disabled={!submitReady}"));
+});
+
+test("B-027 partner_consent_gate stays OFF while its DB check still demands a partner agreement", () => {
+  // /partner-consent records privacy rows only. The newest definition of the B-027
+  // DB check still requires a partner_agreement row, so turning on B-027's
+  // partner_consent_gate would refuse every override change (42501). Keep that flag
+  // OFF; change this pin only together with a privacy-only migration of the check.
+  const dir = resolve("supabase/migrations");
+  const defining = readdirSync(dir).filter(name => name.endsWith(".sql")).sort()
+    .filter(name => /FUNCTION\s+app\.b027_require_partner_consent\s*\(/.test(readFileSync(resolve(dir, name), "utf8")));
+  assert.ok(defining.length > 0, "app.b027_require_partner_consent is defined");
+  const latest = readFileSync(resolve(dir, defining.at(-1)!), "utf8");
+  assert.match(latest, /doc_type\s*=\s*'partner_agreement'/,
+    "the B-027 check changed: update docs/privacy/partner-admission-check.md and this pin");
+  const config = JSON.parse(readFileSync(resolve("config/partner-consent-documents.json"), "utf8"));
+  assert.deepEqual(Object.keys(config.documents), ["privacy"],
+    "/partner-consent asks for privacy only, so B-027 partner_consent_gate must stay OFF");
 });

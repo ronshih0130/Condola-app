@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import rawConfig from "../../config/partner-consent-documents.json";
 import { PRIVACY_VERSION } from "./legal-versions";
 
-export const PARTNER_DOC_TYPES = ["privacy", "partner_agreement"] as const;
+export const PARTNER_DOC_TYPES = ["privacy"] as const;
 export type PartnerDocType = (typeof PARTNER_DOC_TYPES)[number];
 export type PartnerFlag = "off" | "org" | "on";
 export type PartnerDocument = {
@@ -12,7 +12,7 @@ export type PartnerDocument = {
   full_text_url: string;
   source: string;
   sha256?: string;
-  min_privacy_version?: string;
+  min_privacy_version: string;
 };
 export type PartnerDocumentConfig = {
   default_locale: string;
@@ -23,7 +23,13 @@ export type SelectedPartnerDocument = PartnerDocument & {
   fallback: boolean;
   sha256: string;
 };
-export type PartnerEvidence = { doc_type: string; version: string };
+export type PartnerEvidence = {
+  doc_type: string;
+  version: string;
+  locale: string;
+  document_sha256: string;
+  attested: boolean | null;
+};
 
 export const partnerDocumentConfig = rawConfig as PartnerDocumentConfig;
 
@@ -47,29 +53,24 @@ export function parsePartnerDocumentConfig(value: unknown): PartnerDocumentConfi
   const config = value as PartnerDocumentConfig;
   if (typeof config.default_locale !== "string" || !config.default_locale.trim()
       || !config.documents || typeof config.documents !== "object") throw new Error("partner config");
-  for (const type of PARTNER_DOC_TYPES) {
-    const entries = config.documents[type];
-    if (!Array.isArray(entries) || !entries.length) throw new Error("partner config entries");
-    const locales = new Set<string>();
-    for (const entry of entries) {
-      if (!entry || typeof entry !== "object") throw new Error("partner config entry");
-      for (const key of ["locale", "version", "effective_date", "full_text_url", "source"] as const) {
-        if (typeof entry[key] !== "string" || !entry[key].trim()) throw new Error("partner config field");
-      }
-      if (locales.has(entry.locale)) throw new Error("partner config duplicate locale");
-      locales.add(entry.locale);
-      if (!partnerISODate(entry.effective_date)
-          || !entry.full_text_url.startsWith("/") || entry.full_text_url.startsWith("//")
-          || !entry.source.startsWith("content/") || entry.source.split("/").includes("..")
-          || !entry.source.endsWith(".md")) throw new Error("partner config field");
-      if (type === "privacy") {
-        if (!partnerISODate(entry.min_privacy_version)) throw new Error("privacy: invalid minimum");
-      } else if (typeof entry.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
-        throw new Error("partner_agreement: invalid sha256");
-      }
+  if (Object.keys(config.documents).length !== 1) throw new Error("partner config documents");
+  const entries = config.documents.privacy;
+  if (!Array.isArray(entries) || !entries.length) throw new Error("partner config entries");
+  const locales = new Set<string>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") throw new Error("partner config entry");
+    for (const key of ["locale", "version", "effective_date", "full_text_url", "source"] as const) {
+      if (typeof entry[key] !== "string" || !entry[key].trim()) throw new Error("partner config field");
     }
-    if (!locales.has(config.default_locale)) throw new Error("partner config fallback");
+    if (locales.has(entry.locale)) throw new Error("partner config duplicate locale");
+    locales.add(entry.locale);
+    if (!partnerISODate(entry.effective_date)
+        || !entry.full_text_url.startsWith("/") || entry.full_text_url.startsWith("//")
+        || !entry.source.startsWith("content/") || entry.source.split("/").includes("..")
+        || !entry.source.endsWith(".md")) throw new Error("partner config field");
+    if (!partnerISODate(entry.min_privacy_version)) throw new Error("privacy: invalid minimum");
   }
+  if (!locales.has(config.default_locale)) throw new Error("partner config fallback");
   return config;
 }
 
@@ -85,7 +86,7 @@ export function selectPartnerDocuments(
     const entry = own ?? entries.find((entry) => entry.locale === config.default_locale)!;
     return {
       ...entry, doc_type, fallback: !own, sha256: entry.sha256 ?? "",
-      version: doc_type === "privacy" ? `${entry.version}@${privacyVersion}` : entry.version,
+      version: `${entry.version}@${privacyVersion}`,
     };
   });
 }
@@ -104,34 +105,31 @@ export function resolvePartnerDocument(
   text: string,
   privacyVersion: string = PRIVACY_VERSION,
 ): SelectedPartnerDocument {
-  const actual = createHash("sha256").update(text, "utf8").digest("hex");
-  if (entry.doc_type === "privacy") {
-    if (!partnerISODate(privacyVersion)) throw new Error("privacy: invalid PRIVACY_VERSION");
-    if (!partnerISODate(entry.min_privacy_version)) throw new Error("privacy: invalid minimum");
-    if (privacyVersion < entry.min_privacy_version) {
-      throw new Error(`privacy: PRIVACY_VERSION ${privacyVersion} < min ${entry.min_privacy_version} — merge privacy v4.1+ before enabling design_partner_consent_gate`);
-    }
-    const version = partnerDocumentHeader(text, "版本");
-    if (!version?.trim()) throw new Error("privacy: missing 版本 header");
-    if (partnerDocumentHeader(text, "生效日期") !== privacyVersion) {
-      throw new Error(`privacy: 生效日期 header must equal PRIVACY_VERSION ${privacyVersion}`);
-    }
-    return { ...entry, version: `${version}@${privacyVersion}`, effective_date: privacyVersion, sha256: actual };
+  if (entry.doc_type !== "privacy") throw new Error("unexpected partner document");
+  if (!partnerISODate(privacyVersion)) throw new Error("privacy: invalid PRIVACY_VERSION");
+  if (!partnerISODate(entry.min_privacy_version)) throw new Error("privacy: invalid minimum");
+  if (privacyVersion < entry.min_privacy_version) {
+    throw new Error(`privacy: PRIVACY_VERSION ${privacyVersion} < min ${entry.min_privacy_version}`);
   }
-  if (actual !== entry.sha256) {
-    throw new Error(`partner_agreement: sha256 expected=${entry.sha256} actual=${actual}`);
+  const version = partnerDocumentHeader(text, "版本");
+  if (!version?.trim() || `${version}@${privacyVersion}` !== entry.version) {
+    throw new Error("privacy: 版本 header mismatch");
   }
-  for (const [name, expected] of [["版本", entry.version], ["生效日期", entry.effective_date]]) {
-    const header = partnerDocumentHeader(text, name);
-    if (header !== null && header !== expected) throw new Error(`partner_agreement: header ${name} mismatch`);
+  if (entry.effective_date !== privacyVersion || partnerDocumentHeader(text, "生效日期") !== privacyVersion) {
+    throw new Error(`privacy: 生效日期 header must equal PRIVACY_VERSION ${privacyVersion}`);
   }
-  return { ...entry, sha256: actual };
+  return { ...entry, sha256: createHash("sha256").update(text, "utf8").digest("hex") };
 }
 
+// Privacy v3.0 only (no partner agreement). B-027's separate DB check
+// app.b027_require_partner_consent still demands an agreement row, so its
+// partner_consent_gate flag must stay OFF until a privacy-only migration.
 export function partnerConsentCovered(
   docs: readonly SelectedPartnerDocument[],
   rows: readonly PartnerEvidence[],
 ): boolean {
-  return docs.length === PARTNER_DOC_TYPES.length
-    && docs.every((doc) => rows.some((row) => row.doc_type === doc.doc_type && row.version === doc.version));
+  const [privacy] = docs;
+  return docs.length === 1 && privacy.doc_type === "privacy" && /^[0-9a-f]{64}$/.test(privacy.sha256)
+    && rows.some(row => row.doc_type === "privacy" && row.version === privacy.version
+      && row.locale === privacy.locale && row.document_sha256 === privacy.sha256 && row.attested === true);
 }

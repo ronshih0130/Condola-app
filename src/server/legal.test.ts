@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { legalTitle, renderLegalMarkdown } from "./legal";
+import { archivedAgreements } from "./partner-consent-test-fixture";
 
 const root = new URL("../../", import.meta.url);
 
@@ -116,6 +120,32 @@ test("privacy v2 (2026-10-27) is archived unchanged", () => {
     sha256("content/legal/archive/privacy-v2-2026-10-27.md"),
     "aa9e46305c843f34582fb169c1190743cf2309048338f77d90de631b570f4cf6",
   );
+});
+
+test("PLT-03 /partner-agreement serves the recorded v0.1 bytes in both locales and defaults to zh-TW", async (t) => {
+  // Match Next's raw Markdown imports when exercising the actual page under tsx.
+  const load = createRequire(import.meta.url);
+  const previous = load.extensions[".md"];
+  const react = Object.getOwnPropertyDescriptor(globalThis, "React");
+  t.after(() => {
+    if (previous) load.extensions[".md"] = previous;
+    else delete load.extensions[".md"];
+    if (react) Object.defineProperty(globalThis, "React", react);
+    else Reflect.deleteProperty(globalThis, "React");
+  });
+  load.extensions[".md"] = (module, file) => { module.exports = readFileSync(file, "utf8"); };
+  Object.defineProperty(globalThis, "React", { value: React, configurable: true, writable: true });
+  const { default: page } = load("../app/partner-agreement/page.tsx") as typeof import("../app/partner-agreement/page");
+  for (const locale of ["zh-TW", "en", undefined, "unavailable"]) {
+    const archived = locale === "en" ? archivedAgreements[1] : archivedAgreements[0];
+    const element = await page({ searchParams: Promise.resolve({ locale }) });
+    const markdown = read(archived.source).toString("utf8");
+    assert.equal((element.props as { markdown: string }).markdown, markdown);
+    assert.equal(sha256(archived.source), archived.sha256);
+    const html = renderToStaticMarkup(element);
+    assert.match(html, /Draft v0\.1/);
+    assert.ok(html.includes(renderLegalMarkdown(markdown)));
+  }
 });
 
 test("PLT-06 privacy v3.0 links to the unchanged v2.1 policy", () => {

@@ -7,7 +7,6 @@ import {
   partnerConsentCovered,
   partnerDocumentConfig,
   resolvePartnerDocument,
-  partnerDocumentHeader,
   partnerFlag,
   partnerGateEnabled,
   selectPartnerDocuments,
@@ -45,8 +44,9 @@ const inactive = (): PartnerConsentState => ({
   active: false, required: false, admin: false, documents: [],
 });
 
-function reportPartnerReadFailure(stage: "flag" | "state" | "connection" | "signup"): void {
-  console.error(JSON.stringify({ event: "partner_consent_read_failed", stage, fallback: "off" }));
+function reportPartnerReadFailure(stage: "flag" | "state" | "connection" | "signup" | "evidence"): void {
+  const fallback = stage === "evidence" ? "required" : "off";
+  console.error(JSON.stringify({ event: "partner_consent_read_failed", stage, fallback }));
 }
 
 export async function readPartnerFlagOn(client: Client): Promise<PartnerFlag> {
@@ -85,8 +85,8 @@ export async function verifiedPartnerDocuments(
   return verified;
 }
 
-/** OFF performs only the settings read. Document failures on an enabled
- * company retain an active gate; unrelated database read failures retain D2.
+/** OFF performs only the settings read. Once enabled, the company needs
+ * verified privacy evidence. Unrelated database read failures retain D2.
  */
 export async function readPartnerStateOn(
   client: Client,
@@ -101,6 +101,14 @@ export async function readPartnerStateOn(
     return inactive();
   }
 }
+
+// Keep the signer checks identical for admission and idempotent inserts.
+// Historical rows can predate the attestation constraints.
+const validAttestation = `c.user_id IS NOT NULL AND c.authority_attested IS TRUE
+  AND c.actor_role IN ('owner', 'admin')
+  AND c.consenter_name ~ '[^[:space:]]' AND char_length(c.consenter_name) <= 200
+  AND isfinite(c.consented_at) AND c.consented_at <= clock_timestamp()
+  AND isfinite(c.recorded_at) AND c.recorded_at <= clock_timestamp()`;
 
 async function evaluatePartnerStateOn(
   client: Client,
@@ -120,33 +128,21 @@ async function evaluatePartnerStateOn(
   );
   const member = company.rows[0];
   if (!member || !partnerGateEnabled(flag, member.override)) return inactive();
-  // Establish the current evidence keys even when integrity is unavailable.
-  // Integrity failure must not silently disable an enabled company gate.
-  let candidates: SelectedPartnerDocument[] = [];
+  const documents = await verifiedPartnerDocuments(session.locale, runtime);
+  const admin = member.role === "admin";
+  if (!documents) return { active: true, required: true, admin, documents: [] };
   try {
-    candidates = selectPartnerDocuments(session.locale, runtime.config, runtime.privacyVersion);
-    const privacy = candidates.find((doc) => doc.doc_type === "privacy");
-    if (privacy) {
-      try {
-        const header = partnerDocumentHeader(await runtime.text(privacy), "版本");
-        if (header?.trim()) privacy.version = `${header}@${runtime.privacyVersion ?? PRIVACY_VERSION}`;
-      } catch {
-        // Config version is the conservative fallback evidence key.
-      }
-    }
+    const result = await client.query<PartnerEvidence>(
+      `SELECT doc_type, version, locale, document_sha256, (${validAttestation}) AS attested
+         FROM public.partner_agreement_consents c
+        WHERE c.company_id = $1 AND c.doc_type = 'privacy'`,
+      [session.liveOrgId],
+    );
+    return { active: true, required: !partnerConsentCovered(documents, result.rows), admin, documents };
   } catch {
-    // Invalid config cannot establish coverage.
+    reportPartnerReadFailure("evidence");
+    return { active: true, required: true, admin, documents: [] };
   }
-  const result = await client.query<PartnerEvidence>(
-    "SELECT doc_type, version FROM public.partner_agreement_consents WHERE company_id = $1",
-    [session.liveOrgId],
-  );
-  const covered = partnerConsentCovered(candidates, result.rows);
-  const docs = await verifiedPartnerDocuments(session.locale, runtime);
-  return {
-    active: true, required: !covered,
-    admin: member.role === "admin", documents: docs ?? [],
-  };
 }
 
 export async function readPartnerState(session: Session): Promise<PartnerConsentState> {
@@ -187,7 +183,7 @@ export async function insertPartnerDocumentsOn(
   meta: PartnerRequestMeta,
   submittedName?: string | null,
 ): Promise<void> {
-  if (docs.length !== 2 || new Set(docs.map((doc) => doc.doc_type)).size !== 2) {
+  if (docs.length !== 1 || docs[0].doc_type !== "privacy" || !/^[0-9a-f]{64}$/.test(docs[0].sha256)) {
     throw new FlowError("errors.consentRequired");
   }
   // Lock membership as well as the company: a concurrent suspension/removal
@@ -225,13 +221,15 @@ export async function insertPartnerDocumentsOn(
       WHERE NOT EXISTS (
         SELECT 1 FROM public.partner_agreement_consents c
          WHERE c.company_id = $1 AND c.doc_type = d.doc_type AND c.version = d.version
+           AND c.locale = d.locale AND c.document_sha256 = d.sha256
+           AND ${validAttestation}
       )`,
     [companyId, userId, JSON.stringify(docs), meta.ip, meta.ua?.slice(0, 512) ?? null,
       actorRole, consenter],
   );
 }
 
-/** Runs inside svc(): fresh authorization and paired evidence share its transaction. */
+/** Runs inside svc(): fresh authorization and privacy evidence share its transaction. */
 export async function recordPartnerConsentOn(
   client: Client,
   session: Session,
@@ -249,12 +247,12 @@ export async function recordPartnerConsentOn(
   // Serialize double submissions, including submissions from different admins.
   await client.query("SELECT id FROM public.organizations WHERE id = $1 FOR UPDATE", [session.liveOrgId]);
   const state = await readPartnerStateOn(client, session, runtime, flag);
-  if (!state.active || !state.admin || state.documents.length !== 2) throw new FlowError("errors.consentRequired");
+  if (!state.active || !state.admin || state.documents.length !== 1) throw new FlowError("errors.consentRequired");
   await insertPartnerDocumentsOn(client, session.liveOrgId, session.userId, state.documents, meta, submittedName);
 }
 
 export type PartnerHistoryRow = {
-  doc_type: PartnerDocType;
+  doc_type: PartnerDocType | "partner_agreement";
   version: string;
   consented_at: Date | string;
   consenter: string;

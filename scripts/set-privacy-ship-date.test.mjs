@@ -17,8 +17,7 @@ test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only
   const versions = "src/server/legal-versions.ts";
   const pins = "src/server/legal.test.ts";
   const read = path => readFileSync(join(cwd, path), "utf8");
-  const files = [config, archive, policy, versions, pins,
-    ...JSON.parse(readFileSync(config, "utf8")).documents.partner_agreement.map(doc => doc.source)];
+  const files = [config, archive, policy, versions, pins];
   for (const file of files) {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
     copyFileSync(file, join(cwd, file));
