@@ -336,7 +336,7 @@ function cleanRoomType(value: string): PortfolioRoomType {
   throw new FlowError("errors.required");
 }
 
-async function ensureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
+export async function ensureOwner(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
   const owner = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts
@@ -370,6 +370,18 @@ async function keepOrEnsureOwner(client: Client, orgId: string, propertyId: stri
   );
   if (linked) return;
   await ensureOwner(client, orgId, propertyId, ownerContactId);
+}
+
+/** Edits (B-042b): a blank 屋主 is accepted only while the property has no primary owner link, the same link the
+ * edit form reads (spaceEditor). Supplied owners follow the R-2 primary-owner rule above. */
+async function ensureOwnerOrKeepEmpty(client: Client, orgId: string, propertyId: string, ownerContactId: string) {
+  if (ownerContactId) return keepOrEnsureOwner(client, orgId, propertyId, ownerContactId);
+  const primary = await maybe<{ id: string }>(
+    client,
+    `SELECT id::text FROM property_owners WHERE org_id = $1 AND property_id = $2 AND is_primary LIMIT 1`,
+    [orgId, propertyId],
+  );
+  if (primary) throw new FlowError("errors.required");
 }
 
 async function syncOwnerProperties(client: Client, orgId: string, ownerId: string, propertyIds: string[]) {
@@ -664,13 +676,16 @@ type SpaceWrite = {
   notes: string | null;
 };
 
-function spaceWrite(input: SpaceInput): SpaceWrite {
+/** `keepEmpty` (edits only, B-042b): a blank 屋主 or 房型 is passed through as "keep the stored empty"; updateSpace
+ * then accepts it only when the stored value is already empty (no primary owner link; room_type 'unspecified'). */
+function spaceWrite(input: SpaceInput, keepEmpty = false): SpaceWrite {
   const kind = cleanKind(input.kind);
   const floor = input.floor.trim();
-  if (!input.propertyId || !input.ownerContactId || !floor) throw new FlowError("errors.required");
+  if (!input.propertyId || (!input.ownerContactId && !keepEmpty) || !floor) throw new FlowError("errors.required");
   if (!Number.isFinite(input.rentMajor) || input.rentMajor < 0) throw new FlowError("errors.amount");
   const roomLabel = input.roomLabel.trim();
-  const roomType = kind === "room" ? cleanRoomType(input.roomType) : null;
+  const keepRoomType = keepEmpty && kind === "room" && (input.roomType === "" || input.roomType === "unspecified");
+  const roomType = kind === "room" && !keepRoomType ? cleanRoomType(input.roomType) : null;
   if (kind === "room" && !roomLabel) throw new FlowError("errors.required");
   return {
     kind,
@@ -821,7 +836,7 @@ export async function createSpace(session: Session, input: SpaceInput) {
 export async function updateSpace(session: Session, kind: SpaceKind, spaceId: string, input: SpaceInput) {
   session = await guardEffectiveSession(session, "props.edit");
   assertPerm(session, "props.edit");
-  const write = spaceWrite({ ...input, kind });
+  const write = spaceWrite({ ...input, kind }, true);
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
     const moveTarget = kind === "room" ? await admitRoomMove(client, session.orgId, spaceId, write.floor) : undefined;
     if (kind !== "room") await admitActiveArchiveAncestry(client, session.orgId, {kind:"unit",id:spaceId});
@@ -834,7 +849,7 @@ export async function updateSpace(session: Session, kind: SpaceKind, spaceId: st
         [spaceId, session.orgId],
       );
       if (!unit) throw new FlowError("errors.notFound");
-      await keepOrEnsureOwner(client, session.orgId, unit.property_id, input.ownerContactId);
+      await ensureOwnerOrKeepEmpty(client, session.orgId, unit.property_id, input.ownerContactId);
       const country = await propertyCountry(client, session.orgId, unit.property_id);
       await client.query(
         `UPDATE units
@@ -860,15 +875,17 @@ export async function updateSpace(session: Session, kind: SpaceKind, spaceId: st
       await assertCurrentArchiveCaller(client,session);
       return;
     }
-    const room = await maybe<{ id: string; unit_id: string; property_id: string }>(
+    const room = await maybe<{ id: string; unit_id: string; property_id: string; room_type: string }>(
       client,
-      `SELECT r.id::text, r.unit_id::text, u.property_id::text
+      `SELECT r.id::text, r.unit_id::text, u.property_id::text, r.room_type::text
          FROM rooms r JOIN units u ON u.id = r.unit_id
         WHERE r.id = $1 AND r.org_id = $2 AND r.archived_at IS NULL`,
       [spaceId, session.orgId],
     );
     if (!room) throw new FlowError("errors.notFound");
-    await keepOrEnsureOwner(client, session.orgId, room.property_id, input.ownerContactId);
+    // A blank 房型 may only stay blank: a room that already has a type still needs one (B-042b).
+    if (write.roomType === null && room.room_type !== "unspecified") throw new FlowError("errors.required");
+    await ensureOwnerOrKeepEmpty(client, session.orgId, room.property_id, input.ownerContactId);
     const unit = await unitForFloor(client, session.orgId, room.property_id, write.floor, "room", moveTarget);
     await assertCurrentArchiveCaller(client,session);
     const clash = await maybe<{ id: string }>(
@@ -880,7 +897,7 @@ export async function updateSpace(session: Session, kind: SpaceKind, spaceId: st
     if (clash) throw new FlowError("errors.generic");
     await client.query(
       `UPDATE rooms
-          SET unit_id = $3, label = $4, room_type = $5::room_type, area_value = $6, area_unit = $7,
+          SET unit_id = $3, label = $4, room_type = COALESCE($5::room_type, room_type), area_value = $6, area_unit = $7,
               base_rent_minor = $8, electricity_method = $9, rate_per_kwh = $10, rate_cap_reason = $11,
               taipower_kwh = $12, taipower_amount_minor = $13, notes = $14, updated_at = now()
         WHERE id = $1 AND org_id = $2`,

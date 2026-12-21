@@ -1,5 +1,6 @@
 import {coownedMissing} from "../../../../server/mgt176-copy";
 import React from "react";
+import { PropertyCreatedToast } from "./created-toast";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt173Copy } from "../../../../i18n/lanes/brand-v3-mgt173";
@@ -37,7 +38,8 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
   const base=`/m/properties/${encodeURIComponent(id)}`;
   // Audit P-4: 物件資料 shows the CURRENT owner (PROPERTY_SQL), the same fact as 補屋主 and the /m/properties list.
   const owner=data.ownerContactId && data.ownerName ? {contact_id:data.ownerContactId,name:data.ownerName} : null;
-  const missing=missingPropertyItems(data.rows,id,moneyMissing,!owner,!!detail.property.address_display);
+  const addressDisplay=data.addressDisplay ?? detail.property.address_display;
+  const missing=missingPropertyItems(data.rows,id,moneyMissing,!owner,!!addressDisplay);
   const missingCount=missing.length+Number(payeeMissing);
   const settingCount=settingsLinks.length+Number(advancedMeter);
   const summary=propertySummary(data.rows,roomRows);
@@ -47,7 +49,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
   const [prefix,countPattern]=copy.rentSummary.replace("{月}",month).split("{狀態}");
   const countSuffix=countPattern.replace(/[,，] …$|，…$/,"");
   const sentenceEnd=locale==="zh-TW"?"。":".";
-  const address=detail.property.address_display || "—";
+  const address=addressDisplay || "—";
   return <section className="v3-property" data-testid="v3-property">
     <Link className="v3-property-back" href="/m/properties">{t("s_e03a6ec")}</Link>
     <header className="v3-property-lead v3-property-overview-head">
@@ -69,6 +71,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
       {urgency && <UrgentLine item={urgency} month={month} locale={locale}/>}
     </header>
     {query.created==="1" && <p className="alert ok" data-testid="property-created">{t("i_created_prop")}</p>}
+    {query.created==="v3" && <PropertyCreatedToast name={displaySampleName(data.name)}/>}
     <ErrorBanner t={t} error={query.error}/>
     {rooms}
     {detail.byRoomUnits.filter(unit=>!data.rows.some(row=>row.unitId===unit.id)).map(unit=><p className="v3-property-group" key={unit.id} data-testid="by-room-unit">{displaySampleName(unit.label)}</p>)}

@@ -101,7 +101,7 @@ export const PROPERTY_LEASE_RENTS_SQL = `SELECT s.space, l.rent_amount_minor::te
     FROM (${propertyTargetsSql("$1","$2::uuid")}) t) s
   JOIN leases l ON l.org_id=$1 AND l.id=s.lease_id::uuid
   WHERE l.rent_amount_minor IS NOT NULL`;
-export async function readPropertyLeaseRents(session: Session, propertyId: string): Promise<Record<string, {amount: string; currency: string}>> {
+export async function readPropertyLeaseRents(session: Session, propertyId: string, deps: {transaction?: typeof tx} = {}): Promise<Record<string, {amount: string; currency: string}>> {
   // B-017: decide money on the LIVE authority (never the session's saved snapshot), then keep both
   // props.view and stmt.view inside the read transaction, exactly as readMgt172RoomRows / rentRoll do.
   if (session.kind !== "staff") return {};
@@ -109,10 +109,12 @@ export async function readPropertyLeaseRents(session: Session, propertyId: strin
     const current = await guardEffectiveSession(session, "props.view");
     if (!mgt172MoneyAllowed(current)) return {};
     const admitted = await guardEffectiveSession(current, "stmt.view");
-    const rows = await tx(admitted.userId, c => withEffectiveReadAuthority(c, admitted, "props.view", () =>
+    // One repeatable-read snapshot for the in-transaction authority checks and the rent rows: a revocation or a rent
+    // change committed between them cannot return an amount the checked authority never covered (#557 review H1).
+    const rows = await (deps.transaction ?? tx)(admitted.userId, c => withEffectiveReadAuthority(c, admitted, "props.view", () =>
       withEffectiveReadAuthority(c, admitted, "stmt.view", async () =>
         (await c.query<{space: string; rent: string; currency: string}>(PROPERTY_LEASE_RENTS_SQL, [admitted.orgId, propertyId])).rows)),
-    requireOrgScope(admitted), {readOnly: true});
+    requireOrgScope(admitted), {isolation: "repeatable read", readOnly: true});
     return Object.fromEntries(rows.map(row => [row.space, {amount: row.rent, currency: row.currency}]));
   } catch (error) {
     // FlowError("errors.forbidden") from the B-017 guards: no money authority now, so no amounts.

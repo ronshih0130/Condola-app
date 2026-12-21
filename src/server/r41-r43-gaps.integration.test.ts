@@ -2,18 +2,21 @@
  * - readPropertyLeaseRents picks the same lease, and so the same rent, as the MGT-172 room rows.
  * - It is org-scoped and money-gated on the LIVE custom-role authority (B-017), including a revoked snapshot.
  * - The property reader's current owner matches the /m/properties list for current, archived and expired owners.
+ * - #557 M2: only the current primary ownership can be shown or changed by the phone visibility form.
  * No role SQL: custom roles go through the real governance path, as in b074-record-money. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { setup, staff } from "./b005-s2b-test-fixture";
-import { query, withClient } from "./db";
+import { query, tx, withClient } from "./db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { insertTestAuthSession } from "./test-auth-session";
 import { buildStoredConsent } from "./consent";
 import { brandProperty } from "./b3-property";
 import { propertyDetail } from "./queries";
-import { readMgt172RoomRows, readPropertyLeaseRents } from "./mgt172-room-rows";
+import { setOwnerPhoneVisibility } from "./domain";
+import { FlowError } from "./errors";
+import { PROPERTY_LEASE_RENTS_SQL, readMgt172RoomRows, readPropertyLeaseRents } from "./mgt172-room-rows";
 import { readMgt175List } from "./mgt175-lists";
 import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
 import type { Session } from "./types";
@@ -119,11 +122,89 @@ test("R41/R43 P-6 lease-rent parity and money gate; P-4 current owner on page an
         await governCustomRole(staff, { operation: "revise", roleId: money.roleId, grants: ["props.view"], requestId: randomUUID() } as never);
         assert.ok(snapshot.customRole?.keys?.includes("stmt.view"), "the session still carries the old snapshot");
         assert.deepEqual(await readPropertyLeaseRents(snapshot, p), {}, "R41_LEASE_RENT_MONEY_GATE revoked mid-session");
+
+        // #557 review H1: authority and rents come from one snapshot. Between the reader's in-transaction authority check
+        // and its rent query, another connection revokes stmt.view and raises the rent. The reader returns the amount its
+        // checked authority covered, never the newer one; the next read sees the revocation.
+        const raced = await member("manager");
+        const racedRole = await governCustomRole(staff, { operation: "create", grants: ["props.view", "stmt.view"], requestId: randomUUID() } as never) as { roleId: string };
+        await governCustomRole(staff, { operation: "assign", roleId: racedRole.roleId, memberId: raced.memberId, requestId: randomUUID() } as never);
+        const racedSession = await resolveCustomRoleSession(raced.session);
+        assert.equal((await readPropertyLeaseRents(racedSession, p))[active.id]?.amount, "1000000", "granted before the race");
+        let options: unknown, fired = false;
+        const racing: typeof tx = (userId, fn, scope, opts) => {
+          options = opts;
+          return tx(userId, async (client) => {
+            const run = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+            (client as unknown as { query: unknown }).query = async (...a: unknown[]) => {
+              if (a[0] === PROPERTY_LEASE_RENTS_SQL && !fired) {
+                fired = true;
+                await governCustomRole(staff, { operation: "revise", roleId: racedRole.roleId, grants: ["props.view"], requestId: randomUUID() } as never);
+                await query("UPDATE leases SET rent_amount_minor=rent_amount_minor+1 WHERE org_id=$1 AND target_room_id=$2 AND status='active'", [ORG_ID, active.id]);
+              }
+              return run(...a);
+            };
+            return fn(client);
+          }, scope, opts);
+        };
+        try {
+          const racedRents = await readPropertyLeaseRents(racedSession, p, { transaction: racing });
+          assert.ok(fired, "the race ran between the authority check and the rent query");
+          assert.deepEqual(options, { isolation: "repeatable read", readOnly: true }, "R41_LEASE_RENT_ONE_SNAPSHOT isolation");
+          assert.equal(racedRents[active.id]?.amount, "1000000", "R41_LEASE_RENT_ONE_SNAPSHOT never the newer amount");
+          assert.deepEqual(await readPropertyLeaseRents(racedSession, p), {}, "R41_LEASE_RENT_ONE_SNAPSHOT the next read sees the revocation");
+        } finally {
+          await query("UPDATE leases SET rent_amount_minor=1000000 WHERE org_id=$1 AND target_room_id=$2 AND status='active'", [ORG_ID, active.id]);
+        }
       } finally {
         await query(`UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key='custom_roles'`);
         await query(`UPDATE organizations SET feature_flags=feature_flags - 'custom_roles' WHERE id=$1`, [ORG_ID]);
         if (savedAllow === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = savedAllow;
       }
+    });
+
+    await t.test("R41_OWNER_PHONE_CURRENT_ROW", async () => {
+      const id = await property(ORG_ID);
+      await room(ORG_ID, id);
+      async function ownership(name: string, from: number, to: number | null, primary = true) {
+        const contact = (await query<{ id: string }>(
+          "INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,$2,true) RETURNING id::text",
+          [ORG_ID, name],
+        )).rows[0].id;
+        const row = (await query<{ id: string }>(`INSERT INTO property_owners
+          (org_id,property_id,owner_contact_id,effective_from,effective_to,is_primary,can_view_tenant_phone)
+          VALUES($1,$2,$3,current_date+$4::int,current_date+$5::int,$6,false) RETURNING id::text`,
+          [ORG_ID, id, contact, from, to, primary])).rows[0];
+        return { ...row, contact, name };
+      }
+      async function visible(rowId: string) {
+        return (await query<{ visible: boolean }>(
+          "SELECT can_view_tenant_phone AS visible FROM property_owners WHERE id=$1", [rowId],
+        )).rows[0].visible;
+      }
+      const archived = await ownership("Archived", -2, null);
+      await query("UPDATE contacts SET archived_at=now() WHERE id=$1", [archived.contact]);
+      const stale = [archived, await ownership("Expired", -2, -1), await ownership("Ends today", -1, 0),
+        await ownership("Future", 1, null)];
+      for (const v3 of [false, true]) assert.equal((await propertyDetail(staff, id, v3))?.owner, null);
+
+      const secondary = await ownership("Secondary", -1, null, false);
+      const current = await ownership("Current", 0, null);
+      for (const v3 of [false, true]) assert.equal((await propertyDetail(staff, id, v3))?.owner?.id, current.id);
+      assert.equal(await visible(current.id), false);
+      await setOwnerPhoneVisibility(staff, current.id, true);
+      assert.equal(await visible(current.id), true);
+
+      for (const row of [...stale, secondary]) {
+        await assert.rejects(setOwnerPhoneVisibility(staff, row.id, true),
+          error => error instanceof FlowError && error.key === "errors.notFound", row.name);
+        assert.equal(await visible(row.id), false, row.name);
+      }
+      const other: Session = { ...staff, orgId: ORG2_ID, liveOrgId: ORG2_ID, userId: USERS.coastAdmin,
+        sessionId: await withClient(c => insertTestAuthSession(c, USERS.coastAdmin)) };
+      await assert.rejects(setOwnerPhoneVisibility(other, current.id, false),
+        error => error instanceof FlowError && error.key === "errors.notFound");
+      assert.equal(await visible(current.id), true);
     });
 
     await t.test("P-4: the page's current owner matches the /m/properties list (current, archived, expired)", async () => {

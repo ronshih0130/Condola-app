@@ -83,7 +83,9 @@ test("PR-1: flags seeded OFF; tables definer-only; EXECUTE service_role only; ro
   assert.match(MIGRATION, /'today_home', '\{"enabled":false,"allowed_org_ids":\[\]\}'::jsonb/);
   assert.match(MIGRATION, /'today_dash', '\{"enabled":false,"allowed_org_ids":\[\]\}'::jsonb/);
   const values = (await db.query<{ v: string }>(`SELECT unnest(enum_range(NULL::room_type))::text AS v`)).rows.map((r) => r.v);
-  assert.equal(values.includes("unspecified"), false, "the enum value ships with PR-4a and its readers");
+  // B-042b (OQ-B042-08) ships the enum value with its readers; this PR-1 migration still adds nothing to room_type.
+  assert.equal(values.includes("unspecified"), true, "B-042b ships room_type unspecified with its readers (20261231231000)");
+  assert.doesNotMatch(MIGRATION, /ALTER TYPE/i, "PR-1 itself leaves room_type unchanged");
   for (const t of TABLES) {
     const r = (await db.query(`SELECT relrowsecurity AS rls, relforcerowsecurity AS force FROM pg_class WHERE oid = $1::regclass`, [t])).rows[0];
     assert.deepEqual(r, { rls: true, force: true }, t);

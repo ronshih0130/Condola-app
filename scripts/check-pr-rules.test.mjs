@@ -205,3 +205,28 @@ test("R2 reads a PR diff larger than spawnSync's 1 MiB default buffer", (t) => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /R2 (OK|PASS)/);
 });
+
+test("R5 compares additions with the base maximum, exempting only named pins", () => {
+  const diff = join(dir, "migration.diff");
+  const pin = "00000000000001_pin.sql";
+  const path = "supabase/migrations/" + pin;
+  const run = (extra, file = path, added = true) => {
+    writeFileSync(diff, [
+      `diff --git a/${file} b/${file}`, ...(added ? ["new file mode 100644"] : []),
+      added ? "--- /dev/null" : "--- a/" + file, "+++ b/" + file, "@@ -0,0 +1 @@", "+-- migration", "",
+    ].join("\n"));
+    return rules(body(GATE, extra), ["--no-r3", "--base", "HEAD", "--diff-file", diff]);
+  };
+  for (const extra of ["", "Spec-Change: other.sql", "Spec-Change: " + pin + ".bak",
+    `<!-- Spec-Change: ${path} -->`, block("Spec-Change: " + pin)]) {
+    const r = run(extra);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /R5 FAIL/);
+    assert.ok(r.out.includes(path));
+    assert.match(r.out, /supabase\/migrations\/\d{14}_(?!pin)\S+\.sql/);
+  }
+  assert.equal(run("Spec-Change: " + pin).status, 0);
+  assert.equal(run("Spec-Change: " + path).status, 0);
+  assert.equal(run("", path, false).status, 0);
+  assert.equal(run("", "supabase/migrations/99999999999999_new.sql").status, 0);
+});

@@ -216,9 +216,16 @@ jobs:
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:pr -- --base "$(cat "$ctx/base")"
 
-      - run: npm run copy:check
+      - run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
+          npm run copy:check
         if: matrix.shard == 1
         timeout-minutes: 10
 
@@ -296,7 +303,14 @@ jobs:
       - name: Check function execute privileges
         if: matrix.shard == 1
         timeout-minutes: 10
-        run: bash scripts/check-function-privileges.sh
+        run: |
+          bash scripts/check-function-privileges.sh || {
+            status=$?
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              node scripts/ci-select-compare.mjs collect scripts/check-function-privileges.sh </dev/null || true
+            fi
+            exit "$status"
+          }
 
       - name: Re-run proofs
         if: matrix.shard == 1
@@ -309,15 +323,33 @@ jobs:
       # Balance by file count, keeping each ordered manifest segment intact.
       - name: Run test:rls (shard ${{ matrix.shard }}/6)
         timeout-minutes: 45
-        run: node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --run
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
+          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --run
 
       - run: npm run cf:build
         if: matrix.shard == 1
         timeout-minutes: 15
 
-      - run: npm run test:worker
+      - run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
+          fi
+          npm run test:worker
         if: matrix.shard == 1
         timeout-minutes: 15
+
+      - uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        with:
+          name: failures-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/failures.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Stop and remove disposable PostgreSQL
         if: ${{ always() }}

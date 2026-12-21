@@ -1,4 +1,4 @@
-import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
+import { CURRENT_PRIMARY_OWNER_SQL, propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { tx } from "./db";
@@ -11,7 +11,7 @@ import type { Session } from "./types";
 
 export type PropertyReady = { state:"ready"; id:string; name:string; archived:boolean; canInvite:boolean;
   /** Current primary owner (see PROPERTY_SQL); absent when none is current. */
-  ownerContactId?:string|null; ownerName?:string|null;
+  ownerContactId?:string|null; ownerName?:string|null; addressDisplay?:string;
   rows:PropertyRoom[]; rooms:number; occupied:number; pending:number; unknown:number };
 export type PropertyResult = PropertyReady | {state:"off" | "unavailable" | "not_found"};
 type Deps = {v3?:(orgId:string)=>Promise<boolean>; transaction?:typeof tx};
@@ -24,13 +24,27 @@ export const PROPERTY_ADMISSION_SQL = `SELECT m.role::text AS role
    OR (o.environment='sandbox' AND o.live_org_id=$5::uuid))
  AND m.user_id=auth.uid() AND m.status='active' AND m.role IN ('admin','manager','accountant')
  AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()`;
+// Older/imported properties may have a complete structured address but no cached display line.
+// Prefer the recorded display line and otherwise render the same address parts used by the readiness check.
+export function propertyAddressDisplaySql(alias: "p" | "p0") {
+  const city = `nullif(btrim(${alias}.address->>'city'),'')`;
+  const district = `nullif(btrim(${alias}.address->>'district'),'')`;
+  const street = `coalesce(nullif(btrim(${alias}.address->>'street'),''),nullif(btrim(${alias}.address->>'line'),''),nullif(btrim(${alias}.address->>'house_number'),''))`;
+  return `coalesce(nullif(btrim(${alias}.address_display),''), CASE
+    WHEN ${city} IS NOT NULL AND ${street} IS NOT NULL THEN
+      CASE WHEN ${alias}.country_code='TW' THEN concat(${city},${district},${street})
+           ELSE concat_ws(', ',${street},${city},${district}) END
+    ELSE '' END)`;
+}
+
 // "ownerContactId"/"ownerName": the CURRENT primary owner (contact not archived, inside its effective dates), the same
 // rule as each row's "ownerReady" and the /m/properties list owner, so 物件資料 and 補屋主 agree (audit P-4).
-export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL AS archived,o.id AS "ownerContactId",o.name AS "ownerName"
+export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL AS archived,o.id AS "ownerContactId",o.name AS "ownerName",
+ ${propertyAddressDisplaySql("p")} AS "addressDisplay"
  FROM properties p LEFT JOIN LATERAL (SELECT c.id::text AS id,c.display_name AS name FROM property_owners po
    JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
-   WHERE po.org_id=$1 AND po.property_id=p.id AND po.is_primary AND c.archived_at IS NULL
-     AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date) ORDER BY po.id LIMIT 1) o ON true
+   WHERE po.org_id=$1 AND po.property_id=p.id AND ${CURRENT_PRIMARY_OWNER_SQL}
+   ORDER BY po.id LIMIT 1) o ON true
  WHERE p.org_id=$1 AND p.id=$2::uuid`;
 
 // One row per rentable target, no pagination cap and no lease-party fan-out.
@@ -45,8 +59,7 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
    AND nullif(btrim(t.floor),'') IS NOT NULL) AS "addressReady",
  nullif(btrim(t.floor),'') IS NOT NULL AS "floorReady",
  EXISTS (SELECT 1 FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
-   WHERE po.org_id=$1 AND po.property_id=p.id AND po.is_primary AND c.archived_at IS NULL
-   AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date)) AS "ownerReady",
+   WHERE po.org_id=$1 AND po.property_id=p.id AND ${CURRENT_PRIMARY_OWNER_SQL}) AS "ownerReady",
  NULL::boolean AS "moneyReady",
  CASE WHEN EXISTS (SELECT 1 FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.org_id=l.org_id
    JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
@@ -76,7 +89,7 @@ export async function brandProperty(session:Session,id:string,deps:Deps={}):Prom
         const context=(await client.query<{role:string}>(PROPERTY_ADMISSION_SQL,
           [admitted.orgId,admitted.sessionId,admitted.userId,admitted.environment,admitted.liveOrgId])).rows[0];
         if(!context) throw new FlowError("errors.forbidden");
-        const property=(await client.query<{id:string;name:string;archived:boolean;ownerContactId?:string|null;ownerName?:string|null}>(PROPERTY_SQL,[admitted.orgId,id])).rows[0];
+        const property=(await client.query<{id:string;name:string;archived:boolean;ownerContactId?:string|null;ownerName?:string|null;addressDisplay?:string}>(PROPERTY_SQL,[admitted.orgId,id])).rows[0];
         if(!property) return {state:"not_found" as const};
         const canInvite=!property.archived && ["admin","manager"].includes(context.role)
           && await customAuthorityAllowsOn(client,admitted,"leases.edit");

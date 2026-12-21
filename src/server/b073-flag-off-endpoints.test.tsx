@@ -3334,3 +3334,45 @@ test("PLT-55 channels GET and POST map gateway denial to 404 and unexpected erro
     }
   }
 });
+
+// MGT-178-AC4 (Round 49): the room page's 房間資料 save joins the flag-OFF inventory. brand_v3 OFF, or a failed lookup,
+// is 404 after consent and session, before any form field, writer or audit. room_invite_v1 is not read (R41, #549).
+class Mgt178FlowError extends Error { constructor(public key: string) { super(key); } }
+function mgt178Action(v3: boolean | "throw", save: (...args: unknown[]) => unknown, calls: string[]) {
+  return compile(read("src/server/mgt178-actions.ts"), {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", role: "admin", orgId: ORG }; } },
+    "./brand-v3": { brandV3EnabledForOrg: async () => { calls.push("v3"); if (v3 === "throw") throw new Error("lookup"); return v3; } },
+    "./errors": { FlowError: Mgt178FlowError, logServerError: () => calls.push("logged") },
+    "./mgt178-room": { saveMgt178Space: save },
+  }) as typeof import("./mgt178-actions");
+}
+test("MGT178_ACTION_FLAG_OFF: actionMgt178SaveRoom is 404 with brand_v3 OFF or failing", async () => {
+  for (const v3 of [false, "throw"] as const) {
+    const calls: string[] = [];
+    const mod = mgt178Action(v3, () => assert.fail("MGT178_ACTION_FLAG_OFF: writer reached"), calls);
+    const input = new Proxy(new FormData(), { get() { assert.fail("MGT178_ACTION_FLAG_OFF: form read"); } });
+    await assert.rejects(() => mod.actionMgt178SaveRoom(input), /NEXT_NOT_FOUND/, "MGT178_ACTION_FLAG_OFF");
+    assert.deepEqual(calls, ["consent", "session", "v3"], "MGT178_ACTION_FLAG_OFF order");
+  }
+});
+test("MGT178_ACTION_RESULTS: ON saves the form's fields; field errors pass through; FlowError and crashes are 「沒有存成功」", async () => {
+  const form = new FormData();
+  for (const [key, value] of Object.entries({ kind: "whole_unit", id: "w", label: "5F", roomType: "", area: "8", rent: "12000", electricity: "",
+    notes: "n", rate: "5", rateReason: "r", ownerContactId: "ignored", taipowerKwh: "1" })) form.set(key, value);
+  const calls: string[] = [];
+  let seen: unknown[] = [];
+  const ok = mgt178Action(true, async (...args: unknown[]) => { seen = args.slice(1); return { state: "saved" }; }, calls);
+  assert.deepEqual(await ok.actionMgt178SaveRoom(form), { state: "saved" }, "MGT178_ACTION_RESULTS saved");
+  assert.deepEqual(seen, ["whole_unit", "w", { label: "5F", roomType: "", area: "8", rent: "12000", electricity: "", notes: "n", rate: "5", rateReason: "r" }], "MGT178_ACTION_RESULTS fields");
+  const invalid = { state: "invalid", errors: { label: "taken" } };
+  assert.deepEqual(await mgt178Action(true, async () => invalid, calls).actionMgt178SaveRoom(form), invalid, "MGT178_ACTION_RESULTS invalid");
+  const flowCalls: string[] = [];
+  const forbidden = mgt178Action(true, async () => { throw new Mgt178FlowError("errors.forbidden"); }, flowCalls);
+  assert.deepEqual(await forbidden.actionMgt178SaveRoom(form), { state: "failed" }, "MGT178_ACTION_RESULTS failed");
+  assert.ok(!flowCalls.includes("logged"), "MGT178_ACTION_RESULTS FlowError not logged");
+  const crashCalls: string[] = [];
+  assert.deepEqual(await mgt178Action(true, async () => { throw new Error("db"); }, crashCalls).actionMgt178SaveRoom(form), { state: "failed" }, "MGT178_ACTION_RESULTS crash");
+  assert.ok(crashCalls.includes("logged"), "MGT178_ACTION_RESULTS crash logged");
+});
