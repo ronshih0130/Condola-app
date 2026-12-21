@@ -308,3 +308,18 @@ test("TEN-53-AC7: home redo agrees with pay for the payer only, and clears when 
   assert.equal((await tenantHomeView(stranger.s, other.lease)).state, "off");
   assert.equal((await tenantPayView(stranger.s, other.lease)).state, "off");
 });
+
+test("TEN-54-AC6 / TEN-52-AC6: the same visible first invoice supplies home and pay", async () => {
+  const org = await makeOrg(), tenant = await makeTenant(org.orgId);
+  const l = await makeLease(org, [tenant], { due: "2090-03-05", period: "2090-03-01", amount: 1_280_000 });
+  await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, unit_amount_minor, amount_minor)
+    VALUES ($1, $2, 2, 'deposit', 'Synthetic deposit', 4800000, 4800000)`, [org.orgId, l.invoice]);
+  const home = await tenantHomeView(tenant.s, l.lease);
+  const pay = await tenantPayView(tenant.s, l.lease);
+  assert.equal(home.state, "ready");
+  assert.equal(pay.state, "ready");
+  assert.deepEqual(home.detail?.rows, [{ month: "2090-03", key: "rent", amountMinor: 1_280_000 }, { month: "2090-03", key: "deposit", amountMinor: 4_800_000 }]);
+  assert.equal(home.detail?.totalMinor, 6_080_000);
+  assert.deepEqual(pay.detail, home.detail);
+  assert.equal(pay.pay.restMinor, 6_080_000);
+});
