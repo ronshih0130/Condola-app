@@ -70,6 +70,10 @@ test("R3-LIST: legacy population and order, uncapped counts, 50-row pages, searc
   const later = await lease(f, 62, "active", "2030-01-01", "2030-08-01");       // day 61: not yet
   const ended = await lease(f, 63, "ended", "2029-01-01", "2030-06-10");        // not active
   await lease(f, 64, "active", "2030-01-01", "2031-01-01", false);              // no primary tenant: not listed (legacy)
+  // The clone can inherit statistics from earlier suites. Refresh the list joins and
+  // membership checks as the fixture owner before the legacy and R3-LIST reads.
+  await db.query(`ANALYZE public.properties, public.units, public.rooms, public.leases, public.lease_parties,
+    public.contacts, public.organizations, public.org_members, public.platform_settings`);
   const legacy = await searchLeases(f.staff.manager, { limit: 100 });
   const a = await read(f.staff.manager);
   assert.equal(a.total, legacy.total); assert.equal(a.total, 56); assert.equal(a.rows.length, 50); assert.equal(a.hasNext, true);
