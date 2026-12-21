@@ -1,9 +1,10 @@
 // OPR-AC1–AC6 / RD-08: normal B-137 entrypoint with disposable data only.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { Client } from "pg";
 import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
 import { changeTenantReport } from "./b117-report-change";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
@@ -11,10 +12,10 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { providerUserHash } from "./line/identity-hash";
 import { dispatchLinePush } from "./line/quota";
 import { createLiveLineTransport } from "./line/live-transport";
-import { noRecipientResolver, runLinePushes } from "./line/push-runner";
+import { linePushRunners, noRecipientResolver, runLinePushes } from "./line/push-runner";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
-import { createCapturedLineTransport, type PushOutcome } from "./line/transport";
+import { createCapturedLineTransport, type PushOutcome, type LineTransport } from "./line/transport";
 import { createCaptureAdapter, enqueueDelivery, runDeliveryAttempts } from "./notification-delivery";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -120,7 +121,7 @@ async function bindOwner(owner: Owner, capture = true) {
   return { subject, linkId };
 }
 
-async function fixture(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean;
+async function beforeReport(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean;
   propertyLabel?: string; chargeTypes?: ("rent" | "utility")[]; currency?: "TWD" | "USD" } = {}) {
   const owner = await syntheticOwner(db);
   const payer = await decisionSession(db, USERS.tenant, "tenant");
@@ -139,6 +140,11 @@ async function fixture(options: { bind?: boolean; capture?: boolean; multiMonth?
       await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',100000,100000)", [ORG_ID, invoice, index + 1, chargeType]);
     }
   }
+  return { owner, payer, manager, property, lease };
+}
+
+async function fixture(options: Parameters<typeof beforeReport>[0] = {}) {
+  const { owner, payer, manager, property, lease } = await beforeReport(options);
   const payment = (await recordPayment(payer, { leaseId: lease, amountMajor: options.multiMonth ? 1500 : 100,
     paidOn: "2026-11-29", last5: "12345", reference: "" })).paymentId;
   const binding = options.bind === false ? null : await bindOwner(owner, options.capture);
@@ -222,6 +228,93 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
   assert.equal(call.request.messages.length, 1, "OPR one message");
   assert.equal(call.request.messages[0].text === `${sentence}\n開啟租多啦\n${site}/o?payment=${encodeURIComponent(payment)}`,
     true, "OPR approved copy and absolute payment link");
+}
+
+function requestWindow(t: TestContext, transport: Pick<LineTransport, "push" | "preparePush">) {
+  const key = Symbol.for("__cloudflare-context__");
+  const globals = globalThis as Record<symbol, unknown>;
+  const previous = globals[key];
+  const oldEnv = Object.keys(env).map(k => [k, process.env[k]] as const);
+  const work: Promise<unknown>[] = [];
+  Object.assign(process.env, env);
+  globals[key] = { ctx: { waitUntil: (p: Promise<unknown>) => work.push(p) } };
+  t.after(() => {
+    if (previous === undefined) delete globals[key]; else globals[key] = previous;
+    for (const [k, v] of oldEnv) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  });
+  const original = linePushRunners.ownerPaymentReminder;
+  const runner = t.mock.method(linePushRunners, "ownerPaymentReminder",
+    (org: string, options: Parameters<typeof original>[1]) => original(org, { ...options, transport, resolveRecipient: resolver }));
+  const others = (Object.keys(linePushRunners) as (keyof typeof linePushRunners)[])
+    .filter(name => name !== "ownerPaymentReminder")
+    .map(name => t.mock.method(linePushRunners, name, async () => { throw new Error("unexpected lane"); }));
+  t.after(() => { for (const other of others) assert.equal(other.mock.callCount(), 0); });
+  return { work, runner };
+}
+
+function latch() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+const reportForm = (leaseId: string) => ({ leaseId, amountMajor: 100, paidOn: "2026-12-18", last5: "12345", reference: "" });
+
+for (const screenshot of [false, true]) {
+  test(`OPR-AC1_REPORT_TIME: due-immediately gets sent within the same request window${screenshot ? " (B-086)" : ""}`,
+    { timeout: 30000 }, async t => {
+      const older = await fixture();
+      const untouched = await stages(older.payment);
+      const f = await beforeReport();
+      const binding = await bindOwner(f.owner);
+      await allowContacts([older.owner.contact, f.owner.contact.toUpperCase()]);
+      const form: Parameters<typeof recordPayment>[1] = reportForm(f.lease);
+      if (screenshot) {
+        await setOwnerPaymentFlags(db, true, ["tenant_payment_screenshots"]);
+        const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+        const intent = await prepareScreenshot(f.payer, { requestId: randomUUID(), leaseId: f.lease, mime: "image/png", size: png.length });
+        form.screenshotIntentId = intent.intentId as string;
+        await uploadScreenshot(f.payer, form.screenshotIntentId, async () => png, { seal: async () => {} });
+      }
+      const fallback = await fallbackCount();
+      const captured = createCapturedLineTransport({ mode: "accepted" });
+      const acceptance = latch();
+      const { work, runner } = requestWindow(t, { push: async req => {
+        await acceptance.promise;
+        return captured.push(req);
+      } });
+      t.signal.addEventListener("abort", acceptance.release, { once: true });
+      try {
+        const result = await recordPayment(f.payer, form);
+        const registered = work.length;
+        const payment = result.paymentId;
+        assert.deepEqual(result, { status: "submitted", paymentId: payment });
+        assert.equal((await db.query("SELECT status FROM public.payments WHERE org_id=$1 AND id=$2", [ORG_ID, payment])).rows[0].status, "submitted");
+        acceptance.release();
+        await Promise.all(work);
+        assert.equal(captured.calls.length, 1, "OPR_REPORT_TIME_EXPECTED_ONE");
+        assert.equal(registered, 1);
+        assert.equal(runner.mock.callCount(), 1);
+        const [first, later] = await stages(payment);
+        assertPush(captured.calls, binding.subject, payment, first.id,
+          "Synthetic property 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+        assert.deepEqual([first.stage, first.state, first.held, later.stage, later.state], ["reported", "completed", false, "day3", "pending"]);
+        assert.deepEqual((await db.query(`SELECT extract(epoch FROM due_at-reported_at)::int AS elapsed
+          FROM app.owner_payment_reminders WHERE org_id=$1 AND payment_id=$2 ORDER BY due_at`, [ORG_ID, payment])).rows,
+        [{ elapsed: 0 }, { elapsed: 259200 }]);
+        if (screenshot) {
+          assert.equal(JSON.stringify(await recordPayment(f.payer, form)), JSON.stringify(result));
+          assert.equal(work.length, 1);
+        }
+        assert.deepEqual(await stages(older.payment), untouched);
+        assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+        assert.deepEqual(await budgetUsage(), { used: 1, reserved: 0 });
+        assert.equal(await fallbackCount(), fallback);
+      } finally {
+        acceptance.release();
+        await Promise.all(work);
+      }
+    });
 }
 
 test("F14 / OPR-AC1,2: both owner kinds are denied by shared LINE and its Email fallback even with OPR enabled", async () => {
@@ -1053,4 +1146,247 @@ test("OPR-AC6_SEND_ACL: new gateways are service-only and schedule remains priva
     "SELECT has_function_privilege('anon',$1,'EXECUTE') AS anon,has_function_privilege('authenticated',$1,'EXECUTE') AS auth,has_function_privilege('service_role',$1,'EXECUTE') AS service",
     ["app.owner_payment_reminder_release_closed_hold()"])).rows[0];
   assert.deepEqual(triggerAcl, { anon: false, auth: false, service: false });
+});
+
+async function readyReport() {
+  const f = await beforeReport();
+  const binding = await bindOwner(f.owner);
+  await allowContacts([f.owner.contact]);
+  return { ...f, binding };
+}
+
+async function reportedDue(payment: string, org = ORG_ID) {
+  return asService(async () => {
+    await db.query("SELECT set_config('app.b120_env_v2','true',true)");
+    return (await db.query("SELECT app.owner_payment_reminder_reported_due($1,$2) AS id", [org, payment])).rows;
+  });
+}
+
+test("OPR-AC6: targeted SQL checks every current admission gate without changing pending work", async () => {
+  const f = await fixture();
+  const [first] = await stages(f.payment);
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  const eligible = [{ id: first.id }];
+  assert.deepEqual(await reportedDue(f.payment), eligible);
+  assert.deepEqual(await reportedDue(f.payment, ORG2_ID), []);
+  for (const gate of ["owner_payment_reminders", "line_platform", "line_push", "notification_delivery_v2",
+    "line_owner_portal", "owner_proxy_confirm", "mgt176_payee_s1", "payment_results_v2", "notification_center_v2", "brand_v3"]) {
+    await db.query("UPDATE organizations SET feature_flags=jsonb_set(feature_flags,ARRAY[$2::text],'false') WHERE id=$1", [ORG_ID, gate]);
+    assert.deepEqual(await reportedDue(f.payment), [], "org " + gate);
+    await db.query("UPDATE organizations SET feature_flags=jsonb_set(feature_flags,ARRAY[$2::text],'true') WHERE id=$1", [ORG_ID, gate]);
+    if (gate === "brand_v3") continue;
+    const prior = (await db.query("SELECT value FROM platform_settings WHERE key=$1", [gate])).rows[0].value;
+    for (const override of [{ enabled: false }, { allowed_org_ids: [ORG2_ID] },
+      ...(["owner_payment_reminders", "owner_proxy_confirm", "mgt176_payee_s1"].includes(gate)
+        ? [{ expires_at: "2020-01-01T00:00:00Z" }] : [])]) {
+      await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [gate, { ...prior, ...override }]);
+      assert.deepEqual(await reportedDue(f.payment), [], "platform " + gate);
+    }
+    await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [gate, prior]);
+    assert.deepEqual(await reportedDue(f.payment), eligible);
+  }
+  for (const list of [[], [randomUUID()], [f.owner.contact, "malformed"]]) {
+    await allowContacts(list);
+    assert.deepEqual(await reportedDue(f.payment), []);
+  }
+  await allowContacts([f.owner.contact.toUpperCase()]);
+  assert.deepEqual(await reportedDue(f.payment), eligible);
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+    VALUES($1,'owner',$2,$3,false)`, [ORG_ID, f.owner.contact, f.owner.session.userId]);
+  assert.deepEqual(await reportedDue(f.payment), []);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before);
+});
+
+test("OPR-AC2/3/5: first-attempt lookup excludes retries, stale reports, day 3 and edits", async () => {
+  const f = await fixture();
+  const [first] = await stages(f.payment);
+  // A late Taipei report is eligible immediately. Keep the original elapsed-time constraint.
+  await db.query(`WITH late AS (SELECT (date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Taipei')-interval '1 minute')
+      AT TIME ZONE 'Asia/Taipei' AS sent_at)
+    UPDATE app.owner_payment_reminders SET reported_at=late.sent_at,due_at=late.sent_at
+    FROM late WHERE id=$1`, [first.id]);
+  assert.deepEqual(await reportedDue(f.payment), [{ id: first.id }]);
+  await db.query("UPDATE app.owner_payment_reminders SET retry_after=clock_timestamp()+interval '5 minutes' WHERE id=$1", [first.id]);
+  assert.deepEqual(await reportedDue(f.payment), []);
+  await expireBackoff(first.id);
+  assert.deepEqual(await reportedDue(f.payment), [{ id: first.id }]);
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '10 minutes' WHERE id=$1", [first.id]);
+  assert.deepEqual(await reportedDue(f.payment), []);
+  await db.query("UPDATE app.owner_payment_reminders SET attempted_at=NULL WHERE id=$1", [first.id]);
+  await advanceToDay3(f.payment);
+  assert.deepEqual(await reportedDue(f.payment), []);
+  const fresh = await fixture();
+  const edit = await changeTenantReport(fresh.payer, { paymentId: fresh.payment, requestId: randomUUID(), kind: "edit",
+    amountMajor: 200, paidOn: "2026-12-18", last5: "54321" });
+  assert.ok(edit.state === "changed" && edit.newPaymentId);
+  assert.deepEqual(await reportedDue(fresh.payment), []);
+  assert.deepEqual(await reportedDue(edit.newPaymentId), []);
+});
+
+for (const gate of ["line_push", "owner_payment_reminders"]) {
+  test(`OPR-AC1/6: ${gate} OFF leaves the committed response, payment, audit and quotas intact`, async t => {
+    const f = await readyReport();
+    await db.query("UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key=$1", [gate]);
+    const captured = createCapturedLineTransport({ mode: "accepted" });
+    const { work } = requestWindow(t, captured);
+    const result = await recordPayment(f.payer, reportForm(f.lease));
+    assert.equal(JSON.stringify(result), JSON.stringify({ paymentId: result.paymentId, status: "submitted" }));
+    const snapshot = async () => ({
+      payment: (await db.query("SELECT * FROM payments WHERE id=$1", [result.paymentId])).rows,
+      audit: (await db.query("SELECT * FROM audit_log WHERE org_id=$1 ORDER BY id", [ORG_ID])).rows,
+      schedule: await stageAndQuotaSnapshot([result.paymentId]), fallback: await fallbackCount(),
+    });
+    const before = await snapshot();
+    await Promise.all(work);
+    assert.equal(work.length, 1);
+    assert.deepEqual(await snapshot(), before);
+    assert.equal(captured.calls.length, 0);
+    assert.deepEqual((await stages(result.paymentId)).map(s => s.state), gate === "line_push" ? ["pending", "pending"] : []);
+  });
+}
+
+// Interpose only at the indicated boundary. All SQL, commits and rollbacks use real connections.
+function interceptQuery(t: TestContext, before: (sql: string) => Promise<void>) {
+  const query = Client.prototype.query;
+  return t.mock.method(Client.prototype, "query", async function(this: Client, sql: string, ...args: unknown[]) {
+    if (this !== db && typeof sql === "string") await before(sql);
+    return Reflect.apply(query, this, [sql, ...args]);
+  });
+}
+
+for (const winner of ["kick", "cron"]) {
+  test(`OPR-AC5: ${winner} wins a concurrent report and cron claim`, { timeout: 30000 }, async t => {
+    const f = await readyReport();
+    const captured = createCapturedLineTransport({ mode: "accepted" });
+    const kick = latch(), cron = latch(), submitting = latch(), accept = latch();
+    const { work } = requestWindow(t, { push: async req => {
+      submitting.release();
+      await accept.promise;
+      return captured.push(req);
+    } });
+    const release = () => { kick.release(); cron.release(); accept.release(); };
+    t.signal.addEventListener("abort", release, { once: true });
+    const listed = latch();
+    const barrier = interceptQuery(t, async sql => {
+      if (sql.includes("app.owner_payment_reminder_reported_due(")) await kick.promise;
+      if (sql.includes("app.owner_payment_reminder_line_reconcile(")) {
+        // Cron has already selected this stage, but has not yet claimed it.
+        listed.release();
+        await cron.promise;
+      }
+    });
+    const result = await recordPayment(f.payer, reportForm(f.lease));
+    assert.equal(work.length, 1);
+    const tick = run();
+    try {
+      await listed.promise;
+      (winner === "kick" ? kick : cron).release();
+      await submitting.promise;
+      const [held] = await stages(result.paymentId);
+      assert.ok(held.held && held.claim_id);
+      assert.deepEqual(await reportedDue(result.paymentId), []);
+      if (winner === "kick") {
+        cron.release();
+        await tick;
+      } else {
+        kick.release();
+        await Promise.all(work);
+      }
+      accept.release();
+      await Promise.all([tick, ...work]);
+      barrier.mock.restore();
+      assert.equal(await gateway(finishSql, [ORG_ID, held.id, held.claim_id, "delivered"]), false);
+      await run();
+      assertPush(captured.calls, f.binding.subject, result.paymentId, held.id,
+        "Synthetic property 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+      assert.deepEqual(await usage(), { pushed: 1, reserved: 0 });
+      assert.deepEqual(await budgetUsage(), { used: 1, reserved: 0 });
+      assert.equal((await stages(result.paymentId))[0].held, false);
+    } finally {
+      release();
+      await Promise.allSettled([tick, ...work]);
+    }
+  });
+}
+
+for (const failure of ["lookup", "credential", "org budget", "channel quota", "timeout", "finish"] as const) {
+  test(`OPR-AC5: ${failure} cannot change report success or cause a second submission`, async t => {
+    const f = await readyReport();
+    if (failure === "org budget") {
+      await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,0)", [channel, ORG_ID]);
+    }
+    if (failure === "channel quota") {
+      await db.query(`INSERT INTO public.line_push_usage(line_channel_id,period_month,pushed_count)
+        VALUES($1,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,50)
+        ON CONFLICT(line_channel_id,period_month) DO UPDATE SET pushed_count=50`, [channel]);
+    }
+    const warning = t.mock.method(console, "warn", () => {});
+    const captured = createCapturedLineTransport({ mode: failure === "timeout" ? "timeout" : "accepted" });
+    let attempts = 0;
+    const fault = interceptQuery(t, async sql => {
+      if ((failure === "lookup" && sql.includes("app.owner_payment_reminder_reported_due("))
+          || (failure === "finish" && sql.includes("app.owner_payment_reminder_finish("))) {
+        attempts++;
+        throw new Error("private query failure");
+      }
+    });
+    const { work, runner } = requestWindow(t, failure === "credential" ? {
+      push: captured.push, preparePush: async () => { throw new Error("private credential failure"); },
+    } : captured);
+    const result = await recordPayment(f.payer, reportForm(f.lease));
+    await Promise.all(work);
+    fault.mock.restore();
+    runner.mock.restore();
+    assert.equal(work.length, 1);
+    assert.equal(result.status, "submitted");
+    assert.equal(attempts, failure === "finish" ? 2 : failure === "lookup" ? 1 : 0);
+    const [first] = await stages(result.paymentId);
+    const held = failure === "timeout" || failure === "finish";
+    assert.deepEqual(warning.mock.calls.map(c => c.arguments),
+      [[held || failure === "lookup" ? "owner_payment_reminder_kick_unknown" : "owner_payment_reminder_kick_retry"]]);
+    assert.equal(captured.calls.length, held ? 1 : 0);
+    assert.deepEqual(await usage(), { pushed: failure === "channel quota" ? 50 : 0, reserved: held ? 1 : 0 });
+    assert.deepEqual(await budgetUsage(), { used: 0, reserved: held ? 1 : 0 });
+    if (held) {
+      assert.equal(first.held, true);
+      assert.equal((await run()).calls.length, 0);
+      await db.query("UPDATE app.owner_payment_reminders SET attempted_at=clock_timestamp()-interval '25 hours' WHERE id=$1", [first.id]);
+      assert.equal((await run()).calls.length, 0);
+      assert.equal((await stages(result.paymentId))[0].state, "suppressed");
+      assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+      assert.deepEqual(await budgetUsage(), { used: 0, reserved: 0 });
+    } else {
+      assert.equal(first.state, "pending");
+      if (failure !== "lookup") {
+        assertDeferred(first, failure);
+        await expireBackoff(first.id);
+        assert.deepEqual(await reportedDue(result.paymentId), []);
+      }
+      await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel, ORG_ID]);
+      await db.query("UPDATE public.line_push_usage SET pushed_count=0 WHERE line_channel_id=$1", [channel]);
+      assertPush((await run()).calls, f.binding.subject, result.paymentId, first.id,
+        "Synthetic property 12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+    }
+  });
+}
+
+test("OPR-AC1/3: staff entry, failed report and edit do not register work, management collection never sends", async t => {
+  const existing = await fixture();
+  const f = await readyReport();
+  const captured = createCapturedLineTransport({ mode: "accepted" });
+  const { work } = requestWindow(t, captured);
+  await assert.rejects(recordPayment(f.payer, { ...reportForm(f.lease), amountMajor: 100000 }));
+  await assert.rejects(recordPayment(f.manager, { ...reportForm(f.lease), requestId: randomUUID() }));
+  const changed = await changeTenantReport(existing.payer, { paymentId: existing.payment, requestId: randomUUID(),
+    kind: "edit", amountMajor: 200, paidOn: "2026-11-29", last5: "54321" });
+  assert.equal(changed.state, "changed");
+  await db.query("UPDATE leases SET payee_bank_account_id=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, f.lease]);
+  const recorded = await recordPayment(f.manager, { ...reportForm(f.lease), requestId: randomUUID() });
+  assert.equal(recorded.status, "confirmed");
+  assert.equal(work.length, 0);
+  const management = await recordPayment(f.payer, reportForm(f.lease));
+  await Promise.all(work);
+  assert.equal(management.status, "submitted");
+  assert.deepEqual(await stages(management.paymentId), []);
+  assert.equal(captured.calls.length, 0);
 });

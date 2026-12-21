@@ -12,6 +12,7 @@ export { resolveLineRecipient } from "./recipient";
 import { reminderClock, type ReminderClock } from "../reminder-foundation";
 import { portalInviteOrigin } from "../portal-invite";
 import { runOwnerPaymentReminderPushes } from "./owner-payment-reminder-pushes";
+import { ownerReportKickOrigin } from "./owner-report-kick";
 import { svc } from "../db";
 
 /** Explicit null resolver for tests. */
@@ -131,6 +132,21 @@ function laneResolvers(env: LineEnv, base: LineRecipientResolver, allowed: Set<s
   const dispatch: DispatchRecipientResolver = async input => resolve(input.orgId, input.channelId, await lookup(input.orgId,
     "SELECT a.id AS link_id, a.contact_id FROM public.line_account_links a WHERE a.org_id=$1 AND a.id=$2", [input.linkId]));
   return { rent, repair, dispatch };
+}
+
+/** OPR-AC1_REPORT_TIME: no discovery, reconciliation or shared lanes. */
+export async function runOwnerReportKick(orgId: string, reportId: string, deadline: number) {
+  const env = process.env;
+  const origin = ownerReportKickOrigin();
+  if (!origin || !UUID.test(orgId) || !UUID.test(reportId) || !Number.isFinite(deadline) || Date.now() >= deadline) return;
+  const allowed = await contactAllowlist(env);
+  if (!allowed || Date.now() >= deadline || !liveLineTransportReady(env)) return;
+  const resolver = createLineRecipientResolver(env);
+  const result = await linePushRunners.ownerPaymentReminder(orgId, {
+    env, origin, reportId, deadline, transport: selectLineTransport(env),
+    resolveRecipient: laneResolvers(env, resolver, allowed).rent,
+  });
+  return result.results[0];
 }
 
 const counted = (statuses: string[], processed = statuses.length) => ({
