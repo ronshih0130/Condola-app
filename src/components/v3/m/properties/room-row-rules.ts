@@ -2,6 +2,8 @@ import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { brandV3TodayCopy } from "../../../../i18n/lanes/brand-v3";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
+import { mgt175Copy } from "../../../../i18n/lanes/brand-v3-mgt175";
+import { listDate } from "../wide-list-format";
 import type { Mgt172Room } from "./room-rows";
 
 export function mgt172RoomStatus(row: Mgt172Room, locale: Locale) {
@@ -11,3 +13,25 @@ export function mgt172RoomStatus(row: Mgt172Room, locale: Locale) {
   return {status,canonical};
 }
 
+/** MGT-172-AC2 「邀請租客・{物件} {房間}」: a whole unit's row label is its 戶 label, so never print it twice. */
+export function mgt172RoomPlace(...parts: (string | null | undefined)[]) {
+  return parts.filter((part): part is string => !!part).filter((part, index, all) => index === 0 || part !== all[index - 1]).join(" ");
+}
+
+/** PLT-58-AC7: a room's list price before a lease; an absent or zero price is a missing value (「—」), never NT$0. */
+export function mgt172ListPrice(value: string | number | null | undefined) {
+  return value === null || value === undefined || value === "" || Number(value) === 0 ? undefined : String(value);
+}
+
+/** MGT-173-AC2 「租客・到期」: the row's person, with the lease end date (list format) when the room has a lease. */
+export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" | "leaseId" | "endDate">, locale: Locale) {
+  const name = row.invite?.name ?? row.personName;
+  if (!name) return "—";
+  return row.leaseId && row.endDate && /^\d{4}-\d{2}-\d{2}$/.test(row.endDate)
+    ? `${name}${locale === "zh-TW" ? "・" : " · "}${mgt175Copy(locale).due} ${listDate(row.endDate, row.endDate, true)}` : name;
+}
+
+/** MGT-172 rent-roll colours: 已繳 ok, 已回報・待確認 warn, 逾期未繳 danger, 未到期 and 待繳 info. */
+export function mgt172RentTone(status: NonNullable<Mgt172Room["rent"]>["status"] | undefined) {
+  return !status || status === "stopped" ? undefined : status === "paid" ? "ok" : status === "reported" ? "warn" : status === "overdue" ? "danger" : "info";
+}

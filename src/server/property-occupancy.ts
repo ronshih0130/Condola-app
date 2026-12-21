@@ -2,6 +2,11 @@
 // Both parameters are internal SQL expressions, never values from the request.
 const occupyingStatuses = ["pending_signature", "active"];
 
+// R41 P-4 / #557 M2. Join property_owners po to contacts c by org and contact id.
+// The first day counts and the end date is exclusive (PR-015).
+export const CURRENT_PRIMARY_OWNER_SQL = `po.is_primary AND c.archived_at IS NULL
+     AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>current_date)`;
+
 export function isPropertyOccupyingLease(status: string | null) {
   return status !== null && occupyingStatuses.includes(status);
 }
