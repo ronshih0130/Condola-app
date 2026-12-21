@@ -90,7 +90,31 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
       leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
       ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
-  return {rows,manage,money,month};
+  // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
+  // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer
+  // re-checks all of it. The room page (no overview facts) never offers it.
+  // Archived room names are read too: they stay taken (the writer's unique check), so the prefill skips them. If that
+  // read fails, the entry is left out rather than offering names the server would refuse. An archived property (also
+  // refused above, and by the writer's archive admission) and a property whose 分房 戶 are all full get no entry.
+  // 30 is B042B_MAX_ROOMS (MGT-80-AC2), kept literal: tests compile this reader with only its current imports resolvable.
+  const roomsOf = (unitId:string) => data.rows.filter(row=>row.kind==="room" && row.unitId===unitId).map(row=>row.label);
+  const addRoomAllowed = includeOverviewFacts && !data.archived && session.kind==="staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"props.edit")
+    && detail.byRoomUnits.some(unit=>roomsOf(unit.id).length<30);
+  let archivedNames: {unit_id:string;label:string}[] | null = null;
+  if (addRoomAllowed) {
+    try {
+      archivedNames = await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>(await c.query<{unit_id:string;label:string}>(
+        `SELECT r.unit_id::text AS unit_id, r.label FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id
+          JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
+          WHERE r.org_id=$1 AND u.property_id=$2::uuid AND u.rental_mode='by_room' AND u.archived_at IS NULL AND p.archived_at IS NULL
+            AND r.archived_at IS NOT NULL`,
+        [session.orgId,data.id])).rows),requireOrgScope(session),{readOnly:true});
+    } catch { archivedNames = null; }
+  }
+  const addRoom = addRoomAllowed && archivedNames
+    ? {propertyId:data.id,propertyName:data.name,units:detail.byRoomUnits.map(unit=>({id:unit.id,label:unit.label,rooms:roomsOf(unit.id),
+      archived:archivedNames!.filter(row=>row.unit_id===unit.id).map(row=>row.label)}))} : undefined;
+  return {rows,manage,money,month,...(addRoom ? {addRoom} : {})};
 }
 
 /** Audit P-6 (Brand 3.0 property page while room_invite_v1 is OFF): a let room's 月租 is the rent of the SAME
