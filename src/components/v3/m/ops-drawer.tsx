@@ -48,13 +48,44 @@ export function OpsDrawer({ titleId, children, testId }: {
   </div>;
 }
 
-/** R10-DISPATCH-LINK: copy the one-time link to the clipboard; toast 「已複製連結」. Nothing is sent. */
-export function CopyLinkButton({ link, label, copied }: { link: string; label: string; copied: string }) {
-  const [done, setDone] = useState(false);
+/** MGT-116-AC7: only a user gesture can hand the URL to the system share sheet. */
+export function DispatchLink({ link, shareLabel, copyLabel, copied, failed }: {
+  link: string; shareLabel: string; copyLabel: string; copied: string; failed: string;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [canShare, setCanShare] = useState(false);
+  const [feedback, setFeedback] = useState<"copied" | "failed" | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    try {
+      setCanShare(typeof navigator.share === "function" && navigator.canShare?.({ url: link }) === true);
+    } catch { setCanShare(false); }
+    return () => clearTimeout(timer.current);
+  }, [link]);
+  async function share() {
+    try { await navigator.share({ url: link }); }
+    catch { /* Cancellation and unsupported targets leave the copy button available. */ }
+  }
+  async function copy() {
+    clearTimeout(timer.current);
+    try {
+      await navigator.clipboard.writeText(link);
+      setFeedback("copied");
+      timer.current = setTimeout(() => setFeedback(null), 4000);
+    } catch {
+      input.current?.focus();
+      input.current?.select();
+      setFeedback("failed");
+    }
+  }
   return <>
-    <button type="button" className="btn pri" data-testid="ops-copy-link"
-      onClick={() => { void navigator.clipboard?.writeText(link).then(() => setDone(true), () => setDone(false)); }}>{label}</button>
-    <p className="v3-ops-toast" role="status">{done ? copied : null}</p>
+    <input ref={input} className="v3-ops-link" type="text" readOnly value={link} aria-label={copyLabel} />
+    {feedback === "failed" ? <p className="v3-ops-note" role="alert">{failed}</p> : null}
+    <div className="v3-ops-drawer-foot">
+      {canShare ? <button type="button" className="btn pri" onClick={share}>{shareLabel}</button> : null}
+      <button type="button" className={canShare ? "btn" : "btn pri"} data-testid="ops-copy-link" onClick={copy}>{copyLabel}</button>
+      <p className="v3-ops-toast" role="status" aria-live="polite">{feedback === "copied" ? copied : null}</p>
+    </div>
   </>;
 }
 
