@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -17,6 +17,25 @@ const upload = ["versions", "upload", "--message=one=two words", "--tag", "r1", 
 const deploy = ["versions", "deploy", id + "@100%", "--message", "go live", "-y"];
 const reads = [["whoami"], ["deployments", "status"], ["versions", "list", "--json"], ["versions", "view", id]];
 
+// wr-prod.sh refuses a python3, node or git that is not owned by root or the current user.
+// The CI runner is its own macOS user and Homebrew's tools belong to another user, so there
+// the fixture swaps the wrapper copy's single trusted_path line (identically in the current
+// and in main's wrapper) for a private copy of this node, then root-owned /usr/bin:/bin.
+// The ownership check itself is unchanged and still runs on every tool.
+const trustedLine = "trusted_path=/opt/homebrew/bin:/usr/bin:/bin";
+const defaultTrusted = trustedLine.slice("trusted_path=".length);
+function which(tool, searchPath) {
+  const found = spawnSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8", env: { PATH: searchPath } });
+  return found.status === 0 ? found.stdout.trim() : "";
+}
+function owned(path) {
+  if (!path) return false;
+  const st = statSync(path);
+  return (st.uid === 0 || st.uid === process.getuid()) && (st.mode & 0o022) === 0;
+}
+const tools = ["python3", "node", "git"];
+const localTools = process.env.WR_PROD_TEST_LOCAL_TOOLS === "1" || tools.some(tool => !owned(which(tool, defaultTrusted)));
+
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "privacy-prod-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -28,11 +47,29 @@ function fixture(t) {
   const documents = JSON.parse(readFileSync(join(repo, config), "utf8"));
   const marker = value => write(config, JSON.stringify({ ...documents, privacy_version_provisional: value }, null, 2));
   marker(true);
-  return { root, write, marker };
+  let trusted = defaultTrusted;
+  if (localTools) {
+    mkdirSync(join(root, "bin"));
+    copyFileSync(process.execPath, join(root, "bin/node"));
+    chmodSync(join(root, "bin/node"), 0o755);
+    // Homebrew's node loads libnode from @rpath (../lib next to the executable).
+    const lib = join(dirname(realpathSync(process.execPath)), "..", "lib");
+    if (existsSync(lib)) symlinkSync(realpathSync(lib), join(root, "lib"), "dir");
+    trusted = `${join(root, "bin")}:/usr/bin:/bin`;
+  }
+  for (const tool of tools) assert.ok(owned(which(tool, trusted)), `${tool} in ${trusted} must be owned by root or this user`);
+  // Install a wrapper text with only its trusted_path line changed.
+  function install(file, text) {
+    assert.equal(text.split("\n").filter(line => line.startsWith("trusted_path=")).length, 1, file);
+    assert.ok(text.includes(trustedLine + "\n"), file);
+    write(file, text.replace(trustedLine + "\n", `trusted_path=${trusted}\n`), 0o755);
+  }
+  return { root, write, marker, trusted, install };
 }
 
 test("PLT-06 production refuses provisional writes and preserves main's invocation after stamping", t => {
-  const { root, write, marker } = fixture(t);
+  const { root, write, marker, trusted, install } = fixture(t);
+  t.diagnostic(localTools ? "Using a private node copy: trusted_path tools are not owned by this user." : "Using the real trusted_path.");
   // Only rev-parse and show. No init, index changes or commits in the fixture.
   const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
   symlinkSync(git("rev-parse", "--absolute-git-dir").trim(), join(root, ".git"), "dir");
@@ -49,7 +86,7 @@ test("PLT-06 production refuses provisional writes and preserves main's invocati
     rmSync(log, { force: true });
     const result = spawnSync(join(root, wrapper), args, {
       cwd: tmpdir(), encoding: "utf8", timeout: 30000,
-      env: { HOME: root, PATH: "/opt/homebrew/bin:/usr/bin:/bin", CLOUDFLARE_ENV: "production",
+      env: { HOME: root, PATH: trusted, CLOUDFLARE_ENV: "production",
         CLOUDFLARE_API_TOKEN: "FIXTURE_ONLY", DATABASE_URL: "FIXTURE_ONLY" },
     });
     assert.ifError(result.error);
@@ -57,7 +94,7 @@ test("PLT-06 production refuses provisional writes and preserves main's invocati
     return { status: result.status, stdout: result.stdout, stderr: result.stderr, invocation };
   }
   const current = readFileSync(join(repo, wrapper), "utf8");
-  write(wrapper, current, 0o755);
+  install(wrapper, current);
   const blocked = { status: 1, stdout: "", stderr: refusal, invocation: null };
   for (const args of [["deploy"], ["versions", "upload"], ["versions", "deploy"], upload, deploy]) {
     assert.deepEqual(run(args), blocked);
@@ -96,7 +133,7 @@ test("PLT-06 production refuses provisional writes and preserves main's invocati
     return;
   }
   assert.equal(baseline.status, 0, baseline.stderr);
-  write(wrapper, baseline.stdout);
+  install(wrapper, baseline.stdout);
   assert.deepEqual(actual, commands.map(run));
 });
 
