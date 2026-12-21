@@ -13,7 +13,7 @@ import type { OwnPendingReport, PayBadge, PayHistoryLine, PayHistoryStatus, PayR
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "../../../server/b090-tenant-pay-form";
 import { CompletionCheck } from "../completion-check";
 import { WaitMark } from "../wait-mark";
-import { tenantHomeSentence } from "./home";
+import { TenantBillDetails, tenantHomeSentence } from "./home";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "./pay-client";
 
 type Ready = Extract<TenantPayView, { state: "ready" }>;
@@ -173,7 +173,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const actions: HistoryActions = { enabled: view.editEnabled === true, company,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   return <section className="v3-tenant-pay" data-testid="tenant-pay-v3" data-headline={pay.headline.kind}>
-    <h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company))}</h1>
+    <h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1>
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
     <TenantPayWaiting view={view} locale={locale} company={company} />
@@ -181,6 +181,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
       <p className="t-pay-kv"><span>{copy.place}</span><b>{place}</b></p>
       {pay.owedMinor !== null ? <p className="t-pay-kv"><span>{copy.amount}</span><b className="num" data-testid="tenant-pay-amount">{money(pay.owedMinor, view.currency, locale)}</b></p> : null}
       <div className="t-pay-kv"><span>{copy.status}</span><span className={`t-pay-badge t-pay-${badge.tone}`} data-testid="tenant-pay-status">{pay.badge.kind === "paid" ? <CompletionCheck /> : null}{badge.text}</span></div>
+      {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
       {pay.canReport ? <Link className="t-pay-solid" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
     </div>
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
