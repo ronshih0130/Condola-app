@@ -1,3 +1,5 @@
+import { tenantPaymentHistory } from "./tenant-payment-history";
+import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
 import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { timeLeadApplies, visitWhen } from "./b088-visit-rules";
@@ -19,17 +21,26 @@ export type TenantHomeRepair = { id: string; title: string; step: HomeRepairStep
 export type TenantHomeView =
   | { state: "off" }
   | { state: "error" }
-  | { state: "ready"; headline: TenantHomeHeadline; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[] };
+  | { state: "ready"; headline: TenantHomeHeadline; detail?: TenantBillDetail; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[] };
 
-type Deps = { read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
+type Deps = { history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
 
 export async function tenantHomeView(session: Session, leaseId: string, deps: Deps = {}): Promise<TenantHomeView> {
-  const read = deps.read ?? tenantHomeRead, readRepairs = deps.repairs ?? tenantRepairs, readVisits = deps.visits ?? tenantVisits;
+  // Share this request's gated history read between the redo check and the bill presentation.
+  let current: Awaited<ReturnType<typeof tenantPaymentHistory>> | undefined;
+  const history: typeof tenantPaymentHistory = async (...args) => {
+    current = await (deps.history ?? tenantPaymentHistory)(...args);
+    return current;
+  };
+  const read = deps.read ?? ((s: Session, id: string) => tenantHomeRead(s, id, history));
+  const readRepairs = deps.repairs ?? tenantRepairs, readVisits = deps.visits ?? tenantVisits;
   try {
     const home = await read(session, leaseId);
     if (home.state === "off") return { state: "off" };
     if (home.state !== "ready") return { state: "error" };
     const headline = tenantHomeHeadline(home.bill, home.facts);
+    const snapshot = current ?? await deps.history?.(session, leaseId, { view: "current", turn: true });
+    const detail = snapshot && tenantBillDetail(home.bill, home.facts, snapshot, leaseId);
     const open = homeRepairs(await readRepairs(session, leaseId));
     const visits = open.length && await (deps.visitFlag ?? tenantVisitEnabledForOrg)(session.orgId) ? await readVisits(session, leaseId, open.map(r => r.id)) : [];
     const repairs = open.map(r => {
@@ -38,7 +49,7 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
         ? { state: v.state, ...visitWhen(v.start, v.timezone, session.locale) } : undefined;
       return time ? { id: r.id, title: r.title, step: r.step, time } : { id: r.id, title: r.title, step: r.step };
     });
-    return { state: "ready", headline, waiting: tenantHomeWaiting(headline, home.facts), redo: home.redo, currency: home.bill.currency, repairs };
+    return { state: "ready", headline, ...(detail && { detail }), waiting: tenantHomeWaiting(headline, home.facts), redo: home.redo, currency: home.bill.currency, repairs };
   } catch (error) {
     logServerError("b090_tenant_home", error);
     return { state: "error" };

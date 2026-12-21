@@ -5,7 +5,8 @@ import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
-import { moneyLabel } from "../../../server/format";
+import { moneyLabel, signedMoneyLabel } from "../../../server/format";
+import type { TenantBillDetail } from "../../../server/b090-tenant-bill-detail";
 import type { TenantHomeView } from "../../../server/b090-tenant-home";
 import type { TenantHomeHeadline } from "../../../server/b090-tenant-home-rules";
 import { CompletionCheck } from "../completion-check";
@@ -15,9 +16,24 @@ import { TenantHandoverCard } from "./handover-card";
 
 type Ready = Extract<TenantHomeView, { state: "ready" }>;
 
+function billDueText(detail: TenantBillDetail, currency: string, locale: Locale) {
+  const copy = brandV3TenantHomeCopy(locale), amount = moneyLabel(detail.balanceMinor, currency, locale);
+  return detail.month ? copy.billDue.replace("{month}", copy.month(detail.month)).replace("{amount}", amount)
+    : `${tenantPaymentHistoryCopy(locale).dueTotal} ${amount}`;
+}
+
 /** TEN-54-AC1: the one sentence for the tenant's current month. */
-export function tenantHomeSentence(headline: TenantHomeHeadline, currency: string, locale: Locale, name: string, company: string): string {
+export function tenantHomeSentence(headline: TenantHomeHeadline, currency: string, locale: Locale, name: string, company: string, detail?: TenantBillDetail): string {
   const copy = brandV3TenantHomeCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale);
+  if (detail?.month && headline.kind === "overdue") {
+    return copy.billOverdue.replace("{month}", copy.month(detail.month)).replace("{amount}", money(detail.balanceMinor))
+      .replace("{days}", copy.days(headline.days));
+  }
+  if (detail && (headline.kind === "due" || headline.kind === "overdue")) return billDueText(detail, currency, locale);
+  if (detail?.month && headline.kind === "partial" && detail.overdueDays > 0 && detail.pendingMinor === 0) {
+    return copy.billLatePartial.replace("{month}", copy.month(detail.month)).replace("{amount}", money(detail.balanceMinor))
+      .replace("{days}", copy.days(detail.overdueDays));
+  }
   switch (headline.kind) {
     case "total_due": return `${tenantPaymentHistoryCopy(locale).dueTotal} ${money(headline.amountMinor)}`;
     case "due": return (name.trim() ? copy.due : copy.dueNoName).replace("{name}", name.trim()).replace("{month}", copy.month(headline.month))
@@ -32,6 +48,41 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
         offset: bill.offset, due: bill.due, partial: bill.partial, paid: bill.paid })[headline.state];
     }
   }
+}
+
+// Q6-PAY-390: keep the four fixed rows in frame order for each month, without adding charges to the bill.
+function billDisplayRows(rows: TenantBillDetail["rows"]) {
+  type Kind = TenantBillDetail["rows"][number]["key"];
+  const months = new Map<string, Map<Kind, number>>();
+  for (const { month, key, amountMinor } of rows) {
+    const amounts = months.get(month) ?? new Map<Kind, number>([
+      ["rent", 0], ["utility", 0], ["deposit", 0], ["other", 0],
+    ]);
+    if (amountMinor !== 0) amounts.set(key, amountMinor);
+    months.set(month, amounts);
+  }
+  return Array.from(months).flatMap(([month, amounts]) =>
+    Array.from(amounts, ([key, amountMinor]) => ({ month, key, amountMinor })));
+}
+
+export function TenantBillDetails({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
+  const copy = brandV3TenantHomeCopy(locale);
+  const date = copy.date(detail.dueOn);
+  const pay = brandV3TenantPayCopy(locale);
+  return <div className="t-bill-detail">
+    <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
+      {detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
+    </div>
+    <details><summary>{copy.details}</summary>
+      <dl>
+        {billDisplayRows(detail.rows).map(row => <div key={`${row.month}-${row.key}`}>
+          <dt>{detail.month ? null : pay.monthWithYear.replace("{year}", row.month.slice(0, 4)).replace("{month}", copy.month(row.month)) + " · "}{copy.charges[row.key]}</dt>
+          <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
+        </div>)}
+        <div><dt>{copy.total}</dt><dd className="num">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div>
+      </dl>
+    </details>
+  </div>;
 }
 
 /**
@@ -50,9 +101,10 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
     <h1 className="t-home-lead">{headline.kind === "reported"
       ? copy.reportedHome.replace("{amount}", moneyLabel(headline.amountMinor, view.currency, locale))
-      : tenantHomeSentence(headline, view.currency, locale, name, company)}
+      : tenantHomeSentence(headline, view.currency, locale, name, company, view.detail)}
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
     </h1>
+    {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
     {signing}
     {intent}
     {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting}</p> : null}
