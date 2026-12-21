@@ -77,6 +77,6 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
             <>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</>}</p>;
         }))}
     </ul>
-    <div className="v3k v3k-field close-note"><label className="v3k-field-label" htmlFor="close-note">{t("i_note")}</label><input id="close-note" className="v3k-input" name="note" /></div>
+    <div className="v3k v3k-field close-note"><label className="v3k-field-label" htmlFor="close-note">{t("i_note")}<span className="v3k-field-mark">{copy.optional}</span></label><input id="close-note" className="v3k-input" name="note" /></div>
   </form>;
 }

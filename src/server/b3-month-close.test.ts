@@ -61,7 +61,8 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   assert.doesNotMatch(ready, /還有 0 件事|0 份屋主報表|0 筆支出|有 0 筆/);
   for (const done of ["銀行明細都已核對", "屋主報表都已完成", "支出都已確認"]) assert.ok(ready.includes(done), done);
   assert.doesNotMatch(ready, /未啟用|去對帳|去做|去確認/, "clear rows show no status and no button");
-  assert.match(ready, /<label class="v3k-field-label" for="close-note">[^<]+<\/label><input id="close-note" class="v3k-input" name="note"/);
+  // CoS 12/21: the note is saved with the close (month_closes.note) and is optional.
+  assert.match(ready, /<label class="v3k-field-label" for="close-note">備註<span class="v3k-field-mark">（選填）<\/span><\/label><input id="close-note" class="v3k-input" name="note"/);
   // CoS 12/21: a failed read on a check row is neutral; the lock wording stays on the close-submit retry only.
   const failed = render({ bank: "retry" });
   assert.match(failed, /暫時無法讀取，請稍後再試一次。/);
