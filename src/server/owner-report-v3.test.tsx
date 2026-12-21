@@ -442,6 +442,7 @@ test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant 
   const { screenshotListed } = compile<{
     screenshotListed: (s: Session, id: string, deps?: object, statementId?: string) => Promise<boolean>;
   }>(source("src/server/b086-screenshots.ts"), {
+    "./line/owner-report-kick": { scheduleOwnerReportKick: () => assert.fail("metadata reads must never schedule an OPR push") },
     "./b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
     "./brand-v2": { brandV2Enabled: () => true },
     "./db": { svc: async (_user: string, fn: (c: unknown) => unknown) => fn({
