@@ -7,7 +7,7 @@ import { query, withClient } from "./db";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { changePartnerOverride, type PartnerControlCommand } from "./partner-controls";
-import { partnerDocumentConfig } from "./partner-consent-rules";
+import { archivedAgreements } from "./partner-consent-test-fixture";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -18,7 +18,8 @@ const gateKey = "partner_consent_gate";
 const approvalKey = "partner_consent_approved_agreements";
 const off = { enabled: false, allowed_org_ids: [] };
 const on = { enabled: true, allowed_org_ids: [ORG_ID] };
-const doc = partnerDocumentConfig.documents.partner_agreement[0];
+// B-027 override approvals still use historical agreement evidence.
+const doc = archivedAgreements[0];
 const approved = { version: doc.version, locale: doc.locale, sha256: doc.sha256 };
 const admin: Session = { userId: USERS.admin, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind: "staff",
   role: "admin", sessionId: randomUUID(), name: "Synthetic", email: "synthetic@example.test", locale: "zh-TW", calendar: "gregorian", leaseId: null };

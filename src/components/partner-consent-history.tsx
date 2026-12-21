@@ -5,6 +5,8 @@ import { partnerConsentHistory, readPartnerState, type PartnerHistoryRow } from 
 import { formatTaipei } from "@/server/time";
 import type { Session } from "@/server/types";
 
+const archivedAgreementTitle = { "zh-TW": "合作夥伴合約", en: "Partner Agreement" };
+
 export function PartnerConsentHistoryView({ locale, rows }: { locale: Locale; rows: readonly PartnerHistoryRow[] }) {
   const copy = partnerConsentCopy(locale);
   return (
@@ -12,7 +14,7 @@ export function PartnerConsentHistoryView({ locale, rows }: { locale: Locale; ro
       <h2>{copy.history}</h2>
       {rows.map((row) => (
         <div key={row.doc_type}>
-          <h3>{copy[row.doc_type]}</h3>
+          <h3>{row.doc_type === "partner_agreement" ? archivedAgreementTitle[locale] : copy.privacy}</h3>
           <dl>
             <dt>{copy.version}</dt><dd>{row.version}</dd>
             <dt>{copy.time}</dt><dd>{formatTaipei(row.consented_at)}</dd>

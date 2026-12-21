@@ -1,11 +1,11 @@
 # Design-partner admission check (privacy v3.0)
 
-Run once per partner organization, before Ron admits it, under Ron's per-partner card. Read-only: the transaction is `READ ONLY` and ends in `ROLLBACK`. It reads no personal data beyond counts and timestamps, and changes no flag.
+Run once per partner organization before Ron admits it, under Ron's per-partner card. The transaction is `READ ONLY` and ends in `ROLLBACK`. It returns no signer identifiers or names and changes no flag.
 
-It answers two questions:
+The check answers two questions.
 
 1. Is the design-partner consent gate ON for this organization?
-2. Has the organization's admin consented to the privacy policy and partner agreement that the release actually serves?
+2. Has an authorized administrator agreed to the privacy policy served by this release?
 
 ## Inputs, all taken from the release tag
 
@@ -14,8 +14,7 @@ It answers two questions:
 | `org` | The partner organization's id, from Ron's card. Paste it from tool output; never type it. |
 | `privacy_version` | `v3.0@<PRIVACY_VERSION>`. Take `PRIVACY_VERSION` from `src/server/legal-versions.ts` at the release tag. It is the real ship date, not `2099-12-31`. |
 | `privacy_sha` | `shasum -a 256 content/legal/privacy.md` at the release tag. |
-| `pa_version` | The `partner_agreement` entry's `version` in `config/partner-consent-documents.json` (`v0.1`) for the partner admin's locale. |
-| `pa_sha` | That same entry's `sha256`. |
+| `privacy_locale` | The served policy's locale in `config/partner-consent-documents.json` (`zh-TW`, including for the English UI). |
 
 ## Query
 
@@ -29,29 +28,36 @@ SELECT value #>> '{}' AS global_gate
 SELECT environment,
        feature_flags -> 'design_partner_consent_gate' AS org_override
   FROM public.organizations WHERE id = :'org';
--- 3. Company consent evidence, counts only. The table is append-only.
-SELECT doc_type, version, document_sha256, count(*) AS rows, max(consented_at) AS latest
+-- 3. Count only complete, matching privacy attestations for this company.
+SELECT count(*) AS matching_rows, max(consented_at) AS latest
   FROM public.partner_agreement_consents
- WHERE company_id = :'org'
- GROUP BY doc_type, version, document_sha256
- ORDER BY doc_type, latest DESC;
+ WHERE company_id = :'org' AND doc_type = 'privacy'
+   AND version = :'privacy_version' AND document_sha256 = :'privacy_sha'
+   AND locale = :'privacy_locale'
+   AND user_id IS NOT NULL AND authority_attested IS TRUE
+   AND actor_role IN ('owner', 'admin')
+   AND consenter_name ~ '[^[:space:]]' AND char_length(consenter_name) <= 200
+   AND isfinite(consented_at) AND consented_at <= clock_timestamp()
+   AND isfinite(recorded_at) AND recorded_at <= clock_timestamp();
 ROLLBACK;
 ```
 
-## Pass conditions (all four must hold)
+## Pass conditions (all three must hold)
 
-1. **Gate on.** One of these holds:
-   - `global_gate = 'on'` and `org_override` is not `false`;
+1. **Gate on.** Either of these combinations enables the gate.
+   - `global_gate = 'on'` and `org_override` is not `false`.
    - `global_gate = 'org'` and `org_override = true`.
 
-   This is the app's own rule: `partnerGateEnabled()` in `src/server/partner-consent-rules.ts`. `org_override` must be a JSON boolean: the text `"false"` is not `false`, and the text `"true"` is not `true`.
+   This follows `partnerGateEnabled()` in `src/server/partner-consent-rules.ts`. Only JSON booleans count as overrides. Strings such as `"false"` or `"true"` have no effect.
 2. **Live organization.** `environment = 'live'`.
-3. **Privacy evidence.** At least one `privacy` row has `version = :privacy_version` and `document_sha256 = :privacy_sha`.
-4. **Partner-agreement evidence.** At least one `partner_agreement` row has `version = :pa_version` and `document_sha256 = :pa_sha`.
+3. **Privacy evidence.** `matching_rows >= 1`. One row must match the release version, date, locale and SHA-256 and contain the full owner or admin attestation.
 
-Rows for v2.1 or other older versions may also be present. They do not count, and they are never edited.
+Historical `partner_agreement` rows may exist. Admission ignores them, older privacy versions and same-version rows with different hashes. A fresh acceptance appends the missing privacy evidence and leaves all prior rows intact. Signup's personal terms and privacy consent is unchanged.
+
+B-027 override changes have a separate `partner_consent_gate`. When enabled, that check still requires an approved agreement and matching historical agreement evidence.
 
 If any condition fails, do not admit the partner. Report which condition failed and which values were seen.
 
-- **The gate is off:** Ron turns it on as a separate step on his card. This check never changes it.
-- **Evidence is missing:** the partner admin signs at `/partner-consent` before admission.
+- If the gate is off, Ron turns it on as a separate step on his card. This check never changes it.
+- If evidence is missing, the partner admin signs at `/partner-consent` before admission.
+- If the enabled gate cannot verify the document or read the evidence, access and signing remain blocked until the check succeeds.
