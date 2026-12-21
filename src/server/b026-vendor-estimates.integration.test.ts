@@ -228,6 +228,13 @@ import { estimateDay } from "@/lib/b066-estimate";
           assert.equal(text.split(before).length, 2, "exact reviewed VEN-01 edit occurs once");
           return text.replace(before, after);
         };
+        // VEN-01 / J5.3 review: owner_wait also reads the visit for the 約定到場 row; its error stays open-only.
+        source = once(source, `    // J5.3: owner_wait also reads the visit, only so the 約定到場 row keeps an agreed time; every
+    // other visit use (lead, picker, primary, error banner) stays open-stage only.
+    const visitRead = stage === "open" || stage === "owner_wait"
+`, '    const visitRead = stage === "open"\n');
+        source = once(source, ' visitUnavailable={(stage === "open" && visitRead.failed) || reopenRead.failed} ',
+          ' visitUnavailable={visitRead.failed || reopenRead.failed} ');
         // VEN-01 / J5.3: dispatch details moved from the shell to the active case only.
         let out = once(source, 'import { ErrorBanner, statusKey } from "@/components/ui";\n', 'import { ErrorBanner } from "@/components/ui";\n');
         out = once(out, `      dispatch={job.vendorLink?.capability === "write" && (stage === "accept" || stage === "open" || stage === "owner_wait")
