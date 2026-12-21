@@ -1,6 +1,8 @@
 import { b120Copy } from "@/i18n/b120-handoff";
 import { ownerPaymentReminderCopy } from "@/i18n/lanes/owner-payment-reminders";
+import { isUuid } from "../repair-rules";
 import { svc } from "../db";
+import { FlowError } from "../errors";
 import type { Client } from "pg";
 import { portalInviteOrigin } from "../portal-invite";
 import { readLineConfig, type LineEnv } from "./config";
@@ -57,9 +59,8 @@ type Options = {
   origin: string;
   transport: Pick<LineTransport, "push" | "preparePush">;
   resolveRecipient: LineRecipientResolver;
-  limit: number;
   deadline: number;
-};
+} & ({ limit: number; reportId?: never } | { reportId: string; limit?: never });
 
 /** OPR-AC1–AC6: B-137 LINE-only delivery for one admitted live organization.
  * The committed 3A claim precedes all recipient work. The reservation gateway
@@ -67,7 +68,7 @@ type Options = {
  * Unknown provider outcomes retain the claim and hold for reconciliation.
  */
 export async function runOwnerPaymentReminderPushes(orgId: string, options: Options) {
-  const { env, transport, resolveRecipient, limit, deadline } = options;
+  const { env, transport, resolveRecipient, deadline } = options;
   const origin = portalInviteOrigin(options.origin);
   const results: Status[] = [];
   if (!liveLineTransportReady(env) || !/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(origin)) {
@@ -79,12 +80,10 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
     await c.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(env.BRAND_V2 === "true")]);
     return fn(c);
   }, { errorLog: "caller" });
-  const due = await transaction(async c => (await c.query<{ id: string }>(
-    "SELECT app.owner_payment_reminder_line_due($1,$2) AS id", [orgId, limit])).rows);
   let claimed = 0;
 
-  for (const { id } of due) {
-    if (Date.now() >= deadline || !liveLineTransportReady(env)) break;
+  async function processCandidate(source: { id: string } | { reportId: string }) {
+    if (Date.now() >= deadline || !liveLineTransportReady(env)) return;
     let claim: Claim | undefined;
     let attempted = false;
     const settlement: { requested?: { outcome: Outcome; status: Status } } = {};
@@ -102,15 +101,27 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
     const finishRefusal = (status: Exclude<Admission, "reserved">) =>
       close(status === "retry" ? "pre_send_failure" : "suppressed", status);
     try {
-      // The due gateway also admits expired/closed holds. Reconciliation
-      // locks and rechecks the same stage before releasing both counters.
       const next = await transaction(async c => {
-        const reconciled = (await c.query<{ done: boolean }>(
-          "SELECT app.owner_payment_reminder_line_reconcile($1,$2) AS done", [orgId, id])).rows[0]?.done === true;
-        if (reconciled) return { status: "reconciled" } as const;
+        let id: string;
+        if ("reportId" in source) {
+          const due = await c.query<{ id: string }>(
+            "SELECT app.owner_payment_reminder_reported_due($1,$2) AS id", [orgId, source.reportId]);
+          if (!due.rows[0] || Date.now() >= deadline || !liveLineTransportReady(env)) return;
+          id = due.rows[0].id;
+        } else {
+          // Only cron discovers and reconciles expired or closed holds.
+          id = source.id;
+          const reconciled = (await c.query<{ done: boolean }>(
+            "SELECT app.owner_payment_reminder_line_reconcile($1,$2) AS done", [orgId, id])).rows[0]?.done === true;
+          if (reconciled) return { status: "reconciled" } as const;
+        }
         const candidate = (await c.query<Claim>(
           "SELECT * FROM app.owner_payment_reminder_claim($1,$2)", [orgId, id])).rows[0];
         if (!candidate) return;
+        // An edit can move the payment pointer between discovery and claim.
+        // Roll back that claim so cron can still pick up the successor.
+        if ("reportId" in source && (candidate.stage_id !== id || candidate.stage !== "reported"
+            || candidate.payment_id !== source.reportId)) throw new FlowError("owner_payment_reminder_target_changed");
         // The persisted 3A stage determines the candidate, never a caller or a
         // copy key. F14 admits both stages for the owner persona.
         const eventKind = candidate.stage === "reported" ? "owner_receipt_confirmation_requested"
@@ -125,11 +136,11 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         }
         return { status: "admitted", claim: candidate, eventKind } as const;
       });
-      if (!next) continue;
+      if (!next) return;
       if (next.status !== "reconciled") claimed++;
       if (next.status !== "admitted") {
         results.push("suppressed");
-        continue;
+        return;
       }
       claim = next.claim;
       const args = [orgId, claim.stage_id, claim.payment_id, claim.claim_id];
@@ -137,18 +148,18 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         "SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS context", args)).rows[0]?.context);
       if (!context || context.status !== "ready") {
         await finishRefusal(context?.status ?? "suppressed");
-        continue;
+        return;
       }
       const property = ownerReminderPropertyLabel(context.propertyLabel);
       if (!property) {
         console.warn("owner_payment_reminder_unsafe_property_label");
         await finishRefusal("suppressed");
-        continue;
+        return;
       }
       const message = reminderMessage(context, property, claim.payment_id, origin);
       if (!message || context.contactId !== claim.owner_contact_id || context.stage !== claim.stage) {
         await finishRefusal("suppressed");
-        continue;
+        return;
       }
       const target = await resolveRecipient({ orgId, channelId: context.channelId, linkId: context.linkId,
         contactId: context.contactId });
@@ -157,15 +168,15 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       if (!target?.identityPepper || !/^U[0-9a-f]{32}$/.test(target.to)
           || providerUserHash(context.providerId, target.to, target.identityPepper) !== context.providerHash) {
         await finishRefusal("no_recipient");
-        continue;
+        return;
       }
       if (!liveLineTransportReady(env)) {
         await finishRefusal("suppressed");
-        continue;
+        return;
       }
       if (Date.now() >= deadline) {
         await finishRefusal("retry");
-        continue;
+        return;
       }
       const request: PushRequest = { channelId: context.channelId, to: target.to,
         messages: [{ type: "text", text: message }], headers: { "X-Line-Retry-Key": claim.stage_id } };
@@ -174,15 +185,15 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       const prepared = await transport.preparePush?.(request);
       if (!liveLineTransportReady(env) || prepared?.status === "suppressed") {
         await finishRefusal("suppressed");
-        continue;
+        return;
       }
       if (prepared?.status === "pre_send_failure" || (transport.preparePush && !prepared)) {
         await finishRefusal("retry");
-        continue;
+        return;
       }
       if (Date.now() >= deadline) {
         await finishRefusal("retry");
-        continue;
+        return;
       }
       // Final authorization and quota reservation follow all credential I/O.
       const admission = await transaction(async c => (await c.query<{ status: Admission }>(
@@ -190,15 +201,15 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         [...args, context, readLineConfig(env).monthlyLimit])).rows[0]?.status);
       if (admission !== "reserved") {
         await finishRefusal(admission ?? "suppressed");
-        continue;
+        return;
       }
       if (!liveLineTransportReady(env)) {
         await finishRefusal("suppressed");
-        continue;
+        return;
       }
       if (Date.now() >= deadline) {
         await finishRefusal("retry");
-        continue;
+        return;
       }
       // A stage ID survives report replacement and every definite failure
       // retry. Unknown attempts await hold reconciliation.
@@ -215,7 +226,8 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       } else {
         await close("unknown", "unknown");
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof FlowError && error.key === "owner_payment_reminder_target_changed") return;
       // Retry only the known settlement once, never transport. An exception
       // before any push or known refusal is a definite pre-send failure.
       // If settlement is still unavailable, keep the durable claim.
@@ -228,6 +240,17 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
           else await close("pre_send_failure", "retry");
         } catch { results.push("unknown"); }
       }
+    }
+  }
+  if ("reportId" in options) {
+    if (typeof options.reportId === "string" && isUuid(options.reportId) && !("limit" in options)
+        && Number.isFinite(deadline)) await processCandidate({ reportId: options.reportId });
+  } else if (Number.isInteger(options.limit) && options.limit > 0) {
+    const due = await transaction(async c => (await c.query<{ id: string }>(
+      "SELECT app.owner_payment_reminder_line_due($1,$2) AS id", [orgId, options.limit])).rows);
+    for (const { id } of due) {
+      if (Date.now() >= deadline || !liveLineTransportReady(env)) break;
+      await processCandidate({ id });
     }
   }
   return { claimed, results };

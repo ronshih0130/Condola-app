@@ -261,3 +261,76 @@ test("B137 verified writer derives B033 hash and sanitizes database failure", as
   assert.deepEqual(statements.slice(-2), ["ROLLBACK TO SAVEPOINT b137_recipient_capture", "RELEASE SAVEPOINT b137_recipient_capture"],
     "B137 capture failure rolls back only its savepoint");
 });
+
+test("OPR-AC6: a closed Worker gate prevents both registration and task-entry SQL", async t => {
+  const { runOwnerReportKick } = await import("./push-runner");
+  const { scheduleOwnerReportKick } = await import("./owner-report-kick");
+  const orgId = "10000000-0000-4000-8000-000000000001";
+  const session = { orgId, liveOrgId: orgId, environment: "live", kind: "tenant", userId: orgId, sessionId: orgId,
+    email: "", name: "", locale: "en", role: null, calendar: "gregorian", leaseId: null } as const;
+  const key = Symbol.for("__cloudflare-context__");
+  const globals = globalThis as Record<symbol, unknown>;
+  const prior = globals[key], env = process.env;
+  t.after(() => {
+    process.env = env;
+    if (prior === undefined) delete globals[key]; else globals[key] = prior;
+  });
+  const work: Promise<unknown>[] = [];
+  globals[key] = { ctx: { waitUntil: (p: Promise<unknown>) => work.push(p) } };
+  const connect = t.mock.method(Client.prototype, "connect", async () => { throw new Error("unexpected SQL"); });
+  const http = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP"); });
+  for (const gate of Object.keys(ready)) {
+    for (const value of [undefined, "false", "invalid", "0", "181"]) {
+      process.env = { ...env, ...ready, CONDOLA_ENV: "staging", [gate]: value };
+      scheduleOwnerReportKick(session, orgId);
+      await runOwnerReportKick(orgId, orgId, Date.now() + 8000);
+    }
+  }
+  await Promise.all(work);
+  assert.equal(work.length, 0);
+  assert.equal(connect.mock.callCount(), 0);
+  assert.equal(http.mock.callCount(), 0);
+});
+
+test("OPR-AC1/3/5: target selection and claim share a transaction, mismatches roll back before context", async t => {
+  const { runOwnerPaymentReminderPushes } = await import("./owner-payment-reminder-pushes");
+  const org = "10000000-0000-4000-8000-000000000001";
+  const reportId = "20000000-0000-4000-8000-000000000001";
+  const events: string[] = [];
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  let now = Date.now(), scenario = "";
+  const selected = new WeakSet<Client>();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(Client.prototype, "connect", async () => { events.push("connect"); });
+  t.mock.method(Client.prototype, "end", async () => {});
+  t.mock.method(Client.prototype, "query", async function(this: Client, sql: string, args: unknown[]) {
+    if (sql === "COMMIT" || sql === "ROLLBACK") events.push(sql);
+    if (sql.includes("owner_payment_reminder_reported_due")) {
+      selected.add(this);
+      events.push("lookup", ...args as string[]);
+      if (scenario === "expired") now += 8000;
+      return { rows: scenario === "miss" ? [] : [{ id: "first" }] };
+    }
+    if (sql.includes("owner_payment_reminder_claim")) {
+      events.push(selected.has(this) ? "claim" : "wrong client", ...args as string[]);
+      return { rows: [{ stage_id: scenario === "id" ? "other" : "first", payment_id: scenario === "edit" ? org : reportId,
+        stage: scenario === "stage" ? "day3" : "reported", claim_id: "token" }] };
+    }
+    if (sql.includes("owner_payment_reminder")) events.push("unexpected gateway");
+    return { rows: [] };
+  });
+  const options = { env: ready, transport, resolveRecipient: noRecipientResolver, origin: "https://staging.condola.app", deadline: now + 8000 };
+  for (const invalid of [{}, { reportId: undefined }, { reportId: "" }, { reportId, limit: 1 }, { reportId: "invalid" }]) {
+    await runOwnerPaymentReminderPushes(org, { ...options, ...invalid } as Parameters<typeof runOwnerPaymentReminderPushes>[1]);
+  }
+  assert.deepEqual(events, []);
+  for (scenario of ["id", "stage", "edit", "miss", "expired"]) {
+    events.length = 0;
+    const result = await runOwnerPaymentReminderPushes(org, { ...options, reportId });
+    assert.equal(result.claimed, 0);
+    assert.deepEqual(result.results, [], `OPR target mismatch or miss must be silent: ${scenario}`);
+    assert.deepEqual(events, ["connect", "lookup", org, reportId, ...(scenario === "miss" || scenario === "expired"
+      ? ["COMMIT"] : ["claim", org, "first", "ROLLBACK"])]);
+  }
+  assert.equal(transport.calls.length, 0);
+});
