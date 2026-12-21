@@ -119,8 +119,14 @@ test("a second login on a stub-built database resolves unqualified pgcrypto call
       await login.end();
     }
   } finally {
-    if (dbMade) await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
-    if (roleMade) await admin.query(`DROP ROLE "${probe}"`);
-    await admin.end();
+    try {
+      if (dbMade) await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+    } finally {
+      try {
+        if (roleMade) await admin.query(`DROP ROLE "${probe}"`);
+      } finally {
+        await admin.end();
+      }
+    }
   }
 });

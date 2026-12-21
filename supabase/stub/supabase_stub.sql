@@ -14,8 +14,10 @@
 -- postgres login role for all databases (pg_db_role_setting, read 2026-12-20),
 -- so unqualified crypt()/gen_salt() resolve there. Two settings give the same
 -- result locally:
---   * on this database, so every login that connects to it resolves them
---     (db-setup.sh applies the stub as postgres and seeds as condola);
+--   * on this database, so a login with no search_path of its own resolves
+--     them (db-setup.sh applies the stub as postgres and seeds as condola);
+--     a role-level search_path outranks a database one, so a login that has
+--     its own must list extensions itself;
 --   * on the role that applies the stub, because CREATE DATABASE ... TEMPLATE
 --     clones do not copy database settings and the tests seed clones as that
 --     role. A role setting lasts after its database is dropped and holds in
@@ -46,11 +48,10 @@ BEGIN
   IF existing IS NULL OR existing = wanted THEN
     EXECUTE format('ALTER ROLE %I SET search_path = "$user", public, extensions', current_user);
   ELSE
-    RAISE NOTICE 'stub: role % keeps its own search_path (%); template clones it seeds must list extensions', current_user, existing;
+    RAISE NOTICE 'stub: role % keeps its own search_path (%); it must list extensions for seed.ts', current_user, existing;
   END IF;
 END
 $stub_search_path$;
-SET search_path = "$user", public, extensions;
 SET search_path = "$user", public, extensions;
 
 CREATE SCHEMA IF NOT EXISTS auth;
