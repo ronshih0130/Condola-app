@@ -1,3 +1,4 @@
+import { mgt180LeasePage } from "@/components/v3/m/leases/mgt180-page";
 import { CreateInviteBanner, type CreateInviteBannerData } from "@/components/v3/m/leases/create-invite-banner";
 import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
 import { roomInviteEnabledForOrg } from "@/server/room-invite";
@@ -70,6 +71,9 @@ export default async function LeasePage({
   const query = await searchParams;
   const tab = query.tab || "summary";
   const session = await getSession();
+  // MGT-180 (Round 50): the Brand 3.0 lease page. null (brand_v3 OFF, a failed lookup, or EN) keeps the page below unchanged.
+  const v3Page = await mgt180LeasePage({ session, id, query });
+  if (v3Page) return v3Page;
   // MGT-158-AC7/14: replace click-sign only when covered; keep legacy paper when S3b is OFF.
   const signingV3 = await esignV3PresentationFor(session);
   const paperV3 = await paperContractAvailableFor(session);

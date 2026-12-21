@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/mgt180-lease-page.integration.test.ts

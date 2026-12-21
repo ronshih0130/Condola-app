@@ -21,7 +21,8 @@ test("MGT-140 AC1/AC2: manager contact first, followed by actual lease, six-mont
   assert.deepEqual(sections(html), ["contact", "lease", "payments", "repairs", "messages"]);
   for (const text of ["測試租客住測試單位，租約到 2027-04-30。", "+19995550123", "NT$18,500 / 月", "部分已繳", "還差 NT$3,500", "已繳", "測試報修", "處理中", "測試訊息", "今天 09:12"])
     assert.ok(html.includes(text), text);
-  for (const href of ["/m/leases/lease-id", "/m/payments", "/m/tickets", "/m/messages/thread-id"]) assert.ok(html.includes(`href="${href}"`), href);
+  // Spec-Change: MGT-180-AC4 — 查看繳款紀錄 opens the current lease's 繳款 tab (was the org-wide /m/payments).
+  for (const href of ["/m/leases/lease-id", "/m/leases/lease-id?tab=pay", "/m/tickets", "/m/messages/thread-id"]) assert.ok(html.includes(`href="${href}"`), href);
   assert.doesNotMatch(html, /修改手機號碼|已驗證|每月 5 日|href="#"|<form|<button|mailto:|tel:|查看改號紀錄/);
   assert.equal((html.match(/data-manager-status="部分已繳"/g) ?? []).length, 1);
   assert.equal((html.match(/data-manager-status="已繳"/g) ?? []).length, 1);
@@ -64,7 +65,9 @@ test("MGT-140: no fabricated monthly term, unique-home assertion, or phone histo
   const html = render({ ...overviewFixture, lease: { state: "ready", leases: [active, { ...active, id: "other-lease", rentFrequency: "quarterly" }] } });
   assert.doesNotMatch(html, /測試租客住/);
   assert.match(html, /每季 NT\$18,500/);
-  assert.equal((html.match(/\/m\/leases\//g) ?? []).length, 2);
+  // Spec-Change: MGT-180-AC4 — the payments card now also links a lease (its 繳款 tab), so count the lease links alone.
+  assert.equal((html.match(/href="\/m\/leases\/[^"?]+"/g) ?? []).length, 2);
+  assert.match(html, /href="\/m\/leases\/[^"?]+\?tab=pay">查看繳款紀錄/);
   const contact = { ...overviewFixture.contact!, phoneHistory: true as const };
   assert.match(render({ ...overviewFixture, contact }), /href="\/m\/tenants\/contact-id\/phone-history">查看改號紀錄/);
   assert.doesNotMatch(render({ state: "forbidden" }), /data-overview-section|測試租客/);

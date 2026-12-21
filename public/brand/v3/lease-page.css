@@ -1,0 +1,55 @@
+@import url("./settings-audit.css");
+/* MGT-180 (Round 50) — the Brand 3.0 lease page (lease-1214 frames). Loaded only in the 3.0 branch of /m/leases/[id]. */
+html[data-brand="v2"][data-brand-v3] .v3-lease { display:grid; gap:12px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-crumb { color:var(--c-text-2); font-size:14px; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-crumb a { color:inherit; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-head { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 12px; align-items:start; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-head h1 { grid-column:1; margin:0; font-size:clamp(22px,2.4vw,30px); line-height:1.4; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-head > p { grid-column:1 / -1; margin:0; line-height:1.6; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-line1 a { color:inherit; text-decoration:underline; text-underline-offset:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-urgent { font-weight:700; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-urgent a { color:inherit; text-decoration:underline; text-underline-offset:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-urgent[data-tone="danger"] { color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3-lease-urgent[data-tone="warn"] { color:var(--c-warn-ink, var(--c-warn)); }
+/* 「更多」: outline, top right; the only page-level control (AC1: no solid button). */
+html[data-brand="v2"][data-brand-v3] .v3-lease-more { grid-column:2; grid-row:1; position:relative; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-more > summary { list-style:none; display:inline-flex; align-items:center; min-height:44px; padding:0 14px; color:var(--c-brand-ink); background:transparent; border:1px solid var(--c-border-strong, var(--c-border)); border-radius:var(--r-btn); cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-more > summary::-webkit-details-marker { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-menu { position:absolute; right:0; z-index:5; display:grid; min-width:10em; margin-top:4px; padding:4px; background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-md, 8px); }
+html[data-brand="v2"][data-brand-v3] .v3-lease-menu a { display:flex; align-items:center; min-height:44px; padding:0 12px; color:var(--c-text); }
+/* AC2: underline tabs on one line (scrolls sideways on a phone); 1px rule; current tab primary, bold, 2px underline. */
+html[data-brand="v2"][data-brand-v3] .v3-lease-tabs { display:flex; flex-wrap:nowrap; gap:0; overflow-x:auto; margin:4px 0 8px; border-bottom:1px solid var(--c-border); scrollbar-width:none; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-tabs::-webkit-scrollbar { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-tabs a { flex:none; display:inline-flex; align-items:center; min-height:44px; padding:0 .95em; margin-bottom:-1px; color:var(--c-text-2); font-weight:500; text-decoration:none; white-space:nowrap; border-bottom:2px solid transparent; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-tabs a.on { color:var(--c-primary); font-weight:700; border-bottom-color:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-lease-tabs a:focus-visible,
+html[data-brand="v2"][data-brand-v3] .v3-lease :is(a,summary):focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
+/* AC3: cards side by side in the page, never nested. */
+html[data-brand="v2"][data-brand-v3] .v3-lease-cards { display:grid; gap:16px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-card { display:grid; gap:8px; min-width:0; padding:20px; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); }
+html[data-brand="v2"][data-brand-v3] .v3-lease-card h2 { display:flex; justify-content:space-between; align-items:center; gap:12px; margin:0; font-size:18px; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-card dl { display:grid; gap:0; margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-row { display:flex; justify-content:space-between; align-items:center; gap:16px; min-height:44px; border-top:1px solid var(--c-border); overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-row:first-of-type { border-top:0; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-row dt { color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-lease-row dd { margin:0; text-align:right; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-text { display:inline-flex; align-items:center; min-height:44px; font-size:15px; font-weight:500; color:var(--c-brand-ink); text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-lease-note,.v3-lease-empty) { margin:0; color:var(--c-text-2); }
+/* AC4 繳款: month (link) | amount due | status word; the part-paid line under it, right aligned. */
+html[data-brand="v2"][data-brand-v3] .v3-lease-bill { display:grid; grid-template-columns:minmax(0,1fr) 6em 7.5em; gap:4px 12px; align-items:center; min-height:44px; border-top:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3] .v3-lease-bill:first-of-type { border-top:0; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-bill > .num { text-align:right; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-status { display:flex; flex-wrap:wrap; gap:4px; justify-content:flex-end; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-sub { grid-column:1 / -1; text-align:right; color:var(--c-text-2); font-size:14px; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-bill:target { background:var(--c-tint-soft); }
+/* Embedded tabs reuse their built pages; their own crumb and title rows are dropped, as the tab row names them. */
+html[data-brand="v2"][data-brand-v3] .v3-lease-panel :is(.r3mo-crumb,.v3-rnw-crumb,.v3-topup-crumb,.v3-topup-head) { display:none; }
+/* Only the renewal page's lead header; its comparison header (.v3-rnw-cmp-head) holds 建立續約租約 and stays. */
+html[data-brand="v2"][data-brand-v3] .v3-lease-panel .v3-rnw-head[data-testid="renewal-lead"] { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-panel > main > h1,
+html[data-brand="v2"][data-brand-v3] .v3-lease-panel > div > h1 { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-skeleton { display:block; height:20px; margin:8px 0; background:var(--c-tint-soft); border-radius:var(--r-sm, 4px); }
+@media (max-width: 600px) {
+  html[data-brand="v2"][data-brand-v3] .v3-lease-card { padding:16px; }
+  html[data-brand="v2"][data-brand-v3] .v3-lease-bill { grid-template-columns:minmax(0,1fr) auto auto; }
+}

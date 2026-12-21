@@ -4,6 +4,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { readReceipts, receiptsEnabled } from "@/server/b011-receipts";
 import { withPageFlagGate } from "@/server/page-flag-gate";
 import { isUuid } from "@/server/repair-rules";
+import { mgt180OldRoute } from "@/server/mgt180-old-routes";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,8 @@ export default withPageFlagGate({
   if (["disabled", "not_found", "invalid"].includes(result.status)) notFound();
   const { id } = await params;
   if (!isUuid(id)) notFound();
+  // MGT-180-AC2: under the 3.0 lease page this page is its 押金 tab.
+  await mgt180OldRoute(session, id, "deposit");
   // eslint-disable-next-line @next/next/no-css-tags
   return <><link rel="stylesheet" href="/brand/v3/topup.css" />
     {/* eslint-disable-next-line @next/next/no-css-tags */}
