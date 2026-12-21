@@ -2,6 +2,9 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader } from "@/components/ui";
+import { MonthCloseChecklist } from "@/components/v3/m/month-close";
+import { monthCloseReadiness } from "@/server/b3-month-close";
+import { can } from "@/server/perms";
 import { actionCloseMonth } from "@/server/auth-actions";
 import { taipeiToday } from "@/server/money";
 import { getSession } from "@/server/session";
@@ -19,9 +22,10 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
   const t = makeT(session.locale);
   const params = await searchParams;
   const month = params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
-  const utility = await utilityReconciliation(session, month);
+  const checks = await monthCloseReadiness(session, month);
+  const utility = !checks || can(session, "stmt.view") ? await utilityReconciliation(session, month) : null;
   const copy = billingPreviewCopy(session.locale);
-  const closed = await tx(session.userId, async (client) =>
+  const closed = checks ? null : await tx(session.userId, async (client) =>
     maybe<{ period_month: string }>(
       client,
       `SELECT max(period_month)::text AS period_month FROM month_closes WHERE org_id = $1`,
@@ -29,16 +33,22 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
     ),
     requireOrgScope(session),
   );
+  const periodPicker = <form method="get"><label>{copy.period} <input type="month" name="month" defaultValue={month} /></label> <button className="btn" type="submit">{copy.select}</button></form>;
   return (
     <>
-      <PageHeader title={t("i_nav_close")} />
-      <ErrorBanner t={t} error={params.error} />
-      {params.saved === "1" ? <div className="alert ok">{t("i_month_closed")}</div> : null}
+      {checks ? (
+        // eslint-disable-next-line @next/next/no-css-tags
+        <link rel="stylesheet" href="/brand/v3/month-close.css" />
+      ) : <PageHeader title={t("i_nav_close")} />}
+      {params.error !== "errors.monthClosePending" && <ErrorBanner t={t} error={params.error} />}
+      {!checks && params.saved === "1" ? <div className="alert ok">{t("i_month_closed")}</div> : null}
+      {checks && periodPicker}
       {utility ? <section className="card pad" data-testid="utility-reconciliation">
-        <h2>{copy.utility}</h2><form method="get"><label>{copy.period} <input type="month" name="month" defaultValue={month} /></label> <button className="btn" type="submit">{copy.select}</button></form>
+        <h2>{copy.utility}</h2>{!checks && periodPicker}
         <p className="small">{copy.billCaveat}</p>
         {utility.length === 0 ? <p>{copy.empty}</p> : <ul>{utility.map((row) => <li key={row.id}><strong>{row.property} · {row.unit}</strong> ({row.start} – {row.end}, {row.status}) {row.reconciliation ? <dl>{([[copy.storedBill,row.reconciliation.bill],[copy.tenant,row.reconciliation.tenant],[copy.owner,row.reconciliation.owner],[copy.publicPower,row.reconciliation.publicAmount],[copy.gap,row.reconciliation.gap],[copy.remainder,row.reconciliation.remainder],[copy.discrepancy,row.reconciliation.difference]] as const).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{statementSignedMoney(value,row.currency,session.locale)}</dd></div>)}</dl> : <p role="alert">{copy.unknown}</p>}</li>)}</ul>}
       </section> : null}
+      {checks ? <MonthCloseChecklist checks={checks} month={month} locale={session.locale} action={actionCloseMonth} /> :
       <form className="card pad" action={actionCloseMonth} style={{ maxWidth: 560 }}>
         <p className="small">{t("i_close_hint")}</p>
         {closed?.period_month ? <p className="small muted">{t("i_last_close", { month: closed.period_month.slice(0, 7) })}</p> : null}
@@ -53,7 +63,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
         <button className="btn pri" type="submit" data-testid="close-month-submit">
           {t("i_close_month")}
         </button>
-      </form>
+      </form>}
     </>
   );
 }

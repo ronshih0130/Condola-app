@@ -772,9 +772,13 @@ export async function actionCloseMonth(formData: FormData) {
   await requireCurrentConsent();
   try {
     const session = await guardEffectiveSession(await getSession(), "month.close");
-    await closeMonth(session, text(formData.get("month")), text(formData.get("note")));
-    redirect("/m/close?saved=1");
+    const month = text(formData.get("month"));
+    const checked = await closeMonth(session, month, text(formData.get("note")));
+    redirect(checked ? `/m/close?month=${month}&saved=1` : "/m/close?saved=1");
   } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.monthClosePending") {
+      bounce(`/m/close?month=${encodeURIComponent(text(formData.get("month")))}`, error);
+    }
     bounce("/m/close", error);
   }
 }

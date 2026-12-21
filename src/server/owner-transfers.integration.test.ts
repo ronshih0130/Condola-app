@@ -12,6 +12,9 @@ const scope=(s:Session)=>({userId:s.userId,orgId:s.orgId,liveOrgId:s.liveOrgId,e
 const recordOwnerTransfer=(s:Session,i:TransferInput)=>recordScoped(s,i,scope(s));
 const reverseOwnerTransfer=(s:Session,i:ReverseInput)=>reverseScoped(s,i,scope(s));
 import { closeMonth } from './domain';
+import { closeStatus, monthCloseReadiness, type CloseChecks } from "./b3-month-close";
+import { FlowError, sqlStateForLog } from "./errors";
+import { insertTestStatementVersion } from "./test-statement-version";
 import { ensureSandbox } from './sandbox';
 import { ORG2_ID } from './ids';
 disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
@@ -109,4 +112,231 @@ test('staff recording, exact replay, reversal, close and legacy extra entries fa
  for(const bad of [expired,revoked]){await assert.rejects(closeMonth(bad,'2101-01','denied'));assert.equal((await c.query(`SELECT id FROM month_closes WHERE org_id=$1 AND period_month='2101-01-01'`,[ORG_ID])).rowCount,0);}
  await c.query(`UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1`,[sid]);assert.equal(await ownerTransferView(s),null);
  }catch(e){testError=e;testFailed=true;}let closeError:unknown;try{await c.end();}catch(e){closeError=e;}if(testFailed&&closeError)throw new AggregateError([testError,closeError],'Test and close failed');if(testFailed)throw testError;if(closeError)throw closeError;
+});
+
+test.describe("MGT-26 · month close", () => {
+  let db: Client;
+  const month = "2030-11";
+  test.before(async () => {
+    db = new Client({ connectionString: clone.url });
+    await db.connect();
+  });
+  test.after(async () => { await db?.end(); });
+
+  async function insert(sql: string, args: unknown[]) {
+    return (await db.query<{ id: string }>(sql + " RETURNING id", args)).rows[0].id;
+  }
+
+  async function staff(org: string, role: "admin" | "accountant" | "manager"): Promise<Session> {
+    const userId = randomUUID(), sessionId = randomUUID();
+    await db.query(`INSERT INTO auth.users (id,email,raw_user_meta_data,email_confirmed_at,role,aud)
+      VALUES ($1,$2,'{}'::jsonb,now(),'authenticated','authenticated')`, [userId, `${userId}@example.test`]);
+    await db.query("INSERT INTO org_members (org_id,user_id,role,status) VALUES ($1,$2,$3,'active')", [org,userId,role]);
+    await db.query(`INSERT INTO auth_sessions (id,user_id,token_hash,expires_at)
+      VALUES ($1,$2,$3,clock_timestamp()+interval '1 hour')`, [sessionId,userId,randomUUID()]);
+    return { orgId: org, liveOrgId: org, sessionId, userId, role, kind: "staff", environment: "live",
+      name: "Synthetic", email: "", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+  }
+
+  async function fixture() {
+    const org = await insert(`INSERT INTO organizations (name,country_code,default_currency,timezone,feature_flags)
+      VALUES ('Synthetic close','TW','TWD','Asia/Taipei',$1::jsonb)`, [JSON.stringify({
+      brand_v2: true, brand_v3: true, bank_matching: true, owner_net_ledger: true, monthly_report_delivery: true,
+    })]);
+    const admin = await staff(org,"admin"), accountant = await staff(org,"accountant");
+    for (const key of ["bank_matching", "owner_net_ledger", "monthly_report_delivery"]) {
+      await db.query(`INSERT INTO platform_settings(key,value)
+        VALUES ($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)))
+        ON CONFLICT (key) DO UPDATE SET value=jsonb_build_object('enabled',true,'allowed_org_ids',
+          coalesce(platform_settings.value->'allowed_org_ids','[]'::jsonb) || jsonb_build_array($2::text))`, [key,org]);
+    }
+    const property = await insert(`INSERT INTO properties (org_id,name,country_code,currency,timezone)
+      VALUES ($1,'Synthetic','TW','TWD','Asia/Taipei')`, [org]);
+    return { org, property, accountant, admin };
+  }
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+  // Compare row identities and versions, including updates with unchanged values.
+  async function versions(org: string) {
+    const tables = ["month_closes", "audit_log", "ledger_transactions", "ledger_entries", "bank_transactions",
+      "owner_statements", "app.b014_statement_versions", "app.b014_report_delivery_events", "expenses",
+      "invoices", "payments", "payment_allocations"];
+    return (await db.query(tables.map(table => `SELECT '${table}' AS source,id::text,xmin::text AS version
+      FROM ${table} WHERE org_id=$1`).join(" UNION ALL ") + " ORDER BY 1,2", [org])).rows;
+  }
+
+  async function ready(s: Session) {
+    const result = await monthCloseReadiness(s, month);
+    assert.ok(result);
+    return result;
+  }
+
+  async function refuse(f: Fixture, category: keyof ReturnType<typeof closeStatus>["passed"], expected: Partial<CloseChecks>) {
+    const before = await versions(f.org);
+    const checks = await ready(f.accountant);
+    const { passed, pending } = closeStatus(checks);
+    assert.equal(pending, 1);
+    assert.equal(passed[category], false);
+    for (const [key,value] of Object.entries(expected)) assert.deepEqual(checks[key as keyof CloseChecks], value);
+    await assert.rejects(closeMonth(f.accountant, month, "direct"), { key: "errors.monthClosePending" });
+    assert.deepEqual(await versions(f.org), before);
+  }
+
+  async function bank(f: Fixture, status: string, date = "2030-11-30", archived = false) {
+    const account = await insert(`INSERT INTO bank_accounts(org_id,nickname,currency,archived_at)
+      VALUES ($1,'Synthetic','TWD',CASE WHEN $2 THEN now() END)`, [f.org,archived]);
+    const file = await insert(`INSERT INTO files(org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,uploaded_by)
+      VALUES ($1,'bank-imports',$2,'fixture.csv','text/csv',10,$3)`, [f.org,randomUUID(),f.admin.userId]);
+    const imp = await insert(`INSERT INTO bank_statement_imports(org_id,bank_account_id,file_id,status,row_count,uploaded_by)
+      VALUES ($1,$2,$3,'completed',1,$4)`, [f.org,account,file,f.admin.userId]);
+    await db.query(`INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,dedupe_hash,status)
+      VALUES ($1,$2,$3,1,$4,1000,'TWD','{}',$5,$6)`, [f.org,account,imp,date,randomUUID(),status]);
+  }
+
+  async function expense(f: Fixture, status: string, day = "2030-11-01") {
+    await db.query(`INSERT INTO expenses(org_id,property_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status)
+      VALUES ($1,$2,'other','TWD',1000,$3,'manager_firm','owner',$4)`, [f.org,f.property,day,status]);
+  }
+
+  async function mandate(f: Fixture) {
+    const owner = await insert("INSERT INTO contacts(org_id,is_owner,display_name) VALUES ($1,true,'Synthetic')", [f.org]);
+    await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from)
+      VALUES ($1,$2,$3,'2030-11-02')`, [f.org,f.property,owner]);
+    const fee = await insert(`INSERT INTO fee_rules(org_id,name,purpose,kind,currency,fixed_amount_minor)
+      VALUES ($1,'Synthetic','management_fee','fixed','TWD',0)`, [f.org]);
+    await db.query(`INSERT INTO management_agreements(org_id,owner_contact_id,property_id,fee_rule_id,effective_from,effective_to)
+      VALUES ($1,$2,NULL,$3,'2030-11-01','2030-11-15'), ($1,$2,$4,$3,'2030-11-15',NULL)`, [f.org,owner,fee,f.property]);
+    return owner;
+  }
+
+  async function delivery(f: Fixture, statement: string, version: string | null, result: string, day: number) {
+    await db.query(`INSERT INTO app.b014_report_delivery_events
+      (org_id,statement_id,version_id,request_id,channel,result,adapter,actor_user_id,created_at)
+      VALUES ($1,$2,$3,$4,'email',$5,'mock',$6,'2030-12-01'::date+$7::int)`,
+      [f.org,statement,version,randomUUID(),result,f.admin.userId,day]);
+  }
+
+  async function partialBill(f: Fixture, number = "INV-1") {
+    const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,$3,'whole_unit')", [f.org,f.property,number]);
+    const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+      VALUES ($1,$2,$3,$3,'active','imported','2030-01-01','2031-01-01','TWD',0)`, [f.org,f.property,unit]);
+    const invoice = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status)
+      VALUES ($1,$2,$3,$4,'TWD','2030-11-05','2030-11-01','open')`, [f.org,f.property,lease,number]);
+    await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
+      VALUES ($1,$2,1,'rent','Synthetic',1,10000,10000)`, [f.org,invoice]);
+    const payment = await insert(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at)
+      VALUES ($1,$2,$3,'TWD',4000,'2030-10-28','bank_transfer','confirmed','manager_entry',$4,$4,now())`, [f.org,f.property,lease,f.admin.userId]);
+    await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES ($1,$2,$3,4000)", [f.org,payment,invoice]);
+    return invoice;
+  }
+
+  test("MGT-26: new unmatched and suggested bank rows invalidate a clear preview", async () => {
+    const f = await fixture();
+    await bank(f,"unmatched","2030-12-01");
+    await bank(f,"unmatched","2030-11-30",true);
+    assert.equal(closeStatus(await ready(f.accountant)).enabled, true);
+    await bank(f,"suggested");
+    await bank(f,"unmatched");
+    await refuse(f,"bank",{ bank: 2 });
+  });
+
+  test("MGT-26: one mandate row per owner/currency, current delivery only, corrected opening required", async () => {
+    const f = await fixture();
+    const owner = await mandate(f);
+    await refuse(f,"statements",{ statements: 1 });
+    const id = await insert(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at)
+      VALUES ($1,$2,'TWD','2030-11-01','2030-11-30','issued',$3,now())`, [f.org,owner,f.admin.userId]);
+    await refuse(f,"statements",{ statements: 1 });
+    await delivery(f,id,null,"accepted",1);
+    assert.equal(closeStatus(await ready(f.accountant)).enabled,true);
+    await delivery(f,id,null,"bounced",2);
+    await refuse(f,"statements",{ statements: 1 });
+    await delivery(f,id,null,"delivered",3);
+    const version = await insertTestStatementVersion(db,f.org,id,f.admin.userId);
+    await refuse(f,"statements",{ statements: 1 });
+    await delivery(f,id,version,"delivered",4);
+    assert.equal(closeStatus(await ready(f.accountant)).enabled,true);
+    await insert(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at,opening_balance_minor,closing_balance_minor)
+      VALUES ($1,$2,'TWD','2030-10-01','2030-10-31','issued',$3,now(),100,100)`, [f.org,owner,f.admin.userId]);
+    await refuse(f,"statements",{ changed: 1 });
+  });
+
+  test("MGT-26: unconfirmed expenses include returned records, regardless of statement eligibility", async () => {
+    const f = await fixture();
+    for (const status of ["draft","submitted","rejected"]) await expense(f,status);
+    await refuse(f,"expenses",{ expenses: 3 });
+  });
+
+  test("MGT-26: confirmed allocations must explain the outstanding amount to the minor unit", async () => {
+    const f = await fixture();
+    const invoice = await partialBill(f);
+    await db.query("UPDATE invoices SET paid_minor=4001 WHERE id=$1", [invoice]);
+    await refuse(f,"totals",{ totals: [{ currency: "TWD", billed: "10000", confirmed: "4000", open: "5999", issues: ["INV-1"] }] });
+    const second = await partialBill(f, "INV-2");
+    await db.query("UPDATE invoices SET paid_minor=3999 WHERE id=$1", [second]);
+    await refuse(f,"totals",{ totals: [{ currency: "TWD", billed: "20000", confirmed: "8000", open: "12000", issues: ["INV-1","INV-2"] }] });
+  });
+
+  test("MGT-26: a draft blocks closing without increasing the collectible total", async () => {
+    const f = await fixture();
+    const billed = await partialBill(f);
+    const draft = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,source)
+      SELECT org_id,property_id,lease_id,'DRAFT-1',currency,due_date,period_start,'draft','one_off'
+        FROM invoices WHERE org_id=$1 AND id=$2`, [f.org,billed]);
+    await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
+      VALUES ($1,$2,1,'rent','Synthetic draft',1,2500,2500)`, [f.org,draft]);
+    await refuse(f,"totals",{ totals: [{ currency: "TWD", billed: "10000", confirmed: "4000", open: "6000", issues: ["DRAFT-1"] }] });
+  });
+
+  test("MGT-26: successful close once with an explained unpaid balance and current delivery", async () => {
+    const f = await fixture(), other = await fixture();
+    await expense(other,"submitted");
+    await expense(f,"draft","2030-12-01");
+    await expense(f,"approved");
+    await bank(f,"ignored");
+    await partialBill(f);
+    const owner = await mandate(f);
+    const id = await insert(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at)
+      VALUES ($1,$2,'TWD','2030-11-01','2030-11-30','issued',$3,now())`, [f.org,owner,f.admin.userId]);
+    await delivery(f,id,null,"accepted",1);
+    const checks = await ready(f.accountant);
+    assert.deepEqual(checks.totals,[{ currency: "TWD", billed: "10000", confirmed: "4000", open: "6000", issues: [] }]);
+    assert.equal(closeStatus(checks).enabled,true);
+    await closeMonth(f.accountant,month,"  clear  ");
+    assert.deepEqual((await db.query(`SELECT period_month::text,closed_by,note FROM month_closes WHERE org_id=$1`, [f.org])).rows,
+      [{ period_month: "2030-11-01", closed_by: f.accountant.userId, note: "clear" }]);
+    assert.equal(closeStatus(await ready(f.admin)).enabled,false);
+    const before = await versions(f.org);
+    await assert.rejects(closeMonth(f.admin,month,"duplicate"),{ key: "errors.paymentState" });
+    assert.deepEqual(await versions(f.org),before);
+  });
+
+  test("MGT-26: in-flight expense insert conflicts even without an existing expense or close row", async () => {
+    const f = await fixture();
+    assert.equal(closeStatus(await ready(f.accountant)).enabled,true);
+    await db.query("BEGIN");
+    try {
+      await expense(f,"draft");
+      await assert.rejects(closeMonth(f.accountant,month,"race"), e => sqlStateForLog(e) === "55P03");
+    } finally { await db.query("ROLLBACK"); }
+    assert.equal((await db.query("SELECT 1 FROM month_closes WHERE org_id=$1",[f.org])).rowCount,0);
+    await closeMonth(f.admin,month,"after rollback");
+  });
+
+  test("MGT-26: inaccessible history fails closed, role and organization boundaries survive, v2 retains its close", async () => {
+    const f = await fixture(), other = await fixture();
+    const denied = (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden";
+    for (const s of [await staff(f.org,"manager"), { ...f.accountant, orgId: other.org, liveOrgId: other.org },
+      { ...f.accountant, sessionId: randomUUID() }]) {
+      await assert.rejects(closeMonth(s,month,"denied"),denied);
+    }
+    assert.equal((await db.query("SELECT has_table_privilege('anon','public.month_closes','INSERT') AS allowed")).rows[0].allowed,false);
+    await db.query("UPDATE organizations SET feature_flags=feature_flags-'monthly_report_delivery' WHERE id=$1", [f.org]);
+    await refuse(f,"statements",{ statements: null });
+    await expense(f,"draft");
+    await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1", [f.org]);
+    assert.equal(await monthCloseReadiness(f.accountant,month),null);
+    await closeMonth(f.accountant,month,"legacy");
+    assert.equal((await db.query("SELECT 1 FROM month_closes WHERE org_id=$1",[f.org])).rowCount,1);
+  });
 });
