@@ -82,6 +82,11 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
     }
     await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=ANY($1::uuid[])`,[[ORG_ID,ORG2_ID]]);
     const own=await fixture(a),other=await fixture(b);
+    // The clone can inherit statistics from earlier suites. Refresh the four list readers' joins, the money month read and
+    // the membership checks before the first read (same pattern as R3-LIST and j32).
+    await query(`ANALYZE public.properties, public.units, public.rooms, public.leases, public.lease_parties, public.contacts,
+      public.property_owners, public.invitations, public.invoices, public.invoice_lines, public.payments, public.payment_allocations,
+      public.organizations, public.org_members, public.platform_settings`);
     for(const [s,f,foreign] of [[a,own,other],[b,other,own]] as const) {
       const p=await ready(s,"properties"),l=await ready(s,"leases"),ten=await ready(s,"tenants"),u=await ready(s,"units");
       for(const [list,id,otherId] of [[p,f.property,foreign.property],[l,f.lease,foreign.lease],[ten,f.contact,foreign.contact],[u,f.room,foreign.room]] as const){
