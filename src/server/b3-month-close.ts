@@ -23,6 +23,8 @@ export type CloseChecks = {
   expenses: number | null;
   totals: Total[] | null;
   closedAt: string | null;
+  // R1-CLOSE (CoS 12/21): the month has not started in the org timezone; the close refuses it server-side too.
+  future?: boolean;
 };
 
 export function reconciles(t: Total) {
@@ -37,7 +39,7 @@ export function closeStatus(checks: CloseChecks) {
     totals: checks.totals !== null && checks.totals.every(reconciles),
   };
   const pending = Object.values(passed).filter(ok => !ok).length;
-  return { passed, pending, enabled: pending === 0 && checks.closedAt === null };
+  return { passed, pending, enabled: pending === 0 && checks.closedAt === null && checks.future !== true };
 }
 
 // MGT-26. Use the same authenticated current document as the statement list.
@@ -151,12 +153,13 @@ async function featureCheck(client: Client, read: () => Promise<FeatureCheck>): 
 async function checksOn(client: Client, s: Session, month: string): Promise<CloseChecks> {
   const period = [s.orgId, month + "-01"];
   const allowed = async (key: PermKey) => can(s, key) && await customAuthorityAllowsOn(client, s, key);
-  const { closedAt } = await one<{ closedAt: string | null }>(client,
+  const { closedAt, future } = await one<{ closedAt: string | null; future: boolean }>(client,
     `SELECT to_char((SELECT min(created_at) FROM public.month_closes
                        WHERE org_id=o.id AND period_month >= $2::date)
-                    AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt"
+                    AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt",
+            $2::date > (CURRENT_TIMESTAMP AT TIME ZONE o.timezone)::date AS future
        FROM public.organizations o WHERE o.id=$1`, period);
-  const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, totals: null, closedAt };
+  const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, totals: null, closedAt, future };
   if (closedAt !== null) return checks;
   if (await allowed("bank.reconcile")) {
     checks.bank = await featureCheck(client, async () => {

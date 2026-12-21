@@ -776,9 +776,8 @@ export async function actionCloseMonth(formData: FormData) {
     const checked = await closeMonth(session, month, text(formData.get("note")));
     redirect(checked ? `/m/close?month=${month}&saved=1` : "/m/close?saved=1");
   } catch (error) {
-    if (error instanceof FlowError && (error.key === "errors.monthClosePending" || error.key === "errors.monthCloseRetry")) {
-      bounce(`/m/close?month=${encodeURIComponent(text(formData.get("month")))}`, error);
-    }
-    bounce("/m/close", error);
+    // CoS 12/21: every bounce keeps a well-formed ?month= so the picker stays on the month the user chose.
+    const month = text(formData.get("month"));
+    bounce(/^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? `/m/close?month=${month}` : "/m/close", error);
   }
 }

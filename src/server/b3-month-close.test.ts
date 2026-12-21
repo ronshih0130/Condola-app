@@ -110,7 +110,9 @@ test("MGT-26 R1-CLOSE: both retry and stale banners retain the selected month", 
   assert.doesNotMatch(page, /params.error !== "errors.monthClosePending"/);
   assert.match(page, /<ErrorBanner t=\{t\} error=\{params.error\}/);
   const action = readFileSync("src/server/auth-actions.ts", "utf8").split("export async function actionCloseMonth")[1].split("\n}")[0];
-  assert.match(action, /errors\.monthClosePending.*errors\.monthCloseRetry[^]*bounce\(`\/m\/close\?month=\$\{encodeURIComponent/);
+  // CoS 12/21: every bounce (pending, retry, the future-month refusal, any other error) keeps a validated ?month=.
+  assert.match(action, /\/\^\\d\{4\}-\(0\[1-9\]\|1\[0-2\]\)\$\/\.test\(month\) \? `\/m\/close\?month=\$\{month\}` : "\/m\/close"/);
+  assert.equal(action.match(/bounce\(/g)?.length, 1, "a single bounce path, so no error drops the month");
 });
 
 const org = "00000000-0000-4000-8000-000000000001";
@@ -195,3 +197,16 @@ for (const feature of ["bank_matching", "owner_net_ledger", "monthly_report_deli
     }
   });
 }
+
+test("R1-CLOSE (CoS 12/21): a month that has not started shows the button disabled with a short reason", () => {
+  const future = render({ future: true });
+  assert.match(future, /11 月尚未開始，無法月結。/);
+  assert.match(future, /<button[^>]*data-testid="close-month-submit"[^>]*disabled/);
+  assert.equal(closeStatus({ ...clear, future: true }).enabled, false);
+  assert.match(render({ future: true }, "en"), /has not started yet, so it cannot be closed\./);
+  const now = render({ future: false });
+  assert.doesNotMatch(now, /close-month-future|尚未開始/);
+  assert.doesNotMatch(now.match(/<button[^>]*data-testid="close-month-submit"[^>]*>/)?.[0] ?? "", /disabled/);
+  const source = readFileSync("src/server/b3-month-close.ts", "utf8");
+  assert.match(source, /\$2::date > \(CURRENT_TIMESTAMP AT TIME ZONE o\.timezone\)::date AS future/, "the preview uses the same org-timezone rule as the close");
+});

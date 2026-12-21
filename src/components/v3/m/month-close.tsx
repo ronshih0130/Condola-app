@@ -55,7 +55,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text("hint")}</p></div>
+      <div><h1>{pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text("hint")}</p>{checks.future ? <p role="note" data-testid="close-month-future">{text("future")}</p> : null}</div>
       <button type="submit" data-testid="close-month-submit" className="btn pri" disabled={!enabled}>{text("submit")}</button>
     </header>
     <ul className="card">

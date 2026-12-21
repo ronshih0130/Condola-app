@@ -292,7 +292,13 @@ test.describe("MGT-26 · month close", () => {
   test("MGT-26: B-124 written-off invoices are terminal and do not block closing", async () => {
     const f = await fixture();
     const invoice = await partialBill(f);
-    await db.query("UPDATE invoices SET status='written_off' WHERE org_id=$1 AND id=$2", [f.org,invoice]);
+    // Fixture only: write the bill off past the B-124 bill-stop guard, as b117-report-change.integration.test.ts does.
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL session_replication_role = replica");
+      await db.query("UPDATE invoices SET status='written_off' WHERE org_id=$1 AND id=$2", [f.org,invoice]);
+      await db.query("COMMIT");
+    } catch (error) { await db.query("ROLLBACK"); throw error; }
     const checks = await ready(f.accountant);
     assert.deepEqual(checks.totals, []);
     assert.equal(closeStatus(checks).enabled, true);
@@ -365,6 +371,11 @@ test.describe("MGT-26 · month close", () => {
       RETURNING to_char(now() AT TIME ZONE timezone, 'YYYY-MM') AS current_month,
         to_char((now() AT TIME ZONE timezone) + interval '1 month', 'YYYY-MM') AS next_month`, [f.org]);
     const before = await versions(f.org);
+    // CoS 12/21: the preview uses the same org-calendar rule, so the button is disabled before the server refuses.
+    const ahead = await monthCloseReadiness(f.admin, calendar.next_month);
+    assert.equal(ahead?.future, true);
+    assert.equal(ahead && closeStatus(ahead).enabled, false);
+    assert.equal((await monthCloseReadiness(f.admin, calendar.current_month))?.future, false);
     await assert.rejects(closeMonth(f.admin, calendar.next_month, "future"), { key: "errors.required" });
     assert.deepEqual(await versions(f.org), before);
     assert.equal(await closeMonth(f.admin, calendar.current_month, "current"), true);
