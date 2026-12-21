@@ -1,10 +1,7 @@
 import { disposableDbUrl } from "./test-disposable-db";
 import { cloneTestDatabase } from "./test-database-clone";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { recordMoveOutNotice } from "./move-out-notice";
 import { USERS } from "./ids";
@@ -12,19 +9,11 @@ import { USERS } from "./ids";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let DATABASE_URL: string;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const MIGRATION = path.join(
-  ROOT,
-  "supabase/migrations/20261031090000_id_delete_after_move_out.sql",
-);
 
 test.before(async () => {
+  // Keep the migrated F06/F07 clock. Replaying 20261031090000 replaces it.
   clone = await cloneTestDatabase();
   DATABASE_URL = clone.url;
-  execFileSync("psql", [DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", MIGRATION], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
 });
 
 test.after(async () => { await clone?.cleanup(); });
@@ -92,27 +81,43 @@ async function withLease(fn: (fixture: Fixture) => Promise<void>) {
       const unitId = unit.rows[0]!.id;
       const lease = await client.query<{ id: string }>(
         `INSERT INTO leases (
-           org_id, property_id, unit_id, target_unit_id, status,
+           org_id, property_id, unit_id, target_unit_id, status,signed_at,
            start_date, currency, rent_amount_minor
          )
-         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', 'TWD', 0)
+         VALUES ($1, $2, $3, $3, 'active', DATE '2020-01-01', DATE '2020-01-01', 'TWD', 0)
          RETURNING id::text`,
         [orgId, propertyId, unitId],
       );
       const leaseId = lease.rows[0]!.id;
 
-      const document = await client.query<{ id: string; due: string }>(
+      // F07 denies a new document on this open-ended, signed lease.
+      const params = [orgId, contact.rows[0]!.id, leaseId, `${orgId}/move-out-notice/front`];
+      await client.query("SAVEPOINT new_upload");
+      await assert.rejects(client.query(
         `INSERT INTO identity_documents (
-           org_id, contact_id, lease_id, doc_type, number_masked,
-           storage_path, encryption_key_ref, created_at
-         )
-         VALUES ($1, $2, $3, 'passport', 'A***CD', $4,
-                 'env:ID_DOC_ENCRYPTION_KEY',
-                 TIMESTAMPTZ '2025-01-01 17:00:00+00')
-         RETURNING id::text, delete_after::text AS due`,
-        [orgId, contact.rows[0]!.id, leaseId, `${orgId}/move-out-notice/front`],
+           org_id, contact_id, lease_id, doc_type, number_masked, storage_path, encryption_key_ref
+         ) VALUES ($1, $2, $3, 'passport', 'A***CD', $4, 'env:ID_DOC_ENCRYPTION_KEY')`,
+        params,
+      ), { code: "23514", message: "Unresolved ID retention origin" });
+      await client.query("ROLLBACK TO SAVEPOINT new_upload");
+
+      // Model a pre-F06 row in the disposable clone. Only its insertion
+      // predates admission. Recompute with the live trigger before the notice.
+      await client.query("ALTER TABLE identity_documents DISABLE TRIGGER trg_id_document_delete_after");
+      const legacy = await client.query<{ id: string }>(
+        `INSERT INTO identity_documents (
+           org_id, contact_id, lease_id, doc_type, number_masked, storage_path, encryption_key_ref,
+           created_at, delete_after, retention_legacy_row
+         ) VALUES ($1, $2, $3, 'passport', 'A***CD', $4, 'env:ID_DOC_ENCRYPTION_KEY',
+                   TIMESTAMPTZ '2025-01-01 17:00:00+00', DATE '9999-12-31', true)
+         RETURNING id::text`, params,
       );
-      assert.equal(document.rows[0]!.due, "9999-12-31");
+      await client.query("ALTER TABLE identity_documents ENABLE TRIGGER trg_id_document_delete_after");
+      const document = await client.query<{ id: string; due: string }>(
+        `UPDATE identity_documents SET lease_id = lease_id WHERE id = $1
+         RETURNING id::text, delete_after::text AS due`, [legacy.rows[0]!.id],
+      );
+      assert.equal(document.rows[0]!.due, "infinity");
 
       // Map the service transaction onto a savepoint so the outer fixture
       // transaction can roll back every inserted row, including audit rows.
@@ -269,7 +274,7 @@ test("move-out notice integration", { concurrency: false }, async (t) => {
            FROM identity_documents WHERE id = $1`,
         [documentId],
       );
-      assert.equal(document.rows[0]!.due, "9999-12-31");
+      assert.equal(document.rows[0]!.due, "infinity");
     });
   });
 });

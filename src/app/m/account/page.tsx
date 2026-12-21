@@ -1,3 +1,4 @@
+import { RevokeSessionForm } from "@/components/revoke-session-form";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { cookies } from "next/headers";
 import { PendingSubmit } from "@/components/pending-submit";
@@ -162,12 +163,12 @@ export default async function AccountPage({
                 <div className="small">{device.user_agent || t("i_unknown_device")}</div>
                 <div className="tiny muted">{device.ip || t("i_unknown_place")}</div>
                 {device.id === session.sessionId ? <span className="chip pri">{t("i_this_device")}</span> : null}
-                <form action={actionRevokeSession}>
+                <RevokeSessionForm action={actionRevokeSession} current={device.id === session.sessionId}>
                   <input type="hidden" name="sessionId" value={device.id} />
                   <button className="btn sm" type="submit">
                     {t("i_sign_out")}
                   </button>
-                </form>
+                </RevokeSessionForm>
               </li>
             ))}
           </ul>

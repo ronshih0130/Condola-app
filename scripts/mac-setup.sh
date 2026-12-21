@@ -88,7 +88,7 @@ NODE
   ) || die "Review the Node pin schema before continuing."
 fi
 
-for formula in git "node@$node_major" postgresql@16 age; do
+for formula in git "node@$node_major" postgresql@17 age; do
   if ! brew list --versions "$formula" >/dev/null 2>&1; then
     ask "Install Homebrew formula $formula?" || die "Required formula missing: $formula"
     brew install "$formula"

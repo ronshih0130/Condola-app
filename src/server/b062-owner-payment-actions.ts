@@ -3,6 +3,7 @@
 import { notFound } from "next/navigation";
 import { requireCurrentConsent } from "./consent-gate";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
+import { brandV3EnabledForOrg } from "./brand-v3";
 import { getSession } from "./session";
 import { ownerPaymentsEnabled, isOwnerPaymentPersona } from "./b062-owner-payment-context";
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
@@ -10,6 +11,7 @@ import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments"
 async function admitted() {
   const session = await getSession();
   if (!(await ownerPaymentsEnabled(session).catch(() => false)) || !isOwnerPaymentPersona(session)) notFound();
+  if (!(await brandV3EnabledForOrg(session.orgId).catch(() => false))) notFound();
   return guardEffectiveSession(session,null);
 }
 
@@ -26,5 +28,7 @@ export async function ownerConfirmPaymentAction(body: unknown) {
 /** OWN-38 AC9 — no delivery policy argument. */
 export async function ownerRejectPaymentAction(body: unknown) {
   await requireCurrentConsent();
-  return decideOwnerPayment(await admitted(),"reject",body);
+  const session = await admitted();
+  if (!body || typeof body !== "object" || !("rejectionVersion" in body) || typeof body.rejectionVersion !== "string") return {ok:false,reason:"changed"} as const;
+  return decideOwnerPayment(session,"reject",body);
 }

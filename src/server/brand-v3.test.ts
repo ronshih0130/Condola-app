@@ -83,6 +83,7 @@ test("PLT-46-AC1: actual root layout OFF serialization matches the pre-v3 commit
       "@/components/auth-hash": { AuthHashForward: stub },
       "@/components/chunk-reload": { ChunkReloadListener: stub },
       "@/components/chrome": { BrandLink: stub, LocaleLinks: stub, ResetButton: stub, SignOutButton: stub },
+      "@/components/report-draft-lifecycle": { ReportDraftLifecycle: () => null },
       "@/components/required-validity": { RequiredValidity: stub },
       "@/components/env-mode": { EnvBanner: stub },
       "@/components/locale": { LocaleProvider: ({ children }: { children: React.ReactNode }) => children },

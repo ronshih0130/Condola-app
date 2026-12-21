@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b120-med2-discovery.integration.test.ts

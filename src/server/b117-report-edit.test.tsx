@@ -114,10 +114,10 @@ test("AC8-7: an edit draft is bound to its report and never restores into anothe
   const edit = { ...owner, reportId: "p1" };
   assert.notEqual(reportDraftKey(edit), reportDraftKey(owner));
   const values = { amount: "1", paidOn: "2026-11-02", last5: "12345", note: "" };
-  assert.deepEqual(readDraft(writeDraft(edit, values), edit), values);
+  assert.deepEqual(readDraft(writeDraft(edit, values), edit), { amount: values.amount, paidOn: values.paidOn });
   assert.equal(readDraft(writeDraft(edit, values), owner), null);
   assert.equal(readDraft(writeDraft(owner, values), edit), null);
-  assert.equal(writeDraft(owner, values), JSON.stringify({ v: 1, userId: "user-a", orgId: "org-1", leaseId: "lease-1", values }), "the new-report draft is unchanged");
+  assert.equal(writeDraft(owner, values, 0), JSON.stringify({ v: 2, userId: "user-a", orgId: "org-1", leaseId: "lease-1", expiresAt: 86400000, values: { amount: values.amount, paidOn: values.paidOn } }), "the new-report draft contains only amount and date (F22)");
 });
 
 test("gateway outcomes map to the approved messages; malformed input never reaches the gateway", () => {

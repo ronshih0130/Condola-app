@@ -131,6 +131,46 @@ BEGIN
   END IF;
 END $calc_s1$;
 
+DO $privacy_f$
+DECLARE fn pg_proc%ROWTYPE;
+BEGIN
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid = 'public.consents_append_only()'::regprocedure;
+  IF fn.prosecdef OR fn.prorettype <> 'trigger'::regtype
+     OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+     OR has_function_privilege('public', fn.oid, 'EXECUTE')
+     OR has_function_privilege('anon', fn.oid, 'EXECUTE')
+     OR has_function_privilege('authenticated', fn.oid, 'EXECUTE')
+     OR has_function_privilege('service_role', fn.oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'Privacy F consent trigger ACL/config mismatch';
+  END IF;
+END $privacy_f$;
+
+-- F03/F09: the private writer is not an RPC. No API role may mint a marker.
+DO $f09$
+DECLARE
+  writer regprocedure := 'app.f09_minimize_id_audit(public.audit_log,uuid)'::regprocedure;
+  markers regclass := 'app.f09_audit_minimizations'::regclass;
+  audit_owner oid := (SELECT relowner FROM pg_class WHERE oid='public.audit_log'::regclass);
+  r text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid=writer AND p.proowner=audit_owner
+      AND p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+      AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        WHERE a.grantee<>audit_owner))
+     OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid='app.id_photo_audit_immutable()'::regprocedure
+       AND NOT prosecdef AND proconfig @> ARRAY['search_path=pg_catalog, pg_temp'])
+     OR NOT EXISTS (SELECT 1 FROM pg_class WHERE oid=markers AND relowner=audit_owner AND relrowsecurity) THEN
+    RAISE EXCEPTION 'F03/F09 audit ownership, ACL or configuration mismatch';
+  END IF;
+  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_function_privilege(r,writer,'EXECUTE')
+       OR has_table_privilege(r,markers,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(r,markers,'SELECT,INSERT,UPDATE,REFERENCES') THEN
+      RAISE EXCEPTION 'F09 unexpected privilege for %',r;
+    END IF;
+  END LOOP;
+END $f09$;
+
 DO $stmt_v1b$
 DECLARE
   t regclass := 'app.owner_statement_details'::regclass;
@@ -609,13 +649,24 @@ BEGIN
    OR has_table_privilege('anon','app.'||t,'SELECT') OR has_table_privilege('authenticated','app.'||t,'SELECT')
    OR has_table_privilege('service_role','app.'||t,'SELECT') THEN RAISE EXCEPTION 'B120 table ACL/RLS %',t; END IF;
  END LOOP;
+ -- PLT-55 self gateways have three exact signatures, including one private resolver.
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+     WHERE n.nspname='app' AND p.proname LIKE 'b120_self_preferences_%')<>3
+ OR to_regprocedure('app.b120_self_preferences_identity(text,uuid,text)') IS NULL
+ OR to_regprocedure('app.b120_self_preferences_read(text,uuid,text)') IS NULL
+ OR to_regprocedure('app.b120_self_preferences_patch(text,uuid,text,boolean,boolean,uuid)') IS NULL
+ THEN RAISE EXCEPTION 'PLT-55 preference function inventory mismatch'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='app' AND p.proname LIKE 'b120_self_preferences_%'
+   AND (NOT p.prosecdef OR NOT coalesce(p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)))
+ THEN RAISE EXCEPTION 'PLT-55 preference definer configuration mismatch'; END IF;
  FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b120_%' LOOP
   IF f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
    OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
   THEN RAISE EXCEPTION 'B120 function ACL/config %',f.proname; END IF;
   IF has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname=ANY(ARRAY[
-   'b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold']))
+   'b120_notification_allowed','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_self_channels','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold','b120_pending_line']))
   THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
  END LOOP;
 END $b120$;
@@ -633,7 +684,14 @@ BEGIN
   END LOOP;
  END LOOP;
  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>17 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>19 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+ IF NOT EXISTS (
+  SELECT 1 FROM pg_proc legacy JOIN pg_proc dated ON dated.proowner=legacy.proowner
+   AND dated.proconfig=legacy.proconfig
+   AND dated.proacl @> legacy.proacl AND legacy.proacl @> dated.proacl
+  WHERE legacy.oid='app.b136_status(uuid,uuid,uuid,text)'::regprocedure
+   AND dated.oid='app.b136_status(uuid,uuid,uuid,text,integer)'::regprocedure
+ ) THEN RAISE EXCEPTION 'B136 status overload owner/config/ACL mismatch'; END IF;
  FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname='app' AND p.proname LIKE 'b136_%' LOOP
   IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
@@ -645,6 +703,34 @@ BEGIN
   THEN RAISE EXCEPTION 'B136 function ACL/config: %',f.proname; END IF;
  END LOOP;
 END $b136$;
+
+-- F14: seven service-only gateways and one private predicate, with exact pins.
+DO $f14$
+DECLARE f record; signature text;
+BEGIN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND p.proname LIKE 'f14_%')<>8 THEN RAISE EXCEPTION 'F14 function inventory mismatch'; END IF;
+ FOREACH signature IN ARRAY ARRAY[
+  'app.f14_suppress_line_claim(uuid,uuid,uuid)',
+  'app.f14_reservation_allowed(uuid,uuid,uuid,jsonb)',
+  'app.f14_suppress_expiring_pushes(uuid,jsonb)',
+  'app.f14_suppress_repair_queue(uuid,jsonb)',
+  'app.f14_suppress_handoff_queue(uuid,boolean,jsonb)',
+  'app.f14_b120_pending(uuid,boolean,integer)',
+  'app.f14_email_fallback_scope(uuid,uuid,text)',
+  'app.f14_suppress_delivery_attempt(uuid,uuid,text,text)'
+ ] LOOP
+  SELECT * INTO STRICT f FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT f.prosecdef OR f.proowner<>'postgres'::regrole
+   OR NOT coalesce(f.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname<>'f14_reservation_allowed')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a
+    WHERE a.privilege_type='EXECUTE' AND a.grantee<>f.proowner
+     AND (f.proname='f14_reservation_allowed' OR a.grantee<>'service_role'::regrole OR a.is_grantable))
+  THEN RAISE EXCEPTION 'F14 function ACL/config: %',signature; END IF;
+ END LOOP;
+END $f14$;
 
 -- B001-S3a-30d (20261124130000): trigger-only; no caller may execute it directly.
 DO $b001s3a30$
@@ -1047,12 +1133,16 @@ BEGIN
   'app.j32_mgt170_ready()',
   'app.j32_flag_on(uuid,text)',
   'app.j32_full_bill_plan(uuid,uuid,date,date)',
+  'app.j32_full_bill_plans(uuid,uuid[],date,date)',
   'app.j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)',
   'app.j32_full_bill_preview(uuid,uuid,text,uuid,date)'
  ] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
    OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR (signature IN ('app.j32_full_bill_plan(uuid,uuid,date,date)',
+                     'app.j32_full_bill_plans(uuid,uuid[],date,date)',
+                     'app.j32_full_bill_preview(uuid,uuid,text,uuid,date)') AND fn.provolatile <> 's')
    OR has_function_privilege('anon',fn.oid,'EXECUTE')
    OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
    OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%' OR signature LIKE 'app.j32_deducted_allocations%' OR signature LIKE 'app.j32_move_in_allocation%')

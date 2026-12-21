@@ -1,5 +1,5 @@
 // OpenNext's generated worker only exports fetch. Cron calls scheduled().
-// Reminders run at 09:00 Asia/Taipei. The ID-photo purge runs at 03:00.
+// Reminders and B-137 LINE pushes run at 09:00 Asia/Taipei. The ID-photo purge runs at 03:00.
 // Keep this file a thin entry that only imports the OpenNext worker. The purge
 // route runs inside that worker, which already loads the database driver.
 // The TTF imports are Wrangler Data modules. The watermark code reads
@@ -30,7 +30,20 @@ const worker = {
         console.warn("cron reminders skipped: CRON_SECRET missing");
         return;
       }
-      ctx.waitUntil(handler.fetch(siteRequest(env, "/api/cron/reminders"), env, ctx));
+      // Reminders finish first; the B-137 LINE push only starts afterwards, so it
+      // can never cost the reminders their CPU time or stop them.
+      ctx.waitUntil((async () => {
+        try {
+          await handler.fetch(siteRequest(env, "/api/cron/reminders"), env, ctx);
+        } finally {
+          try {
+            const response = await handler.fetch(siteRequest(env, "/api/cron/line-push?task=line-push"), env, ctx);
+            if (!response.ok) console.error("cron line-push failed", { status: response.status });
+          } catch {
+            console.error("cron line-push failed");
+          }
+        }
+      })());
       return;
     }
     if (controller.cron !== PURGE_CRON) return;
@@ -38,11 +51,29 @@ const worker = {
       console.warn("cron id-purge skipped: CRON_SECRET missing");
       return;
     }
+    // Independent retention job, even when ID purge is disabled.
     ctx.waitUntil((async () => {
       try {
-        const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents"), env, ctx);
+        const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents?task=esign-disposal"), env, ctx);
+        if (!response.ok) throw new Error("status");
+        const body = await response.json();
+        console.log(JSON.stringify({
+          event: "esign-disposal",
+          eligible: Number(body.eligible) || 0,
+          blocked: Number(body.blocked) || 0,
+          disposed: Number(body.disposed) || 0,
+        }));
+      } catch {
+        console.error("esign-disposal failed");
+        throw new Error("esign-disposal failed");
+      }
+    })());
+    ctx.waitUntil((async () => {
+      try {
+        const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents?maintenance=1"), env, ctx);
         if (!response.ok) throw new Error("status");
         const body = await response.json().catch(() => ({}));
+        console.log(JSON.stringify({ event: "lease-expiry", expired: Number(body.expiredLeases) || 0 }));
         if (!body.disabled) {
           console.log(JSON.stringify({
             event: "id-purge", mode: body.mode,

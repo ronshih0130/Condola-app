@@ -341,6 +341,7 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   // exactly the two written_off exclusions in leaseDetail and rentRoll; Spec-Change (B-117, TEN-53-AC8; Codex code r1
   // SHOULD): and the one withdrawn/replaced exclusion in listMatches (withQueriesEdits composes all three).
   const queries = "src/server/queries.ts";
+  // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
   assert.equal(withoutRepairVendorDisplayEdits(queries, source(queries)), withQueriesEdits(execFileSync("git", ["show", `13bdd63b18a7cf52be4091f268c54f8611f647a5:${queries}`], { encoding: "utf8" })));
   // Bug 1 option A round 3: exact plain-wizard lease-routing/step-3 delta; keep the rest byte-pinned.
   const onboardingBase = baseline("src/server/onboarding-progress.ts")

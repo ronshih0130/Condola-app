@@ -108,7 +108,7 @@ def fail(message):
     sys.exit(1)
 deny = {
     "SUPABASE_SERVICE_ROLE_KEY_PROD", "ID_DOC_ENCRYPTION_KEY",
-    "ID_DOC_HMAC_KEY", "ID_DOC_SIGNING_SECRET", "CLOUDFLARE_API_TOKEN_PROD"
+    "ID_DOC_HMAC_KEY", "ID_DOC_SIGNING_SECRET", "LINE_RECIPIENT_ENCRYPTION_KEY", "CLOUDFLARE_API_TOKEN_PROD"
 }
 try:
     text = sys.stdin.buffer.read().decode("utf-8")

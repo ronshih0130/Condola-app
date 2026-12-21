@@ -14,6 +14,8 @@ import * as payNote from "./pay-note";
 import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
+import * as leaseDue from "./tenant-lease-due";
+import { withF20TenantHistory } from "./f20-privacy-expectations";
 import type { Session } from "./types";
 
 // B-090 slice 1 re-land (PENDING-RON PR-043; the #233 revert reason): the shared tenantPaymentHistory reader, which the
@@ -41,7 +43,7 @@ function compile(source: string, log: Log, db: Db) {
     "./db": { tx: async (userId: string, fn: (c: unknown) => Promise<unknown>, scope: unknown, options: unknown) => { log.push(["tx", userId, scope, options]); return fn(client); } },
     "./errors": { logServerError: (tag: string) => { log.push(["error", tag]); } },
     "./consent": consent, "./money": money, "./pay-note": payNote, "./repair-rules": repairRules,
-    "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue,
+    "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
   };
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
@@ -63,6 +65,9 @@ function respond(sql: string, db: Db) {
   }
   if (sql.includes("FROM public.invoices WHERE")) {
     return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
+  }
+  if (sql.includes("FROM app.f20_lease_due(")) {
+    return rows([{ balance: "1500000", pending: "350000", can_re_report: false }]);
   }
   if (sql.includes("FROM public.invoice_lines")) {
     return rows([{ invoice_id: INVOICE, charge_type: "rent", amount: db.lineMismatch ? "1" : "1850000", description: "Synthetic rent", period_start: "2090-03-01", line_no: 1, invoice_number: "INV-1" }]);
@@ -108,8 +113,8 @@ const scenarios: { label: string; db: Db; options: Record<string, unknown>; s?: 
   { label: "/t/pay: gate off (the legacy money body follows)", db: { gate: "off", lease: { status: "active" } }, options: { view: "current", cursor: REPORT, reportId: undefined } },
 ];
 
-test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main's exact SQL and parameters (flag-OFF path)", async () => {
-  const before = execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" });
+test("PR-043 / OQ-107: the shared tenantPaymentHistory reader preserves the legacy SQL path with F20 privacy", async () => {
+  const before = withF20TenantHistory(execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" }));
   const now = readFileSync(PATH, "utf8");
   const quiet = console.error; console.error = () => {};
   try {
@@ -117,6 +122,7 @@ test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main
       const baseLog: Log = [], headLog: Log = [];
       const baseResult = await compile(before, baseLog, db)(session(s), lease ?? LEASE, { ...options });
       const headResult = await compile(now, headLog, db)(session(s), lease ?? LEASE, { ...options });
+      // Spec-Change: F20 (Ron 2026-12-19) compare the exact lease-aggregate and own-report queries and results
       assert.deepEqual(headLog, baseLog, `${label}: statements, parameters and transaction options`);
       assert.deepEqual(headResult, baseResult, `${label}: result`);
       // The #233 revert: the shared reader's invoice query never selects period_start.
@@ -130,10 +136,11 @@ test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main
   assert.ok(log.filter(([kind]) => kind === "query").length >= 10);
 });
 
-test("PR-043: tenant-payment-history.ts differs from origin/main only by an appended re-export of its admission rules", () => {
-  const before = execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" });
+test("PR-043: tenant-payment-history.ts equals the F20 legacy reference plus its admission-rule re-export", () => {
+  const before = withF20TenantHistory(execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" }));
   const now = readFileSync(PATH, "utf8");
-  assert.ok(now.startsWith(before), "every line of origin/main's reader is unchanged and in place");
+  // Spec-Change: F20 (Ron 2026-12-19) lease total due and own-report admission
+  assert.ok(now.startsWith(before), "every line of the F20 legacy reference is in place");
   const added = now.slice(before.length).replace(/\/\*\*[\s\S]*?\*\//g, "").trim();
   // B-090 slice 2 widens the one re-export with the own-report scope (personal), still without touching a query.
   assert.equal(added, "export { valid as tenantHistorySessionValid, ctx as TENANT_HISTORY_CONTEXT_SQL, party as TENANT_HISTORY_PARTY_SQL, personal as TENANT_HISTORY_OWN_REPORT_SQL };");
@@ -272,9 +279,11 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     "src/components/dialogs.tsx", "src/server/brand-v3.ts", "src/server/brand-v2.ts", "src/server/session.ts", "src/server/consent-gate.ts"]) {
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
   }
 });
@@ -284,7 +293,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
 // component recorded with its arguments. The only difference allowed is the one flag lookup, now right after consent and
 // session. Slice 3 changes no shared reader: every reader these pages call (tenantLeases, tenantRepairs, ticketDetail,
 // ticketPhotoRecovery, tenantLeaseMoney, tenantSignedLeasePdfs, loadLeaseIdCheck, identityRequiredForSigningFor) sits in
-// a file that is byte-identical to origin/main's, so its SQL text and parameters are origin/main's.
+// a file pinned to origin/main with the reviewed edits below, including the F06/F07 upload date projection.
 const S3_BASE = "df2478e433b09a5c705acd0169111421e47ed32e"; // origin/main before B-090 slice 3 (re-land), after #254
 const S3_PAGES = { repair: "src/app/t/repair/page.tsx", lease: "src/app/t/lease/page.tsx" } as const;
 const s3V3Modules = ["@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair", "@/components/v3/notifications/tenant-landing"]; // B-064: the notification landing (via=n) is v3-only
@@ -427,20 +436,126 @@ test("PR-043 / OQ-107 (B-090 slice 3): brand_v3 OFF /t/lease makes origin/main's
   await compareS3(S3_PAGES.lease, S3_BASE, cases, [{}]);
 });
 
+test("PR-043 (B-090 slice 3): the extracted ID check reader changes only the F06/F07 upload date", () => {
+  // Spec-Change: docs/id-photo-legal-audit.md F02/F03 — separate the shared status reader
+  // from the upload and photo access operations. The reader and its SQL move verbatim.
+  const original = show(S3_BASE, "src/server/id-docs.ts");
+  const readerImports = [
+    'import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";',
+    'import { DEFAULT_RETENTION_DAYS, type IdCheckView, type IdDocType, type IdReviewStatus, type IdSlot } from "@/lib/idv";',
+    'import { maybe, tx } from "./db";',
+    'import { requireOrgScope } from "./org-guard";',
+    'import type { Session } from "./types";',
+  ].join("\n") + "\n\n";
+  // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md. Both brands show the accepted revision date.
+  const helpers = original.slice(original.indexOf("type CheckRow ="), original.indexOf("export async function loadFirmNoticeContact("))
+    .replace("d.number_masked, d.created_at::text AS uploaded_at", "d.number_masked, coalesce(d.accepted_upload_at, d.consent_accepted_at, d.created_at)::text AS uploaded_at");
+  const reader = original.slice(original.indexOf("export async function loadLeaseIdCheck("), original.indexOf("/**\n * A lease can be signed"));
+  assert.equal(readFileSync("src/server/id-docs-reader.ts", "utf8"), readerImports + helpers + reader.trimEnd() + "\n");
+  assert.match(readFileSync("src/server/id-docs.ts", "utf8"), /^export \{ loadLeaseIdCheck \} from "\.\/id-docs-reader";$/m);
+});
+
+test("PR-043 (B-090 slice 3): ID document operations match the F02/F03, F06/F07 and F25 changes exactly", () => {
+  // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md.
+  // F02/F03 already extracted the reader and added consent and access auditing.
+  // Pin the lease-before-document lock order and replacement-clock writes against that exact source.
+  const idPhotoBase = "ea99707e4fa36fd061fae7c9dbb80c799e59f351";
+  const file = "src/server/id-docs.ts";
+  const clock = show(idPhotoBase, file)
+    .replace("  const digest = hashIdNumber(input.number, input.orgId);\n  const existing", "  const digest = hashIdNumber(input.number, input.orgId);\n  if (input.leaseId) {\n    await client.query(\"SELECT id FROM leases WHERE id = $1 AND org_id = $2 FOR SHARE\", [input.leaseId, input.orgId]);\n  }\n  const existing")
+    .replace("is_sample = $6, consent_accepted_at = now(), consent_notice_sha256 = $7,", "is_sample = $6, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $7,")
+    .replace(/(async function commitTenantId\([\s\S]*?WHERE l\.id = \$1 AND c\.user_id = \$2)`/, "$1 FOR SHARE OF l`")
+    .replace("is_sample = false, consent_accepted_at = now(), consent_notice_sha256 = $8,", "is_sample = false, retention_legacy_row = false, accepted_upload_at = now(), consent_accepted_at = now(), consent_notice_sha256 = $8,");
+  // Spec-Change: docs/privacy/f25-id-consent-row.md AC1/2. Build the full expected
+  // source from the two reviewed revisions, never from the working tree.
+  const f25 = show("068c7b497d8967e56418b3446407a324965d5af9", file);
+  const section = (source: string, start: string, end: string) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from);
+    assert.ok(from >= 0 && to > from, `missing reviewed source: ${start}`);
+    return source.slice(from, to);
+  };
+  const notice = section(f25, "    const firm = await firmNoticeContact(client, party.org_id);", "    const documentId = await saveIdCheck(");
+  const append = section(f25, "    await appendIdConsent(client,", "    await client.query(");
+  const consume = "    await client.query(`DELETE FROM id_upload_acknowledgements WHERE user_id = $1 AND lease_id = $2`, [session.userId, input.leaseId]);\n";
+  const expected = clock
+    .replace("fullNoticeSha256Subtle, resolveFirmContact, uploadPageSha256Subtle", "resolveFirmContact, type IdNoticeAcceptance")
+    .replace("  acceptUploadBytes,", "  createIdNoticeAcceptance,\n  matchesIdNoticeAcceptance,\n  acceptUploadBytes,")
+    .replace(section(clock, "async function shownNotice(", "async function requireIdUploadAcknowledgementOn("),
+      section(f25, "async function shownNotice(", "export async function submitTenantId("))
+    .replace("requireIdUploadAcknowledgementOn(client: Client, userId: string,", "requireIdUploadAcknowledgementOn(client: Client, session: Session,")
+    .replaceAll("requireIdUploadAcknowledgementOn(client, session.userId,", "requireIdUploadAcknowledgementOn(client, session,")
+    .replace("JOIN leases l ON l.id = a.lease_id", "JOIN leases l ON l.id = a.lease_id AND l.org_id = $4")
+    .replace("lp.lease_id = l.id AND lp.role = 'primary'", "lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary'")
+    .replace("c.id = lp.contact_id AND c.user_id = a.user_id", "c.id = lp.contact_id AND c.org_id = lp.org_id AND c.user_id = a.user_id\n         AND c.is_tenant AND c.archived_at IS NULL")
+    .replaceAll("lp.lease_id = l.id AND lp.role = 'primary'\n         JOIN contacts c ON c.id = lp.contact_id\n        WHERE l.id = $1 AND c.user_id = $2",
+      section(f25, "lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary'", "IS NULL`,\n      [input.leaseId, session.userId, session.orgId]") + "IS NULL")
+    .replace("[userId, leaseId, ID_NOTICE_SHA256]", "[session.userId, leaseId, ID_NOTICE_SHA256, session.orgId]")
+    .replaceAll("[input.leaseId, session.userId]", "[input.leaseId, session.userId, session.orgId]")
+    .replaceAll("input: { leaseId: string; docType: string; number: string; consent: boolean },", "input: TenantIdSubmission,")
+    .replace("input: { leaseId: string; docType: string; number: string; consent: boolean; photos:", "input: TenantIdSubmission & { photos:")
+    .replaceAll("    const firm = await firmNoticeContact(client, party.org_id);\n    const notice = await shownNotice(firm);\n", "")
+    .replace("    const documentId = await saveIdCheck(client,", notice + "$&")
+    .replace("    await client.query(\n      `INSERT INTO identity_document_access_log", append + consume + "$&")
+    .replace("    const existing = await liveIdDocument(client, party.org_id, party.contact_id, input.leaseId);\n    if (idLocked(existing?.review_status)) {", notice + "$&")
+    .replace("    await client.query(`DELETE FROM id_upload_slots WHERE user_id = $1::uuid AND lease_id = $2::uuid`, [session.userId, input.leaseId]);\n" + consume, append + "$&");
+  // Spec-Change: Hyperdrive staging — watermark lock is transaction-scoped.
+  const watermark = section(expected, "/**\n * Build the watermarked copy", "/**\n * One `id_photo_open` call");
+  const watermarkBody = section(watermark, "    const existing = await readCiphertext(", "  } finally {\n")
+    .replace(/^  /gm, "");
+  const expectedWithWatermarkTransaction = expected
+    .replace(watermark,
+      `type WatermarkInput = { orgId: string; documentId: string; slot: string; storagePath: string; firm: string; keyRef: string };
+
+/** Photo delivery owns this transaction. Backfill already runs inside svc(). */
+async function materializeWatermark(client: Client, input: WatermarkInput) {
+  await client.query("BEGIN");
+  try {
+    const made = await materializeWatermarkInTransaction(client, input);
+    // A handled image or storage failure returns null, possibly after a partial write.
+    await client.query(made ? "COMMIT" : "ROLLBACK");
+    return made;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
+/**
+ * Build the watermarked copy when a row has none. The original is decrypted
+ * only as input to the burn. A failure returns null and never the original.
+ */
+async function materializeWatermarkInTransaction(client: Client, input: WatermarkInput): Promise<Buffer | null> {
+  const lockKey = \`\${input.documentId}:\${input.slot}:wm\`;
+  await client.query(\`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)\`, [lockKey]);
+${watermarkBody}}
+
+`)
+    .replace("    for (const row of missing.rows) {\n      const made = await materializeWatermark(client, {",
+      "    for (const row of missing.rows) {\n      const made = await materializeWatermarkInTransaction(client, {");
+  // Spec-Change: Hyperdrive staging — watermark lock is transaction-scoped.
+  assert.equal(readFileSync(file, "utf8"), expectedWithWatermarkTransaction);
+});
+
 test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我的租約 routes call the slice-3 view", () => {
   // Every file whose code the OFF pages run (readers, helpers, components) is origin/main's, byte for byte.
   // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
   // Statement-only BigInt formatting lives in statement-format.ts; format.ts stays pinned, without an exception.
-  for (const file of ["src/server/queries.ts", "src/server/upload-recovery.ts", "src/server/id-docs.ts", "src/server/id-sign-gate.ts", "src/server/repair-rules.ts",
+  for (const file of ["src/server/queries.ts", "src/server/upload-recovery.ts", "src/server/id-sign-gate.ts", "src/server/repair-rules.ts",
     "src/lib/tenant-lease.ts", "src/lib/repair-labels.ts", "src/components/repair-thread.tsx", "src/components/ui.tsx", "src/components/pdf-download-button.tsx",
     "src/components/first-period-summary.tsx", "src/components/v3/illustrations.tsx", "src/server/brand-v3.ts", "src/server/session.ts", "src/server/consent-gate.ts",
     "src/server/actions.ts", "src/server/format.ts", "src/server/sandbox-data.ts", "src/i18n/tenant-signed-pdf.ts", "src/server/paper-lease-history-time.ts"]) {
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): ui.tsx statusKey also labels the two B-117 statuses (one edit).
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
+        // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
+        .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
+          ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>
+            `      ${field}: text(formData.get("${field}")),\n`).join(""))
         .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')
         .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
@@ -460,6 +575,7 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace("import { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    await confirmPayment(session, id, {\n      proxyOwnerConfirmed: readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\")),\n      source: \"staff_ui\",\n    });\n    redirect(returnTo);\n  } catch (error) {\n    // MGT-169-AC6: retain the review drawer for this specific refusal.\n    const panel = error instanceof FlowError && error.key === \"errors.firstBillCustodianMissing\"\n      && formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);\n", "import { ERRORS } from \"../i18n/errors\";\nimport { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  const panel = formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n  const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;\n  const proxy = readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\"));\n  const shownOwner = text(formData.get(\"proxyOwnerContactId\"));\n  const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    const result = await confirmPayment(session, id, {\n      proxyOwnerConfirmed: proxy,\n      source: \"staff_ui\",\n      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),\n    });\n    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);\n  } catch (error) {\n    if (isRedirect(error)) throw error;\n    const key = error instanceof FlowError ? error.key : \"errors.generic\";\n    if (panel && (key === \"errors.proxyOwnerConfirmRequired\" || key === \"errors.proxyCollectorChanged\")) redirect(reopen);\n    if (panel && (key === \"errors.proxyAlreadyConfirmed\" || key === \"errors.firstBillCustodianMissing\" || proxy && key === \"errors.paymentChangedByTenant\")) {\n      bounce(reopen, error);\n    }\n    if (panel && proxy && (key === \"errors.generic\" || !Object.hasOwn(ERRORS, key))) {\n      logServerError(\"b010_f1_confirm\", error);\n      redirect(`${reopen}&error=errors.proxySaveFailed`);\n    }\n    bounce(returnTo, error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
+    // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.

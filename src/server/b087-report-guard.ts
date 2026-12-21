@@ -1,6 +1,7 @@
 import type { Client } from "pg";
 import { brandV2Enabled } from "./brand-v2";
 import { FlowError } from "./errors";
+import { readTenantLeaseDue } from "./tenant-lease-due";
 
 /**
  * B-087 TEN-DUP (TEN-53-AC4): a tenant may report only the part of the lease's open balance that pending
@@ -40,16 +41,6 @@ export async function b087Enabled(client: Client, orgId: string, env: Record<str
 export async function assertWithinUnreported(client: Client, orgId: string, leaseId: string, amountMinor: number): Promise<void> {
   // The key is built from canonical uuid text in SQL, so every spelling of the same lease id takes the same lock.
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended('b087:' || $1::uuid::text || ':' || $2::uuid::text, 0))", [orgId, leaseId]);
-  const { rows } = await client.query<{ balance: string; pending: string }>(
-    `SELECT
-       (SELECT coalesce(sum(i.balance_minor), 0) FROM public.invoices i
-         WHERE i.org_id = $1::uuid AND i.lease_id = $2::uuid AND i.status IN ('open','partially_paid'))::text AS balance,
-       (SELECT coalesce(sum(p.amount_minor), 0) FROM public.payments p
-         WHERE p.org_id = $1::uuid AND p.lease_id = $2::uuid AND p.source = 'tenant_portal' AND p.status = 'submitted')::text AS pending`,
-    [orgId, leaseId],
-  );
-  const balance = Number(rows[0]?.balance);
-  const pending = Number(rows[0]?.pending);
-  if (!Number.isSafeInteger(balance) || !Number.isSafeInteger(pending)) throw new FlowError("errors.generic");
+  const { balanceMinor: balance, pendingMinor: pending } = await readTenantLeaseDue(client, orgId, leaseId);
   if (admitTenantReport(amountMinor, balance, pending) !== "ok") throw new FlowError("errors.amountOverUnreported");
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +13,7 @@ import { svc } from "./db";
 import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport, type PushOutcome, type PushRequest } from "./line/transport";
 import { dispatchLinePush, expireLinePushes } from "./line/quota";
+import { bindFirstReleaseLinePolicy } from "./line/first-release-events";
 import { claimRentPushes, dispatchRentPush, lineRentPushStatus, runLineRentPushes, runV3RentPushes, type LineRecipientResolver } from "./line/rent-pushes";
 import { lineRentPushStatusLabel } from "@/i18n/line-rent-push";
 import { runDeliveryAttempts, type DeliveryAdapter, type DeliveryRequest } from "./notification-delivery";
@@ -356,17 +358,32 @@ test("B136 v3 source admits both available channels in one stable occurrence", a
  assert.deepEqual(await claims(event),[]);
 });
 
-test("B136 v3 explicit personal action OFF withholds admission, preserving legacy local ownership", async () => {
+test("PLT-55 OFF then due time passes then ON sends nothing for that cycle", async () => {
  await enableAll();
  await setFlag("handoff_notifications_v3", { enabled: true, allowed_org_ids: [ORG_ID] });
  await setFlag("line_tenant_portal", { enabled: true, allowed_org_ids: [ORG_ID] });
  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
  await link(rent.contact, rent.user);
- await db.query("UPDATE contacts SET email=NULL WHERE org_id=$1 AND id=$2",[ORG_ID,rent.contact]);
+ await db.query("UPDATE contacts SET email='tenant@example.invalid' WHERE org_id=$1 AND id=$2",[ORG_ID,rent.contact]);
  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",
   [ORG_ID,rent.contact,rent.user]);
  const event = await schedule(-3);
- assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows[0].n, 0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2",[ORG_ID,event])).rows[0].n,1,"PLT-55 durable OFF admission missing");
+ // Spec-Change: PLT-55-AC11, stories.md (approved 2026-12-18).
+ assert.deepEqual((await db.query("SELECT suppression_reason,email_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows,
+  [{suppression_reason:"suppressed_by_preference",email_planned:true}]);
+ const transport=capture();
+ const emailRequests: DeliveryRequest[]=[];
+ const adapter: DeliveryAdapter={channel:"email",async deliver(req){emailRequests.push(req);return {result:"accepted",providerRef:"synthetic"};}};
+ await runV3RentPushes(ORG_ID,at(-3),transport,resolver,{...env,BRAND_V2:"true"});
+ await runV3RentPushes(ORG_ID,at(-2),transport,resolver,{...env,BRAND_V2:"true"});
+ await db.query("UPDATE app.b120_handoff_preferences SET handoff_action=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+ await runV3RentPushes(ORG_ID,at(-2),transport,resolver,{...env,BRAND_V2:"true"});
+ await runV3RentPushes(ORG_ID,at(-3),transport,resolver,{...env,BRAND_V2:"true"});
+ await runDeliveryAttempts(ORG_ID,adapter,10,{env:{...env,BRAND_V2:"true"}});
+ assert.equal(emailRequests.length,0);
+ assert.equal(transport.calls.length,0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts d JOIN app.b136_rent_admissions a ON a.org_id=d.org_id AND a.id=d.source_id WHERE a.event_id=$1",[event])).rows[0].n,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_event_owners WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows[0].n, 1);
  await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1",[ORG_ID]);
  assert.equal(await claimRentPushes(at(-3), env), 0);
@@ -467,6 +484,23 @@ for (const scenario of ["both", "line_only", "email_only", "neither", "quota"] a
   else if (lineAccepted) assert.equal(status?.label,"已發送提醒（LINE）");
   else if (hasEmail) assert.equal(status?.label,"已發送提醒（Email）");
   else assert.equal(status?.label,"無法發送提醒：租客未綁定 LINE，也沒有 Email。");
+  // MGT-181 AC2/AC3: both real completion paths supply the first accepted date.
+  const lineTime = (await db.query(`SELECT r.completed_at FROM app.b033_push_reservations r
+   JOIN app.b037_rent_push_claims c ON c.org_id=r.org_id AND c.claim_id=r.claim_id AND c.notification_id=r.notification_id
+   WHERE c.org_id=$1 AND c.event_id=$2 AND c.recipient_contact_id=$3 AND r.status='settled'`,
+   [ORG_ID,event,rent.contact])).rows[0]?.completed_at as Date | undefined;
+  const emailTime = (await db.query(`SELECT updated_at FROM app.b028_delivery_attempts
+   WHERE org_id=$1 AND source_kind='b136_rent' AND source_id=$2 AND channel='email' AND status='accepted'`,
+   [ORG_ID,admitted[0].id])).rows[0]?.updated_at as Date | undefined;
+  if (lineAccepted) assert.ok(lineTime instanceof Date);
+  if (hasEmail) assert.ok(emailTime instanceof Date);
+  const acceptedTimes = [lineTime,emailTime].filter((value): value is Date => value instanceof Date);
+  const admissionDates = (await db.query(`SELECT a.admitted_at,e.local_date::text AS local_date
+   FROM app.b136_rent_admissions a JOIN app.b010_source_events e ON e.org_id=a.org_id AND e.id=a.event_id
+   WHERE a.org_id=$1 AND a.id=$2`,[ORG_ID,admitted[0].id])).rows[0];
+  assert.deepEqual(status?.acceptedAt, acceptedTimes.length ? new Date(Math.min(...acceptedTimes.map(value => value.getTime()))) : null);
+  assert.deepEqual(status?.scheduledAt, admissionDates.admitted_at);
+  assert.equal(status?.scheduledDate, admissionDates.local_date);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_kind='line_notification'",[ORG_ID])).rows[0].n,0);
  });
 }
@@ -899,4 +933,416 @@ test("legacy overlap: an in-flight legacy claim (BLK-MAC-11 invoice fence) seria
  } finally { await legacy.end(); }
  assert.deepEqual(await claims(event), []);
  assert.equal((await db.query("SELECT count(*)::int n FROM notifications WHERE dedupe_key LIKE 'b037:%'")).rows[0].n, 0);
+});
+
+for (const sentFirst of [false,true]) test(`PLT-55 B136 Email-only suppression preserves channel and sent evidence (sent first=${sentFirst})`,async()=>{
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await db.query("DELETE FROM line_account_links WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+ await db.query("UPDATE contacts SET email='synthetic@example.invalid',locale='zh-TW' WHERE id=$1",[rent.contact]);
+ rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+3
+  FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice])).rows[0].due_date;
+ if(!sentFirst) await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",[ORG_ID,rent.contact,rent.user]);
+ await schedule(-3);
+ const requests:DeliveryRequest[]=[];
+ const adapter:DeliveryAdapter={channel:"email",async deliver(req){requests.push(req);return {result:"accepted",providerRef:"synthetic"};}};
+ const runEnv={...env,BRAND_V2:"true"};
+ await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv,origin:"https://example.invalid"});
+ assert.equal(requests.length,sentFirst?1:0);
+ if(sentFirst) {
+  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",[ORG_ID,rent.contact,rent.user]);
+  rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date-1
+   FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice])).rows[0].due_date;
+  await schedule(1);
+  await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv});
+  assert.equal(requests.length,1);
+ }
+ const status=async(kind:"rent_due"|"rent_overdue")=>svc(null,async c=>{
+  await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+  return readB136RentStatusOn(c,ORG_ID,rent.invoice,rent.contact,kind);
+ });
+ assert.equal((await status("rent_due"))?.status,sentFirst?"sent":"suppressed_preference"); // Spec-Change: PLT-55-AC11 preserves accepted Email and records preference-blocked Email as suppressed.
+ if(sentFirst) assert.equal((await status("rent_overdue"))?.status,"suppressed_preference"); // Spec-Change: PLT-55-AC11 a later occurrence blocked by the OFF preference is suppressed.
+});
+
+for(const gateway of ["b033","b037"] as const)
+ for(const kind of ["action","result"] as const) test(`PLT-55 ${gateway} SQL fallback rechecks ${kind} after queueing`,async()=>{
+  await enableAll();
+  const person=kind==="action"?rent:pay;
+  await link(person.contact,person.user);
+  const event=kind==="action"?await schedule(0):await paymentEvent("payment_confirmed");
+  const instant=kind==="action"?at(0):new Date();
+  await claimRentPushes(instant,env);
+  const [claim]=await claims(event);
+  assert.ok(claim,"governed notification queued while ON");
+  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result) VALUES($1,'tenant',$2,$3,$4,$5)",[ORG_ID,person.contact,person.user,kind!=="action",kind!=="result"]);
+  const outcome=await svc(null,async c=>(await c.query(`SELECT * FROM app.${gateway}_push_fallback($1,$2,$3,$4,'line_failed')`,[channel,claim.claim_id,ORG_ID,claim.notification_id])).rows[0]);
+  assert.equal(outcome.state,"suppressed");
+  assert.equal(outcome.email_claim,null);
+  assert.equal(await emailAttempts(claim.notification_id),0);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_fallbacks WHERE claim_id=$1",[claim.claim_id])).rows[0].n,0);
+  const line=capture();
+  await dispatchRentPush(ORG_ID,claim.claim_id,instant,line,resolver,env);
+  assert.equal(line.calls.length,0);
+});
+
+test("PLT-55 B136 queued while ON then OFF before either provider starts",async()=>{
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("line_tenant_portal",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await link(rent.contact,rent.user);
+ await db.query("UPDATE contacts SET email='synthetic@example.invalid',locale='zh-TW' WHERE id=$1",[rent.contact]);
+ rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+3 FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice])).rows[0].due_date;
+ const event=await schedule(-3);
+ const admission=(await db.query("SELECT id,line_planned,email_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2",[ORG_ID,event])).rows[0];
+ assert.ok(admission.line_planned&&admission.email_planned);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_id=$1 AND status='queued'",[admission.id])).rows[0].n,1);
+ await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action,handoff_result) VALUES($1,'tenant',$2,$3,false,false)",[ORG_ID,rent.contact,rent.user]);
+ const line=capture(),emailRequests:DeliveryRequest[]=[];
+ const adapter:DeliveryAdapter={channel:"email",async deliver(req){emailRequests.push(req);return {result:"accepted",providerRef:"synthetic"};}};
+ const runEnv={...env,BRAND_V2:"true"};
+ await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv});
+ await runV3RentPushes(ORG_ID,new Date(),line,resolver,runEnv);
+ await db.query("UPDATE app.b120_handoff_preferences SET handoff_action=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+ await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv});
+ await runV3RentPushes(ORG_ID,new Date(),line,resolver,runEnv);
+ assert.equal(emailRequests.length,0);assert.equal(line.calls.length,0);
+ assert.equal((await db.query("SELECT suppression_reason FROM app.b136_rent_admissions WHERE id=$1",[admission.id])).rows[0].suppression_reason,"suppressed_by_preference");
+});
+
+// A preference change must preserve the evidence of earlier rent outcomes.
+for (const gate of ["patch", "email sweep", "LINE sweep"] as const)
+ for (const outcome of ["failed", "accepted", "unknown", "no_channel", "queued", "claimed"] as const)
+  test(`PLT-55 AC11 ${gate} preserves rent history (${outcome})`, async () => {
+   await enableAll();
+   await setFlag("handoff_notifications_v3", {enabled:true,allowed_org_ids:[ORG_ID]});
+   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+   await db.query("DELETE FROM line_account_links WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+   await db.query("UPDATE contacts SET email=$2,locale='zh-TW' WHERE id=$1",
+    [rent.contact,outcome==="no_channel"?null:"synthetic@example.invalid"]);
+   rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+3
+    FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice])).rows[0].due_date;
+   const event=await schedule(-3);
+   const history=async()=> (await db.query(`SELECT a.suppression_reason AS admission_reason,a.email_planned,a.line_planned,
+    d.status,d.failure_code,d.provider_ref,d.suppression_reason AS attempt_reason
+    FROM app.b136_rent_admissions a LEFT JOIN app.b028_delivery_attempts d
+     ON d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id
+    WHERE a.org_id=$1 AND a.event_id=$2 AND a.contact_id=$3`,[ORG_ID,event,rent.contact])).rows[0];
+   const requests:DeliveryRequest[]=[];
+   const adapter:DeliveryAdapter={channel:"email",async deliver(req){
+    requests.push(req);
+    return outcome==="accepted"?{result:"accepted",providerRef:"synthetic"}:
+     {result:outcome==="unknown"?"unknown":"failed",failureCode:"synthetic_provider_failure"};
+   }};
+   const runEnv={...env,BRAND_V2:"true"};
+   let claimed: {attempt_id:string;token:string}|undefined;
+   if(outcome==="claimed") {
+    claimed=await notifyGateRpc(async()=> (await db.query("SELECT * FROM app.b028_delivery_claim($1,'email',10,300)",[ORG_ID])).rows[0]);
+    assert.ok(claimed);
+    assert.equal((await db.query("SELECT b120_provider_started_at FROM app.b028_delivery_attempts WHERE id=$1",[claimed.attempt_id])).rows[0].b120_provider_started_at,null);
+   }
+   if(outcome!=="queued"&&outcome!=="no_channel"&&outcome!=="claimed") {
+    await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv,origin:"https://example.invalid"});
+    assert.equal(requests.length,1);
+   }
+   const before=await history();
+   assert.ok(before);
+   assert.equal(before.status,outcome==="no_channel"?null:outcome);
+   assert.equal(before.admission_reason,null);
+   assert.equal(before.attempt_reason,null);
+   if(outcome==="failed"||outcome==="unknown") assert.equal(before.failure_code,"synthetic_provider_failure");
+   if(outcome==="accepted") assert.equal(before.provider_ref,"synthetic");
+   if(outcome==="no_channel") assert.equal(before.email_planned||before.line_planned,false);
+   const token=randomBytes(32).toString("hex");
+   await db.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",[rent.user,token]);
+   if(gate!=="patch") await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+    VALUES($1,'tenant',$2,$3,false)`,[ORG_ID,rent.contact,rent.user]);
+   await db.query("BEGIN");
+   try {
+    await asApiRole(db,"service_role");
+    if(gate==="patch") await db.query("SELECT app.b120_self_preferences_patch($1,$2,'tenant',false,NULL,$3)",[token,ORG_ID,randomUUID()]);
+    else if(gate==="email sweep") await db.query("SELECT * FROM app.b028_delivery_claim($1,'email',10,300)",[ORG_ID]);
+    else await db.query("SELECT * FROM app.b136_pending_line($1,$2,10)",[ORG_ID,at(-3).toISOString()]);
+    await db.query("COMMIT");
+   } catch(error) { await db.query("ROLLBACK"); throw error; }
+   const after=await history();
+   if(outcome==="queued"||outcome==="claimed") {
+    assert.equal(after.admission_reason,"suppressed_by_preference");
+    assert.equal(after.status,"failed");
+    assert.equal(after.attempt_reason,"suppressed_by_preference");
+    if(claimed) {
+     const {attempt_id,token}=claimed;
+     // The worker start/cancel sequence must preserve the suppression receipt.
+     await notifyGateRpc(async()=>{
+      assert.equal((await db.query("SELECT app.b136_email_start($1,$2,$3) AS context",[ORG_ID,attempt_id,token])).rows[0].context,null);
+      await db.query("SELECT app.b136_email_cancel($1,$2,$3)",[ORG_ID,attempt_id,token]);
+     });
+     await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second' WHERE id=$1 AND status='claimed'",[attempt_id]);
+     assert.deepEqual((await db.query("SELECT claim_token_hash,claim_expires_at FROM app.b028_delivery_attempts WHERE id=$1",[attempt_id])).rows[0],
+      {claim_token_hash:null,claim_expires_at:null});
+    }
+    // Re-enable before the next worker: this occurrence must stay suppressed.
+    await db.query("UPDATE app.b120_handoff_preferences SET handoff_action=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+    await runDeliveryAttempts(ORG_ID,adapter,10,{env:runEnv});
+    assert.deepEqual(await history(),{...before,admission_reason:"suppressed_by_preference",
+     status:"failed",attempt_reason:"suppressed_by_preference"});
+    assert.equal(requests.length,0);
+   } else assert.deepEqual(after,before);
+  });
+
+// Invoke gate RPCs with the same scoped service role as the worker.
+async function notifyGateRpc<T>(fn:()=>Promise<T>):Promise<T> {
+ await db.query("BEGIN");
+ try {
+  await asApiRole(db,"service_role");
+  await db.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.b120_env_v2','true',true)",[ORG_ID]);
+  const result=await fn();
+  await db.query("COMMIT");
+  return result;
+ } catch(error) { await db.query("ROLLBACK"); throw error; }
+}
+
+async function lineOnlyAdmission(closed=false) {
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("line_tenant_portal",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await link(rent.contact,rent.user);
+ await db.query("UPDATE contacts SET email=NULL WHERE id=$1",[rent.contact]);
+ rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+$2::int
+  FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice,closed?2:3])).rows[0].due_date;
+ const event=await schedule(-3);
+ const admission=(await db.query("SELECT id,line_planned,email_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2 AND contact_id=$3",[ORG_ID,event,rent.contact])).rows[0];
+ assert.ok(admission.line_planned&&!admission.email_planned);
+ return admission.id as string;
+}
+
+async function rentPreferencePatch() {
+ const token=randomBytes(32).toString("hex");
+ await db.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",[rent.user,token]);
+ return (on:boolean)=>notifyGateRpc(()=>db.query("SELECT app.b120_self_preferences_patch($1,$2,'tenant',$3,NULL,$4)",
+  [token,ORG_ID,on,randomUUID()]));
+}
+
+async function admissionSuppression(admission:string) {
+ return (await db.query("SELECT suppression_reason FROM app.b136_rent_admissions WHERE id=$1",[admission])).rows[0].suppression_reason;
+}
+
+// b037_event_reason is a private helper, so inspect it through the fixture owner.
+async function admissionEventReason(admission:string) {
+ return (await db.query("SELECT app.b037_event_reason(org_id,event_id,clock_timestamp()) AS reason FROM app.b136_rent_admissions WHERE id=$1",
+  [admission])).rows[0].reason;
+}
+
+test("PLT-55 AC11 open-day unclaimed LINE stays suppressed after OFF then ON",async()=>{
+ const admission=await lineOnlyAdmission(false);
+ const patch=await rentPreferencePatch();
+ assert.deepEqual(await claims(),[]);
+ assert.equal(await admissionSuppression(admission),null);
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await patch(false);
+ assert.equal(await admissionSuppression(admission),"suppressed_by_preference");
+ await patch(true);
+ const line=capture();
+ await runV3RentPushes(ORG_ID,new Date(),line,resolver,{...env,BRAND_V2:"true"});
+ assert.equal(line.calls.length,0);
+ assert.equal(await admissionSuppression(admission),"suppressed_by_preference");
+});
+
+test("PLT-55 AC11 Email claim expired before OFF stays suppressed after ON",async()=>{
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await db.query("DELETE FROM line_account_links WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+ await db.query("UPDATE contacts SET email='synthetic@example.invalid',locale='zh-TW' WHERE id=$1",[rent.contact]);
+ rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+3
+  FROM organizations o WHERE o.id=i.org_id AND i.id=$1 RETURNING i.due_date::text`,[rent.invoice])).rows[0].due_date;
+ const event=await schedule(-3);
+ const admission=(await db.query("SELECT id,email_planned,line_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2 AND contact_id=$3",
+  [ORG_ID,event,rent.contact])).rows[0];
+ assert.ok(admission.email_planned&&!admission.line_planned);
+ const attempt=(await db.query("SELECT id FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_kind='b136_rent' AND source_id=$2 AND channel='email'",
+  [ORG_ID,admission.id])).rows[0].id;
+ const claimed=await notifyGateRpc(async()=> (await db.query("SELECT * FROM app.b028_delivery_claim($1,'email',10,300)",[ORG_ID])).rows);
+ assert.ok(claimed.some(row=>row.attempt_id===attempt));
+ await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",[attempt]);
+ assert.deepEqual((await db.query("SELECT status,claim_expires_at<clock_timestamp() AS expired,b120_provider_started_at FROM app.b028_delivery_attempts WHERE id=$1",
+  [attempt])).rows[0],{status:"claimed",expired:true,b120_provider_started_at:null});
+ const patch=await rentPreferencePatch();
+ await patch(false);
+ assert.equal(await admissionSuppression(admission.id),"suppressed_by_preference");
+ await patch(true);
+ const requests:DeliveryRequest[]=[];
+ const adapter:DeliveryAdapter={channel:"email",async deliver(req){requests.push(req);return {result:"accepted",providerRef:"synthetic"};}};
+ await runDeliveryAttempts(ORG_ID,adapter,10,{env:{...env,BRAND_V2:"true"}});
+ assert.equal(requests.length,0);
+ assert.deepEqual((await db.query("SELECT status,suppression_reason FROM app.b028_delivery_attempts WHERE id=$1",[attempt])).rows[0],
+  {status:"failed",suppression_reason:"suppressed_by_preference"});
+});
+
+test("PLT-55 known limit: same-day OFF->ON while temporarily non-eligible may send",async()=>{
+ const admission=await lineOnlyAdmission(false);
+ const patch=await rentPreferencePatch();
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await setFlag("rent_reminders_v2",{enabled:false,allowed_org_ids:[]});
+ assert.equal(await admissionEventReason(admission),"source_disabled");
+ await patch(false);
+ assert.equal(await admissionSuppression(admission),null);
+ await setFlag("rent_reminders_v2",{enabled:true,allowed_org_ids:[ORG_ID]});
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await patch(true);
+ const line=capture();
+ await runV3RentPushes(ORG_ID,new Date(),line,resolver,{...env,BRAND_V2:"true"});
+ assert.equal(line.calls.length,1);
+});
+
+test("PLT-55 uncertain LINE reservation survives OFF prepare and retries once with the same key after ON",async()=>{
+ const admission=await lineOnlyAdmission(false);
+ const runEnv={...env,BRAND_V2:"true"};
+ const first=capture(["timeout"]);
+ const [result]=await runV3RentPushes(ORG_ID,new Date(),first,resolver,runEnv,{timeoutMs:50});
+ assert.equal(result.outcome,"retry");
+ assert.equal(first.calls.length,1);
+ const claim=result.claimId;
+ const reservation=async()=> (await db.query("SELECT id,status,attempt_count FROM app.b033_push_reservations WHERE claim_id=$1",[claim])).rows;
+ const [held]=await reservation();
+ assert.equal(held.status,"unknown");
+ const patch=await rentPreferencePatch();
+ await patch(false);
+ assert.equal(await admissionSuppression(admission),null);
+ assert.equal(await admissionEventReason(admission),"eligible");
+ await notifyGateRpc(()=>db.query("SELECT * FROM app.b037_prepare($1,$2,$3)",[ORG_ID,claim,new Date().toISOString()]));
+ assert.deepEqual(await reservation(),[held]);
+ assert.equal((await claims()).find(c=>c.claim_id===claim)?.state,"claimed");
+ await patch(true);
+ const retry=capture(["duplicateAccepted"]);
+ await runV3RentPushes(ORG_ID,new Date(),retry,resolver,runEnv);
+ assert.equal(retry.calls.length,1);
+ assert.deepEqual([first.calls[0].headers["X-Line-Retry-Key"],retry.calls[0].headers["X-Line-Retry-Key"]],[claim,claim]);
+ assert.deepEqual(await reservation(),[{id:held.id,status:"settled",attempt_count:held.attempt_count+1}]);
+ await runV3RentPushes(ORG_ID,new Date(),retry,resolver,runEnv);
+ assert.equal(retry.calls.length,1);
+});
+
+test("PLT-55 AC11 patch preserves unclaimed LINE history after the local due window closes",async()=>{
+ const admission=await lineOnlyAdmission(true);
+ const token=randomBytes(32).toString("hex");
+ await db.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')",[rent.user,token]);
+ await notifyGateRpc(()=>db.query("SELECT app.b120_self_preferences_patch($1,$2,'tenant',false,NULL,$3)",[token,ORG_ID,randomUUID()]));
+ assert.equal((await db.query("SELECT suppression_reason FROM app.b136_rent_admissions WHERE id=$1",[admission])).rows[0].suppression_reason,null);
+});
+
+for(const gate of ["b037_prepare","b136_claim_line"] as const)
+ for(const state of ["pending","reserved","settled","unknown","dispatching","fallback","suppressed"] as const)
+  test(`PLT-55 AC11 ${gate} LINE marking preserves ${state} evidence`,async()=>{
+   const admission=await lineOnlyAdmission();
+   const instant=at(-3).toISOString();
+   const claim=await notifyGateRpc(async()=> (await db.query("SELECT app.b136_claim_line($1,$2,$3) AS id",[ORG_ID,admission,instant])).rows[0].id);
+   assert.ok(claim);
+   const notification=(await db.query("SELECT notification_id FROM app.b037_rent_push_claims WHERE claim_id=$1",[claim])).rows[0].notification_id;
+   if(state==="fallback") {
+    await db.query(`INSERT INTO app.b033_push_fallbacks(claim_id,org_id,notification_id,line_channel_id,reason,rent_independent)
+     VALUES($1,$2,$3,$4,'line_quota',true)`,[claim,ORG_ID,notification,channel]);
+   } else if(state==="suppressed") {
+    await db.query("UPDATE app.b037_rent_push_claims SET state='suppressed',reason='recipient_lease' WHERE claim_id=$1",[claim]);
+   } else if(state!=="pending") {
+    await notifyGateRpc(async()=>{
+     assert.equal((await db.query("SELECT * FROM app.b033_push_reserve($1,$2,$3,$4,180)",[channel,claim,ORG_ID,notification])).rows[0].status,"reserved");
+     if(state!=="reserved") {
+      const owner=randomUUID();
+      assert.equal((await db.query("SELECT app.b033_push_start($1,$2) AS state",[claim,owner])).rows[0].state,"dispatching");
+      if(state==="settled") await db.query("SELECT app.b033_push_settle($1,$2)",[claim,owner]);
+      if(state==="unknown") await db.query("SELECT app.b033_push_unknown($1,$2)",[claim,owner]);
+     }
+    });
+   }
+   const evidence=async()=> (await db.query(`SELECT a.suppression_reason AS admission_reason,c.state,c.reason,c.suppression_reason AS claim_reason,r.status AS reservation_status,r.has_unknown
+    FROM app.b136_rent_admissions a JOIN app.b037_rent_push_claims c ON c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id
+    LEFT JOIN app.b033_push_reservations r ON r.claim_id=c.claim_id WHERE a.id=$1`,[admission])).rows[0];
+   const before=await evidence();
+   await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",[ORG_ID,rent.contact,rent.user]);
+   await notifyGateRpc(()=>gate==="b037_prepare"?db.query("SELECT * FROM app.b037_prepare($1,$2,$3)",[ORG_ID,claim,instant]):
+    db.query("SELECT app.b136_claim_line($1,$2,$3)",[ORG_ID,admission,instant]));
+   const after=await evidence();
+   const pending=state==="pending"||state==="reserved";
+   assert.equal(after.admission_reason,pending?"suppressed_by_preference":null);
+   if(gate==="b136_claim_line"||!pending) {
+    assert.deepEqual(after,{...before,admission_reason:pending?"suppressed_by_preference":null,
+     state:gate==="b037_prepare"&&state==="settled"?"sent":gate==="b037_prepare"&&state==="fallback"?"fallback":before.state,
+     reason:gate==="b037_prepare"&&state==="fallback"?"line_quota":before.reason});
+   } else {
+    assert.equal(after.state,"suppressed");
+    assert.equal(after.claim_reason,"suppressed_by_preference");
+    assert.equal(after.reservation_status,state==="reserved"?"released":null);
+   }
+  });
+
+test("PLT-55 suppressed expiry skips a claim locked by a concurrent prepare", async () => {
+ await enableAll();
+ await link(rent.contact, rent.user);
+ const event = await schedule(0);
+ await claimRentPushes(at(0), env);
+ const [claim] = await claims(event);
+ assert.ok(claim);
+ await dispatchRentPush(ORG_ID, claim.claim_id, at(0), capture(["timeout"]), resolver, env);
+ await forceDeadline(claim.claim_id);
+ await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+  VALUES($1,'tenant',$2,$3,false)`, [ORG_ID,rent.contact,rent.user]);
+ const holder = new Client({ connectionString: process.env.DATABASE_URL });
+ await holder.connect();
+ try {
+  await holder.query("BEGIN");
+  await holder.query("SELECT 1 FROM app.b037_rent_push_claims WHERE claim_id=$1 FOR UPDATE", [claim.claim_id]);
+  const start = Date.now();
+  const expired = await svc(null, async c => {
+   await c.query("SET LOCAL statement_timeout='750ms'");
+   await bindFirstReleaseLinePolicy(c);
+   return (await c.query("SELECT app.b033_push_expire($1) AS n", [ORG_ID])).rows[0].n;
+  });
+  assert.equal(expired, 0);
+  assert.ok(Date.now() - start < 1500);
+  assert.equal((await db.query("SELECT status FROM app.b033_push_reservations WHERE claim_id=$1", [claim.claim_id])).rows[0].status, "unknown");
+  await holder.query("ROLLBACK");
+  assert.equal(await expireLinePushes(ORG_ID, env), 1);
+  assert.equal((await claims(event))[0].state, "suppressed");
+ } finally {
+  await holder.query("ROLLBACK");
+  await holder.end();
+ }
+});
+
+for (const gateway of ["b033", "b037"] as const) test(`PLT-55 F3: ${gateway} suppressed fallback returns busy on locked rent claim`, async () => {
+ await enableAll();
+ await link(rent.contact, rent.user);
+ const event = await schedule(0);
+ await claimRentPushes(at(0), env);
+ const [claim] = await claims(event);
+ assert.ok(claim);
+ await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action)
+  VALUES($1,'tenant',$2,$3,false)`, [ORG_ID, rent.contact, rent.user]);
+ assert.equal((await db.query("SELECT app.b120_notification_allowed($1,$2) AS allowed", [ORG_ID, claim.notification_id])).rows[0].allowed, false);
+ const before = await snapshot();
+ const fallback = () => svc(null, async c => {
+  await c.query("SET LOCAL statement_timeout='750ms'");
+  return (await c.query(`SELECT * FROM app.${gateway}_push_fallback($1,$2,$3,$4,'line_failed')`,
+   [channel, claim.claim_id, ORG_ID, claim.notification_id])).rows[0];
+ });
+ const holder = new Client({ connectionString: process.env.DATABASE_URL });
+ await holder.connect();
+ try {
+  await holder.query("BEGIN");
+  // SHARE permits B037's initial FOR SHARE check but blocks its suppression lock upgrade.
+  assert.equal((await holder.query("SELECT 1 FROM app.b037_rent_push_claims WHERE claim_id=$1 FOR SHARE", [claim.claim_id])).rowCount, 1);
+  const start = Date.now();
+  assert.deepEqual(await fallback(), { state: "busy", email_claim: null, reason: null });
+  assert.ok(Date.now() - start < 1500);
+  assert.deepEqual(await snapshot(), before);
+  await holder.query("ROLLBACK");
+  assert.equal((await fallback()).state, "suppressed");
+ } finally {
+  await holder.query("ROLLBACK");
+  await holder.end();
+ }
 });

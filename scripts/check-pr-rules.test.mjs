@@ -3,7 +3,7 @@
 // The script runs main() on load, so these tests run it as a subprocess, like CI and gate:pr do.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -180,4 +180,28 @@ test("the PR template has the required sections and its hints never satisfy R2 (
   const r = rules(template, ["--r2-only", "--diff-file", diff]);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /R2 FAIL/);
+});
+
+test("R2 reads a PR diff larger than spawnSync's 1 MiB default buffer", (t) => {
+  // Copy the checker into a scratch repo (it resolves the repo from its own path), commit a
+  // 2 MiB non-test file, and run R2 over that diff.
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "check-pr-rules-big-")));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const sh = (cmd, args) => {
+    const r = spawnSync(cmd, args, { cwd: repo, encoding: "utf8" });
+    assert.equal(r.status, 0, `${cmd} ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  sh("git", ["init", "-q"]);
+  sh("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"]);
+  const base = sh("git", ["rev-parse", "HEAD"]);
+  mkdirSync(join(repo, "scripts"));
+  writeFileSync(join(repo, "scripts", "check-pr-rules.mjs"), readFileSync(new URL("./check-pr-rules.mjs", import.meta.url)));
+  writeFileSync(join(repo, "big.txt"), Array.from({ length: 26000 }, (_, i) => `line ${i} ${"y".repeat(70)}`).join("\n"));
+  sh("git", ["add", "."]);
+  sh("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "big"]);
+  const r = spawnSync(process.execPath, [join(repo, "scripts", "check-pr-rules.mjs"), "--base", base, "--head", "HEAD", "--r2-only"], { cwd: repo, encoding: "utf8" });
+  assert.doesNotMatch(r.stderr, /git diff failed/, "a >1 MiB diff must be read, not cut off");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /R2 (OK|PASS)/);
 });

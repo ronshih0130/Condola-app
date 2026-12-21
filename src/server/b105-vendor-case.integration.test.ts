@@ -505,17 +505,20 @@ async function render(Page: unknown, token: string, phase?: string) {
 }
 const jobPage = async () => (await import("../app/v/[token]/page")).default;
 const photosPage = async () => (await import("../app/v/[token]/photos/page")).default;
-/** The pre-B-105 page (the branch base), with its relative imports pointed at this checkout. */
+/** Pre-B-105 page with the independent PLT-55-AC13 tab and current relative imports. */
 async function legacyPage() {
   const dir = new URL("../app/v/[token]/", import.meta.url);
-  const source = execFileSync("git", ["show", "797c7808:src/app/v/[token]/page.tsx"], { encoding: "utf8" })
+  const before = execFileSync("git", ["show", "797c7808:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
+  const oldHref = "notificationHref={notificationEntry?.href ?? null}";
+  assert.equal(before.split(oldHref).length, 2, "expected one legacy notification prop");
+  const source = before.replace(oldHref, 'notificationHref={`/v/${encodeURIComponent(token)}/notifications`}')
     .replace(/from "\.\/([^"]+)"/g, (_, file: string) => `from ${JSON.stringify(fileURLToPath(new URL(file, dir)))}`);
   const file = join(mkdtempSync(join(tmpdir(), "b105-legacy-")), "page.tsx");
   writeFileSync(file, source);
   return (await import(pathToFileURL(file).href)).default;
 }
 
-test("OFF parity: with vendor_job_v3 OFF the page is byte-identical to the pre-B-105 page in every state", async () => {
+test("OFF parity: with vendor_job_v3 OFF the page is byte-identical to pre-B-105 plus PLT-55-AC13 in every state", async () => {
   const legacy = await legacyPage(), current = await jobPage();
   await setPlatform("vendor_job_v3", [ORG_ID], false);
   try {

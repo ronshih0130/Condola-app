@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/sign-lease-own-row.integration.test.ts

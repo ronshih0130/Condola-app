@@ -7,6 +7,8 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc, tx } from "./db";
+import { asApiRole } from "./esign/line-source-guard.test";
+import { legacyReminderStore } from "./reminders";
 import { createCaptureAdapter, enqueueDelivery, runDeliveryAttempts } from "./notification-delivery";
 import type { PushOutcome } from "./line/transport";
 import { createWebhookPost, providerUserHash } from "./line/webhook";
@@ -44,7 +46,7 @@ async function fixture(): Promise<LinePush> {
     login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key)
     VALUES($1,$2,$3,'linked',now(),true,$4,$5,now(),true,now(),'local-test')`, [ORG_ID, contact, channel, to, identity]);
   const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    VALUES($1,$2,'b033_test','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+    VALUES($1,$2,'ticket_status','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
   return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
     persona: "tenant", to, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
@@ -156,7 +158,7 @@ for (const used of [180, 181]) test(`${used} blocks dispatch; skipped line_quota
   await dispatchLinePush(req, transport, env); await dispatchLinePush(req, transport, env);
   assert.equal(transport.calls.length, 0); await assertFallback(req, "line_quota");
   const second = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    SELECT org_id,recipient_contact_id,'b033_test','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
+    SELECT org_id,recipient_contact_id,'ticket_status','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
   await dispatchLinePush({ ...req, notificationId: second, claimId: randomUUID() }, transport, env);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE channel='email'")).rows[0].n, 2);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_quota_alerts")).rows[0].n, 1);
@@ -645,7 +647,7 @@ for (const table of ["app.b028_delivery_attempts", "public.deliveries"]) test(`f
 test("LINE maintenance delivery contention is bounded, logged and retried while unrelated Email completes", async t => {
   const req = await fixture(); await dispatchLinePush(req, createCapturedLineTransport({ mode: "timeout" }), env);
   await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '1 second'");
-  const unrelated = randomUUID(); await enqueueDelivery(ORG_ID, "line_notification", unrelated, "contact:local", "email");
+  const unrelated = randomUUID(); await enqueueDelivery(ORG_ID, "rent_due", unrelated, "contact:local", "email");
   const holder = await connect(), email = createCaptureAdapter("email");
   const errors: unknown[][] = []; t.mock.method(console, "error", (...args: unknown[]) => { errors.push(args); });
   const old = process.env.LINE_PLATFORM_ENABLED; process.env.LINE_PLATFORM_ENABLED = "true";
@@ -663,5 +665,87 @@ test("LINE maintenance delivery contention is bounded, logged and retried while 
   } finally {
     await holder.query("ROLLBACK"); await holder.end();
     if (old === undefined) delete process.env.LINE_PLATFORM_ENABLED; else process.env.LINE_PLATFORM_ENABLED = old;
+  }
+});
+
+test("PLT-55-AC8/14 preference suppression skips locked rent attempts and preserves unrelated Email", async () => {
+  const req = await fixture();
+  const rent = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+    SELECT org_id,contact_id,lease_id,'rent_due','local-test','en' FROM lease_parties
+    WHERE org_id=$1 AND role='primary' ORDER BY lease_id LIMIT 1 RETURNING id,recipient_contact_id`, [ORG_ID])).rows[0];
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
+    VALUES($1,'tenant',$2,false) ON CONFLICT(org_id,persona,contact_id) DO UPDATE SET handoff_action=false`, [ORG_ID, rent.recipient_contact_id]);
+  const second = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
+    SELECT org_id,recipient_contact_id,'ticket_status','local-test','en' FROM notifications
+    WHERE org_id=$1 AND id=$2 RETURNING id,recipient_contact_id`, [ORG_ID, req.notificationId])).rows[0];
+  await enqueueDelivery(ORG_ID, "line_notification", rent.id, `contact:${rent.recipient_contact_id}`, "email");
+  for (const sourceId of [req.notificationId, second.id]) {
+    await enqueueDelivery(ORG_ID, "line_notification", sourceId, `contact:${second.recipient_contact_id}`, "email");
+  }
+  const holder = await connect(), email = createCaptureAdapter("email");
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_id=$2 FOR UPDATE", [ORG_ID, rent.id]);
+    assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 2);
+    assert.deepEqual(email.captures.map(c => c.sourceId).sort(), [req.notificationId, second.id].sort());
+    await holder.query("ROLLBACK");
+    assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 0);
+    assert.deepEqual((await db.query(`SELECT status,suppression_reason FROM app.b028_delivery_attempts
+      WHERE org_id=$1 AND source_id=$2`, [ORG_ID, rent.id])).rows,
+    [{ status: "failed", suppression_reason: "suppressed_by_preference" }]);
+  } finally {
+    await holder.query("ROLLBACK");
+    await holder.end();
+  }
+});
+
+test("F14 AC14 denies LINE fallback Email for an invalid contact key or a missing notification", async () => {
+  const req = await fixture(), email = createCaptureAdapter("email");
+  const contact = (await db.query("SELECT recipient_contact_id FROM notifications WHERE org_id=$1 AND id=$2",
+    [ORG_ID, req.notificationId])).rows[0].recipient_contact_id;
+  for (const [sourceId, recipientKey] of [[req.notificationId, "contact:local"], [randomUUID(), `contact:${contact}`]]) {
+    const attempt = await enqueueDelivery(ORG_ID, "line_notification", sourceId, recipientKey, "email");
+    assert.equal(await runDeliveryAttempts(ORG_ID, email, 10), 1);
+    assert.equal(email.captures.length, 0);
+    assert.deepEqual((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE org_id=$1 AND id=$2",
+      [ORG_ID, attempt])).rows, [{ status: "failed", failure_code: "first_release_event_denied" }]);
+  }
+});
+
+test("PLT-55 suppression sweep preserves an unexpired claimed LINE fallback Email", async () => {
+  const rent = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale)
+    SELECT org_id,contact_id,lease_id,'rent_due','local-test','en' FROM lease_parties
+    WHERE org_id=$1 AND role='primary' ORDER BY lease_id LIMIT 1 RETURNING id,recipient_contact_id`, [ORG_ID])).rows[0];
+  await enqueueDelivery(ORG_ID, "line_notification", rent.id, `contact:${rent.recipient_contact_id}`, "email");
+  const claim = () => svc(null, c => c.query("SELECT * FROM app.b028_delivery_claim($1,'email',1,300)", [ORG_ID]));
+  assert.equal((await claim()).rowCount, 1);
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
+    VALUES($1,'tenant',$2,false)`, [ORG_ID, rent.recipient_contact_id]);
+  assert.equal((await claim()).rowCount, 0);
+  assert.deepEqual((await db.query("SELECT status,suppression_reason FROM app.b028_delivery_attempts WHERE source_id=$1", [rent.id])).rows,
+    [{ status: "claimed", suppression_reason: null }]);
+  await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second' WHERE source_id=$1", [rent.id]);
+  assert.equal((await claim()).rowCount, 0);
+  assert.deepEqual((await db.query("SELECT status,suppression_reason FROM app.b028_delivery_attempts WHERE source_id=$1", [rent.id])).rows,
+    [{ status: "failed", suppression_reason: "suppressed_by_preference" }]);
+});
+
+test("PLT-55 legacy reminder preference gate executes under service_role", async t => {
+  const contact = (await db.query("SELECT contact_id FROM lease_parties WHERE org_id=$1 AND role='primary' LIMIT 1", [ORG_ID])).rows[0].contact_id;
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
+    VALUES($1,'tenant',$2,false)`, [ORG_ID, contact]);
+  const roleProbe = new Client();
+  const roleQuery = t.mock.method(roleProbe, "query", async () => ({ rows: [] }));
+  await asApiRole(roleProbe, "service_role");
+  const serviceRoleSql = roleQuery.mock.calls[0].arguments.at(0);
+  const spy = t.mock.method(Client.prototype, "query");
+  try {
+    assert.equal(await legacyReminderStore().preferenceAllowed!(ORG_ID, contact), false);
+    const calls = spy.mock.calls;
+    const gate = calls.findIndex(call => String(call.arguments[0]).includes("app.b120_category_allowed"));
+    assert.ok(gate >= 0);
+    assert.ok(calls.slice(0, gate).some(call => call.this === calls[gate].this && call.arguments[0] === serviceRoleSql));
+  } finally {
+    spy.mock.restore();
   }
 });
