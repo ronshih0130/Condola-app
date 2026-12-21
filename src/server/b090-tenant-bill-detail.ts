@@ -20,9 +20,15 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
   const { month, dueOn } = facts.nextDue;
   const periods = history.monthlyDue;
   if (!periods.some(p => p.periodYm === month) || periods.some(p => p.currency !== bill.currency)) return;
-  const rows = periods.flatMap(p => p.components.map(({ key, amountMinor }) =>
-    ({ month: p.periodYm, key, amountMinor: safeMinor(amountMinor) })));
-  if (new Set(rows.map(row => row.key)).size < 2) return;
+  // One row per (month, kind), in first-seen order: prorated + full rent read as one 租金 (frame Q6-PAY-390).
+  const rows: TenantBillDetail["rows"] = [];
+  for (const p of periods) for (const { key, amountMinor } of p.components) {
+    const row = rows.find(r => r.month === p.periodYm && r.key === key);
+    if (row) row.amountMinor = sumMinor([row.amountMinor, safeMinor(amountMinor)]);
+    else rows.push({ month: p.periodYm, key, amountMinor: safeMinor(amountMinor) });
+  }
+  // Review MEDIUM: only a rent-only bill keeps 「{month} 月租金」; any other kind (deposit alone, utility alone) is a 帳單.
+  if (!rows.length || rows.every(row => row.key === "rent")) return;
   const totalMinor = sumMinor(rows.map(row => row.amountMinor));
   if (sumMinor(periods.map(p => safeMinor(p.paidMinor))) !== bill.paidMinor || totalMinor - bill.paidMinor !== bill.balanceMinor) return;
   // The lease balance can span months. Only attach a month to the lead when it covers the full balance.

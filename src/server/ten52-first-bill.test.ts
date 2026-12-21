@@ -12,11 +12,13 @@ import { tenantBillLines } from "./money";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
 import type { Session } from "./types";
 
-async function pages({ paid = 0, pending = 0, late = false, rentOnly = false, hidden = false, nextMonth = false } = {}) {
+async function pages({ paid = 0, pending = 0, late = false, rentOnly = false, hidden = false, nextMonth = false, depositOnly = false, prorated = false } = {}) {
   const session = { kind: "tenant", locale: "zh-TW" } as Session;
   const periodStart = "2026-11-01", dueOn = "2026-11-05", today = late ? "2026-11-08" : dueOn;
   const lines = [{ charge_type: "rent", amount_minor: 1_280_000, description: "private text", period_start: periodStart }];
+  if (prorated) lines.unshift({ ...lines[0], amount_minor: 640_000 });
   if (!rentOnly) lines.push({ ...lines[0], charge_type: "deposit", amount_minor: 4_800_000 });
+  if (depositOnly) lines.splice(0, lines.length, { ...lines[0], charge_type: "deposit", amount_minor: 4_800_000 });
   if (nextMonth) lines.push(
     { ...lines[0], charge_type: "utility", amount_minor: 90_000, period_start: "2026-12-01" },
     { ...lines[0], charge_type: "late_fee", amount_minor: 10_000, period_start: "2026-12-01" });
@@ -68,11 +70,9 @@ test("TEN-54-AC6: overdue partial keeps the original total separate from the bal
 
 test("TEN-52-AC6: pending preserves the cap, original charges and overdue date", async () => {
   for (const html of await pages({ pending: 800_000, late: true })) {
-    assert.match(html, /查看明細/);
-    assert.match(html, /11\/5/);
-    assert.match(html, /逾期/);
-    assert.match(html, /NT\$60,800/);
-    assert.match(html, /NT\$52,800/);
+    const text = html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+    assert.match(text, /\|11 月還差 NT\$52,800。\|/);
+    assert.match(text, /\|11 月帳單應繳 NT\$60,800 · 逾期未繳 · 11\/5\|查看明細\|租金\|NT\$12,800\|押金\|NT\$48,000\|合計\|NT\$60,800\|/);
   }
 });
 
@@ -92,5 +92,21 @@ test("TEN-52-AC6: a balance spanning months does not put later charges under the
     assert.match(html, /應繳總額 NT\$61,800/);
     assert.doesNotMatch(html, /月租金|11 月帳單應繳/);
     assert.match(html.replace(/<[^>]+>/g, ""), /11 月 · 押金NT\$48,000.*12 月 · 電費NT\$900.*12 月 · 其他NT\$100.*合計NT\$61,800/);
+  }
+});
+
+test("TEN-52-AC6 review: a bill with no rent (deposit alone) is a 帳單, never 租金", async () => {
+  for (const html of await pages({ depositOnly: true })) {
+    assert.match(html, /11 月帳單應繳 NT\$48,000/, "a deposit-only bill must not be labelled 租金");
+    assert.doesNotMatch(html, /月租金/);
+    assert.match(html.replace(/<[^>]+>/g, ""), /押金NT\$48,000.*合計NT\$48,000/);
+  }
+});
+
+test("TEN-52-AC6 review: one row per kind, so prorated plus full rent reads as one 租金", async () => {
+  for (const html of await pages({ prorated: true })) {
+    const text = (html.match(/<details\b[^>]*>([\s\S]*?)<\/details>/)?.[1] ?? "").replace(/<[^>]+>/g, "");
+    assert.equal(text.split("租金").length, 2, "exactly one 租金 row");
+    assert.match(text, /租金NT\$19,200.*押金NT\$48,000.*合計NT\$67,200/);
   }
 });

@@ -323,3 +323,21 @@ test("TEN-54-AC6 / TEN-52-AC6: the same visible first invoice supplies home and 
   assert.deepEqual(pay.detail, home.detail);
   assert.equal(pay.pay.restMinor, 6_080_000);
 });
+
+test("TEN-52-AC6 review: a deposit addressed to a co-tenant never reaches the other tenant's breakdown", async () => {
+  const org = await makeOrg(), a = await makeTenant(org.orgId), b = await makeTenant(org.orgId);
+  const l = await makeLease(org, [a, b], { due: "2090-03-05", period: "2090-03-01", amount: 1_280_000 });
+  const addressed = (await query<{ id: string }>(`INSERT INTO invoices (org_id, property_id, lease_id, bill_to_contact_id, invoice_number, currency, due_date, period_start, status)
+    VALUES ($1, $2, $3, $4, $5, 'TWD', '2090-03-05', '2090-03-01', 'open') RETURNING id::text`,
+    [org.orgId, org.property, l.lease, b.contact, "synthetic-addressed-" + randomUUID()])).rows[0].id;
+  await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, unit_amount_minor, amount_minor)
+    VALUES ($1, $2, 1, 'deposit', 'Synthetic addressed deposit', 4800000, 4800000)`, [org.orgId, addressed]);
+  for (const view of [await tenantHomeView(a.s, l.lease), await tenantPayView(a.s, l.lease)]) {
+    assert.equal(view.state, "ready");
+    const json = JSON.stringify(view);
+    assert.equal(view.state === "ready" && view.detail, undefined, "no breakdown while a co-tenant's bill is hidden");
+    assert.doesNotMatch(json, /deposit|4800000|Synthetic addressed/);
+  }
+  const own = await tenantHomeView(b.s, l.lease);
+  assert.equal(own.state, "ready");
+});
