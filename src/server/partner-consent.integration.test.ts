@@ -9,7 +9,7 @@ import { query, svc, withClient } from "./db";
 import {
   insertPartnerDocumentsOn, partnerConsentHistory, readPartnerStateOn, recordPartnerConsentOn,
 } from "./partner-consent";
-import { partnerTestRuntime } from "./partner-consent-test-fixture";
+import { archivedAgreements, partnerTestRuntime } from "./partner-consent-test-fixture";
 import { createFirm } from "./signup";
 import type { Session } from "./types";
 import { FlowError } from "./errors";
@@ -80,7 +80,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
         "SELECT doc_type, version, document_sha256, ip_address::text AS ip, user_agent, consented_at, authority_attested, actor_role, consenter_name FROM partner_agreement_consents WHERE company_id = $1",
         [ownOrg],
       );
-      assert.equal(evidence.rowCount, 2);
+      assert.equal(evidence.rowCount, 1);
       for (const doc of selected) {
         const row = evidence.rows.find((row) => row.doc_type === doc.doc_type);
         assert.equal(row.version, doc.version);
@@ -129,7 +129,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
         "SELECT company_id::text FROM partner_agreement_consents WHERE company_id = ANY($1::uuid[])",
         [[ownOrg, otherOrg]],
       ));
-      assert.equal(rows.rowCount, 2);
+      assert.equal(rows.rowCount, 1);
       assert.ok(rows.rows.every((row) => row.company_id === ownOrg));
       await assert.rejects(asRole("anon", (db) => db.query("SELECT * FROM partner_agreement_consents")), denied);
       await assert.rejects(asRole("authenticated", (db) => db.query(
@@ -165,7 +165,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       );
       assert.equal(publicGrant.rowCount, 0);
       await client.query("DELETE FROM auth.users WHERE id = $1", [own]);
-      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 2);
+      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 1);
       // Compare complete rows, including timestamp precision beyond JS milliseconds.
       const before = await client.query(
         "SELECT to_jsonb(c) AS evidence FROM partner_agreement_consents c WHERE company_id = $1 ORDER BY id", [ownOrg],
@@ -173,7 +173,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
       await client.query("DELETE FROM organizations WHERE id = $1", [ownOrg]);
       // Spec-Change: docs/privacy/f12-consent-retention.md — detachment retains evidence.
       assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [ownOrg])).rowCount, 0);
-      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE retained_company_id = $1 AND company_id IS NULL", [ownOrg])).rowCount, 2);
+      assert.equal((await client.query("SELECT 1 FROM partner_agreement_consents WHERE retained_company_id = $1 AND company_id IS NULL", [ownOrg])).rowCount, 1);
       const after = await client.query(
         "SELECT to_jsonb(c) AS evidence FROM partner_agreement_consents c WHERE retained_company_id = $1 ORDER BY id", [ownOrg],
       );
@@ -196,7 +196,7 @@ test("AC4 AC7 migrations apply twice; attestation constraints, RLS, ACL, append-
   });
 });
 
-test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair, and gate passes", { timeout: 180_000 }, async (t) => {
+test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, snapshots privacy only, and gate passes", { timeout: 180_000 }, async (t) => {
   await withClient(async (client) => {
     const execute = client.query.bind(client);
     await execute("BEGIN");
@@ -297,7 +297,9 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
                 user_agent, consented_at, authority_attested, actor_role, consenter_name
            FROM partner_agreement_consents WHERE company_id = $1`, [created.orgId],
       );
-      assert.equal(evidence.rowCount, 2);
+      assert.equal(evidence.rowCount, 1);
+      assert.deepEqual(evidence.rows.map(row => row.doc_type), ["privacy"]);
+      assert.equal(state.documents.length, 1);
       for (const doc of state.documents) {
         const row = evidence.rows.find((row) => row.doc_type === doc.doc_type);
         assert.ok(row, `missing evidence for ${doc.doc_type}`);
@@ -317,7 +319,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
         if (status !== "active") {
           await assert.rejects(svc(person.id, (client) =>
             recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
-          assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 2);
+          assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 1);
         }
       }
       // Repeat submissions exercise idempotence. A single rollback-owned
@@ -326,10 +328,10 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
         await svc(person.id, (client) =>
           recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, "Signer", runtime));
       }
-      assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 2);
+      assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 1);
 
       const history = await partnerConsentHistory({ ...current, partnerConsent: state });
-      assert.equal(history.length, 2);
+      assert.equal(history.length, 1);
       assert.ok(history.every((row) => row.consenter === "Signer"));
       await query("UPDATE profiles SET display_name = 'Renamed', email = 'renamed@example.com' WHERE id = $1", [person.id]);
       const renamedHistory = await partnerConsentHistory({ ...current, partnerConsent: state });
@@ -341,6 +343,13 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
         await execute("ALTER TABLE public.partner_agreement_consents DROP CONSTRAINT partner_consents_consenter_name_check");
         await execute("ALTER TABLE public.partner_agreement_consents DISABLE TRIGGER partner_agreement_consents_append_only");
         await execute("UPDATE public.partner_agreement_consents SET consenter_name = NULL WHERE company_id = $1 AND doc_type = 'privacy'", [created.orgId]);
+        // Old companies can also have v0.1 history. It cannot replace a missing privacy attestation.
+        const archived = archivedAgreements[1];
+        await execute(`INSERT INTO partner_agreement_consents
+          (company_id, user_id, doc_type, version, locale, document_sha256, authority_attested, actor_role, consenter_name)
+          VALUES ($1, $2, 'partner_agreement', $3, $4, $5, true, 'owner', 'Signer')`,
+          [created.orgId, person.id, archived.version, archived.locale, archived.sha256]);
+        assert.equal((await readPartnerStateOn(client, current, runtime)).required, true);
         const legacyHistory = await partnerConsentHistory({ ...current, partnerConsent: state });
         assert.equal(legacyHistory.length, 2);
         assert.equal(legacyHistory.find(row => row.doc_type === "privacy")?.consenter, "—");
@@ -349,9 +358,26 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires both boxes, rolls back, snapshots pair
         await execute("ROLLBACK TO SAVEPOINT legacy_partner_name");
         await execute("RELEASE SAVEPOINT legacy_partner_name");
       }
-      const bump = partnerTestRuntime();
-      bump.config.documents.partner_agreement.find((doc) => doc.locale === "en")!.version = "v0.2";
+      // A same-version change must append the new hash once without replacing the original.
+      const bump = partnerTestRuntime((await runtime.text(state.documents[0])) + "\nRevised clause.\n");
       assert.equal((await withClient((client) => readPartnerStateOn(client, current, bump))).required, true);
+
+      await execute("SAVEPOINT revised_privacy");
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await svc(person.id, (db) =>
+            recordPartnerConsentOn(db, current, true, true, { ip: null, ua: null }, "Signer", bump));
+        }
+        const renewed = await readPartnerStateOn(client, current, bump);
+        assert.equal(renewed.required, false);
+        const hashes = await query(`SELECT document_sha256 FROM partner_agreement_consents
+          WHERE company_id = $1 AND doc_type = 'privacy' AND version = $2`, [created.orgId, state.documents[0].version]);
+        assert.deepEqual(hashes.rows.map(row => row.document_sha256).sort(),
+          [state.documents[0].sha256, renewed.documents[0].sha256].sort());
+      } finally {
+        await execute("ROLLBACK TO SAVEPOINT revised_privacy");
+        await execute("RELEASE SAVEPOINT revised_privacy");
+      }
 
       await query("UPDATE org_members SET is_billing_owner = false, role = 'manager' WHERE org_id = $1 AND user_id = $2", [created.orgId, person.id]);
       await assert.rejects(svc(person.id, (client) =>
@@ -515,7 +541,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
       if (!outcome.ok) { noDeadlock(outcome.error); throw outcome.error; }
       assert.equal(outcome.value.rowCount, 1);
       await b.query("COMMIT");
-      await count(commit ? 2 : 0);
+      await count(commit ? 1 : 0);
       assert.equal((await observer.query(
         "SELECT status FROM org_members WHERE org_id = $1 AND user_id = $2", [org, user],
       )).rows[0].status, "suspended");

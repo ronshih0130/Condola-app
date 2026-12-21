@@ -1,16 +1,13 @@
 import { LegalDocument } from "@/components/legal-document";
-import { partnerBundledText } from "@/server/partner-consent-bundle";
-import { partnerDocumentConfig, parsePartnerDocumentConfig } from "@/server/partner-consent-rules";
+import agreementZh from "../../../content/partner/partner-agreement.zh-TW.md";
+import agreementEn from "../../../content/partner/partner-agreement.en.md";
 
 export const dynamic = "force-dynamic";
 
 export default async function PartnerAgreementPage({
   searchParams,
 }: { searchParams: Promise<{ locale?: string }> }) {
-  const params = await searchParams;
-  const config = parsePartnerDocumentConfig(partnerDocumentConfig);
-  const entries = config.documents.partner_agreement;
-  const entry = entries.find((doc) => doc.locale === params.locale)
-    ?? entries.find((doc) => doc.locale === config.default_locale)!;
-  return <LegalDocument markdown={partnerBundledText(entry.source)} />;
+  // Archived v0.1 links retain their original locale fallback independently of consent.
+  const { locale } = await searchParams;
+  return <LegalDocument markdown={locale === "en" ? agreementEn : agreementZh} />;
 }

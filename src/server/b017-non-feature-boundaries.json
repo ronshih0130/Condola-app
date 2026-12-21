@@ -284,8 +284,8 @@
     "sha256": "03347408b7e25541b4f1bfb3cb8e67504c2b3bec40cbc5d40f7379483204340d"
   },
   "src/server/partner-consent.ts#recordPartnerConsentOn": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants. Privacy F24: passes the representative's submitted name through to the insert (same checked/authority/staff/live-org and admin gates; no profile write).",
-    "sha256": "0798a1864be139bfa55f71b797fb71741fc5ac226beb2f331b3225fd10ac101a"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants. Privacy F24: passes the representative's submitted name through to the insert (same checked/authority/staff/live-org and admin gates; no profile write). Partner consent is privacy v3.0 only: expects one document instead of two (same gates, lock and insert path).",
+    "sha256": "dd847d0b6c3a9801065ce36b981424ef7160e595958a78ce8e833f75d0008e14"
   },
   "src/app/m/admin/page.tsx#PlatformAdminPage": {
     "reason": "Platform administrator identity, independent of member role; exact existing platform gate required. B-045 C2 apply queue and 入帳日 render only after that same gate; no member-role authority and no outbound.",

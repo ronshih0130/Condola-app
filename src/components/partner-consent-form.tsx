@@ -70,13 +70,14 @@ export function PartnerConsentScreen({
   const [checked, setChecked] = useState(false);
   const [authority, setAuthority] = useState(false);
   const ready = partnerConsentReady(checked, authority);
+  const available = documents.length === 1 && documents[0].doc_type === "privacy";
   const t = makeT(locale);
   return (
     <main className="auth-wrap">
       <section className="card pad" data-testid={admin ? "partner-consent" : "partner-consent-waiting"}>
         <h1>{admin ? copy.title : copy.waiting}</h1>
-        {admin && documents.length !== 2 ? <p className="alert bad" role="alert">{copy.unavailable}</p> : null}
-        {admin && documents.length === 2 ? (
+        {admin && !available ? <p className="alert bad" role="alert">{copy.unavailable}</p> : null}
+        {admin && available ? (
           <form
             action={action}
             className="col"

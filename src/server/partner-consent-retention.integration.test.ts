@@ -45,7 +45,7 @@ async function documents() {
 test("F24 signed evidence cannot be detached, changed or deleted while the company exists", () => fixture(async (db, org, user) => {
   await insertPartnerDocumentsOn(db, org, user, await documents(), { ip: null, ua: null }, "Typed Signer");
   const before = (await db.query("SELECT * FROM partner_agreement_consents WHERE company_id = $1 ORDER BY id", [org])).rows;
-  assert.equal(before.length, 2);
+  assert.equal(before.length, 1);
   const ids = before.map(row => row.id);
   for (const sql of [
     "UPDATE partner_agreement_consents SET company_id = NULL WHERE id = ANY($1::uuid[])",
@@ -94,7 +94,7 @@ test("F24 consent stores the submitted name while leaving the profile unchanged"
       await asApiRole(db, "service_role");
       await insertPartnerDocumentsOn(db, org, user, docs, { ip: null, ua: null }, submitted);
       const evidence = await db.query("SELECT consenter_name FROM partner_agreement_consents WHERE company_id = $1", [org]);
-      assert.deepEqual(evidence.rows, [{ consenter_name: expected }, { consenter_name: expected }]);
+      assert.deepEqual(evidence.rows, [{ consenter_name: expected }]);
       assert.deepEqual((await db.query("SELECT * FROM profiles WHERE id = $1", [user])).rows, profileBefore);
     });
   }
@@ -103,7 +103,7 @@ test("F24 consent stores the submitted name while leaving the profile unchanged"
 test("F24 nested trigger cannot detach signed consent from a live organization", () => fixture(async (db, org, user) => {
   await insertPartnerDocumentsOn(db, org, user, await documents(), { ip: null, ua: null }, "Typed Signer");
   const before = (await db.query("SELECT * FROM partner_agreement_consents WHERE company_id = $1 ORDER BY id", [org])).rows;
-  assert.equal(before.length, 2);
+  assert.equal(before.length, 1);
   await db.query(`CREATE TEMP TABLE partner_retention_scratch (company_id uuid, change_version boolean);
     CREATE FUNCTION pg_temp.try_detach_partner_consent() RETURNS trigger
     LANGUAGE plpgsql AS $$
