@@ -24,7 +24,7 @@ html[data-brand="v2"][data-brand-v3] .v3-close li div { flex: 1; min-width: 0; o
 html[data-brand="v2"][data-brand-v3] .v3-close svg { flex: none; color: var(--c-warning); }
 html[data-brand="v2"][data-brand-v3] .v3-close [data-passed="true"] svg { color: var(--c-success); }
 html[data-brand="v2"][data-brand-v3] .v3-close .btn {
-  border: 1px solid var(--c-brand-ink);
+  border: 1.5px solid var(--c-border-strong);
   border-radius: var(--r-btn);
   display: inline-flex;
   align-items: center;
@@ -34,13 +34,23 @@ html[data-brand="v2"][data-brand-v3] .v3-close .btn {
   line-height: 1.2;
   padding: 10px 16px;
   min-height: 44px;
-  color: var(--c-brand-ink);
+  color: var(--c-primary);
   background: transparent;
   text-decoration: none;
 }
 html[data-brand="v2"][data-brand-v3] .v3-close .close-status { flex: none; font-size: .9rem; color: var(--c-text-2); white-space: nowrap; }
-html[data-brand="v2"][data-brand-v3] .v3-close .btn.pri { background: var(--c-brand-ink); color: var(--c-surface); }
-html[data-brand="v2"][data-brand-v3] .v3-close .btn:disabled { opacity: .45; cursor: not-allowed; }
+html[data-brand="v2"][data-brand-v3] .v3-close .btn.pri { background: var(--c-primary); border-color: var(--c-primary); color: var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-close .btn:disabled { opacity: .55; cursor: default; }
+/* The optional close note (saved with the close): label above, full-width input; the kit's field look, page-local. */
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note { display: grid; gap: 6px; }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note label { font-size: .9rem; font-weight: 600; color: var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note label span { font-weight: 400; }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note input {
+  display: block; box-sizing: border-box; width: 100%; min-height: 44px; margin: 0; padding: 0 12px;
+  border: 1.5px solid var(--c-border-strong); border-radius: var(--r-md); background: var(--c-surface); color: var(--c-text);
+  font: inherit; font-size: max(16px, 1rem);
+}
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note input:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
 @media (max-width: 600px) {
   html[data-brand="v2"][data-brand-v3] .v3-close li { padding: 16px 12px; gap: 10px; }
   html[data-brand="v2"][data-brand-v3] .v3-close header .btn { width: 100%; }

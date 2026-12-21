@@ -62,7 +62,7 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   for (const done of ["銀行明細都已核對", "屋主報表都已完成", "支出都已確認"]) assert.ok(ready.includes(done), done);
   assert.doesNotMatch(ready, /未啟用|去對帳|去做|去確認/, "clear rows show no status and no button");
   // CoS 12/21: the note is saved with the close (month_closes.note) and is optional.
-  assert.match(ready, /<label class="v3k-field-label" for="close-note">備註<span class="v3k-field-mark">（選填）<\/span><\/label><input id="close-note" class="v3k-input" name="note"/);
+  assert.match(ready, /<div class="close-note"><label for="close-note">備註<span>（選填）<\/span><\/label><input id="close-note" name="note"\/>/);
   // CoS 12/21: a failed read on a check row is neutral; the lock wording stays on the close-submit retry only.
   const failed = render({ bank: "retry" });
   assert.match(failed, /暫時無法讀取，請稍後再試一次。/);
@@ -224,4 +224,12 @@ test("R1-CLOSE (Design 12/21): a feature that is off keeps its title and shows �
     const line = render({ bank: "off", statements: "off", totals }).match(/<li data-check="totals"[^]*?<\/li>/)?.[0] ?? "";
     assert.ok(line && !line.includes("未啟用"), "the totals row never reads 未啟用");
   }
+});
+
+test("R1-CLOSE buttons use the Brand 3.0 navy primary and kit outline, never the v2 brand blue", () => {
+  const css = readFileSync("public/brand/v3/month-close.css", "utf8");
+  assert.doesNotMatch(css, /--c-brand-ink/, "the v2 brand blue (#1F4FD1) must not colour v3 close buttons");
+  assert.match(css, /\.v3-close \.btn\.pri \{ background: var\(--c-primary\); border-color: var\(--c-primary\); color: var\(--c-on-primary\); \}/);
+  assert.match(css, /border: 1\.5px solid var\(--c-border-strong\);/);
+  assert.match(css, /\.v3-close \.btn:disabled \{ opacity: \.55;/);
 });

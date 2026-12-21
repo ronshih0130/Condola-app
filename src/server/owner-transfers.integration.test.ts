@@ -292,10 +292,19 @@ test.describe("MGT-26 · month close", () => {
   test("MGT-26: B-124 written-off invoices are terminal and do not block closing", async () => {
     const f = await fixture();
     const invoice = await partialBill(f);
-    // Fixture only: write the bill off past the B-124 bill-stop guard, as b117-report-change.integration.test.ts does.
+    // Fixture: the B-124 stop command, its stop row with this txid, then the bill, in one transaction, which the
+    // real b124_invoice_stop_guard admits (the mgt169 pattern). No guard is bypassed.
     await db.query("BEGIN");
     try {
-      await db.query("SET LOCAL session_replication_role = replica");
+      const request = randomUUID(), actor = f.admin.userId;
+      const bill = (await db.query(`SELECT i.lease_id, date_trunc('month', coalesce(i.period_start, i.due_date))::date::text AS month,
+          i.currency::text AS currency, (SELECT coalesce(sum(l.amount_minor),0) FROM invoice_lines l WHERE l.invoice_id=i.id)::text AS amount
+        FROM invoices i WHERE i.org_id=$1 AND i.id=$2`, [f.org, invoice])).rows[0];
+      await db.query(`INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome)
+        VALUES($1,$2,$3,$4,$5::date,'written_off',$6,ARRAY[$7::uuid],'stopped')`, [f.org, actor, request, bill.lease_id, bill.month, "a".repeat(64), invoice]);
+      await db.query(`INSERT INTO app.b124_invoice_stops(org_id,lease_id,invoice_id,bill_month,actor_id,request_id,kind,reason,amount_minor,currency,tx_id)
+        VALUES($1,$2,$3,$4::date,$5,$6,'written_off','Synthetic: uncollectable',$7::bigint,$8,txid_current())`,
+        [f.org, bill.lease_id, invoice, bill.month, actor, request, bill.amount, bill.currency]);
       await db.query("UPDATE invoices SET status='written_off' WHERE org_id=$1 AND id=$2", [f.org,invoice]);
       await db.query("COMMIT");
     } catch (error) { await db.query("ROLLBACK"); throw error; }
