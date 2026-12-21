@@ -435,6 +435,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231220000_owner_payment_reminder_settle_once.sql", // OPR-AC5 settle a hold without a second stage update
     "20261231225000_pgcrypto_core_hash.sql", // pin-30 stop: core sha256/random in place of public.digest/gen_random_bytes
     "20261231230000_owner_payment_reminder_reported_due.sql", // Spec-Change: docs/owner-payment-reminders/story.md OPR-AC1_REPORT_TIME
+    "20261231231000_b042b_room_type_unspecified.sql", // B-042b: room_type unspecified (OQ-B042-08)
     "20261231232000_o_phone_current_owner.sql", // Spec-Change: docs/privacy/o-phone-current-owner.md
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
