@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/b3-month-close.test.ts

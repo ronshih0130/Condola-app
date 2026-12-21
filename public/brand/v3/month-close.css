@@ -1,0 +1,63 @@
+html[data-brand="v2"][data-brand-v3] .v3-close {
+  display: grid;
+  gap: 16px;
+  margin-block: 16px;
+  font-variant-numeric: tabular-nums;
+}
+html[data-brand="v2"][data-brand-v3] .v3-close header, html[data-brand="v2"][data-brand-v3] .v3-close li {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px;
+}
+html[data-brand="v2"][data-brand-v3] .v3-close header {
+  justify-content: space-between;
+  background: var(--c-tint-soft);
+  border-radius: var(--r-lg);
+  flex-wrap: wrap;
+}
+html[data-brand="v2"][data-brand-v3] .v3-close h1 { margin: 0; font-size: 1.375rem; }
+html[data-brand="v2"][data-brand-v3] .v3-close :is(h1, header p) { text-wrap: pretty; }
+html[data-brand="v2"][data-brand-v3] .v3-close p { margin: 4px 0 0; font-size: .9rem; line-height: 1.6; color: var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-close ul { list-style: none; padding: 0; margin: 0; }
+html[data-brand="v2"][data-brand-v3] .v3-close li + li { border-top: 1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .v3-close li div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-close svg { flex: none; color: var(--c-warning); }
+html[data-brand="v2"][data-brand-v3] .v3-close [data-passed="true"] svg { color: var(--c-success); }
+html[data-brand="v2"][data-brand-v3] .v3-close .btn {
+  border: 1.5px solid var(--c-border-strong);
+  border-radius: var(--r-btn);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  white-space: nowrap;
+  line-height: 1.2;
+  padding: 10px 16px;
+  min-height: 44px;
+  color: var(--c-primary);
+  background: transparent;
+  text-decoration: none;
+}
+html[data-brand="v2"][data-brand-v3] .v3-close .close-status { flex: none; font-size: .9rem; color: var(--c-text-2); white-space: nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-close .btn.pri { background: var(--c-primary); border-color: var(--c-primary); color: var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-close .btn:disabled { opacity: .55; cursor: default; }
+/* The optional close note (saved with the close): label above, full-width input; the kit's field look, page-local. */
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note { display: grid; gap: 6px; }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note label { font-size: .9rem; font-weight: 600; color: var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note label span { font-weight: 400; }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note input {
+  display: block; box-sizing: border-box; width: 100%; min-height: 44px; margin: 0; padding: 0 12px;
+  border: 1.5px solid var(--c-border-strong); border-radius: var(--r-md); background: var(--c-surface); color: var(--c-text);
+  font: inherit; font-size: max(16px, 1rem);
+}
+html[data-brand="v2"][data-brand-v3] .v3-close .close-note input:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
+@media (max-width: 600px) {
+  html[data-brand="v2"][data-brand-v3] .v3-close li { padding: 16px 12px; gap: 10px; }
+  html[data-brand="v2"][data-brand-v3] .v3-close header .btn { width: 100%; }
+}
+/* Title-row month switch: the /m/payments control (money.css .v3-money-title / .v3-money-month), page-local. */
+html[data-brand="v2"][data-brand-v3] .v3-close-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-block-end: 16px; font-weight: 700; }
+html[data-brand="v2"][data-brand-v3] .v3-close-month { display: flex; align-items: center; gap: 8px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-close-month a, .v3-close-month-gap) { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+html[data-brand="v2"][data-brand-v3] .v3-close-month a { border: 1px solid var(--c-border-strong); border-radius: var(--r-btn); color: var(--c-primary); text-decoration: none; }
