@@ -11,6 +11,7 @@ import { LineError } from "./login-token";
 import { dispatchLinePush, expireLinePushes, type LinePushAuthorize } from "./quota";
 import type { LineMessage, LineTransport } from "./transport";
 import { vendorScopeOn } from "./vendor-scope";
+import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim } from "./first-release-events";
 
 export type DispatchKind = "assigned" | "rescheduled" | "cancelled";
 /** Server-only resolution of the raw LINE destination for a trusted link (identities keep only a keyed hash).
@@ -124,6 +125,8 @@ const closeStaleSql = "SELECT app.b039_dispatch_close_stale($1,$2) AS state";
 export async function runVendorDispatchPushes(orgId: string, deps: {
   transport: Pick<LineTransport, "push">; origin: string; resolveRecipient: DispatchRecipientResolver;
   env?: LineEnv; limit?: number; timeoutMs?: number;
+  /** B-137 (runLinePushes only): no resolvable recipient backs the event off without the dispatcher or a fallback row. */
+  skipWithoutRecipient?: boolean;
 }): Promise<DispatchResult[]> {
   const env = deps.env ?? process.env;
   if (!readLineConfig(env).platformEnabled) return [];
@@ -141,6 +144,10 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
     const result = (status: string, reason?: string) => results.push({ notificationId: e.notification_id, kind: e.kind, status, ...(reason ? { reason } : {}) });
     let authorizeThrew = false;
     try {
+      if (!isFirstReleaseLineEvent(`dispatch_${e.kind}`, "vendor")) {
+        await svc(null, c => suppressFirstReleaseLineClaim(c, orgId, e.claim_id, e.notification_id));
+        result("suppressed", FIRST_RELEASE_LINE_DENIED); continue;
+      }
       const target = await svc(null, async c => {
         const channel = (await c.query<{ id: string | null }>("SELECT app.b033_selected_channel($1) AS id", [orgId])).rows[0]?.id ?? null;
         const dependency = (await c.query<{ status: DependencyStatus }>(`SELECT d.status FROM app.b039_dispatch_events e
@@ -184,6 +191,10 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
         result(outcome, await closedReason(e)); continue;
       }
       const recipient = target.link ? await deps.resolveRecipient({ orgId, channelId: target.channel, linkId: target.link }).catch(() => null) : null;
+      if (!recipient?.to && deps.skipWithoutRecipient) {
+        await svc(null, c => c.query("SELECT app.b039_dispatch_backoff($1,$2)", [e.notification_id, e.claim_id]));
+        result("no_recipient"); continue;
+      }
       const link = target.secret ? target.entry?.mode === "unified"
         ? target.entry.liffId ? buildLiffUrl({ liffId: target.entry.liffId, orgId, portal: "vendor", next: `/v/${target.secret}` }) : null
         : vendorJobUrl(deps.origin, target.secret) : null;
@@ -192,6 +203,7 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
         to: recipient?.to ?? "", identityPepper: recipient?.identityPepper ?? "",
         messages: vendorDispatchMessages(copyKind, e.locale, link),
       }, deps.transport, env, { timeoutMs: deps.timeoutMs, authorize });
+      if (outcome.status === "suppressed") { result("suppressed", FIRST_RELEASE_LINE_DENIED); continue; }
       if (outcome.status === "unknown" || outcome.status === "busy") {
         // Never re-poll a non-terminal claim without backoff; the same claim/retry key/reservation is reused when due.
         // When authority could not be established there was no LINE call and no Email.

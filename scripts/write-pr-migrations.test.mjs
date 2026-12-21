@@ -27,11 +27,19 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.deepEqual([...recorded].sort(), [...expected].sort());
     assert.match(manifest, /^\| 20261231100000_calc_s1_statement_offsets\.sql \| A \| no \|/m);
     assert.match(manifest, /^\| 20261231110000_calc_s1_payment_allocations_invoice_idx\.sql \| A \| yes \|/m);
+    assert.match(manifest, /^\| 20261231212000_applicant_retention_purge\.sql \| A \| no \|.*Ron migration GO/m);
     const copied = readdirSync(out).filter((name) => name.endsWith(".sql"));
     assert.deepEqual([...copied].sort(), [...expected].sort());
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {
       assert.match(manifest, new RegExp(`\\| ${file.replaceAll(".", "\\.")} \\| A \\| no \\|`));
     }
+    // F14 / RULES.md rule 12: privileged functions and EXECUTE changes need Ron GO.
+    const f14 = manifest.split("\n").find(line => line.startsWith("| 20261231213000_f14_line_event_allowlist.sql |"));
+    assert.ok(f14);
+    assert.match(f14, /\| A \| no \|/);
+    assert.match(f14, /f14_suppress_line_claim/);
+    assert.match(f14, /f14_email_fallback_scope/);
+    assert.match(f14, /Ron migration GO/);
     // MGT-131-AC9 / TEN-57-AC8: new grants and constraints are not add-only.
     const r34 = manifest.split("\n").find(line => line.startsWith("| 20261127190000_mgt131_handover_schedule.sql |"));
     assert.ok(r34);
@@ -138,4 +146,9 @@ test("historical migration changes examine additions and deletions before classi
 test("B-005 S4a admission gate and privileges are not add-only",()=>{
   const source=readFileSync("scripts/write-pr-migrations.mjs","utf8");
   assert.match(source,/"supabase\/migrations\/20261127180000_b005_s4a_signup.sql": \{\s+addOnly: false/);
+});
+
+test("APPLICANT retention migration requires Ron's migration GO", () => {
+  const source = readFileSync("scripts/write-pr-migrations.mjs", "utf8");
+  assert.match(source, /"supabase\/migrations\/20261231212000_applicant_retention_purge.sql": \{\s+addOnly: false,\s+reason: "[^"]*Ron migration GO/);
 });

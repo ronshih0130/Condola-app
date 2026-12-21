@@ -21,11 +21,11 @@ for (const channel of ["email", "line"] satisfies DeliveryChannel[]) {
 test("delivery labels distinguish local capture and provider acceptance without claiming delivery", () => {
   assert.deepEqual(centerCopy("en").delivery, {
     queued: "Queued", claimed: "Preparing", captured: "Recorded locally (not sent)",
-    accepted: "Accepted by provider (not confirmed delivered)", failed: "Failed", unknown: "Result unconfirmed (not retried automatically)",
+    accepted: "Accepted by provider (not confirmed delivered)", failed: "Failed", skipped: "Skipped", unknown: "Result unconfirmed (not retried automatically)",
   });
   assert.deepEqual(centerCopy("zh-TW").delivery, {
     queued: "排隊中", claimed: "準備中", captured: "已在本機記錄（未發送）",
-    accepted: "服務商已受理（不代表已送達）", failed: "失敗", unknown: "結果未確認（不會自動重試）",
+    accepted: "服務商已受理（不代表已送達）", failed: "失敗", skipped: "略過", unknown: "結果未確認（不會自動重試）",
   });
 });
 

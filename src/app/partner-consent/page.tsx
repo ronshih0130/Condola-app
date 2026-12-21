@@ -23,6 +23,7 @@ export default async function PartnerConsentPage({
       locale={session.locale}
       documents={state.admin ? state.documents : []}
       admin={state.admin}
+      name={session.name}
       action={actionAcceptReconsent}
       logout={actionSignOut}
       error={params.error}

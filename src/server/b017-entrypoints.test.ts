@@ -76,10 +76,11 @@ function inspect(fn:ts.Node, expected?:string|null, resolve:(call:ts.CallExpress
         for(const arg of n.arguments) if(ts.isArrowFunction(arg)||ts.isFunctionExpression(arg))visit(arg.body,s);
         return;
       }
-      const dbCall=(target && /\/db\.ts$/.test(target.getSourceFile().fileName) && ['tx','svc','withClient','svcOn','query','many','one','maybe','withDeferredClient'].includes(name)) || /\.query$/.test(name);
+      const dbCall=(target && /\/db\.ts$/.test(target.getSourceFile().fileName) && ['tx','svc','withClient','svcOn','query','many','one','maybe','withDeferredClient'].includes(name)) || id==='src/server/rls-drizzle.ts#withRls' || /\.query$/.test(name);
       if(dbCall) {
         s.db=true;
-        if(!s.keys.size || (expected!==undefined && !s.keys.has(String(expected))))s.violations.push(`${name}@${n.getSourceFile().fileName}:${n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line+1}`);
+        const rlsKey=id==='src/server/rls-drizzle.ts#withRls'&&n.arguments[1]&&ts.isStringLiteral(n.arguments[1])?n.arguments[1].text:undefined;
+        if(!s.keys.size || (expected!==undefined && !s.keys.has(String(expected))) || (rlsKey!==undefined && !s.keys.has(rlsKey)))s.violations.push(`${name}@${n.getSourceFile().fileName}:${n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line+1}`);
         return;
       }
       const traversable=!!target&&((ts.isFunctionDeclaration(target)&&!!target.body)||(ts.isVariableDeclaration(target)&&!!target.initializer&&(ts.isArrowFunction(target.initializer)||ts.isFunctionExpression(target.initializer))));
@@ -226,6 +227,7 @@ test('B017 every server module, TS/TSX route, page, layout and inline server act
       if(!inline && !(exported && (isEntry || ((file.startsWith('src/server/') || file.startsWith('src/components/')) && session))))continue;
       if(file==='src/server/b017-custom-role-governance.ts')continue; // guard implementation; integration tested
       const id=idOf(fn),[f,name]=id.split('#');
+      if(id==='src/server/rls-drizzle.ts#withRls')continue; // DB primitive; callers are checked as dbCall
       if(separateBoundary(f,name,fn))continue;
       const result=inspect(fn);
       if(result.violations.length)failures.push(`${id}: ${result.violations.slice(0,3).join(', ')}`);
@@ -385,6 +387,38 @@ test('R4 inventory rejects late, conditional, wrong/null, indirect and callback-
   ])assert.ok(fixture(body).violations.length,body);
   assert.ok(fixture(`await guardEffectiveSession(s,'props.view'); await helper();`,null).violations.length);
   assert.equal(fixture(`await guardEffectiveSession(s,null); await helper();`,null).violations.length,0);
+});
+
+test('R4 inventory treats withRls as a DB call requiring a caller guard',()=>{
+  function fixture(body:string,expected:string|undefined='props.view') {
+    const source=ts.createSourceFile('src/app/example/page.tsx',`export async function Page(){${body}}`,ts.ScriptTarget.Latest,true);
+    const resolve=(call:ts.CallExpression)=>{
+      const name=call.expression.getText();
+      if(name==='guardEffectiveSession'||name==='requireEffectivePerm')
+        return program.getSourceFile('src/server/b017-custom-role-governance.ts')!.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);
+      if(name==='withRls'||name==='readWithRls')
+        return program.getSourceFile('src/server/rls-drizzle.ts')!.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='withRls');
+    };
+    return inspect(source.statements[0],expected,resolve);
+  }
+  const read=`await withRls(s,'props.view',async tx=>tx.select());`;
+  for(const body of [read,`await guardEffectiveSession(s,'settings.edit'); ${read}`,
+    `await withRls(s,'props.view',async tx=>{await guardEffectiveSession(s,'props.view'); return tx.select();});`]) {
+    const result=fixture(body);
+    assert.equal(result.db,true);
+    assert.match(result.violations[0]??'',/^withRls@/,body);
+  }
+  const alias=fixture(`await readWithRls(s,'props.view',async tx=>tx.select());`);
+  assert.equal(alias.db,true);
+  assert.match(alias.violations[0]??'',/^readWithRls@/);
+  // Without an expected route key, withRls's own literal key must still be the guarded one.
+  assert.match(fixture(`await guardEffectiveSession(s,'settings.edit'); ${read}`,undefined).violations[0]??'',/^withRls@/);
+  assert.deepEqual(fixture(`await guardEffectiveSession(s,'props.view'); ${read}`,undefined).violations,[]);
+  for(const guard of [`await guardEffectiveSession(s,'props.view');`,`await requireEffectivePerm(client,s,'props.view');`]) {
+    const result=fixture(`${guard} ${read}`);
+    assert.equal(result.db,true);
+    assert.deepEqual(result.violations,[]);
+  }
 });
 
 test('Lauren 2c withPageFlagGate pages: the inline flag predicate and page body are scanned; every other shape is reported',()=>{

@@ -76,7 +76,7 @@ function validateWorkerScript(root, discovered) {
   const command = scripts?.['test:worker'];
   const args = typeof command === 'string' ? command.trim().split(/[ \t]+/) : [];
   const file = args.pop();
-  if (file !== workerCiFile || !/^tsx --test(?: --test-timeout=\d+)?$/.test(args.join(' '))) {
+  if (file !== workerCiFile || !/^tsx --test(?: --test-timeout=\d+)?(?: --test-force-exit)?$/.test(args.join(' '))) {
     throw new Error(`test:worker must run only ${workerCiFile}`);
   }
   if (!discovered.has(file)) throw new Error(`Missing test file: ${file} (in test:worker)`);

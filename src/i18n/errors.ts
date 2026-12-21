@@ -88,6 +88,7 @@ export const ERRORS: Record<string, string> = {
   "errors.idPhoto": "i_idv_bad_photo",
   "errors.idPhotoType": "i_id_photo_type",
   "errors.idLocked": "i_idv_locked",
+  "errors.idNoticeStale": "i_generic",
   "errors.idRetention": "i_idv_retention",
   "errors.idDocRequired": "idv_sign_wait",
   "errors.portalMismatch": "i_portal_link_mismatch",

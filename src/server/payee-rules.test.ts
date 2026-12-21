@@ -58,6 +58,18 @@ test("payment instructions show full numbers or legacy suffix only", () => {
   assert.equal(payeeAccount(null, null), "");
 });
 
+test("F21 / TEN-06 keeps the reader's variable-length suffix and rejects malformed projections", () => {
+  for (const suffix of ["0", "03", "021", "0007", "00123"]) {
+    assert.equal(payeeAccount(null, suffix), "…" + suffix);
+    assert.deepEqual(tenantPayeeDisplay({ enabled: false, last5: suffix, account: null }),
+      { kind: "legacy", last5: suffix });
+  }
+  for (const invalid of ["123456", "12-34", " 32", "32 ", "ABC"]) {
+    assert.equal(payeeAccount(null, invalid), "");
+    assert.deepEqual(tenantPayeeDisplay({ enabled: false, last5: invalid, account: null }), { kind: "none" });
+  }
+});
+
 test("tenant payment page contains no sample account literal and retains disclaimer", () => {
   const source = readFileSync(new URL("../app/t/pay/page.tsx", import.meta.url), "utf8");
   assert.equal(source.includes("88921"), false);

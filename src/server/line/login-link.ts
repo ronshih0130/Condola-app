@@ -20,7 +20,9 @@ import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
-import { providerUserHash, type SecretResolver } from "./webhook";
+import type { SecretResolver } from "./webhook";
+import { providerUserHash } from "./identity-hash";
+import { rememberVerifiedRecipientOn } from "./recipient";
 import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
 
 export const randomProof = () => randomBytes(32).toString("base64url");
@@ -215,6 +217,19 @@ export async function admitFlow(handle: string, proof: BrowserProof) {
   await c.query("UPDATE app.b033_line_flows SET attempts=attempts+1 WHERE id=$1", [f.id]);
  });
 }
+// Request-local only: never persist a raw subject on a pending flow or expose it
+// through a returned flow object. Cross-request OAuth accept without a fresh
+// verified token deliberately waits for the next verified event.
+const verifiedSubjects = new WeakMap<LineFlow, { subject: string; providerId: string; identityPepper: string }>();
+export async function refreshVerifiedRecipientOn(c: Client, f: LineFlow) {
+ const verified = verifiedSubjects.get(f);
+ if (!verified) return;
+ verifiedSubjects.delete(f);
+ await rememberVerifiedRecipientOn(c, {
+  ...verified, orgId: f.org_id, channelId: f.line_channel_id, contactId: f.contact_id, persona: f.persona,
+ });
+}
+
 export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, resolve: SecretResolver, oauth = false) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
  const ch = await channelOn(c, f.org_id, f.persona);
@@ -226,6 +241,7 @@ export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, reso
  if (f.verified_hash && f.verified_hash !== hash) rejectLine(409, "identity_conflict");
  await c.query("UPDATE app.b033_line_flows SET verified_hash=$2,verified_at=now() WHERE id=$1", [f.id, hash]);
  f.verified_hash = hash;
+ verifiedSubjects.set(f, { subject: sub, providerId: ch.line_provider_id, identityPepper: secrets.identityPepper });
  return hash;
 }
 export async function credentialsOn(c: Client, userId: string, input: AuthInput, requirePassword = true, opts: { linkedLine?: boolean } = {}) {
@@ -403,8 +419,12 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
  return lineTransaction(async c => {
   const f = await flowOn(c, handle, proof, true);
   await verifyFlowOn(c, f, idToken, resolve);
-  if (f.kind !== "login") return { action: "account_required" as const };
+  if (f.kind !== "login") {
+   await refreshVerifiedRecipientOn(c, f);
+   return { action: "account_required" as const };
+  }
   const result = await sessionFromFlowOn(c, f, meta, auth);
+  await refreshVerifiedRecipientOn(c, f);
   // Unknown identity is a terminal login attempt. Binding always uses a new, user-bound flow.
   if ("action" in result) await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
   return result;
@@ -502,6 +522,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
 export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string, invitation: Invite | null,
  consentTextKey: string, meta: RequestMeta, sessionToken?: string, joinedWithoutCredentials = false) {
   const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey])).rows[0].id as string;
+  await refreshVerifiedRecipientOn(c, f);
   if (invitation) {
    await c.query("UPDATE invitations SET status='accepted',accepted_by=$2,accepted_at=now() WHERE id=$1", [invitation.id, userId]);
    await c.query("DELETE FROM portal_invite_secrets WHERE invitation_id=$1", [invitation.id]);
@@ -610,8 +631,12 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   const idToken = await exchange({ code: input.code, verifier: input.verifier, redirectUri: `${input.origin}/api/line/login/callback`,
    channelId: ch.login_channel_id, secretRef: ch.login_channel_secret_ref });
   await verifyFlowOn(c, f, idToken, resolve, true);
-  if (f.kind !== "login") return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode) };
+  if (f.kind !== "login") {
+   await refreshVerifiedRecipientOn(c, f);
+   return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode) };
+  }
   const result = await sessionFromFlowOn(c, f, meta, auth);
+  await refreshVerifiedRecipientOn(c, f);
   if ("action" in result) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }
   return result;
  });

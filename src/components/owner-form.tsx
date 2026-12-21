@@ -11,6 +11,7 @@ export function OwnerForm({
   phone,
   properties,
   selected,
+  notificationLabel,
 }: {
   t: T;
   action: (formData: FormData) => void;
@@ -20,6 +21,7 @@ export function OwnerForm({
   phone?: string;
   properties: { id: string; name: string }[];
   selected: string[];
+  notificationLabel?: string;
 }) {
   return (
     <form action={action}>
@@ -39,6 +41,7 @@ export function OwnerForm({
             <PhoneField name="phone" testId="owner-phone" callingCode="+886" defaultValue={phone ?? ""} />
           </div>
         </div>
+        {notificationLabel && <p className="small">{notificationLabel}</p>}
         <div className="fg">
           <div className="f">{t("i_assign_properties")}</div>
           {properties.length === 0 ? <p className="hint">{t("i_empty")}</p> : null}

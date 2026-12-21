@@ -185,7 +185,7 @@ export async function actionCreateFirm(formData: FormData) {
       partnerMeta: partnerRequestMeta(await headers()),
       consent: formData.get("consent") === "on",
     });
-    if (!created.ok) redirect(`/signup/firm?error=${created.error === "consent" ? "consent" : "required"}`);
+    if (!created.ok) redirect(`/signup/firm?error=${created.error}`);
     const jar = await cookies();
     const persisted = appCookieOptions({ httpOnly: false, maxAge: ENV_COOKIE_MAX_AGE });
     clearStoredEnvChoice(jar);

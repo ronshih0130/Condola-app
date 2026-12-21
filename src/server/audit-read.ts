@@ -185,6 +185,12 @@ const FIELD_KEYS: Record<string, string> = {
   notes: "i_audit_f_notes",
 };
 
+// Historical MGT-176 lines used the fixed-five rule and retained no proof of
+// original number length. F21 writes verified variable-length 「末碼」 lines.
+export function maskHistoricalPayeeChangeLine(reason: string) {
+  return reason.replace(/（末五碼 [0-9]* → [0-9]*）$/, "");
+}
+
 const SENSITIVE_COLUMN =
   /(hash|token|secret|password|phone|email|tax_id|storage|encrypt|passport|national|number_masked|number_hash|legal_name|bank_account|account_number|code_hash|einvoice_)/i;
 
@@ -442,7 +448,8 @@ export type AuditView = {
 export function presentAudit(row: RawAudit, hit: RecordHit | null): AuditView {
   const name = maskAuditText(row.actor_name || "").text;
   const changes = summarizeChanges(row.changed_cols);
-  const rawReason = row.reason || "";
+  const rawReason = row.event_type === "m176_payee_change" && row.table_name === "bank_accounts"
+    ? maskHistoricalPayeeChangeLine(row.reason ?? "") : row.reason || "";
   const redundant = rawReason === row.event_type || rawReason === row.action || (row.table_name === "auth_events" && rawReason === row.row_id);
   const maskedReason = maskAuditText(redundant ? "" : rawReason);
   const leftover = maskedReason.text.replace(/•/g, "").trim();

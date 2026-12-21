@@ -73,8 +73,12 @@ function fail(msg) {
 // ---------------------------------------------------------------------------
 // git helpers
 // ---------------------------------------------------------------------------
+// spawnSync's default 1 MiB buffer cut off a train landing PR's diff, so R2
+// failed with "git diff failed". Read up to 64 MiB; beyond that, fail closed.
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
 function git(gitArgs) {
-  return spawnSync('git', ['-C', REPO_ROOT, ...gitArgs], { encoding: 'utf8' });
+  return spawnSync('git', ['-C', REPO_ROOT, ...gitArgs], { encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER });
 }
 
 function refExists(ref) {
@@ -149,8 +153,14 @@ function getDiffFromGit(base, head) {
   // -U3: carry context lines so multiline assertion openers are visible even
   // when only an argument line is removed (see header note).
   let r = git(['diff', '--find-renames', '-U3', `${base}...${head}`, '--']);
+  if (r.error?.code === 'ENOBUFS') {
+    fail(`the diff ${base}...${head} is larger than ${GIT_MAX_BUFFER / 1024 / 1024} MiB, so R2 cannot read it; split the PR (R2 never runs on a partial diff)`);
+  }
   if (r.status === 0) return r.stdout;
   r = git(['diff', '--find-renames', '-U3', `${base}..${head}`, '--']);
+  if (r.error?.code === 'ENOBUFS') {
+    fail(`the diff ${base}..${head} is larger than ${GIT_MAX_BUFFER / 1024 / 1024} MiB, so R2 cannot read it; split the PR (R2 never runs on a partial diff)`);
+  }
   if (r.status === 0) return r.stdout;
   fail(`git diff failed for ${base}...${head} and ${base}..${head}: ${(r.stderr || '').trim()}`);
 }

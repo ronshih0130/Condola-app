@@ -13,10 +13,12 @@ import {
   type IdDocType,
   type IdSlot,
 } from "@/lib/idv";
+import type { IdNoticeAcceptance } from "@/lib/id-notice";
 import { NOTICE_LINK_LABEL, splitNoticeLink } from "@/lib/id-notice-display";
 import { idClientCompresses } from "@/lib/id-compress";
 import { ID_UPLOAD_ESTIMATE_SECONDS, idUploadShowsWaitNote } from "@/lib/id-upload-estimate";
 import { useLocale, useT } from "./locale";
+import { tenantAccountCopy } from "@/i18n/tenant-account";
 
 type Shot = { url: string; glare: boolean };
 
@@ -30,8 +32,10 @@ export function IdvFlow({
   demo,
   sent,
   notice,
+  noticeAcceptance,
   agreeLabel,
   noticeUrl,
+  noticeSha,
   compress,
 }: {
   leaseId: string;
@@ -43,8 +47,10 @@ export function IdvFlow({
   demo: boolean;
   sent: boolean;
   notice: string;
+  noticeAcceptance: IdNoticeAcceptance;
   agreeLabel: string;
   noticeUrl: string;
+  noticeSha: string;
   compress: boolean;
 }) {
   const t = useT();
@@ -83,10 +89,13 @@ export function IdvFlow({
 
   return (
     <Wizard
+      key={noticeAcceptance.noticeBinding}
+      noticeAcceptance={noticeAcceptance}
       leaseId={leaseId}
       notice={notice}
       agreeLabel={agreeLabel}
       noticeUrl={noticeUrl}
+      noticeSha={noticeSha}
       demo={demo}
       compress={compress}
       returned={status === "returned" ? returnReason : null}
@@ -98,8 +107,10 @@ export function IdvFlow({
 function Wizard({
   leaseId,
   notice,
+  noticeAcceptance,
   agreeLabel,
   noticeUrl,
+  noticeSha,
   demo,
   compress,
   returned,
@@ -107,8 +118,10 @@ function Wizard({
 }: {
   leaseId: string;
   notice: string;
+  noticeAcceptance: IdNoticeAcceptance;
   agreeLabel: string;
   noticeUrl: string;
+  noticeSha: string;
   demo: boolean;
   compress: boolean;
   returned: string | null;
@@ -193,8 +206,8 @@ function Wizard({
     }).catch(() => undefined);
   }
 
-  function keepShots() {
-    setSubmitError(t("i_id_submit_retry"));
+  function keepShots(message = t("i_id_submit_retry")) {
+    setSubmitError(message);
     busyRef.current = false;
     setSubmitting(false);
   }
@@ -206,6 +219,16 @@ function Wizard({
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const acknowledged = await fetch("/api/id-documents/finalize", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "acknowledge", leaseId, consent: agreed, noticeSha }),
+      });
+      if (!acknowledged.ok) {
+        const result = await acknowledged.json().catch(() => null);
+        keepShots(result?.error === "errors.idNoticeStale" ? tenantAccountCopy(locale).unavailable : undefined);
+        return;
+      }
       for (const slot of requiredSlots(docType)) {
         const shot = shots[slot]?.url;
         if (!shot) throw new Error("missing photo");
@@ -228,10 +251,14 @@ function Wizard({
       const finalized = await fetch("/api/id-documents/finalize", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ leaseId, docType, number, consent: agreed }),
+        body: JSON.stringify({ leaseId, docType, number, consent: agreed, ...noticeAcceptance }),
       });
       if (!finalized.ok) {
         await abandonUpload();
+        if (finalized.status === 409) {
+          window.location.assign("/t/id?error=errors.idNoticeStale");
+          return;
+        }
         keepShots();
         return;
       }
@@ -292,6 +319,10 @@ function Wizard({
       <input type="hidden" name="leaseId" value={leaseId} />
       <input type="hidden" name="docType" value={docType} />
       <input type="hidden" name="consent" value={agreed ? "on" : ""} />
+      <input type="hidden" name="noticeSha" value={noticeAcceptance.noticeSha} />
+      <input type="hidden" name="fullTextSha" value={noticeAcceptance.fullTextSha} />
+      <input type="hidden" name="uploadTextSha" value={noticeAcceptance.uploadTextSha} />
+      <input type="hidden" name="noticeBinding" value={noticeAcceptance.noticeBinding} />
       <input type="hidden" name="front" value={shots.front?.url ?? ""} />
       <input type="hidden" name="back" value={docType === "passport" ? "" : (shots.back?.url ?? "")} />
       <input type="hidden" name="selfie" value={shots.selfie?.url ?? ""} />

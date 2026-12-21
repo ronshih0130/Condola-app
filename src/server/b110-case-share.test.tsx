@@ -28,7 +28,7 @@ test("approved and P52 words are verbatim (ven-copy-link, share-expired, share-r
 });
 
 test("share view decode is all or nothing: any malformed item rejects the view", () => {
-  const ok = { state: "ok", company: "安居物業", title: "浴室天花板滴水", status: "closed", vendor: "王師傅水電", currency: "TWD",
+  const ok = { state: "ok", company: "安居物業", category: "plumbing", status: "closed", vendor: "王師傅水電", currency: "TWD",
     photos: [{ id: id(1), name: "a.jpg" }, { id: "x", name: "bad.jpg" }],
     documents: [{ id: id(2), kind: "completion_statement", docNo: "CMP-1", status: "voided", totalMinor: "5200" }, { id: id(3), kind: "invoice", docNo: "X", status: "issued", totalMinor: "1" }] };
   assert.equal(parseShareView(ok), null, "one malformed photo rejects the whole view");
@@ -36,20 +36,25 @@ test("share view decode is all or nothing: any malformed item rejects the view",
   const parsed = parseShareView({ ...ok, photos: [ok.photos[0]], documents: [ok.documents[0]] });
   assert.equal(parsed?.state, "ok");
   if (parsed?.state !== "ok") return;
+  assert.equal(parsed.category, "plumbing");
+  assert.ok(!Object.hasOwn(parsed, "title"));
+  assert.deepEqual(parseShareView({ ...parsed, title: "private title" }), parsed, "the decoder drops unexpected title text");
+  assert.equal(parseShareView({ ...parsed, category: undefined, title: "private title" }), null, "legacy title-only payload fails closed");
+  assert.equal(parseShareView({ ...parsed, category: "private-title" }), null, "only known category values are admitted");
   assert.deepEqual(parsed.photos, [{ id: id(1), name: "a.jpg" }]);
   assert.deepEqual(parsed.documents.map(d => d.id), [id(2)]);
   assert.deepEqual(parseShareView({ state: "expired", company: "安居物業", title: "leak" }), { state: "expired", company: "安居物業" });
-  for (const bad of [null, [], { state: "ok" }, { state: "weird", company: "x" }, { state: "ok", company: "x", title: 1, status: "closed", photos: [], documents: [] }]) {
+  for (const bad of [null, [], { state: "ok" }, { state: "weird", company: "x" }, { state: "ok", company: "x", category: 1, status: "closed", photos: [], documents: [] }]) {
     assert.equal(parseShareView(bad), null, JSON.stringify(bad));
   }
 });
 
 test("share page: nature marks and totals, voided last and struck with a hidden 已作廢, no PDF links, no buttons; gone states show only the text", () => {
-  const html = renderToStaticMarkup(<SharePage locale="zh-TW" token={"t".repeat(43)} view={{ state: "ok", company: "安居物業", title: "浴室天花板滴水",
+  const html = renderToStaticMarkup(<SharePage locale="zh-TW" token={"t".repeat(43)} view={{ state: "ok", company: "安居物業", category: "plumbing",
     status: "closed", vendor: "王師傅水電", currency: "TWD", photos: [{ id: id(1), name: "天花板_修好.jpg" }],
     documents: [{ id: id(2), kind: "receipt", docNo: "RCP-2026-019", status: "issued", totalMinor: "5200" },
       { id: id(3), kind: "receipt", docNo: "RCP-2026-018", status: "voided", totalMinor: "5200" }] }} />);
-  for (const text of ["租多啦", "安居物業分享的唯讀頁", "<h1>浴室天花板滴水</h1>", ">狀態<", ">已完成<", ">廠商<", "王師傅水電", "已准許的照片", "天花板_修好.jpg",
+  for (const text of ["租多啦", "安居物業分享的唯讀頁", "<h1>給排水</h1>", ">狀態<", ">已完成<", ">廠商<", "王師傅水電", "已准許的照片", "天花板_修好.jpg",
     ">文件<", "收據 RCP-2026-019", "<b>NT$5,200</b>", "<s><span class=\"v-share-sr\">已作廢 </span>NT$5,200</s>"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /\/documents\/|\.pdf/, "no public PDF links");
   assert.ok(html.indexOf("RCP-2026-019") < html.indexOf("RCP-2026-018"));
@@ -120,8 +125,11 @@ test("clipboard missing or refused: still a success, no server retry, the 連結
 });
 
 test("share page with no approved photos keeps the heading and says so", () => {
-  const html = renderToStaticMarkup(<SharePage locale="zh-TW" token={"t".repeat(43)} view={{ state: "ok", company: "安居物業", title: "浴室天花板滴水",
+  const html = renderToStaticMarkup(<SharePage locale="zh-TW" token={"t".repeat(43)} view={{ state: "ok", company: "安居物業", category: "plumbing",
     status: "closed", vendor: "王師傅水電", currency: "TWD", photos: [], documents: [] }} />);
   assert.ok(html.includes(">已准許的照片<") && html.includes(">本案沒有分享照片。<"));
   assert.doesNotMatch(html, /<img|v-share-tiles/);
+  const en = renderToStaticMarkup(<SharePage locale="en" token={"t".repeat(43)} view={{ state: "ok", company: "Fixture", category: "plumbing",
+    status: "closed", vendor: null, currency: "TWD", photos: [], documents: [] }} />);
+  assert.ok(en.includes("<h1>Plumbing</h1>"));
 });

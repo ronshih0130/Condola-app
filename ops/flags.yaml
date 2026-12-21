@@ -1,5 +1,23 @@
 # Scope: explicit new Mode B controls; older source registry reconciliation remains incomplete.
 flags:
+  APPLICANT_PURGE_ENABLED:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.APPLICANT_PURGE_ENABLED must be the JSON string on for explicit deletion; dry_run counts only; missing, malformed and off forbid deletion. Registry expiry is a review date."
+    org_override: "QR processing requires organizations.settings.qr_applicant_retention_enabled to be JSON boolean true (signed MOU instruction, audited admin-only setting); missing, malformed or false denies disposal."
+    activation: "F01 / Ron 2026-12-19; review service-only count preview before separate approval of deletion. No automatic schedule or activation."
+
+  owner_payment_reminders:
+    owner: Ron
+    expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_payment_reminders strict enabled, UUID allowlist, valid future expires_at; hard expiry; missing or malformed is OFF"
+    org_override: "owner_payment_reminders boolean true; missing or malformed is OFF"
+    activation: "OPR 3A schedule only; Ron exact-SHA GO required; delivery and scheduler separate"
+
   owner_proxy_confirm:
     owner: Ron
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
@@ -29,7 +47,7 @@ flags:
 
   cotenant_portal_invite:
     owner: Ron
-    expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "missing or malformed organizations.feature_flags.cotenant_portal_invite, or lookup error, is OFF"
@@ -38,7 +56,7 @@ flags:
 
   plt59_line_join:
     owner: Ron
-    expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.plt59_line_join strict enabled, allowed_org_ids, future ISO expires_at; seed has no expires_at and remains OFF even if enabled alone is flipped; missing or malformed expiry is OFF; existing LINE platform/tenant gates still apply"
@@ -47,7 +65,7 @@ flags:
 
   line_unified_entry:
     owner: Ron
-    expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "LINE_PLATFORM_ENABLED exactly true; strict platform_settings.line_unified_entry enabled, allowed_org_ids and future ISO expires_at; existing LINE platform and portal gates still apply"
@@ -56,7 +74,7 @@ flags:
 
   tenant_intent:
     owner: Ron
-    expires_at: "2026-12-26T23:59:59-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "MOVE_OUT_NOTICE_ENABLED exactly true; platform_settings.tenant_intent and platform_settings.move_out_notice strict enabled and selected-org allowlists"
@@ -65,7 +83,7 @@ flags:
 
   ESIGN_LINE_ENABLED:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "ESIGN_LINE_ENABLED, ESIGN_ENABLED and LINE_PLATFORM_ENABLED must all be true; platform_settings.esign_line_identity enabled plus org allowlist"
@@ -74,7 +92,7 @@ flags:
 
   esign_line_identity:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "ESIGN_LINE_ENABLED, ESIGN_ENABLED and LINE_PLATFORM_ENABLED must all be true; platform_settings.esign_line_identity enabled plus org allowlist"
@@ -92,7 +110,7 @@ flags:
 
   brand_v3:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "ineffective brand v2 disables v3; no environment variable can enable v3"
@@ -110,7 +128,7 @@ flags:
 
   ESIGN_V3_MAIL_ENABLED:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "ESIGN_V3_MAIL_ENABLED must be exactly true at entry and dispatch; no automatic expiry (date is review metadata)"
@@ -119,7 +137,7 @@ flags:
 
   ESIGN_ENABLED:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "existing ESIGN_ENABLED unset or not exactly true"
@@ -128,7 +146,7 @@ flags:
 
   IMPORT_ERROR_DETAILS_ENABLED:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "IMPORT_ERROR_DETAILS_ENABLED unset or not exactly true"
@@ -137,7 +155,7 @@ flags:
 
   payee_details:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.payee_details enabled must be boolean true and allowed_org_ids must include this organization"
@@ -146,7 +164,7 @@ flags:
 
   deposit_rule_hints:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.deposit_rule_hints enabled must be boolean true and allowed_org_ids must include this organization"
@@ -155,7 +173,7 @@ flags:
 
   TENANT_SIGNED_PDF_ENABLED:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "runtime TENANT_SIGNED_PDF_ENABLED absent or not exactly true"
@@ -164,7 +182,7 @@ flags:
 
   PAPER_LEASE_VERSIONS_ENABLED:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "runtime PAPER_LEASE_VERSIONS_ENABLED absent or not exactly true"
@@ -173,7 +191,7 @@ flags:
 
   onboarding_progress:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.onboarding_progress enabled must be boolean true and allowed_org_ids must include this organization"
@@ -182,7 +200,7 @@ flags:
 
   billing_previews:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.billing_previews enabled must be boolean true and allowed_org_ids must include this organization"
@@ -191,7 +209,7 @@ flags:
 
   monthly_rent_posting:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.monthly_rent_posting is seeded OFF by migration 20261106000000 ({enabled:false, allowed_org_ids:[]}); it requires strict boolean enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF"
@@ -200,7 +218,7 @@ flags:
 
   bank_matching:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.bank_matching enabled must be boolean true and allowed_org_ids must include this organization"
@@ -209,7 +227,7 @@ flags:
 
   MOVE_OUT_NOTICE_ENABLED:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "existing runtime MOVE_OUT_NOTICE_ENABLED absent or not exactly true"
@@ -218,7 +236,7 @@ flags:
 
   move_out_notice:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.move_out_notice enabled must be boolean true and allowed_org_ids must include this organization; also requires runtime MOVE_OUT_NOTICE_ENABLED exactly true"
@@ -227,7 +245,7 @@ flags:
 
   rent_reminders_v2:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.rent_reminders_v2 enabled must be boolean true and allowed_org_ids must include this organization"
@@ -236,7 +254,7 @@ flags:
 
   payment_results_v2:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.payment_results_v2 enabled must be boolean true and allowed_org_ids must include this organization"
@@ -245,7 +263,7 @@ flags:
 
   handover_records:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.handover_records enabled must be boolean true and allowed_org_ids must include this organization"
@@ -254,7 +272,7 @@ flags:
 
   lease_renewal:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.lease_renewal requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -263,7 +281,7 @@ flags:
 
   notification_center_v2:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.notification_center_v2 enabled must be boolean true and allowed_org_ids must include this organization"
@@ -272,7 +290,7 @@ flags:
 
   tenant_directory_edit:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_directory_edit enabled must be boolean true and allowed_org_ids must include this organization"
@@ -281,7 +299,7 @@ flags:
 
   repair_approvals:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.repair_approvals enabled must be boolean true and allowed_org_ids must include this organization"
@@ -290,7 +308,7 @@ flags:
 
   INVITE_RESEND_RESULTS:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.INVITE_RESEND_RESULTS requires strict boolean enabled and an explicit allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -299,7 +317,7 @@ flags:
 
   tenant_thread_create:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_thread_create requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -308,7 +326,7 @@ flags:
 
   tenant_account_settings:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_account_settings requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -317,7 +335,7 @@ flags:
 
   owner_receipt_title:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.owner_receipt_title requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -326,7 +344,7 @@ flags:
 
   id_sign_gate_v2:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.id_sign_gate_v2 requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -335,7 +353,7 @@ flags:
 
   owner_report_replies:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.owner_report_replies requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -344,7 +362,7 @@ flags:
 
   owner_net_ledger:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.owner_net_ledger requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -353,7 +371,7 @@ flags:
 
   monthly_report_delivery:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.monthly_report_delivery requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -362,7 +380,7 @@ flags:
 
   shared_meter:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.shared_meter enabled must be boolean true and allowed_org_ids must include this organization; missing or malformed is OFF"
@@ -371,7 +389,7 @@ flags:
 
   owner_home_v1:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.owner_home_v1 requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261130120000_b062_owner_home_v1_flag.sql)"
@@ -380,7 +398,7 @@ flags:
 
   owner_rules:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.owner_rules enabled must be boolean true and allowed_org_ids must include this organization; missing or malformed is OFF"
@@ -389,7 +407,7 @@ flags:
 
   deposit_settlement:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.deposit_settlement requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -398,7 +416,7 @@ flags:
 
   owner_transfers:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.owner_transfers requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -407,7 +425,7 @@ flags:
 
   record_archive:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.record_archive requires boolean true enabled and a valid allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -416,7 +434,7 @@ flags:
 
   company_profile_edit:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.company_profile_edit enabled must be boolean true and allowed_org_ids must include this organization"
@@ -425,7 +443,7 @@ flags:
 
   tenant_payment_history:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_payment_history requires strict boolean enabled and a valid allowed_org_ids array containing the selected organization; absent or malformed is OFF"
@@ -434,7 +452,7 @@ flags:
 
   partner_pricing_hide:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.partner_pricing_hide requires strict boolean enabled and a valid allowed_org_ids array containing the selected organization; absent or malformed is OFF"
@@ -443,7 +461,7 @@ flags:
 
   partner_unit_override:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.partner_unit_override requires strict boolean enabled and a valid allowed_org_ids array containing the selected organization; absent or malformed is OFF"
@@ -452,7 +470,7 @@ flags:
 
   partner_consent_gate:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "PARTNER_CONSENT_GATE: platform_settings.partner_consent_gate requires strict boolean enabled and valid allowed_org_ids containing the canonical live company; missing or malformed is OFF"
@@ -461,7 +479,7 @@ flags:
 
   vendor_estimates:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_estimates enabled must be boolean true and allowed_org_ids must contain the organization; missing/malformed is OFF"
@@ -470,7 +488,7 @@ flags:
 
   vendor_account:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_account requires boolean true enabled and allowed_org_ids array containing the organization; absent/malformed is OFF"
@@ -479,7 +497,7 @@ flags:
 
   notification_delivery_v2:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.notification_delivery_v2 requires strict boolean enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -488,7 +506,7 @@ flags:
 
   line_platform:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_platform requires strict boolean enabled and allowed_org_ids array containing the organization; missing/malformed is OFF"
@@ -497,16 +515,16 @@ flags:
 
   line_push:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_push requires strict boolean enabled and allowed_org_ids array containing the organization; missing/malformed is OFF"
     org_override: "organizations.feature_flags.line_push must be strict boolean true"
-    activation: "Local captured transport only. LINE_PUSH_QUOTA_GUARD default ON; missing, disabled or malformed guard blocks push and claims Email fallback. No hosted activation."
+    activation: "Local captured transport only. LINE_PUSH_QUOTA_GUARD default ON; missing, disabled or malformed guard blocks push and claims Email fallback. B-137 scheduled runner and live transport additionally require B137_LINE_PUSH_ENABLED exactly true (default false, same owner and expiry as line_push); separate RD-08 activation required."
 
   line_rent_push:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_rent_push requires strict boolean enabled and allowed_org_ids array containing the organization; line_platform, line_push and notification_delivery_v2 also required; missing/malformed is OFF"
@@ -515,7 +533,7 @@ flags:
 
   line_tenant_portal:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.line_tenant_portal requires enabled=true and organization allowlist; LINE_PLATFORM_ENABLED and line_platform also required; absent or malformed is OFF"
@@ -524,7 +542,7 @@ flags:
 
   line_vendor_portal:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.line_vendor_portal requires enabled=true and organization allowlist; LINE_PLATFORM_ENABLED and line_platform also required; absent or malformed is OFF"
@@ -533,7 +551,7 @@ flags:
 
   line_owner_portal:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.line_owner_portal requires enabled=true and organization allowlist; LINE_PLATFORM_ENABLED and line_platform also required; absent or malformed is OFF"
@@ -542,7 +560,7 @@ flags:
 
   line_dispatch_push:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.line_dispatch_push requires strict boolean enabled and allowed_org_ids array containing the organization; LINE_PLATFORM_ENABLED, line_platform, line_push, notification_delivery_v2 and line_vendor_portal also required; absent or malformed is OFF"
@@ -551,7 +569,7 @@ flags:
 
   line_repair_push:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_repair_push requires strict boolean enabled and allowed_org_ids array containing the organization; line_platform, line_push and notification_delivery_v2 must also be ON; missing/malformed is OFF"
@@ -560,7 +578,7 @@ flags:
 
   vendor_documents:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_documents requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -569,7 +587,7 @@ flags:
 
   usage_events:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.usage_events requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -578,7 +596,7 @@ flags:
 
   usage_subscriptions:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.usage_subscriptions requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -587,7 +605,7 @@ flags:
 
   custom_roles:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "CUSTOM_ROLES_ORG_ALLOWLIST absent/malformed/without selected org disables runtime admission without SQL; admitted orgs additionally require platform_settings.custom_roles.enabled strict boolean true and valid allowed_org_ids containing selected org"
@@ -596,7 +614,7 @@ flags:
 
   notification_events_v2:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.notification_events_v2 requires strict boolean enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
@@ -606,7 +624,7 @@ flags:
 
   upload_recovery:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.upload_recovery requires strict boolean enabled and a valid allowed_org_ids array containing the selected organization; absent or malformed is OFF"
@@ -614,7 +632,7 @@ flags:
     activation: "local synthetic tests only (repair ticket photos, mocked storage); staging not activated"
   unit_line_invite:
     owner: PE
-    expires_at: "2026-12-10T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.unit_line_invite enabled must be boolean true and allowed_org_ids must include this organization"
@@ -622,7 +640,7 @@ flags:
     activation: "OFF by default everywhere; hosted activation permitted ONLY for Ron's 4 allowlisted internal orgs (290b776d, c55c4cd7, abe00ada, f833d997); requires per-flag QA Class B verdict + CEO GO + T+0/T+15 checks; LINE bind only, in-app notice only, 0 outbound (no email/LINE/SMS); no other org, design partner or GA; rollback = platform_settings/org override to OFF; per CEO 2026-11-10 09:02 PT"
   vendor_link:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_link enabled must be boolean true and allowed_org_ids must include this organization"
@@ -631,7 +649,7 @@ flags:
 
   pricing_interim:
     owner: PE
-    expires_at: "2026-12-10T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.pricing_interim enabled must be boolean true and allowed_org_ids must include this organization; missing or malformed is OFF"
@@ -640,7 +658,7 @@ flags:
 
   pricing_trial:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.pricing_trial enabled must be boolean true and allowed_org_ids must include this organization; missing or malformed is OFF"
@@ -649,7 +667,7 @@ flags:
 
   today_home:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.today_home enabled must be boolean true and allowed_org_ids must be an all-string array including this organization; missing or malformed is OFF"
@@ -658,7 +676,7 @@ flags:
 
   today_dash:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.today_dash enabled must be boolean true and allowed_org_ids must be an all-string array including this organization; missing or malformed is OFF"
@@ -667,7 +685,7 @@ flags:
 
   vendor_line_match:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_line_match requires boolean true enabled and an allowed_org_ids array containing the organization; absent or malformed is OFF"
@@ -676,7 +694,7 @@ flags:
 
   vendor_workbench:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "no platform seed or allowlist of its own; OFF unless every org-level gate below holds; effective brand_v3 off or the B-026 vendor_account gate off also turns it OFF"
@@ -685,7 +703,7 @@ flags:
 
   vendor_job_v3:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_job_v3 requires boolean true enabled and an allowed_org_ids array containing the organization; absent or malformed is OFF"
@@ -694,7 +712,7 @@ flags:
 
   vendor_proxy_acceptance:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_proxy_acceptance requires boolean true enabled and an allowed_org_ids array containing the organization; absent or malformed is OFF"
@@ -703,7 +721,7 @@ flags:
 
   vendor_docs_v3:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_docs_v3 requires boolean true enabled and an allowed_org_ids array containing the organization; absent or malformed is OFF (no row is seeded)"
@@ -712,7 +730,7 @@ flags:
 
   vendor_activation:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.vendor_activation requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261116220000_b065_vendor_activation.sql)"
@@ -721,7 +739,7 @@ flags:
 
   record_history:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.record_history requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (no row is seeded)"
@@ -730,7 +748,7 @@ flags:
 
   tenant_overview:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_overview requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (no row is seeded)"
@@ -739,7 +757,7 @@ flags:
 
   tenant_payment_screenshots:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings enabled true and allowed_org_ids; missing or malformed is OFF; no row seeded"
@@ -748,7 +766,7 @@ flags:
 
   tenant_report_edit:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_report_edit requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (no row is seeded)"
@@ -757,7 +775,7 @@ flags:
 
   maint_unit_assign:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.maint_unit_assign requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261118100000_b059_maint_unit_assign.sql)"
@@ -766,7 +784,7 @@ flags:
 
   tenant_visit:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_visit requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261121150000_b088_ten_visit.sql)"
@@ -775,7 +793,7 @@ flags:
 
   tenant_mobile_required:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.tenant_mobile_required enabled must be boolean true and allowed_org_ids must be an array including this organization; missing row or malformed value is OFF (src/server/b3-tenants.ts TENANTS_ADMISSION_SQL, coalesce false)"
@@ -784,7 +802,7 @@ flags:
 
   today_dash_vacant:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "no platform_settings row; effective only while today_dash is ON for the organization (app.b042_flag_on), so today_dash OFF disables it"
@@ -793,7 +811,7 @@ flags:
 
   today_dash_msg_reply:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "no platform_settings row; read only together with tenant_thread_create (src/server/b3-today-kinds.ts TODAY_KIND_FLAGS.reply), whose OFF disables it"
@@ -811,7 +829,7 @@ flags:
 
   lease_end_invoices:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.lease_end_invoices requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261121210000_b124_s2_bill_stop.sql)"
@@ -820,7 +838,7 @@ flags:
 
   ai_import_grid:
     owner: PE
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "no platform_settings row (none is seeded); effective only while brand_v3 is ON for the organization, so brand_v3 OFF disables it; a failed lookup is OFF (src/server/b058-import-grid.ts importGridEnabledForOrg)"
@@ -829,7 +847,7 @@ flags:
 
   daily_ops_panel:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.daily_ops_panel enabled must be boolean true and allowed_org_ids an array containing the organization; no row is seeded, so a missing or malformed row is OFF (src/server/b057-daily-ops-flags.ts DAILY_OPS_FLAG_SQL); effective only with brand_v3"
@@ -838,7 +856,7 @@ flags:
 
   daily_ops_pay_confirm:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.daily_ops_pay_confirm enabled must be boolean true and allowed_org_ids an array containing the organization; no row is seeded, so a missing or malformed row is OFF (src/server/b057-daily-ops-flags.ts DAILY_OPS_FLAG_SQL); effective only with brand_v3"
@@ -847,7 +865,7 @@ flags:
 
   esign_bell:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "no platform_settings row; the bell itself stays behind notification_center_v2 (platform_settings enabled + allowed_org_ids), and esign_bell is effective only while both org brand flags are on (app.org_brand_v3_effective)"
@@ -856,7 +874,7 @@ flags:
 
   paper_contract_v3:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "Worker var PAPER_CONTRACT_V3_ENABLED must be exactly true (app); independent of ESIGN_ENABLED; the DB gateways additionally require both org brand flags (app.org_brand_v3_effective)"
@@ -865,7 +883,7 @@ flags:
 
   paper_stage_sweep:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.paper_stage_sweep absent, or enabled not JSON boolean true, or mode not dry_run/delete = OFF (app.b001s3b_paper_stage_sweep returns {disabled:true})"
@@ -874,7 +892,7 @@ flags:
 
   brand_v3_signup:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.brand_v3_signup.enabled must be JSON boolean true; missing/malformed/read error is OFF"
@@ -883,7 +901,7 @@ flags:
 
   handover_schedule:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.handover_schedule enabled boolean true and allowed_org_ids including the organization; handover_records parent must also admit"
@@ -943,3 +961,12 @@ flags:
     global_kill: "platform_settings.owner_renewal_v1 enabled must be boolean true and allowed_org_ids must include this organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
     org_override: "organizations.feature_flags.owner_renewal_v1 must be boolean true; owner_rules (same strict check) and brand_v3 must also be ON"
     activation: "B-094 RO-RENEW R1 / OWN-36-AC1…AC4: on the owner's 首頁, the renewal question only under the rule 「每次都問我」 for a lease ending within 60 days, recorded as the owner's intent (source 屋主 App); one-line notices for a signed renewal and a tenant's move-out notice. In-app only; no outbound; OFF; exact-SHA GO and QA required before any ON"
+
+  consent_retention:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.CONSENT_RETENTION_ENABLED must be the exact JSON string on for reduction at organization deletion and deletion after five years; missing or malformed is OFF; count-only is independent"
+    org_override: "none; service-role-only retention of detached company consent evidence"
+    activation: "F12 / Ron 2026-12-19: OFF; inspect count-only output, obtain separate activation approval, then invoke the retention gateway during a low-traffic window"
