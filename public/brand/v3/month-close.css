@@ -55,7 +55,7 @@ html[data-brand="v2"][data-brand-v3] .v3-close .close-note input:focus-visible {
   html[data-brand="v2"][data-brand-v3] .v3-close li { padding: 16px 12px; gap: 10px; }
   html[data-brand="v2"][data-brand-v3] .v3-close header .btn { width: 100%; }
 }
-/* Title-row month switch: the 收款 control (money.css .v3-money-title / .v3-money-month), page-local. */
+/* Title-row month switch: the /m/payments control (money.css .v3-money-title / .v3-money-month), page-local. */
 html[data-brand="v2"][data-brand-v3] .v3-close-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-block-end: 16px; font-weight: 700; }
 html[data-brand="v2"][data-brand-v3] .v3-close-month { display: flex; align-items: center; gap: 8px; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-close-month a, .v3-close-month-gap) { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }

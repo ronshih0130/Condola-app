@@ -82,7 +82,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   </form>;
 }
 
-/** Brand 3.0 title row: the same 「‹ {月} ›」 switch as 收款 (Design/CoS 12/21), replacing the native month input.
+/** Brand 3.0 title row: the same 「‹ {月} ›」 switch as /m/payments (Design/CoS 12/21), replacing the native month input.
  * An arrow shows only when that month exists: next is offered up to the current month (a typed later ?month= still
  * opens and reads 尚未開始); the hidden side keeps its 44px place so the label never shifts. */
 export function CloseMonthSwitch({ month, today, title, locale }: { month: string; today: string; title: string; locale: Locale }) {
