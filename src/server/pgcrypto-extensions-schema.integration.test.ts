@@ -29,9 +29,12 @@ test("test DB places extensions like hosted Supabase", async () => {
   assert.equal(placed.btree_gist, "public");
   assert.equal(placed.citext, "public");
   assert.equal((await db.query("SHOW server_encoding")).rows[0].server_encoding, "UTF8");
-  // The stub also sets the base database's search_path to include extensions,
-  // but CREATE DATABASE ... TEMPLATE does not copy per-database settings, so a
-  // clone cannot show it. Placement and the body guard below are the contract.
+  // Like Supabase's postgres role, the stub's role carries the search_path, so a
+  // template clone resolves unqualified pgcrypto calls (seed.ts uses crypt/gen_salt).
+  const path = String((await db.query("SHOW search_path")).rows[0].search_path);
+  assert.match(path, /(^|,\s*)extensions$/);
+  const hashed = (await db.query("SELECT crypt('fixture', gen_salt('bf')) AS h")).rows[0].h as string;
+  assert.match(hashed, /^\$2a\$/);
   const unqualified = await db.query("SELECT to_regprocedure('public.digest(text,text)') AS fn");
   assert.equal(unqualified.rows[0].fn, null);
 });
@@ -45,7 +48,15 @@ test("no function body calls an extension function through public", async () => 
     WHERE d.deptype='e' AND e.extnamespace<>'public'::regnamespace
     ORDER BY 1`)).rows.map(r => r.name as string);
   assert.ok(names.includes("digest") && names.includes("gen_random_bytes") && names.includes("uuid_generate_v4"));
-  const pattern = `public\\.(${names.map(n => n.replace(/[^a-z0-9_]/g, "")).join("|")})\\s*\\(`;
+  // Identifier boundary, optional quotes, whitespace around the dot, any case.
+  // Comments or strings that spell such a call also match: fail closed.
+  const pattern = `(^|[^a-z0-9_$."])"?public"?\\s*\\.\\s*"?(${names.map(n => n.replace(/[^a-z0-9_]/g, "")).join("|")})"?\\s*\\(`;
+  const spellings = (await db.query(`SELECT s, s ~* $1 AS hit FROM unnest($2::text[]) s`, [pattern, [
+    "x:=public.digest(t,'sha256')", "PUBLIC.DIGEST(t,'sha256')", "public.digest (t,'sha256')",
+    `"public"."digest"(t,'sha256')`, "public . gen_random_bytes(32)", "otherpublic.digest(t,'sha256')",
+    "sha256(convert_to(t,'UTF8'))", "extensions.digest(t,'sha256')",
+  ]])).rows.map(r => [r.s, r.hit]);
+  assert.deepEqual(spellings.map(([, hit]) => hit), [true, true, true, true, true, false, false, false]);
   const offenders = (await db.query(`SELECT p.oid::regprocedure::text AS fn
     FROM pg_catalog.pg_proc p
     WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d

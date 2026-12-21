@@ -8,16 +8,19 @@
 -- Supabase migration history.
 
 -- Extension placement mirrors hosted Supabase: pgcrypto and uuid-ossp live in
--- the `extensions` schema, btree_gist and citext in public, and new sessions get
--- search_path "$user", public, extensions. A schema-qualified public.digest()
--- therefore fails here exactly as it does on staging (pin 30, 2026-12-20).
+-- the `extensions` schema, btree_gist and citext in public. A schema-qualified
+-- public.digest() therefore fails here exactly as it does on staging (pin 30,
+-- 2026-12-20). Supabase sets search_path "$user", public, extensions on the
+-- postgres login role for all databases (pg_db_role_setting, read 2026-12-20),
+-- so unqualified crypt()/gen_salt() resolve there. Set it on the role that
+-- applies this stub the same way: a role setting, unlike a database setting,
+-- also holds in CREATE DATABASE ... TEMPLATE clones. Listing a schema that a
+-- database lacks is harmless, so other local databases are unaffected.
 CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS citext;
-DO $$ BEGIN
-  EXECUTE format('ALTER DATABASE %I SET search_path = "$user", public, extensions', current_database());
-END $$;
+ALTER ROLE CURRENT_USER SET search_path = "$user", public, extensions;
 SET search_path = "$user", public, extensions;
 
 CREATE SCHEMA IF NOT EXISTS auth;
