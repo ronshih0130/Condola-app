@@ -25,13 +25,15 @@ export type Mgt172Room = {
 export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string;
   /** MGT-179-AC1: R41 only, for admin/manager on a property with a 分房 戶. */ addRoom?: Mgt179AddRoom };
 
-export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Locale;groups?:Record<string,{id:string;label:string}>}) {
+export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:Mgt172Rooms;locale:Locale;groups?:Record<string,{id:string;label:string}>;
+  /** MGT-178-AC2: the room page shows its own row with no card heading. */ heading?:boolean;
+  /** MGT-178-AC8: the property page's row opens the room page. */ roomHref?:Record<string,string>}) {
   const c=mgt172Copy(locale), t=makeT(locale), m=moneyPageCopy(locale), p=propertyCopy(locale);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   return <div className="v3-property-card mgt172-rooms" data-testid="mgt172-room-rows">
-    {data.addRoom && mgt179OpenUnits(data.addRoom.units).length > 0 ? <div className="mgt179-card-head"><h2>{t("i_room")}</h2>
+    {heading && (data.addRoom && mgt179OpenUnits(data.addRoom.units).length > 0 ? <div className="mgt179-card-head"><h2>{t("i_room")}</h2>
       <Mgt179AddRoomEntry data={data.addRoom} locale={locale} onCreated={label => setToast({id: Date.now(), text: mgt179Copy.created.replace("{房間}", () => label)})}/>
-    </div> : <h2>{t("i_room")}</h2>}
+    </div> : <h2>{t("i_room")}</h2>)}
     <ToastRegion toast={toast} onDone={()=>setToast(null)} />
     {!data.rows.length && <EmptyState id="UNIT" locale={locale} compact />}
     {data.rows.length > 0 && <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
@@ -44,7 +46,7 @@ export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Loc
       const bill=row.rent?.status;
       const tone=bill==="paid"?"ok":bill==="reported"?"warn":bill==="overdue"?"danger":"info";
       return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id !== groups[data.rows[index-1]?.id]?.id && <p className="v3-property-group">{groups[row.id].label}</p>}<div className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>
-        <strong data-testid="mgt172-room-label">{row.label}</strong>
+        <strong data-testid="mgt172-room-label">{roomHref?.[row.id] ? <Link href={roomHref[row.id]} data-testid="mgt178-room-link">{row.label}</Link> : row.label}</strong>
         <div className="mgt172-room-state" data-testid="mgt172-room-status">
           <ManagerStatusTag status={canonical}>{status}</ManagerStatusTag>
         </div>

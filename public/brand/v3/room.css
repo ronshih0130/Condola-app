@@ -1,0 +1,28 @@
+/* MGT-178 room page (screens.md Round 49, room-1214 frames 1–5). Layout only; the header, menu, row and card reuse
+   property.css, and the dialog reuses invite-card.css. GS-04: a centred dialog on desktop, a bottom sheet on the phone. */
+html[data-brand="v2"][data-brand-v3] .mgt178-room { display:grid; gap:16px; }
+html[data-brand="v2"][data-brand-v3] .mgt178-crumb { margin:0; color:var(--c-text-2); font-size:.875rem; }
+html[data-brand="v2"][data-brand-v3] .mgt178-crumb a { display:inline-flex; align-items:center; min-height:44px; color:inherit; }
+html[data-brand="v2"][data-brand-v3] .mgt178-room .v3-property-address a { display:inline-flex; align-items:center; min-height:44px; text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] .mgt178-line1 { margin:0; grid-column:1/-1; }
+html[data-brand="v2"][data-brand-v3] .mgt178-room .mgt172-rooms { padding-top:8px; }
+html[data-brand="v2"][data-brand-v3] .mgt178-edit { margin-inline-start:auto; min-height:44px; padding:0 8px; border:0; background:transparent; color:var(--c-primary); font:inherit; font-weight:600; text-decoration:underline; text-underline-offset:.22em; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .mgt178-fact-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:40px; margin:0; }
+html[data-brand="v2"][data-brand-v3] .mgt178-fact-grid dd { white-space:pre-wrap; }
+html[data-brand="v2"][data-brand-v3] .mgt178-none { color:var(--c-text-3); }
+html[data-brand="v2"][data-brand-v3] .mgt178-dialog { width:min(560px,calc(100% - 32px)); }
+html[data-brand="v2"][data-brand-v3] .mgt178-fields { display:grid; gap:16px; margin:0 0 16px; padding:0; border:0; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .mgt178-affix { position:relative; }
+html[data-brand="v2"][data-brand-v3] .mgt178-affix[data-prefix] .v3k-input { padding-inline-start:3.2em; }
+html[data-brand="v2"][data-brand-v3] .mgt178-affix[data-suffix] .v3k-input { padding-inline-end:2.6em; }
+html[data-brand="v2"][data-brand-v3] .mgt178-affix::after { position:absolute; top:calc(1.5em + 22px); transform:translateY(-50%); color:var(--c-text-2); pointer-events:none; }
+html[data-brand="v2"][data-brand-v3] .mgt178-affix[data-prefix]::after { content:attr(data-prefix); inset-inline-start:12px; }
+html[data-brand="v2"][data-brand-v3] .mgt178-affix[data-suffix]::after { content:attr(data-suffix); inset-inline-end:12px; }
+html[data-brand="v2"][data-brand-v3] .mgt178-fix { margin:0 0 12px; color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .mgt178-failed { display:grid; gap:8px; justify-items:start; margin:0 0 12px; }
+html[data-brand="v2"][data-brand-v3] .mgt178-failed p { margin:0; color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .mgt178-actions { justify-content:flex-start; }
+@media (max-width:50em) {
+  html[data-brand="v2"][data-brand-v3] .mgt178-fact-grid { grid-template-columns:minmax(0,1fr); }
+  html[data-brand="v2"][data-brand-v3] .mgt178-dialog { width:100%; max-width:100%; margin:auto 0 0; border-radius:var(--r-lg) var(--r-lg) 0 0; max-height:90dvh; }
+}

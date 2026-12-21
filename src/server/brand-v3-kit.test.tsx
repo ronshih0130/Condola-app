@@ -30,7 +30,9 @@ const ADOPTERS = new Set(["src/components/v3/m/photo-repair/form.tsx", "public/b
   // B-042b 新增物件 (R2-UNIT-NEW) and its R41 landing toast.
   "src/components/v3/m/properties/new-page.tsx", "src/components/v3/m/properties/new-flow.tsx", "src/components/v3/m/properties/created-toast.tsx",
   // Spec-Change: MGT-179 物件頁「新增房間」 (room-1214 frame 6): its dialog links the kit stylesheet for its fields and buttons.
-  "src/components/v3/m/properties/room-new.tsx"]);
+  "src/components/v3/m/properties/room-new.tsx",
+  // MGT-178 room page (Round 49).
+  "src/components/v3/m/properties/room-host.tsx", "public/brand/v3/room.css"]);
 const requireHere = createRequire(import.meta.url);
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   ["node_modules", ".next"].includes(entry.name) ? [] : entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
