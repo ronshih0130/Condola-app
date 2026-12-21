@@ -69,7 +69,7 @@ async function ownership(
   return contactId;
 }
 
-// tx sets request.jwt.claim.sub for auth.uid() and SET LOCAL ROLE authenticated.
+// tx sets request.jwt.claim.sub for auth.uid() and switches to the authenticated role.
 // Read the invoker view directly so ownerHome's extra property filter cannot mask a scope regression.
 function read(userId: string, leaseId: string, orgId = ORG_ID) {
   return tx(userId, async client => {
