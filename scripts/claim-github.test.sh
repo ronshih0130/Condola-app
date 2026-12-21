@@ -110,7 +110,7 @@ EOF
   expect_bad_label renew
   expect_bad_label release
   expect_bad_label break fixture
-  for label in Rons-Mac a 123456789012345678901234567890123 mac_a 'mac a'; do
+  for label in Upper-Host a 123456789012345678901234567890123 mac_a 'mac a'; do
     export CLAIM_HOST_LABEL="$label"
     expect_bad_label acquire repo B FixtureOwner
   done
