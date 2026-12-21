@@ -477,7 +477,7 @@ test("F14 legacy Email scope returns the mapped persona and refuses ambiguous ou
   const attempt = await enqueueDelivery(ORG_ID, "line_notification", notification, `contact:${dual}`, "email");
   const token = randomBytes(32).toString("hex");
   await db.query(`UPDATE app.b028_delivery_attempts SET status='claimed',attempt=1,claim_expires_at=now()+interval '5 minutes',
-    claim_token_hash=encode(public.digest($2,'sha256'),'hex') WHERE id=$1`, [attempt, token]);
+    claim_token_hash=encode(sha256(convert_to($2::text,'UTF8')),'hex') WHERE id=$1`, [attempt, token]);
   const scope = () => svc(null, async c => {
     await c.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
     await bindFirstReleaseLinePolicy(c);
