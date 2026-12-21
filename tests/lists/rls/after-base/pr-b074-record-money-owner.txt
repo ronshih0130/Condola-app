@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b074-record-money-agreement.integration.test.ts

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231233000_b074_can_record_money.sql": {
+    addOnly: false,
+    reason: "B-074 / MGT-143-AC4 (CoS 12/21): one new STABLE SECURITY DEFINER boolean app.b074_can_record_money for the staff record-money list, bound to the caller through app.has_role. REVOKE from PUBLIC/anon and EXECUTE for authenticated/service_role change privileges on the new function only. No trigger, table, policy, existing function, existing grant, backfill or flag change.",
+  },
   "supabase/migrations/20261231232000_o_phone_current_owner.sql": {
     addOnly: false,
     reason: "O_PHONE_CURRENT_OWNER replaces app.owner_lease_tenants() to restrict owner lease and phone access to current ownership while preserving member access and grants.",
