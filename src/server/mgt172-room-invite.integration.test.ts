@@ -881,7 +881,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const old=(await query("SELECT value FROM platform_settings WHERE key='plt59_line_join'")).rows[0].value;
       const oldOrg=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
       try {
-        await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2027-01-01T07:59:59Z"}]);
+        await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2099-12-31T00:00:00Z"}]);
         await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true,"esign":false}'::jsonb WHERE id=$1`,[ORG_ID]);
         const i=await issue(space.id,c.id),join=await line({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"});
         assert.equal(await join.callback(await join.start()),200);
