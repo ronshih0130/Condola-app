@@ -56,8 +56,8 @@
     "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
-    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "1b9e6fb29a169dc48d1ec4851690390408d49552f3c0928eaec09afdfaa5171c"
+    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority",
+    "sha256": "67829befd2edfdfd60c512590325e4d16b3f71d80033d06baa159174d9266537"
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity",
@@ -244,8 +244,8 @@
     "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "dd1a0419db87ec673f1669a00601810d2091815e1c6a13a5acccd9eb159e3a1b"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step",
+    "sha256": "539b8beed47979ea261f2ddde6eaf743f21faebdb54edf7c71b69f5061982104"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
@@ -272,8 +272,8 @@
     "sha256": "ce7d495d3bd75b07b6b46682b0c4e34a4393e0a3e3ca227237b1c45bf623ebab"
   },
   "src/server/auth.ts#confirmMfa": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged",
-    "sha256": "34b50377791307ef846673d56194d5fd80e94217531b5e406ff025f058740b78"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged; re-reviewed 2026-12-22: the person's own wrong-code count is checked before the code, no new authority",
+    "sha256": "40e9f5b273d0cd1d0de3e03bd7eaa223e8e9617b4e340f80010539a7c7005624"
   },
   "src/server/auth.ts#disableMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
