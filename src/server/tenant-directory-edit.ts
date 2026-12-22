@@ -1,6 +1,8 @@
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
+import { ownerContactReplaced } from "../lib/owner-contact";
+import { lockOwnerInviteOn, withdrawOwnerInviteOn } from "./portal-invite";
 import { withClient } from './db';
 import { isUuid } from './repair-rules';
 import type { Session } from './types';
@@ -33,7 +35,24 @@ async function run(session:Session,contactId:string,requestId:string,mode:Mode,i
     await assertCustomAuthorityOn(client,session,"tenants.contact");
     const scope=[session.orgId,session.liveOrgId,session.environment,session.sessionId,contactId,requestId];
     if(mode==='edit') {
-     await client.query(`SELECT app.b015_edit_contact($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[...scope,intent!.expected,intent!.name,intent!.email,intent!.phone]);
+     // MGT-160-AC10: B-015 can edit a contact shared with an owner. Its
+     // authorized view pins the preimage and checks the directory flags.
+     const before = (await client.query<{view: DirectoryEditView}>(
+       "SELECT app.b015_edit_view($1,$2,$3,$4,$5) AS view", scope.slice(0,5))).rows[0].view;
+     const { result } = (await client.query<{result: DirectoryEditResult}>(
+       "SELECT app.b015_edit_contact($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS result",
+       [...scope,intent!.expected,intent!.name,intent!.email,intent!.phone])).rows[0];
+     if (before.state === "enabled" && before.isOwner && result.status === "recorded" && result.outcome === "changed") {
+       // A retry returns the old receipt. Only a real change in THIS transaction counts.
+       const after = (await client.query<{phone: string | null; email: string | null}>(
+         "SELECT phone_e164 AS phone, email::text FROM contacts WHERE org_id=$1 AND id=$2 AND is_owner",
+         [session.orgId,contactId])).rows[0];
+       if (ownerContactReplaced("email", before.email, after.email) || ownerContactReplaced("phone", before.phone, after.phone)) {
+         const pending = await lockOwnerInviteOn(client,session.orgId,contactId,"nowait");
+         if (pending && await withdrawOwnerInviteOn(client,session.orgId,contactId,pending.id,"service_role"))
+           await assertCustomAuthorityOn(client,session,"props.edit");
+       }
+     }
     } else if(mode==='close') {
      await client.query(`SELECT app.b015_close_edit_request($1,$2,$3,$4,$5,$6)`,scope);
     } else {
