@@ -64,7 +64,11 @@ test("FE-OWNEMPTY / O-EMPTY / O-STATES / OWN-26-AC6…8 / P52: zero lead sentenc
   const empty = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [] }} />);
   assert.match(empty, /<h1[^>]*>林小姐，目前沒有待你處理的事項。<\/h1>/); assert.doesNotMatch(empty, /首頁/);
   assert.match(empty, /data-v3-illustration="20"/); assert.match(empty, /data-testid="owner-empty"/);
-  assert.match(empty, /<h3>目前沒有待你處理的事項<\/h3><p>目前沒有待你處理的事項。<\/p>/); assert.doesNotMatch(empty, /0 件|看總覽|owner-primary|owner-summary/);
+  // Spec-Change: Design 12/21 (d), OWN-26 O-EMPTY keeps the body sentence without the duplicate caption.
+  assert.match(empty, /<header class="v3-lead"><h1[^>]*>/);
+  assert.equal(empty.match(/目前沒有待你處理的事項/g)?.length, 2);
+  assert.doesNotMatch(empty, /<h3/);
+  assert.match(empty, /<p>目前沒有待你處理的事項。<\/p>/); assert.doesNotMatch(empty, /0 件|看總覽|owner-primary|owner-summary/);
   for (const name of ["", "  "]) { // OV-SH-NONAME: the headline drops the name part.
     const noName = renderToStaticMarkup(<Home name={name} locale="zh-TW" state={{ status: "ready", rows: [] }} />);
     assert.match(noName, /<h1[^>]*>目前沒有待你處理的事項。<\/h1>/); assert.doesNotMatch(noName, /，目前沒有|首頁/);

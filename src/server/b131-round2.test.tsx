@@ -57,7 +57,11 @@ test("MGT-166-AC7: repairs wide-off render equals origin/main, without wrappers"
     assert.equal(withoutFocusKeys(render(repairViews[0](props))), normalizeStatusTags(render(repairViews[1](props))));
   }
 });
-test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM differs only by responsive CSS classes", () => {
+// Spec-Change: Design 12/21 (c). Only the localized due date in the historical v3 money row gains a span.
+function withDueDateSpan(html: string) {
+  return html.replace(/(2026年11月20日 到期|Due Nov 20, 2026)<\/span>/, '<span class="v3-money-due-date">$1</span></span>');
+}
+test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM keeps responsive classes and due date grouping", () => {
   for (const kind of ["money", "repair"]) {
     // Remove exactly the separately rendered wide slot; compare everything else,
     // including nav order, table structure and attributes, against origin/main.
@@ -65,10 +69,10 @@ test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM differs on
     assert.ok(wide.includes('v3-wide-only'));
     assert.equal(ssr.split(wide).length, 2, `${kind}: exactly one SSR wide slot`);
     const current = ssr.replace(wide, "").replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "");
-    assert.equal(withoutFocusKeys(current), normalizeStatusTags(render(fixture(kind, true))));
+    assert.equal(withoutFocusKeys(current), normalizeStatusTags(withDueDateSpan(render(fixture(kind, true)))));
     for (const locale of ["zh-TW", "en"] as const) for (const panel of [false, true]) {
       if (locale === "zh-TW" && !panel) continue;
-      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), normalizeStatusTags(render(fixture(kind, true, locale, panel))));
+      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), normalizeStatusTags(withDueDateSpan(render(fixture(kind, true, locale, panel)))));
     }
   }
 });
@@ -146,7 +150,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       await page.waitForFunction(() => !!document.querySelector('.v3-money-table,.v3-ops-table') && !document.querySelector('.v3-wide-only'));
       const narrow=await page.evaluate<{radius:string;table:string;tabs?:string}>(`(() => {const table=document.querySelector('.v3-money-table,.v3-ops-table');const cell=table.querySelector('tbody tr:last-child td:first-child');return {radius:getComputedStyle(cell).borderBottomLeftRadius,table:table.outerHTML.replace(' v3-narrow-only',''),tabs:document.querySelector('.v3-money-tabs')?.outerHTML};})()`);
       narrow.table = withoutFocusKeys(narrow.table);
-      assert.deepEqual({...narrow, table:normalizeStatusTags(narrow.table)}, {...baseline, table:normalizeStatusTags(baseline.table)},`${kind}: narrow DOM and corners at 1100`);
+      assert.deepEqual({...narrow, table:normalizeStatusTags(narrow.table)}, {...baseline, table:normalizeStatusTags(withDueDateSpan(baseline.table))},`${kind}: narrow DOM and corners at 1100`);
       for(const width of [390,1100,1280,threshold-1,threshold,1440,threshold-1]) {
         await page.setViewportSize({width,height:900});
         // Fresh SSR at each width, before any client script/mountList. Keep the
@@ -175,7 +179,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       for(const locale of ["zh-TW","en"] as const) for(const panel of [false,true]) {
         if(locale==="zh-TW"&&!panel) continue;
         const off=fixture(kind,false,locale,panel), old=fixture(kind,true,locale,panel);
-        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(render(old)),`${kind} ${locale} panel=${panel}: exact off DOM`);
+        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(withDueDateSpan(render(old))),`${kind} ${locale} panel=${panel}: exact off DOM`);
         await page.setViewportSize({width:1600,height:900});
         await page.setContent(shell(render(off),cssStack(false)));
         assert.equal(await page.locator('.v3-wide-table').count(),0);

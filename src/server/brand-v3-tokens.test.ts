@@ -49,6 +49,30 @@ test("TEN-54 / TEN-52 / O-RPT: padded manager lead and navy disclosure on both t
   }
 });
 
+// Design 12/21. Match the complete gated selector so a v2 rule cannot satisfy a v3 pin.
+function scopedValue(sheet: string, selector: string, property: string) {
+  let value: string | undefined;
+  postcss.parse(readFileSync(`public/brand/v3/${sheet}.css`, "utf8")).walkRules(rule => {
+    if (rule.selectors.includes(`${scope} ${selector}`)) rule.walkDecls(property, d => { value = d.value; });
+  });
+  return value;
+}
+
+test("MGT-125 / MGT-142 / MGT-180: standalone controls and tile values use navy, inline links retain brand ink", () => {
+  for (const [sheet, selector] of [
+    ["today", ".v3-today-snooze .v3-today-snooze-later"],
+    ["today", ".v3-today-monthly .v3-today-bills a"],
+    ["today", ".v3-today-interim .kpi .val"],
+    ["invite-card", ":is(.v3-invite,.v3-invite-inline) button.v3-invite-text"],
+    ["lease-page", ".v3-lease-more > summary"],
+  ]) assert.equal(scopedValue(sheet, selector, "color"), "var(--c-primary)", selector);
+  assert.equal(scopedValue("today", ".v3-today a", "color"), "var(--c-brand-ink)");
+});
+
+test("O-RPT: the formula shares the statement body inset only in the v3 owner report", () => {
+  assert.equal(scopedValue("theme", '.v3-owner-report [data-testid="statement-formula"]', "padding-inline"), "var(--sp-4, 16px)");
+});
+
 test("PLT-47-AC1 / PLT-50-AC2: every v3 delta token is present and exact; unchanged tokens stay inherited", () => {
   const expected = Object.fromEntries([tokens.color, tokens.radius].flatMap(group =>
     Object.entries(group).map(([name, token]) => {

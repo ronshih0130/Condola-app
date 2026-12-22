@@ -82,7 +82,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
     : count === 0 ? (named ? copy.leadEmpty : copy.leadEmptyNoName).replace("{name}", name.trim())
     : (named ? copy.lead : copy.leadNoName).replace("{name}", name.trim()).replace("{count}", String(count));
   return <section className="v3-owner-home" data-testid="owner-home-v3">
-    <h1 ref={heading} tabIndex={-1}>{title}</h1>
+    <header className="v3-lead"><h1 ref={heading} tabIndex={-1}>{title}</h1></header>
     {signing}
     {paymentToast && <p role="status" className="owner-recorded">{paymentToast === paymentCopy.confirmed && <CompletionCheck />} {paymentToast} {paymentToast === paymentCopy.confirmed && <Link href="/o?paymentRecords=1">{paymentCopy.viewRecords}</Link>}</p>}
     {state.status === "ready" && summary ? <div className="owner-summary" data-testid="owner-summary">{summary}</div> : null}
@@ -98,7 +98,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
       {rows.length ? <ul className="owner-estimates">{rows.map(row => <li key={row.versionId} data-testid="owner-estimate-row">
         <div><b>{row.property}{row.item}</b><div className="owner-badges"><span>{copy.estimate} {row.amount}</span><span>{row.emergency ? copy.emergencyNote : copy.pending}</span></div></div>
         <button className="owner-action" onClick={event => { trigger.current = event.currentTarget; setSelected(row); }}>{copy.approve}</button>
-      </li>)}</ul> : state.status === "ready" && !renewalUnavailable && !paymentUnavailable && !questions.length && !paymentRows.length ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" /><h3>{copy.empty}</h3><p>{copy.emptyDetail}</p>
+      </li>)}</ul> : state.status === "ready" && !renewalUnavailable && !paymentUnavailable && !questions.length && !paymentRows.length ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" /><p>{copy.emptyDetail}</p>
         {overviewHref ? <Link className="owner-text-link" href={overviewHref}>{copy.overview}</Link> : null}</div> : null}
     </section>
     {renewal?.state === "ready" ? <OwnerRenewalNotices renewed={renewal.renewed} moveOuts={renewal.moveOuts} locale={locale} company={firm ?? ""} /> : null}

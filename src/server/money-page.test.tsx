@@ -93,6 +93,18 @@ function render(extra: Partial<React.ComponentProps<typeof View>> = {}) {
 }
 const deps = { bills: async () => bills as MoneyMonthBills, reports: async () => reports as MoneyMonthReports, now: () => new Date("2026-11-14T00:00:00Z") };
 
+test("MGT-126: only the localized due date and label stay together, even without a tenant", () => {
+  const html = render({ bills: { ...bills, rows: [bill("paid"), { ...bill("future"), tenantName: null }] } });
+  const due = '<span class="v3-money-due-date">2026年11月10日 到期</span>';
+  assert.ok(html.includes(`Tenant paid・${due}`));
+  assert.ok(html.includes(`<span class="v3-money-sub">${due}</span>`));
+  let wrap: string | undefined;
+  postcss.parse(source("public/brand/v3/money.css")).walkRules('html[data-brand="v2"][data-brand-v3] .v3-money-due-date', rule => {
+    rule.walkDecls("white-space", d => { wrap = d.value; });
+  });
+  assert.equal(wrap, "nowrap");
+});
+
 test("approved headline, remaining amount, outstanding, and all five tabs (counts use reader totals)", () => {
   for (const [tab, expected] of [["all", 5], ["yours", 1], ["overdue", 1], ["future", 1], ["paid", 1]] as const) {
     const html = render({ tab });
@@ -608,11 +620,15 @@ test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px targe
 
 
 // Spec-Change: Ron PR-092 a / MGT-166-AC7 permits data-focus-key only; hub #135: preserve original tabs; SSR carries both projections until measurement.
-test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including tabs and corners", () => {
+// Spec-Change: Design 12/21 (c). Require the date wrapper in the v3 fixture, preserving every other byte.
+function withDueDateSpan(html: string) {
+  return html.replace(/(2026年11月10日 到期|Due Nov 10, 2026)<\/span>/g, '<span class="v3-money-due-date">$1</span></span>');
+}
+test("MGT-166-AC7: narrow MoneyPage retains the historical tabs and corners with an unbroken due date", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const panel of [null, <aside key="panel">panel</aside>]) {
     const props = { session: { ...session, locale }, month: "2026-11", tab: "yours" as const, bills, reports, panel, payConfirm: true, highlight: "reported" };
     const [current, baseline] = moneyViews.map(view => renderFixture(view, props));
-    assert.equal(normalizeStatusTags(current.replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(baseline));
+    assert.equal(normalizeStatusTags(current.replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(withDueDateSpan(baseline)));
     assert.doesNotMatch(current, /v3-wide-filters|money-wide/);
     assert.equal((current.match(/id="bill-reported"/g) ?? []).length, 1);
   }
@@ -631,7 +647,7 @@ test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including ta
   assert.match(ssr, /money-wide/);
   assert.match(ssr.match(/<table[^>]*data-testid="money-wide"[\s\S]*?<\/table>/)?.[0] ?? "", /paymentId" value="other"/);
   const narrow = renderToStaticMarkup(narrowOnly(node));
-  assert.equal(normalizeStatusTags(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "").replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(renderFixture(moneyViews[1], props)));
+  assert.equal(normalizeStatusTags(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "").replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(withDueDateSpan(renderFixture(moneyViews[1], props))));
   assert.match(html, /<table class="v3-money-table v3-narrow-only"/);
 });
 
