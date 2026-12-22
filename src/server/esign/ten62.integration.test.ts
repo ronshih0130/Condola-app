@@ -213,3 +213,16 @@ test("TEN-62: collection without a signing requirement allows activation without
   await f.prepare(f.tenant);
   assert.equal((await f.sign(f.tenant)).completion, "complete");
 });
+
+test("photos switched off (gate on, both company settings off): nobody is asked for one and signing completes", async () => {
+  await policy(true, false);
+  await query("UPDATE organizations SET settings=settings||'{\"collect_id\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  const f = await fixture("owner_tenant");
+  await f.prepare(f.other);
+  await f.sign(f.other);
+  const asked = await f.view(f.tenant);
+  assert.equal(asked.needsIdPhotos ?? false, false);
+  assert.equal(asked.waitingForId ?? false, false);
+  await f.prepare(f.tenant);
+  assert.equal((await f.sign(f.tenant)).completion, "complete");
+});

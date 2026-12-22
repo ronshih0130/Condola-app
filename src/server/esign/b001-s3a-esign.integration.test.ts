@@ -693,6 +693,7 @@ test("bind race (two connections): an archive that commits while the bind waits 
     const tenantUser = await mkUser("張租客");
     const contact = async (user: string | null) => (await query<{ id: string }>(`INSERT INTO contacts(org_id,display_name,email,user_id,is_tenant) VALUES ($1,'S3a race',$2,$3,true) RETURNING id::text`,
       [ORG_ID, user ? `race.${user}@example.com` : `race.${randomUUID()}@example.com`, user])).rows[0].id;
+    await query("UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1", [tenantUser]); // joined; the co-tenant joins below
     const primary = await contact(tenantUser), co = await contact(null);
     await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary'),($1,$2,$4,'co_tenant')`, [ORG_ID, lease, primary, co]);
     await query(`INSERT INTO invitations (org_id, kind, contact_id, lease_id, email, code_hash, status, expires_at, invited_by)
