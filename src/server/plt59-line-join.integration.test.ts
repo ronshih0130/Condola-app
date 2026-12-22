@@ -38,7 +38,7 @@ function req(path: string, body?: Record<string, unknown>) {
 }
 async function parsed(res: Response, status = 200) { assert.equal(res.status, status, await res.clone().text()); return res.json(); }
 async function flag(on: boolean) {
- await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2027-01-01T07:59:59Z" })]);
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('plt59_line_join',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 }
 async function invite() {
@@ -106,6 +106,17 @@ test("PLT-59 AC0/AC7: seeded flag stays OFF without expiry even with enabled and
   await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify(value)]);
   assert.equal(await lineJoinEnabledOn(db, ORG_ID), false);
  }
+});
+
+// The setting's own expires_at is the only end date: no date in the code may end joining earlier.
+test("PLT-59 AC7: only the setting's expires_at ends joining, also after 2027-01-01", async t => {
+ const set = (expires_at: string) => db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",
+  [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at })]);
+ t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-15T00:00:00Z") });
+ await set("2027-01-31T08:00:00Z");
+ assert.equal(await lineJoinEnabledOn(db, ORG_ID), true, "before the setting's end");
+ t.mock.timers.setTime(Date.parse("2027-01-31T08:00:00Z"));
+ assert.equal(await lineJoinEnabledOn(db, ORG_ID), false, "at the setting's end");
 });
 
 test("PLT-59 AC0(a)/AC7: pinned new email provisions confirmed passwordless user, links contact and returns home notice", async () => {
