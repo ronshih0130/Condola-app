@@ -309,9 +309,9 @@ export async function actionAcceptInviteV3(formData: FormData) {
     if (slot) {
       const jar = await cookies();
       const name = phoneCookieNames(slot).recovery;
-      const token = openPhoneReturn(slot, jar.get(name)?.value);
-      if (token && token === text(formData.get("token")).trim()) {
-        jar.set(name, sealPhoneReturn(slot, token), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+      const opened = openPhoneReturn(slot, jar.get(name)?.value);
+      if (opened && opened === text(formData.get("token")).trim()) {
+        jar.set(name, sealPhoneReturn(slot, opened), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
       }
     }
     redirect(outcome.to);
