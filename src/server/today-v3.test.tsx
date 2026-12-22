@@ -321,6 +321,7 @@ test("flag OFF /m is byte-identical to the exact branch base, including reads an
       "@/server/session": { getSession: async () => session }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/server/today-v3": { readTodayTurns: () => assert.fail("OFF must not read turns"), readTodayMonthly: () => assert.fail("OFF must not read monthly") },
       "@/components/v3/m/today/today": { TodayPage: () => assert.fail("OFF must not render TodayPage") },
+      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => assert.fail("OFF must not read urgent items") },
     };
     type Page = (p: { searchParams: Promise<{ dupFirm?: string; code?: string }> }) => Promise<React.ReactNode>;
     const old = compile(baseline("src/app/m/page.tsx"), mocks).default as Page;
@@ -424,6 +425,7 @@ test("v3 route preserves consent/dashboard guard; accountant skips setup and eve
     const api = readers();
     const mocks = {
       "@/components/notification-center-entry": {}, "@/components/dashboard-content": {},
+      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => null },
       "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/server/today-v3": { readTodayTurns: async () => emptyTurns, readTodayMonthly: async () => monthly, readTodayTurn: api.readTodayTurn },
       "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },

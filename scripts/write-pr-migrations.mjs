@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231235200_helper_group_foundation.sql": {
+    addOnly: false,
+    reason: "PLT-60-AC5 / PLT-65-AC1 (Ron 2026-12-22, one staging test): three new private tables (RLS on, no client grants) and new SECURITY DEFINER gateways for the LINE group link and urgent items; service_role only, except the urgent list and take for authenticated managers (app.has_role under the pinned company). OFF without the company flag and a prepared row. No existing object, grant, policy, trigger or data changes.",
+  },
   "supabase/migrations/20261231234940_plt75_return_seal.sql": {
     addOnly: false,
     reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",
