@@ -17,7 +17,7 @@ import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
 import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
-import { assertMonthCloseReadyOn, monthCloseError } from "./b3-month-close";
+import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
@@ -490,32 +490,6 @@ export async function createProperty(session: Session, input: PropertyInput) {
        VALUES ($1,$2,$3,true,$4)`,
       [session.orgId, property.id, ownerContactId, input.canViewTenantPhone],
     );
-
-    const rule = await maybe<{ id: string }>(
-      client,
-      `SELECT id FROM fee_rules
-        WHERE org_id = $1 AND purpose = 'management_fee' AND currency = $2 AND archived_at IS NULL
-        ORDER BY created_at LIMIT 1`,
-      [session.orgId, input.currency],
-    );
-    if (rule) {
-      const agreement = await maybe<{ id: string }>(
-        client,
-        `SELECT id FROM management_agreements
-          WHERE org_id = $1 AND owner_contact_id = $2
-            AND (property_id IS NULL OR property_id = $3)
-            AND (effective_to IS NULL OR effective_to > current_date)
-          LIMIT 1`,
-        [session.orgId, ownerContactId, property.id],
-      );
-      if (!agreement) {
-        await client.query(
-          `INSERT INTO management_agreements (org_id, owner_contact_id, property_id, fee_rule_id, effective_from)
-           VALUES ($1,$2,$3,$4,current_date)`,
-          [session.orgId, ownerContactId, property.id, rule.id],
-        );
-      }
-    }
 
     const areaUnit = country === "TW" ? "ping" : "sqft";
     const usedLabels = new Set<string>();
@@ -2871,6 +2845,8 @@ export async function generateStatement(session: Session, input: { ownerContactI
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
     }
+    // MGT-197-AC5: a report can't be taken back, so one without a fee setting is refused. Only 3.0 has the page that sets it.
+    if (!calculation.rule && await effectiveBrand(client, session.orgId)) throw new FlowError("errors.ownerFeeMissing");
     const { rent, other, fee, expenseTotal, opening, closing } = calculation;
     const rule = calculation.rule ? {
       kind: calculation.rule.kind, hybrid_mode: calculation.rule.hybrid_mode,

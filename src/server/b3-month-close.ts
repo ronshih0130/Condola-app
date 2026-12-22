@@ -137,7 +137,8 @@ SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS conf
        coalesce(array_agg(issue ORDER BY issue) FILTER (WHERE issue IS NOT NULL), '{}'::text[]) AS issues
   FROM reviewed GROUP BY currency ORDER BY currency`;
 
-async function effectiveBrand(client: Client, orgId: string) {
+/** Brand 3.0, read inside the caller's transaction. */
+export async function effectiveBrand(client: Client, orgId: string) {
   return brandV3ReadForOrg(orgId, process.env, id => one<{ v2: unknown; v3: unknown }>(client,
     `SELECT feature_flags->'brand_v2' AS v2, feature_flags->'brand_v3' AS v3
        FROM public.organizations WHERE id=$1`, [id]));

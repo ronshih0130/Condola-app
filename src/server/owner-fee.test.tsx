@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { OwnerFeeCard } from "../components/v3/m/owner-fee/card";
+import type { OwnerFeeView } from "./owner-fee";
+import { amountText, feeMonths, parseOwnerFee, percentText } from "./owner-fee-rules";
+
+test("MGT-197-AC2: the number must be above 0, a percentage at most 100, and nothing is guessed", () => {
+  const percent = (value: string) => { const r = parseOwnerFee({ kind: "percent", percent: value }, 2); return r.ok ? r.value.percentBp : r.problem; };
+  for (const [text, bp] of [["10", 1000], [" 8.5 ", 850], ["0.01", 1], ["100", 10000], ["7.250", 725]] as const) assert.equal(percent(text), bp, text);
+  for (const text of ["", "0", "0.00", "100.01", "101", "-5", "1.234", "10%", "abc", "1e2", "１０"]) assert.equal(percent(text), "percent", text);
+  const amount = (value: string, unit = 2) => { const r = parseOwnerFee({ kind: "fixed", amount: value }, unit); return r.ok ? r.value.amountMinor : r.problem; };
+  for (const [text, minor] of [["1,000", "100000"], ["1000", "100000"], ["999.5", "99950"], ["12,345,678", "1234567800"]] as const) assert.equal(amount(text), minor, text);
+  assert.equal(amount("1,000", 0), "1000"); assert.equal(amount("1.5", 0), "amount");
+  for (const text of ["", "0", "1,00", "10,00", "-1", "NT$100", "1.001"]) assert.equal(amount(text), "amount", text);
+  assert.deepEqual(parseOwnerFee({ kind: "" }, 2), { ok: false, problem: "choose" });
+  assert.deepEqual(parseOwnerFee({ kind: "none", amount: "5" }, 2), { ok: true, value: { kind: "none", percentBp: null, amountMinor: null } });
+  for (const bp of [1, 850, 1000, 1050, 10000]) assert.equal(percent(percentText(bp)), bp);
+  for (const minor of ["1", "100000", "123456789"]) assert.equal(amount(amountText(minor, 2)), minor);
+});
+
+test("MGT-197-AC4: every month after the last issued report, up to next month", () => {
+  assert.deepEqual(feeMonths("2026-11", "2026-12"), ["2026-12", "2027-01"]);
+  assert.deepEqual(feeMonths("2026-09", "2026-12"), ["2026-10", "2026-11", "2026-12", "2027-01"]);
+  assert.deepEqual(feeMonths("2026-12", "2026-12"), ["2027-01"]);
+  assert.deepEqual(feeMonths("2027-01", "2026-12"), ["2027-02"], "a report issued ahead leaves the month after it");
+});
+
+const view: OwnerFeeView = { name: "王屋主", canEdit: true, currency: "TWD", setting: null, startsLater: null, months: null };
+const html = (change: Partial<OwnerFeeView> = {}, report?: string) =>
+  renderToStaticMarkup(<OwnerFeeCard locale="zh-TW" ownerId="o" view={{ ...view, ...change }} report={report} save={async () => ({ ok: true })} />);
+
+test("MGT-197-AC1/AC3/AC4: nothing chosen at first, staff without the right only read, the start month is said before saving", () => {
+  const unset = html();
+  assert.match(unset, /尚未設定管理費。設定後，才能產生這位屋主的報表。/);
+  assert.doesNotMatch(unset, /checked|name="percent"|name="amount"|<select/);
+  assert.match(unset, /儲存後，這位屋主尚未產生的報表都會套用。/);
+  const read = html({ canEdit: false, setting: { kind: "percent", percent: "8.5", amount: "", label: "" } });
+  assert.match(read, /租金百分比 8\.5%/); assert.match(read, /只有管理員能修改帳務設定，你可以查看。/); assert.doesNotMatch(read, /<input|<button/);
+  const later = html({ setting: { kind: "fixed", percent: "", amount: "1,000", label: "" }, months: ["2026-12", "2027-01"], startsLater: "2027-01" });
+  assert.match(later, /name="amount"[^>]*value="1,000"/); assert.match(later, /<option value="2027-01" selected="">2027 年 1 月<\/option>/);
+  assert.equal(later.match(/從 2027 年 1 月的報表開始套用，之前月份的報表不變。/g)?.length, 2);
+  assert.match(html({ months: ["2026-12", "2027-01"] }, "2026-12"), /<option value="2026-12" selected="">/, "opened from the refused December report");
+  assert.match(html({ setting: { kind: null, percent: "", amount: "", label: "舊規則" } }), /舊規則/);
+});
+
+test("MGT-197-AC1: nothing in the product gives an owner a rule by itself; one place reads the rule of a month", () => {
+  for (const path of ["src/server/domain.ts", "src/server/b042b-property-new.ts", "src/server/owner-import.ts"]) {
+    let source = ""; try { source = readFileSync(path, "utf8"); } catch { continue; }
+    assert.doesNotMatch(source, /INSERT INTO (?:public\.)?management_agreements/, path);
+  }
+  for (const path of ["src/server/statement-calculation.ts", "src/server/queries.ts"]) {
+    const source = readFileSync(path, "utf8");
+    assert.match(source, /feeRuleInForceSql\(/); assert.doesNotMatch(source, /JOIN fee_rules/);
+  }
+});
