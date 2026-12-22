@@ -131,6 +131,7 @@ export function PortalInviteButton({
         pageId,
         leaseId: lease,
         rotate,
+        legacyCopyNotice: true,
       });
       if (!result.ok) {
         rejectLink(new Error("issue"));
@@ -158,10 +159,10 @@ export function PortalInviteButton({
       resolveLink(result.url);
       const copied = await copyPromise;
       if (!copied.ok) {
-        markClipboardFailure(result.url, result.name, result.email);
+        markClipboardFailure(result.url, result.name, result.email ?? "");
         return;
       }
-      markSuccess(result.url, result.name, result.email);
+      markSuccess(result.url, result.name, result.email ?? "");
     } catch (error) {
       rejectLink(error);
       await copyPromise.catch(() => undefined);

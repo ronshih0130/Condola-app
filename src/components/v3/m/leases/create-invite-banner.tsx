@@ -7,7 +7,7 @@ import { actionIssuePortalInvite } from "../../../../server/auth-actions";
 import { startPortalCopy } from "../../../../lib/portal-copy";
 import { sameId } from "../../../../lib/portal-page";
 
-export type CreateInviteBannerData = {state:"email";email:string} | {state:"link";contactId:string} | {state:"notified"};
+export type CreateInviteBannerData = {state:"email";email:string} | {state:"link";contactId:string} | {state:"notified";emailLive?:boolean};
 export function CreateInviteBanner({data,leaseId,locale}:{data:CreateInviteBannerData;leaseId:string;locale:Locale}) {
   const c=mgt172Copy(locale);
   const [copied,setCopied]=useState(false),[url,setUrl]=useState("");
@@ -28,7 +28,7 @@ export function CreateInviteBanner({data,leaseId,locale}:{data:CreateInviteBanne
     finally {guard.current=false;}
   }
   return <div className="alert ok" role="status" data-testid="mgt172-lease-created" data-state={data.state}>
-    {data.state==="email"?c.emailCreated.replace("{email}",data.email):data.state==="notified"?c.joinedCreated:c.linkCreated}
+    {data.state==="email"?c.emailCreated.replace("{email}",data.email):data.state==="notified"?(data.emailLive?c.joinedCreated:c.joinedCreatedRemind):c.linkCreated}
     {data.state==="link" && <><button className="btn o" type="button" data-testid="mgt172-banner-copy" onClick={()=>void copy()}>{copied?c.copied:inviteCardCopy(locale).copy}</button>
       {url && !copied && <input className="inp" readOnly value={url} aria-label={inviteCardCopy(locale).copy} onFocus={e=>e.currentTarget.select()} data-testid="mgt172-banner-link"/>}</>}
   </div>;
