@@ -11,9 +11,36 @@ const edits: Record<string, readonly (readonly [string,string])[]> = {
   "src/app/m/units/whole/[id]/page.tsx": [["", "import { roomInviteEnabledForOrg } from \"@/server/room-invite\";\nimport { brandProperty } from \"@/server/b3-property\";\nimport { propertyDetail } from \"@/server/queries\";\nimport { readMgt172RoomRows } from \"@/server/mgt172-room-rows\";\nimport { Mgt172RoomRows } from \"@/components/v3/m/properties/room-rows\";\n"], ["", "  let roomRows;\n  if (v3 && await roomInviteEnabledForOrg(session.orgId)) {\n    const data = await brandProperty(session,space.propertyId);\n    const detail = data.state === \"ready\" ? await propertyDetail(session,space.propertyId) : null;\n    if (data.state === \"ready\" && detail) roomRows = await readMgt172RoomRows(session,{...data,rows:data.rows.filter(row=>row.id===id)},detail);\n  }\n"], ["", "      {roomRows && <>\n        {/* eslint-disable-next-line @next/next/no-css-tags */}\n        <link rel=\"stylesheet\" href=\"/brand/v3/property.css\"/>\n        {/* eslint-disable-next-line @next/next/no-css-tags */}\n        <link rel=\"stylesheet\" href=\"/brand/v3/invite-card.css\"/>\n        <Mgt172RoomRows data={roomRows} locale={session.locale}/>\n      </>}\n"]],
   "src/components/v3/m/properties/page.tsx": [["", "import {readMgt172RoomRows} from \"../../../../server/mgt172-room-rows\";\n"], ["", "  let roomRows;\n"], ["    if(data.state===\"ready\" && data.canInvite && await staffInviteVisible(session)) {\n", "    if(data.state===\"ready\" && detail) roomRows=await readMgt172RoomRows(session,data,detail);\n    if(!roomRows && data.state===\"ready\" && data.canInvite && await staffInviteVisible(session)) {\n"], ["  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}\n", "  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}\n"]],
 };
+// Spec-Change: MGT-160-AC11, MGT-172-AC6/AC8 (walk finding W8) — the invitation wording on the same hosts, reversed first.
+// The lane decision is made on the server; every changed line is Brand 3.0 only (tenantCards, v3Gaps, the `v3` prop).
+const invitationWords: typeof edits = {
+  "src/app/m/leases/[id]/page.tsx": [
+    ["", `import { realEmailLaneEnabled } from "@/server/real-email-lane";
+import { createInviteBannerData } from "@/components/v3/m/leases/create-invite-banner-rules";
+`],
+    [`  if (query.created === "1" && tenantCards && signingV3) {
+    const outcome = await readCreateSigningBannerState(session,id);
+    const accepted = tenantCards.find(card=>card.data.state==="pending" && card.data.delivery==="accepted" && card.data.channel==="email");
+    const link = tenantCards.find(card=>card.data.state==="pending" && card.data.delivery==="link");
+    if(outcome==="email" && accepted?.data.state==="pending") createInviteBanner={state:"email",email:accepted.data.to};
+    else if(outcome==="link" && link) createInviteBanner={state:"link",contactId:link.contactId};
+    else if(outcome==="notified") createInviteBanner={state:"notified"};
+  }
+`, `  if (query.created === "1" && tenantCards) {
+    const outcome = signingV3 ? await readCreateSigningBannerState(session,id) : null;
+    createInviteBanner = createInviteBannerData({ signing: signingV3, outcome, cards: tenantCards, emailLive: realEmailLaneEnabled(session.orgId, process.env) });
+  }
+`],
+    ["{signingV3 && await roomInviteEnabledForOrg(session.orgId) ? ", "{v3Gaps || (signingV3 && await roomInviteEnabledForOrg(session.orgId)) ? "],
+  ],
+  "src/app/m/leases/new/page.tsx": [
+    ["", 'import { realEmailLaneEnabled } from "@/server/real-email-lane";\n'],
+    ["", "        invitationEmailEnabled={realEmailLaneEnabled(session.orgId, process.env)}\n        v3={await brandV3EnabledForOrg(session.orgId)}\n"],
+  ],
+};
 export function withoutMgt172HostEdits(file:string, text:string) {
   // Spec-Change: audit 2026-12-14 R41/R43 gaps — strip those later host lines first (see r41-r43-gaps-reviewed-edits.ts).
-  return (edits[file] ?? []).reduce((out,[before,after])=>{
+  return [...(invitationWords[file] ?? []), ...(edits[file] ?? [])].reduce((out,[before,after])=>{
     if(out.split(after).length-1!==1) throw new Error("MGT-172 host edit must apply exactly once");
     return out.replace(after,before);
   },withoutR41R43GapEdits(file,text));
