@@ -1,2 +1,3 @@
 tsx --test --test-force-exit
 src/server/staging-cookie-names.test.ts
+src/server/staging-login-loop.test.ts
