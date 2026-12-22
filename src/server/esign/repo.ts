@@ -4,7 +4,7 @@ import { svc } from "../db";
 import { leaseIdentityReady } from "../id-docs";
 import { identityRequiredForSigning } from "../id-sign-gate";
 import { FlowError } from "../errors";
-import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "../move-in-invoice";
+import { ensureThread, issueMoveInInvoice, moveInHeld, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "../move-in-invoice";
 import { lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate, type SigningActor } from "./lock";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 import { esignEnabled } from "./access";
@@ -133,7 +133,7 @@ export class EsignRepo {
     const v = state.versions.find(x => x.id === versionId);
     // Objections remain available without uploading, including before lazy binding.
     if (active && v?.v3) await requireSigningPhotos(client, actor, leaseId);
-    return { state, v };
+    return { state, v, leaseId };
   }
 
   private async role(
@@ -405,7 +405,7 @@ export class EsignRepo {
 
   async recordSignature(actor: Actor, caseId: string, input: SignatureInput) {
     return this.run(actor.userId, async (client) => {
-      const { state, v } = await this.signerState(client, actor, caseId, input.versionId);
+      const { state, v, leaseId } = await this.signerState(client, actor, caseId, input.versionId);
       const role = await this.role(client, actor, v, true);
       requireValue(input.imageBytes.length >= 8, "Signature image required");
       const after = transition(state, {
@@ -428,8 +428,32 @@ export class EsignRepo {
           input.ip, input.device, input.userAgent,
         ],
       );
-      await this.save(client, caseId, state, after, input.finalPdfBytes);
       const completed = after.versions.find((item) => item.id === input.versionId);
+      let activationHeld = false;
+      // Only a signing already underway can reach this branch. The version trigger
+      // verifies this exact audit and activates atomically with the final signature.
+      // Decide before saving the version and keep the unit lock through issue.
+      if (completed?.status === "completed" && v?.status !== "completed" && await moveInHeld(client as Client, leaseId)) {
+        const held = (await client.query<FirstPeriodLeaseSource & { id: string; creator: string }>(
+          `SELECT l.id, c.created_by AS creator, l.first_period_basis, l.rent_amount_minor::text, l.currency,
+                  l.start_date::text, l.end_date::text, l.rent_frequency::text, l.prorate_first_period
+             FROM esign_cases c JOIN leases l ON l.org_id=c.org_id AND l.id=c.lease_id
+            WHERE c.id=$1 AND c.org_id=$2 AND l.deposit_hold IS NOT NULL
+              AND l.status IN ('draft','pending_signature') AND l.esign_status!='imported'`, [caseId, actor.orgId])).rows[0];
+        if (held) {
+          activationHeld = true;
+          validateFirstPeriodSource(held, true);
+          if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, held.id)))
+            throw new FlowError("errors.idDocRequired");
+          await ensureThread(client as Client, held.id);
+          await recordAudit(svcAuditScope({ orgId: actor.orgId, actorUserId: actor.userId, actorRole: actor.kind }), {
+            table: "leases", rowId: held.id, action: "update", eventType: "esign_lease_activated",
+            newRow: { case_id: caseId, version_id: input.versionId, case_creator_id: held.creator,
+              invoice_id: null, no_amount_due: true, deposit_held: true },
+          }, client);
+        }
+      }
+      await this.save(client, caseId, state, after, input.finalPdfBytes);
       if (v?.status !== "completed" && completed?.status === "completed") {
         await recordUsage(client, { orgId: actor.orgId, dimension: 'signatures', quantity: BigInt(1), occurredAt: completed.completedAt!,
           sourceTable: 'esign_versions', sourceId: input.versionId,
@@ -442,6 +466,8 @@ export class EsignRepo {
             WHERE ec.id=$1 AND ec.org_id=$2`, [caseId, actor.orgId]);
         const lease = result.rows[0];
         requireValue(lease, "Signing lease unavailable");
+        // A switch change must roll back the no-charge audit with the signature.
+        if (activationHeld) requireValue(lease.status === "active", "Signing lease changed");
         if (["draft", "pending_signature"].includes(lease.status) && lease.esign_status !== "imported") {
           validateFirstPeriodSource(lease, true);
           if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, lease.id))) throw new FlowError("errors.idDocRequired");
