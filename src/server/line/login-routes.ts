@@ -3,7 +3,7 @@ import {
  LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_JOINED_COOKIE,
 } from "@/lib/cookie-names";
 import { phoneOutsideLine } from "@/lib/line-phone";
-import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, sealPhoneReturn } from "./phone-return";
+import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnFallback, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, sealPhoneReturn } from "./phone-return";
 import { sendInviteEmailCode } from "./invite-email-code";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { buildLiffFlowPath } from "./liff-url";
@@ -20,7 +20,7 @@ import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
 import { LineError, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
- inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, preparePhoneLogin, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
+ inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
 export { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE };
 export const privateHeaders = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
@@ -147,37 +147,49 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
  return res;
 }
 
+/** A person opening the address, as opposed to a script, frame or subresource. Decides only how a refusal looks. */
+function opensPage(request: Request) {
+ const mode = request.headers.get("sec-fetch-mode"), dest = request.headers.get("sec-fetch-dest");
+ return request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html")
+  && (!mode || mode === "navigate") && (!dest || dest === "document");
+}
+function unfinishedReturn(origin: string) {
+ return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: new URL(phoneReturnFallback, origin).toString() } });
+}
+
 async function phoneCallback(request: Request, url: URL, resolve: SecretResolver, exchange: LineCodeExchange) {
  const state = url.searchParams.get("state") ?? "";
- const tagged = phoneState.test(state);
- // A missing/corrupt state has no authority. Only an unambiguous local return is safe.
- // Leave untagged callbacks with a legacy flow cookie on their original route.
- if (!tagged && cookie(request, LINE_FLOW_COOKIE)) return null;
- const slots = phoneSlots(request);
- if (!tagged && !slots.length) return null;
- const matched = tagged ? phoneSlot(state) : "";
+ // PLT-75-AC7: a missing, damaged or other journey's state never opens an invitation this browser happens to
+ // hold. The ordinary route decides: the neutral page for a person, an error for a script.
+ if (!phoneState.test(state)) return null;
+ const slot = phoneSlot(state), names = phoneCookieNames(slot);
  const redirect = (path: string) => new NextResponse(null, { status: 303, headers: {
   ...privateHeaders, Location: new URL(path, url.origin).toString(),
  } });
- const invitation = (slot: string) => openPhoneReturn(slot, cookie(request, phoneCookieNames(slot).recovery));
- const found = slots.includes(matched);
- if (!found && matched && cookie(request, phoneCookieNames(matched).flow)) return redirect(phoneLoginFailure);
- if (!found && slots.length !== 1) {
-  // Never charge an arbitrary tab. Multiple bindings may still agree on the return page.
-  const first = slots.length && invitation(slots[0]);
-  if (!first || !slots.every(slot => invitation(slot)?.token === first.token)) return redirect(phoneLoginFailure);
+ const single = url.searchParams.getAll("state").length === 1;
+ if (!phoneSlots(request).includes(slot)) {
+  // Absence is stricter than failure to decode. Partial, empty or duplicated
+  // proof must never downgrade a bound callback into an invitation transfer.
+  const present = (request.headers.get("cookie") ?? "").split(";").map(pair => pair.split("=")[0].trim());
+  if (Object.values(names).some(name => present.includes(name))) return redirect(phoneLoginFailure);
+  if (request.method !== "GET" || !single || url.searchParams.has("error")) return redirect(phoneReturnFallback);
+  try {
+   const token = await recoverPhoneInvite(state);
+   if (!token) return redirect(phoneReturnFallback);
+   const res = redirect("/accept/line-" + slot + "?line=again");
+   lineCookie(res, names.recovery, sealPhoneReturn(slot, token, Date.now(), true), true, phoneReturnSeconds);
+   return res;
+  } catch { return redirect(phoneReturnFallback); }
  }
- const slot = found ? matched : slots[0];
- const invited = invitation(slot);
+ const invited = openPhoneReturn(slot, cookie(request, names.recovery));
  if (!invited) return redirect(phoneLoginFailure);
  const back = "/accept/line-" + slot;
  const failed = back + "?line=incomplete";
- const names = phoneCookieNames(slot);
  const flow = cookie(request, names.flow);
- if (!flow) return redirect(back);
- // Any website can open this address in the person's browser. Without this attempt's own state it is not
- // LINE's answer: go back without charging, or that site could use up the invitation's attempts.
- if (!found || url.searchParams.getAll("state").length !== 1) return redirect(failed);
+ if (!flow) return redirect(!single ? phoneReturnFallback : invited.again ? back + "?line=again" : back);
+ // Any website can open this address in the person's browser. A repeated state is not LINE's answer: go back
+ // without charging, or that site could use up the invitation's attempts.
+ if (!single) return redirect(failed);
  const codes = url.searchParams.getAll("code");
  const finish = (path: string) => {
   const res = redirect(path);
@@ -226,6 +238,10 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
    envGate(); const url = new URL(request.url);
    const phone = await phoneCallback(request, url, resolve, exchange);
    if (phone) return phone;
+   // PLT-75-AC7. LINE may answer in another browser for every journey. A person then gets the neutral page;
+   // scripts keep the error. Nothing is looked up, charged or explained before this browser's proof is complete.
+   if (opensPage(request) && ![LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_PKCE_COOKIE]
+     .every(key => /^[\w-]{43}$/.test(cookie(request, key) ?? ""))) return unfinishedReturn(url.origin);
    const proof = browserProof(request);
    const result = await (async (): Promise<Awaited<ReturnType<typeof callbackLineLogin>>> => {
     try {

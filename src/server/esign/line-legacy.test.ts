@@ -7,7 +7,7 @@ import { vendorMatchContextOn,vendorMatchReviewOn } from '../line/vendor-match';
 const flow={kind:'esign_identity'} as LineFlow;
 test('S3ALINE-AUTH-6 direct shared B033 readers refuse e-sign kind before channel/admission/provider/session/binding writes',async()=>{
   const calls:string[]=[];
-  const c={query:async(sql:string)=>{calls.push(sql);if(sql.startsWith('SELECT * FROM app.b033_line_flows'))return {rows:[flow]};throw new Error('side effect');}} as unknown as Client;
+  const c={query:async(sql:string)=>{calls.push(sql);if(/^SELECT .* FROM app\.b033_line_flows/.test(sql))return {rows:[flow]};throw new Error('side effect');}} as unknown as Client;
   const noDb={query:async()=>{throw new Error('side effect');}} as unknown as Client;
   const noSecret=async()=>{throw new Error('provider');};
   const denied=(work:Promise<unknown>)=>assert.rejects(work,{message:'not_found'});
