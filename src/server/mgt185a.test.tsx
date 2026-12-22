@@ -126,6 +126,11 @@ test("MGT-185a AC4 a held signing offers paper only", () => {
   assert.match(html, /此租約已經開始，或租客可能有較早的租約，目前無法使用電子簽署。請上傳已簽署的紙本租約。/);
   assert.match(html, /<button>上傳已簽署的紙本租約<\/button>/);
   assert.doesNotMatch(html, /送出簽署/);
+  // An imported lease is already running: it keeps its own line and is never told to upload a contract.
+  const running = renderToStaticMarkup(<EsignCardV3 {...props} imported="2026-12-01T00:00:00Z"
+    data={{ depositHeld: true, organization: { timezone: "Asia/Taipei" } } as never} />);
+  assert.match(running, /此租約匯入時已在履行，無須重新簽署。/);
+  assert.doesNotMatch(running, /目前無法使用電子簽署|送出簽署/);
 });
 
 test("MGT-185a D/AC11 move-in refreshes an unstamped lease after waiting for evidence", async () => {

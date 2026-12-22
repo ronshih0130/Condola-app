@@ -35,7 +35,7 @@ function ImportedSigning({ imported, paperEntry, locale = "zh-TW", calendar = "g
   return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label={c.title}><h2>{c.title}</h2>
     <dl className="v3-esign-method" data-testid="esign-imported"><dt>{c.method}</dt><dd>{c.imported}</dd>
       <dt>{c.importedOn}</dt><dd>{importedSigningDay(imported, data.organization.timezone, calendar, locale)}</dd></dl>
-    <p className="v3-esign-note">{data.depositHeld ? c.held : c.importedNote}</p>
+    <p className="v3-esign-note">{c.importedNote}</p>
     {paperEntry}
   </section>;
 }
