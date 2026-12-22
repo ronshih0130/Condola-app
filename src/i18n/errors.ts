@@ -95,8 +95,6 @@ export const ERRORS: Record<string, string> = {
   "errors.photoLimit": "i_photo_limit",
   "errors.date": "i_date_invalid",
   "errors.paidFuture": "i_paid_future",
-  "errors.paidMonthClosed": "i_paid_month_closed",
-  "errors.paidMonthClosedTenant": "i_paid_month_closed_tenant",
   "errors.idNumber": "i_idv_bad_number",
   "errors.idPhoto": "i_idv_bad_photo",
   "errors.idPhotoType": "i_id_photo_type",

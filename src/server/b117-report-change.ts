@@ -107,10 +107,7 @@ export async function changeTenantReport(input: Session, form: ReportChangeInput
         // PR-056 a: the gateway re-applies the effective Brand 3 rule (b087Enabled) with the env half passed in.
         args.amountMinor, args.paidOn, args.last5, args.reference, brandV2Enabled(deps.env ?? process.env), form.screenshotIntentId ?? null],
     )).rows[0]?.result ?? null;
-    if (args.paidOn && changed?.status === "changed" && changed.replayed !== true) {
-      const before = (await client.query<{ paid_on: string }>("SELECT paid_on::text FROM public.payments WHERE org_id = $1 AND id = $2", [session.orgId, form.paymentId])).rows[0];
-      await assertPaidOn(client, session.orgId, args.paidOn, "tenant", before?.paid_on ?? null);
-    }
+    if (args.paidOn && changed?.status === "changed" && changed.replayed !== true) await assertPaidOn(client, session.orgId, args.paidOn);
     return changed;
   })), deps.waits ?? [100, 300]);
   } catch (error) {

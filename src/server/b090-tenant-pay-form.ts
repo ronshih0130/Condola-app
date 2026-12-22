@@ -44,6 +44,6 @@ export function reportProblems(values: { amount: string; paidOn: string; last5: 
 export function serverErrorField(key: string | undefined): ReportField | null {
   if (key === "errors.amount" || key === "errors.amountTooHigh" || key === "errors.amountOverUnreported") return "amount";
   if (key === "errors.last5") return "last5";
-  if (key === "errors.date" || key === "errors.paidFuture" || key === "errors.paidMonthClosedTenant") return "paidOn";
+  if (key === "errors.date" || key === "errors.paidFuture") return "paidOn";
   return null;
 }

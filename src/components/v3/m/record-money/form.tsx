@@ -30,7 +30,7 @@ type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "
  * first try failed the same way). errors.amountTooHigh and the date refusals are raised after the B-010 replay lookup in
  * recordPayment, and roll the payment back.
  */
-const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh", "errors.date", "errors.paidFuture", "errors.paidMonthClosed"]);
+const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh", "errors.date", "errors.paidFuture"]);
 
 function errorLine(key: unknown) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(c.errors, key)

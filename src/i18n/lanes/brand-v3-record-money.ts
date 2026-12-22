@@ -22,7 +22,6 @@ export const recordMoneyCopy = {
     "errors.amount": "請輸入金額和收到日期。",
     "errors.date": "請輸入有效的日期。",
     "errors.paidFuture": "收到日期不能晚於今天。請確認日期。",
-    "errors.paidMonthClosed": "這個日期的月份已月結，不能再加入款項。請改填尚未月結的日期。",
     "errors.forbidden": "你沒有權限記錄收到的錢。",
   },
   title: "記錄收到的錢",

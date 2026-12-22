@@ -2013,8 +2013,6 @@
  "i_repair_required_short": "請填寫簡短說明",
  "i_date_invalid": "請輸入有效的日期。",
  "i_paid_future": "繳款日期不能晚於今天。請確認日期。",
- "i_paid_month_closed": "這個日期的月份已月結，不能再加入款項。請改填尚未月結的日期。",
- "i_paid_month_closed_tenant": "這個日期的月份已結帳，無法在這裡回報。請聯絡管理公司。",
  "i_tenant_use_existing": "改選這位租客",
  "i_portal_copy": "複製邀請連結",
  "i_portal_copied": "已複製，7 天內有效，只能使用一次",

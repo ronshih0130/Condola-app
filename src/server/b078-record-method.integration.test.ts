@@ -85,13 +85,13 @@ function normalizeTrace(entries: TraceEntry[]): TraceEntry[] {
   return entries.map((e) => ({ text: norm(e.text), values: norm(e.values) }));
 }
 
-/** The payment-date check came after the fixture: its two marked queries, between the role read, the role change and the change back. */
+/** The payment-date check came after the fixture: its one marked query, between the role read, the role change and the change back. */
 function withoutPaidDateCheck(entries: TraceEntry[]): TraceEntry[] {
   const at = entries.findIndex((entry) => String(entry.text).startsWith(PAID_DATE_MARK));
   if (at < 0) return entries;
-  assert.equal(entries.filter((entry) => String(entry.text).startsWith(PAID_DATE_MARK)).length, 2);
-  assert.match(entries.slice(at - 2, at + 3).map((entry) => String(entry.text)).join("|"), /^SELECT current_user AS role\|[^|]*service_role\|[^|]*\|[^|]*\|[^|]*authenticated$/);
-  return [...entries.slice(0, at - 2), ...entries.slice(at + 3)];
+  assert.equal(entries.filter((entry) => String(entry.text).startsWith(PAID_DATE_MARK)).length, 1);
+  assert.match(entries.slice(at - 2, at + 2).map((entry) => String(entry.text)).join("|"), /^SELECT current_user AS role\|[^|]*service_role\|[^|]*\|[^|]*authenticated$/);
+  return [...entries.slice(0, at - 2), ...entries.slice(at + 2)];
 }
 
 async function tenant() {

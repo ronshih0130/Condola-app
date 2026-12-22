@@ -42,7 +42,6 @@ async function lease() {
 }
 const pay = (session: Session, leaseId: string, paidOn: string, requestId: string = randomUUID()) =>
   recordPayment(session, { leaseId, amountMajor: 100, paidOn, last5: "12345", reference: "", requestId });
-const close = (month: string) => db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2,$3)", [ORG_ID, month, USERS.admin]);
 
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -73,54 +72,30 @@ test("a date after today where the company is saves nothing, from staff or the t
   await zone("Asia/Taipei");
 });
 
-test("a tenant's correction follows the same rule, and other corrections stay possible after the month closes", async () => {
+test("a tenant's correction follows the same rule", async () => {
   const f = await lease();
   const { paymentId } = await pay(f.tenant, f.id, "2026-08-31");
-  const edit = (id: string, paidOn: string, requestId: string = randomUUID()) => changeTenantReport(f.tenant, { kind: "edit", paymentId: id, requestId, amountMajor: 100, paidOn, last5: "54321", reference: "" });
-  await assert.rejects(edit(paymentId, "2099-01-01"), key("errors.paidFuture"));
-  await close("2026-08-01");
-  await assert.rejects(edit(paymentId, "2026-08-30"), key("errors.paidMonthClosedTenant"));
+  const edit = (paidOn: string) => changeTenantReport(f.tenant, { kind: "edit", paymentId, requestId: randomUUID(), amountMajor: 100, paidOn, last5: "54321", reference: "" });
+  await assert.rejects(edit("2099-01-01"), key("errors.paidFuture"));
   assert.deepEqual(await paidDates(f.id), ["2026-08-31"]);
-  const same = await edit(paymentId, "2026-08-31");
-  assert.equal(same.state, "changed");
-  assert.deepEqual(await paidDates(f.id), ["2026-08-31", "2026-08-31"]);
-  // A correction to September, saved before September closes, answers the same afterwards.
-  const next = (same as { newPaymentId: string }).newPaymentId, request = randomUUID();
-  const moved = await edit(next, "2026-09-01", request);
-  await close("2026-09-01");
-  assert.deepEqual(await edit(next, "2026-09-01", request), { ...moved, replayed: true });
-  await db.query("DELETE FROM month_closes WHERE org_id = $1 AND period_month = '2026-09-01'", [ORG_ID]);
+  assert.equal((await edit("2026-08-30")).state, "changed");
+  assert.deepEqual(await paidDates(f.id), ["2026-08-31", "2026-08-30"]);
 });
 
-test("a date in a closed month is refused, and a repeat of a saved payment still returns it", async () => {
-  const f = await lease(), request = randomUUID();
-  const saved = await pay(admin, f.id, "2026-09-30", request);
-  await close("2026-09-01");
-  await assert.rejects(pay(admin, f.id, "2026-09-30"), key("errors.paidMonthClosed"));
-  await assert.rejects(pay(admin, f.id, "2026-07-15"), key("errors.paidMonthClosed"));
-  await assert.rejects(pay(f.tenant, f.id, "2026-09-30"), key("errors.paidMonthClosedTenant"));
-  assert.equal((await pay(admin, f.id, "2026-09-30", request)).paymentId, saved.paymentId);
-  await pay(admin, f.id, "2026-10-01");
-  assert.deepEqual(await paidDates(f.id), ["2026-09-30", "2026-10-01"]);
-});
-
-test("a payment waits for a month close under way, then sees it", async () => {
-  // The tenant's report takes no other lock on the company, so only the date check can make it wait.
+test("a payment in a closed month keeps its real date, from staff and the tenant", async () => {
   const f = await lease();
-  const closing = new Client({ connectionString: process.env.DATABASE_URL });
-  await closing.connect();
-  try {
-    await closing.query("BEGIN");
-    await closing.query("SELECT 1 FROM organizations WHERE id = $1 FOR UPDATE", [ORG_ID]);
-    await closing.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,'2026-10-01',$2)", [ORG_ID, USERS.admin]);
-    let settled = false;
-    const late = pay(f.tenant, f.id, "2026-10-15").then(() => null, (error: unknown) => error).finally(() => { settled = true; });
-    await new Promise((done) => setTimeout(done, 700));
-    assert.equal(settled, false, "it waits");
-    await closing.query("COMMIT");
-    assert.ok(key("errors.paidMonthClosedTenant")(await late));
-  } finally {
-    await closing.end();
-  }
-  assert.deepEqual(await paidDates(f.id), []);
+  await db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,'2026-09-01',$2)", [ORG_ID, USERS.admin]);
+  await pay(admin, f.id, "2026-09-30");
+  await pay(f.tenant, f.id, "2026-07-15");
+  assert.deepEqual(await paidDates(f.id), ["2026-09-30", "2026-07-15"]);
+});
+
+test("a repeat of a saved payment returns it, whatever day it is by then", async () => {
+  const f = await lease(), request = randomUUID(), ahead = await dayIn("Pacific/Kiritimati");
+  await zone("Pacific/Kiritimati");
+  const saved = await pay(admin, f.id, ahead, request);
+  await zone("Pacific/Pago_Pago");
+  assert.equal((await pay(admin, f.id, ahead, request)).paymentId, saved.paymentId);
+  await zone("Asia/Taipei");
+  assert.deepEqual(await paidDates(f.id), [ahead]);
 });

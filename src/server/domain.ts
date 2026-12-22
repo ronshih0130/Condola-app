@@ -2197,7 +2197,7 @@ export async function recordPayment(
           session.userId,
         ],
       );
-      await assertPaidOn(client, lease.org_id, input.paidOn, "tenant");
+      await assertPaidOn(client, lease.org_id, input.paidOn);
       // B-117 (PR-058 a): the capture trigger decides from database facts only. Where only the server's BRAND_V2 makes
       // Brand 3 effective, the server captures the report itself, in this transaction, through the service-only function.
       if (brandV2Enabled()) {
@@ -2275,7 +2275,7 @@ export async function recordPayment(
         newPaymentId,
       ],
     );
-    await assertPaidOn(client, session.orgId, input.paidOn, "staff");
+    await assertPaidOn(client, session.orgId, input.paidOn);
     if (enabled) {
       // B-010 CAP-M-35: staff entry of an owner-collected payment would be an
       // unacknowledged proxy confirmation; use the confirmation flow instead.
