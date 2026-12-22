@@ -1,6 +1,6 @@
 import { stagingCsrfCookieName } from "@/lib/cookie-names";
 import type { Metadata, Viewport } from "next";
-import Link, { NavStatus } from "@/components/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { AuthHashForward } from "@/components/auth-hash";
 import { ChunkReloadListener } from "@/components/chunk-reload";
@@ -52,7 +52,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <RequiredValidity message={t("i_field_required")} />
         <AuthHashForward />
         <ChunkReloadListener />
-        <NavStatus label={prefs.locale === "zh-TW" ? "載入中" : "Loading"} />
         <header className="top">
           <label htmlFor="nav-open" className="nav-toggle" data-testid="nav-toggle" aria-label={t("i_menu")}>
             <span aria-hidden="true">☰</span>

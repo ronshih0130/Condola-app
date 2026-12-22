@@ -117,10 +117,6 @@ test("exports stay plain links: a file never finishes a page navigation", () => 
     assert.match(readFileSync(file, "utf8"), /<a className="btn" href=\{[^}]*\} data-testid="report-export">/, file);
 });
 
-test("the root layout has one screen-reader status line for page loads", () => {
-  assert.equal(readFileSync("src/app/layout.tsx", "utf8").match(/<NavStatus /g)?.length, 1);
-});
-
 test("the pending marker is styled: the link dims, the bar waits 100 ms and respects reduced motion", () => {
   const css = readFileSync("src/app/globals.css", "utf8");
   assert.match(css, /html\[data-nav-pending\] a:has\(> \.link-pending\)\{opacity:/);
