@@ -1,2 +1,3 @@
 tsx --test --test-concurrency=1
 src/server/tenant-contact-correction.integration.test.ts
+src/server/tenant-contact-old-login.integration.test.ts
