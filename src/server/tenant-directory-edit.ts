@@ -6,11 +6,12 @@ import { contactReplaced } from "../lib/owner-contact";
 import { contactInviteStatusOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
 import { withClient } from './db';
 import { isUuid } from './repair-rules';
+import type { Client } from "pg";
 import type { Session } from './types';
 
 const OUTCOMES = ['changed','no_change','cancelled','rejected_conflict','rejected_invalid','rejected_disabled','rejected_unavailable','rejected_email_exists'] as const;
 type Outcome = typeof OUTCOMES[number];
-export type DirectoryEditResult = {status:'recorded';request_id:string;outcome:Outcome;recorded_at:string} | {status:'signing_open';error:string} | {status:'unknown'|'busy'|'unavailable'|'request_mismatch'};
+export type DirectoryEditResult = {status:'recorded';request_id:string;outcome:Outcome;recorded_at:string} | {status:'joined'} | {status:'signing_open';error:string} | {status:'unknown'|'busy'|'unavailable'|'request_mismatch'};
 export type DirectoryEditIntent = {requestId:string;contactId:string;expected:string;name:string;email:string;phone:string};
 type Mode = 'edit'|'close'|'status';
 
@@ -20,8 +21,14 @@ function validResult(value:unknown,requestId:string):value is DirectoryEditResul
  return row.status==='unknown' || (row.status==='recorded' && row.request_id===requestId && typeof row.recorded_at==='string' && OUTCOMES.includes(row.outcome as Outcome));
 }
 
+async function contactJoinedOn(client: Client, orgId: string, contactId: string) {
+  const { rows } = await client.query<{joined:boolean}>(
+    "SELECT app.mgt172_contact_joined($1,$2) AS joined", [orgId,contactId]);
+  return rows[0].joined;
+}
+
 /** One fixed operation; no caller callback/SQL or external work inside its locks. */
-async function run(session:Session,contactId:string,requestId:string,mode:Mode,intent?:DirectoryEditIntent):Promise<DirectoryEditResult> {
+async function run(session:Session,contactId:string,requestId:string,mode:Mode,intent?:DirectoryEditIntent,page?:"v3"):Promise<DirectoryEditResult> {
  if(session.kind!=='staff' || session.needsSandbox || ![session.userId,session.orgId,session.liveOrgId,session.sessionId,contactId,requestId].every(isUuid) || !['live','sandbox'].includes(session.environment))return {status:'unavailable'};
  if(mode==='edit' && (!intent || [intent.expected,intent.name,intent.email,intent.phone].some(v=>typeof v!=='string' || v.length>1024)))return {status:'unavailable'};
  try {
@@ -40,6 +47,19 @@ async function run(session:Session,contactId:string,requestId:string,mode:Mode,i
      // authorized view pins the preimage and checks the directory flags.
      const before = (await client.query<{view: DirectoryEditView}>(
        "SELECT app.b015_edit_view($1,$2,$3,$4,$5) AS view", scope.slice(0,5))).rows[0].view;
+     // The view holds the contact FOR SHARE. Serialize even a rename with web/LINE
+     // acceptance, including the no-invitation case. Never wait in reverse lock order.
+     const locked = page === "v3" && before.state === "enabled"
+       ? await lockContactInvitesOn(client,session.orgId,contactId,"nowait") : undefined;
+     if (locked && await contactJoinedOn(client,session.orgId,contactId)) {
+       // A completed request still belongs to B-015 for payload checks and receipt replay.
+       const prior = (await client.query<{result:DirectoryEditResult}>(
+         "SELECT app.b015_edit_status($1,$2,$3,$4,$5,$6) AS result",scope)).rows[0].result;
+       if (prior.status !== "recorded") {
+         await client.query("ROLLBACK");
+         return {status:"joined"};
+       }
+     }
      const { result } = (await client.query<{result: DirectoryEditResult}>(
        "SELECT app.b015_edit_contact($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS result",
        [...scope,intent!.expected,intent!.name,intent!.email,intent!.phone])).rows[0];
@@ -49,7 +69,7 @@ async function run(session:Session,contactId:string,requestId:string,mode:Mode,i
          "SELECT phone_e164 AS phone, email::text FROM contacts WHERE org_id=$1 AND id=$2 AND is_tenant",
          [session.orgId,contactId])).rows[0];
        if (contactReplaced("email", before.email, after.email) || contactReplaced("phone", before.phone, after.phone)) {
-         const pending = await lockContactInvitesOn(client,session.orgId,contactId,"nowait");
+         const pending = locked ?? await lockContactInvitesOn(client,session.orgId,contactId,"nowait");
          const withdrawn = await withdrawContactInvitesOn(client,session.orgId,contactId,pending,"service_role",session.role==="admin");
          if (withdrawn && pending.some(i => i.kind === "owner"))
            await assertCustomAuthorityOn(client,session,"props.edit");
@@ -82,12 +102,12 @@ async function run(session:Session,contactId:string,requestId:string,mode:Mode,i
  }
 }
 
-export function editDirectoryContact(session:Session,intent:DirectoryEditIntent){return run(session,intent.contactId,intent.requestId,'edit',intent);}
+export function editDirectoryContact(session:Session,intent:DirectoryEditIntent,page?:"v3"){return run(session,intent.contactId,intent.requestId,'edit',intent,page);}
 export function directoryEditStatus(session:Session,contactId:string,requestId:string){return run(session,contactId,requestId,'status');}
 export function closeDirectoryEdit(session:Session,contactId:string,requestId:string){return run(session,contactId,requestId,'close');}
 
 export type DirectoryEditView = {state:'disabled'|'unavailable'|'busy'|'recovery_only'} | {state:'enabled';contactId:string;name:string;email:string|null;phone:string|null;expected:string;isOwner:boolean;isVendor:boolean;open?:boolean;withdrawn?:boolean;inviteHref?:string};
-export async function directoryContactEditView(session:Session,contactId:string):Promise<DirectoryEditView>{
+export async function directoryContactEditView(session:Session,contactId:string,page?:"v3"):Promise<DirectoryEditView>{
   session = await guardEffectiveSession(session, "tenants.contact");
  if(session.kind!=='staff' || session.needsSandbox || ![session.userId,session.orgId,session.liveOrgId,session.sessionId,contactId].every(isUuid) || !['live','sandbox'].includes(session.environment))return {state:'unavailable'};
  try{return await withClient(async client=>{
@@ -98,8 +118,13 @@ export async function directoryContactEditView(session:Session,contactId:string)
    const view=(await client.query<{view:DirectoryEditView}>(`SELECT app.b015_edit_view($1,$2,$3,$4,$5) view`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,contactId])).rows[0]?.view;
    if(view?.state==="enabled" && view.contactId===contactId) {
      const invite=await contactInviteStatusOn(client,session.orgId,contactId,"service_role");
+     // No invitation history does not imply an unjoined contact.
+     if(page==="v3" && (invite?.joined ?? await contactJoinedOn(client,session.orgId,contactId))) {
+       await client.query("COMMIT");
+       return {state:"recovery_only"};
+     }
      if(invite?.open && !invite.joined) view.open=true;
-     if(invite?.withdrawn && !invite.joined && invite.kind==="tenant") {
+     if(invite?.withdrawn && !invite.joined && (invite.kind==="tenant" || page==="v3")) {
        view.withdrawn=true;
        if(invite.href && can(session,"leases.edit") && await customAuthorityAllowsOn(client,session,"leases.edit"))
          view.inviteHref=invite.href;

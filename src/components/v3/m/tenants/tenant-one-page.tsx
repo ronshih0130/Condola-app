@@ -34,7 +34,7 @@ async function loadReminderEvidence(session: Session, id: string, data: TenantOv
 async function TenantOverviewBody({ result, id, session }: { result: Promise<TenantOverview>; id: string; session: Session }) {
   const data = await result;
   if (data.state === "not_found") notFound();
-  const editor = data.state === "ready" && data.contact?.phoneHistory ? await tenantEditor(session, id) : undefined;
+  const editor = data.state === "ready" && data.contact ? await tenantEditor(session, id) : undefined;
   return <TenantOverviewView editor={editor} data={data} id={id} reminderEvidence={await loadReminderEvidence(session, id, data)} />;
 }
 
@@ -73,6 +73,6 @@ export async function TenantOneV3Page({ session,id }: { session: Session; id: st
     return <TenantOneView data={{state:forbidden ? "forbidden" : "unavailable"}} locale={session.locale} id={id} />;
   }
   if (data.state==="not_found") notFound();
-  const editor = data.state === "ready" && data.phoneHistory ? await tenantEditor(session, id) : undefined;
-  return <><TenantOneView data={data} locale={session.locale} id={id} canAddLease={canAddLease} />{editor?.render()}</>;
+  const editor = data.state === "ready" && data.canViewContact ? await tenantEditor(session, id, data) : undefined;
+  return <TenantOneView data={data} locale={session.locale} id={id} canAddLease={canAddLease} editor={editor} />;
 }

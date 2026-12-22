@@ -165,12 +165,25 @@ test("MGT-177-AC9 first fills, name, case and phone formatting preserve the link
   };
   assert.equal((await room())?.state,"pending");
   assert.equal(await list(),"waiting");
-  const changed=await editDirectoryContact(staff,await edit(f,{phone:"+12025550102"}));
+  const changed=await editDirectoryContact(staff,await edit(f,{phone:"+12025550102"}),"v3");
   assert.ok(changed.status==="recorded" && changed.outcome==="changed");
   assert.equal((await state(f)).status,"revoked");
   assert.equal(await room(),undefined);
   assert.equal(await list(),"mine");
+  // The next staff member reads the actual room and tenant projections, with no client receipt.
+  const units=await readMgt175List(manager,"units"), tenants=await readMgt175List(manager,"tenants");
+  assert.ok(units.state==="ready" && tenants.state==="ready");
+  const unit=units.rows.find(r=>r.id===f.lease)?.room, person=tenants.rows.find(r=>r.id===f.contact);
+  assert.ok(unit?.inviteAvailable && !unit.invite);
+  assert.ok(person?.status==="notJoined" && person.turn==="mine" && person.phone==="+12025550102");
+  const next=await directoryContactEditView(manager,f.contact,"v3");
+  assert.ok(next.state==="enabled" && next.withdrawn && next.inviteHref===`/m/rooms/${f.lease}`);
   assert.equal((await tenantPageInviteV3(staff,f.contact))?.data.state,"none");
+  const replacement=await issuePortalInvite(manager,{kind:"tenant",contactId:f.contact,pageId:f.lease,
+    tenantPage:true,targetId:f.lease},origin);
+  assert.ok(!replacement.activated && replacement.token!==f.token);
+  const current=await directoryContactEditView(staff,f.contact,"v3");
+  assert.ok(current.state==="enabled" && current.open && !current.withdrawn);
 });
 
 test("MGT-177-AC9 a pending QR application is separate from joining and retains its original submission",async()=>{
@@ -211,8 +224,13 @@ test("MGT-177-AC9 contention and failed withdrawal roll back the contact, receip
 
 for(const method of ["web","LINE"]) test(`MGT-177-AC9 joined via ${method} keeps login and residual invitation`,async()=>{
   const f=await tenant();
+  const rename=await edit(f,{name:"Must not save"});
   if(method==="web") assert.ok((await web(f)).ok);
   else assert.equal(await (await line(f)).run(),200);
+  assert.equal((await directoryContactEditView(staff,f.contact,"v3")).state,"recovery_only");
+  assert.deepEqual(await editDirectoryContact(staff,rename,"v3"),{status:"joined"});
+  assert.deepEqual(await directoryEditStatus(staff,f.contact,rename.requestId),{status:"unknown"});
+  assert.equal((await view(f)).name,"Fixture");
   const login=async()=> (await query(`SELECT c.user_id,u.email::text,
     EXISTS(SELECT 1 FROM line_account_links l WHERE l.contact_id=c.id AND l.status='linked') AS linked
     FROM contacts c JOIN auth.users u ON u.id=c.user_id WHERE c.id=$1`,[f.contact])).rows[0];
@@ -228,17 +246,66 @@ for(const method of ["web","LINE"]) test(`MGT-177-AC9 joined via ${method} keeps
   assert.deepEqual(await login(),before);
 });
 
-test("MGT-177-AC9 open signing refuses the save, status/close recover, void then save works",async()=>{
+async function openSigning(owner?: Fixture) {
   const f=await tenant(true), pdf=await PDFDocument.create();
+  if(owner) await query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id)
+    SELECT u.org_id,u.property_id,$3 FROM units u JOIN rooms r ON r.unit_id=u.id AND r.org_id=u.org_id
+    WHERE u.org_id=$1 AND r.id=$2`,[ORG_ID,f.lease,owner.contact]);
   pdf.addPage();
   const made=await createLease(staff,{roomId:f.lease,tenantContactId:f.contact,tenantName:"",tenantPhone:"",tenantEmail:"",lineUserId:"",
     startDate:"2027-03-01",endDate:"2028-02-29",rentMajor:9000,depositMonths:2,depositReason:"",dueDay:5,
     splitMethod:"even",periodStart:"2027-03-01",periodEnd:"2027-03-31",billTotalMajor:null,usageKwh:null,rateMajor:null,
     rateSource:"fixed_rate",overrideReason:"",subUsages:[],idempotencyKey:randomUUID(),
-    signing:{pdf:new Uint8Array(await pdf.save()),pair:"company_tenant",foreign:[],coTenantContactIds:[]}});
+    signing:{pdf:new Uint8Array(await pdf.save()),pair:owner?"owner_tenant":"company_tenant",foreign:[],coTenantContactIds:[]}});
   const version=(await query(`SELECT v.id,v.case_id FROM esign_versions v JOIN invitations i ON i.signing_version_id=v.id
     WHERE i.id=$1 AND i.lease_id=$2 AND i.status='pending'`,[f.id,made.leaseId])).rows[0];
   assert.ok(version);
+  return {f,version};
+}
+
+async function sharedOwner(): Promise<Fixture> {
+  const contact=randomUUID(), email=address();
+  await query(`INSERT INTO contacts(id,org_id,is_tenant,is_owner,display_name,email,phone_e164)
+    VALUES($1,$2,true,true,'Fixture',$3,'+12025550101')`,[contact,ORG_ID,email]);
+  const invite=await issuePortalInvite(staff,{kind:"owner",contactId:contact,pageId:contact},origin);
+  assert.ok(!invite.activated);
+  const id=(await query("SELECT id FROM invitations WHERE org_id=$1 AND contact_id=$2 AND kind='owner' AND status='pending'",[ORG_ID,contact])).rows[0].id;
+  return {contact,email,id,token:invite.token,kind:"owner",lease:""};
+}
+
+test("MGT-177-AC9 / MGT-160-AC10 tenant dialog withdraws the same contact's unused owner invitation",async()=>{
+  const f=await sharedOwner(), intent=await edit(f);
+  const initial=await directoryContactEditView(staff,f.contact,"v3");
+  assert.ok(initial.state==="enabled" && initial.isOwner && initial.open);
+  const result=await editDirectoryContact(staff,intent,"v3");
+  assert.ok(result.status==="recorded" && result.outcome==="changed");
+  const after=await state(f);
+  assert.ok(after.status==="revoked" && !after.secret && after.email===intent.email);
+  assert.deepEqual(await web(f),{ok:false,error:"revoked",kind:"owner"});
+  const next=await directoryContactEditView(manager,f.contact,"v3");
+  assert.ok(next.state==="enabled" && next.withdrawn && !next.open);
+});
+
+for(const kind of ["tenant","owner"] as const) test(`MGT-177-AC9 refused ${kind} edit leaves the original invitation usable during signing`,async()=>{
+  const owner=kind==="owner"?await sharedOwner():undefined;
+  const signing=await openSigning(owner), f=owner??signing.f;
+  const before=await state(f);
+  for(const actor of [staff,manager]) {
+    const intent=await edit(f,{name:"Must not save",phone:"+12025550102",email:address()},actor);
+    assert.deepEqual(await editDirectoryContact(actor,intent,"v3"),{status:"signing_open",
+      error:`errors.${kind}SigningOpen${actor.role==="admin"?"":"AskAdmin"}`});
+    assert.deepEqual(await state(f),before);
+    assert.equal((await view(f)).name,"Fixture");
+    assert.deepEqual(await directoryEditStatus(actor,f.contact,intent.requestId),{status:"unknown"});
+  }
+  assert.equal((await query(`SELECT 1 FROM invitations i JOIN esign_versions v ON v.id=i.signing_version_id
+    WHERE i.id=$1 AND v.id=$2 AND v.status='sent' AND i.status='pending'`,[f.id,signing.version.id])).rowCount,1);
+  assert.ok((await web(f)).ok);
+  assert.equal((await state(f)).status,"accepted");
+});
+
+test("MGT-177-AC9 open signing refuses the save, status/close recover, void then save works",async()=>{
+  const {f,version}=await openSigning();
   const before=await state(f);
   for(const actor of [staff,manager]) {
     const intent=await edit(f,undefined,actor);
@@ -264,7 +331,8 @@ test("MGT-177-AC9 foreign organization, non-staff and disabled directory cannot 
     assert.deepEqual(await editDirectoryContact(actor,intent),{status:"unavailable"});
   await query("UPDATE organizations SET feature_flags=feature_flags-'tenant_directory_edit' WHERE id=$1",[ORG_ID]);
   try {
-    const result=await editDirectoryContact(staff,intent);
+    assert.equal((await directoryContactEditView(staff,f.contact,"v3")).state,"disabled");
+    const result=await editDirectoryContact(staff,intent,"v3");
     assert.ok(result.status==="recorded" && result.outcome==="rejected_disabled");
     assert.deepEqual(await state(f),before);
   } finally {await query(`UPDATE organizations SET feature_flags=feature_flags||'{"tenant_directory_edit":true}'::jsonb WHERE id=$1`,[ORG_ID]);}

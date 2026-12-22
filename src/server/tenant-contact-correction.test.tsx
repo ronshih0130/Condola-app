@@ -32,7 +32,7 @@ const view = { state: "enabled" as const, contactId, name: "Fixture", expected: 
 const intent = { ...view, requestId: randomUUID(), email: "new@example.com" };
 const signing = Object.assign(new Error("Signing invitation cannot rotate while signing is open"), { code: "23514" });
 
-function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; failure?: Error; short?: boolean;
+function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; failure?: Error; short?: boolean; replay?: boolean; deny?: string;
   before?: Partial<typeof view>; kind?: "owner" | "tenant"; count?: number } = {}) {
   const kind = options.kind ?? "tenant";
   const pending = Array.from({ length: options.count ?? 1 }, () => ({ id: randomUUID(), kind }));
@@ -40,9 +40,13 @@ function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; fa
   const receipt = { status: "recorded", request_id: intent.requestId, outcome: "changed", recorded_at: "2026-12-22" };
   const client = { query: async (query: string, args: unknown[] = []) => {
     sql.push(query.replace(/\s+/g," "));
-    if (query.includes("b015_edit_view")) return { rows: [{ view: { ...view, isOwner: options.owner, ...options.before } }] };
+    if (query.includes("SELECT current_user")) return {rows:[{role:"service_role"}]};
+    if (query.includes("b017_authorize") && args[3]===options.deny) throw Object.assign(new Error("Denied"),{code:"42501"});
+    if (query.includes("b015_edit_view")) return { rows: [{ view: { ...view, isOwner: !!options.owner, ...options.before } }] };
+    if (query.includes("b015_edit_status")) return { rows: [{ result: options.replay ? receipt : {status:"unknown"} }] };
     if (query.includes("FROM contacts")) return { rows: [intent] };
     if (query.includes("pg_try_advisory")) return { rows: [{ locked: !options.busy }] };
+    if (query.includes("latest.kind")) return {rows:options.count===0?[]:[{joined:!!options.joined,kind,open:true}]};
     if (query.includes("FROM invitations")) return { rows: pending };
     if (query.includes("mgt172_contact_joined")) return { rows: [{ joined: !!options.joined }] };
     if (query.includes("set_config('app.change_reason'")) reasons.push(args[0]);
@@ -58,6 +62,8 @@ function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; fa
   } };
   const directory = load("./tenant-directory-edit.ts", {
     "./db": { withClient: (run: (c: typeof client) => Promise<unknown>) => run(client) },
+    // The session is already resolved. Exercise the real in-transaction B017 recheck.
+    ...(options.deny?{"@/server/b017-custom-role-governance":{guardEffectiveSession:async(actor:Session)=>actor}}:{}),
   }) as typeof import("./tenant-directory-edit");
   return { save: (actor = session) => directory.editDirectoryContact(actor, intent), directory, sql, receipt, reasons, revoked, pending };
 }
@@ -106,6 +112,7 @@ test("MGT-177-AC9 signing refusal identifies the blocking role and the permitted
     const next = role==="admin"?"請先作廢該份簽署，再更正。":"請由管理員作廢該份簽署後，再更正。";
     assert.equal(errorText(makeT("zh-TW"),error),`此${who}有一份簽署正在進行，目前無法更改手機或 Email。${next}在那之前，原本的邀請仍然可以使用，請儘快處理。`);
     assert.ok(errorText(makeT("en"),error).includes(kind));
+    assert.match(errorText(makeT("en"),error),/Until then, the original invitation still works/);
   }
 });
 
@@ -267,4 +274,326 @@ test("MGT-177-AC9 the corrected room tenant has no waiting lead and only the exi
     assert.equal(html.includes(`<button type="button">${data.invite.targetId}</button>`),open);
     assert.ok(!html.includes(view.email));
   }
+});
+
+// MGT-177-AC9 frames 4–5. The directory API selects the stricter policy server-side.
+test("MGT-177-AC9 3.0 rejects even a name-only save after joining, independent of pending rows; 2.0 and receipts survive", async () => {
+  for (const count of [0,1]) {
+    const r = record({joined:true,count});
+    assert.equal((await r.directory.directoryContactEditView(session,contactId,"v3")).state,"recovery_only");
+    const rename = {...intent,email:view.email,name:"Renamed"};
+    r.sql.length=0;
+    assert.deepEqual(await r.directory.editDirectoryContact(session,rename,"v3"),{status:"joined"});
+    assert.match(r.sql.join(" "),/BEGIN .*b015_edit_view.*pg_try_advisory_xact_lock.*mgt172_contact_joined.*ROLLBACK$/);
+    assert.ok(!r.sql.some(q=>q.includes("b015_edit_contact")));
+    assert.deepEqual(await r.directory.editDirectoryContact(session,rename),r.receipt);
+  }
+  const replay = record({joined:true,replay:true});
+  assert.deepEqual(await replay.directory.editDirectoryContact(session,intent,"v3"),replay.receipt);
+  assert.equal(replay.revoked.length,0);
+});
+
+test("MGT-177-AC9 the same JSON edit uses the server's page version, including when no invitation exists",async()=>{
+  for(const [v3,dialog] of [[true,false],[false,false],[false,true]]){
+    const r=record({joined:true,count:0});
+    const route=load("../app/api/tenant-directory/edit/route.ts",{
+      "@/server/consent-gate":{requireCurrentConsent:async()=>null},
+      "@/server/session":{getSession:async()=>session},
+      "@/server/brand-v3":{brandV3ReadForOrg:async(id:string)=>{assert.equal(id,orgId);return v3;}},
+      "@/server/tenant-directory-edit":r.directory,
+    }) as typeof import("../app/api/tenant-directory/edit/route");
+    const {requestId,expected,name,email,phone}=intent;
+    const response=await route.POST(new Request("https://example.com/api/tenant-directory/edit",{
+      method:"POST",headers:{host:"example.com",origin:"https://example.com","content-type":"application/json",...(dialog?{"X-Tenant-Editor":"v3"}:{})},
+      body:JSON.stringify({mode:"edit",contactId,requestId,expected,name,email,phone}),
+    }));
+    assert.deepEqual(await response.json(),v3||dialog?{status:"joined"}:r.receipt);
+  }
+});
+
+test("MGT-177-AC9 / MGT-160-AC10 the dialog withdraws the shared owner's invitation or rolls back for its signing",async()=>{
+  for(const role of ["admin","manager"] as const) for(const failure of [undefined,signing]){
+    const r=record({owner:true,kind:"owner",failure});
+    const result=await r.directory.editDirectoryContact({...session,role},intent,"v3");
+    assert.match(r.sql.join(" "),/mgt172_contact_joined.*b015_edit_contact.*UPDATE invitations/);
+    assert.ok(r.reasons.includes("owner_contact_corrected"));
+    if(failure){
+      assert.deepEqual(result,{status:"signing_open",error:role==="admin"?"errors.ownerSigningOpen":"errors.ownerSigningOpenAskAdmin"});
+      assert.equal(r.sql.at(-1),"ROLLBACK");
+    }else{
+      assert.deepEqual(result,r.receipt);
+      assert.deepEqual(r.revoked,[r.pending[0].id]);
+    }
+  }
+});
+
+test("MGT-177-AC9 current custom-role denial hides the editor and rolls back a shared owner withdrawal",async()=>{
+  const actor:Session={...session,customRole:{orgId,userId:session.userId,sessionId:session.sessionId,
+    nativeRole:session.role,keys:["props.view","tenants.contact","props.edit"],photos:false,audit:false}};
+  for(const deny of ["tenants.contact","props.edit"]){
+    const r=record({owner:true,kind:"owner",deny});
+    const data=await r.directory.directoryContactEditView(actor,contactId,"v3");
+    assert.equal(data.state,deny==="tenants.contact"?"unavailable":"enabled");
+    assert.deepEqual(await r.directory.editDirectoryContact(actor,intent,"v3"),{status:"unavailable"});
+    assert.equal(r.sql.at(-1),"ROLLBACK");
+    assert.equal(r.sql.some(q=>q.includes("b015_edit_contact")),deny==="props.edit");
+  }
+});
+
+const title="編輯公司聯絡資料";
+const tenantPath="../components/v3/m/tenants/";
+test("MGT-177-AC9 both contact cards use directory access independently of history, without joined, OFF or denied links",async()=>{
+  for(const plain of [false,true]) for(const history of [false,true]) for(const access of ["allowed","joined","disabled","denied","masked"]){
+    const allowed=access==="allowed";
+    const calls:string[]=[];
+    const overview=load(tenantPath+"tenant-overview.tsx",{
+      "../../../../server/tenant-directory-edit":{directoryContactEditView:async(_:Session,id:string,page:string)=>{
+        calls.push(page);
+        if(access==="denied")throw new Error("permission denied");
+        return allowed?{...view,contactId:id}:{state:access==="joined"?"recovery_only":"disabled"};
+      }},
+    });
+    const contact={phone:view.phone,email:view.email,lineLinked:false,phoneHistory:history};
+    const base={state:"ready",id:contactId,name:view.name};
+    const page=load(tenantPath+"tenant-one-page.tsx",{
+      "./tenant-overview":overview,
+      "../../../../server/b3-tenant-one":{
+        tenantOverview:async()=>plain?{state:"off"}:{...base,contact:access==="masked"?undefined:contact},
+        brandTenantOne:async()=>({...base,...contact,canViewContact:access!=="masked",mobileRequired:true,leases:[{id:randomUUID(),place:"Unit",status:"active"}]}),
+      },
+    }) as typeof import("../components/v3/m/tenants/tenant-one-page");
+    const html=renderToStaticMarkup(await page.TenantOneV3Page({session,id:contactId}));
+    assert.deepEqual(calls,access==="masked"?[]:["v3"]);
+    const card=html.split(plain?'aria-labelledby="tenant-contact-title"':'data-overview-section="contact"')[1]?.split("</section>")[0]??"";
+    assert.equal(card.includes('aria-haspopup="dialog"'),allowed);
+    assert.equal(html.includes(title),allowed);
+    assert.doesNotMatch(html,/data-testid="directory-editor"/);
+    if(allowed){
+      assert.doesNotMatch(html,/驗證碼/);
+      assert.match(html,/href="\/brand\/v3\/invite-card.css"/);
+      if(plain){
+        const english=renderToStaticMarkup(await page.TenantOneV3Page({session:{...session,locale:"en"},id:contactId}));
+        assert.match(english,/data-testid="v3-tenant-one"/);
+        assert.doesNotMatch(english,/v3-tenant-overview|編輯公司聯絡資料/);
+      }
+    }
+  }
+});
+
+function dialogFixture(responses:string[], overrides:Partial<typeof view>&{open?:boolean;withdrawn?:boolean}={}){
+  const storage=new Map<string,string>(), requests:Record<string,string>[]=[], events:string[]=[];
+  const key=`b015-edit:fixture:${contactId}`;
+  const state:unknown[]=[],refs:{current:unknown}[]=[],effects:(()=>void)[]=[];
+  let cursor=0,ref=0;
+  const controls=load("../components/tenant-directory-edit.tsx",{
+    react:{...React,useRef:(initial:unknown)=>refs[ref++]??={current:initial},
+      useEffect:(fn:()=>void)=>{effects.push(fn);},
+      useState:(initial:unknown)=>{
+        const i=cursor++;
+        if(!(i in state))state[i]=initial;
+        return [state[i],(v:unknown)=>{state[i]=v;}];
+      }},
+  },{
+    window:{location:{reload:()=>events.push("reload")}},
+    sessionStorage:{getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,v),removeItem:(k:string)=>storage.delete(k)},
+    fetch:async(_url:string,options:{body:string;headers:Record<string,string>})=>{
+      const body=JSON.parse(options.body);
+      requests.push(body);
+      const outcome=responses.shift();
+      if(body.mode==="edit")assert.equal(options.headers["X-Tenant-Editor"],"v3");
+      return {ok:true,json:async()=>outcome==="signing_open"?{status:outcome,error:"errors.tenantSigningOpenAskAdmin"}
+        :outcome==="joined"||outcome==="unknown"?{status:outcome}:{status:"recorded",outcome,request_id:body.requestId}};
+    },
+  }) as typeof import("../components/tenant-directory-edit");
+  const dialog={open:false,showModal(){this.open=true;events.push("open");},close(){this.open=false;events.push("close");}};
+  const trigger={focus:()=>events.push("focus")};
+  function render(){
+    cursor=ref=effects.length=0;
+    const element=controls.TenantContactDialog({locale:"zh-TW",contactId,scope:"fixture",view:{...view,open:true,...overrides}});
+    const nodes:React.ReactElement<Record<string,unknown>>[]=[];
+    function visit(node:React.ReactNode){
+      React.Children.forEach(node,child=>{
+        if(React.isValidElement<{children?:React.ReactNode}>(child)){
+          nodes.push(child);
+          visit(child.props.children);
+        }
+      });
+    }
+    visit(element);
+    const find=(match:(n:typeof nodes[number])=>boolean)=>nodes.find(match)?.props;
+    const modal=find(n=>n.type==="dialog"),link=find(n=>n.props["aria-haspopup"]==="dialog");
+    if(modal)(modal.ref as {current:unknown}).current=dialog;
+    if(link)(link.ref as {current:unknown}).current=trigger;
+    const button=(label:string)=>find(n=>n.type==="button"&&n.props.children===label);
+    return {
+      html:()=>renderToStaticMarkup(element),
+      mount:()=>effects[0](),
+      update:()=>effects.slice(1).forEach(fn=>fn()),
+      click:(label:string)=>(button(label)!.onClick as ()=>void)(),
+      cancel:()=>(modal!.onCancel as (event:unknown)=>void)({preventDefault(){}}),
+      change:(name:string,value:string)=>(find(n=>n.props.name===name)!.onChange as (e:unknown)=>void)({target:{value}}),
+      save:async()=>{
+        (find(n=>n.type==="form")!.onSubmit as (e:unknown)=>void)({preventDefault(){}});
+        await new Promise(resolve=>setImmediate(resolve));
+      },
+    };
+  }
+  function open(){
+    render().mount();
+    render().click(title);
+    render().update();
+  }
+  return {open,render,requests,storage,key,events};
+}
+
+test("MGT-177-AC9 native modal, named fields, shared record, per-field warning, cancel and Escape return focus",()=>{
+  const css=readFileSync("public/brand/v3/invite-card.css","utf8");
+  assert.match(css,/\.v3-invite-dialog \{[^}]*overflow:auto;[^}]*width:min\(480px,calc\(100% - 32px\)\)/);
+  assert.match(css,/\.v3-invite-dialog-actions \{[^}]*flex-wrap:wrap/);
+  for(const open of [true,false])for(const shared of ["isOwner","isVendor",null]){
+    const f=dialogFixture([],{open,...(shared?{[shared]:true}:{})});
+    f.open();
+    const html=f.render().html();
+    assert.match(html,/<dialog[^>]*class="v3-invite-dialog"[^>]*aria-labelledby="([^"]+)"[^>]*>.*<h2 id="\1">編輯公司聯絡資料<\/h2>/);
+    for(const [name,label] of [["name","姓名"],["phone","手機"],["email","Email"]]){
+      const id=html.match(new RegExp(`<input[^>]*id="([^"]+)"[^>]*name="${name}"`))?.[1];
+      assert.ok(id&&html.includes(`for="${id}">${label}</label>`));
+    }
+    assert.match(html,/name="name".*name="phone".*name="email".*class="btn pri".*>儲存<\/button>.*>取消<\/button>/);
+    assert.equal(html.includes("屋主或服務商資料也使用這筆公司聯絡資料，修改會一併顯示。"),!!shared);
+    f.render().change("phone","+1 (202) 555-0101");
+    f.render().change("email",view.email.toUpperCase());
+    assert.ok(!f.render().html().includes(warning));
+    f.render().change("phone","+12025550102");
+    assert.equal(f.render().html().split('name="email"')[0].includes(warning),open);
+    f.render().change("email",intent.email);
+    assert.equal(f.render().html().split(warning).length-1,open?2:0);
+    f.render().change("phone",view.phone);
+    assert.equal(f.render().html().split('name="email"')[1].includes(warning),open);
+    if(open)f.render().cancel();else f.render().click("取消");
+    f.render().update();
+    assert.deepEqual(f.events,["open","close","focus"]);
+    assert.equal(f.requests.length,0);
+  }
+});
+
+test("MGT-177-AC9 typed values survive confirmed refusals, errors point to the field or form, retry gets a fresh request",async()=>{
+  const f=dialogFixture(["signing_open","rejected_email_exists","rejected_invalid","changed"]);
+  f.open();
+  f.render().change("email",intent.email);
+  for(const message of [/原本的邀請仍然可以使用，請儘快處理。/,/name="email".*這個聯絡 Email 已由另一筆租客資料使用。/,/資料格式不符/]){
+    await f.render().save();
+    const html=f.render().html();
+    assert.ok(html.includes(intent.email));
+    assert.match(html,message);
+    assert.equal(f.storage.has(f.key),false);
+    assert.deepEqual(f.events,["open"]);
+  }
+  f.render().change("phone","123");
+  await f.render().save();
+  assert.match(f.render().html(),/name="phone".*電話請用國際格式.*name="email"/);
+  assert.equal(f.storage.has(f.key),false);
+  f.render().change("phone","0912-345-678");
+  await f.render().save();
+  assert.equal(new Set(f.requests.map(r=>r.requestId)).size,4);
+  assert.equal(f.requests.at(-1)?.phone,"+886912345678");
+  assert.deepEqual(f.events,["open","reload"]);
+  assert.equal(f.storage.get(f.key+":scroll"),f.requests.at(-1)?.requestId);
+  for(const [outcome,message] of [["joined","狀態已變更，請重新整理。"],["rejected_conflict","資料已有新版本。請重新載入再編輯。"]]){
+    const stale=dialogFixture([outcome]);
+    stale.open();
+    await stale.render().save();
+    assert.ok(stale.render().html().includes(message));
+    assert.ok(!stale.storage.has(stale.key));
+  }
+});
+
+test("MGT-177-AC9 unknown stays recoverable by status or close, ordinary receipts show the existing saved message",async()=>{
+  for(const [label,mode] of [["結束待確認請求","close"],["查詢原請求","status"]]){
+    const f=dialogFixture(["unknown","changed"]);
+    f.open();
+    await f.render().save();
+    f.render().update();
+    const requestId=f.requests[0].requestId;
+    assert.equal(f.storage.get(f.key),requestId);
+    f.render().click(label);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(f.requests[1],{mode,contactId,requestId});
+    assert.ok(f.events.includes("reload"));
+  }
+  const f=dialogFixture(["changed"],{open:false});
+  f.storage.set(f.key,randomUUID());
+  f.render().mount();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(f.render().html(),/公司聯絡資料已更新。/);
+  assert.ok(!f.render().html().includes(saved));
+});
+
+test("MGT-177-AC9 plain page uses only the current corrected tenant invite; the action rechecks permission, correction and target",async()=>{
+  const room=randomUUID(),lease=randomUUID();
+  const data={state:"ready",id:contactId,canViewContact:true,name:view.name,leases:[] as {id:string;place:string;status:string}[]};
+  const corrected={...view,withdrawn:true,email:intent.email,inviteHref:`/m/rooms/${room}`};
+  let writes=0;
+  const readers={"../../../../server/invite-card":{tenantPageInviteV3:async(_:Session,id:string,leaseId?:string)=>{
+    assert.equal(id,contactId);
+    return {data:{state:"none"},...(leaseId?{leaseId}:{targetId:room})};
+  }}};
+  const projection=load(tenantPath+"overview-data.ts",readers);
+  const directory={directoryContactEditView:async()=>corrected};
+  const base={tenantOverview:async()=>({state:"off"}),brandTenantOne:async()=>data};
+  const actions=load("./auth-actions.ts",{
+    "next/headers":{headers:async()=>new Headers({"x-pathname":`/m/tenants/${contactId}`,host:"example.com"})},
+    "./consent-gate":{requireCurrentConsent:async()=>{}},
+    "./session":{getSession:async()=>session},
+    "./b3-tenant-one":base,"./tenant-directory-edit":directory,
+    "../components/v3/m/tenants/overview-data":projection,
+    "./portal-invite":{issuePortalInvite:async()=>{writes++;return {activated:true,contactId};}},
+  }) as typeof import("./auth-actions");
+  const area=load("../components/owner-contact.tsx",{react:{...React,useState:()=>[true,()=>{}]}});
+  const overview=load(tenantPath+"tenant-overview.tsx",{
+    "../../../tenant-directory-edit":load("../components/tenant-directory-edit.tsx",{"./owner-contact":area}),
+    "../../../../server/tenant-directory-edit":directory,"./overview-data":projection,
+    "../invite-card":{InviteCardV3:({targetId,leaseId}:{targetId:string;leaseId:string})=><button type="button">{targetId??leaseId}</button>},
+  });
+  const page=load(tenantPath+"tenant-one-page.tsx",{
+    "./tenant-overview":overview,"../../../../server/b3-tenant-one":base,
+    "../../../../server/onboarding-progress":{readSetupStep:async()=>({permissions:[]})},
+  }) as typeof import("../components/v3/m/tenants/tenant-one-page");
+  for(const target of [{targetId:room},{leaseId:lease}]){
+    data.leases=target.leaseId?[{id:lease,place:"Unit",status:"active"}]:[];
+    corrected.inviteHref=target.leaseId?`/m/leases/${lease}`:`/m/rooms/${room}`;
+    const html=renderToStaticMarkup(await page.TenantOneV3Page({session,id:contactId}));
+    assert.ok(html.includes(saved) && html.includes("邀請租客") && html.includes(intent.email));
+    assert.ok(html.includes(`<button type="button">${target.targetId??target.leaseId}</button>`));
+    const input={kind:"tenant",contactId,pageId:contactId,...target};
+    const issue=actions.actionIssuePortalInvite;
+    assert.equal((await issue(input)).ok,true);
+    for(const patch of [{targetId:randomUUID()},{leaseId:randomUUID()},{rotate:true},{qrInviteId:randomUUID()}])
+      assert.equal((await issue({...input,...patch})).ok,false);
+    corrected.withdrawn=false;
+    assert.equal((await issue(input)).ok,false);
+    corrected.withdrawn=true;
+    data.canViewContact=false;
+    assert.equal((await issue(input)).ok,false);
+    data.canViewContact=true;
+  }
+  assert.equal(writes,2);
+});
+
+test("MGT-177-AC9 the recovered withdrawal focuses and scrolls the page notice once, until reissued",()=>{
+  const events:string[]=[];
+  let effect=()=>{};
+  const area=load("../components/owner-contact.tsx",{
+    react:{...React,useState:()=>[false,()=>{}],useEffect:(fn:()=>void)=>{effect=fn;},useRef:()=>({current:{
+      focus:()=>events.push("focus"),scrollIntoView:()=>events.push("scroll"),
+    }})},
+  }) as typeof import("../components/owner-contact");
+  for(const [withdrawn,scroll] of [[true,true],[true,false],[false,false]]){
+    const element=<area.OwnerInviteArea kind="tenant" {...view} withdrawn={withdrawn} scroll={scroll} canInvite>Preview</area.OwnerInviteArea>;
+    const html=renderToStaticMarkup(element);
+    assert.equal(html.includes(saved),withdrawn);
+    assert.equal(html.includes("邀請租客"),withdrawn);
+    effect();
+  }
+  assert.deepEqual(events,["focus","scroll"]);
 });
