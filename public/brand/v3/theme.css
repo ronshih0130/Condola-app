@@ -156,6 +156,8 @@ html[data-brand="v2"][data-brand-v3] .v3-statement-preview .small { margin-top: 
 html[data-brand="v2"][data-brand-v3] .v3-preview-month { position: relative; }
 html[data-brand="v2"][data-brand-v3] .v3-preview-month > span { pointer-events: none; position: absolute; inset: 2px 2.5rem 2px 8px; display: flex; align-items: center; background: var(--c-surface); }
 html[data-brand="v2"][data-brand-v3] .v3-preview-month:focus-within > span { display: none; }
+html[data-brand="v2"][data-brand-v3] .v3-rent-preview :is(td, th):nth-child(4) { white-space: nowrap; }
+html[data-brand="v2"][data-brand-v3] .ph .crumb a { color: var(--c-primary); }
 
 /* Batch 2 O-RPT: unchanged document content within the owner shell. */
 html[data-brand="v2"][data-brand-v3] .v3-owner-report { display: grid; gap: var(--sp-6, 24px); min-width: 0; color: var(--c-text); }
@@ -172,5 +174,3 @@ html[data-brand="v2"][data-brand-v3] .v3-owner-report :is(td, h3) { overflow-wra
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .btn,
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .btn:hover { background: var(--c-surface); color: var(--c-primary); border: 1px solid var(--c-border-strong); box-shadow: none; }
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .report-skeleton { min-height: calc(4 * var(--sp-10, 40px)); border-radius: var(--r-lg); background: var(--c-surface-2); }
-html[data-brand="v2"][data-brand-v3] .v3-rent-preview :is(td, th):nth-child(4) { white-space: nowrap; }
-html[data-brand="v2"][data-brand-v3] .ph .crumb a { color: var(--c-primary); }
