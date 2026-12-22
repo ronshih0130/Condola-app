@@ -105,6 +105,12 @@ test("TEN-53-AC3 / AC4: the clock line 「已回報 …・等待{company}確認�
   assert.doesNotMatch(payHtml(ready(state())), /tenant-pay-wait/);
 });
 
+test("TEN-62: before signing, 繳款 says the same as 首頁", () => {
+  const unsigned = ready(state({ state: "unsigned", balanceMinor: 0 }, 0, { nextDue: null }, false), { account: null });
+  assert.match(payHtml(unsigned), /<h1 class="t-home-lead">安居物業正在準備租約，會與你確認簽約方式。<\/h1><p>簽約完成後，帳單會顯示在這裡。<\/p>/);
+  assert.doesNotMatch(payHtml(unsigned, "en"), /[一-鿿]正在準備租約/);
+});
+
 test("TEN-53-AC5: a refused latest report shows 「待你處理・重新回報」 and its reason", () => {
   const html = payHtml(ready(state(), { redo: { reason: "金額不符" } }));
   // Spec-Change: copy audit Ruling 3, Z15
