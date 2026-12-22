@@ -15,6 +15,8 @@ export const ERRORS: Record<string, string> = {
   "errors.needRooms": "i_need_rooms",
   "errors.depositCap": "lease_deposit_cap",
   "errors.leaseLocked": "lease_terms_locked",
+  "errors.leaseSigningOpen": "i_lease_signing_open",
+  "errors.leaseSigningOpenAskAdmin": "i_lease_signing_open_ask_admin",
   "errors.staleLease": "lease_terms_stale",
   "errors.lineId": "lease_line_invalid",
   "errors.pdf": "lease_pdf_invalid",

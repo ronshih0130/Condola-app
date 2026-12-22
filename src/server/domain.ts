@@ -65,7 +65,7 @@ import { identityRequiredForSigning } from "./id-sign-gate";
 import { recordInitialVisitOn } from "./b088-visit";
 import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, portalLoginEmail } from "./portal-login";
-import { hashInviteToken, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
+import { hashInviteToken, leaseSigningOpenOn, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
 import { assertTeamInvitesAllowed } from "./team-invites";
 import { assertStaff, type OrgRole, type Session } from "./types";
@@ -1537,6 +1537,10 @@ export async function updateLease(
       if (!leaseTermsEditable({ status: existing.status, esign: existing.esign, signed: Boolean(existing.signed_at) || existing.party_signed })) {
         throw new FlowError("errors.leaseLocked");
       }
+      // The sent file carries these amounts, and signing never marks the lease row until everyone has signed.
+      // Sending takes this same lease lock first, so a signing sent meanwhile is seen here.
+      // Only an admin can void a signing (MGT-158-AC3).
+      if (await leaseSigningOpenOn(client, session.orgId, input.leaseId)) throw new FlowError(session.role === "admin" ? "errors.leaseSigningOpen" : "errors.leaseSigningOpenAskAdmin");
       if (!existing.same_version) throw new FlowError("errors.staleLease");
       assertLeaseMoney(existing.currency, rentMajor, depositMonths);
       const depositPolicy = await resolveDepositPolicy(client, session.orgId, existing.property_id, existing.start_date);

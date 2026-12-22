@@ -11,6 +11,7 @@ import { PDFDocument } from "pdf-lib";
 import { buildStoredConsent } from "../consent";
 import { query, withClient } from "../db";
 import { ORG_ID, USERS } from "../ids";
+import { updateLease } from "../domain";
 import * as mail from "../mail";
 import type { MailMessage } from "../mail";
 import { insertTestAuthSession } from "../test-auth-session";
@@ -536,6 +537,20 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   // A second attempt reuses both invitations (and is then refused because the signing is open).
   await assert.rejects(sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true }));
   assert.equal((await query("SELECT 1 FROM invitations WHERE contact_id = ANY($1::uuid[])", [[co, owner]])).rowCount, 2, "reused, not rotated");
+  // The parties are signing these exact terms, so rent and deposit stay as sent until the signing is closed.
+  const terms = async () => (await query<{ rent: string; deposit: string; at: string }>(
+    "SELECT rent_amount_minor::text AS rent, deposit_amount_minor::text AS deposit, updated_at::text AS at FROM leases WHERE id=$1", [lease])).rows[0];
+  const asSent = await terms();
+  const change = { leaseId: lease, rentMajor: 20000, depositMonths: 1, depositReason: "" };
+  const manager: Session = { ...session, userId: USERS.manager, role: "manager", sessionId: await withClient((c) => insertTestAuthSession(c, USERS.manager)) };
+  await assert.rejects(updateLease(session, { ...change, updatedAt: asSent.at }), { key: "errors.leaseSigningOpen" });
+  await assert.rejects(updateLease(manager, { ...change, updatedAt: asSent.at }), { key: "errors.leaseSigningOpenAskAdmin" });
+  assert.deepEqual(await terms(), asSent, "nothing changed");
+  // Voiding closes the signing. The same edit then saves.
+  await flow.step(session, { type: "void", caseId: sent.caseId, versionId: sent.versionId, reason: "Wrong rent" });
+  await updateLease(session, { ...change, updatedAt: asSent.at });
+  const corrected = await terms();
+  assert.deepEqual([corrected.rent, corrected.deposit], ["2000000", "2000000"]);
   assert.equal(realMailCalls, 0);
   } finally {
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);
