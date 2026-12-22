@@ -1,0 +1,46 @@
+/* Condola Brand 4.0 tokens. tokens.json is generated from the first block by build.py. Same names as Brand 3.0 (--c-*, --r-*, --sp-*, --fs-*), new values.
+   Under the 4.0 switch a page that is still 3.0 already gets the 4.0 colours and corners; its layout changes later.
+   Contrast on white, measured 2026-12-22: text 17.1, text-2 5.8, action 6.8, danger 6.5, warning 6.4, success 7.0, field edge 3.4. */
+.b4.b4.b4.b4, html[data-brand="v2"][data-brand-v3][data-brand-v4] {
+  /* surfaces and lines */
+  --c-bg:#FFFFFF; --c-surface:#FFFFFF; --c-surface-2:#F2F4F7;
+  --c-border:#E6E8EB; --c-divider:#E6E8EB; --c-line-2:#C9CED6;
+  --c-border-strong:#838C9A;            /* edge of anything you type in or tick: at least 3:1 */
+  --c-slab:#D9CDB8;                      /* the floor line. Only in the building, finished steps and drawings */
+  /* text */
+  --c-text:#101C2E; --c-text-2:#5D6675; --c-text-3:#5D6675;
+  /* action: buttons, links, focus. Never decoration. --c-brand is the 3.0 shell colour, so it is ink here, not action */
+  --c-primary:#1F4FD1; --c-primary-hover:#173FAE; --c-primary-pressed:#12338F; --c-primary-soft:#F2F4F7; --c-on-primary:#FFFFFF;
+  --c-brand:#101C2E; --c-brand-ink:#101C2E; --c-brand-soft:#F2F4F7; --c-focus:#1F4FD1; --c-focus-bar:#1F4FD1;
+  /* older names still used by 3.0 pages (globals.css .btn, .card, tables) */
+  --cd-primary:var(--c-primary); --cd-primary-hover:var(--c-primary-hover); --cd-primary-pressed:var(--c-primary-pressed); --cd-primary-soft:var(--c-primary-soft); --cd-accent:var(--c-primary); --cd-accent-soft:var(--c-surface-2);
+  --cd-ink:var(--c-text); --cd-ink2:var(--c-text-2); --cd-ink3:var(--c-text-3); --cd-surface:var(--c-surface); --cd-surface2:var(--c-surface-2); --cd-border:var(--c-border); --cd-topbar-2:var(--c-surface-2); --cd-topbar-3:var(--c-surface-2); --cd-topbar-4:var(--c-divider);
+  --cd-success:var(--c-success); --cd-success-bg:var(--c-success-soft); --cd-warning:var(--c-warning); --cd-warning-bg:var(--c-warning-soft); --cd-danger:var(--c-danger); --cd-danger-bg:var(--c-danger-soft); --cd-info:var(--c-info); --cd-info-bg:var(--c-info-soft);
+  --cd-radius-sm:var(--r-sm); --cd-radius-md:var(--r-md); --cd-radius-lg:var(--r-lg); --bg:var(--c-bg);
+  /* the logo keeps its own two blues */
+  --c-logo:#14325C; --c-logo-tick:#2F6BFF;
+  /* status: only what needs attention has colour */
+  --c-danger:#B3261E; --c-danger-soft:#FCEDEC;
+  --c-warning:#8A5200; --c-warning-soft:#FDF4E1;
+  --c-success:#24644A; --c-success-soft:#F2F4F7;
+  --c-info:#101C2E; --c-info-soft:#F2F4F7;
+  /* 3.0 names that 4.0 no longer uses: they fall back to plain */
+  --c-tint-soft:#FFFFFF; --c-tint-mid:#D9CDB8; --c-tint-line:#C9CED6;
+  /* 3.0 role colours: one plain grey for all four, the character tells them apart */
+  --c-party-m-fill:#F2F4F7; --c-party-m-line:#F2F4F7; --c-party-m-fg:#101C2E;
+  --c-party-t-fill:#F2F4F7; --c-party-t-line:#F2F4F7; --c-party-t-fg:#101C2E;
+  --c-party-o-fill:#F2F4F7; --c-party-o-line:#F2F4F7; --c-party-o-fg:#101C2E;
+  --c-party-v-fill:#F2F4F7; --c-party-v-line:#F2F4F7; --c-party-v-fg:#101C2E;
+  /* corners */
+  --r-sm:4px; --r-md:6px; --r-lg:8px; --r-btn:6px; --r-pill:6px; --r-sheet:14px;
+  /* a 3.0 card becomes a thin outline, not a floating block */
+  --shadow-1:0 0 0 1px #E6E8EB; --shadow-2:0 8px 24px #101C2E1F; --shadow-panel:-8px 0 32px #101C2E26; --c-dim:#101C2E52;
+  /* type */
+  --font-sans:Inter,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif; --font-display:var(--font-sans);
+  --fs-amount:2.75rem; --fs-h1:1.625rem; --fs-h2:1.0625rem; --fs-say:1.0625rem; --fs-text:.9375rem; --fs-note:.8125rem;  /* 3.0 sets the page root from --fs-body, so 4.0 must not touch --fs-body or --fs-small */
+  --fw-regular:400; --fw-medium:600; --fw-bold:700; --lh-body:1.5; --lh-h1:1.3;
+  /* space and touch */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px; --sp-8:32px; --sp-10:40px;
+  --tap-min:44px; --h-control:46px; --h-btn:38px;
+}
+@media (max-width:760px) { .b4.b4.b4.b4, html[data-brand="v2"][data-brand-v3][data-brand-v4] { --fs-h1:1.4375rem; --h-btn:44px } }
