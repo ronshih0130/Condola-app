@@ -52,7 +52,8 @@ test.before(async () => {
       VALUES($1,$2,'F20 property','TW','TWD','Asia/Taipei')`, [property, org]);
     await db.query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'F20 unit')", [unit, org, property]);
     await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
-      VALUES($1,$2,$3,$4,$4,'active','imported',current_date-30,current_date+365,'TWD',100000)`, [lease, org, property, unit]);
+      VALUES($1,$2,$3,$4,$4,'active','imported',current_date+1,current_date+365,'TWD',100000)`, [lease, org, property, unit]);
+    await db.query("UPDATE leases SET start_date=current_date-30 WHERE id=$1", [lease]);
 
     for (const p of [...parties, unrelated]) {
       await db.query("INSERT INTO contacts(id,org_id,user_id,display_name,is_tenant) VALUES($1,$2,$3,'F20 tenant',true)",

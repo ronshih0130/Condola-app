@@ -82,7 +82,7 @@ async function makeLease(status: "draft" | "pending_signature" | "active" = "act
   await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,$3,'TW','TWD','Asia/Taipei')`, [property, org, place]);
   await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'1F')`, [unit, org, property]);
   await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor,status)
-    VALUES ($1,$2,$3,$4,$4,current_date,current_date+365,'TWD',$6,$6,$5)`, [lease, org, property, unit, status, rent]);
+    VALUES ($1,$2,$3,$4,$4,current_date+1,current_date+365,'TWD',$6,$6,$5)`, [lease, org, property, unit, status, rent]);
   const party = async (role: string, tag: string) => {
     const u = await user(tag);
     const contact = (await c.query<{ id: string }>(`INSERT INTO contacts(org_id,is_tenant,display_name,user_id) VALUES($1,true,$2,$3) RETURNING id::text`, [org, `S3b ${tag}`, u])).rows[0].id;

@@ -170,6 +170,12 @@ export async function writeMonthlyRent(session: Session, input: Input): Promise<
     if (planned.kind === 'unsupported') return { status: 'unsupported' };
     const p = planned.operation;
     if (p.digest !== expectedDigest) return { status: 'rejected_conflict' };
+    // B-008 never charges a deposit. Pin the admitted lease before taking
+    // invoice-seq so its deferred rent stamp cannot wait on a signer holding
+    // the lease and needing that sequence. Use the same receipt transaction.
+    const locked = await receipts(client, session, service => service.query(
+      "SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE SKIP LOCKED", [session.orgId, leaseId]));
+    if (!locked.rowCount) return { status: 'rejected_conflict' };
     const number = await nextInvoiceNumber(client, session.orgId);
     const invoiceId = randomUUID(), rentLineId = randomUUID(), ledgerTransactionId = randomUUID();
     const invoice = (await client.query(`INSERT INTO invoices
