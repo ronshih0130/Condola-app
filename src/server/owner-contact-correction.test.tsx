@@ -99,8 +99,8 @@ test("MGT-160-AC10 an open signing that still needs the link gets its own messag
   await assert.rejects(signing.save(undefined, "admin"), { key: "errors.ownerSigningOpen" });
   assert.ok(!signing.queries.some(sql => sql.includes("UPDATE contacts")));
   const text = (key: string) => errorText(makeT("zh-TW"), key);
-  assert.equal(text("errors.ownerSigningOpen"), "此屋主有一份簽署正在進行，目前無法更改手機或 Email。請先作廢該份簽署，再更正。");
-  assert.equal(text("errors.ownerSigningOpenAskAdmin"), "此屋主有一份簽署正在進行，目前無法更改手機或 Email。請由管理員作廢該份簽署後，再更正。");
+  assert.equal(text("errors.ownerSigningOpen"), "此屋主有一份簽署正在進行，目前無法更改手機或 Email。請先作廢該份簽署，再更正。在那之前，原本的邀請仍然可以使用，請儘快處理。");
+  assert.equal(text("errors.ownerSigningOpenAskAdmin"), "此屋主有一份簽署正在進行，目前無法更改手機或 Email。請由管理員作廢該份簽署後，再更正。在那之前，原本的邀請仍然可以使用，請儘快處理。");
   const other = await recordingEdit({ refusal: refuse("Another check failed") });
   await assert.rejects(other.save(), error => !/ownerSigningOpen/.test(String(error)));
 });
