@@ -216,7 +216,7 @@
     "sha256": "916c1e3f659f858f1327d7a55cac49ea2fb229f280538765b9459660bf73ca6c"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
-    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: the LINE entry is a plain link instead of an app link",
+    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation",
     "sha256": "580b541c7421ee27c2aedddf714d4e0eff39ac51cc08aecf0c807d06ecf3c746"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
