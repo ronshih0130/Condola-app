@@ -81,7 +81,9 @@ test("MGT-139: exact preview counts and filtered overflow, role-specific matchin
   assert.equal(accountant.sections.find(s=>s.group==="tenants")?.total,8);
   for (const q of ["0987","Private legal","private@example.test"]) assert.equal((await globalSearch(f.staff.accountant,{q},ON)).sections.length,0);
   await assert.rejects(globalSearch(f.staff.accountant,{q:"Person",group:"owners"},ON),denied);
-  assert.doesNotMatch(JSON.stringify(accountant),/phone|email|legal_name|lineLinked|0987/);
+  // Random ids can contain any four digits, so leave them out of the search for the phone's ending.
+  const shown = JSON.stringify(accountant).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g,"id");
+  assert.doesNotMatch(shown,/phone|email|legal_name|lineLinked|0987/);
 });
 test("MGT-139: property/unit result opens existing property and archived ancestry stays separate", async () => {
   const f=await fixture();

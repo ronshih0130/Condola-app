@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { errorText } from "@/i18n/errors";
 import {
   PORTAL_COPY_HOLD_MS,
@@ -19,13 +19,16 @@ export function PortalInviteButton({
   contactId,
   leaseId,
   activated,
+  reinviting = false,
 }: {
   kind: "owner" | "tenant";
   contactId: string;
   leaseId?: string;
   activated: boolean;
+  reinviting?: boolean;
 }) {
   const t = useT();
+  const router = useRouter();
   const pathname = usePathname() || "";
   const page = portalPageTarget(pathname);
   const pageMatches =
@@ -151,6 +154,7 @@ export function PortalInviteButton({
         setError("");
         return;
       }
+      if (reinviting) router.refresh();
       resolveLink(result.url);
       const copied = await copyPromise;
       if (!copied.ok) {
@@ -224,9 +228,9 @@ export function PortalInviteButton({
       >
         {busy ? t("i_portal_issuing") : t("i_portal_copy")}
       </button>
-      <button className="btn sm" type="button" data-testid="portal-invite-regenerate" disabled={busy} onClick={regenerate}>
+      {!reinviting && <button className="btn sm" type="button" data-testid="portal-invite-regenerate" disabled={busy} onClick={regenerate}>
         {t("i_portal_regenerate")}
-      </button>
+      </button>}
       {showSuccess ? (
         <>
           <span

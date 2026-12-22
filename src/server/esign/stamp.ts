@@ -79,7 +79,7 @@ export async function stampSignature(
   input: SignatureStamp,
 ): Promise<{ bytes: Uint8Array; postSigningDigest: string }> {
   // A pasted tab, line break or invisible mark must not block the last signature.
-  const name = input.signerDisplayName.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
+  const name = input.signerDisplayName.replace(/[\p{Cf}\p{DI}]/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
   if (!name) throw new Error("Invalid signer name");
   if (await contractVersionDigest(pdfBytes) !== input.documentDigest) {
     throw new Error("Document digest mismatch");
@@ -127,16 +127,17 @@ export async function stampSignature(
     let x = 48, y = top;
     const spots = glyphs.map(({ text, font }) => {
       const advance = font.widthOfTextAtSize(text, size);
-      if (x + advance > 538) { x = 48; y -= leading; }
+      // Adding up widths can pass the edge by a rounding error.
+      if (x + advance > 538.01) { x = 48; y -= leading; }
       const spot = { text, options: { x, y, size, font } };
       x += advance;
       return spot;
     });
     return y < 698 ? null : spots;
   };
-  // One line at 8 to 14 pt, three lines at 8 pt, or five at 6 pt (two 200-character names).
+  // One line at 8 to 14 pt, three lines at 8 pt, or five at 6 or 5 pt (two 200-character names).
   const oneLine = 490 / glyphs.reduce((sum, g) => sum + g.font.widthOfTextAtSize(g.text, 1), 0);
-  const spots = place(Math.max(8, Math.min(14, oneLine)), 722, 11) ?? place(6, 730, 8);
+  const spots = place(Math.max(8, Math.min(14, oneLine)), 722, 11) ?? place(6, 730, 8) ?? place(5, 730, 6.5);
   if (!spots) throw new Error("Signer name too long");
   for (const { text, options } of spots) page.drawText(text, options);
   page.drawText(`Signed at: ${signedAt}`, { x: 48, y: 685, size: 11, font: latin });

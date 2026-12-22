@@ -145,6 +145,9 @@ for (const [label, signerDisplayName, drawn] of [
   ["separate accents", "Jose\u0301（代表測試公司）", "José（代表測試公司）"],
   ["a tab, a line break and a hidden direction mark", "Ann\tLee\n\u202e（代表測試\r公司）", "Ann Lee （代表測試 公司）"],
   ["a long company name on more than one line", "Ann（代表" + "測".repeat(80) + "）"],
+  ["a name that fills one line exactly", "華".repeat(34) + "WW高"],
+  ["an invisible joiner after an accent", "Jose\u0301\u034f（代表測試公司）", "José（代表測試公司）"],
+  ["the widest characters at full length", "王".repeat(200) + "（代表" + "@".repeat(200) + "）"],
   ["the longest names sign-up allows", "王".repeat(200) + "（代表" + "測".repeat(200) + "）"],
 ] as [string, string, string?][]) test("MGT-158-AC15 signature page prints " + label, async () => {
   const fontBytes = new Uint8Array(await readFile("public/fonts/DroidSansFallback-subset.ttf"));

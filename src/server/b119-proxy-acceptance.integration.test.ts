@@ -221,10 +221,11 @@ test("MGT-150 proxy decline blocks relay", () => withRelayFlags(false, () => pro
 test("MGT-150 proxy decline blocks relay with approvals on and no estimate", () =>
   withRelayFlags(true, () => proxyDeclineBlocksRelay(true)));
 
-test("MGT-150 ignores direct declines and requires supersession strictly after job creation", () => withRelayFlags(false, async () => {
+test("MGT-150 recognizes direct declines and requires supersession strictly after job creation", () => withRelayFlags(false, async () => {
   const direct = await fixture();
   await decline(direct);
-  assert.equal((await managerTurn(direct)).rule, "R7b");
+  // Spec-Change: docs/n2-vendor-decline.md
+  assert.equal((await managerTurn(direct)).rule, "R6");
   const f = await fixture();
   await acceptProxy(f);
   await decline(f);
