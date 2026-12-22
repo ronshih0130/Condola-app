@@ -41,7 +41,7 @@ test("paper correction round trip keeps staff evidence and permits one replaceme
   await c.query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Void red','TW','TWD','Asia/Taipei')", [property, ORG_ID]);
   await c.query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'1F')", [unit, ORG_ID, property]);
   await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,status)
-    VALUES($1,$2,$3,$4,$4,current_date,current_date+365,'TWD',0,'active')`, [leaseId, ORG_ID, property, unit]);
+    VALUES($1,$2,$3,$4,$4,current_date+1,current_date+365,'TWD',0,'active')`, [leaseId, ORG_ID, property, unit]);
   await c.query("INSERT INTO contacts(id,org_id,is_tenant,display_name,user_id) VALUES($1,$2,true,'Void tenant',$3)", [contact, ORG_ID, tenantId]);
   await c.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, leaseId, contact]);
   const admin = await session(USERS.admin, "staff", "admin"), tenant = await session(tenantId, "tenant", null);

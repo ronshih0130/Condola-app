@@ -22,9 +22,13 @@ export default async function ForgotPage() {
         <h1>{t("i_forgot")}</h1>
         {flash.sent ? (
           <>
-            <div className="alert info" data-testid="forgot-sent">
-              {t("i_forgot_sent")}
-            </div>
+            {flash.withheld ? (
+              <div className="alert bad" data-testid="forgot-withheld">{t("i_test_mail_withheld")}</div>
+            ) : (
+              <div className="alert info" data-testid="forgot-sent">
+                {t("i_forgot_sent")}
+              </div>
+            )}
             {flash.clearCookie ? <ClearResetFlash /> : null}
           </>
         ) : (

@@ -1,4 +1,5 @@
 // TEN-60-AC5/AC8, OWN-37-AC4; binding B001-S3a-mail review. No DB/network.
+import { productionMailFixture } from "../../../tests/mail-env";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -16,6 +17,7 @@ const session = { environment: 'live', orgId: 'org', liveOrgId: 'org', consent: 
 const secret = 'synthetic-only-mail-secret-32-bytes-long';
 const options = { catalog: testMailCatalog, secret };
 const message = { to: 'capture@example.invalid', subject: 'TEST', text: '123456 TOKEN https://example.invalid/secret', html: '<p>TEST</p>' };
+productionMailFixture(test);
 const oldSwitch = process.env.ESIGN_V3_MAIL_ENABLED, oldProvider = process.env.MAIL_PROVIDER;
 const fetchBefore = globalThis.fetch;
 test.before(() => { process.env.MAIL_PROVIDER = 'cloudflare'; globalThis.fetch = async () => { throw new Error('Network forbidden'); }; });
@@ -154,7 +156,9 @@ test('single approved source renders escaped HTML and refuses missing legal/CTA 
 
 test('mail defaults OFF in every Worker config and has no v3 legacy copy fallback', () => {
   const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8').replace(/^\s*\/\/.*$/gm, ''));
-  for (const vars of [config.vars, config.env.staging.vars, config.env.production.vars]) assert.equal(vars.ESIGN_V3_MAIL_ENABLED, 'false');
+  for (const vars of [config.vars, config.env.production.vars]) { assert.equal(vars.ESIGN_V3_MAIL_ENABLED, 'false'); assert.notEqual(vars.ESIGN_ENABLED, 'true'); }
+  assert.equal(config.env.staging.vars.ESIGN_V3_MAIL_ENABLED, 'true');
+  assert.equal(config.env.staging.vars.ESIGN_ENABLED, 'true');
   const workerTest = JSON.parse(readFileSync('src/server/esign/wrangler.test.jsonc', 'utf8'));
   assert.equal(workerTest.vars.ESIGN_V3_MAIL_ENABLED, 'false');
   for (const path of ['src/server/esign/v3.ts', 'src/i18n/lanes/brand-v3-esign-mail.ts', 'src/server/esign/mail-v3.ts']) {
@@ -179,10 +183,10 @@ test('backup providers preserve rejection reasons and distinguish returned failu
     for (const provider of ['brevo', 'resend']) {
       process.env.MAIL_PROVIDER = provider;
       for (const status of [400, 200]) {
-        const result = await sendMail(message, async () => new Response('{}', { status }));
+        const result = await sendMail(message, 'signing_code', async () => new Response('{}', { status }));
         assert.deepEqual(result, { ok: false, skipped: true, reason: provider + ' rejected', outcome: 'rejected' });
       }
-      const thrown = await sendMail(message, async () => { throw new Error('Synthetic disconnect'); });
+      const thrown = await sendMail(message, 'signing_code', async () => { throw new Error('Synthetic disconnect'); });
       assert.deepEqual(thrown, { ok: false, skipped: true, reason: 'send failed', outcome: 'unknown' });
     }
   } finally {

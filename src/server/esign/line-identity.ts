@@ -12,7 +12,7 @@ import { lineAuthorizationUrl } from "../line/oauth-authorize";
 import { lineHash, LineError, verifyFreshLoginToken } from "../line/login-token";
 import { providerUserHash, type SecretResolver } from "../line/webhook";
 import { lockSigningCase } from "./lock";
-import { EsignRepo, type Connection } from "./repo";
+import { EsignRepo, requireSigningPhotos, type Connection } from "./repo";
 
 export const LINE_ERROR_KEYS = ["esign.line.retry", "esign.line.expired", "esign.line.wrongAccount", "esign.line.notLinked", "esign.line.unavailable"] as const;
 export type LineIdentityKey = typeof LINE_ERROR_KEYS[number];
@@ -96,10 +96,11 @@ export class LineIdentity {
   }
   private async signing(c: Connection, session: Session, caseId: string, versionId: string) {
     await this.gate(c,session);
-    await lockSigningCase(c,session,caseId,versionId,true,true);
+    const leaseId = await lockSigningCase(c,session,caseId,versionId,true,true);
     await c.query("SELECT id FROM esign_signers WHERE version_id=$1 AND id=$2 FOR UPDATE NOWAIT",[versionId,session.userId]);
     await c.query("SELECT id FROM auth_sessions WHERE id=$1 AND user_id=$2 FOR SHARE NOWAIT",[session.sessionId,session.userId]);
     await this.currentConsent(c,session);
+    await requireSigningPhotos(c,session,leaseId);
   }
   private async channel(c: Connection, id: string) {
     const r=await c.query<Channel>(`SELECT id,login_channel_id,login_channel_secret_ref,line_provider_id,
@@ -110,8 +111,7 @@ export class LineIdentity {
   }
   private async preExchange(session: Session, flow: Flow) {
     return this.run(session,async c=>{
-      await this.gate(c,session);
-      await this.currentConsent(c,session);
+      await this.signing(c,session,flow.esign_case_id,flow.esign_version_id);
       const live=await c.query("SELECT id FROM auth_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE NOWAIT",
         [session.sessionId,session.userId]);
       if(live.rowCount!==1)throw new LineIdentityError("esign.line.retry","changed");

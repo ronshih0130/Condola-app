@@ -1,3 +1,4 @@
+import { productionMailFixture } from "../../tests/mail-env";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -21,6 +22,8 @@ import {
   useEmailBinding,
   type EmailSender,
 } from "./mail";
+
+productionMailFixture(test);
 
 const FORBIDDEN = ["房東", "房客", "LINE", "即將推出", "驗證", "代收", "保證", "催繳", "違約", "收款"];
 
@@ -58,7 +61,7 @@ test("Cloudflare send uses the binding shape and skips when it is missing", asyn
       html: "<p>hi</p>",
       text: "hi",
       replyTo: "firm@example.com",
-    });
+    }, "signing_notice");
     assert.deepEqual(sent, { ok: true, messageId: "msg_cf", provider: "cloudflare" });
     assert.deepEqual(calls, [
       {
@@ -73,7 +76,7 @@ test("Cloudflare send uses the binding shape and skips when it is missing", asyn
     assert.deepEqual(CLOUDFLARE_FROM, { email: "noreply@send.condola.app", name: "租多啦 Condola" });
     assert.equal(MAIL_FROM, "\"租多啦 Condola\" <noreply@send.condola.app>");
     useEmailBinding(null);
-    const skipped = await sendMail({ to: "a@example.com", subject: "主旨", html: "", text: "hi" });
+    const skipped = await sendMail({ to: "a@example.com", subject: "主旨", html: "", text: "hi" }, "signing_notice");
     assert.deepEqual(skipped, { ok: false, skipped: true, reason: "EMAIL binding missing" });
   } finally {
     useEmailBinding(undefined);
@@ -87,7 +90,7 @@ test("Brevo is the fallback and skips without an API key", async () => {
   process.env.MAIL_PROVIDER = "brevo";
   delete process.env.BREVO_API_KEY;
   try {
-    const skipped = await sendMail({ to: "a@example.com", subject: "主旨", html: "", text: "hi" });
+    const skipped = await sendMail({ to: "a@example.com", subject: "主旨", html: "", text: "hi" }, "signing_notice");
     assert.deepEqual(skipped, { ok: false, skipped: true, reason: "BREVO_API_KEY missing" });
     process.env.BREVO_API_KEY = "xkeysib-test";
     let url = "";
@@ -105,7 +108,7 @@ test("Brevo is the fallback and skips without an API key", async () => {
       html: "<p>hi</p>",
       text: "hi",
       replyTo: "firm@example.com",
-    });
+    }, "signing_notice");
     assert.deepEqual(sent, { ok: true, messageId: "<msg_brevo@smtp-relay.brevo.com>", provider: "brevo" });
     assert.equal(url, "https://api.brevo.com/v3/smtp/email");
     assert.equal(apiKey, "xkeysib-test");
@@ -136,7 +139,7 @@ test("Resend is the backup and skips without an API key", async () => {
   process.env.MAIL_PROVIDER = "resend";
   delete process.env.RESEND_API_KEY;
   try {
-    const skipped = await sendMail({ to: "a@example.com", subject: "主旨", html: "", text: "hi" });
+    const skipped = await sendMail({ to: "a@example.com", subject: "主旨", html: "", text: "hi" }, "signing_notice");
     assert.deepEqual(skipped, { ok: false, skipped: true, reason: "RESEND_API_KEY missing" });
     process.env.RESEND_API_KEY = "re_test";
     let body = "";
@@ -150,7 +153,7 @@ test("Resend is the backup and skips without an API key", async () => {
       html: "<p>hi</p>",
       text: "hi",
       replyTo: "firm@example.com",
-    });
+    }, "signing_notice");
     assert.deepEqual(sent, { ok: true, messageId: "msg_re", provider: "resend" });
     assert.equal(JSON.parse(body).from, MAIL_FROM);
     assert.equal(JSON.parse(body).reply_to, "firm@example.com");

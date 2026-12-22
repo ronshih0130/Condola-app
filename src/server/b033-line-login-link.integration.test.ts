@@ -8,7 +8,9 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { DEMO_PASSWORD } from "./demo-password";
-import { createSession } from "./auth";
+import { completeSecondFactor, createSession, signIn } from "./auth";
+import { LOCKOUT_LIMIT } from "./lockout";
+import { secondStepKey } from "./second-step-limit";
 import { totpCode } from "./totp";
 import { lineHash, type LinePersona } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_PKCE_COOKIE } from "./line/login-routes";
@@ -168,6 +170,54 @@ test("existing-account 2FA is mandatory including when the password is correct",
  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
  const f = await inviteFlow(); await parsed(await acceptFlow(f.flow), 401); await unconsumed(f.id);
  await parsed(await acceptFlow(f.flow, { secondFactor: totpCode(factor) }));
+});
+test("PLT-34 LINE sign-in and the web share one count of second-step codes per person", async () => {
+ const factor = "JBSWY3DPEHPK3PXP", bound = await bindPersona("tenant");
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+ const count = async () => (await db.query("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")])).rows[0]?.attempts;
+ const attempt = async (secondFactor?: string) => {
+  browser = randomProof(); csrf = randomProof();
+  const f = await flow();
+  return session(req("/api/line/session", { flow: f.flow, idToken: jwt(), ...(secondFactor ? { secondFactor } : {}) }));
+ };
+ assert.ok(bound.linkId);
+ await parsed(await attempt(), 401);
+ assert.equal(await count(), undefined, "no code, no count");
+ for (let n = 1; n <= LOCKOUT_LIMIT; n += 1) { await parsed(await attempt(wrong), 401); assert.equal(await count(), n); }
+ assert.deepEqual(await parsed(await attempt(totpCode(factor)), 429), { error: "rate_limited" });
+ await db.query("UPDATE app.b033_line_limits SET reset_at=now() WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")]);
+ const done = await attempt(totpCode(factor));
+ await parsed(done); assert.ok(sessionCookie(done));
+ assert.equal(await count(), 0);
+});
+test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the web", async () => {
+ const factor = "JBSWY3DPEHPK3PXP";
+ await bindPersona("tenant");
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+ const line = async (secondFactor: string) => {
+  browser = randomProof(); csrf = randomProof();
+  const f = await flow();
+  return session(req("/api/line/session", { flow: f.flow, idToken: jwt(), secondFactor }));
+ };
+ const join = async (secondFactor: string) => { const f = await inviteFlow(); return acceptFlow(f.flow, { secondFactor }); };
+ const web = async (code: string) => {
+  const opened = await signIn("yawen.zhang@tenant.demo", DEMO_PASSWORD, false, { ua: randomUUID(), ip: null });
+  assert.ok("step" in opened && opened.step === "2fa", JSON.stringify(opened));
+  return completeSecondFactor(opened.challengeId, code, meta);
+ };
+ await parsed(await line(wrong), 401);
+ assert.deepEqual(await web(wrong), { ok: false, error: "invalid" });
+ await parsed(await join(wrong), 401);
+ assert.deepEqual(await web(wrong), { ok: false, error: "invalid" });
+ await parsed(await line(wrong), 401);
+ const right = totpCode(factor);
+ assert.deepEqual(await parsed(await line(right), 429), { error: "rate_limited" });
+ assert.deepEqual(await parsed(await join(right), 429), { error: "rate_limited" });
+ assert.deepEqual(await web(right), { ok: false, error: "locked" });
+ await db.query("UPDATE app.b033_line_limits SET reset_at=now() WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")]);
+ assert.equal((await web(totpCode(factor))).ok, true);
 });
 test("organization-required MFA with no enrollment refuses login", async () => {
  await db.query("UPDATE organizations SET settings=settings || '{\"require_2fa\":true}' WHERE id=$1", [ORG_ID]);

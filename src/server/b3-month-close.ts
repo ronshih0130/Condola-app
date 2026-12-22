@@ -51,11 +51,17 @@ export function closeStatus(checks: CloseChecks) {
  */
 export const monthClosedSql = (org: string, period: string) =>
   `EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=${org} AND mc.period_month >= ${period})`;
-/** Months with money recorded here: bills and expenses, dated the way the close itself reads them. */
+/** Months with money recorded here: bills and expenses, dated the way the close itself reads them, and the receipts and
+ * owner payouts an owner report counts in that month. A voided or written-off bill (B-124) leaves nothing to close.
+ * A deposit received is not rent and can date from years before the company joined, so it opens no month. */
 export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.period_start)::date AS period
-    FROM public.invoices i WHERE i.org_id=${org} AND i.status <> 'void' AND i.period_start IS NOT NULL
+    FROM public.invoices i WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start IS NOT NULL
   UNION SELECT date_trunc('month', e.incurred_on)::date
-    FROM public.expenses e WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')`;
+    FROM public.expenses e WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')
+  UNION SELECT date_trunc('month', p.paid_on)::date
+    FROM public.payments p WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
+  UNION SELECT date_trunc('month', t.effective_date)::date
+    FROM public.ledger_transactions t WHERE t.org_id=${org} AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')`;
 
 // MGT-26. Use the same authenticated current document as the statement list.
 // An implicit first version has a NULL id. Pick its event only when still current.

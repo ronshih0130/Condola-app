@@ -41,7 +41,7 @@ type Fx = Awaited<ReturnType<typeof fixture>>;
 async function fixture(c: Client, options: { bell?: boolean } = {}) {
   await c.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('esign',true,'brand_v2',true,'brand_v3',true,'esign_bell',$2::boolean,'notification_center_v2',$2::boolean) WHERE id=$1`,
     [ORG_ID, options.bell === true]);
-  // The ID-before-sign gate is not under test: ON for this org with require_id_before_sign false (not blocking).
+  // Default to non-blocking unless a test requires ID before signing.
   await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='id_sign_gate_v2'`, [ORG_ID]);
   await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"id_sign_gate_v2":true}'::jsonb, settings=coalesce(settings,'{}'::jsonb) || '{"collect_id":false,"require_id_before_sign":false}'::jsonb WHERE id=$1`, [ORG_ID]);
   const mails: MailMessage[] = [];
@@ -76,7 +76,7 @@ async function fixture(c: Client, options: { bell?: boolean } = {}) {
     const property = randomUUID(), unit = randomUUID(), id = randomUUID();
     await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a 物件','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
     await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a')`, [unit, ORG_ID, property]);
-    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`, [id, ORG_ID, property, unit]);
+    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`, [id, ORG_ID, property, unit]);
     return { id, property };
   };
   const contact = async (kind: "tenant" | "owner", joined: boolean, email: string | null = `c.${randomUUID()}@example.com`) => {
@@ -168,6 +168,29 @@ test("MGT-158-AC1/AC6/AC15: company_tenant, the sender signs 代表{公司}; the
     const opened = (await f.c.query("SELECT 1 FROM esign_audit_events WHERE version_id=$1 AND event_type='content_open'", [sent.versionId])).rowCount;
     assert.equal(opened, 2, "MGT-158-AC16: 開啟時間 once per signer");
     assert.equal(realMailCalls, 0);
+  });
+});
+
+test("MGT-158-AC28: in-app signing still refuses completion without required tenant ID photos", async () => {
+  await rolledBack(async f => {
+    const require = (on: boolean) => f.c.query(`UPDATE organizations SET settings=settings
+      || jsonb_build_object('collect_id',$2::boolean,'require_id_before_sign',$2::boolean) WHERE id=$1`, [ORG_ID, on]);
+    const admin = await f.member("admin"), lease = await f.lease(), tenant = await f.tenant(lease.id);
+    const { caseId, versionId } = await f.send(admin.session, { leaseId: lease.id, pair: "company_tenant" });
+    // Spec-Change: TEN-62-AC2 — the tenant is stopped before signing. Completion still refuses when the rule is switched on after they signed.
+    await require(true);
+    const early = await f.savepoint(() => f.signAll(tenant.session!, caseId, versionId));
+    assert.equal(early.ok, false);
+    assert.equal(early.error.message, "errors.idDocRequired");
+    await require(false);
+    await f.signAll(tenant.session!, caseId, versionId);
+    await require(true);
+    const final = await f.savepoint(() => f.signAll(admin.session, caseId, versionId));
+    assert.equal(final.ok, false);
+    assert.equal(final.error.message, "errors.idDocRequired");
+    assert.equal((await f.version(versionId)).status, "partially_signed");
+    assert.equal((await f.c.query("SELECT 1 FROM leases WHERE id=$1 AND status='active'", [lease.id])).rowCount, 0);
+    assert.equal((await f.c.query("SELECT 1 FROM invoices WHERE lease_id=$1 AND source='move_in'", [lease.id])).rowCount, 0);
   });
 });
 
@@ -513,7 +536,7 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
   await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a p1','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
   await query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a p1')`, [unit, ORG_ID, property]);
-  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
   const tenantUser = randomUUID();
   await query(`INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at, role, aud) VALUES ($1, $2, '{}'::jsonb, now(), 'authenticated', 'authenticated')`, [tenantUser, `s3a.p1t.${tenantUser}@example.com`]);
   const mk = async (kind: "tenant" | "owner", userId: string | null) => (await query<{ id: string }>(
@@ -651,7 +674,7 @@ test("bind race (two connections): an archive that commits while the bind waits 
     const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
     await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a race','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
     await query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a race')`, [unit, ORG_ID, property]);
-    await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
+    await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
     const tenantUser = await mkUser("張租客");
     const contact = async (user: string | null) => (await query<{ id: string }>(`INSERT INTO contacts(org_id,display_name,email,user_id,is_tenant) VALUES ($1,'S3a race',$2,$3,true) RETURNING id::text`,
       [ORG_ID, user ? `race.${user}@example.com` : `race.${randomUUID()}@example.com`, user])).rows[0].id;

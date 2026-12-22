@@ -1,13 +1,15 @@
 import { visitWhen } from "../server/b088-visit-rules";
 import type { EsignFlowV3 } from "../server/esign/v3";
 export type SignerView3 = Awaited<ReturnType<EsignFlowV3["signerView"]>>;
-export type SignerState3 = "consent" | "identity" | "method-unavailable" | "document" | "review" | "signature" | "done" | "complete" | "halted" | "expired" | "voided";
+export type SignerState3 = "photos" | "wait-for-id" | "consent" | "identity" | "method-unavailable" | "document" | "review" | "signature" | "done" | "complete" | "halted" | "expired" | "voided";
 /** Persisted state wins over all URL hints (TEN-60-AC2/7; R22-BELL-DOCCHECK). */
 export function signerState3(view: SignerView3): SignerState3 {
   if (view.versionStatus === "voided") return "voided";
   if (view.versionStatus === "completed" || view.versionStatus === "superseded") return "complete";
   if (view.expired) return "expired";
   if (view.halted) return "halted";
+  if (view.needsIdPhotos) return "photos";
+  if (view.waitingForId && view.status === "pending_signature") return "wait-for-id";
   if (view.status === "completed") return "done";
   if (view.status === "pending_consent") return "consent";
   if (view.status === "pending_identity") return view.identityMethods.includes("email") ? "identity" : "method-unavailable";
@@ -33,7 +35,7 @@ export function signerCanAct3(view: SignerView3) {
   if (state === "consent" || state === "identity" || state === "method-unavailable") {
     return view.identityMethods.some(method => view.identityAvailable[method]);
   }
-  return state === "review" || state === "signature" || state === "document";
+  return state === "photos" || state === "wait-for-id" || state === "review" || state === "signature" || state === "document";
 }
 
 /** Only remaining steps take over a lease route, including unavailable-identity recovery. */

@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
+import { cache } from "react";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
-import { leaseIdentityReady } from "./id-docs";
-import { identityRequiredForSigning } from "./id-sign-gate";
 import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "./move-in-invoice";
 import { admitLeaseArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -55,7 +54,7 @@ export async function paperContractAvailableFor(session: Pick<Session, "orgId"> 
 }
 
 export type PaperFailure = "disabled" | "forbidden" | "invalid" | "not_found" | "signed" | "open" | "limit" | "conflict"
-  | "busy" | "id_required" | "already_voided" | "state_conflict" | "failed";
+  | "busy" | "already_voided" | "state_conflict" | "failed";
 export type PaperStageResult = { ok: true; stagedId: string; replayed: boolean } | { ok: false; reason: PaperFailure };
 export type PaperUnstageResult = { ok: true } | { ok: false; reason: PaperFailure };
 export type PaperRecordResult =
@@ -67,6 +66,8 @@ export type PaperContractView = {
   legacy: { id: string; name: string; uploadedAt: string; size: number }[];
   /** Present only for an admitted native admin/manager. */
   voidedCount?: number;
+  /** Staff only. Staging and recording recheck signing state under lock. */
+  upload?: "allowed" | "open" | "signed" | "cancelled";
 };
 type Persona = "staff" | "tenant" | "owner";
 type Deps = { transaction?: typeof svc };
@@ -187,7 +188,7 @@ function validDate(value: unknown): value is string {
 
 /**
  * MGT-158-AC5 「上傳」: record the paper contract from the caller's staged files and activate the lease, in one
- * transaction. Order: archive advisory locks → gateway (lease row lock, admission after it) → activation → post-wait
+ * transaction. Order: organization → archive advisory locks → gateway (lease row lock, admission after it) → activation → post-wait
  * target recheck. Any refusal after the gateway (ID gate, archive move) rolls the whole record back.
  */
 export async function recordPaperContract3(input: Session, form: { requestId: string; leaseId: string; signedOn: string; stagedIds: string[] }, deps: Deps = {}): Promise<PaperRecordResult> {
@@ -200,6 +201,9 @@ export async function recordPaperContract3(input: Session, form: { requestId: st
   try {
     return await (deps.transaction ?? svc)(session.userId, async (client) => {
       await pin(client, session);
+      // Pin the same rollout row as the record gateway before ancestry,
+      // in the same order as e-signing. The gateway repeats admission.
+      await client.query("SELECT id FROM public.organizations WHERE id=$1 FOR SHARE", [session.orgId]);
       let target: Awaited<ReturnType<typeof admitLeaseArchiveAncestry>>;
       try {
         target = await admitLeaseArchiveAncestry(client, session.orgId, form.leaseId);
@@ -229,7 +233,6 @@ export async function recordPaperContract3(input: Session, form: { requestId: st
   } catch (error) {
     // svc rolls back and rethrows SQL errors as FlowError(key) with cause.code (mapDbError): read the SQLSTATE first.
     if (error instanceof Refused) return { ok: false, reason: error.reason };
-    if (error instanceof FlowError && error.key === "errors.idDocRequired") return { ok: false, reason: "id_required" };
     if (sqlCode(error) !== undefined) return failure("record", error);
     if (error instanceof FlowError) return { ok: false, reason: "invalid" };
     return failure("record", error);
@@ -255,9 +258,7 @@ async function activatePaperContract3(client: Pick<Client, "query">, session: Se
   const imported = lease.esign === "imported";
   const activate = !imported && (lease.status === "draft" || lease.status === "pending_signature");
   if (lease.status === "draft" || lease.status === "pending_signature") validateFirstPeriodSource(lease, true);
-  if (!imported && await identityRequiredForSigning(client as Client, session.orgId) && !(await leaseIdentityReady(client as Client, leaseId))) {
-    throw new FlowError("errors.idDocRequired");
-  }
+  // MGT-158-AC28: both parties already signed on paper. Only in-app signing checks ID photos.
   // No content digest leaves the private tables (S3B-R01): leases.document_sha256 keeps its generated-document value, and a
   // signed lease_signatures row (which must carry a document_sha256, schema CHECK) keeps its own value or gets an opaque
   // reference to the contract record, derived from the contract id only, never from file content (S3B-R2-01). The
@@ -332,20 +333,40 @@ function parseView(value: unknown): PaperContractView | null {
  * The paper part of the 簽約 card (staff), RT-LEASE (TEN-60-AC4) and the owner's lease / RO-UNIT page (OWN-37-AC2/AC3):
  * the recorded 3.0 contract and any legacy B-004 rows (MGT-158-AC14: 簽約日 「未填」). null = unavailable or not allowed.
  */
-export async function paperContractView3(input: Session, leaseId: string, deps: Deps = {}): Promise<PaperContractView | null> {
+export const paperContractView3 = cache(readPaperContractView3);
+async function readPaperContractView3(input: Session, leaseId: string, deps: Deps = {}): Promise<PaperContractView | null> {
   const guard = guardEffectiveSession(input, "leases.edit");
   const r = reader(await guard.catch(denied));
   if (!r || !isUuid(leaseId)) return null;
   try {
-    const value = await (deps.transaction ?? svc)(r.session.userId, async (client) => {
+    const row = await (deps.transaction ?? svc)(r.session.userId, async (client) => {
       await pin(client, r.session);
-      return (await client.query<{ result: unknown }>(
-        "SELECT app.b001s3b_paper_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
-        [...sessionArgs(r.session), r.persona, leaseId])).rows[0]?.result ?? null;
+      // The gateway's private helpers are not executable by service_role. Mirror
+      // b001s3b_online_open and the electronic part of b001s3b_lease_signed.
+      // A halted version still blocks paper. The wizard's legacy 'sent' does not.
+      return (await client.query<{ result: unknown; upload: unknown }>(
+        `SELECT result, CASE WHEN $5 = 'staff' AND result->>'status' = 'ok' THEN (
+           SELECT CASE WHEN l.status = 'cancelled' THEN 'cancelled'
+                       WHEN l.esign_status = 'fully_signed' OR bool_or(v.status IN ('fully_signed','superseded')) THEN 'signed'
+                       WHEN bool_or(v.status IN ('draft','sent','partially_signed')
+                         AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) THEN 'open'
+                       ELSE 'allowed' END
+             FROM public.leases l
+             LEFT JOIN public.esign_cases c ON c.org_id=l.org_id AND c.lease_id=l.id
+             LEFT JOIN public.esign_versions v ON v.case_id=c.id
+            WHERE l.org_id=$1 AND l.id=$6 GROUP BY l.id, l.status, l.esign_status
+         ) END AS upload
+         FROM app.b001s3b_paper_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS paper(result)`,
+        [...sessionArgs(r.session), r.persona, leaseId])).rows[0];
     });
-    const view = parseView(value);
-    const status = (value as { status?: unknown } | null)?.status;
+    const view = parseView(row?.result);
+    const status = (row?.result as { status?: unknown } | null)?.status;
     if (!view && status !== "disabled" && status !== "not_found") logServerError("b001s3b_view", new Error(`Unexpected paper view ${String(status)}`));
+    if (view && r.persona === "staff") {
+      const upload = row.upload;
+      if (upload !== "allowed" && upload !== "open" && upload !== "signed" && upload !== "cancelled") return null;
+      view.upload = view.contract || view.legacy.length ? "signed" : upload;
+    }
     return view;
   } catch (error) {
     if (sqlCode(error) !== "42501") logServerError("b001s3b_view", error);

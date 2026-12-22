@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231234940_plt75_return_seal.sql": {
+    addOnly: false,
+    reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",
+  },
   "supabase/migrations/20261231234930_mgt188_voided_signing_first_period.sql": {
     addOnly: false,
     reason: "MGT-188-AC6: replaces the B-056 first-period capture function. Only signatures and images on voided versions stop blocking recapture. Existing ownership, grants, search path and locks are preserved.",
@@ -29,6 +33,10 @@ const added = {
   "supabase/migrations/20261231234500_b3_vendor_direct_decline.sql": {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
+  },
+  "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": {
+    addOnly: false,
+    reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, indexes unit history, adds private triggers and updates the full-bill writer, both planners and their digest helper.",
   },
   "supabase/migrations/20261231233000_b074_can_record_money.sql": {
     addOnly: false,

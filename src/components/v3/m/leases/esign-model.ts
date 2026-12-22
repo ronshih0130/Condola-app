@@ -43,6 +43,7 @@ export type Refusal = SigningFailureReason;
 export function refusalSentence(reason: string | undefined, name = "", company = "", seconds?: number, locale: Locale = "zh-TW"): string {
   const c = esignCopy(locale);
   switch (reason) {
+    case "held": return c.held;
     case "stale": return renewalV3Copy(locale).stale;
     case "open": return c.openFailure;
     case "tenant": case "owner": return esignText(c.partyFailure, { role: reason === "tenant" ? c.tenant : c.owner });
@@ -50,6 +51,7 @@ export function refusalSentence(reason: string | undefined, name = "", company =
     case "deadline": return c.deadlineFailure;
     case "resend_too_soon": return seconds && seconds > 0 ? esignText(c.resendSoon, { n: Math.ceil(seconds) }) : c.saveFailure;
     case "resend_limit": return company ? esignText(c.resendLimit, { company }) : c.saveFailure;
+    case "recipient": return c.recipientFailure;
     default: return c.saveFailure;
   }
 }

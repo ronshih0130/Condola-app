@@ -231,7 +231,7 @@ test.describe("MGT-26 · month close", () => {
     await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
       VALUES ($1,$2,1,'rent','Synthetic',1,10000,10000)`, [f.org,invoice]);
     const payment = await insert(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at)
-      VALUES ($1,$2,$3,'TWD',4000,'2025-10-28','bank_transfer','confirmed','manager_entry',$4,$4,now())`, [f.org,f.property,lease,f.admin.userId]);
+      VALUES ($1,$2,$3,'TWD',4000,'2025-11-03','bank_transfer','confirmed','manager_entry',$4,$4,now())`, [f.org,f.property,lease,f.admin.userId]);
     await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES ($1,$2,$3,4000)", [f.org,payment,invoice]);
     return invoice;
   }
@@ -541,6 +541,30 @@ test.describe("MGT-26 · month close", () => {
     await closeMonth(f.admin, "2025-10", "second");
     assert.equal((await ready(f.accountant)).earlier, null);
     assert.equal(await closeMonth(f.accountant, month, "third"), true);
+  });
+
+  test("MGT-193-AC2: a month with only a receipt or an owner payout is closed first too; a deposit received opens no month", async () => {
+    const paid = await fixture(), invoice = await partialBill(paid);
+    const [{ lease_id: lease }] = (await db.query<{ lease_id: string }>("SELECT lease_id::text FROM invoices WHERE id=$1", [invoice])).rows;
+    const receipt = (day: string, status: string, deposit: boolean) => insert(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at,is_deposit)
+      VALUES ($1,$2,$3,'TWD',500,$4,'bank_transfer',$5::payment_status,'manager_entry',$6,CASE WHEN $5='confirmed' THEN $6::uuid END,CASE WHEN $5='confirmed' THEN now() END,$7)`,
+      [paid.org, paid.property, lease, day, status, paid.admin.userId, deposit]);
+    await receipt("2021-03-01", "confirmed", true); await receipt("2025-08-01", "submitted", false);
+    assert.equal((await ready(paid.accountant)).earlier, null, "a deposit or an unconfirmed payment opens no month");
+    await receipt("2025-10-28", "confirmed", false);
+    assert.equal((await ready(paid.accountant)).earlier, "2025-10");
+    await assert.rejects(closeMonth(paid.accountant, month, "skip"), { key: "errors.monthClosePending" });
+
+    const payout = await fixture();
+    assert.equal((await ready(payout.accountant)).earlier, null);
+    const owner = await insert("INSERT INTO contacts(org_id,is_owner,display_name) VALUES ($1,true,'Synthetic')", [payout.org]);
+    await db.query("BEGIN");
+    const id = await insert(`INSERT INTO ledger_transactions(id,org_id,property_id,kind,currency,effective_date,source_table,created_by)
+      VALUES (gen_random_uuid(),$1,$2,'owner_payout','TWD','2025-10-20','b014_owner_transfer_v1',$3)`, [payout.org, payout.property, payout.admin.userId]);
+    await db.query(`INSERT INTO ledger_entries(org_id,transaction_id,property_id,account,currency,amount_minor,contact_id)
+      VALUES ($1,$2,$3,'owner_payable','TWD',700,$4),($1,$2,$3,'cash_clearing','TWD',-700,NULL)`, [payout.org, id, payout.property, owner]);
+    await db.query("COMMIT");
+    assert.equal((await ready(payout.accountant)).earlier, "2025-10");
   });
 
   test("MGT-193-AC2: two people closing different months at once can't leave a gap", async () => {

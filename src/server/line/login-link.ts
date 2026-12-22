@@ -3,7 +3,7 @@ import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
 import { lineHandoffBrandOn, mintLiffHandoffOn, recordPhoneMintOn } from "./invite-handoff";
 import { buildLiffFlowPath, unifiedChannelOn, type LiffMode } from "./liff-url";
-import { phoneSlot, sealPhoneReturn } from "./phone-return";
+import { openPhoneAttempt, phoneSlot, sealPhoneAttempt, sealPhoneReturn } from "./phone-return";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
@@ -19,6 +19,7 @@ import { appendConsentOn, buildStoredConsent, consentCoversCurrent, writeConsent
 import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
+import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
 import type { SecretResolver } from "./webhook";
@@ -37,6 +38,12 @@ export type LineFlow = {
  b041_owner_id?: string | null; b041_owner_generation?: string | null;
  expires_at: Date; consumed_at: Date | null; verified_hash: string | null; attempts: number; return_path: string;
 };
+/** Every LineFlow column. The one-use return seal is left out on purpose: only recoverPhoneInvite reads it. */
+export const lineFlowColumns = ["id", "flow_hash", "kind", "persona", "org_id", "contact_id", "invitation_id", "invitation_hash",
+ "user_id", "line_channel_id", "browser_hash", "csrf_hash", "state_hash", "nonce_hash", "pkce_hash", "oauth_started_at",
+ "entry_unified", "entry_show_switch", "entry_identity_id", "b041_owner_id", "b041_owner_generation",
+ "expires_at", "consumed_at", "verified_hash", "attempts", "return_path"] as const satisfies readonly (keyof LineFlow)[];
+const flowColumns = lineFlowColumns.join(","), prefixedFlowColumns = lineFlowColumns.map(name => "f." + name).join(",");
 export type Channel = { mode: LiffMode; id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string; liff_id: string | null; tenant_config_verified_at: Date | null };
 type Invite = { id: string; org_id: string; contact_id: string; kind: LinePersona; code_hash: string;
  status: string; expires_at: Date; email: string | null; lease_id: string | null };
@@ -109,11 +116,11 @@ function browserMatches(f: LineFlow, proof: BrowserProof) {
  return equalHash(proof.browser, f.browser_hash) && equalHash(proof.csrf, f.csrf_hash);
 }
 async function flowRowOn(c: Client, handle: string, lock: boolean) {
- const f = (await c.query<LineFlow>(`SELECT * FROM app.b033_line_flows WHERE flow_hash=$1${lock ? " FOR UPDATE" : ""}`, [lineHash(handle)])).rows[0];
+ const f = (await c.query<LineFlow>(`SELECT ${flowColumns} FROM app.b033_line_flows WHERE flow_hash=$1${lock ? " FOR UPDATE" : ""}`, [lineHash(handle)])).rows[0];
  if (!f || f.kind === "esign_identity" || !f.org_id) rejectLine(404, "not_found");
  return f;
 }
-async function checkFlowOn(c: Client, f: LineFlow, proof: BrowserProof, renderExpiredJoin = false) {
+async function checkFlowOn(c: Client, f: LineFlow, proof: Pick<BrowserProof, "phoneSlot">, renderExpiredJoin = false) {
  const ch = await channelOn(c, f.org_id, f.persona);
  if (ch.id !== f.line_channel_id) rejectLine(404, "not_found");
  if (proof.phoneSlot && (f.kind !== "invite" || f.persona !== "tenant" || !f.entry_unified || ch.mode !== "unified"
@@ -281,7 +288,11 @@ export async function credentialsOn(c: Client, userId: string, input: AuthInput,
  const required = (await c.query(`SELECT EXISTS(SELECT 1 FROM org_members m JOIN organizations o ON o.id=m.org_id
   WHERE m.user_id=$1 AND m.status='active' AND o.settings->>'require_2fa'='true') AS yes`, [userId])).rows[0].yes;
  if (mfa?.enabled || required) {
-  if (!mfa?.enabled || !mfa.totp_secret || !verifyTotp(mfa.totp_secret, input.secondFactor ?? "")) rejectLine(401, "reauth_required");
+  if (!mfa?.enabled || !mfa.totp_secret || !input.secondFactor) rejectLine(401, "reauth_required");
+  // One count per person with the web sign-in. While they wait, no code is read.
+  if (!await reserveSecondStepApart(userId, "2fa")) rejectLine(429, "rate_limited");
+  if (!verifyTotp(mfa.totp_secret, input.secondFactor)) rejectLine(401, "reauth_required");
+  await clearSecondStep(c, userId, "2fa");
  }
  return { ...account, mfaVerified: Boolean(mfa?.enabled || required) };
 }
@@ -630,7 +641,7 @@ export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof
  return lineTransaction(async c => {
   const created = await createLineFlowOn(c, { purpose: "invite", inviteToken, handoff: "true" }, proof, { phoneInvite: true });
   const state = "p75_" + randomProof();
-  const started = await startLineLoginOn(c, created.flow, proof, origin, { state, retry });
+  const started = await startLineLoginOn(c, created.flow, proof, origin, { state, retry, seal: sealPhoneAttempt(phoneSlot(state), inviteToken) });
   const recovery = sealPhoneReturn(phoneSlot(state), inviteToken);
   return { ...started, state, flow: created.flow, recovery };
  });
@@ -638,19 +649,57 @@ export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof
 export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
  return lineTransaction(c => startLineLoginOn(c, handle, proof, origin));
 }
-async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, origin: string, phone?: { state: string; retry: boolean }) {
+async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, origin: string, phone?: { state: string; retry: boolean; seal: string }) {
   const f = await flowOn(c, handle, proof, true);
   await checkInviteFlowOn(c, f);
   if (f.oauth_started_at || f.verified_hash) rejectLine(409, "already_consumed");
   const channel = await channelOn(c, f.org_id, f.persona);
   const state = phone?.state ?? randomProof(), nonce = randomProof(), verifier = randomProof();
-  await c.query(`UPDATE app.b033_line_flows SET state_hash=$2,nonce_hash=$3,pkce_hash=$4,oauth_started_at=now() WHERE id=$1`,
-   [f.id, lineHash(state), lineHash(nonce), lineHash(verifier)]);
+  await c.query(`UPDATE app.b033_line_flows SET state_hash=$2,nonce_hash=$3,pkce_hash=$4,oauth_started_at=now(),return_seal=$5 WHERE id=$1`,
+   [f.id, lineHash(state), lineHash(nonce), lineHash(verifier), phone?.seal ?? null]);
   const ttl = f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id) ? 900 : undefined;
   if (phone && !ttl) rejectLine(404, "not_found");
   return { joinRecovery: Boolean(ttl), ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
    redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry }), verifier };
 }
+/** PLT-75-AC7. Lock the invitation before the flow, as for acceptance. Never admit an
+ * exchange, mint a flow, or expose a handle to the returning browser. */
+export async function recoverPhoneInvite(state: string) {
+ const hash = lineHash(state), slot = phoneSlot(state);
+ return lineTransaction(async c => {
+  const peek = (await c.query<LineFlow>(`SELECT ${prefixedFlowColumns} FROM app.b033_line_flows f
+   JOIN invitations i ON i.id=f.invitation_id AND i.code_hash=f.invitation_hash AND i.org_id=f.org_id
+    AND i.contact_id=f.contact_id AND i.kind='tenant'
+   JOIN contacts ct ON ct.org_id=i.org_id AND ct.id=i.contact_id AND ct.archived_at IS NULL AND ct.is_tenant
+   WHERE f.state_hash=$1 AND f.return_seal IS NOT NULL AND f.kind='invite' AND f.persona='tenant'
+   FOR UPDATE OF i`, [hash])).rows[0];
+  if (!peek?.invitation_id || !peek.invitation_hash || !peek.contact_id) return null;
+  await checkFlowOn(c, peek, { phoneSlot: slot });
+  if (peek.attempts >= 5 || (await unifiedChannelOn(c))?.id !== peek.line_channel_id) return null;
+  // PG17 RETURNING sees the updated row. Take the ciphertext from the locked pre-image.
+  const taken = (await c.query<{ return_seal: string }>(`WITH prior AS (
+   SELECT id,return_seal FROM app.b033_line_flows
+    WHERE state_hash=$1 AND return_seal IS NOT NULL AND kind='invite' AND persona='tenant'
+     AND consumed_at IS NULL AND verified_hash IS NULL AND oauth_started_at IS NOT NULL
+     AND attempts<5 AND expires_at>clock_timestamp() FOR UPDATE
+  ) UPDATE app.b033_line_flows f SET return_seal=NULL FROM prior
+   WHERE f.id=prior.id AND f.id=$2 AND f.invitation_id=$3 AND f.invitation_hash=$4
+    AND f.org_id=$5 AND f.contact_id=$6 AND f.line_channel_id=$7 AND f.entry_unified AND f.expires_at>clock_timestamp()
+   RETURNING prior.return_seal`, [hash, peek.id, peek.invitation_id, peek.invitation_hash, peek.org_id, peek.contact_id, peek.line_channel_id])).rows[0];
+  if (!taken) return null;
+  const token = openPhoneAttempt(slot, taken.return_seal);
+  if (!token || hashInviteToken(token) !== peek.invitation_hash) return null;
+  // A dead invitation must not restore the spent seal by rolling back the transaction.
+  const invite = await inviteOn(c, peek.invitation_id, peek.invitation_hash).catch(error => {
+   if (error instanceof LineError) return null;
+   throw error;
+  });
+  if (!invite || invite.kind !== "tenant" || invite.org_id !== peek.org_id || invite.contact_id !== peek.contact_id ||
+   !await portalTenantPartyAllowedOn(c, peek.org_id, invite.lease_id, peek.contact_id, true, undefined, invite.id)) return null;
+  return Math.min(invite.expires_at.getTime(), peek.expires_at.getTime()) > Date.now() ? token : null;
+ });
+}
+
 /** Token-endpoint exchange contract; the live implementation is createLineCodeExchange in oauth-exchange.ts. */
 export type LineCodeExchange = (input: { code: string; verifier: string; redirectUri: string; channelId: string; secretRef: string }) => Promise<string>;
 export async function callbackLineLogin(input: { flow: string; state: string; code?: string; error?: string; verifier: string; origin: string },

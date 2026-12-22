@@ -34,6 +34,7 @@ import {
   withInviteLock,
 } from "./portal-invite";
 import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
+import { clearSecondStep, releaseSecondStep, reserveSecondStep } from "./second-step-limit";
 import { inviteBrandV3 } from "./invite-brand";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 
@@ -53,10 +54,12 @@ const INVITE_DAYS = 7;
 
 export type RequestMeta = { ua: string | null; ip: string | null };
 
+export type SignInStep = { ok: false; step: "2fa" | "enroll"; challengeId: string; error?: never };
+
 export type SignInResult =
   | { ok: true; token: string; remember: boolean; destination?: "firm" | "vendor" }
   | { ok: false; error: "invalid" | "locked" | "disabled" | "unconfirmed" | "unavailable" }
-  | { ok: false; step: "2fa" | "enroll"; challengeId: string; secret?: string; otpauth?: string; destination?: "vendor" };
+  | (SignInStep & { secret?: string; otpauth?: string; destination?: "firm" | "vendor" });
 
 function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex");
@@ -92,6 +95,19 @@ export function sessionCookie(token: string, remember: boolean) {
 
 export function challengeCookie(id: string) {
   return { name: cookieName(CHALLENGE_COOKIE), value: id, options: { ...cookieBase(), maxAge: 60 * 10 } };
+}
+
+export function startSignInStep(
+  jar: Awaited<ReturnType<typeof import("next/headers").cookies>>,
+  result: Pick<SignInStep, "challengeId" | "step">,
+  next = "",
+) {
+  // /login redirects an already signed-in browser before rendering the challenge.
+  const current = cookieName(SESSION_COOKIE);
+  if (jar.get(current)) jar.set(current, "", appCookieOptions({ maxAge: 0 }));
+  const cookie = challengeCookie(result.challengeId);
+  jar.set(cookie.name, cookie.value, cookie.options);
+  return `/login?step=${result.step}${next ? `&next=${encodeURIComponent(next)}` : ""}`;
 }
 
 function supabaseUrl() {
@@ -328,18 +344,42 @@ export async function createSession(userId: string, remember: boolean, meta: Req
  * the signed-in settings enrolment); completing such a challenge writes no context, and never guesses Email.
  * A LINE challenge names its verified flow and the active owner at the proof generation.
  */
-export type ChallengeLineage = { method: "email" } | { method: "line"; flowId: string; ownerId: string; ownerGeneration: string } | null;
+export type ChallengeLineage = { method: "email"; invitationId?: string } | { method: "line"; flowId: string; ownerId: string; ownerGeneration: string } | null;
 
-function challengeLineage(context: MintContext): ChallengeLineage {
+type SignInContext = MintContext & { invitationId?: string };
+
+function challengeLineage(context: SignInContext): ChallengeLineage {
   const lineage = context.lineage ?? { method: "email" as const };
-  if (lineage.method === "email") return { method: "email" };
+  if (lineage.method === "email") return { method: "email", invitationId: context.invitationId };
   if (lineage.method === "line" && lineage.flowId && lineage.ownerId && lineage.ownerGeneration) {
     return { method: "line", flowId: lineage.flowId, ownerId: lineage.ownerId, ownerGeneration: lineage.ownerGeneration };
   }
   return null;
 }
 
+// Invitation cookies bind a random nonce and the accepted invitation to one row.
+// Reserve a distinct UUID version for these keys. Ordinary challenges use gen_random_uuid().
+function invitationChallengeKey(handle: string) {
+  const hash = sha256(handle);
+  return hash.slice(0, 12) + "8" + hash.slice(13, 32);
+}
+
+function challengeReference(handle: string) {
+  if (/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[\da-f]{4}-[\da-f]{12}$/.test(handle)) return { id: handle };
+  const invite = /^[\w-]{43}\.([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/.exec(handle);
+  return invite ? { id: invitationChallengeKey(handle), invitationId: invite[1] } : null;
+}
+
 async function openChallenge(userId: string, purpose: "2fa" | "enroll", remember: boolean, secret?: string, lineage: ChallengeLineage = null) {
+  if (lineage?.method === "email" && lineage.invitationId) {
+    const handle = `${newToken()}.${lineage.invitationId}`;
+    await query(
+      `INSERT INTO auth_challenges (id, user_id, purpose, remember, totp_secret, expires_at, b041_auth_method)
+       VALUES ($1, $2, $3, $4, $5, now() + interval '10 minutes', 'email')`,
+      [invitationChallengeKey(handle), userId, purpose, remember, secret ?? null],
+    );
+    return handle;
+  }
   const line = lineage?.method === "line" ? lineage : null;
   const inserted = await query<{ id: string }>(
     `INSERT INTO auth_challenges (user_id, purpose, remember, totp_secret, expires_at, b041_auth_method, b041_owner_id, b041_owner_generation, b041_flow_id)
@@ -377,7 +417,8 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
   const access = state === "vendor_candidate" ? "none" : state;
   if (access === "disabled") return { ok: false, error: "disabled" };
   const vendor = state === "vendor_candidate" && await (await import("./vendor-accounts")).vendorAccountLoginAccess(userId);
-  if (access === "none" && !vendor) {
+  const firm = access === "none" && !vendor;
+  if (firm) {
     const row = await query<{ email: string; email_confirmed_at: Date | null }>(
       `SELECT email, email_confirmed_at FROM auth.users WHERE id = $1`,
       [userId],
@@ -390,13 +431,21 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
       );
       await recordFunnel("email_confirmed", { userId, email: account?.email || email });
     }
-    const token = await createSession(userId, remember, meta, context);
-    return { ok: true, token, remember, destination: "firm" };
   }
+  const destination = firm ? { destination: "firm" as const } : vendor ? { destination: "vendor" as const } : {};
+  const challenge = await signInChallenge(userId, email, remember, context);
+  if (challenge) return { ...challenge, ...destination };
+  const token = await createSession(userId, remember, meta, context);
+  return { ok: true, token, remember, ...destination };
+}
+
+/** After first-factor proof and any new membership commit, before creating a session. */
+export async function signInChallenge(userId: string, email: string, remember: boolean, context: SignInContext = {}):
+  Promise<(SignInStep & { secret?: string; otpauth?: string }) | null> {
   const factor = await mfaRow(userId);
-  if (factor?.enabled && factor.totp_secret) {
+  if (factor?.enabled) {
     const challengeId = await openChallenge(userId, "2fa", remember, undefined, challengeLineage(context));
-    return { ok: false, step: "2fa", challengeId, ...(vendor ? { destination: "vendor" as const } : {}) };
+    return { ok: false, step: "2fa", challengeId };
   }
   if (await firmRequiresMfa(userId)) {
     const secret = randomBase32();
@@ -410,8 +459,7 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
       otpauth: otpauthUrl(secret, profile.rows[0]?.email ?? email),
     };
   }
-  const token = await createSession(userId, remember, meta, context);
-  return { ok: true, token, remember, ...(vendor ? { destination: "vendor" as const } : {}) };
+  return null;
 }
 
 /** Demo LINE Login: signs in the linked member. Does not call LINE. */
@@ -434,7 +482,9 @@ export async function signInWithLine(meta: RequestMeta): Promise<SignInResult> {
 }
 
 export async function peekChallenge(id: string) {
-  const row = await loadChallenge(id);
+  const ref = challengeReference(id);
+  if (!ref) return null;
+  const row = await loadChallenge(ref.id);
   if (!row) return null;
   if (row.purpose === "enroll" && row.totp_secret) {
     return { purpose: row.purpose, secret: row.totp_secret, otpauth: otpauthUrl(row.totp_secret, row.email) };
@@ -502,6 +552,9 @@ const flowProvesChallenge = (c: ChallengeRow) =>
   c.method === "line" && c.flow_method === "line" && c.flow_owner_id !== null && c.flow_owner_generation !== null
   && c.flow_owner_id === c.owner_id && c.flow_owner_generation === c.owner_generation;
 
+const inviteHome = { tenant: "/t", owner: "/o/statements", team_member: "/auth/continue" } as const;
+type InviteHome = typeof inviteHome[keyof typeof inviteHome];
+
 /**
  * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session; the B-075 S2 gate). One transaction: lock the challenge
  * (a LINE challenge's canonical provider lock first), choose the context (its member row locked before the principal,
@@ -512,15 +565,27 @@ const flowProvesChallenge = (c: ChallengeRow) =>
  * Email; a LINE challenge writes its LINE projection; no recorded method writes no context), and audit. Any refusal
  * or error rolls all of it back: no session, the challenge and backup code unconsumed. A concurrent second
  * completion waits on the challenge row and then finds it gone. Results for Email users are unchanged.
+ * The attempt is reserved for the person before that transaction (second-step-limit.ts). While the person has to
+ * wait, no code is read, right or wrong: the answer is "locked", and the challenge and backup codes stay as they are.
  */
-export async function completeSecondFactor(challengeId: string, code: string, meta: RequestMeta): Promise<SignInResult & { backupCodes?: string[] }> {
+export async function completeSecondFactor(handle: string, code: string, meta: RequestMeta):
+  Promise<SignInResult & { backupCodes?: string[]; inviteDestination?: InviteHome }> {
+  const ref = challengeReference(handle);
+  if (!ref) return { ok: false, error: "invalid" };
+  const challengeId = ref.id;
   const done = await withClient(async client => {
+    const peek = await challengeOn(client, challengeId, false);
+    if (!peek) return null;
+    if (!await reserveSecondStep(client, peek.user_id, peek.purpose)) return "locked" as const;
+    let codeRead = false;
+    const refuse = async () => {
+      await client.query("ROLLBACK");
+      if (!codeRead) await releaseSecondStep(client, peek.user_id, peek.purpose);
+      return null;
+    };
     await client.query("BEGIN");
-    const refuse = async () => { await client.query("ROLLBACK"); return null; };
     try {
       await client.query("SET LOCAL lock_timeout='3s'");
-      const peek = await challengeOn(client, challengeId, false);
-      if (!peek) return refuse();
       if (peek.method === "line") {
         if (!peek.flow_hash || !flowProvesChallenge(peek)) return refuse();
         await client.query("SELECT app.lock_line_owner('line',$1)", [peek.flow_hash]);
@@ -528,8 +593,19 @@ export async function completeSecondFactor(challengeId: string, code: string, me
       const challenge = await challengeOn(client, challengeId, true);
       if (!challenge || !sameLineage(peek, challenge)) return refuse();
       const userId = challenge.user_id;
+      let inviteDestination: InviteHome | undefined;
       let context: MintContext = { lineage: { method: "none" } };
       if (challenge.method === "email") context = {};
+      if (ref.invitationId) {
+        if (challenge.method !== "email") return refuse();
+        const invite = (await client.query<{ kind: keyof typeof inviteHome; org_id: string }>(
+          `SELECT kind, org_id FROM invitations WHERE id=$1 AND accepted_by=$2 AND status='accepted'
+             AND kind IN ('team_member','owner','tenant')`, [ref.invitationId, userId],
+        )).rows[0];
+        if (!invite) return refuse();
+        inviteDestination = inviteHome[invite.kind];
+        context.hint = { role: invite.kind === "team_member" ? "staff" : invite.kind, orgId: invite.org_id };
+      }
       if (challenge.method === "line") {
         // Retirement, a generation change, an unlinked identity, an unlinked portal link or a changed contact mapping
         // since the first factor: no session (fail closed). Same canonical -> owner -> identity -> link order as the
@@ -561,7 +637,9 @@ export async function completeSecondFactor(challengeId: string, code: string, me
         };
       }
       const pick = await pickMintContextOn(client, userId, context);
+      if (ref.invitationId && !pick) return refuse();
       await client.query("SELECT 1 FROM auth.users WHERE id = $1 FOR KEY SHARE", [userId]);
+      codeRead = true;
       if (challenge.purpose === "2fa") {
         const factor = (await client.query<{ totp_secret: string | null; backup_code_hashes: string[] }>(
           `SELECT totp_secret, backup_code_hashes FROM user_mfa WHERE user_id = $1 FOR UPDATE`, [userId])).rows[0] ?? null;
@@ -594,15 +672,18 @@ export async function completeSecondFactor(challengeId: string, code: string, me
       }
       const token = await createSessionOn(client, userId, challenge.remember, meta, context, { pick });
       await writeAudit(await primaryOrg(userId, client), userId, "sign_in", { remember: challenge.remember }, client);
+      await clearSecondStep(client, userId, challenge.purpose);
       await client.query("COMMIT");
-      return { token, remember: challenge.remember, codes };
+      return { token, remember: challenge.remember, codes, inviteDestination };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
     }
   });
+  if (done === "locked") return { ok: false, error: "locked" };
   if (!done) return { ok: false, error: "invalid" };
-  return { ok: true, token: done.token, remember: done.remember, backupCodes: done.codes };
+  return { ok: true, token: done.token, remember: done.remember, backupCodes: done.codes,
+    ...(done.inviteDestination ? { inviteDestination: done.inviteDestination } : {}) };
 }
 
 async function sandboxOnlyAccount(email: string) {
@@ -658,7 +739,7 @@ async function deliverResetLink(email: string, link: string, userId: string) {
     text: rendered.text,
     html: rendered.html,
     replyTo: SERVICE_EMAIL,
-  });
+  }, "password_reset");
   if (sent.ok) await logPasswordReset(email, userId, sent.messageId);
 }
 
@@ -1523,13 +1604,16 @@ async function acceptPortalInvite(
     }
   }
   // B-041 S-a2.4: the accepted invitation is the server-verified evidence for this session's context.
+  const destination = inviteHome[kind];
+  const challenge = await signInChallenge(saved.userId, target, true, { invitationId: row.id });
+  if (challenge) return { ...challenge, kind, destination };
   const sessionToken = await createSession(saved.userId, true, meta, { hint: { role: kind, orgId: row.org_id } });
   return {
     ok: true as const,
     token: sessionToken,
     role: null,
     kind,
-    destination: kind === "tenant" ? "/t" : "/o/statements",
+    destination,
   };
 }
 
@@ -1672,6 +1756,8 @@ export async function acceptTeamInvite(
     }
     await writeAudit(row.org_id, userId, "invite_accept", { role: row.role });
     // B-041 S-a2.4: the accepted team invitation is the evidence for this session's staff context.
+    const challenge = await signInChallenge(userId, row.email, true, { invitationId: row.id });
+    if (challenge) return { ...challenge, kind: "team_member" as const };
     const sessionToken = await createSession(userId, true, meta, { hint: { role: "staff", orgId: row.org_id } });
     return { ok: true as const, token: sessionToken, role: row.role, kind: "team_member" as const };
   } catch (error) {
@@ -1765,11 +1851,14 @@ export async function beginMfa(session: Session) {
   return { challengeId, secret, otpauth: otpauthUrl(secret, session.email) };
 }
 
-export async function confirmMfa(session: Session, challengeId: string, code: string) {
+export async function confirmMfa(session: Session, handle: string, code: string) {
+  const challengeId = challengeReference(handle)?.id;
+  if (!challengeId) throw new FlowError("errors.authInvalid");
   const challenge = await loadChallenge(challengeId);
   if (!challenge || challenge.user_id !== session.userId || challenge.purpose !== "enroll" || !challenge.totp_secret) {
     throw new FlowError("errors.authInvalid");
   }
+  if (!await withClient(client => reserveSecondStep(client, session.userId, "enroll"))) throw new FlowError("errors.secondStepWait");
   if (!acceptSecondFactor(challenge.totp_secret, code)) throw new FlowError("errors.authInvalid");
   const codes = backupCodes();
   await query(
@@ -1781,6 +1870,8 @@ export async function confirmMfa(session: Session, challengeId: string, code: st
     [session.userId, challenge.totp_secret, codes.map((item) => sha256(item))],
   );
   await query(`DELETE FROM auth_challenges WHERE id = $1`, [challengeId]);
+  // The step is on and the codes must reach the person, so a failed clean-up is not an error here.
+  await withClient(client => clearSecondStep(client, session.userId, "enroll")).catch(() => {});
   await writeAudit(session.orgId, session.userId, "mfa_enabled", {});
   return codes;
 }

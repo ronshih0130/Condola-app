@@ -1358,6 +1358,7 @@
  "i_forgot_sub": "Enter your email and we’ll send a link to reset your password.",
  "i_send_reset": "Send reset link",
  "i_forgot_sent": "If this email has a Condola account, a reset link has been sent. Use it within 60 minutes. If it doesn’t arrive, check your spam folder.",
+ "i_test_mail_withheld": "The test environment can only send Email to listed mailboxes. Nothing was sent this time.",
  "i_reset_title": "Set a new password",
  "i_reset_continue": "Continue to reset password",
  "i_reset_continue_hint": "Press the button, then choose a new password. Opening this page does not use the reset code.",

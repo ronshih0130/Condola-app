@@ -1,4 +1,4 @@
-import type { RequestMeta } from "./auth";
+import type { RequestMeta, SignInStep } from "./auth";
 import type { acceptInvite, describeInviteForPage } from "./auth";
 
 /**
@@ -20,6 +20,7 @@ export type InviteAcceptV3Deps = {
 export type InviteAcceptV3Outcome =
   | { kind: "redirect"; to: string }
   | { kind: "team" }
+  | { kind: "challenge"; step: SignInStep["step"]; challengeId: string; destination: string }
   | { kind: "session"; token: string; destination: string | null };
 
 const FIELD_ERRORS = new Set(["weak", "email", "auth", "timeout", "bound", "failed", "account"]);
@@ -58,6 +59,7 @@ export async function acceptInviteV3Core(formData: FormData, deps: InviteAcceptV
   );
   if (!result.ok) {
     if (result.kind === "team_member") return { kind: "team" };
+    if ("step" in result) return { kind: "challenge", step: result.step, challengeId: result.challengeId, destination: result.destination };
     return back(FIELD_ERRORS.has(result.error) ? result.error : undefined);
   }
   return { kind: "session", token: result.token, destination: "destination" in result && result.destination ? result.destination : null };

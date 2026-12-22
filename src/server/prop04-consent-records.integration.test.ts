@@ -32,7 +32,7 @@ async function seedEvidence(org: string, actor: string) {
   await db.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Fixture','US','USD','America/Los_Angeles')`, [property, org]);
   await db.query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'101')`, [unit, org, property]);
   await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,currency,rent_amount_minor,due_day)
-    VALUES($1,$2,$3,$4,$4,'2026-01-01','USD',1000,1)`, [lease, org, property, unit]);
+    VALUES($1,$2,$3,$4,$4,'2032-01-01','USD',1000,1)`, [lease, org, property, unit]);
   for (const type of ["partner_agreement", "privacy"]) {
     const id = randomUUID(); ids.add(id);
     await db.query(`INSERT INTO partner_agreement_consents(id,company_id,user_id,doc_type,version,locale,document_sha256,consented_at,ip_address,user_agent,authority_attested,actor_role,consenter_name)

@@ -1,5 +1,5 @@
 import { esignMailLocales, type EsignMailCatalog } from '../../i18n/lanes/brand-v3-esign-mail';
-import { mailReady, sendMail, type MailMessage, type MailResult } from '../mail';
+import { MAIL_RECIPIENT_REFUSED, mailReady, mailRecipientListed, reserveMailRecipients, sendMail, type MailKind, type MailMessage, type MailResult } from '../mail';
 import type { Session } from '../types';
 import { EsignUnavailable } from './access';
 import { emailCodeKeyReady } from './email-v3';
@@ -9,7 +9,7 @@ export type MailOptions3 = {
   catalog?: EsignMailCatalog;
   locale?: string;
   pending?: boolean;
-  mail?: (message: MailMessage) => Promise<MailResult>;
+  mail?: typeof sendMail;
   secret?: string;
   timeoutMs?: number;
 };
@@ -50,7 +50,18 @@ export function renderMail3(kind: MailKind3, values: Record<string, string>, opt
   return { subject, text, html };
 }
 export class MailDispatchError3 extends EsignUnavailable {
-  constructor(readonly outcome: 'paused' | 'rejected' | 'unknown') { super('Email unavailable'); }
+  constructor(readonly outcome: 'paused' | 'rejected' | 'unknown', readonly recipient = false) { super('Email unavailable'); }
+}
+/** Outside production only listed addresses receive mail. Asked before invitations are created. Spends nothing. */
+export async function requireListedSigners3(session: Session, addresses: string[], options: MailOptions3 = {}) {
+  if (options.mail || !(await mailAvailable3(session, 'signing', options))) return;
+  if (addresses.some(to => !mailRecipientListed(to, 'signing_notice'))) throw new MailDispatchError3('rejected', true);
+}
+/** Every address and every slot of today's limit, before the first notice. Paused mail keeps its own answer from dispatchMail3. */
+export async function reserveNotices3(session: Session, messages: MailMessage[], options: MailOptions3 = {}) {
+  if (!messages.length || options.mail || !(await mailAvailable3(session, 'signing', options))) return;
+  const result = await reserveMailRecipients(messages, 'signing_notice');
+  if (result !== 'ok') throw new MailDispatchError3('rejected', result === 'recipient');
 }
 
 /** A timeout is ambiguous and cannot cancel binding.send. Never retry or fall back to another provider. */
@@ -61,13 +72,18 @@ export async function dispatchMail3(session: Session, kind: MailKind3, message: 
     const result = await Promise.race([
       Promise.resolve().then(() => {
         if (!mailEnabled3(session)) throw new MailDispatchError3('paused');
-        return (options.mail ?? sendMail)(message);
+        const kinds: Record<MailKind3, MailKind> = {
+          // Also the notice that invites a signer who has not joined yet to join and sign.
+          signing: 'signing_notice',
+          code: 'signing_code',
+        };
+        return (options.mail ?? sendMail)(message, kinds[kind]);
       }),
       new Promise<MailResult>((resolve) => { timer = setTimeout(() => resolve({ ok: false, skipped: true, reason: 'timeout', outcome: 'unknown' }), options.timeoutMs ?? 5000); }),
     ]);
     if (!result.ok) {
       // Explicit non-ok results are definite. Older transports report caught throws with these reasons.
-      throw new MailDispatchError3(result.outcome ?? (['send failed', 'timeout'].includes(result.reason) ? 'unknown' : 'rejected'));
+      throw new MailDispatchError3(result.outcome ?? (['send failed', 'timeout'].includes(result.reason) ? 'unknown' : 'rejected'), result.reason === MAIL_RECIPIENT_REFUSED && !mailRecipientListed(message.to, kind === 'code' ? 'signing_code' : 'signing_notice'));
     }
   } catch (error) {
     if (error instanceof MailDispatchError3) throw error;

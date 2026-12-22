@@ -1385,6 +1385,7 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       "./b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: (org: string) => { calls.push("flag"); return dailyOpsPayConfirmEnabledForOrg(org, { v3, item: async () => item(org, "daily_ops_pay_confirm") }); } },
       "./brand-v3": { brandV3EnabledForOrg: () => { calls.push("flag"); return brandOn(); } },
       "./b169-bills": {
+        billWarningsAvailable: async () => true,
         billPostingEnabledForOrg: (org: string) => { calls.push("item-flag"); return bills.billPostingEnabledForOrg(org, item); },
         generateBills: async () => { calls.push("command"); return { month: "2026-12", outcomes: [] }; },
         readBillPreview: async () => { calls.push("readback"); return { state: "ready", month: "2026-12", rows: [] }; },
@@ -2730,7 +2731,7 @@ test("J3.2 complete bill action registry: OFF and failed lookups are 404 before 
         "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
         "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG }; } },
         "./brand-v3": { brandV3EnabledForOrg: async () => { try { return await lookup("brand_v3"); } catch { return false; } } },
-        "./b169-bills": { billPostingEnabledForOrg: (org: string) => bills.billPostingEnabledForOrg(org, (_org, key) => lookup(key)) },
+        "./b169-bills": { billWarningsAvailable: async () => true, billPostingEnabledForOrg: (org: string) => bills.billPostingEnabledForOrg(org, (_org, key) => lookup(key)) },
         "./j32-full-bill-preview": { fullBillEnabledForOrg: (org: string) => full.fullBillEnabledForOrg(org, () => lookup("full_bill_v1")),
           readFullBillPreview: async () => assert.fail("preview read") },
         "./j32-full-bill-generate": { generateFullBills: async () => { calls.push("writer"); return { outcomes: [], totals: { generated: 0, failed: 0 } }; } },
@@ -2784,7 +2785,7 @@ test("J3.2 complete bill action: already-issued reconciliation returns stored ro
       "./consent-gate": { requireCurrentConsent: async () => {} },
       "./session": { getSession: async () => session },
       "./brand-v3": { brandV3EnabledForOrg: async () => true },
-      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./b169-bills": { billWarningsAvailable: async () => true, billPostingEnabledForOrg: async () => true },
       "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true,
         readFullBillPreview: async (s: unknown, m: string) => { assert.equal(s, session); assert.equal(m, input.month); calls.push("preview"); return preview; } },
       "./j32-full-bill-generate": { generateFullBills: async (s: unknown, r: unknown) => { assert.equal(s, session); assert.equal(r, input); calls.push("writer"); return result; } },
@@ -2808,7 +2809,7 @@ test("J3.2 complete bill action: forbidden generation redirects, any other error
       "./consent-gate": { requireCurrentConsent: async () => {} },
       "./session": { getSession: async () => ({ orgId: ORG }) },
       "./brand-v3": { brandV3EnabledForOrg: async () => true },
-      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./b169-bills": { billWarningsAvailable: async () => true, billPostingEnabledForOrg: async () => true },
       "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true, readFullBillPreview: async () => assert.fail("preview after throw") },
       "./j32-full-bill-generate": { generateFullBills: async () => { throw error; } },
       "./errors": { FlowError },
@@ -2844,6 +2845,7 @@ test("Design hub #332 rent-only action: authoritative readback keeps failed subm
     "./b057-daily-ops-flags": {},
     "./brand-v3": { brandV3EnabledForOrg: async () => true },
     "./b169-bills": {
+      billWarningsAvailable: async () => true,
       billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
       generateBills: async (s: unknown, input: unknown) => {
         assert.equal(s, session);
@@ -2887,6 +2889,7 @@ test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns 
     "./b057-daily-ops-flags": {},
     "./brand-v3": { brandV3EnabledForOrg: async () => true },
     "./b169-bills": {
+      billWarningsAvailable: async () => true,
       billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
       generateBills: async () => ({ month, outcomes }),
       readBillPreview: async () => preview,

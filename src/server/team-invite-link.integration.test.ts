@@ -208,6 +208,7 @@ test("used, expired, revoked, rotated and unknown tokens have exactly the same e
     assert.equal(result.ok, false);
     if (result.ok) assert.fail("Unexpected acceptance");
     assert.equal(result.kind, "team_member");
+    assert.ok(!("step" in result), "expected invitation state feedback");
     errors.push(result.error);
   }
 

@@ -1,5 +1,8 @@
 /** B001-S3: verbatim R14-SIGN-T / R15-SIGN-ID/DOC, amended by the Round 15 wording table. */
 export const signerCopy3 = {
+  preparing: (company: string) => `${company}正在準備租約，會與你確認簽約方式。`,
+  afterSigning: "簽約完成後，帳單會顯示在這裡。",
+  photos: "簽署前，請先拍攝身分證件。",
   title: "待簽署的租約", entry: "前往簽署", deadline: "簽署期限", home: "回首頁",
   invite: (company: string) => `${company}邀請你簽署租約`,
   consent: (company: string, date: string) => `${company}邀請你以電子方式簽署本租約，簽署期限為 ${date}。如不同意以電子方式簽署，可改為紙本簽約。`,

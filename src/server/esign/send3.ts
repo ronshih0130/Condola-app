@@ -5,7 +5,7 @@
  */
 import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { PDFDocument } from "pdf-lib";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { checkSigningTerms, signingTermsOn } from "./lease-terms";
 import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
@@ -14,7 +14,8 @@ import { EsignDenied, esignEnabled, requireEsign, requireManagement } from "./ac
 import { validateSigningEligibility, validateForeignKeys } from "./send-preflight";
 import { signingJoinedSql, readCreateSigningOn } from "./create-signing-state";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
-import { esignFlowV3, type EsignFlowV3, type SendInput3 } from "./v3";
+import { requireListedSigners3 } from "./mail-v3";
+import { esignFlowV3, realEmail, type EsignFlowV3, type SendInput3 } from "./v3";
 
 type Invite = typeof issuePortalInvite;
 
@@ -52,9 +53,9 @@ export async function sendSigning3(
     await validateSigningEligibility(c, session, input, async () => {
       preparedTerms = await signingTermsOn(c, session.orgId, input.leaseId);
       if (input.preparedTerms !== undefined) checkSigningTerms(input.preparedTerms, preparedTerms);
-      const lease = await c.query<{ open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
+      const lease = await c.query<{ held: boolean; open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
         `SELECT EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
-                  AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open,
+                  AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open, l.deposit_hold IS NOT NULL AS held,
                 EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
                   AND v.status IN ('fully_signed','superseded')) AS signed,
                 EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.lease_id=l.id AND p.org_id=l.org_id) AS paper,
@@ -68,17 +69,18 @@ export async function sendSigning3(
            FROM leases l WHERE l.id=$1 AND l.org_id=$2 AND l.status<>'cancelled'`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
+      if (facts.held && await depositHoldEnabled(session.orgId, c)) throw new EsignDenied("Held lease requires paper");
       if (facts.open) throw new EsignDenied("Online signing already open");
       if (facts.signed) throw new EsignDenied("Lease already signed");
       if (facts.paper) throw new EsignDenied("Paper contract recorded");
       return facts;
     });
-    const rows = await c.query<{ contact_id: string; role: "tenant" | "owner" }>(
-      `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role
+    const rows = await c.query<{ contact_id: string; role: "tenant" | "owner"; email: string | null }>(
+      `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role, c.email::text AS email
          FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
         WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL AND NOT ${signingJoinedSql(!!deps.createRequestId)}
        UNION
-       SELECT DISTINCT c.id::text, 'owner'::text
+       SELECT DISTINCT c.id::text, 'owner'::text, c.email::text
          FROM leases l JOIN organizations o ON o.id=l.org_id
          JOIN property_owners po ON po.property_id=l.property_id AND po.org_id=l.org_id
          JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
@@ -105,6 +107,9 @@ export async function sendSigning3(
   });
 
   if (preflight.replay) return preflight.replay;
+
+  // A refused address stops everything, also the send from the new-lease form, before an invitation is created.
+  if (!deps.flow) await requireListedSigners3(session, preflight.unjoined.flatMap(p => realEmail(p.email) ?? []));
 
   // Phase 1: create or reuse each unjoined party's MGT-160 invitation (the signing entry, MGT-158-AC17 / AC19).
   const invite = deps.invite ?? issuePortalInvite;
