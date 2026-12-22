@@ -46,7 +46,7 @@ function req(path: string, body?: Record<string, unknown>) {
 }
 async function parsed(res: Response, status = 200) { assert.equal(res.status, status, await res.clone().text()); return res.json(); }
 async function flag(on: boolean) {
- await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2027-01-01T07:59:59Z" })]);
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('plt59_line_join',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 }
 async function invite() {

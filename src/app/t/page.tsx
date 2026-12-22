@@ -13,7 +13,7 @@ import { TenantHomeV3Route } from "@/components/v3/tenant/home-route";
 import { moneyLabel } from "@/server/format";
 import { loadLeaseIdCheck } from "@/server/id-docs";
 import { identityRequiredForSigningFor } from "@/server/id-sign-gate";
-import { tenantLeaseMoney, tenantLeases } from "@/server/queries";
+import { tenantLeaseMoney } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 import { tenantDuePreference } from "@/server/tenant-reminder-preferences";
@@ -21,7 +21,7 @@ import { reminderCopy } from "@/i18n/lanes/reminders";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { TenantBillSummary } from "@/components/tenant-payment-history";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
-import { tenantAccountEntryAllowed } from "@/server/tenant-account";
+import { tenantHomeLeases } from "@/server/tenant-account";
 import { tenantAccountCopy } from "@/i18n/tenant-account";
 import type { ReactNode } from "react";
 import type { Session } from "@/server/types";
@@ -37,7 +37,7 @@ export default async function TenantHome() {
   const t = makeT(session.locale);
   // B047 TEN-30/Q9. The account flag remains OFF until the queue ships.
   // Keep the exact prior tree when this separate account entry is unavailable.
-  const accountAllowed = await tenantAccountEntryAllowed(session);
+  const { leases, accountAllowed } = await tenantHomeLeases(session);
   const joinedCookie = joinedNoticeCookieName();
   const joinedOrg = (await cookies()).get(joinedCookie)?.value;
   let joinedCompany: string | undefined;
@@ -47,7 +47,6 @@ export default async function TenantHome() {
     <p><Link className="small" href="/t/account" data-testid="tenant-account-entry">{tenantAccountCopy(session.locale).homeLink}</Link></p>
   </> : content;
   };
-  const leases = await tenantLeases(session);
   if (joinedOrg === session.orgId) joinedCompany = leases[0]?.firm_name;
   if (leases.length > 1 && !session.leaseId) {
     return withAccount(
@@ -76,7 +75,7 @@ export default async function TenantHome() {
   return withAccount(await legacyTenantHome(session, lease, v2, t));
 }
 
-type TenantLease = Awaited<ReturnType<typeof tenantLeases>>[number];
+type TenantLease = Awaited<ReturnType<typeof tenantHomeLeases>>["leases"][number];
 
 /** The existing 首頁 body (brand_v3 OFF, and brand_v3 ON while the payment-history gate is off), unchanged. */
 async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolean, t: ReturnType<typeof makeT>) {
