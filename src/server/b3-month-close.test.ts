@@ -13,7 +13,7 @@ import type { tx } from "./db";
 import { FlowError, mapDbError, sqlStateForLog } from "./errors";
 import type { Session } from "./types";
 
-const clear: CloseChecks = { bank: 0, statements: 0, changed: 0, expenses: 0, totals: [], closedAt: null };
+const clear: CloseChecks = { bank: 0, statements: 0, changed: 0, expenses: 0, reports: 0, totals: [], closedAt: null };
 const render = (changes: Partial<CloseChecks>, locale: "zh-TW" | "en" = "zh-TW") =>
   renderToStaticMarkup(createElement(MonthCloseChecklist,
     { month: "2030-11", locale, checks: { ...clear, ...changes }, action: async () => {} }));
@@ -50,7 +50,7 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   assert.match(submit(stale), /disabled/);
   assert.match(all, /type="hidden"[^>]*name="month" value="2030-11"/);
   for (const item of [{ bank: 23 }, { statements: 2 }, { expenses: 4 }, { totals: [mismatch] },
-    { bank: null }, { statements: null }, { expenses: null }, { totals: null }]) {
+    { bank: null }, { statements: null }, { expenses: null }, { totals: null }, { reports: 2 }, { reports: null }]) {
     const html = render(item);
     assert.match(html, /還有 1 件事尚未處理完。/);
     assert.match(submit(html), /disabled/);
@@ -69,7 +69,8 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   assert.doesNotMatch(failed, /目前有其他資料正在更新/);
   assert.match(ready, /應繳和已確認繳款對得起來/);
   assert.doesNotMatch(submit(ready), /disabled/);
-  assert.equal(ready.match(/data-passed="true"/g)?.length, 4);
+  // Spec-Change: MGT-200-AC6 adds a fifth check, the payments tenants reported.
+  assert.equal(ready.match(/data-passed="true"/g)?.length, 5);
   assert.match(submit(render({ totals: [{ ...mismatch, open: "8000" }] })), /disabled/);
   assert.match(submit(render({ totals: [
     { ...mismatch, issues: [], billed: "9007199254740993", confirmed: "9007199254740992", open: "0" },
@@ -157,6 +158,7 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
     if (sql === BANK_ADMISSION_SQL_FOR_TEST) return { rows: [{ valid_session: true, valid_scope: true, enabled: flag("bank_matching") }] };
     if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [org] },
       feature_flags: { [args[1]]: flag(args[1]) } }] };
+    if (sql.includes("p.source = 'tenant_portal'")) return { rows: [{ count: 0 }] };
     if (sql.includes("public.expenses")) return { rows: [{ count: 0 }] };
     if (sql.includes("public.invoices")) return { rows: [] };
     const line = sql === BANK_SUMMARY_SQL_FOR_TEST ? "bank" : "statements";
@@ -267,4 +269,22 @@ test("R1-CLOSE (Design 12/21): a non-zero difference fully covered by open bills
   assert.match(explained, /差額 NT\$[0-9,.]+ 都有對應的未繳帳單/);
   const zero = render({ totals: [{ currency: "TWD", billed: "10000", confirmed: "10000", open: "0", issues: [] }] });
   assert.doesNotMatch(zero, /都有對應的未繳帳單|尚未解釋的差額/);
+});
+
+test("MGT-200-AC6: reported payments nobody has answered block the close, say how many and link to them", () => {
+  const line = (html: string) => html.match(/<li data-check="reports"[^]*?<\/li>/)?.[0] ?? "";
+  const waiting = render({ reports: 3, reportsMonth: "2030-10" });
+  assert.match(waiting, /還有 1 件事尚未處理完。/);
+  assert.match(waiting, /<button[^>]*data-testid="close-month-submit"[^>]*disabled/);
+  assert.match(line(waiting), /<strong>租客回報的繳款有 3 筆待你確認<\/strong><p>尚未確認的不會算進月報。未收到款項時，請選「不通過」。<\/p>/);
+  // 收款 groups by the bill's month: the oldest report's month opens, and the closing month comes along for the way back.
+  assert.match(line(waiting), /href="\/m\/payments\?month=2030-10&amp;tab=yours&amp;close=2030-11"[^>]*>去確認<\/a>/);
+  assert.match(line(render({ reports: 1 })), /href="\/m\/payments\?month=2030-11&amp;tab=yours&amp;close=2030-11"/);
+  const clean = render({});
+  assert.match(line(clean), /租客回報的繳款都已處理/);
+  assert.doesNotMatch(line(clean), /<p>|class="btn"/);
+  assert.match(line(render({ reports: null })), /<strong>租客回報的繳款<\/strong><p role="alert">/);
+  const en = line(render({ reports: 2 }, "en"));
+  assert.match(en, /Tenant-reported payments to confirm · 2/);
+  assert.match(en, />Review payments<\/a>/);
 });
