@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, type ReactNode } from "react";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { ownerContactReplaced } from "../lib/owner-contact";
 import { inviteCardCopy } from "../i18n/lanes/brand-v3-invite-card";
 import { useLocale, useT } from "./locale";
@@ -30,8 +30,11 @@ export function OwnerInviteArea({ withdrawn, canInvite, name, phone, email, chil
   const t = useT();
   const copy = inviteCardCopy(useLocale());
   const [open, setOpen] = useState(false);
+  const notice = useRef<HTMLElement>(null);
+  // Saving returns to the same address, so the page keeps its scroll position and a phone would not show this.
+  useEffect(() => { if (withdrawn) notice.current?.scrollIntoView({ block: "center" }); }, [withdrawn]);
   return <>
-    {withdrawn && <section className="card pad row wrap" data-testid="owner-invite-withdrawn" data-state="none">
+    {withdrawn && <section ref={notice} className="card pad row wrap" data-testid="owner-invite-withdrawn" data-state="none">
       <p role="status" style={{ margin: 0 }}>{copy.correctionSaved}</p>
       <span className="sp" />
       {canInvite && <button type="button" className="btn pri" aria-expanded={open} aria-controls="owner-reinvite"
