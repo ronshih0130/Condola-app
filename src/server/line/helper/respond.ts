@@ -5,13 +5,17 @@ import type { LineReplyMessage } from "../transport";
 import type { WebhookEvent } from "../webhook";
 import { helperWindow } from "./config";
 import { findDanger, type Danger } from "./danger";
+import { extractRepair, type ExtractRepair } from "./extract";
 import { readHelperEvent, type HelperEvent } from "./events";
 import { groupHash, helperEventHash, normalizePhrase, phraseHash } from "./hashes";
 import { dangerMessages, HELPER_REPLY_MAX, joinMessages, setUpMessages } from "./messages";
+import { createRepairReport, type Where } from "./report";
 import { helperStore, type HelperContext, type HelperStore } from "./store";
 
 /** Script section 3: the one reply waits this long for the urgent item, and no longer. Saving goes on. */
 export const URGENT_WAIT_MS = 2000;
+/** LINE reports an unsend once, so deleting our copy is tried again after these waits. */
+export const FORGET_WAITS_MS = [0, 500, 2000, 5000];
 export type HelperChannel = { channelId: string; providerId: string; identityPepper: string; destination: string };
 /** What to reply with. `accepted` runs only after LINE took that reply. */
 export type HelperAnswer = { messages: readonly LineReplyMessage[]; accepted?: () => Promise<void> };
@@ -23,6 +27,8 @@ export type HelperResponder = {
 };
 export type HelperDeps = {
   env?: LineEnv; now?: () => Date; store?: HelperStore; urgentWaitMs?: number;
+  /** Reads a tenant's words into the four fields. The built-in one always answers "unavailable". */
+  extract?: ExtractRepair; extractWaitMs?: number; forgetWaitsMs?: readonly number[];
   /** Keeps unfinished work alive after the response. */
   keep?: (work: Promise<unknown>) => void;
   log?: (code: string) => void;
@@ -33,6 +39,8 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   const keep = deps.keep ?? (work => { void finishAfterResponse(work); });
   // Codes only: never the text, a name, or a LINE id, not even a hash.
   const log = deps.log ?? (code => { console.warn("helper_group", code); });
+
+  const report = createRepairReport({ store, extract: deps.extract ?? extractRepair, log, waitMs: deps.extractWaitMs });
 
   async function danger(found: Danger, event: HelperEvent, channel: HelperChannel, group: string, person: string | null, fresh: boolean) {
     const read = () => store.context(channel.channelId, group, person);
@@ -54,27 +62,45 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     return dangerMessages(found, { name: context.company, phone: context.phone }, urgent);
   }
 
-  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean): Promise<LineReplyMessage[]> {
+  /** Our copy of an unsent or edited message, and the open draft made from it, go. Never throws; a code when it failed for good. */
+  async function forget(messageId: string, edited: boolean, at: Where): Promise<void> {
+    for (const wait of deps.forgetWaitsMs ?? FORGET_WAITS_MS) {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      try { await report.gone(messageId, edited, at); return; } catch { /* Tried again. */ }
+    }
+    log(edited ? "edit_not_saved" : "unsend_not_saved");
+  }
+
+  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, onAccepted: Where["onAccepted"]): Promise<LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
+    const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, onAccepted };
     if (event.kind === "leave") { await store.left(channel.channelId, group); return []; }
+    // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
+    if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
     if (event.kind === "message" || event.kind === "edit") {
       // Danger first, from anyone, on every message and edit, before consent and without a model.
       const found = findDanger(event.raw);
-      if (found) return danger(found, event, channel, group, person, fresh);
+      if (found) {
+        const reply = await danger(found, event, channel, group, person, fresh);
+        // The edited words are no repair any more: the draft made from the old ones stops. The safety lines do not wait for it.
+        if (event.kind === "edit") keep(forget(event.messageId, true, at));
+        return reply;
+      }
     }
     if (!fresh) return [];
     if (event.kind === "join") return await store.joinReady(channel.channelId) ? joinMessages() : [];
+    if (event.kind === "postback") return report.tap(event.data, event.at, at);
     if (event.kind === "message") {
       const phrase = normalizePhrase(event.text);
       if (phrase) {
         const code = person ? await store.redeem(channel.channelId, group, person, phraseHash(phrase)) : "no_user_id";
-        if (code === "linked") return setUpMessages();
+        if (code === "linked") return setUpMessages((await report.links(at)).explain);
         log(`phrase_${code}`);
         return [];
       }
     }
-    return [];
+    return report.words(event, at);
   }
 
   const read = (raw: WebhookEvent, channel: HelperChannel) =>
@@ -87,7 +113,9 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     async answer(raw, channel, fresh) {
       const event = read(raw, channel);
       if (!event) return { messages: [] };
-      return { messages: (await answer(event, channel, fresh)).slice(0, HELPER_REPLY_MAX) };
+      let accepted: (() => Promise<void>) | undefined;
+      const messages = (await answer(event, channel, fresh, run => { accepted = run; })).slice(0, HELPER_REPLY_MAX);
+      return { messages, ...(accepted ? { accepted } : {}) };
     },
   };
 }

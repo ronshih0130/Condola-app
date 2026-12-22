@@ -10,7 +10,7 @@ import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { getSession } from "./session";
 import { respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
-import { repairDraft, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
+import { helperDraftInput, repairDraft, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
 /**
@@ -71,6 +71,7 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
     id = await createTicket(session, {
       ...repairCategoryInput(formData),
       leaseId: text(formData.get("leaseId")),
+      ...helperDraftInput(formData),
       category: draft.category || "other",
       title: draft.title,
       description: draft.description,

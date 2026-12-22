@@ -1,6 +1,8 @@
 import type { LineEnv } from "../config";
 
 export const HELPER_WINDOW_MAX_MS = 31 * 24 * 60 * 60 * 1000;
+/** PLT-69-AC1: a new purpose or wording gets a new version, and everyone is asked again. */
+export const HELPER_CONSENT_VERSION = "plt69-2026-12-19";
 const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /**

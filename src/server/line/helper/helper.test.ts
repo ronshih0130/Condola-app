@@ -30,9 +30,20 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
   const store: HelperStore = {
     joinReady: record("joinReady", over.joinReady ?? (async () => true)),
     redeem: record("redeem", over.redeem ?? (async () => "linked")),
-    context: record("context", over.context ?? (async () => ({ setupId: "s", orgId: "o", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
+    context: record("context", over.context ?? (async () => ({ setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
     saveUrgent: record("saveUrgent", over.saveUrgent ?? (async () => true)),
     left: record("left", over.left ?? (async () => {})),
+    turn: record("turn", over.turn ?? (async () => null)),
+    begin: record("begin", over.begin ?? (async (_channel, _group, _person, _message, text) => ({ id: "d", version: 1, text }))),
+    answer: record("answer", over.answer ?? (async (_draft, version) => version + 1)),
+    advance: record("advance", over.advance ?? (async () => true)),
+    presented: record("presented", over.presented ?? (async () => true)),
+    unclear: record("unclear", over.unclear ?? (async () => true)),
+    drop: record("drop", over.drop ?? (async () => true)),
+    gone: record("gone", over.gone ?? (async () => {})),
+    sayOnce: record("sayOnce", over.sayOnce ?? (async () => true)),
+    confirm: record("confirm", over.confirm ?? (async () => null)),
+    entry: record("entry", over.entry ?? (async () => ({ mode: "unified" as const, liffId: "1234567890-local" }))),
   };
   const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); }, ...deps });
   return { calls, logs, kept, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
@@ -66,6 +77,7 @@ test("PLT-60 phrase: only the right result is answered; every other result is si
   const reply = await ok.run(say(` ${phrase.toUpperCase()} `));
   assert.equal(reply.length, 1);
   assert.match(texts(reply), /此群組已完成設定。需要協助時，請 @租多啦小幫手。\\n租客請先看一次說明，之後直接說哪裡壞了就可以。\\n報修內容和你方便的時段，群組裡的人都看得到。/);
+  assert.match(texts(reply), /"label":"AI 如何協助你","uri":"https:\/\/liff\.line\.me\/1234567890-local\?portal=tenant&org=[0-9a-f-]+&next=%2Ft%2Fhelper"/);
   assert.doesNotMatch(JSON.stringify(ok.calls), new RegExp(`${phrase}|${person}|${groupId}`), "only hashes reach the store");
   for (const code of ["wrong", "used", "expired", "locked", "other_identity", "already_linked", "lease_not_ready", "tenant_not_joined"]) {
     const s = setup({ redeem: async () => code });
@@ -84,7 +96,7 @@ test("PLT-60 phrase: ordinary talk is never an attempt", async () => {
     assert.equal(normalizePhrase(text), null, text);
     const s = setup();
     assert.deepEqual(await s.run(say(text)), []);
-    assert.deepEqual(s.calls, []);
+    assert.ok(!s.calls.some(c => c[0] === "redeem")); // Spec-Change: PLT-60-AC8 (piece 2): ordinary talk looks for an open draft.
   }
 });
 
@@ -129,7 +141,7 @@ test("PLT-65 danger answers everyone in the linked group, before consent, in tex
 });
 test("PLT-65 the safety lines cannot be lost with a card: whatever the company typed, every message is plain, valid text", async () => {
   const say3 = async (company: string, phone: string) =>
-    setup({ context: async () => ({ setupId: "s", orgId: "o", company, phone, isTenant: false }) }).run(say("漏水"));
+    setup({ context: async () => ({ setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company, phone, isTenant: false }) }).run(say("漏水"));
   assert.deepEqual((await say3("範例物業", " "))[1], { type: "text", text: "範例物業" });
   assert.equal((await say3("", "")).length, 2, "nothing to name: no empty message, which LINE would refuse");
   for (const [company, phone] of [["\ud83d", "\u0000"], ["𠮷".repeat(500), "9".repeat(500)], ["a\nb", "javascript:1"]]) for (const message of await say3(company, phone)) {
@@ -153,7 +165,7 @@ test("PLT-65 urgent item: failed says so, unknown says nothing and saving goes o
   assert.deepEqual(await again.run(say("漏電"), false), []);
   assert.deepEqual(again.calls.map(c => c[0]), ["context", "saveUrgent"]);
   let tries = 0;
-  const flaky = setup({ context: async () => { if (!tries++) throw new Error("dropped"); return { setupId: "s", orgId: "o", company: "範例物業", phone: "", isTenant: false }; } });
+  const flaky = setup({ context: async () => { if (!tries++) throw new Error("dropped"); return { setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false }; } });
   assert.match(texts(await flaky.run(say("漏電"))), /請勿觸碰漏電的地方/);
 });
 
@@ -180,7 +192,7 @@ test("PLT-65 several events in one delivery: danger is answered first, without w
 test("PLT-65 the phrase and a danger message in one delivery: the danger message is answered once the group is linked, also after a refused reply only once", async () => {
   let linked = false;
   const d = delivery({ redeem: async () => { linked = true; return "linked"; },
-    context: async () => linked ? { setupId: "s", orgId: "o", company: "範例物業", phone: "", isTenant: false } : null });
+    context: async () => linked ? { setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false } : null });
   await d.deliver([token(say(phrase), "phrase"), token(say("瓦斯味"), "gas")]);
   assert.deepEqual(d.sent.map(s => s.token), ["phrase", "gas"]);
   for (const status of ["failed", "timeout"] as const) {
@@ -193,7 +205,10 @@ test("PLT-60-AC6 silence: ordinary talk, stickers, taps, unsend, rooms, one-to-o
     event("postback", { postback: { data: "x" } }), event("unsend", { unsend: { messageId: "m" } }), event("memberJoined"), event("message", { message: null }),
     event("message", { message: { type: "text", text: 5 } }), event("join", {}, { type: "room", roomId: "R" }), say("瓦斯", {}, { type: "user", userId: person }),
     say("瓦斯", {}, { type: "group", groupId: "not-a-group" })];
-  for (const raw of quiet) { const s = setup(); assert.deepEqual(await s.run(raw), []); assert.deepEqual(s.calls, []); }
+  // Spec-Change: PLT-60-AC8 / PLT-69-AC3 (piece 2): talk by a known person now looks for that person's open draft, and an
+  // unsend deletes our copy. Both still say nothing; everything else still reaches no store call at all.
+  const looks: Record<string, string[]> = { 0: ["turn"], 4: ["gone"] };
+  for (const [index, raw] of quiet.entries()) { const s = setup(); assert.deepEqual(await s.run(raw), []); assert.deepEqual(s.calls.map(c => c[0]), looks[index] ?? []); }
   const gone = setup(); assert.deepEqual(await gone.run(event("leave")), []); assert.deepEqual(gone.calls.map(c => c[0]), ["left"]);
 });
 test("PLT-60 mentions: the helper by LINE's own mark or typed name; other people's names are not the helper", () => {
@@ -228,7 +243,7 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const files = readdirSync(dir).filter(file => file.endsWith(".ts") && !file.includes(".test."));
   assert.ok(files.length >= 8);
-  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../after-response", "../../db", "../../errors", "../config", "../identity-hash", "../secrets"]);
+  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../after-response", "../../db", "../../errors", "../../b088-visit-rules", "../liff-url", "../config", "../identity-hash", "../secrets"]);
   for (const file of files) {
     const source = readFileSync(path.join(dir, file), "utf8");
     assert.doesNotMatch(source.replace(/\b(?:cuts|items|kept)\.push\(/g, ""), /\bpush\b|multicast|narrowcast|broadcast|preparePush|dispatchLinePush|sendMail|resend/i, file);

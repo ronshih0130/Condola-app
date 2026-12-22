@@ -57,6 +57,7 @@ import { authorizeOwnerPaymentConfirm, emitPaymentResult, emitQuietPaymentReject
 import { decideConfirmation } from "./b010-proxy-confirm-rules";
 import { beginPaymentCenter, finalizePaymentCenter, producePaymentResultEvent } from "./payment-center-events";
 import { syncVacantOwnerExpense } from "./utility-expense";
+import { helperWindow } from "./line/helper/config";
 import { depositMinorForFrequency, depositPolicyState, resolveDepositPolicy, type DepositPolicy } from "./deposit-rules";
 import { depositCapSaveAllowed, depositReasonOk, depositWarnFlag, isSignedPdf, leaseTermsEditable, normalizeIdempotencyKey, normalizeLineId, normalizePhone, signedPdfName } from "./lease-rules";
 import { addressKey } from "./owner-import";
@@ -2929,7 +2930,7 @@ async function nextTicketNumber(orgId: string) {
 
 export async function createTicket(
   session: Session,
-  input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown },
+  input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown; helperDraft?: string },
   visit?: VisitInput & { requestId: string },
   receipt?: { requestId: string; digest: string },
 ) {
@@ -2963,6 +2964,13 @@ export async function createTicket(
       if (!stillAuthorized || stillAuthorized.id !== contact.id) throw new FlowError("errors.forbidden");
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`tickets:${lease.org_id}`]);
       await assertCurrentArchiveCaller(client, session);
+      // PLT-60 (staging test): the form ends this tenant's open LINE group draft, so 「確認」 cannot make a second repair. A form
+      // opened from a draft is refused when that draft was already confirmed or closed.
+      if (input.helperDraft !== undefined && !isUuid(input.helperDraft)) throw new FlowError("errors.notFound");
+      if (input.helperDraft !== undefined || helperWindow(process.env, new Date())) {
+        const { open } = await one<{ open: boolean }>(client, "SELECT app.helper_form_sent($1,$2) AS open", [input.leaseId, input.helperDraft ?? null]);
+        if (!open) throw new FlowError("errors.notFound");
+      }
       const ticketNumber = await nextTicketNumber(lease.org_id);
       await client.query(
         `INSERT INTO maintenance_tickets (

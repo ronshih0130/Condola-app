@@ -18,6 +18,55 @@ export const helperGroupCopy = {
   dangerContact: "可能有危險，請立即聯絡管理方。",
   urgentSaved: "急件已建立，等待管理方接手。",
   urgentFailed: "尚未通知管理方，請直接聯絡。",
+  // Sections 1 and 2: reporting a repair. {symptomHints} are the approved starter words that fit the item.
+  explain: "AI 如何協助你",
+  askTime: "收到，{item}{symptom}。你什麼時候在家，方便師傅過去？",
+  askTimeAfter: "了解，{item}{symptom}。你什麼時候在家，方便師傅過去？",
+  askSymptom: "收到，{item}怎麼了？例如{hints}。",
+  hintsAir: "不冷、有怪聲，或是打不開",
+  hintsWater: "沒熱水、有怪聲，或是打不開",
+  hintsDrain: "不通、塞住，或是有怪聲",
+  hintsOther: "不會動、有怪聲，或是打不開",
+  weekdayDay: "平日白天", weekdayEvening: "平日晚上", weekend: "週末",
+  enterWhileAway: "我不在也可以進來（授權進入）",
+  noRepair: "先不用報修",
+  noRepairDone: "好，需要時再跟我說。",
+  draftTitle: "要為你建立此筆報修嗎？",
+  arranged: "（小幫手整理）",
+  times: "方便的時段：{slots}",
+  check: "AI 僅協助整理，請核對後再確認。",
+  confirm: "確認",
+  change: "修改",
+  sent: "報修已送出，你可以在「報修」查看進度。",
+  sentMatter: "{place}・報修：{item}（已回報）",
+  view: "查看報修",
+  notReporter: "請由報修的租客確認。",
+  typeConfirm: "請報修的租客輸入「確認」。",
+  already: "此筆已確認，無法重複操作。",
+  stale: "狀態已變更，請重新整理。",
+  // 「確認」 could not be saved twice in a row: the approved sentence of PLT-66's copy card, item 15 (Ron 2026-12-19).
+  saveFailed: "無法儲存，請再試一次。",
+  unsent: "訊息已收回，這筆報修沒有建立。需要時再跟我說。",
+  offer: "要建立報修嗎？",
+  create: "建立報修",
+  // Sections 4 and 5.
+  need: "需要什麼協助？",
+  unclear: "不好意思，我沒有看懂。需要什麼協助？",
+  person: "這要由{company}決定。",
+} as const;
+
+/** PLT-69 copy card (Ron 2026-12-19), word for word: the page behind 「AI 如何協助你」. */
+export const helperConsentCopy = {
+  title: "AI 如何協助你",
+  reads: "我會讀取此群組的訊息，僅保存處理事項所需的內容。",
+  usage: "資料使用說明",
+  keeps: "租多啦僅保存處理事項所需的內容。",
+  third: "使用 AI 時，本次提供的訊息、必要的案件摘要或你選擇的轉帳截圖，可能交由第三方 AI 服務處理，以整理欄位或草擬回覆。",
+  abroad: "資料可能傳至美國。供應商保存副本的時間依其政策而定。",
+  privacy: "查看隱私權政策",
+  check: "AI 僅協助整理，請核對後再確認。",
+  useAi: "使用 AI 整理",
+  manual: "改用自行填寫",
 } as const;
 
 /** PLT-65: the urgent item in the app (今天 and 通知). */

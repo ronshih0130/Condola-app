@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 
 /** Keyed like the LINE user hash (identity-hash.ts), in its own domain, so a group can never equal a person. */
 export function groupHash(providerId: string, groupId: string, pepper: string): string {
@@ -22,4 +22,22 @@ export function normalizePhrase(text: string): string | null {
 }
 export function phraseHash(phrase: string): string {
   return createHash("sha256").update(`condola-helper-phrase-v1:${phrase}`).digest("hex");
+}
+
+/** A message id, keyed, so our copy of a message can be found again when it is edited or unsent. */
+export function messageHash(channelId: string, messageId: string, pepper: string): string {
+  return createHmac("sha256", pepper).update(JSON.stringify(["helper-message", channelId, messageId])).digest("hex");
+}
+
+const HANDLE = /^helper:([A-Za-z0-9_-]{43})$/;
+/** What a 「確認」 button carries: a random value that names nothing. The database keeps only its hash. */
+export function newHandle(): { data: string; hash: string } {
+  const value = randomBytes(32).toString("base64url");
+  return { data: `helper:${value}`, hash: handleHash(value) };
+}
+const handleHash = (value: string) => createHash("sha256").update(`condola-helper-handle-v1:${value}`).digest("hex");
+/** Null = not one of the helper's buttons. */
+export function readHandle(data: string): string | null {
+  const value = data.match(HANDLE)?.[1];
+  return value ? handleHash(value) : null;
 }
