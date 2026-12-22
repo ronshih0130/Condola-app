@@ -86,8 +86,8 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   const manager = role === "admin" || role === "manager";
   const leasesEdit = manager && can(viewer, "leases.edit");
   const stmtView = can(viewer, "stmt.view") && lease.rentMinor !== "";
-  const payRecord = stmtView && can(viewer, "pay.record");
-  const signingVisible = manager && stmtView && management(viewer);
+  const payRecord = can(viewer, "pay.record");
+  const signingVisible = manager && management(viewer);
 
   // Independent reads in one round. 點交 is read once: on its own tab the built page is the read, elsewhere the
   // reader alone decides whether the tab shows. OQ-078: hidden for P-ACC until the reader admits them read only.

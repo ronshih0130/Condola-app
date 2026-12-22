@@ -76,6 +76,7 @@ export function LeaseTermsForm({
   const [policy, setPolicy] = useState<DepositPolicy | null>(null);
   const [policyLoading, setPolicyLoading] = useState(true);
   const wasPending = useRef(false);
+  const refusal = useRef<HTMLDivElement>(null);
   const policyState = policy ? depositPolicyState(policy, Number(months)) : "none";
   const cap = policy ? depositPolicyCap(policy, Number(months)) : null;
   const showReason = policyState === "reason" && (Number(months) !== Number(depositMonths) || Number(rentValue) !== Number(rent) || !depositReason.trim());
@@ -92,10 +93,13 @@ export function LeaseTermsForm({
   }, [leaseId]);
 
   useEffect(() => {
-    if (!pending && state.error) releaseFormSubmit(guard);
+    if (!pending && state.error) {
+      releaseFormSubmit(guard);
+      if (v3 && refusal.current) revealFormAlert(refusal.current);
+    }
     if (wasPending.current && !pending && !state.error) router.refresh();
     wasPending.current = pending;
-  }, [pending, state.error, router]);
+  }, [pending, state, router, v3]);
 
   return (
     <form
@@ -109,7 +113,7 @@ export function LeaseTermsForm({
     >
       <h3>{t("i_edit")}</h3>
       {state.error ? (
-        <div className="alert bad" role="alert" data-testid="lease-error" style={{ marginBottom: 12 }}>
+        <div className="alert bad" role="alert" ref={refusal} data-testid="lease-error" style={{ marginBottom: 12 }}>
           {v3 && state.error === "errors.staleLease" ? renewalV3Copy(locale).stale : state.field && (state.error === "errors.required" || state.error === "errors.amount")
             ? t("i_field_incomplete", { field: t(state.field) })
             : errorText(t, state.error)}

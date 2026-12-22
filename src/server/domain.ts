@@ -1604,7 +1604,7 @@ export async function updateLease(
         await captureFirstPeriod(client, input.leaseId, choice).catch((error: { code?: string; message?: string }) => {
           // B-008 can also refuse a disposal tombstone with no evidence of a signature.
           if (error.code === "23514" && error.message === "Billing source is locked") {
-            throw new FlowError(existing.first_period_basis !== null && facts.voidedSigned ? "errors.leasePreviouslySigned" : "errors.leaseLocked");
+            throw new FlowError(existing.first_period_basis !== null && facts.signedBefore ? "errors.leasePreviouslySigned" : "errors.leaseLocked");
           }
           throw error;
         });

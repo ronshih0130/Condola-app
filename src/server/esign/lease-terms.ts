@@ -6,7 +6,7 @@ import { EsignDenied } from "./access";
 export const SIGNING_TERMS_SQL = `encode(sha256(convert_to(jsonb_build_array(
   l.org_id, l.id, l.property_id, l.unit_id, l.target_room_id, l.target_unit_id,
   (SELECT o.name FROM organizations o WHERE o.id=l.org_id),
-  (SELECT p.name FROM properties p WHERE p.org_id=l.org_id AND p.id=l.property_id),
+  (SELECT jsonb_build_array(p.name,p.address_display) FROM properties p WHERE p.org_id=l.org_id AND p.id=l.property_id),
   (SELECT u.label FROM units u WHERE u.org_id=l.org_id AND u.id=l.unit_id),
   (SELECT r.label FROM rooms r WHERE r.org_id=l.org_id AND r.id=l.target_room_id),
   l.start_date, l.end_date, l.rent_amount_minor, l.rent_frequency, l.deposit_amount_minor,

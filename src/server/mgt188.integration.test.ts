@@ -247,6 +247,9 @@ test("MGT-188-AC1 void before any signature permits correction, disposal alone k
   assert.equal(await earlierFile(), true, "AC3: an unchanged lease may be sent again with the same file");
   await updateLease(admin, { ...f.edit((await f.read()).editor!.version), firstPeriodProrate: false });
   assert.equal(await earlierFile(), false, "AC3: a changed lease asks for a new file");
+  const { preparedTerms } = await f.prepare();
+  await query("UPDATE properties SET address_display='Corrected address' WHERE id=$1", [f.property]);
+  assert.notEqual((await f.prepare()).preparedTerms, preparedTerms, "AC3: so does a corrected address");
   await query("INSERT INTO esign_disposals(case_id,org_id,lease_id,effective_retention,final_digests) VALUES ($1,$2,$3,now(),'{}')",
     [randomUUID(), ORG_ID, f.leaseId]);
   const lease = await f.read();
