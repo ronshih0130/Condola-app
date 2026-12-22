@@ -440,6 +440,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231233000_b074_can_record_money.sql", // MGT-143-AC4 (CoS 12/21): record-money list decision
     "20261231234000_b014_statement_actors.sql", // OWN-38-AC7: statement version operators
     "20261231234500_b3_vendor_direct_decline.sql", // Spec-Change: docs/n2-vendor-decline.md
+    "20261231234600_line_entry_expiry.sql", // Spec-Change: PLT-34-AC4, the setting alone ends the shared LINE entry
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
