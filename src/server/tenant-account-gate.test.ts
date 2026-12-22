@@ -11,6 +11,7 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import * as account from "./tenant-account";
 import * as queries from "./queries";
 import type { Session } from "./types";
+import * as cookieNames from "../lib/cookie-names";
 
 const leases = [ORG_ID, ORG2_ID].map((org_id, index) => ({
   org_id, lease_id: `lease-${index}`, firm_name: `firm-${index}`, property_name: "House", unit_label: "A",
@@ -57,6 +58,8 @@ async function render(t: TestContext, mode: Mode, view: "selected" | "picker" | 
   const mocks: Record<string, unknown> = {
     "next/headers": { cookies: async () => ({ get: () => undefined }) },
     "next/link": { default: "a" },
+    "@/components/link": { default: "a" },
+    "@/lib/cookie-names": cookieNames,
     "@/server/session": { getSession: async () => session },
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
