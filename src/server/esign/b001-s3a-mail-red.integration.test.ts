@@ -19,6 +19,7 @@ import { insertTestAuthSession } from '../test-auth-session';
 import { useEmailBinding as setEmailBinding, type MailMessage } from '../mail';
 import type { Session } from '../types';
 import { issuePortalInvite } from '../portal-invite';
+import { signingTermsOn } from './lease-terms';
 import { esignFlowV3 } from './v3';
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -147,7 +148,7 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')`, [org, leaseId, other]);
       const cases = async () => (await query('SELECT 1 FROM esign_cases WHERE lease_id=$1', [leaseId])).rowCount;
       const form = new FormData();
-      form.set('leaseId', leaseId); form.set('pair', 'company_tenant'); form.set('pdf', new File([pdf], 'lease.pdf', { type: 'application/pdf' }));
+      form.set('leaseId', leaseId); form.set('pair', 'company_tenant'); form.set('preparedTerms', await withClient(c => signingTermsOn(c, org, leaseId))); form.set('pdf', new File([pdf], 'lease.pdf', { type: 'application/pdf' }));
       install();
       process.env.MAIL_ALLOWED_RECIPIENTS = `${listed},${second}+one@example.invalid`;
       const { actionEsignSend3 } = actions(manager);

@@ -8,6 +8,7 @@ export const MAIL_DAILY_KEY = createHash("sha256").update("mail:daily").digest("
 
 /** All `count` slots or none. */
 export async function reserveMailSlot(until: number, count = 1): Promise<boolean> {
+  if (!Number.isInteger(count) || count < 1) return false;
   const raw = process.env.MAIL_DAILY_LIMIT;
   if (typeof raw !== "string" || !/^[1-9]\d{0,2}$/.test(raw) || Number(raw) > 200 || !resolveConnectionString()?.trim()) return false;
   const limit = Number(raw);
