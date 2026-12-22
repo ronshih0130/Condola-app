@@ -25,7 +25,6 @@ export const authPaths = [
   /^src\/server\/cron-auth\.ts$/, // authenticate scheduled requests
   /^src\/server\/public-origin\.ts$/, // session cookie scope and options
   /^src\/server\/sign-out\.ts$/, // expire authentication cookies
-  /^src\/lib\/cookie-names\.ts$/, // authentication cookie names
   /^src\/server\/consent(-actions)?\.ts$/, // current consent validation and acceptance
   /^src\/server\/partner-consent(-gate|-rules)?\.ts$/, // staff partner consent checks
   /^src\/server\/(page-)?flag-gate\.ts$/, // consent and session checks before flag access
