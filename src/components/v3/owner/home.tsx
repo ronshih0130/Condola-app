@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useId, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { brandV3OwnerHomeCopy, brandV3OwnerShellCopy, brandV3ShellCopy, brandV3TodayCopy } from "../../../i18n/lanes/brand-v3";

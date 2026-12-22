@@ -38,6 +38,7 @@ function compile<T = Record<string, React.ComponentType<Record<string, unknown>>
   const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
   new Function("require", "exports", js)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     throw new Error(`Unmocked ${name}`);
@@ -69,7 +70,7 @@ function ui(loader: unknown = async () => { throw new Error("unavailable"); }, p
     OwnerReportPage: (props: { session: Session; month: unknown }) => Promise<React.ReactElement>;
   }>(source("src/components/v3/o/report/page.tsx"), {
     "../../month-switch": { MonthSwitch },
-    "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy,
+    "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy,
     "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
     "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
     ...panels,
@@ -105,7 +106,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner
   for (const locale of ["zh-TW", "en"] as const) for (const v2 of [false, true]) for (const rent of ["0", "1500000", "-100000"]) for (const empty of [false, true]) {
     const detail = empty ? null : { statement: { ...row, rent }, lines };
     const mocks = {
-      "react": React, "next/link": link, "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: () => assert.fail("OFF redirect") },
+      "react": React, "@/components/link": link, "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: () => assert.fail("OFF redirect") },
       "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/format": format, "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...actor, locale }) },
       "@/server/b017-custom-role-governance": statementGuard,
@@ -257,7 +258,7 @@ test("O-RPT / OWN-02: removed authority after listing produces error without par
 test("O-RPT: ON list resolves required searchParams and streams blank loading; detail redirects only authorized issued ids", async () => {
   const calls: string[] = [];
   const mocks = {
-    "react": React, "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/format": format, "@/server/statement-format": statementFormat,
+    "react": React, "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/format": format, "@/server/statement-format": statementFormat,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/server/b017-custom-role-governance": statementGuard,
@@ -496,7 +497,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
   const path = "src/app/m/statements/preview/page.tsx";
   const code = baseline ? execFileSync("git", ["show", `092dbc28:${path}`], { encoding: "utf8" }) : source(path);
   const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(code, {
-    "next/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
+    "@/components/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
     "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview,
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
@@ -701,7 +702,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   let mismatch = "";
   const { default: Page } = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(
     source("src/app/m/statements/[id]/page.tsx"), {
-      "next/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
+      "@/components/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
       "@/components/statement-changed-chip": { StatementChangedChip },
       "@/components/ui": pageHeader,
       "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
@@ -775,7 +776,7 @@ test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale an
 const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", period_start: row.period_start,
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
 const listMocks = {
-  "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
+  "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
   "@/components/statement-changed-chip": { StatementChangedChip },
   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
   "@/server/session": { getSession: async () => actor },

@@ -1,6 +1,6 @@
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { can } from "../../../../server/perms";

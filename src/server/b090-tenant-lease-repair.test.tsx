@@ -32,6 +32,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
@@ -326,7 +327,7 @@ function repairRouteMocks(state: RepairState) {
   const readRepairs = async () => { if (state.failRepairs) throw new Error("db"); return state.repairs ?? rows; };
   const readDetail = async (_s: Session, id: string) => rows.some(r => r.id === id) || id === ID.other ? detail(id, statusOf(id)) : null;
   return {
-    "next/link": link,
+    "@/components/link": link,
     "../../../i18n": { makeT: tFn },
     "../../../lib/repair-labels": { REPAIR_CAT_KEY: { plumbing: "i_cat_plumbing" } },
     // B-064: the notification-landing helpers (only used with via=n; these renders carry none).
@@ -403,7 +404,7 @@ type LeaseState = { money?: unknown; idReady?: boolean; signed?: unknown[]; fail
 function leaseRouteMocks(state: LeaseState) {
   const fail = async <T,>(value: T) => { if (state.fail) throw new Error("db"); return value; };
   return {
-    "next/link": link,
+    "@/components/link": link,
     "../../../i18n/lanes/brand-v3-b089": { B089_COPY },
     "../../../i18n": { makeT: tFn },
     "../../../i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "已簽署", notice: "n", current: "目前", historical: "舊", uploaded: "上傳", view: "看", download: "下載" }) },
@@ -430,7 +431,7 @@ function leaseRouteMocks(state: LeaseState) {
     "./lease": leaseComponents,
     // UI-only admission double preserves the production selected-lease invariant; real admission is covered by DB integration.
     "./handover-entry": compile(source("src/components/v3/tenant/handover-entry.tsx"), {
-      "next/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": requireHere("../i18n/lanes/brand-v3-tenant-handover"),
+      "@/components/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": requireHere("../i18n/lanes/brand-v3-tenant-handover"),
       "./handover-card": requireHere("../components/v3/tenant/handover-card"),
       "../../../server/handover": { assertTenantHandoverAdmitted: async (s: Session, leaseId: string) => { if (!state.handover || s.leaseId !== leaseId) throw new Error("errors.notFound"); } },
     }),
@@ -528,7 +529,7 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
     "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
     "@/i18n": { makeT: tFn, dictionary: () => ({}) },
-    "next/link": link,
+    "@/components/link": link,
     "@/server/actions": { actionCancelRepair: "/cancel", actionTicket: "/ticket" },
     "@/server/queries": { tenantRepairs: legacyRead("repairs"), ticketDetail: legacyRead("detail"), tenantLeaseMoney: legacyRead("money"), tenantSignedLeasePdfs: legacyRead("signed") },
     "@/server/upload-recovery": { ticketPhotoRecovery: legacyRead("recovery") },

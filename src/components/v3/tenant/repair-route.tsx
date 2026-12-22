@@ -1,6 +1,6 @@
 import { RepairCategoryField } from "./repair-category";
 import React, { Suspense } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { TenantLandingNotice, tenantLanding, type TenantLandingParams } from "../notifications/tenant-landing";
 import { makeT, type T } from "../../../i18n";
 import { brandV3TenantVisitCopy } from "../../../i18n/lanes/brand-v3-tenant-visit";

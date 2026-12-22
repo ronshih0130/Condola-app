@@ -69,7 +69,7 @@ const mount = () => shared ??= (async () => {
     plugins: [{ name: "next-link-stub", setup(build) {
       build.onResolve({ filter: /^next\/link$/ }, () => ({ path: "next/link", namespace: "stub" }));
       build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-        contents: 'import React from "react"; export default function Link(props) { return <a {...props} />; }',
+        contents: 'import React from "react"; export const useLinkStatus = () => ({ pending: false }); export default function Link(props) { return <a {...props} />; }',
         loader: "jsx", resolveDir: process.cwd(),
       }));
     } }],

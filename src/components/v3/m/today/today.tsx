@@ -1,6 +1,6 @@
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3TodayCopy, brandV3NavigationCopy, brandV3SnoozeCopy } from "../../../../i18n/lanes/brand-v3";
 import { hasMonthlyFigure, monthlyBillTotals, returnLabel, rowKey, snoozeChoices, todayOverview, todayRowHref, type SnoozeChoice, type TodayCollapsed, type TodayMonthly, type TodayTurns, type TodayRow, type TodayMore, type WaitingParty } from "../../../../lib/b3-today";

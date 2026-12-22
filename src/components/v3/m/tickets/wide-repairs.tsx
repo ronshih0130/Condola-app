@@ -1,7 +1,7 @@
 import type { StatusViewerRole } from "../../status-tone";
 import React from "react";
 import { makeT } from "../../../../i18n";
-import Link from "next/link";
+import Link from "@/components/link";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { wideListCopy as c } from "../../../../i18n/lanes/brand-v3-wide-lists";
 import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";

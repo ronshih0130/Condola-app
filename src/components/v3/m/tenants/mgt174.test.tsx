@@ -121,7 +121,7 @@ test("AC1: line 2 uses MGT-173 priority and rendering, not history or another te
 });
 test("R42 v2 unchanged; property co-tenant anchor exists and pending room row targets tenant page",()=>{
   assert.equal(createHash("sha256").update(OVERVIEW_LEASES_SQL).digest("hex"),"a0570d1351300e7943851e5a66397f1b00c04065b04254ed33b5b7f21a56f11e");
-  assert.equal(createHash("sha256").update(readFileSync("src/app/m/tenants/[id]/page.tsx")).digest("hex"),"256139a124aa3bbe6d6667b3de837e433b4440f55f57af59b7f63fd1e0544d90");
+  assert.equal(createHash("sha256").update(readFileSync("src/app/m/tenants/[id]/page.tsx")).digest("hex"),"d57ef6b464d4ce15967ea4d501e85cfea1c9f34b61142da8c1d727d2473cca7a");
   assert.match(readFileSync("src/app/m/leases/[id]/page.tsx","utf8"),/id="tenant-invite"/);
 
 });

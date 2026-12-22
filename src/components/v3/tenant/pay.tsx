@@ -1,6 +1,6 @@
 import {tenantNotice} from "../../../server/mgt176-copy";
 import React, { type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";

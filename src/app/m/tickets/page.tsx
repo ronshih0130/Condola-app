@@ -1,6 +1,6 @@
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader, statusClass, statusKey } from "@/components/ui";
 import { REPAIR_CATS, REPAIR_CAT_KEY } from "@/lib/repair-labels";

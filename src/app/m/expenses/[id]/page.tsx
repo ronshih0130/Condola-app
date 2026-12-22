@@ -1,5 +1,5 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { archiveCopy } from "@/i18n/record-archive";
 import { makeT } from "@/i18n";

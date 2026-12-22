@@ -22,6 +22,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
@@ -31,7 +32,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
 const ui = compile(source("src/components/v3/m/bank/bank.tsx"), {
   "../../../../i18n": i18n, "../../../../i18n/errors": i18nErrors, "../../../../i18n/lanes/brand-v3": copy, "../../../../i18n/bank-matching": bankCopy,
   "../../../../server/bank-matching-rules": rules, "../../../../server/format": format, "../../../empty-state": { EmptyState },
-  "next/link": { default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> },
+  "@/components/link": { default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> },
   "next/navigation": { useRouter: () => ({ refresh() {} }) },
 });
 const View = ui.BankMonthView as typeof import("../components/v3/m/bank/bank").BankMonthView;

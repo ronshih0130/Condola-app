@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { LineSwitchRows, useLineSwitch, type LineSwitchView } from "./line-switch";
 import { lineSwitchCopy } from "../../../i18n/lanes/line-switch";
 import { makeT, type Locale } from "../../../i18n";

@@ -5,7 +5,7 @@ import { monthlyBillingAvailable } from "@/server/monthly-billing-plan";
 import { monthlyBillingCopy } from "@/i18n/monthly-billing-preview";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { Fragment } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { Cell, RfTable } from "@/components/rf";
 import { PageHeader } from "@/components/ui";
