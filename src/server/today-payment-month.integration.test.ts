@@ -5,7 +5,9 @@ import { Client } from "pg";
 import { todayRowHref } from "../lib/b3-today";
 import { brandPayConfirm } from "./b057-pay-confirm";
 import * as moneyMonth from "./b3-money-month";
+import { staffOverdueTurns } from "./b3-overdue-turns";
 import { staffPaymentTurns } from "./b3-payment-turns";
+import { TODAY_KIND_FLAGS, todayReplyTurn } from "./b3-today-kinds";
 import { changeTenantReport } from "./b117-report-change";
 import { buildStoredConsent } from "./consent";
 import { tx } from "./db";
@@ -13,6 +15,7 @@ import { confirmPayment, rejectPayment } from "./domain";
 import { FlowError } from "./errors";
 import { readMoneyPage } from "./money-page";
 import { can } from "./perms";
+import { threadMessages } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -62,7 +65,7 @@ async function fixture() {
   const report = (amount = 1200000) => one(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source)
     VALUES($1,$2,$3,$4,'TWD',$5,'2026-12-22','bank_transfer','54321','submitted','tenant_portal') RETURNING id::text`, [org, property, lease, tenant, amount]);
   const january = await bill("2027-01", "2026-12-29");
-  return { org, staff, lease, tenant, january, bill, report };
+  return { org, staff, property, lease, tenant, january, bill, report };
 }
 /** The one payment row this viewer sees on 今天, and where it goes. */
 async function row(session: Session, group: "mine" | "others") {
@@ -156,4 +159,44 @@ test("bell: an edited report resolves to the live version's bill month; no permi
   assert.equal(await moneyMonth.moneyReportBill((await fixture()).staff.manager, first, ON), null);
   await confirmPayment(manager, live, { source: "staff_ui" });
   assert.equal(await moneyMonth.moneyReportBill(manager, first, ON), null, "no longer pending");
+});
+
+test("逾期未繳: a November bill due in October opens November, where the money page lists it as overdue", async () => {
+  const f = await fixture(), manager = f.staff.manager;
+  await f.bill("2026-12", "2026-11-29"); await f.bill("2026-11", "2026-10-29"); // the oldest one is not the first one written
+  const turns = await staffOverdueTurns(manager, { ...ON, gates: async () => ({ enabled: true }) });
+  if (turns.state !== "ready") assert.fail(turns.state);
+  assert.equal(turns.others.length, 1);
+  const href = todayRowHref({ type: "overdue", row: turns.others[0] }, {});
+  assert.equal(href, `/m/payments?month=2026-11&tab=all#bill-${f.lease}`);
+  const page = await open(manager, href);
+  assert.ok(page.bills.state === "ready" && page.month === "2026-11");
+  assert.deepEqual(page.bills.rows.map(r => [r.leaseId, r.status]), [[f.lease, "overdue"]]);
+});
+
+test("待你回覆: one waiting conversation opens itself; two open the list; the id needs the same messages.send", async () => {
+  const f = await fixture(), manager = f.staff.manager;
+  await db.query(`UPDATE organizations SET plan_tier='beta', feature_flags = feature_flags || jsonb_build_object($2::text, true, 'tenant_thread_create', true) WHERE id=$1`, [f.org, TODAY_KIND_FLAGS.reply]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('tenant_thread_create',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [f.org]);
+  const thread = async (lease: string, sender: string, body: string) => { // one lease thread per lease
+    const made = await one("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) RETURNING id::text", [f.org, lease, f.property]);
+    await db.query("INSERT INTO messages(org_id,thread_id,sender_contact_id,body) VALUES($1,$2,$3,$4)", [f.org, made, sender, body]);
+    return made;
+  };
+  const href = async () => {
+    const reply = await todayReplyTurn(manager, ON);
+    return reply.state === "ready" ? todayRowHref({ type: "reply", row: reply }, {}) : assert.fail(reply.state);
+  };
+  const waiting = await thread(f.lease, f.tenant, "Synthetic question");
+  assert.equal(await href(), `/m/messages/${waiting}`);
+  assert.deepEqual((await threadMessages(manager, waiting)).map(m => m.body), ["Synthetic question"]);
+  await assert.rejects(todayReplyTurn(f.staff.accountant, ON), forbidden);
+  const second = await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic B',true) RETURNING id::text", [f.org]);
+  const unit = await one(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'4F','whole_unit') RETURNING id::text`, [f.org, f.property]);
+  const lease = await one(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,'active','imported','2026-01-01','2026-12-31','TWD',1200000) RETURNING id::text`, [f.org, f.property, unit]);
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [f.org, lease, second]);
+  await thread(lease, second, "Another question");
+  assert.equal(await href(), "/m/messages");
 });

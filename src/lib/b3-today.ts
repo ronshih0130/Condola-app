@@ -26,7 +26,7 @@ export type TodayRow =
   | { type: "repair"; row: TodayRepairRow }
   | { type: "bank"; row: { count: number; oldestMonth: string | null; since: string | null } }
   | { type: "monthClose"; row: NonNullable<Extract<TodayMonthClose, { state: "ready" }>["row"]> }
-  | { type: "reply"; row: { threads: number; oldest: string | null } }
+  | { type: "reply"; row: { threads: number; oldest: string | null; onlyThread?: string } }
   | { type: "inviteFailure"; row: import("../server/esign/create-signing-state").InviteFailureTurn };
 export type TodayMoreKind = "payments" | "vacant" | "renewal" | "early" | "overdue" | "repairs";
 export type TodayMore = { href: string; count: number; kind: TodayMoreKind };
@@ -101,7 +101,7 @@ export function todayMineRows({ payments, rentals, repairs, bank, monthClose, re
   return [
     ...(p?.mine ?? []).map(row => ({ type: "payment" as const, row })), ...(r?.mine ?? []).map(row => ({ type: "rental" as const, row })),
     ...(fix?.mine ?? []).map(row => ({ type: "repair" as const, row })),
-    ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest } }] : []),
+    ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest, ...(m.onlyThread ? { onlyThread: m.onlyThread } : {}) } }] : []),
     ...(b && b.count > 0 ? [{ type: "bank" as const, row: { count: b.count, oldestMonth: b.oldestMonth, since: b.since } }] : []),
     ...(c?.row ? [{ type: "monthClose" as const, row: c.row }] : []),
     ...(inviteFailures?.state === "ready" ? inviteFailures.rows.map(row => ({ type: "inviteFailure" as const, row })) : []),
@@ -191,9 +191,12 @@ function paymentHref({ id, leaseId, step, bill }: Extract<TodayRow, { type: "pay
   return mgt180BillHref({ month: bill.month, status: "reported", leaseId, reportId: id }, payRecord && step === "confirm_payment" && bill.only);
 }
 export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>, payRecord = false): string {
+  // 待你回覆 is one row for every waiting conversation (MGT-148-AC2): with several, the list is where they all are.
+  if (item.type === "reply" && item.row.onlyThread) return `/m/messages/${encodeURIComponent(item.row.onlyThread)}`;
   switch (item.type) {
     case "payment": return paymentHref(item.row, payRecord);
-    case "overdue": return "/m/rent";
+    case "overdue": return item.row.oldestPeriod
+      ? mgt180BillHref({ month: item.row.oldestPeriod, status: "overdue", leaseId: item.row.leaseId, reportId: null }, payRecord) : "/m/rent";
     case "repair": return `/m/tickets/${encodeURIComponent(item.row.ticketId)}`;
     case "bank": return bankHref(item.row.oldestMonth);
     case "monthClose": return "/m/close";

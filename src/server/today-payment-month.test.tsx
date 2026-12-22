@@ -56,6 +56,24 @@ test("a report with no known bill month is not given one from its dates", () => 
   assert.equal(rowLink(report(undefined)), "/m/payments");
 });
 
+/** Every link 今天 renders for these sources. */
+function links(turns: Partial<TodayTurns>) {
+  const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
+  const all: TodayTurns = { payments: { state: "off" }, rentals: { state: "off" }, overdue: { state: "off" }, roomUnits: {}, ...turns };
+  const html = renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={staff("manager")} turns={all} query={{}} now={new Date("2026-12-22T04:00:00Z")} /></AppRouterContext.Provider>);
+  return [...html.matchAll(/href="(\/m\/(?:payments|rent|messages)[^"]*)"/g)].map(m => m[1].replaceAll("&amp;", "&"));
+}
+test("逾期未繳 opens the oldest overdue bill's own month at its row, not the current month or the due date's", () => {
+  const overdue = { leaseId: LEASE, currency: "TWD", amountMinor: "1200000", oldestDueDate: "2026-10-29", oldestMonth: 11, oldestPeriod: "2026-11", singleRentInvoice: true,
+    dayNumber: 54, tenantName: "Synthetic A", place: "Road 3F", reminderCount: null };
+  assert.deepEqual(links({ overdue: { state: "ready", count: 1, others: [overdue] } }), [`/m/payments?month=2026-11&tab=all#bill-${LEASE}`]);
+});
+test("待你回覆 opens the conversation when one waits; several stay one row that opens the list (MGT-148-AC2)", () => {
+  const oldest = "2026-12-21T00:00:00Z";
+  assert.deepEqual(links({ reply: { state: "ready", threads: 1, oldest, onlyThread: id(5) } }), [`/m/messages/${id(5)}`]);
+  assert.deepEqual(links({ reply: { state: "ready", threads: 3, oldest } }), ["/m/messages"]);
+});
+
 const opened = (kind: CenterOpened["item"]["kind"]): CenterOpened => ({
   item: { recipient_id: id(6), kind, occurred_at: "2026-12-22 19:00:00+08", read_at: "2026-12-22 20:00:00+08", place: "P", unit_label: null, org_timezone: "Asia/Taipei" },
   // What the gateway returns for a report with no allocation: the month it was paid, and no lease.
