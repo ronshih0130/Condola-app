@@ -3,6 +3,7 @@ import type { Client } from "pg";
 import { normalizeEmail, type RequestMeta } from "../auth";
 import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal-invite";
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
+import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
@@ -198,7 +199,13 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   // Do not record wrong attempts or consume the challenge on an unticked card.
   if (input.portalConsent !== "true") return fail("consent_required",403);
   const matches = joinCodeMatches(row, input.emailCode ?? "", row.code_hash);
-  const factor = !mfa.required || mfa.enabled && !!mfa.secret && verifyTotp(mfa.secret, input.secondFactor ?? "");
+  let factor = !mfa.required;
+  if (matches && !factor && mfa.enabled && mfa.secret && input.secondFactor) {
+   // One count per person with the web sign-in. While they wait, no authenticator code is read.
+   if (!await reserveSecondStepApart(account.id, "2fa")) return fail("rate_limited", 429);
+   factor = verifyTotp(mfa.secret, input.secondFactor);
+   if (factor) await clearSecondStep(c, account.id, "2fa");
+  }
   if (!matches || !factor) {
    await c.query(`UPDATE app.plt59_email_codes SET wrong_attempts=wrong_attempts+1,
     voided_at=CASE WHEN wrong_attempts>=4 THEN clock_timestamp() ELSE voided_at END WHERE id=$1`, [row.id]);

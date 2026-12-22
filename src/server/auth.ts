@@ -34,6 +34,7 @@ import {
   withInviteLock,
 } from "./portal-invite";
 import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
+import { clearSecondStep, releaseSecondStep, reserveSecondStep } from "./second-step-limit";
 import { inviteBrandV3 } from "./invite-brand";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 
@@ -564,6 +565,8 @@ type InviteHome = typeof inviteHome[keyof typeof inviteHome];
  * Email; a LINE challenge writes its LINE projection; no recorded method writes no context), and audit. Any refusal
  * or error rolls all of it back: no session, the challenge and backup code unconsumed. A concurrent second
  * completion waits on the challenge row and then finds it gone. Results for Email users are unchanged.
+ * The attempt is reserved for the person before that transaction (second-step-limit.ts). While the person has to
+ * wait, no code is read, right or wrong: the answer is "locked", and the challenge and backup codes stay as they are.
  */
 export async function completeSecondFactor(handle: string, code: string, meta: RequestMeta):
   Promise<SignInResult & { backupCodes?: string[]; inviteDestination?: InviteHome }> {
@@ -571,12 +574,18 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
   if (!ref) return { ok: false, error: "invalid" };
   const challengeId = ref.id;
   const done = await withClient(async client => {
+    const peek = await challengeOn(client, challengeId, false);
+    if (!peek) return null;
+    if (!await reserveSecondStep(client, peek.user_id, peek.purpose)) return "locked" as const;
+    let codeRead = false;
+    const refuse = async () => {
+      await client.query("ROLLBACK");
+      if (!codeRead) await releaseSecondStep(client, peek.user_id, peek.purpose);
+      return null;
+    };
     await client.query("BEGIN");
-    const refuse = async () => { await client.query("ROLLBACK"); return null; };
     try {
       await client.query("SET LOCAL lock_timeout='3s'");
-      const peek = await challengeOn(client, challengeId, false);
-      if (!peek) return refuse();
       if (peek.method === "line") {
         if (!peek.flow_hash || !flowProvesChallenge(peek)) return refuse();
         await client.query("SELECT app.lock_line_owner('line',$1)", [peek.flow_hash]);
@@ -630,6 +639,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       const pick = await pickMintContextOn(client, userId, context);
       if (ref.invitationId && !pick) return refuse();
       await client.query("SELECT 1 FROM auth.users WHERE id = $1 FOR KEY SHARE", [userId]);
+      codeRead = true;
       if (challenge.purpose === "2fa") {
         const factor = (await client.query<{ totp_secret: string | null; backup_code_hashes: string[] }>(
           `SELECT totp_secret, backup_code_hashes FROM user_mfa WHERE user_id = $1 FOR UPDATE`, [userId])).rows[0] ?? null;
@@ -662,6 +672,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       }
       const token = await createSessionOn(client, userId, challenge.remember, meta, context, { pick });
       await writeAudit(await primaryOrg(userId, client), userId, "sign_in", { remember: challenge.remember }, client);
+      await clearSecondStep(client, userId, challenge.purpose);
       await client.query("COMMIT");
       return { token, remember: challenge.remember, codes, inviteDestination };
     } catch (error) {
@@ -669,6 +680,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       throw error;
     }
   });
+  if (done === "locked") return { ok: false, error: "locked" };
   if (!done) return { ok: false, error: "invalid" };
   return { ok: true, token: done.token, remember: done.remember, backupCodes: done.codes,
     ...(done.inviteDestination ? { inviteDestination: done.inviteDestination } : {}) };
@@ -1856,6 +1868,7 @@ export async function confirmMfa(session: Session, handle: string, code: string)
   if (!challenge || challenge.user_id !== session.userId || challenge.purpose !== "enroll" || !challenge.totp_secret) {
     throw new FlowError("errors.authInvalid");
   }
+  if (!await withClient(client => reserveSecondStep(client, session.userId, "enroll"))) throw new FlowError("errors.secondStepWait");
   if (!acceptSecondFactor(challenge.totp_secret, code)) throw new FlowError("errors.authInvalid");
   const codes = backupCodes();
   await query(
@@ -1867,6 +1880,8 @@ export async function confirmMfa(session: Session, handle: string, code: string)
     [session.userId, challenge.totp_secret, codes.map((item) => sha256(item))],
   );
   await query(`DELETE FROM auth_challenges WHERE id = $1`, [challengeId]);
+  // The step is on and the codes must reach the person, so a failed clean-up is not an error here.
+  await withClient(client => clearSecondStep(client, session.userId, "enroll")).catch(() => {});
   await writeAudit(session.orgId, session.userId, "mfa_enabled", {});
   return codes;
 }
