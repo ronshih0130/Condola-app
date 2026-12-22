@@ -157,7 +157,8 @@ test("MGT-188-AC3 already joined parties cannot send with missing or outdated fo
   assert.deepEqual(await effects(), before);
 });
 
-test("MGT-188-AC1/7 actual partial signature, stale edit, void and B-008 rollback", async () => {
+// Spec-Change: docs/mgt188-lease-terms.md AC6. An ordinary void also releases B-008.
+test("MGT-188-AC1/6/7 partial signature, stale edit, void and B-008 recapture", async () => {
   const f = await fixture();
   await updateLease(admin, { ...f.edit((await f.read()).editor!.version), firstPeriodProrate: false });
   const before = await f.read();
@@ -179,8 +180,10 @@ test("MGT-188-AC1/7 actual partial signature, stale edit, void and B-008 rollbac
   const closed = await f.read();
   assert.equal(closed.editor?.open, false);
   await assert.rejects(updateLease(manager, f.edit(before.editor!.version)), { key: "errors.staleLease" });
-  await assert.rejects(updateLease(manager, { ...f.edit(closed.editor!.version), rentMajor: 18000 }), { key: "errors.leasePreviouslySigned" });
-  assert.deepEqual(await f.read(), closed);
+  await updateLease(manager, { ...f.edit(closed.editor!.version), rentMajor: 18000 });
+  const corrected = await f.read();
+  assert.equal(corrected.rentMinor, "1800000");
+  assert.equal((corrected.firstPeriodBasis as { monthlyRentMinor: number }).monthlyRentMinor, 1800000);
 });
 
 test("MGT-188-AC1 B-071 allows correction on the new lease and keeps its predecessor frozen", async () => {
@@ -250,10 +253,13 @@ test("MGT-188-AC1 void before any signature permits correction, disposal alone k
   const { preparedTerms } = await f.prepare();
   await query("UPDATE properties SET address_display='Corrected address' WHERE id=$1", [f.property]);
   assert.notEqual((await f.prepare()).preparedTerms, preparedTerms, "AC3: so does a corrected address");
+  const beforeDisposal = await f.read();
   await query("INSERT INTO esign_disposals(case_id,org_id,lease_id,effective_retention,final_digests) VALUES ($1,$2,$3,now(),'{}')",
     [randomUUID(), ORG_ID, f.leaseId]);
   const lease = await f.read();
-  await assert.rejects(updateLease(admin, { ...f.edit(lease.editor!.version), rentMajor: 17000 }), { key: "errors.leaseLocked" });
+  // Spec-Change: docs/mgt188-lease-terms.md AC5. Hide the editor on disposal too.
+  assert.equal(lease.editor, undefined);
+  await assert.rejects(updateLease(admin, { ...f.edit(beforeDisposal.editor!.version), rentMajor: 17000 }), { key: "errors.leaseLocked" });
   assert.deepEqual(await f.read(), lease);
 });
 

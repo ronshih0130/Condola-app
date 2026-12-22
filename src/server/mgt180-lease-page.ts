@@ -25,11 +25,12 @@ import type { OrgRole, Session } from "./types";
 export type Mgt180Role = Extract<OrgRole, "admin" | "manager" | "accountant">;
 export type Mgt180Tenant = { contactId: string; name: string; role: "primary" | "co_tenant"; phone?: string | null };
 export type Mgt180Lease = {
-  id: string; status: string; esign: string; currency: string; rentMinor: string; depositMinor: string; rentFrequency: string;
+  id: string; status: string; esign: string; currency: string; rentMinor: string; depositMinor: string; rentFrequency: "monthly" | "quarterly" | "yearly";
   dueDay: number | null; startDate: string | null; endDate: string | null; terminatedOn: string | null; movedOutOn: string | null;
   cancel?: CancelOffer | CancelBlocked; cancellation?: Cancellation;
-  editor?: { open: boolean; version: string; preparedTerms: string };
-  updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown;
+  /** open means the 3.0 edit needs an admin void, including unfinished evidence. */
+  editor?: { open: boolean; version: string; preparedTerms: string; offer?: { signing: string; invited: boolean } };
+  updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown; savedProrate: boolean | null;
   propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;
   roomId: string | null; roomLabel: string | null; unitCount: number;
   archiveState: "active" | "archived" | "inherited"; threadId: string | null; propertyToday: string;
@@ -47,6 +48,7 @@ export const MGT180_LEASE_SQL = `SELECT l.id::text, l.status::text, l.esign_stat
   l.terminated_on::text AS "terminatedOn", l.moved_out_on::text AS "movedOutOn", l.updated_at::text AS "updatedAt",
   (l.signed_at IS NOT NULL OR EXISTS (SELECT 1 FROM lease_signatures s WHERE s.org_id = l.org_id AND s.lease_id = l.id AND s.status = 'signed')) AS signed,
   l.deposit_months::text AS "depositMonths", l.deposit_override_reason AS "depositReason", l.first_period_basis AS "firstPeriodBasis",
+  CASE WHEN l.first_period_basis IS NOT NULL THEN l.prorate_first_period END AS "savedProrate",
   p.id::text AS "propertyId", p.name AS "propertyName", u.id::text AS "unitId", u.label AS "unitLabel", u.rental_mode::text AS "rentalMode",
   r.id::text AS "roomId", r.label AS "roomLabel",
   (SELECT count(*)::int FROM units ux WHERE ux.org_id = l.org_id AND ux.property_id = p.id AND ux.archived_at IS NULL) AS "unitCount",
@@ -101,7 +103,7 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
         const money = can(admitted, "stmt.view") && await customAuthorityAllowsOn(client, admitted, "stmt.view");
         if (!money) {
           lease.rentMinor = lease.depositMinor = "";
-          lease.depositReason = lease.depositMonths = lease.firstPeriodBasis = null;
+          lease.depositReason = lease.depositMonths = lease.firstPeriodBasis = lease.savedProrate = null;
         }
         if (lease.status === "cancelled") {
           lease.cancellation = await cancellationOn(client, admitted.orgId, lease.id);
@@ -110,7 +112,11 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
           const facts = await leaseTermsFactsOn(client, admitted.orgId, lease.id);
           const offer = await cancelOfferOn(client, admitted.orgId, lease.id, facts);
           if (offer) lease.cancel = offer;
-          if (money && !facts.locked && leaseTermsEditable(lease)) lease.editor = { open: facts.open, preparedTerms: facts.preparedTerms, version: `${lease.updatedAt}|${facts.signatures}` };
+          if (money && !facts.locked && leaseTermsEditable(lease)) {
+            const admin = role === "admin" && await customAuthorityAllowsOn(client, admitted, null);
+            lease.editor = { open: !!facts.offer, preparedTerms: facts.preparedTerms, version: `${lease.updatedAt}|${facts.signatures}`,
+              ...(admin && facts.offer ? { offer: facts.offer } : {}) };
+          }
         }
         const contact = role !== "accountant" && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
         const tenants = (await client.query<Mgt180Tenant>(MGT180_TENANTS_SQL, [admitted.orgId, leaseId, contact])).rows
