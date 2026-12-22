@@ -306,9 +306,10 @@ test("V2/V4 attribution: pre-paper click-signed row and latest event by id refus
   }
 });
 
-test("V4 imported, ended, archived ancestry and wrong signing summary refuse without mutation", async () => {
+// Spec-Change: MGT-158-AC25 (CoS 2026-12-22): an imported lease is voidable now; its own test follows.
+test("V4 ended, archived ancestry and wrong signing summary refuse without mutation", async () => {
   const admin = await member("admin");
-  for (const sql of ["UPDATE leases SET esign_status='imported' WHERE id=$1", "UPDATE leases SET status='ended' WHERE id=$1", "UPDATE leases SET status='terminated' WHERE id=$1", "UPDATE leases SET status='cancelled' WHERE id=$1",
+  for (const sql of ["UPDATE leases SET status='ended' WHERE id=$1", "UPDATE leases SET status='terminated' WHERE id=$1", "UPDATE leases SET status='cancelled' WHERE id=$1",
     "UPDATE leases SET esign_status='not_sent' WHERE id=$1", "UPDATE properties SET archived_at=now() WHERE id=(SELECT property_id FROM leases WHERE id=$1)",
     "UPDATE units SET archived_at=now() WHERE id=(SELECT unit_id FROM leases WHERE id=$1)"]) {
     const l = await makeLease(), old = await recorded(admin, l); await c.query(sql, [l.lease]);
@@ -316,6 +317,43 @@ test("V4 imported, ended, archived ancestry and wrong signing summary refuse wit
     assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId)), { ok: false, reason: "state_conflict" });
     assert.deepEqual(await leaseState(l), before);
   }
+});
+
+test("AC25 imported: an admin voids a wrong file, the lease stays imported, and tenant and owner get nothing", async () => {
+  const admin = await member("admin"), manager = await member("manager"), l = await makeLease();
+  await c.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [l.lease]);
+  const sig = await signature(l), old = await recorded(admin, l), before = await leaseState(l), out = await outbound();
+  assert.equal(before.esign_status, "imported");
+  const portals = [await session(l.tenant, "tenant", null), await session(l.owner, "owner", null)];
+  for (const portal of portals) assert.ok(await paperContractFile3(portal, l.lease, old.fileId), "readable before the void");
+  assert.deepEqual(await voidPaperContract3(manager, voidForm(l, old.contractId)), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId, " ")), { ok: false, reason: "invalid" });
+  const form = voidForm(l, old.contractId), result = await voidPaperContract3(admin, form);
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual(await leaseState(l), before, "still an imported, active lease");
+  for (const portal of portals) {
+    assert.equal((await paperContractView3(portal, l.lease))?.contract, null, "the page shows no file");
+    assert.equal(await paperContractFile3(portal, l.lease, old.fileId), null, "the old address gives nothing");
+    assert.equal(await paperVoidHistory3(portal, l.lease), null);
+  }
+  assert.ok((await paperContractFile3(admin, l.lease, old.fileId))?.bytes.equals(PDF()), "staff keep the file");
+  assert.equal((await paperVoidHistory3(manager, l.lease))?.items[0].reason, form.reason);
+  assert.equal((await c.query("SELECT status FROM lease_signatures WHERE id=$1", [sig])).rows[0].status, "pending");
+  assert.equal((await c.query("SELECT count(*)::int n FROM invoices WHERE lease_id=$1", [l.lease])).rows[0].n, 0);
+  assert.deepEqual(await outbound(), out);
+  assert.deepEqual(await voidPaperContract3(admin, form), { ...result, replayed: true });
+  const right = await recorded(admin, l);
+  assert.equal((await paperContractView3(portals[0], l.lease))?.contract?.id, right.contractId, "the right file takes its place");
+  assert.deepEqual(await leaseState(l), before);
+});
+
+test("AC25 imported: a signature from elsewhere on an imported lease refuses the void", async () => {
+  const admin = await member("admin"), l = await makeLease();
+  await c.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [l.lease]);
+  await signature(l, true);
+  const old = await recorded(admin, l), before = await leaseState(l);
+  assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId)), { ok: false, reason: "state_conflict" });
+  assert.deepEqual(await leaseState(l), before);
 });
 
 test("B1 V3: void → tenant legacy signLease refused, no invoice or delivery", async () => {
