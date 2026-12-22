@@ -1,4 +1,5 @@
 // Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
+import { phoneCookieNames } from "./line/phone-return";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -635,7 +636,7 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
  const after = (await db.query("SELECT expires_at,attempts,consumed_at FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0];
  assert.deepEqual(after.expires_at, before.expires_at);
  assert.equal(Boolean(after.consumed_at), reason === "cancel");
- assert.equal(after.attempts, ["cancel", "expired", "lost binding"].includes(reason) ? 0 : 1);
+ assert.equal(after.attempts, ["cancel", "mismatch", "expired", "lost binding"].includes(reason) ? 0 : 1);
  if (reason === "cancel") {
   const replay = await local.callback(phoneReturn(p));
   assert.equal(new URL(replay.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
@@ -703,12 +704,29 @@ test("PLT-75 AC2 late phone verification cannot outlive the invitation", async (
  assert.equal(row.capped, true);
 });
 
-for (const wrong of ["state", "browser", "pkce"]) test("PLT-75 AC3 cancelled with wrong " + wrong + " spends admission without consuming", async () => {
+for (const wrong of ["browser", "pkce"]) test("PLT-75 AC3 cancelled with wrong " + wrong + " spends admission without consuming", async () => {
  const f = await invite(), p = await preparePhone(f.token);
- if (wrong !== "state") p.jar.set((wrong === "browser" ? LINE_BROWSER_COOKIE : "condola_line_pkce") + "_" + p.slot, randomProof());
- const response = await handlers.callback(phoneReturn(p, { error: "access_denied", ...(wrong === "state" ? { state: "p75_" + randomProof() } : {}) }));
+ p.jar.set((wrong === "browser" ? LINE_BROWSER_COOKIE : "condola_line_pkce") + "_" + p.slot, randomProof());
+ const response = await handlers.callback(phoneReturn(p, { error: "access_denied" }));
  assert.equal(new URL(response.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
  assert.deepEqual((await db.query("SELECT attempts,consumed_at,verified_hash FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows,
   [{ attempts: 1, consumed_at: null, verified_hash: null }]);
  await unbound(f.id);
+});
+
+test("PLT-75 AC3 another website opening the callback cannot use up the invitation's attempts", async () => {
+ const f = await invite(), p = await preparePhone(f.token);
+ let exchanges = 0;
+ const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => { exchanges++; return jwt(p.nonce); } });
+ for (let i = 0; i < 6; i++) for (const state of ["x", randomProof(), "p75_" + randomProof()]) {
+  const forged = await local.callback(phoneReturn(p, { state, ...(i % 2 ? { error: "access_denied" } : {}) }));
+  assert.equal(new URL(forged.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
+  assert.deepEqual(forged.headers.getSetCookie(), []);
+ }
+ assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].attempts, 0);
+ assert.equal((await db.query("SELECT 1 FROM app.b033_line_limits WHERE key_hash=$1", [lineHash("invite:" + lineHash(f.token))])).rows.length, 0);
+ const genuine = await local.callback(phoneReturn(p));
+ assert.equal(new URL(genuine.headers.get("location")!, origin).search, "?join=" + p.slot);
+ assert.equal(exchanges, 1);
+ assert.ok(genuine.headers.getSetCookie().some(value => value.startsWith(phoneCookieNames(p.slot).recovery + "=")), "the way back is renewed too");
 });

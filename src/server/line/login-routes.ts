@@ -3,7 +3,7 @@ import {
  LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_JOINED_COOKIE,
 } from "@/lib/cookie-names";
 import { phoneOutsideLine } from "@/lib/line-phone";
-import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState } from "./phone-return";
+import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, sealPhoneReturn } from "./phone-return";
 import { sendInviteEmailCode } from "./invite-email-code";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { buildLiffFlowPath } from "./liff-url";
@@ -154,16 +154,19 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
   return redirect(first && slots.every(slot => invitation(slot) === first) ? "/accept/line-" + slots[0] : phoneLoginFailure);
  }
  const slot = found ? matched : slots[0];
- if (!invitation(slot)) return redirect(phoneLoginFailure);
+ const invited = invitation(slot);
+ if (!invited) return redirect(phoneLoginFailure);
  const back = "/accept/line-" + slot;
  const names = phoneCookieNames(slot);
  const flow = cookie(request, names.flow);
  if (!flow) return redirect(back);
- const validState = found && url.searchParams.getAll("state").length === 1;
+ // Any website can open this address in the person's browser. Without this attempt's own state it is not
+ // LINE's answer: go back without charging, or that site could use up the invitation's attempts.
+ if (!found || url.searchParams.getAll("state").length !== 1) return redirect(back);
  const codes = url.searchParams.getAll("code");
  const finish = (path: string) => {
   const res = redirect(path);
-  if (validState) lineCookie(res, names.pkce, "", true, 0);
+  lineCookie(res, names.pkce, "", true, 0);
   return res;
  };
  try {
@@ -172,7 +175,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
   try { proof = browserProof(request, false, slot); }
   catch { proof = { browser: "", csrf: "", phoneSlot: slot }; }
   const verifier = cookie(request, names.pkce) ?? "";
-  const result = await callbackLineLogin({ flow, state: validState && codes.length <= 1 ? state : "", verifier, origin: url.origin,
+  const result = await callbackLineLogin({ flow, state: codes.length <= 1 ? state : "", verifier, origin: url.origin,
    code: codes[0], error: url.searchParams.has("error") ? "cancelled" : undefined },
    proof, resolve, exchange, meta(request), auth(request));
   if (result.next === "/liff?join=" + slot && "cookieMaxAge" in result && result.cookieMaxAge) {
@@ -180,6 +183,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
    lineCookie(res, names.browser, proof.browser, true, result.cookieMaxAge);
    lineCookie(res, names.csrf, proof.csrf, false, result.cookieMaxAge);
    lineCookie(res, names.flow, flow, true, result.cookieMaxAge);
+   lineCookie(res, names.recovery, sealPhoneReturn(slot, invited), true, phoneReturnSeconds);
    return res;
   }
  } catch { /* All provider and proof failures use the same private, local recovery. */ }
