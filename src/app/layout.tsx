@@ -14,7 +14,7 @@ import { brandV2EnabledForOrg, brandMetadata, BRAND_V2_THEME_COLOR, LEGACY_THEME
 import { sandboxChrome } from "@/server/sandbox";
 import { readSession, requestPrefs } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
-import { brandV4ForRequest } from "@/server/brand-v4";
+import { BRAND_V4_THEME_COLOR, brandV4ForRequest } from "@/server/brand-v4";
 import { attachBrandV4, brandRoot } from "@/lib/brand-root";
 import { RoleAvatar } from "@/components/v3/role-avatar";
 import { vendorWorkbenchBrandOrg } from "@/server/vendor-workbench";
@@ -27,7 +27,7 @@ export async function generateViewport(): Promise<Viewport> {
   const session = await readSession();
   const brandOrg = session?.orgId ?? await vendorWorkbenchBrandOrg();
   const v2 = await brandV2EnabledForOrg(brandOrg);
-  if (v2 && await brandV4ForRequest(brandOrg)) return { themeColor: "#FFFFFF" };
+  if (v2 && await brandV4ForRequest(brandOrg)) return { themeColor: BRAND_V4_THEME_COLOR };
   return { themeColor: v2 ? BRAND_V2_THEME_COLOR : LEGACY_THEME_COLOR };
 }
 
