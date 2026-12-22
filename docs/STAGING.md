@@ -95,7 +95,7 @@ Optional Worker secrets. Deploy does not require them.
 - `MAIL_ALLOWED_RECIPIENTS` — comma-separated full ASCII addresses. Case and surrounding spaces are ignored. Plus tags must match exactly. Domains, wildcards and empty entries invalidate the list.
 - `MAIL_DAILY_LIMIT` — integer from 1 through 200 across the environment per Asia/Taipei calendar day. Reservations count even if delivery fails.
 
-Only the explicit production marker in `CONDOLA_ENV` exempts a Worker from these settings. Outside production, only signing notices, signing codes and joining codes are eligible. Missing or unknown environments, missing or invalid settings and counter failures block delivery. Refusals count as unsent and do not trigger automatic retries.
+Only the explicit production marker in `CONDOLA_ENV` exempts a Worker from these settings. Outside production, only signing notices (including the one that invites a signer who has not joined yet), signing codes and joining codes are eligible. Missing or unknown environments, missing or invalid settings and counter failures block delivery. Refusals count as unsent and do not trigger automatic retries.
 
 - `BREVO_API_KEY` — used only when `MAIL_PROVIDER` is `brevo`. The Worker uses the same authenticated sender as Supabase. A missing key logs and skips the send.
 - `RESEND_API_KEY` — used only when `MAIL_PROVIDER` is `resend`. The default provider is Cloudflare Email Sending (`MAIL_PROVIDER=cloudflare`), which needs no API token. The sender is `"租多啦 Condola" <noreply@send.condola.app>`. The staging and production envs bind `send_email` as `EMAIL`.

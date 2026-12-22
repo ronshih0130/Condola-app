@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
-import { dispatchMail3, MailDispatchError3 } from "./esign/mail-v3";
+import { dispatchMail3, MailDispatchError3, requireListedSigners3 } from "./esign/mail-v3";
+import { refusalSentence } from "../components/v3/m/leases/esign-model";
 import { deliverJoinCode } from "./line/invite-email-code";
 import { mailReady, sendMail, useEmailBinding as setBinding, type MailKind } from "./mail";
 import { deliverReminders, type ReminderPlan } from "./reminders";
@@ -268,7 +269,7 @@ test("provider bindings and APIs stay in mail.ts and GoTrue sends stay in the tw
   assert.deepEqual(endpoints.sort(), ["src/server/signup.ts/auth/v1/resend", "src/server/signup.ts/auth/v1/signup"]);
 });
 
-test("only the four explicit kinds may reserve, including through the V3 and join adapters", async t => {
+test("only the three explicit kinds may reserve, including through the V3 and join adapters", async t => {
   const calls: string[] = [];
   setBinding({ async send({ to }) { calls.push(to); return { messageId: "capture" }; } });
   t.mock.method(console, "warn", () => {});
@@ -291,12 +292,12 @@ test("only the four explicit kinds may reserve, including through the V3 and joi
   const kinds: string[] = [];
   const mail: typeof sendMail = async (m, kind) => { kinds.push(kind); return sendMail(m, kind); };
   await dispatchMail3(session, "signing", message, { mail });
-  await assert.rejects(dispatchMail3(session, "signing", message, { mail, pending: true }), /Email unavailable/);
+  await dispatchMail3(session, "signing", message, { mail, pending: true });
   await dispatchMail3(session, "code", message, { mail, secret: "synthetic-only-mail-secret-32-bytes-long" });
   assert.equal(await deliverJoinCode(message, mail), "accepted");
-  assert.deepEqual(kinds, ["signing_notice", "joining_invitation", "signing_code", "joining_code"]);
-  assert.equal(calls.length, 6);
-  assert.equal(reservations.length, 6);
+  assert.deepEqual(kinds, ["signing_notice", "signing_notice", "signing_code", "joining_code"]);
+  assert.equal(calls.length, 7);
+  assert.equal(reservations.length, 7);
 });
 
 test("end date requires a real ISO instant with offset in (now, now + 31 days]", async t => {
@@ -391,4 +392,20 @@ test("do not dispatch a stale reservation after a wait crosses expiry or Taipei 
   assert.deepEqual(await sendMail(message, "joining_code"), refused);
   assert.deepEqual(await sendMail(message, "joining_code"), refused);
   assert.equal(calls, 0);
+});
+
+test("a send to several signers is refused as a whole, spends nothing, and says why", () => {
+  process.env.CONDOLA_ENV = "staging";
+  process.env.MAIL_ALLOWED_UNTIL = until;
+  process.env.MAIL_ALLOWED_RECIPIENTS = "kit+one@example.invalid,kit+two@example.invalid";
+  const to = (...list: string[]) => list.map(address => ({ ...message, to: address }));
+  requireListedSigners3(to("kit+one@example.invalid", "Kit+Two@example.invalid"));
+  for (const unlisted of ["kit@example.invalid", "kit+three@example.invalid", "kit+one@example.invalid, kit+two@example.invalid"])
+    assert.throws(() => requireListedSigners3(to("kit+one@example.invalid", unlisted)),
+      e => e instanceof MailDispatchError3 && e.outcome === "rejected" && e.recipient);
+  assert.deepEqual(reservations, []);
+  process.env.CONDOLA_ENV = "production";
+  for (const key of ["MAIL_ALLOWED_RECIPIENTS", "MAIL_ALLOWED_UNTIL"]) delete process.env[key];
+  requireListedSigners3(to("anyone@example.invalid"));
+  assert.match(refusalSentence("recipient"), /測試環境只能寄信到指定的信箱，這次沒有送出/);
 });

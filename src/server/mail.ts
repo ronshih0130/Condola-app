@@ -13,7 +13,7 @@ export const SERVICE_EMAIL = "service@condola.app";
 
 const permittedKinds = ["signing_notice", "signing_code", "joining_code"] as const;
 export type MailKind = typeof permittedKinds[number] | "password_reset" | "signup_verification"
-  | "joining_invitation" | "team_invitation" | "reminder" | "report";
+  | "team_invitation" | "reminder" | "report";
 
 export type MailMessage = {
   to: string;
@@ -58,16 +58,28 @@ function refuse(): false {
   return false;
 }
 
-/** Final, consuming check for both app mail and GoTrue. Only the explicit production Worker is exempt. */
-export async function mailRecipientAllowed(to: string, kind: MailKind, configured = true): Promise<boolean> {
-  const env = process.env.CONDOLA_ENV;
-  if (env === "production") return true;
-  if (!["staging", "staging-real", "local", "development", "test"].includes(env?.trim().toLowerCase() ?? "")) return refuse();
+/** The end of the period in which this address may receive this kind, or 0. Reads settings only. */
+function listedUntil(to: string, kind: MailKind, environment: string | undefined): number {
+  if (!["staging", "staging-real", "local", "development", "test"].includes(environment?.trim().toLowerCase() ?? "")) return 0;
   const until = mailDeadline(process.env.MAIL_ALLOWED_UNTIL);
-  if (!until || !permittedKinds.some(allowed => kind === allowed)) return refuse();
+  if (!until || !permittedKinds.some(allowed => kind === allowed)) return 0;
   const recipient = mailbox(to);
   const list = process.env.MAIL_ALLOWED_RECIPIENTS?.split(",").map(mailbox);
-  if (!recipient || !list || list.includes(null) || !list.includes(recipient) || !configured) return refuse();
+  return recipient && list && !list.includes(null) && list.includes(recipient) ? until : 0;
+}
+
+/** For a send to several people: refuse before the first Email leaves. Spends nothing and is never the final check. */
+export function mailRecipientListed(to: string, kind: MailKind): boolean {
+  const environment = process.env.CONDOLA_ENV;
+  return environment === "production" || listedUntil(to, kind, environment) > 0;
+}
+
+/** Final, consuming check for both app mail and GoTrue. Only the explicit production Worker is exempt. */
+export async function mailRecipientAllowed(to: string, kind: MailKind, configured = true): Promise<boolean> {
+  const environment = process.env.CONDOLA_ENV;
+  if (environment === "production") return true;
+  const until = listedUntil(to, kind, environment);
+  if (!until || !configured) return refuse();
   try {
     const { reserveMailSlot } = await import("./mail-limit");
     return await reserveMailSlot(until) || refuse();

@@ -1,5 +1,5 @@
 import { esignMailLocales, type EsignMailCatalog } from '../../i18n/lanes/brand-v3-esign-mail';
-import { mailReady, sendMail, type MailKind, type MailMessage, type MailResult } from '../mail';
+import { MAIL_RECIPIENT_REFUSED, mailReady, mailRecipientListed, sendMail, type MailKind, type MailMessage, type MailResult } from '../mail';
 import type { Session } from '../types';
 import { EsignUnavailable } from './access';
 import { emailCodeKeyReady } from './email-v3';
@@ -50,7 +50,11 @@ export function renderMail3(kind: MailKind3, values: Record<string, string>, opt
   return { subject, text, html };
 }
 export class MailDispatchError3 extends EsignUnavailable {
-  constructor(readonly outcome: 'paused' | 'rejected' | 'unknown') { super('Email unavailable'); }
+  constructor(readonly outcome: 'paused' | 'rejected' | 'unknown', readonly recipient = false) { super('Email unavailable'); }
+}
+/** Outside production only listed addresses receive mail. One unlisted signer stops the whole send, before the first notice. */
+export function requireListedSigners3(messages: MailMessage[], options: MailOptions3 = {}) {
+  if (!options.mail && messages.some(({ to }) => !mailRecipientListed(to, 'signing_notice'))) throw new MailDispatchError3('rejected', true);
 }
 
 /** A timeout is ambiguous and cannot cancel binding.send. Never retry or fall back to another provider. */
@@ -62,7 +66,8 @@ export async function dispatchMail3(session: Session, kind: MailKind3, message: 
       Promise.resolve().then(() => {
         if (!mailEnabled3(session)) throw new MailDispatchError3('paused');
         const kinds: Record<MailKind3, MailKind> = {
-          signing: options.pending ? 'joining_invitation' : 'signing_notice',
+          // Also the notice that invites a signer who has not joined yet to join and sign.
+          signing: 'signing_notice',
           code: 'signing_code',
         };
         return (options.mail ?? sendMail)(message, kinds[kind]);
@@ -71,7 +76,7 @@ export async function dispatchMail3(session: Session, kind: MailKind3, message: 
     ]);
     if (!result.ok) {
       // Explicit non-ok results are definite. Older transports report caught throws with these reasons.
-      throw new MailDispatchError3(result.outcome ?? (['send failed', 'timeout'].includes(result.reason) ? 'unknown' : 'rejected'));
+      throw new MailDispatchError3(result.outcome ?? (['send failed', 'timeout'].includes(result.reason) ? 'unknown' : 'rejected'), result.reason === MAIL_RECIPIENT_REFUSED);
     }
   } catch (error) {
     if (error instanceof MailDispatchError3) throw error;
