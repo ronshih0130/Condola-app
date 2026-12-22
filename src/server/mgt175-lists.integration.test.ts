@@ -375,6 +375,8 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
           assert.ok((await ready(a,kind)).rows.some(r=>r.id===id),kind);
           try{
             await seed();
+            // A thousand rows in one go; refresh the statistics as autovacuum does, or the plan can pass the 8 s limit.
+            await query("ANALYZE properties,units,rooms,leases,lease_parties,contacts");
             assert.deepEqual(await readMgt175List(a,kind,captured),{state:"unavailable"},kind);
             await ready(b,kind);
           }finally{await remove();}
