@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/n2-vendor-decline.test.tsx

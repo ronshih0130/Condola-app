@@ -223,7 +223,7 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 // Exercise the actual migration's facts, not a second copy of the new SQL.
 // The privileged clone connection is used only by this oracle; RPC admission
 // and the performance test still run as the real service_role with no grants.
-const m2Source = readFileSync("supabase/migrations/20261231120000_b3_staff_proxy_decline.sql", "utf8");
+const m2Source = readFileSync("supabase/migrations/20261231234500_b3_vendor_direct_decline.sql", "utf8");
 const m2Facts = m2Source.slice(m2Source.indexOf("WITH facts AS MATERIALIZED ("), m2Source.indexOf(" ), predicates AS MATERIALIZED ("))
   .replace(/\bselected_org\b/g, "$1::uuid").replace(/\bselected_ticket\b/g, "$2::uuid")
   .replace(/\bapprovals\b/g, "$3::boolean").replace(/\bdispatch\b/g, "$4::boolean")

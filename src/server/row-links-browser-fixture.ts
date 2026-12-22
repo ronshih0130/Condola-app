@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { followRowLink } from "../components/row-links";
 import type { Browser, Page } from "playwright";
 
 const origin = "https://rows.test";
@@ -40,7 +41,7 @@ const markup = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 
 // Brand 3.0 slim list (public/brand/v3/ops-list.css, what brand_v3 orgs such as staging Org1 see).
 const v3Css = tokens + readFileSync(new URL("../../public/brand/v3/ops-list.css", import.meta.url), "utf8");
-const v3Row = (id: string, name: string) => `<tr data-testid="property-row"><td><a class="v3-ops-row-link" href="/m/properties/${id}"><strong>${name}</strong><span>Address</span></a></td>
+const v3Row = (id: string, name: string) => `<tr data-testid="property-row"><td><a data-row-link="" class="v3-ops-row-link" href="/m/properties/${id}"><strong>${name}</strong><span>Address</span></a></td>
   <td data-label="狀態"><span class="v3-ops-badges">招租中</span></td><td><a class="btn v3-ops-action" href="/m/properties/${id}/view">查看</a></td></tr>`;
 const v3Markup = `<!doctype html><html lang="zh-Hant" data-brand="v2" data-brand-v3><head><meta charset="utf-8">
   <style>${v3Css}</style></head><body><main class="main" style="position:relative"><section class="v3-ops" data-testid="v3-property-list"><h1>物件</h1>
@@ -52,14 +53,15 @@ let current = markup;
 async function resetList(page: Page) {
   await page.goto(listUrl);
   await page.setContent(current);
+  // This static harness has no React hydration. Install the real tbody handler.
+  await page.addScriptTag({ content: `document.querySelector("tbody").addEventListener("click", ${followRowLink});` });
 }
 
 async function assertClickNavigates(page: Page, selector: string, destination: string) {
   await resetList(page);
   const box = await page.locator(selector).boundingBox();
   assert.ok(box, `Missing click target: ${selector}`);
-  // Use actual pointer hit-testing, not locator.click(): a non-link cell is
-  // intentionally covered by its row's link, and a wrong overlay must not be bypassed.
+  // Exercise actual pointer hit-testing at the center of the requested cell.
   await Promise.all([
     page.waitForURL(url => url.href !== listUrl, { timeout: 5000 }),
     page.mouse.click(box.x + box.width / 2, box.y + box.height / 2),

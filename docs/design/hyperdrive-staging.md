@@ -75,6 +75,22 @@ This does not certify SQL outside `src` or the deployed database.
    - Skip `POST /api/line/webhook`. The deployed verifier uses a per-channel
      secret and the test fixture signature cannot authenticate on staging.
 
+## Result, 2026-12-22
+
+On staging since 2026-12-22, limit 15. Up to 20 requests at a time, 291 requests in all: at most 15 Hyperdrive
+connections and 35 of the database's 60 in total, no 5xx or timeout, and no data from the other test company.
+Median full page load from the US, 20 loads each, off then on:
+
+| Page | Off | On |
+|---|---|---|
+| Today | 1,609 ms | 898 ms |
+| Properties | 1,486 ms | 684 ms |
+| Repairs | 1,166 ms | 488 ms |
+| Tenant home | 938 ms | 433 ms |
+
+These are warm loads. More than 20 at a time is untested. Before enabling another environment, compare the Hyperdrive
+limit with that database's `max_connections` first: the default of 60 uses up a 60-connection database on its own.
+
 ## Kill switch and rollback
 
 Set staging `HYPERDRIVE_ENABLED` back to `"false"` and apply the variable change.

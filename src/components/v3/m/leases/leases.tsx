@@ -3,6 +3,7 @@ import type { ListData } from "../../../../server/mgt175-lists";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { makeT, type Locale } from "../../../../i18n";
 import { leasesCopy } from "../../../../i18n/lanes/brand-v3-leases";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
@@ -88,18 +89,18 @@ export function LeasesView({ data, locale, params, canCreate = false, ops = fals
       <table className="v3-leases-table"><thead><tr>
         <th scope="col">{t("i_nav_leases")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead>
-        <tbody>{rows.map(row => {
+        <LinkedRows>{rows.map(row => {
           const gap = gapIds.has(row.id);
           // MGT-112-AC1/AC3: at most two statuses; 待補資料 first, then the lease state; the action is 補資料 or 查看.
           const labels = gap ? [c.gap, leaseStatusLabels(row, locale)[0]] : leaseStatusLabels(row, locale);
           return <tr key={row.id}>
-          <td><Link className="v3-leases-row-link" href={href(row.id)} scroll={ops ? false : undefined}>
-            <strong>{displaySampleName(row.tenant)}</strong><span>{displaySampleName(row.place)}</span></Link></td>
+          <td><span className="v3-leases-row-link">
+            <strong>{displaySampleName(row.tenant)}</strong><span>{displaySampleName(row.place)}</span></span></td>
           <td data-label={t("i_status")}><span className="v3-leases-badges">
             {labels.map((label, index) => <ManagerStatusTag key={label} status={(gap ? [leasesCopy("zh-TW").gap, leaseStatusLabels(row, "zh-TW")[0]] : leaseStatusLabels(row, "zh-TW"))[index]}>{label}</ManagerStatusTag>)}</span></td>
-          <td><Link className="btn v3-leases-action" href={href(row.id)} scroll={ops ? false : undefined}>{gap ? c.fill : c.view}</Link></td>
+          <td><Link data-row-link="" aria-label={`${gap ? c.fill : c.view} ${displaySampleName(row.tenant)} ${displaySampleName(row.place)}`} className="btn v3-leases-action" href={href(row.id)} scroll={ops ? false : undefined}>{gap ? c.fill : c.view}</Link></td>
         </tr>;
-        })}</tbody>
+        })}</LinkedRows>
       </table>}
     </div>
     {rows.length > 0 && (page > 1 || data.hasNext) && <nav className="v3-leases-pager" aria-label={t("im_page", { p: page, n: lastPage })}>

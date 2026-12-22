@@ -45,7 +45,7 @@ test.beforeEach(async () => {
   await resetAndSeed(); process.env.DEMO_MODE = "false"; process.env.LINE_PLATFORM_ENABLED = "true"; process.env.BRAND_V2 = "false";
   for (const org of [ORG_ID, ORG2_ID]) {
     for (const key of ["line_platform", "line_vendor_portal", "line_tenant_portal", "line_owner_portal", "vendor_link", "vendor_account", "vendor_line_match"]) await flag(key, org);
-    await flag("line_unified_entry", org, { expires_at: "2026-12-31T23:59:59-08:00" });
+    await flag("line_unified_entry", org, { expires_at: "2099-12-31T00:00:00Z" });
     await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"vendor_dispatch":true,"vendor_link":true,"brand_v2":true,"brand_v3":true}' WHERE id=$1`, [org]);
   }
   channelX = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
