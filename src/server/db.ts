@@ -220,8 +220,9 @@ export async function requestSessionTokenHash(): Promise<string | null> {
 
 /**
  * B-041 S-a2.4 (PLT-34, DESIGN-r3 §5): transaction-local app.session_id and app.context_revision for the
- * request's own live session of THIS principal (auth.uid(), set just before; never a caller-supplied id;
- * another user's or a revoked session projects ''). The lookup is the read-only definer
+ * request's own live session of THIS principal (auth.uid(); never a caller-supplied id; another user's or a
+ * revoked session projects ''). Both users of this constant (projectSessionContext and setOrgContext) must
+ * have set request.jwt.claim.sub in an EARLIER statement. The lookup is the read-only definer
  * app.b041_bearer_projection, so it also works for svc nested inside an authenticated transaction.
  * set_config(..., true) ends with the transaction, so nothing leaks to the next transaction on a pooled
  * connection. SHADOW MODE: no helper, policy or RPC reads these yet; only app.b041_session_context() does.

@@ -137,6 +137,26 @@ test("tx wrapper: invalid UUID in the merged environment lookup rolls back befor
   assert.match(String(failedSql), /app\.active_org_id.*FROM organizations[\s\S]*app\.b041_bearer_projection/);
 });
 
+test("tx wrapper: with a supplied environment the org id stays plain text, valid UUID or not", async () => {
+  cookie = active;
+  for (const environment of ["live", "sandbox"] as const) {
+    const inside = await tx(user, state, { orgId: "invalid-org", environment }, options);
+    assert.deepEqual([inside.actor, inside.gucs["app.active_org_id"], inside.gucs["app.env"], inside.gucs["app.session_id"]],
+      ["authenticated", "invalid-org", environment, session]);
+  }
+});
+
+test("tx wrapper: the environment lookup runs for a non-member but never lets them read the org", async () => {
+  cookie = active;
+  for (const [caller, orgId, environment] of [[otherUser, sandbox, "sandbox"], [user, otherOrg, "live"]] as const) {
+    const [inside, visible] = await tx(caller, async client => [await state(client),
+      (await client.query("SELECT id FROM organizations WHERE id=$1", [orgId])).rowCount] as const, { orgId }, options);
+    assert.equal(inside.actor, "authenticated");
+    assert.equal(inside.gucs["app.env"], environment);
+    assert.equal(visible, 0);
+  }
+});
+
 test("tx wrapper: another principal cannot project the session or read its org, anon cannot project", async () => {
   cookie = active;
   const result = await tx(otherUser, async client => (await client.query(`SELECT
