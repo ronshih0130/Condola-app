@@ -1,9 +1,11 @@
 import { logServerError } from "../server/errors";
 import React from "react";
 import type { Session } from "../server/types";
-import { signerCanAct3, type SignerView3 } from "../lib/esign-signer-v3";
+import Link from "./link";
+import { displaySampleName } from "../server/sandbox-data";
+import { signerCanAct3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
 import { actionEsignEmail3, actionEsignSign3, actionEsignStep3 } from "../server/esign/actions-v3";
-import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3 } from "../server/esign/signer-ui";
+import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3, type CompanyAssignment3 } from "../server/esign/signer-ui";
 import { SignerV3, SigningTaskV3 } from "./esign-signer-v3";
 import { signerCopy3 } from "../i18n/lanes/brand-v3-signer";
 
@@ -18,13 +20,23 @@ export function SignerStyle3() {
   // eslint-disable-next-line @next/next/no-css-tags -- only rendered for the gated 3.0 signer slice
   return <link rel="stylesheet" href="/brand/v3/signer.css" />;
 }
-export function SignerRoute3({ view, party }: { view: SignerView3; party: "t" | "o" }) {
+export function SignerRoute3({ view, party }: { view: SignerView3; party: "t" | "o" | "m" }) {
   return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
 }
 export async function SigningHome3({ session, leaseId }: { session: Session; leaseId?: string }) {
   const tasks = await signerTasksUI3(session, leaseId);
   if (!tasks.length) return null;
   return <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party={session.kind === "owner" ? "o" : "t"} />)}</>;
+}
+
+/** R15-TODAY-SIGN: one card per signing someone else named this user for; a text link, never a solid button on 今天. */
+export function CompanySigningCards3({ rows }: { rows: CompanyAssignment3[] }) {
+  return <>{rows.map(row => <section className="card v3-today-message" data-testid="company-signing" key={row.versionId}>
+    <h2>{signerCopy3.title}</h2>
+    <p>{[displaySampleName(row.place), row.tenantName && displaySampleName(row.tenantName), `${signerCopy3.deadline} ${signingDate3(row.signBy, row.timezone)}`].filter(Boolean).join("・")}</p>
+    <p>{signerCopy3.assigned(row.assignedBy, row.company)}</p>
+    <Link className="btn txt" href={`/m/leases/${encodeURIComponent(row.leaseId)}/esign`}>{signerCopy3.entry}</Link>
+  </section>)}</>;
 }
 
 /** TEN-60-AC4/AC9 and OWN-37-AC2: the S3b reader omits voided files; no local history fallback. */

@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import test from "node:test";
+import { PDFDocument } from "pdf-lib";
+import { brandRoot } from "../../lib/brand-root";
+import { launchMountedBrowser } from "../mounted-browser";
+
+// MGT-158-AC6 mounted: the real signer component as the staff page renders it (party "m"), in the real staff shell with the
+// real 3.0 styles, at phone and desktop width. Only the server actions, the PDF response and the Next router are stubs;
+// the stub "server" moves the persisted state, and router.refresh re-reads it, as in the app.
+const source = `
+  import React from "react";
+  import { createRoot } from "react-dom/client";
+  import { SignerV3 } from "./src/components/esign-signer-v3";
+  import { ManagerShellV3 } from "./src/components/v3/shell/manager-shell";
+  import { areasFor, tabsFor } from "./src/server/nav-v3";
+  window.calls = [];
+  // A headless browser has no PDF viewer, so a frame would never load: show the fetched page as a blank document instead.
+  URL.createObjectURL = blob => { window.pages = (window.pages ?? 0) + (blob.type === "application/pdf" ? 1 : 0); return "/page.html"; };
+  let view = { caseId: "case", versionId: "version", leaseId: "lease", company: "安居物業", timezone: "Asia/Taipei", place: "信義路 2 樓",
+    maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
+    signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: 1, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
+    challenge: null, identityFailed: false, identityAvailable: { email: true, line: false }, tenantName: null };
+  const next = { consent: "pending_identity", confirm: "pending_review", review: "pending_signature" };
+  const ok = { ok: true, leaseId: "lease" };
+  const actions = {
+    step: async form => { const step = form.get("step"); window.calls.push(step); view = { ...view, status: next[step] }; return ok; },
+    email: async () => { window.calls.push("email"); const now = Date.now();
+      view = { ...view, challenge: { issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600000).toISOString() } }; return { ...ok, emailOutcome: "sent" }; },
+    sign: async input => { window.calls.push("sign:" + input.strokes.length); return { ...ok, completion: "done" }; },
+  };
+  const root = createRoot(document.getElementById("root"));
+  const session = { kind: "staff", role: "manager", locale: "zh-TW", orgId: "org", liveOrgId: "org", userId: "user", sessionId: "session", environment: "live" };
+  window.refresh = () => root.render(<ManagerShellV3 areas={areasFor(session)} tabs={tabsFor(session)} locale="zh-TW" name="陳志明" role="manager" firm="安居物業"
+    sandbox={false} showReset={false} hasLiveCompany canSwitchCompany={false} todayTitle="今天" buildSha="test" trialBanner={null}>
+    <SignerV3 key="version" view={view} party="m" actions={actions} /></ManagerShellV3>);
+  window.refresh();
+`;
+
+test("the company signer completes the four steps at 390 px and on a desktop", { timeout: 180000 }, async t => {
+  const { build } = await import("esbuild");
+  const { chromium } = await import("@playwright/test");
+  if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
+  const bundle = await build({
+    stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "stubs", setup(b) {
+      b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
+      b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
+      b.onResolve({ filter: /esign\/actions(-v3)?$/ }, () => ({ path: "actions", namespace: "stub" }));
+      b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ loader: "js",
+        contents: 'export const usePathname = () => "/m/leases/lease/esign"; const router = { refresh() { window.refresh(); }, push() {}, replace() {} }; export const useRouter = () => router;' }));
+      b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({ loader: "jsx", resolveDir: process.cwd(),
+        contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, prefetch, children, ...rest }) { return <a href={href} {...rest}>{children}</a>; }" }));
+      b.onLoad({ filter: /^chrome$/, namespace: "stub" }, () => ({ loader: "js", contents: "export const LocaleLinks = () => null, SignOutButton = () => null, ResetButton = () => null;" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const actionEsignStep = () => { throw new Error('real action used'); };", loader: "js" }));
+    } }],
+  });
+  assert.doesNotMatch(bundle.outputFiles[0].text, /SELECT |FOR UPDATE/, "no server code in the browser bundle");
+  const doc = await PDFDocument.create(); doc.addPage(); const pdf = Buffer.from(await doc.save());
+  const css = ["src/app/globals.css", ...brandRoot({ v2: true, v3: true }).stylesheets.map(href => `public${href}`), "public/brand/v3/signer.css"]
+    .map(file => readFileSync(file, "utf8")).join("\n");
+  const browser = await launchMountedBrowser();
+  t.after(() => browser.close());
+  for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 900 }]] as const) await t.test(name, async () => {
+    const page = await browser.newPage({ viewport }), errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", route => { const url = new URL(route.request().url());
+      return url.pathname === "/api/esign/case/version" ? route.fulfill({ contentType: "application/pdf", body: pdf })
+        : url.pathname === "/m/leases/lease/esign" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div></body></html>` })
+        : url.pathname === "/page.html" ? route.fulfill({ contentType: "text/html", body: "<!doctype html><p>1</p>" }) : route.abort(); });
+    await page.goto("http://127.0.0.1/m/leases/lease/esign");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    /** One solid button of a usable size, the step number, nothing wider than the screen. */
+    const frame = async (step: number, heading: string, button: string) => {
+      await page.getByRole("heading", { level: 1, name: heading }).waitFor();
+      assert.equal(await page.locator(".signer-v3-step").textContent(), `步驟 ${step}／4`);
+      const solid = page.locator(".btn.pri"); assert.equal(await solid.count(), 1); assert.equal(await solid.textContent(), button);
+      const box = await solid.boundingBox(); assert.ok(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= viewport.width, `${name} step ${step}: button in view`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${name} step ${step}: no sideways scroll`);
+      const shots = process.env.COMPANY_SIGNER_SHOTS; if (shots) await page.screenshot({ path: `${shots}/${name}-${step}.png`, fullPage: true });
+      return solid;
+    };
+    await (await frame(1, "安居物業邀請你簽署租約", "同意並開始簽署")).click();
+    const confirm = await frame(2, "身分驗證", "確認");
+    await page.getByLabel("驗證碼").fill("123456"); await confirm.click();
+    const read = await frame(3, "閱讀租約內容", "已閱讀，下一步");
+    assert.equal(await read.isDisabled(), true, "not before the last page");
+    const region = page.locator('[aria-label="閱讀租約內容"]');
+    await region.locator("iframe").waitFor();
+    await page.waitForFunction(() => { const el = document.querySelector('[aria-label="閱讀租約內容"]')!; el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll"));
+      return !document.querySelector<HTMLButtonElement>(".btn.pri")!.disabled; }, undefined, { polling: 100 });
+    assert.ok(await page.evaluate(() => (window as unknown as { pages: number }).pages > 0), "the lease file was fetched");
+    await read.click();
+    const sign = await frame(4, "手寫簽名", "完成簽署");
+    assert.equal(await sign.isDisabled(), true, "not before a signature");
+    const canvas = (await page.locator("canvas").boundingBox())!;
+    await page.mouse.move(canvas.x + 20, canvas.y + 20); await page.mouse.down();
+    await page.mouse.move(canvas.x + 120, canvas.y + 60, { steps: 5 }); await page.mouse.move(canvas.x + 200, canvas.y + 30, { steps: 5 }); await page.mouse.up();
+    await sign.click();
+    await page.getByRole("heading", { level: 1, name: "你已完成簽署。" }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "回首頁" }).getAttribute("href"), "/m");
+    assert.equal(await page.getByText("我的租約").count(), 0, "no pointer to a tenant page");
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { calls: string[] }).calls), ["consent", "email", "confirm", "review", "sign:1"]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+});

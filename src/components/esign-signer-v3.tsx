@@ -17,8 +17,8 @@ export type SignerActions3 = {
   sign: (input: { caseId: string; versionId: string; digest: string; strokes: readonly Stroke[] }) => Promise<Result>;
 };
 
-/** R14-SIGN-T: same four steps for TEN-60 and OWN-37. No client-provided identity/role or step override. */
-export function SignerV3({ view, party, actions }: { view: SignerView3; party: "t" | "o"; actions: SignerActions3 }) {
+/** R14-SIGN-T: same four steps for TEN-60, OWN-37 and the company signer in the staff app (MGT-158-AC6). No client-provided identity/role or step override. */
+export function SignerV3({ view, party, actions }: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false), [refreshing, startRefresh] = useTransition();
   const lock = useRef(false);
@@ -123,7 +123,8 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         </> : null}
         {state === "identity" && emailPaused ? <p>{c.paused(view.company)}</p> : null}
         {state === "method-unavailable" ? <p>{c.lineUnavailable(view.company)}</p> : null}
-        {state === "done" ? <p>{c.waiting}</p> : null}
+        {/* The approved sentence names the tenant's 「我的租約」 page, so the staff frame leaves it out. */}
+        {state === "done" && party !== "m" ? <p>{c.waiting}</p> : null}
         {state === "complete" ? <a className="btn pri block" href={`${url}?final=1`} download>{c.download}</a> : null}
         {state === "document" ? <p>{c.document(view.company)}</p> : null}
         {state === "review" ? <>
