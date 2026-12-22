@@ -146,6 +146,25 @@ test("PR-043: tenant-payment-history.ts equals the F20 legacy reference plus its
   assert.equal(added, "export { valid as tenantHistorySessionValid, ctx as TENANT_HISTORY_CONTEXT_SQL, party as TENANT_HISTORY_PARTY_SQL, personal as TENANT_HISTORY_OWN_REPORT_SQL };");
 });
 
+// Spec-Change: docs/STAGING.md, Session cookies. Apply only these name lookups to the pinned sources.
+// All SQL, arguments, control flow and cookie options must still match byte for byte.
+function withCookieNames(file: string, source: string) {
+  if (file === "src/server/payee.ts") return 'import { cookieName } from "@/lib/cookie-names";\n' +
+    source.replace(".get(SESSION_COOKIE)", ".get(cookieName(SESSION_COOKIE))");
+  if (file === "src/server/session.ts") return 'import { cookieName, LEASE_COOKIE } from "@/lib/cookie-names";\n' +
+    source.replace('jar.get("condola_lease")', "jar.get(cookieName(LEASE_COOKIE))")
+      .replace("jar.get(SESSION_COOKIE)", "jar.get(cookieName(SESSION_COOKIE))")
+      .replace("jar.get(PORTAL_ROLE_COOKIE)", "jar.get(cookieName(PORTAL_ROLE_COOKIE))")
+      .replace("jar.get(ORG_COOKIE)", "jar.get(cookieName(ORG_COOKIE))")
+      .replace("jar.get(ENV_COOKIE)", "jar.get(cookieName(ENV_COOKIE))");
+  if (file === "src/server/actions.ts") return source
+    .replace('import { repairCategoryInput }', 'import { cookieName, LEASE_COOKIE, TENANT_FOCUS_COOKIE } from "@/lib/cookie-names";\nimport { repairCategoryInput }')
+    .replace('jar.set("condola_tenant_focus",', "jar.set(cookieName(TENANT_FOCUS_COOKIE),")
+    .replace("jar.get(SESSION_COOKIE)", "jar.get(cookieName(SESSION_COOKIE))")
+    .replace('jar.set("condola_lease",', "jar.set(cookieName(LEASE_COOKIE),");
+  return source;
+}
+
 const grep = (pattern: string) => execFileSync("git", ["grep", "--untracked", "-l", "-E", pattern, "--", "src"], { encoding: "utf8" }).trim().split("\n").sort();
 test("PR-043: only the v3 首頁 path uses the new reader; no caller asks the shared reader for home facts", () => {
   const callers = grep("tenantHomeRead");
@@ -284,7 +303,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, expected), `${file} is origin/main's`);
   }
 });
 
@@ -577,7 +596,7 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), expected, `${file} is origin/main's`);
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, expected), `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");

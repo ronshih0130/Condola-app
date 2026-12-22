@@ -1,4 +1,4 @@
-export const PORTAL_ROLE_COOKIE = "condola_portal_role";
+export { PORTAL_ROLE_COOKIE } from "@/lib/cookie-names";
 
 export type PortalKind = "owner" | "tenant";
 

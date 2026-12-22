@@ -71,7 +71,7 @@ export function createLiffBootstrap(persona: LinePersona) {
        let contactId: string | undefined;
        const purpose = url.searchParams.get("mode") === "manage" ? "manage" : "login";
        if (purpose === "manage") {
-        const session = await sessionOn(c, cookie(request, "condola_session"));
+        const session = await sessionOn(c, cookie(request, SESSION_COOKIE));
         if (!session) throw new LineError(401, "reauth_required");
         contactId = (await c.query(`SELECT id FROM contacts WHERE org_id=$1 AND archived_at IS NULL
          AND app.b033_contact_user(org_id,id,$2)=$3 ORDER BY id LIMIT 1`, [org, persona, session.user_id])).rows[0]?.id;

@@ -1,3 +1,4 @@
+import { cookieName, SESSION_COOKIE, CHALLENGE_COOKIE } from "@/lib/cookie-names";
 import { handoverBeforeDeactivate } from "./b073-offboarding";
 import { guardEffectiveSession, requireEffectivePerm } from "./b017-custom-role-governance";
 import { createHash, randomBytes } from "node:crypto";
@@ -45,8 +46,7 @@ import { backupCodes, acceptSecondFactor, otpauthUrl, randomBase32 } from "./tot
 import type { OrgRole, Session } from "./types";
 import { requireOrgScope } from "./org-guard";
 
-export const SESSION_COOKIE = "condola_session";
-export const CHALLENGE_COOKIE = "condola_challenge";
+export { SESSION_COOKIE, CHALLENGE_COOKIE };
 
 const RESET_MINUTES = 60;
 const INVITE_DAYS = 7;
@@ -84,14 +84,14 @@ function cookieBase() {
 
 export function sessionCookie(token: string, remember: boolean) {
   return {
-    name: SESSION_COOKIE,
+    name: cookieName(SESSION_COOKIE),
     value: token,
     options: remember ? { ...cookieBase(), maxAge: 60 * 60 * 24 * 30 } : cookieBase(),
   };
 }
 
 export function challengeCookie(id: string) {
-  return { name: CHALLENGE_COOKIE, value: id, options: { ...cookieBase(), maxAge: 60 * 10 } };
+  return { name: cookieName(CHALLENGE_COOKIE), value: id, options: { ...cookieBase(), maxAge: 60 * 10 } };
 }
 
 function supabaseUrl() {

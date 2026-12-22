@@ -1,3 +1,4 @@
+import { joinedNoticeCookieName } from "@/lib/cookie-names";
 import { cookies } from "next/headers";
 import { LineJoinNotice } from "@/components/line-join-notice";
 import { NotificationCenterEntry } from "@/components/notification-center-entry";
@@ -37,10 +38,11 @@ export default async function TenantHome() {
   // B047 TEN-30/Q9. The account flag remains OFF until the queue ships.
   // Keep the exact prior tree when this separate account entry is unavailable.
   const accountAllowed = await tenantAccountEntryAllowed(session);
-  const joinedOrg = (await cookies()).get("condola_line_joined")?.value;
+  const joinedCookie = joinedNoticeCookieName();
+  const joinedOrg = (await cookies()).get(joinedCookie)?.value;
   let joinedCompany: string | undefined;
   const withAccount = (body: ReactNode) => {
-   const content = joinedCompany ? <><LineJoinNotice company={joinedCompany} locale={session.locale} />{body}</> : body;
+   const content = joinedCompany ? <><LineJoinNotice cookieName={joinedCookie} company={joinedCompany} locale={session.locale} />{body}</> : body;
    return accountAllowed ? <>{content}
     <p><Link className="small" href="/t/account" data-testid="tenant-account-entry">{tenantAccountCopy(session.locale).homeLink}</Link></p>
   </> : content;

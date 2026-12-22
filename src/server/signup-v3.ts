@@ -1,4 +1,5 @@
 "use server";
+import { cookieName } from "@/lib/cookie-names";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { brandV3SignupEnabled, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
@@ -74,7 +75,7 @@ export async function createFirmV3(_previous: string, form: FormData): Promise<s
   catch { return "save"; }
   if (!result.ok) return result.error;
   const jar = await cookies(); clearStoredEnvChoice(jar);
-  jar.set(ORG_COOKIE,result.orgId,appCookieOptions({httpOnly:false,maxAge:ENV_COOKIE_MAX_AGE}));
+  jar.set(cookieName(ORG_COOKIE),result.orgId,appCookieOptions({httpOnly:false,maxAge:ENV_COOKIE_MAX_AGE}));
   if (result.dupName || result.codeIgnored) return `created:${result.dupName ? "duplicate" : ""}:${result.codeIgnored ? "lost" : ""}`;
   redirect("/signup/waiting");
 }

@@ -16,6 +16,7 @@ import { provisionAcceptedLogin } from "./auth";
 import { lineHash } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
+import { cookieName } from "@/lib/cookie-names";
 import { createLiffBootstrap } from "./line/bootstrap";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -41,7 +42,7 @@ function jwt(subject = sub) {
 }
 function req(path: string, body?: Record<string, unknown>) {
  return new Request(origin + path, { method: body ? "POST" : "GET", headers: { "Content-Type": "application/json", Origin: origin,
-  Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}` }, ...(body ? { body: JSON.stringify({ ...body, csrf }) } : {}) });
+  Cookie: `${cookieName(LINE_BROWSER_COOKIE)}=${browser}; ${cookieName(LINE_CSRF_COOKIE)}=${csrf}` }, ...(body ? { body: JSON.stringify({ ...body, csrf }) } : {}) });
 }
 async function parsed(res: Response, status = 200) { assert.equal(res.status, status, await res.clone().text()); return res.json(); }
 async function flag(on: boolean) {
@@ -127,7 +128,7 @@ test("PLT-59 PR2 happy path: send only after verified LINE and tap, confirmed au
  assert.ok(messages[0].to===email);const challenge=await row(f.flow);
  assert.equal(challenge.delivery,"accepted");assert.ok(/^[a-f0-9]{64}$/.test(challenge.code_hash));
  assert.ok(!JSON.stringify(challenge).includes(code()));assert.ok(!JSON.stringify(challenge).includes(email));
- const result=await accept(f.flow,{emailCode:code(),portalConsent:"true"});assert.equal((await parsed(result)).next,"/t");assert.match(result.headers.get("set-cookie")??"",/condola_line_joined=/);
+ const result=await accept(f.flow,{emailCode:code(),portalConsent:"true"});assert.equal((await parsed(result)).next,"/t");assert.match(result.headers.get("set-cookie")??"",/staging_condola_line_joined=/);
  const portalConsents=async()=>(await db.query("SELECT source,terms_version,privacy_version FROM public.consents WHERE user_id=$1 AND source='portal'",[USERS.tenant])).rows;
  const expected=[{source:"portal",terms_version:TERMS_VERSION,privacy_version:PRIVACY_VERSION}];
  assert.deepEqual(await portalConsents(),expected);
@@ -208,7 +209,7 @@ test("CoS: after PR 2 -> email code required for never-activated account failing
  await parsed(await send(f.flow));await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}));
 });
 test("PLT-59 PR2 flag OFF keeps old form and creates no code rows or new audit",async()=>{
- await flag(false);const f=await invite();assert.ok(!f.cookies.includes(LINE_JOIN_RECOVERY_COOKIE));await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
+ await flag(false);const f=await invite();assert.ok(!f.cookies.includes(cookieName(LINE_JOIN_RECOVERY_COOKIE)));await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
  await parsed(await send(f.flow),404);assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE table_name='plt59_email_codes'")).rows[0].n,0);
@@ -300,7 +301,7 @@ test("PLT-59 AC8 browser signed in as another account retains generic mismatch",
  const f = await start();
  const token = await createSessionOn(db, USERS.owner, false, { ua: null, ip: null });
  const request = req("/api/line/invites/accept", { flow: f.flow, emailCode: code(), consentTextKey: "line.binding.v1" });
- request.headers.set("Cookie", request.headers.get("Cookie") + `; ${SESSION_COOKIE}=${token}`);
+ request.headers.set("Cookie", request.headers.get("Cookie") + `; ${cookieName(SESSION_COOKIE)}=${token}`);
  assert.deepEqual(await parsed(await handlers.accept(request),409), { error: "account_mismatch" });
  await unbound(f.id);
  assert.equal((await row(f.flow)).consumed_at,null);
@@ -345,10 +346,10 @@ test("PLT-59 PR2 stale pending is retryable and pending proof cannot be consumed
 
 test("PLT-59 recovery proof alone cannot authorize any non-restart email action", async () => {
  const f = await invite(); await verify(f.flow);
- assert.ok(f.cookies.includes(LINE_JOIN_RECOVERY_COOKIE));
+ assert.ok(f.cookies.includes(cookieName(LINE_JOIN_RECOVERY_COOKIE)));
  for (const fields of [{}, { emailAction: "send" }, { emailAction: "view" }]) {
   const request = req("/api/line/invites/accept", { flow: f.flow, ...fields });
-  request.headers.set("Cookie", `${LINE_JOIN_RECOVERY_COOKIE}=${browser}.${csrf}`);
+  request.headers.set("Cookie", `${cookieName(LINE_JOIN_RECOVERY_COOKIE)}=${browser}.${csrf}`);
   assert.deepEqual(await parsed(await handlers.accept(request), 403), { error: "csrf" });
  }
  assert.equal(messages.length, 0);
@@ -366,7 +367,7 @@ for (const status of ["invited", "removed"] as const) test(`PLT-59 existing-emai
 test("PLT-59 recovery-only expired render does not renew ordinary proof; restart does", async () => {
  const f = await invite(); await verify(f.flow);
  await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()-interval '1 second' WHERE flow_hash=$1", [lineHash(f.flow)]);
- const recovery = `${LINE_JOIN_RECOVERY_COOKIE}=${browser}.${csrf}`;
+ const recovery = `${cookieName(LINE_JOIN_RECOVERY_COOKIE)}=${browser}.${csrf}`;
  const renderRequest = req(`/t/liff?flow=${f.flow}`);
  renderRequest.headers.set("Cookie", recovery);
  const rendered = await createLiffBootstrap("tenant")(renderRequest);
@@ -377,5 +378,5 @@ test("PLT-59 recovery-only expired render does not renew ordinary proof; restart
  restartRequest.headers.set("Cookie", recovery);
  const restarted = await handlers.accept(restartRequest);
  await parsed(restarted);
- assert.ok((restarted.headers.get("set-cookie") ?? "").includes(LINE_BROWSER_COOKIE));
+ assert.ok((restarted.headers.get("set-cookie") ?? "").includes(cookieName(LINE_BROWSER_COOKIE)));
 });

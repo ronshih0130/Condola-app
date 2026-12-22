@@ -1,5 +1,6 @@
 "use server";
 
+import { cookieName } from "@/lib/cookie-names";
 import { paymentReturnTo } from "./payment-return-to";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -95,7 +96,7 @@ function bounce(path: string, error: unknown): never {
 
 async function rememberBackup(codes: string[]) {
   const jar = await cookies();
-  jar.set(BACKUP_COOKIE, codes.join(" "), appCookieOptions({ maxAge: 300 }));
+  jar.set(cookieName(BACKUP_COOKIE), codes.join(" "), appCookieOptions({ maxAge: 300 }));
 }
 
 export async function actionSignIn(formData: FormData) {
@@ -109,9 +110,9 @@ export async function actionSignIn(formData: FormData) {
   if (result.ok) {
     const cookie = sessionCookie(result.token, result.remember);
     jar.set(cookie.name, cookie.value, cookie.options);
-    jar.delete(CHALLENGE_COOKIE);
+    jar.delete(cookieName(CHALLENGE_COOKIE));
     clearStoredEnvChoice(jar);
-    jar.delete(PORTAL_ROLE_COOKIE);
+    jar.delete(cookieName(PORTAL_ROLE_COOKIE));
     redirect(sessionEntryPath(result.destination === "firm" ? "/signup/firm" : accountNext || "/auth/continue"));
   }
   if ("step" in result) {
@@ -131,9 +132,9 @@ export async function actionLineLogin() {
   if (result.ok) {
     const cookie = sessionCookie(result.token, result.remember);
     jar.set(cookie.name, cookie.value, cookie.options);
-    jar.delete(CHALLENGE_COOKIE);
+    jar.delete(cookieName(CHALLENGE_COOKIE));
     clearStoredEnvChoice(jar);
-    jar.delete(PORTAL_ROLE_COOKIE);
+    jar.delete(cookieName(PORTAL_ROLE_COOKIE));
     redirect(sessionEntryPath("/auth/continue"));
   }
   if ("step" in result) {
@@ -146,7 +147,7 @@ export async function actionLineLogin() {
 
 export async function actionSecondFactor(formData: FormData) {
   const jar = await cookies();
-  const challengeId = jar.get(CHALLENGE_COOKIE)?.value ?? "";
+  const challengeId = jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "";
   const next = safeNext(text(formData.get("next")));
   const result = await completeSecondFactor(challengeId, text(formData.get("code")), await meta());
   if (!result.ok) {
@@ -155,9 +156,9 @@ export async function actionSecondFactor(formData: FormData) {
   }
   const cookie = sessionCookie(result.token, result.remember);
   jar.set(cookie.name, cookie.value, cookie.options);
-  jar.delete(CHALLENGE_COOKIE);
+  jar.delete(cookieName(CHALLENGE_COOKIE));
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
   if (result.backupCodes?.length) await rememberBackup(result.backupCodes);
   redirect(sessionEntryPath(result.backupCodes?.length ? "/login?step=backup" : next || "/auth/continue"));
 }
@@ -198,7 +199,7 @@ export async function actionReset(formData: FormData) {
     redirect(`/reset/${encodeURIComponent(token)}?error=${result.error}`);
   }
   const jar = await cookies();
-  jar.delete(SESSION_COOKIE);
+  jar.delete(cookieName(SESSION_COOKIE));
   redirect("/login?reset=1");
 }
 
@@ -274,7 +275,7 @@ export async function actionAccept(formData: FormData) {
   const cookie = sessionCookie(result.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
   if ("destination" in result && result.destination) redirect(result.destination);
   redirect(sessionEntryPath("/auth/continue"));
 }
@@ -307,7 +308,7 @@ export async function actionAcceptInviteV3(formData: FormData) {
   const cookie = sessionCookie(outcome.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
   const next = outcome.destination || sessionEntryPath("/auth/continue");
   redirect(`/consent/portal?next=${encodeURIComponent(next)}&v=3`);
 }
@@ -385,7 +386,7 @@ export async function actionAcceptTeamJoin(input: {
   const cookie = sessionCookie(result.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
   redirect(sessionEntryPath("/auth/continue"));
 }
 
@@ -598,8 +599,8 @@ export async function actionConfirmMfa(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), null);
     const jar = await cookies();
-    const codes = await confirmMfa(session, jar.get(CHALLENGE_COOKIE)?.value ?? "", text(formData.get("code")));
-    jar.delete(CHALLENGE_COOKIE);
+    const codes = await confirmMfa(session, jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "", text(formData.get("code")));
+    jar.delete(cookieName(CHALLENGE_COOKIE));
     await rememberBackup(codes);
     redirect("/m/account?backup=1");
   } catch (error) {
@@ -664,7 +665,7 @@ export async function actionRevokeOthers() {
 
 export async function actionClearBackup() {
   const jar = await cookies();
-  jar.delete(BACKUP_COOKIE);
+  jar.delete(cookieName(BACKUP_COOKIE));
 }
 
 export async function actionSignOut() {

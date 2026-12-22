@@ -1,3 +1,4 @@
+import { cookieName, NOTICE_COOKIE, LEASE_COOKIE } from "@/lib/cookie-names";
 import { appCookieOptions } from "./public-origin";
 import { moneyHref } from "./money-page";
 import { contextParams } from "../lib/notification-context";
@@ -68,7 +69,7 @@ export function vendorLanding(opened: CenterOpened | null): Landing {
 }
 
 /** Max-Age of the staff notice cookie: long enough for the redirect chain, never a standing state. */
-export const NOTICE_COOKIE = "condola_notice";
+export { NOTICE_COOKIE };
 export function landingResponse(landing: Landing, headers: Record<string, string>) {
   const out = new Headers({ ...headers, Location: landing.location });
   const cookie = (name: string, value: string, maxAge: number | null, path = "/") => {
@@ -79,10 +80,10 @@ export function landingResponse(landing: Landing, headers: Record<string, string
   // The picker's own cookie (actionPickLease sets it with httpOnly false and no Max-Age; keep that shape).
   if (landing.leaseCookie) {
     const o = appCookieOptions({ httpOnly: false });
-    out.append("Set-Cookie", [`condola_lease=${encodeURIComponent(landing.leaseCookie)}`, `Path=${o.path}`, "SameSite=Lax",
+    out.append("Set-Cookie", [`${cookieName(LEASE_COOKIE)}=${encodeURIComponent(landing.leaseCookie)}`, `Path=${o.path}`, "SameSite=Lax",
       o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : ""].filter(Boolean).join("; "));
   }
-  if (landing.noticeCookie) cookie(NOTICE_COOKIE, "1", 120, "/m");
+  if (landing.noticeCookie) cookie(cookieName(NOTICE_COOKIE), "1", 120, "/m");
   return new Response(null, { status: 303, headers: out });
 }
 

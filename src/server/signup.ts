@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { brandV3SignupEnabled, guardSignupUser, signupCohort, lockSignupUser, signupSchemaReady, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 import { previewPartnerCodeLimited } from "./partner-code-limit";
 import { createHash, randomBytes } from "node:crypto";
@@ -656,7 +657,7 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
 
 export async function readSignupIdentity() {
   const jar = await cookies();
-  const token = jar.get(SESSION_COOKIE)?.value;
+  const token = jar.get(cookieName(SESSION_COOKIE))?.value;
   if (!token) return null;
   const row = await query<{
     user_id: string;

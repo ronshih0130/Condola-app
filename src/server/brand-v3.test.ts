@@ -18,6 +18,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
   } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name in mocks) return mocks[name];
     if (name === "react/jsx-runtime") return requireHere(name);
     if (name.endsWith(".css")) return {};

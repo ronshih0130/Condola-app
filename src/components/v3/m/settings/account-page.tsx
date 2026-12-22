@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { RevokeSessionForm } from "../../../revoke-session-form";
 import React, { Suspense } from "react";
 import { cookies } from "next/headers";
@@ -35,12 +36,12 @@ const PROFILE_RESULTS = ["stale", "invalid", "unavailable"] as const;
  */
 export async function AccountSection({ session, params }: { session: Session; params: AccountParams }) {
   const jar = await cookies();
-  const read = await accountRead(session, params.enroll === "1" ? { challengeId: jar.get(CHALLENGE_COOKIE)?.value ?? "" } : {});
+  const read = await accountRead(session, params.enroll === "1" ? { challengeId: jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "" } : {});
   if (read.state !== "ready") return <AccountError locale={session.locale} />;
   const t = makeT(session.locale);
   const profileCopy = staffProfileCopy(session.locale);
   const profileMessage = params.profile && (PROFILE_RESULTS as readonly string[]).includes(params.profile) ? profileCopy[params.profile as typeof PROFILE_RESULTS[number]] : null;
-  const backup = params.backup === "1" ? backupDisplay(jar.get(BACKUP_COOKIE)?.value) : null;
+  const backup = params.backup === "1" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
   const challenge = read.challenge;
   const staff = session.kind === "staff";
   const basicsNote = staff || profileMessage ? <div className="v3-acct-note">

@@ -275,11 +275,11 @@ test("PLT-34-AC4 old URLs forward only validated fixed-persona links and initial
 
 test("PLT-34-AC4 invitation starts after neutral fetch without SDK, keeping the invitation credential body-only", async () => {
  const ts = await import("typescript"), exports: Record<string, unknown> = {};
- const document = { cookie: "" }, calls: { path: string; body?: Record<string, string> }[] = [], destinations: string[] = [];
+ const document = { body: { dataset: { lineCsrfCookie: "staging_condola_line_csrf" } }, cookie: "" }, calls: { path: string; body?: Record<string, string> }[] = [], destinations: string[] = [];
  const fetch = async (path: string, options?: { body?: string }) => {
   const body = options?.body ? JSON.parse(options.body) : undefined; calls.push({ path, body });
   if (path.startsWith("/t/liff")) return { ok: true, url: `https://local.test/liff?portal=tenant&org=${org}` };
-  if (path === "/api/line/entry") { document.cookie = `condola_line_csrf=${proof.csrf}`; return { ok: true }; }
+  if (path === "/api/line/entry") { document.cookie = `condola_line_csrf=foreign; staging_condola_line_csrf=${proof.csrf}`; return { ok: true }; }
   return { ok: true, json: async () => ({ flow: "a".repeat(43) }) };
  };
  const code = ts.transpileModule(readFileSync("src/components/line-invite-entry.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -287,6 +287,7 @@ test("PLT-34-AC4 invitation starts after neutral fetch without SDK, keeping the 
  await (exports.startLineInvite as (args: { token: string; orgId: string }) => Promise<void>)({ token: "fixture-invitation", orgId: org });
  assert.deepEqual(calls.map(call => call.path), [`/t/liff?org=${org}`, "/api/line/entry", "/api/line/flows"]);
  assert.deepEqual(calls[1].body, { query: `portal=tenant&org=${org}`, csrf: "" });
+ assert.equal(calls[2].body?.csrf, proof.csrf);
  assert.equal(calls[2].body?.inviteToken, "fixture-invitation");
  assert.deepEqual(destinations, [`/api/line/login/start?flow=${"a".repeat(43)}`]);
  assert.equal(calls.some(call => call.path.includes("fixture-invitation")), false);
@@ -515,7 +516,7 @@ test("PLT-59 invite CTA renders without fetching or navigating; only its tapped 
  const source = ts.transpileModule(readFileSync("src/components/line-invite-entry.tsx","utf8"), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  const calls: string[] = [], navigations: string[] = [], bodies: Record<string,string>[] = [], code = "a".repeat(43);
  const url = "https://liff.line.me/1234567890-Shared?handoff=" + code;
- const document = {cookie: "condola_line_csrf=fixture"};
+ const document = {body: { dataset: { lineCsrfCookie: LINE_CSRF_COOKIE } }, cookie: "condola_line_csrf=fixture"};
  const jsx = (type: string, props: Record<string, unknown>) => ({type, props});
  const requireMock = (name: string) => name === "react" ? {useState: (initial: unknown) => [initial, () => {}]} :
   name === "react/jsx-runtime" ? {jsx, jsxs: jsx} : {lineTenantCopy: () => ({bind: "用 LINE 加入", unavailable: "unavailable"})};

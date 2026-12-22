@@ -9,7 +9,7 @@ import { requireOrgScope } from "./org-guard";
 import { portalInviteOrigin } from "./portal-invite";
 import type { Session } from "./types";
 
-export const UNIT_QR_COOKIE = "condola_unit_qr";
+export { UNIT_QR_COOKIE } from "@/lib/cookie-names";
 export const UNIT_QR_SECONDS = 30 * 60;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const opaque = /^[A-Za-z0-9_-]{43}$/;
