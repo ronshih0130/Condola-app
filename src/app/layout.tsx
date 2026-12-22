@@ -14,6 +14,7 @@ import { brandV2EnabledForOrg, brandMetadata, BRAND_V2_THEME_COLOR, LEGACY_THEME
 import { sandboxChrome } from "@/server/sandbox";
 import { readSession, requestPrefs } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { brandV4ForRequest } from "@/server/brand-v4";
 import { brandRoot } from "@/lib/brand-root";
 import { RoleAvatar } from "@/components/v3/role-avatar";
 import { vendorWorkbenchBrandOrg } from "@/server/vendor-workbench";
@@ -25,7 +26,9 @@ export const dynamic = "force-dynamic";
 export async function generateViewport(): Promise<Viewport> {
   const session = await readSession();
   const brandOrg = session?.orgId ?? await vendorWorkbenchBrandOrg();
-  return { themeColor: (await brandV2EnabledForOrg(brandOrg)) ? BRAND_V2_THEME_COLOR : LEGACY_THEME_COLOR };
+  const v2 = await brandV2EnabledForOrg(brandOrg);
+  if (v2 && await brandV4ForRequest(brandOrg)) return { themeColor: "#FFFFFF" };
+  return { themeColor: v2 ? BRAND_V2_THEME_COLOR : LEGACY_THEME_COLOR };
 }
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -43,7 +46,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const brandOrg = session?.orgId ?? await vendorWorkbenchBrandOrg();
   const v2 = await brandV2EnabledForOrg(brandOrg);
   const v3 = await brandV3EnabledForOrg(brandOrg);
-  const root = brandRoot({ v2, v3 });
+  // Brand 4.0 step 0: brand_v4 for a known organization, BRAND_V4_PUBLIC on the sign-in pages. Both default OFF.
+  const v4 = v2 && await brandV4ForRequest(brandOrg);
+  const root = brandRoot({ v2, v3, v4 });
   const pageStylesheets = root.stylesheets.slice(1);
   const body = (
     <body data-line-csrf-cookie={stagingCsrfCookieName()}>
