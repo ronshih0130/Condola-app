@@ -3,8 +3,8 @@ import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-cus
 import { typedAddressDisplay } from "@/property-address";
 import { maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
-import { normalizeContactPhone, contactReplaced } from "../lib/owner-contact";
-import { lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
+import { normalizeContactPhone, contactEmailChanged, contactReplaced } from "../lib/owner-contact";
+import { correctWizardLoginOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
 import { toMinor } from "./money";
 import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
@@ -448,9 +448,9 @@ export async function updateOwner(
       AND archived_at IS NULL AND app.has_role(org_id,'{admin,manager}')`, [ownerId, session.orgId]))
       throw new FlowError("errors.notFound");
     const pending = await lockContactInvitesOn(client, session.orgId, ownerId);
-    const owner = await maybe<{ id: string; email: string | null; phone: string | null }>(
+    const owner = await maybe<{ id: string; user_id: string | null; email: string | null; phone: string | null }>(
       client,
-      `SELECT id::text, email::text, phone_e164 AS phone FROM contacts
+      `SELECT id::text, user_id::text, email::text, phone_e164 AS phone FROM contacts
         WHERE id = $1 AND org_id = $2 AND is_owner AND archived_at IS NULL
           AND app.has_role(org_id,'{admin,manager}') FOR NO KEY UPDATE`,
       [ownerId, session.orgId],
@@ -476,6 +476,8 @@ export async function updateOwner(
       [owner.id, session.orgId, input.name.trim(), email, phone],
     );
     if (saved.rowCount !== 1) throw new FlowError("errors.notFound");
+    if (owner.user_id && contactEmailChanged(owner.email, email))
+      await correctWizardLoginOn(client, session.orgId, owner.id, owner.user_id, email, session.environment, "authenticated");
     await syncOwnerProperties(client, session.orgId, owner.id, input.propertyIds);
     return { withdrawn, ...(withdrawn && pending.some(i => i.kind === "tenant") ? { tenant: true } : {}) };
   }), requireOrgScope(session));

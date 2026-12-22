@@ -10,16 +10,17 @@ import {tenantOneCopy} from '../i18n/lanes/brand-v3-tenant-one';
 import {directoryEditCopy} from '@/i18n/lanes/tenant-directory-edit';
 import type {DirectoryEditResult,DirectoryEditView} from '@/server/tenant-directory-edit';
 
-type Props={locale:Locale;scope:string;contactId:string;view:DirectoryEditView;children?:React.ReactNode};
+type Props={locale:Locale;scope:string;contactId:string;view:DirectoryEditView;plain?:boolean;children?:React.ReactNode};
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // One request lifecycle for the inline directory editor and the 3.0 contact dialog.
-function useDirectoryEdit({locale,scope,contactId,view,children}:Props, dialog=false){
+function useDirectoryEdit({locale,scope,contactId,view,children,plain}:Props, dialog=false){
  const copy=directoryEditCopy(locale),key=`b015-edit:${scope}:${contactId}`;
  const [phase,setPhase]=useState<'loading'|'idle'|'editing'|'pending'|'unknown'|'done'|'storage'>('loading');
  const [requestId,setRequestId]=useState<string|null>(null),[result,setResult]=useState<DirectoryEditResult|null>(null);
  const [name,setName]=useState(view.state==='enabled'?view.name:''),[email,setEmail]=useState(view.state==='enabled'?view.email??'':''),[phone,setPhone]=useState(view.state==='enabled'?view.phone??'':'');
  const [expected,setExpected]=useState(view.state==='enabled'?view.expected:'');
  const working=useRef(false);
+ const recoveryNotice=useRef<HTMLParagraphElement>(null);
  const [scroll,setScroll]=useState(false);
  const [invalidPhone,setInvalidPhone]=useState(false);
  function refused(id:string,value:DirectoryEditResult){
@@ -44,7 +45,7 @@ function useDirectoryEdit({locale,scope,contactId,view,children}:Props, dialog=f
      }
      window.location.reload();
    }}
-   else if(body.mode==='edit' && (value.status==='signing_open'||value.status==='joined'))refused(body.requestId,value);
+   else if(body.mode==='edit' && (value.status==='signing_open'||value.status==='joined'||value.status==='unavailable'))refused(body.requestId,value);
    else{setResult(value);setPhase('unknown');}
   }catch{setResult({status:'unknown'});setPhase('unknown');}
   finally{working.current=false;}
@@ -78,16 +79,22 @@ function useDirectoryEdit({locale,scope,contactId,view,children}:Props, dialog=f
   setRequestId(id);void send({mode:'edit',requestId:id,contactId,expected,name,email,phone:normalized??phone},true);
  }
  function recordedMessage(){if(result?.status!=='recorded')return copy.unknown;switch(result.outcome){case 'changed':return copy.changed;case 'no_change':return copy.noChange;case 'cancelled':return copy.cancelled;case 'rejected_conflict':return copy.conflict;case 'rejected_invalid':return copy.invalid;case 'rejected_disabled':return copy.disabled;case 'rejected_unavailable':return copy.missing;case 'rejected_email_exists':return copy.emailExists;}}
- const inviteArea=view.state==='enabled' && view.withdrawn && <OwnerInviteArea kind="tenant" withdrawn scroll={scroll} canInvite={!!view.inviteHref || (dialog && !!children)}
-   name={view.name} email={view.email} phone={view.phone}>
-   {children || (view.inviteHref && <Link href={view.inviteHref}>{makeT(locale)(view.inviteHref.startsWith("/m/leases/") ? "i_nav_leases" : "i_space")}</Link>)}
+ const contact=view.state==="enabled" || view.state==="notice" ? view : null;
+ const withdrawn=!!contact?.withdrawn;
+ // The plain page only supplies a card for a fresh correction. Keep that card
+ // through the issuing refresh, scoped to this mounted actor and contact.
+ const [preview]=useState(plain && withdrawn ? children : null);
+ const card=children || (plain && (view.state==="disabled" || (view.state==="enabled" && view.open)) && preview);
+ const inviteArea=(withdrawn || (dialog && card)) && <OwnerInviteArea kind="tenant" withdrawn={withdrawn} scroll={scroll} canInvite={!!contact?.inviteHref || (dialog && !!card)}
+   name={contact?.name??""} email={contact?.email??null} phone={contact?.phone??null}>
+   {card || (withdrawn && contact?.inviteHref && <Link href={contact.inviteHref}>{makeT(locale)(contact.inviteHref.startsWith("/m/leases/") ? "i_nav_leases" : "i_space")}</Link>)}
  </OwnerInviteArea>;
  const recovery=<>
   {phase==='storage'?<p role="alert">{copy.storage}</p>:null}
-  {phase==='unknown'?<><p role="alert">{result?.status==='busy'?copy.busy:result?.status==='request_mismatch'?copy.mismatch:copy.unknown}</p><div className="acts" style={{display:'flex',flexWrap:'wrap',gap:8,marginBlock:12}}><button className="btn" type="button" disabled={!requestId} onClick={()=>requestId&&void send({mode:'status',contactId,requestId},true)}>{copy.check}</button><button className="btn" type="button" disabled={!requestId} onClick={()=>requestId&&void send({mode:'close',contactId,requestId},true)}>{copy.close}</button></div></>:null}
+  {phase==='unknown'?<><p role="alert" tabIndex={-1} ref={recoveryNotice}>{result?.status==='busy'?copy.busy:result?.status==='request_mismatch'?copy.mismatch:copy.unknown}</p><div className="acts" style={{display:'flex',flexWrap:'wrap',gap:8,marginBlock:12}}><button className="btn" type="button" disabled={!requestId} onClick={()=>requestId&&void send({mode:'status',contactId,requestId},true)}>{copy.check}</button><button className="btn" type="button" disabled={!requestId} onClick={()=>requestId&&void send({mode:'close',contactId,requestId},true)}>{copy.close}</button></div></>:null}
  </>;
  return {copy,phase,setPhase,result,setResult,name,setName,email,setEmail,phone,setPhone,
-   invalidPhone,setInvalidPhone,scroll,inviteArea,start,save,recordedMessage,recovery};
+   invalidPhone,setInvalidPhone,scroll,inviteArea,start,save,recordedMessage,recovery,recoveryNotice};
 }
 
 export function TenantDirectoryEditor(props:Props){
@@ -105,6 +112,8 @@ export function TenantDirectoryEditor(props:Props){
     <ContactWarning field="email" saved={view.email} value={email} open={view.open}/></label>
    <label style={{display:'grid',gap:6}}><span className="f">{copy.phone}</span><input className="inp" name="phone" type="tel" value={phone} onChange={e=>setPhone(e.target.value)} maxLength={32} autoComplete="off"/>
     <ContactWarning field="phone" saved={view.phone} value={phone} open={view.open}/></label>
+   {result?.status==='joined' && <p role="alert">{renewalV3Copy(locale).stale}</p>}
+   {result?.status==='unavailable' && <p role="alert">{errorText(makeT(locale),"errors.forbidden")}</p>}
    {result?.status==='signing_open' && <p role="alert">{errorText(makeT(locale),result.error)}</p>}
    <div className="acts"  style={{display:'flex',flexWrap:'wrap',gap:8}}><button className="btn primary" type="submit">{copy.save}</button><button className="btn" type="button" onClick={()=>setPhase('idle')}>{copy.cancel}</button></div>
   </form>:null}
@@ -121,23 +130,24 @@ export function TenantDirectoryEditor(props:Props){
 export function TenantContactDialog(props: Props) {
   const {locale,view}=props;
   const {copy,phase,setPhase,result,setResult,name,setName,email,setEmail,phone,setPhone,
-    invalidPhone,setInvalidPhone,scroll,inviteArea,start,save,recordedMessage,recovery}=useDirectoryEdit(props,true);
+    invalidPhone,setInvalidPhone,scroll,inviteArea,start,save,recordedMessage,recovery,recoveryNotice}=useDirectoryEdit(props,true);
   const t=makeT(locale);
   const trigger=useRef<HTMLButtonElement>(null);
   const dialog=useRef<HTMLDialogElement>(null);
   const notice=useRef<HTMLParagraphElement>(null);
   const enabled=view.state==="enabled";
   const pending=phase==="pending";
-  const withdrawn=enabled && view.withdrawn;
+  const withdrawn=(enabled || view.state==="notice") && view.withdrawn;
   useEffect(()=>{
     const modal=dialog.current;
     if (!modal) return;
     if (phase==="editing" && !modal.open) modal.showModal();
     if (phase!=="editing" && phase!=="pending" && modal.open) {
       modal.close();
-      trigger.current?.focus();
+      if (phase==="unknown") recoveryNotice.current?.focus();
+      else trigger.current?.focus();
     }
-  },[phase,enabled]);
+  },[phase,enabled,recoveryNotice]);
 
   useEffect(()=>{
     if (phase==="done" && scroll) {
@@ -149,6 +159,7 @@ export function TenantContactDialog(props: Props) {
   const duplicate=outcome==="rejected_email_exists";
   const stale=result?.status==="joined" || outcome==="rejected_conflict";
   const message=result?.status==="joined" ? renewalV3Copy(locale).stale
+    : result?.status==="unavailable" ? errorText(t,"errors.forbidden")
     : result?.status==="signing_open" ? errorText(t,result.error)
     : outcome && !duplicate ? recordedMessage() : null;
   function cancel(){

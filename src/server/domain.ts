@@ -64,7 +64,7 @@ import { leaseIdentityReady } from "./id-docs";
 import { identityRequiredForSigning } from "./id-sign-gate";
 import { recordInitialVisitOn } from "./b088-visit";
 import type { VisitInput } from "./b088-visit-rules";
-import { authEmailTaken, portalLoginEmail } from "./portal-login";
+import { authEmailTaken, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
 import { hashInviteToken, leaseSigningOpenOn, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
 import { assertTeamInvitesAllowed } from "./team-invites";
@@ -107,7 +107,7 @@ function assertLeaseMoney(currency: string, rentMajor: number, depositMonths: nu
 
 /** Insert the portal user on the caller's transaction so a later failure rolls it back. */
 async function insertPortalUser(client: Client, input: { name: string; email: string | null; phone: string | null }) {
-  const email = input.email ?? `portal-${randomUUID()}@demo.condola.local`;
+  const email = input.email ?? mintPortalLoginEmail();
   await client.query(`SET LOCAL ROLE service_role`);
   try {
     const user = await one<{ id: string }>(

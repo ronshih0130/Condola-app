@@ -36,7 +36,7 @@ export async function readTenantPageOverview(session: Session, data:TenantOvervi
 // MGT-177-AC9. The plain page and the issue action must agree on a single
 // current target. Never infer a room from the posted form or a former lease.
 export async function correctedTenantInvite(session: Session, data: TenantOneReady, view: DirectoryEditView) {
-  if (!data.canViewContact || view.state!=="enabled" || !view.withdrawn || view.contactId!==data.id) return;
+  if (!data.canViewContact || (view.state!=="enabled" && view.state!=="notice") || !view.withdrawn || view.contactId!==data.id) return;
   const lease=currentTenantLease(data.leases);
   if (!lease && data.leases.some(l=>l.status==="active" || l.status==="pending_signature")) return;
   const invite=await tenantPageInviteV3(session,data.id,lease?.id);

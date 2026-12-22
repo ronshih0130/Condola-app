@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { makeT } from "../i18n";
 import { errorText } from "../i18n/errors";
+import { mintedLoginEmail } from "./portal-invite";
 import { lineHash, LineError } from "./line/login-token";
 import type { Client } from "pg";
 import type { Session } from "./types";
@@ -33,7 +34,9 @@ const intent = { ...view, requestId: randomUUID(), email: "new@example.com" };
 const signing = Object.assign(new Error("Signing invitation cannot rotate while signing is open"), { code: "23514" });
 
 function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; failure?: Error; short?: boolean; replay?: boolean; deny?: string;
-  before?: Partial<typeof view>; kind?: "owner" | "tenant"; count?: number } = {}) {
+  wizard?: "free" | "race" | "shared"; before?: Partial<typeof view>; kind?: "owner" | "tenant"; count?: number } = {}) {
+  const userId = options.wizard ? randomUUID() : null;
+  const writes: string[] = [];
   const kind = options.kind ?? "tenant";
   const pending = Array.from({ length: options.count ?? 1 }, () => ({ id: randomUUID(), kind }));
   const sql: string[] = [], reasons: unknown[] = [], revoked: unknown[] = [];
@@ -44,9 +47,22 @@ function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; fa
     if (query.includes("b017_authorize") && args[3]===options.deny) throw Object.assign(new Error("Denied"),{code:"42501"});
     if (query.includes("b015_edit_view")) return { rows: [{ view: { ...view, isOwner: !!options.owner, ...options.before } }] };
     if (query.includes("b015_edit_status")) return { rows: [{ result: options.replay ? receipt : {status:"unknown"} }] };
-    if (query.includes("FROM contacts")) return { rows: [intent] };
+    if (query.includes("SELECT 1 FROM auth.users WHERE lower(email)")) return {rows:[]};
+    if (query.includes("AS eligible")) return { rows: [{eligible: options.wizard!=="shared"}] };
+    if (query.includes("FROM contacts")) return { rows: [{...intent,user_id:userId}] };
+    if (query.includes("FROM auth.users") && query.includes("FOR UPDATE"))
+      return {rows:[{id:userId,email:view.email,has_password:false,last_sign_in_at:null}]};
+    if (query.includes("UPDATE auth.users") || query.includes("UPDATE profiles")) {
+      assert.equal(args[0],userId);
+      writes.push(String(args[1]));
+      if(options.wizard==="race" && writes.length===1)
+        throw Object.assign(new Error("duplicate key users_email_key"),{code:"23505"});
+      return {rows:[],rowCount:1};
+    }
     if (query.includes("pg_try_advisory")) return { rows: [{ locked: !options.busy }] };
     if (query.includes("latest.kind")) return {rows:options.count===0?[]:[{joined:!!options.joined,kind,open:true}]};
+    if (query.includes("to_regclass('auth.one_time_tokens')")) return {rows:[{present:true}]};
+    if (query.includes("AS used")) return {rows:[{used:!!options.joined}]};
     if (query.includes("FROM invitations")) return { rows: pending };
     if (query.includes("mgt172_contact_joined")) return { rows: [{ joined: !!options.joined }] };
     if (query.includes("set_config('app.change_reason'")) reasons.push(args[0]);
@@ -65,8 +81,32 @@ function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; fa
     // The session is already resolved. Exercise the real in-transaction B017 recheck.
     ...(options.deny?{"@/server/b017-custom-role-governance":{guardEffectiveSession:async(actor:Session)=>actor}}:{}),
   }) as typeof import("./tenant-directory-edit");
-  return { save: (actor = session) => directory.editDirectoryContact(actor, intent), directory, sql, receipt, reasons, revoked, pending };
+  return { save: (actor = session) => directory.editDirectoryContact(actor, intent), directory, sql, writes, receipt, reasons, revoked, pending };
 }
+
+test("MGT-177-AC9 an unused wizard login follows a correction even without an invitation", async () => {
+  for (const count of [0,1]) for (const environment of ["live","sandbox"] as const) {
+    const r=record({wizard:"free",count});
+    assert.deepEqual(await r.save({...session,environment}),r.receipt);
+    assert.match(r.sql.join(" "),/FROM invitations .*FOR UPDATE NOWAIT.*FROM auth.users .*FOR UPDATE NOWAIT.*UPDATE auth.users.*UPDATE profiles.*b015_finish_edit_request/);
+    assert.match(r.sql.join(" "),/recovery_token='', confirmation_token='',/);
+    assert.match(r.sql.join(" "),/UPDATE auth_password_resets SET used_at=.*DELETE FROM auth.one_time_tokens WHERE user_id=\$1.*COMMIT/);
+    assert.ok(r.writes.length===2 && r.writes[0]===r.writes[1]);
+    assert.ok(environment==="sandbox" ? mintedLoginEmail(r.writes[0]) : r.writes[0]===intent.email);
+  }
+  for(const r of [record({wizard:"shared"}),record({wizard:"free",joined:true})]) {
+    assert.deepEqual(await r.save(),r.receipt);
+    assert.ok(r.sql.some(q=>q.includes("AS eligible")) && !r.writes.length);
+  }
+});
+
+test("MGT-177-AC9 a login collision rolls back only the attempt and silently mints a matching profile",async()=>{
+  const r=record({wizard:"race"});
+  assert.deepEqual(await r.save(),r.receipt);
+  const attempt=r.sql.findIndex(q=>q.includes("UPDATE auth.users"));
+  assert.ok(attempt>0 && r.sql[attempt+1].startsWith("ROLLBACK TO SAVEPOINT"));
+  assert.ok(r.writes.length===3 && r.writes[0]===intent.email && mintedLoginEmail(r.writes[1]) && r.writes[1]===r.writes[2]);
+});
 
 test("MGT-177-AC9 all live lease or room invitations of this contact retire before the command commits", async () => {
   for (const owner of [false, true]) {
@@ -237,6 +277,14 @@ test("MGT-177-AC9 vendor name matching cannot replace a tenant's phone", () => {
   assert.match(path,/UPDATE contacts SET phone_e164[^\n]+AND NOT is_tenant/);
 });
 
+test("MGT-177-AC9 neither vendor lookup can match a tenant or owner by name",()=>{
+  for(const file of ["vendor-repair","repairs"]) {
+    const source=readFileSync(new URL(`./${file}.ts`,import.meta.url),"utf8");
+    assert.match(source,/is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name/);
+    if(file==="vendor-repair")assert.match(source,/UPDATE contacts SET phone_e164[^\n]+AND NOT is_tenant AND NOT is_owner/);
+  }
+});
+
 test("MGT-177-AC9 a stale QR cannot issue, rotate or expose a replacement link", async () => {
   const leaseId=randomUUID(), qrInviteId=randomUUID();
   for(const rows of [[],[{id:qrInviteId,live:false}],[{id:randomUUID(),live:true}]]) {
@@ -402,7 +450,7 @@ function dialogFixture(responses:string[], overrides:Partial<typeof view>&{open?
       const outcome=responses.shift();
       if(body.mode==="edit")assert.equal(options.headers["X-Tenant-Editor"],"v3");
       return {ok:true,json:async()=>outcome==="signing_open"?{status:outcome,error:"errors.tenantSigningOpenAskAdmin"}
-        :outcome==="joined"||outcome==="unknown"?{status:outcome}:{status:"recorded",outcome,request_id:body.requestId}};
+        :outcome==="joined"||outcome==="unknown"||outcome==="busy"||outcome==="unavailable"?{status:outcome}:{status:"recorded",outcome,request_id:body.requestId}};
     },
   }) as typeof import("../components/tenant-directory-edit");
   const dialog={open:false,showModal(){this.open=true;events.push("open");},close(){this.open=false;events.push("close");}};
@@ -422,6 +470,8 @@ function dialogFixture(responses:string[], overrides:Partial<typeof view>&{open?
     visit(element);
     const find=(match:(n:typeof nodes[number])=>boolean)=>nodes.find(match)?.props;
     const modal=find(n=>n.type==="dialog"),link=find(n=>n.props["aria-haspopup"]==="dialog");
+    const alert=find(n=>n.props.role==="alert" && n.props.tabIndex===-1);
+    if(alert?.ref)(alert.ref as {current:unknown}).current={focus:()=>events.push("recovery")};
     if(modal)(modal.ref as {current:unknown}).current=dialog;
     if(link)(link.ref as {current:unknown}).current=trigger;
     const button=(label:string)=>find(n=>n.type==="button"&&n.props.children===label);
@@ -596,4 +646,71 @@ test("MGT-177-AC9 the recovered withdrawal focuses and scrolls the page notice o
     effect();
   }
   assert.deepEqual(events,["focus","scroll"]);
+});
+
+test("MGT-177-AC9 focus goes to recovery after an uncertain save, denied edits have a definite refusal",async()=>{
+  for(const status of ["busy","unknown","unavailable"]){
+    const f=dialogFixture([status],{isOwner:true});
+    f.open();
+    await f.render().save();
+    f.render().update();
+    if(status==="unavailable"){
+      assert.ok(!f.storage.has(f.key));
+      assert.ok(f.render().html().includes(errorText(makeT("zh-TW"),"errors.forbidden")));
+    } else assert.deepEqual(f.events,["open","close","recovery"]);
+  }
+});
+
+test("MGT-177-AC9 a stale inline save tells staff to reload",()=>{
+  const values:unknown[]=["editing",null,{status:"joined"}];
+  const editor=load("../components/tenant-directory-edit.tsx",{
+    react:{...React,useState:(initial:unknown)=>[values.length?values.shift():initial,()=>{}]},
+  }) as typeof import("../components/tenant-directory-edit");
+  assert.match(renderToStaticMarkup(<editor.TenantDirectoryEditor locale="zh-TW" scope="fixture" contactId={contactId} view={view}/>),/狀態已變更，請重新整理。/);
+});
+
+test("MGT-177-AC9 reissue keeps one invite card at the same React position, even without an editor",async()=>{
+  for(const enabled of [true,false]){
+    let withdrawn=true;
+    const directory={directoryContactEditView:async()=>enabled?{...view,withdrawn,open:!withdrawn}
+      :withdrawn?{...view,state:"notice",withdrawn}:{state:"disabled"}};
+    const Card=()=> <span>Copy</span>;
+    const area=load("../components/owner-contact.tsx",{"./locale":{useLocale:()=>"zh-TW",useT:()=>makeT("zh-TW")},
+      react:{...React,useState:()=>[true,()=>{}],useRef:()=>({current:null}),useEffect:()=>{}}});
+    const controls=load("../components/tenant-directory-edit.tsx",{"./owner-contact":area,
+      react:{...React,useState:(v:unknown)=>[v,()=>{}],useRef:()=>({current:null}),useEffect:()=>{}}});
+    const page=load(tenantPath+"tenant-overview.tsx",{"../../../tenant-directory-edit":controls,
+      "../../../../server/tenant-directory-edit":directory,"../invite-card":{InviteCardV3:Card},
+    }) as typeof import("../components/v3/m/tenants/tenant-overview");
+    const targetId=randomUUID();
+    async function render(){
+      const editor=await page.tenantEditor(session,contactId);
+      const tree=page.TenantOverviewView({id:contactId,editor,data:{state:"ready",id:contactId,name:view.name,
+        contact:{phone:view.phone,email:view.email,lineLinked:false},
+        invite:{targetId,place:"Unit",data:withdrawn?{state:"none"}:
+          {state:"pending",inviteId:randomUUID(),sentAt:"today",to:"",channel:null,resend:null}}}});
+      const html=renderToStaticMarkup(tree);
+      assert.equal(html.includes(saved),withdrawn);
+      assert.equal(html.includes(title),enabled);
+      assert.equal(html.split("<span>Copy</span>").length,2);
+      const paths:string[]=[];
+      function visit(node:React.ReactNode,path:string){
+        React.Children.forEach(node,(n,i)=>{
+          if(!React.isValidElement<{children?:React.ReactNode}>(n))return;
+          const key=path+"/"+(n.key??i)+":"+(typeof n.type==="function"?n.type.name:String(n.type));
+          if(n.type===Card)paths.push(key);
+          else if(typeof n.type==="function"){
+            if(["Grid","OverviewCard","TenantContactDialog","OwnerInviteArea"].includes(n.type.name))
+              visit((n.type as React.FC)(n.props) as React.ReactNode,key);
+          } else visit(n.props.children,key);
+        });
+      }
+      visit(tree,"");
+      assert.equal(paths.length,1);
+      return paths[0];
+    }
+    const preview=await render();
+    withdrawn=false;
+    assert.equal(await render(),preview);
+  }
 });

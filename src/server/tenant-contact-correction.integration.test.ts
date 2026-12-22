@@ -1,24 +1,24 @@
 // MGT-177-AC9. A private disposable clone, HTTP blocked and mail captured locally.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { normalizeContactPhone } from "../lib/owner-contact";
-import { describeInviteForPage } from "./auth";
-import { issue, line, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
+import { describeInviteForPage, describeReset, resetPassword } from "./auth";
+import { issue, line, meta, password, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
 import { buildStoredConsent } from "./consent";
 import { query, withClient } from "./db";
 import { createLease } from "./domain";
 import { esignFlowV3 } from "./esign/v3";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { tenantPageInviteV3 } from "./invite-card";
-import { emailJoinContextOn } from "./line/invite-email-code";
-import { inviteJoinViewOn, lineTransaction } from "./line/login-link";
+import { emailJoinContextOn, sendInviteEmailCode } from "./line/invite-email-code";
+import { acceptLineLink, inviteJoinViewOn, lineTransaction } from "./line/login-link";
 import { LineError } from "./line/login-token";
 import { lineInviteEntry } from "./line/tenant-entry";
 import { useEmailBinding } from "./mail";
 import { readMgt175List } from "./mgt175-lists";
-import { hashInviteToken, issuePortalInvite, lockPortalContact, newInviteToken } from "./portal-invite";
+import { hashInviteToken, issuePortalInvite, lockPortalContact, mintedLoginEmail, newInviteToken } from "./portal-invite";
 import { portalResendControl, resendPortalInvite } from "./portal-resend";
 import { readRoomInviteState } from "./room-invite";
 import { closeDirectoryEdit, directoryContactEditView, directoryEditStatus, editDirectoryContact } from "./tenant-directory-edit";
@@ -50,17 +50,22 @@ test.after(async () => {
   try { await cleanup?.(); } finally { await clone?.cleanup(); }
 });
 
+async function newRoom() {
+  const p = randomUUID(), u = randomUUID();
+  const roomId = randomUUID();
+  await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')",[p,ORG_ID,p]);
+  await query("INSERT INTO units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'U','by_room')",[u,ORG_ID,p]);
+  await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')",[roomId,ORG_ID,u]);
+  return roomId;
+}
+
 async function tenant(room = false): Promise<Fixture> {
   const contact = randomUUID(), email = address();
   await query(`INSERT INTO contacts(id,org_id,is_tenant,display_name,email,phone_e164)
     VALUES($1,$2,true,'Fixture',$3,'+12025550101')`,[contact,ORG_ID,email]);
   let lease: string;
   if (room) {
-    const p = randomUUID(), u = randomUUID();
-    lease = randomUUID();
-    await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')",[p,ORG_ID,p]);
-    await query("INSERT INTO units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'U','by_room')",[u,ORG_ID,p]);
-    await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')",[lease,ORG_ID,u]);
+    lease = await newRoom();
   } else {
     lease = (await query(`SELECT lp.lease_id FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id
       WHERE c.org_id=$1 AND c.user_id=$2 AND lp.role='primary' ORDER BY lp.lease_id LIMIT 1`,[ORG_ID,USERS.tenant])).rows[0].lease_id;
@@ -96,6 +101,128 @@ async function state(f: Fixture) {
     FROM invitations i JOIN contacts c ON c.org_id=i.org_id AND c.id=i.contact_id
     WHERE i.org_id=$1 AND i.id=$2`,[ORG_ID,f.id,manager.userId])).rows[0];
 }
+
+async function wizardTenant() {
+  const email=address();
+  const {leaseId:lease,tenantUserId:user}=await createLease(staff,{roomId:await newRoom(),tenantName:"Fixture",
+    tenantPhone:"+12025550101",tenantEmail:email,lineUserId:"",startDate:"2027-03-01",endDate:"2028-02-29",
+    rentMajor:9000,depositMonths:2,depositReason:"",dueDay:5,splitMethod:"even",periodStart:"2027-03-01",
+    periodEnd:"2027-03-31",billTotalMajor:null,usageKwh:null,rateMajor:null,rateSource:"fixed_rate",
+    overrideReason:"",subUsages:[],idempotencyKey:randomUUID()},undefined,true);
+  const contact=(await query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2",[ORG_ID,user])).rows[0].id;
+  const invite=await issuePortalInvite(staff,{kind:"tenant",contactId:contact,pageId:lease,leaseId:lease},origin);
+  assert.ok(!invite.activated && invite.email===email);
+  assert.ok((await query("SELECT 1 FROM auth.users WHERE id=$1 AND email=$2 AND encrypted_password IS NULL",[user,email])).rowCount);
+  const id=(await query("SELECT id FROM invitations WHERE contact_id=$1 AND status='pending'",[contact])).rows[0].id;
+  return {contact,user,lease,email,kind:"tenant" as const,id,token:invite.token};
+}
+
+async function checkLogin(f:Fixture & {user:string}, email:string|null) {
+  const {rows:[row]}=await query(`SELECT u.email, p.email=u.email AS matches,
+    u.recovery_token='' AND u.confirmation_token='' AS cleared
+    FROM auth.users u JOIN profiles p USING(id) WHERE u.id=$1`,[f.user]);
+  assert.ok(row.matches && row.cleared && (email ? row.email===email : mintedLoginEmail(row.email)));
+  assert.equal((await query("SELECT 1 FROM auth.users WHERE lower(email)=lower($1)",[f.email])).rowCount,0);
+}
+
+async function localReset(user:string) {
+  const token=randomUUID();
+  await query(`INSERT INTO auth_password_resets(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')`,
+    [user,createHash("sha256").update(token).digest("hex")]);
+  return token;
+}
+
+test("MGT-177-AC9 wizard correction invalidates old recovery links before reissue and password join",async()=>{
+  const f=await wizardTenant(), intent=await edit(f), token=await localReset(f.user);
+  await query("UPDATE auth.users SET recovery_token=$2,confirmation_token=$3 WHERE id=$1",[f.user,randomUUID(),randomUUID()]);
+  assert.equal(await describeReset(token),"ready");
+  await withClient(async c=>{
+    await c.query("BEGIN");
+    try {
+      await c.query("SELECT id FROM auth.users WHERE id=$1 FOR UPDATE",[f.user]);
+      assert.deepEqual(await editDirectoryContact(staff,intent,"v3"),{status:"busy"});
+    } finally {await c.query("ROLLBACK");}
+  });
+  assert.equal((await state(f)).status,"pending");
+  const saved=await editDirectoryContact(staff,intent,"v3");
+  assert.ok(saved.status==="recorded" && saved.outcome==="changed");
+  assert.equal((await state(f)).status,"revoked");
+  await checkLogin(f,intent.email);
+  assert.deepEqual(await resetPassword(token,password,password),{ok:false,error:"expired"});
+  const next=await issue(f,false);
+  assert.ok(!next.activated && next.email===intent.email && (await web({...f,token:next.token})).ok);
+  await checkLogin(f,intent.email);
+  assert.equal((await state(f)).user_id,f.user);
+  const later=await editDirectoryContact(staff,await edit(f));
+  assert.ok(later.status==="recorded" && later.outcome==="changed");
+  await checkLogin(f,intent.email);
+});
+
+test("MGT-177-AC9 clearing, first fill with no pending invitation, and a taken login",async()=>{
+  const f=await wizardTenant(), taken=address();
+  const other=(await query("SELECT app.provision_portal_user($1,'Other',NULL) AS id",[taken])).rows[0].id;
+  await query("UPDATE auth.users SET encrypted_password=crypt($2,gen_salt('bf')) WHERE id=$1",[other,password]);
+  for(const email of ["",address(),taken]){
+    const result=await editDirectoryContact(staff,await edit(f,{email}));
+    assert.ok(result.status==="recorded" && result.outcome==="changed");
+    assert.equal((await state(f)).status,"revoked");
+    await checkLogin(f,email===taken?null:email);
+  }
+  const next=await issue(f,false);
+  assert.ok(!next.activated && next.email===taken && (await web({...f,token:next.token})).ok);
+  assert.equal((await state(f)).user_id,other);
+});
+
+test("MGT-177-AC9 a second company using the login protects it even when staff clear the contact email",async()=>{
+  const f=await wizardTenant();
+  await query(`INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Other')`,[ORG2_ID,f.user]);
+  const result=await editDirectoryContact(staff,await edit(f,{email:""}),"v3");
+  assert.ok(result.status==="recorded" && result.outcome==="changed");
+  assert.ok((await query("SELECT 1 FROM auth.users u JOIN profiles p USING(id) WHERE u.id=$1 AND u.email=$2 AND p.email=$2",
+    [f.user,f.email])).rowCount);
+  for(const rotate of [true,false]){
+    const next=await issue(f,rotate);
+    assert.ok(!next.activated && !next.email);
+  }
+});
+
+test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and with email proof",async()=>{
+  const prior=process.env.ESIGN_EMAIL_SECRET;
+  process.env.ESIGN_EMAIL_SECRET=randomUUID();
+  await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2099-01-01T00:00:00Z"}]);
+  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+  try {
+    for(const codeRequired of [false,true]){
+      const f=await wizardTenant(), intent=await edit(f);
+      const saved=await editDirectoryContact(staff,intent,"v3");
+      assert.ok(saved.status==="recorded" && saved.outcome==="changed");
+      await checkLogin(f,intent.email);
+      const next=await issue(f,false);
+      assert.ok(!next.activated && next.email===intent.email);
+      // PLT-59 only sends a code if the login has since gained credentials.
+      if(codeRequired) assert.ok((await resetPassword(await localReset(f.user),password,password)).ok);
+      const join=await line({...f,token:next.token});
+      await join.callback(await join.start());
+      if(codeRequired) {
+        let code:string|undefined;
+        await sendInviteEmailCode(join.flow,join.proof,async message=>{
+          assert.ok(message.to===intent.email);
+          code=message.text.match(/\d{6}/)?.[0];
+          return {ok:true,provider:"cloudflare",messageId:"local"};
+        });
+        assert.ok(code);
+        await acceptLineLink({flow:join.flow,emailCode:code,consentTextKey:"line.binding.v1",portalConsent:"true"},
+          join.proof,async()=>null,meta,"invite");
+      } else assert.equal(await join.run(true,"true"),200);
+      assert.ok((await query("SELECT 1 FROM invitations WHERE contact_id=$1 AND status='accepted' AND accepted_by=$2",
+        [f.contact,f.user])).rowCount);
+      await checkLogin(f,intent.email);
+    }
+  } finally {
+    if(prior===undefined)delete process.env.ESIGN_EMAIL_SECRET;else process.env.ESIGN_EMAIL_SECRET=prior;
+    await query("UPDATE organizations SET feature_flags=feature_flags-'plt59_line_join' WHERE id=$1",[ORG_ID]);
+  }
+});
 
 test("MGT-177-AC9 shared contact with a tenant invitation: same transaction, actor and reason, dead web/QR and LINE, safe replay",async()=>{
   const f=await tenant(), other=await tenant();

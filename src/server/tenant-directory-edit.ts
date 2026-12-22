@@ -2,8 +2,8 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { assertCustomAuthorityOn, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { can } from "./perms";
 import { FlowError } from "./errors";
-import { contactReplaced } from "../lib/owner-contact";
-import { contactInviteStatusOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
+import { contactEmailChanged, contactReplaced } from "../lib/owner-contact";
+import { contactInviteStatusOn, correctWizardLoginOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
 import { withClient } from './db';
 import { isUuid } from './repair-rules';
 import type { Client } from "pg";
@@ -65,14 +65,18 @@ async function run(session:Session,contactId:string,requestId:string,mode:Mode,i
        [...scope,intent!.expected,intent!.name,intent!.email,intent!.phone])).rows[0];
      if (before.state === "enabled" && result.status === "recorded" && result.outcome === "changed") {
        // A retry returns the old receipt. Only a real change in THIS transaction counts.
-       const after = (await client.query<{phone: string | null; email: string | null}>(
-         "SELECT phone_e164 AS phone, email::text FROM contacts WHERE org_id=$1 AND id=$2 AND is_tenant",
+       const after = (await client.query<{user_id: string | null; phone: string | null; email: string | null}>(
+         "SELECT user_id::text, phone_e164 AS phone, email::text FROM contacts WHERE org_id=$1 AND id=$2 AND is_tenant",
          [session.orgId,contactId])).rows[0];
-       if (contactReplaced("email", before.email, after.email) || contactReplaced("phone", before.phone, after.phone)) {
+       const emailChanged = contactEmailChanged(before.email, after.email);
+       const withdraw = contactReplaced("email", before.email, after.email) || contactReplaced("phone", before.phone, after.phone);
+       if (withdraw || (emailChanged && after.user_id)) {
          const pending = locked ?? await lockContactInvitesOn(client,session.orgId,contactId,"nowait");
-         const withdrawn = await withdrawContactInvitesOn(client,session.orgId,contactId,pending,"service_role",session.role==="admin");
+         const withdrawn = withdraw && await withdrawContactInvitesOn(client,session.orgId,contactId,pending,"service_role",session.role==="admin");
          if (withdrawn && pending.some(i => i.kind === "owner"))
            await assertCustomAuthorityOn(client,session,"props.edit");
+         if (emailChanged && after.user_id)
+           await correctWizardLoginOn(client,session.orgId,contactId,after.user_id,after.email,session.environment,"service_role");
        }
      }
     } else if(mode==='close') {
@@ -106,7 +110,8 @@ export function editDirectoryContact(session:Session,intent:DirectoryEditIntent,
 export function directoryEditStatus(session:Session,contactId:string,requestId:string){return run(session,contactId,requestId,'status');}
 export function closeDirectoryEdit(session:Session,contactId:string,requestId:string){return run(session,contactId,requestId,'close');}
 
-export type DirectoryEditView = {state:'disabled'|'unavailable'|'busy'|'recovery_only'} | {state:'enabled';contactId:string;name:string;email:string|null;phone:string|null;expected:string;isOwner:boolean;isVendor:boolean;open?:boolean;withdrawn?:boolean;inviteHref?:string};
+type InviteNotice = {state:"notice";contactId:string;name:string;email:string|null;phone:string|null;withdrawn:true;inviteHref?:string};
+export type DirectoryEditView = InviteNotice | {state:'disabled'|'unavailable'|'busy'|'recovery_only'} | {state:'enabled';contactId:string;name:string;email:string|null;phone:string|null;expected:string;isOwner:boolean;isVendor:boolean;open?:boolean;withdrawn?:boolean;inviteHref?:string};
 export async function directoryContactEditView(session:Session,contactId:string,page?:"v3"):Promise<DirectoryEditView>{
   session = await guardEffectiveSession(session, "tenants.contact");
  if(session.kind!=='staff' || session.needsSandbox || ![session.userId,session.orgId,session.liveOrgId,session.sessionId,contactId].every(isUuid) || !['live','sandbox'].includes(session.environment))return {state:'unavailable'};
@@ -116,6 +121,23 @@ export async function directoryContactEditView(session:Session,contactId:string,
    await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[session.userId,session.orgId,session.environment]);await client.query('SET LOCAL ROLE service_role');
     await assertCustomAuthorityOn(client,session,"tenants.contact");
    const view=(await client.query<{view:DirectoryEditView}>(`SELECT app.b015_edit_view($1,$2,$3,$4,$5) view`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,contactId])).rows[0]?.view;
+   // The owner editor can retire a tenant link even when B-015 editing is off.
+   // Keep its staff/session and custom-role checks, but expose no edit snapshot.
+   if(page==="v3" && view?.state==="disabled") {
+     const contact=(await client.query<{name:string;email:string|null;phone:string|null}>(
+       `SELECT display_name AS name,email::text,phone_e164 AS phone FROM contacts
+         WHERE org_id=$1 AND id=$2 AND is_tenant AND archived_at IS NULL FOR SHARE NOWAIT`,[session.orgId,contactId])).rows[0];
+     if(contact) {
+       const invite=await contactInviteStatusOn(client,session.orgId,contactId,"service_role");
+       if(invite?.kind==="tenant" && invite.withdrawn && !invite.joined) {
+         const notice:InviteNotice={state:"notice",contactId,...contact,withdrawn:true};
+         if(invite.href && can(session,"leases.edit") && await customAuthorityAllowsOn(client,session,"leases.edit"))
+           notice.inviteHref=invite.href;
+         await client.query("COMMIT");
+         return notice;
+       }
+     }
+   }
    if(view?.state==="enabled" && view.contactId===contactId) {
      const invite=await contactInviteStatusOn(client,session.orgId,contactId,"service_role");
      // No invitation history does not imply an unjoined contact.

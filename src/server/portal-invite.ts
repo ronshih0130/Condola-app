@@ -1,6 +1,8 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
+import { pristineWizardUserOn } from "./line/invite-join";
+import { authEmailTaken, mintedLoginEmail, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
 import { writeAudit } from "./audit";
 import { maybe, one, query, tx, withClient } from "./db";
 import { FlowError, isDbTimeout } from "./errors";
@@ -47,12 +49,7 @@ export function hashInviteToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-const MINTED_LOGIN_EMAIL = /^portal-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@demo\.condola\.local$/;
-
-/** Only the address provision mints. Any other stored email is a real login. */
-export function mintedLoginEmail(email: string) {
-  return MINTED_LOGIN_EMAIL.test(email.trim().toLowerCase());
-}
+export { mintedLoginEmail };
 
 /** Blank a minted address so a page cannot render it. */
 export function portalInviteDisplayEmail(email: string) {
@@ -223,6 +220,10 @@ type ContactLogin = {
   is_tenant: boolean;
 };
 
+async function setPortalRole(client: Client, role: "authenticated" | "service_role") {
+  await client.query(role === "authenticated" ? `SET LOCAL ROLE authenticated` : `SET LOCAL ROLE service_role`);
+}
+
 async function readLogin(client: Client, userId: string) {
   await client.query(`RESET ROLE`);
   try {
@@ -234,13 +235,13 @@ async function readLogin(client: Client, userId: string) {
       [userId],
     );
   } finally {
-    await client.query(`SET LOCAL ROLE authenticated`);
+    await setPortalRole(client, "authenticated");
   }
 }
 
 async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore: "authenticated" | "reset") {
   await client.query(`RESET ROLE`);
-  await client.query(`SET LOCAL ROLE service_role`);
+  await setPortalRole(client, "service_role");
   let failed = false;
   try {
     return await fn();
@@ -396,6 +397,63 @@ export async function withdrawContactInvitesOn(client: Client, orgId: string, co
   return role === "service_role" ? withdraw() : withServiceRole(client, withdraw, "authenticated");
 }
 
+/** MGT-177-AC9. Both callers hold the scoped contact and invitation locks.
+ * Use the connection role as in acceptance. Neither the login nor availability
+ * leaves this transaction. Any failure rolls the entire correction back. */
+export async function correctWizardLoginOn(client: Client, orgId: string, contactId: string, userId: string,
+  contactEmail: string | null, environment: "live" | "sandbox", role: "authenticated" | "service_role") {
+  await client.query("RESET ROLE");
+  const mode = role === "service_role" ? "nowait" : "wait";
+  if (await pristineWizardUserOn(client, userId, contactId, false, mode)) {
+    const { used } = await one<{ used: boolean }>(client,
+      `SELECT app.mgt172_contact_joined($1,$2)
+          OR EXISTS (SELECT 1 FROM invitations WHERE accepted_by=$3 AND status='accepted')
+          OR EXISTS (SELECT 1 FROM auth_sessions WHERE user_id=$3)
+          OR EXISTS (SELECT 1 FROM line_account_links WHERE org_id=$1 AND contact_id=$2 AND status='linked') AS used`,
+      [orgId, contactId, userId]);
+    if (used === false) {
+      const email = portalLoginEmail({ environment, contactEmail: inviteStoredEmail(contactEmail), emailTaken: false });
+      await replaceWizardEmail(client, userId, email);
+    }
+  }
+  await setPortalRole(client, role);
+}
+
+async function replaceWizardEmail(client: Client, userId: string, email: string | null) {
+  const update = (address: string) => client.query(
+    `UPDATE auth.users SET email=$2, updated_at=now(), recovery_token='', confirmation_token='',
+       email_change='', email_change_token_new='', email_change_token_current='', email_change_confirm_status=0,
+       reauthentication_token='' WHERE id=$1`, [userId, address]);
+  if (email) {
+    // Same case-insensitive lock and check as app.provision_portal_user.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [email]);
+    const taken = await maybe(client, "SELECT 1 FROM auth.users WHERE lower(email)=$1 AND id<>$2 LIMIT 1", [email,userId]);
+    if (taken) email = null;
+  }
+  if (email) {
+    await client.query("SAVEPOINT correct_login");
+    try {
+      await update(email);
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT correct_login");
+      if (!authEmailTaken(error)) throw error;
+      email = null;
+    }
+    await client.query("RELEASE SAVEPOINT correct_login");
+  }
+  if (!email) {
+    email = mintPortalLoginEmail();
+    await update(email);
+  }
+  const profile = await client.query("UPDATE profiles SET email=$2 WHERE id=$1", [userId,email]);
+  if (profile.rowCount !== 1) throw new FlowError("errors.notFound");
+  // Local resets are keyed only by user ID. GoTrue also keeps a separate
+  // token table on newer installations (absent in the local auth stub).
+  await client.query("UPDATE auth_password_resets SET used_at=now() WHERE user_id=$1 AND used_at IS NULL", [userId]);
+  if ((await one<{ present: boolean }>(client,"SELECT to_regclass('auth.one_time_tokens') IS NOT NULL AS present")).present)
+    await client.query("DELETE FROM auth.one_time_tokens WHERE user_id=$1", [userId]);
+}
+
 /** Only after reading the active contact under the page's authority. Return
  * no ledger details. A newer invitation supersedes a correction on reload. */
 export async function contactInviteStatusOn(client: Client, orgId: string, contactId: string, role: "authenticated" | "service_role") {
@@ -535,7 +593,8 @@ export async function issuePortalInvite(
           throw new FlowError("errors.portalMismatch");
         const login = contact.user_id ? await readLogin(client, contact.user_id) : null;
         const contactEmail = inviteStoredEmail(contact.email);
-        const loginEmail = login?.email && !mintedLoginEmail(login.email) ? login.email : null;
+        // Never substitute a tenant's private login for a blank staff-visible contact.
+        const loginEmail = !contact.is_tenant && login?.email && !mintedLoginEmail(login.email) ? login.email : null;
         const shown = portalShownEmail(contactEmail, loginEmail);
         // A ready login with no live invite has already accepted. A pending invite,
         // including one stored before the secret table existed, can still be copied.
@@ -551,7 +610,7 @@ export async function issuePortalInvite(
               activated: false as const,
               reused: true as const,
               token,
-              email: portalShownEmail(pending.email, contact.email),
+              email: contact.is_tenant ? shown : portalShownEmail(pending.email, contact.email),
               name: contact.display_name,
               invitationId: pending.id,
               contactId: contact.id,
