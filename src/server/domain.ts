@@ -19,6 +19,7 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { assertMonthCloseReadyOn, monthCloseError } from "./b3-month-close";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
+import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
@@ -2833,6 +2834,8 @@ export async function generateStatement(session: Session, input: { ownerContactI
   const bounds = monthBounds(input.month);
   const statementId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.generate", async () => {
     await assertCustomAuthorityOn(client, session, "stmt.generate");
+    // Before anything is read: an item placed in this month meanwhile must be in the report (owner-open-month.ts).
+    await lockOwnerMonths(client, session.orgId);
     const previewEnabled = await billingPreviewsEnabled(client, session.orgId);
     if (previewEnabled && !input.previewFingerprint) throw new FlowError("errors.statementPreviewChanged");
     const properties = await many<{ property_id: string; currency: string; name: string }>(
@@ -3200,6 +3203,7 @@ export async function closeMonth(session: Session, month: string, note: string) 
     await assertCustomAuthorityOn(client, session, "month.close");
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     await lockOwnerTransferPeriod(client, session.orgId);
+    await lockOwnerMonths(client, session.orgId);
     const existing = await maybe<{ id: string }>(
       client,
       `SELECT id::text FROM month_closes WHERE org_id = $1 AND period_month = $2::date`,
