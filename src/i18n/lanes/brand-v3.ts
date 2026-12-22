@@ -95,7 +95,7 @@ const todayCopy = {
     whyDeclined: "廠商沒有接", whyLink: "廠商的連結已失效",
     reply: "回覆", replyTitle: "待你回覆", replyLine: "{count} 則・最久 {wait}", waitHours: "{count} 小時", waitDays: "{count} 天",
     bank: "開始對帳", bankTitle: "銀行對帳", bankLine: "{count} 筆銀行明細尚未對帳",
-    monthClose: "開始月結", monthCloseTitle: "月結", monthCloseLine: "{month} 月尚未月結・{count} 位屋主待收報表",
+    monthClose: "開始月結", monthCloseTitle: "月結", monthCloseLine: "{month} 月尚未月結・{count} 位屋主待收報表", monthCloseOnlyLine: "{month} 月尚未月結",
     // Supporting-line entries as drawn in the Round 7 batch 2 manager frame 「今天・全部種類的列都在（經理）」 (the
     // accountant frame drops the 對帳／月結 numbers; the manager frame wins). T-HEAD-VAR (Round 7 batch 4, approved
     // 2026-11-16 by standing delegation) adds 「處理中 {n} 件」 and 管理方 as the last waiting party, verbatim.
@@ -130,7 +130,7 @@ const todayCopy = {
     whyDeclined: "The vendor declined", whyLink: "The vendor's link no longer works",
     reply: "Reply", replyTitle: "Waiting for your reply", replyLine: "{count} messages · longest {wait}", waitHours: "{count} hours", waitDays: "{count} days",
     bank: "Reconcile", bankTitle: "Bank reconciliation", bankLine: "{count} bank lines not matched yet",
-    monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for owner statements",
+    monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for owner statements", monthCloseOnlyLine: "Month {month} not closed yet",
     confirmCostSummary: "Check {count} costs", dispatchSummary: "Dispatch {count} items", reEstimateSummary: "Re-estimate {count} items",
     inProgressSummary: "In progress: {count} items",
     replySummary: "Reply to {count} messages", bankSummary: "Reconcile {count} lines", monthCloseSummary: "Close {count} month",

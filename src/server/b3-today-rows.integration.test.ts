@@ -97,11 +97,18 @@ async function owner(o: Org, statement: string | null, period = "2026-10") {
   if (statement) await query(`INSERT INTO owner_statements (org_id, owner_contact_id, currency, period_start, period_end, status)
     VALUES ($1, $2, 'TWD', $3::date, ($3::date + interval '1 month - 1 day')::date, $4::statement_status)`, [o.orgId, c, `${period}-01`, statement]);
 }
+async function spent(o: Org, day: string) {
+  await query(`INSERT INTO expenses (org_id, property_id, category, currency, amount_minor, incurred_on, paid_by, bill_to, status)
+    VALUES ($1, $2, 'other', 'TWD', 1000, $3, 'manager_firm', 'owner', 'posted')`, [o.orgId, o.property, day]);
+}
 test("月結: after the 5th (org-local) last month not closed, counting owners still without a statement; closing clears it", async () => {
   // Another org's owners and closes never leak into this org's row (cross-org isolation).
   const other = await makeOrg(); await owner(other, null); await owner(other, null); await owner(other, null); await owner(other, null);
   const o = await makeOrg();
   await owner(o, null); await owner(o, null); await owner(o, "issued"); await owner(o, "void");
+  // Spec-Change: MGT-193-AC2, one definition with 月結: a month without money is never asked for, and the row stays until the close.
+  assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, AFTER_5TH), { state: "ready", row: null }, "nothing recorded in October");
+  await spent(o, "2026-10-31"); await spent(other, "2026-10-01");
   const row = { period: "2026-10", month: 10, owners: 3, since: "2026-11-01" };
   assert.deepEqual(await todayMonthCloseTurn(o.staff.accountant, AFTER_5TH), { state: "ready", row });
   assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, LOCAL_6TH), { state: "ready", row });
@@ -113,8 +120,11 @@ test("月結: after the 5th (org-local) last month not closed, counting owners s
   await query(`INSERT INTO month_closes (org_id, period_month, closed_by) VALUES ($1, '2026-10-01'::date, $2)`, [o.orgId, o.staff.admin.userId]);
   assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, AFTER_5TH), { state: "ready", row: null });
   for (const role of ["manager", "maintenance"] as const) await assert.rejects(todayMonthCloseTurn(o.staff[role], AFTER_5TH), denied);
-  // No owner waiting: the approved line needs {k} > 0, so that case has no row (GS-44).
-  assert.deepEqual(await todayMonthCloseTurn((await makeOrg()).staff.admin, AFTER_5TH), { state: "ready", row: null });
+  // Spec-Change: MGT-193-AC2, every owner has a report but the month is still open (this case had no row).
+  const done = await makeOrg(); await spent(done, "2026-10-15"); await owner(done, "issued");
+  assert.deepEqual(await todayMonthCloseTurn(done.staff.admin, AFTER_5TH), { state: "ready", row: { ...row, owners: 0 } });
+  await query(`INSERT INTO month_closes (org_id, period_month, closed_by) VALUES ($1, '2026-11-01'::date, $2)`, [done.orgId, done.staff.admin.userId]);
+  assert.deepEqual(await todayMonthCloseTurn(done.staff.admin, AFTER_5TH), { state: "ready", row: null }, "a later close covers October");
   assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, { v3: async () => false }), { state: "off" });
 });
 

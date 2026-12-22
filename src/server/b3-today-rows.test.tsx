@@ -157,7 +157,9 @@ test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per ro
   // 等別人: payment and rental rows first, then repairs by date only.
   assert.deepEqual(turnTexts(html, "others"), ["等租客陳先生重新回報", "等租客林小姐繳款", "等管理方核對費用", "等屋主核准估價", "等廠商到場維修"]);
   for (const text of ["浴室天花板滴水・廠商沒有接", "冷氣不冷・廠商的連結已失效", "1 筆銀行明細尚未對帳", "10 月尚未月結・2 位屋主待收報表", "3 則・最久 26 小時"]) assert.ok(html.includes(text), text);
-  for (const href of mineRepairs.map(r => `/m/tickets/${r.ticketId}`).concat(["/m/bank?month=2026-10", "/m/close", "/m/messages"])) assert.ok(html.includes(`href="${href}"`), href);
+  for (const href of mineRepairs.map(r => `/m/tickets/${r.ticketId}`).concat(["/m/bank?month=2026-10",
+    // Spec-Change: MGT-193-AC2 — the row opens the month it names.
+    "/m/close?month=2026-10", "/m/messages"])) assert.ok(html.includes(`href="${href}"`), href);
   assert.equal((html.match(/<li data-turn-kind=/g) ?? []).length, 16);
   assert.equal((html.match(/class="party party-/g) ?? []).length, 16, "one holder avatar per row");
   assert.equal((html.match(/class="party party-o"/g) ?? []).length, 1); assert.equal((html.match(/class="party party-v"/g) ?? []).length, 1);

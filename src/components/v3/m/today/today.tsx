@@ -65,7 +65,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
     main = copy.bankTitle; kind = "bank"; subline = tr("bankLine", { count: item.row.count }); turn = tr("yourStep", { step: copy.bank });
   } else if (item.type === "monthClose") {
     main = copy.monthCloseTitle; kind = "month-close";
-    subline = tr("monthCloseLine", { month: item.row.month, count: item.row.owners });
+    subline = tr(item.row.owners > 0 ? "monthCloseLine" : "monthCloseOnlyLine", { month: item.row.month, count: item.row.owners });
     turn = tr("yourStep", { step: copy.monthClose });
   } else {
     const row = item.row;

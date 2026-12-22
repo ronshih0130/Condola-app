@@ -1,3 +1,4 @@
+import { moneyMonthsSql, monthClosedSql } from "./b3-month-close";
 import type { Client } from "pg";
 import { BANK_ADMISSION_SQL_FOR_TEST } from "./b3-bank-month";
 import { brandV3ReadForOrg } from "./brand-v3";
@@ -61,14 +62,16 @@ export async function todayBankTurn(session: Session, deps: Deps = {}): Promise<
 }
 
 /**
- * 月結 (P-ADM, P-ACC): after the 5th (organization calendar) last month has no month_closes row. {k} is the owners
+ * 月結 (P-ADM, P-ACC): after the 5th (organization calendar) last month has money and isn't closed. The row stays until
+ * it is (MGT-193-AC2), and closed means what 月結 itself means by it. {k} is the owners
  * still without a non-void statement for that month, the same population as the statement roster's pending rows.
  */
 export const TODAY_MONTH_CLOSE_SQL_FOR_TEST = `WITH cal AS (
   SELECT (coalesce($2::timestamptz, clock_timestamp()) AT TIME ZONE o.timezone)::date AS today FROM organizations o WHERE o.id = $1
 ), prev AS (SELECT today, (date_trunc('month', today) - interval '1 month')::date AS period FROM cal)
 SELECT to_char(prev.period, 'YYYY-MM') AS period, extract(day FROM prev.today)::int > 5 AS due,
-  EXISTS (SELECT 1 FROM month_closes m WHERE m.org_id = $1 AND m.period_month = prev.period) AS closed,
+  ${monthClosedSql("$1", "prev.period")} AS closed,
+  EXISTS (SELECT 1 FROM (${moneyMonthsSql("$1")}) m WHERE m.period = prev.period) AS money,
   (SELECT count(*)::int FROM contacts c WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
      AND EXISTS (SELECT 1 FROM property_owners po WHERE po.org_id = $1 AND po.owner_contact_id = c.id)
      AND NOT EXISTS (SELECT 1 FROM owner_statements s WHERE s.org_id = $1 AND s.owner_contact_id = c.id
@@ -82,11 +85,11 @@ export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Pr
   viewer = await guardEffectiveSession(viewer, "stmt.view");
   assertPerm(viewer, "stmt.view");
   return readKind(viewer, ["month.close", "stmt.view"], ["admin", "accountant"], deps, async (client, admitted) => {
-    const row = (await client.query<{ period: string; due: boolean; closed: boolean; owners: number; since: string }>(
+    const row = (await client.query<{ period: string; due: boolean; closed: boolean; money: boolean; owners: number; since: string }>(
       TODAY_MONTH_CLOSE_SQL_FOR_TEST, [admitted.orgId, deps.now ? deps.now().toISOString() : null])).rows[0];
     if (!row || !/^\d{4}-\d{2}$/.test(row.period)) throw new Error("Missing month-close calendar");
-    // The approved line is 「{月} 月還沒月結・{k} 位屋主在等報表」; k = 0 has no frame (GS-44), so that case has no row.
-    return { state: "ready" as const, row: row.due && !row.closed && row.owners > 0
+    // When no owner is waiting, the line is the approved one without its second half.
+    return { state: "ready" as const, row: row.due && !row.closed && row.money
       ? { period: row.period, month: Number(row.period.slice(5)), owners: row.owners, since: row.since } : null };
   });
 }
