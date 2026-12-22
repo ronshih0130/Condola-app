@@ -1,3 +1,7 @@
+import {
+ cookieName, LEASE_COOKIE, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE,
+ LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_JOINED_COOKIE,
+} from "@/lib/cookie-names";
 import { sendInviteEmailCode } from "./invite-email-code";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { buildLiffFlowPath } from "./liff-url";
@@ -16,13 +20,10 @@ import { LineError, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
  inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
-export const LINE_BROWSER_COOKIE = "condola_line_browser";
-export const LINE_CSRF_COOKIE = "condola_line_csrf";
-export const LINE_FLOW_COOKIE = "condola_line_flow";
-export const LINE_JOIN_RECOVERY_COOKIE = "condola_line_join_recovery";
-export const LINE_PKCE_COOKIE = "condola_line_pkce";
+export { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE };
 export const privateHeaders = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
-export function cookie(request: Request, name: string) {
+export function cookie(request: Request, key: string) {
+ const name = cookieName(key);
  const parts = (request.headers.get("cookie") ?? "").split(";").map(p => p.trim());
  const values = parts.filter(p => p.startsWith(`${name}=`));
  if (values.length !== 1) return undefined;
@@ -37,8 +38,8 @@ export function browserProof(request: Request, recoverJoin = false): BrowserProo
  if (!browser || !csrf || !/^[\w-]{43}$/.test(browser) || !/^[\w-]{43}$/.test(csrf)) rejectLine(403, "csrf");
  return { browser, csrf };
 }
-export function lineCookie(response: NextResponse, name: string, value: string, httpOnly = true, maxAge = 300) {
- response.cookies.set(name, value, { secure: true, httpOnly, sameSite: "lax", path: "/", maxAge });
+export function lineCookie(response: NextResponse, key: string, value: string, httpOnly = true, maxAge = 300) {
+ response.cookies.set(cookieName(key), value, { secure: true, httpOnly, sameSite: "lax", path: "/", maxAge });
 }
 /** Proof survives the 15-minute operation only to render/restart its still-valid invitation. */
 export function joinRecoveryCookie(res: NextResponse, proof: BrowserProof) {
@@ -52,9 +53,9 @@ function response(body: unknown, status = 200, token?: string, scope?: { orgId: 
 }
 function portalCookies(res: NextResponse, scope: { orgId: string; persona: LinePersona }) {
  const options = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
- res.cookies.set(ORG_COOKIE, scope.orgId, options);
- res.cookies.set(PORTAL_ROLE_COOKIE, scope.persona, options);
- res.cookies.set("condola_lease", "", { ...options, maxAge: 0 });
+ res.cookies.set(cookieName(ORG_COOKIE), scope.orgId, options);
+ res.cookies.set(cookieName(PORTAL_ROLE_COOKIE), scope.persona, options);
+ res.cookies.set(cookieName(LEASE_COOKIE), "", { ...options, maxAge: 0 });
 }
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
@@ -128,7 +129,7 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
    // A vendor job claim (B-035) is not an account session and sets no portal preferences.
    if ("jobClaim" in result) lineCookie(res, LINE_JOB_COOKIE, result.jobClaim);
    if ("orgId" in result && result.orgId && result.persona) portalCookies(res, { orgId: result.orgId, persona: result.persona });
-   res.cookies.set(LINE_PKCE_COOKIE, "", { path: "/", maxAge: 0 }); return res;
+   res.cookies.set(cookieName(LINE_PKCE_COOKIE), "", { path: "/", maxAge: 0 }); return res;
   }),
   links: (request: Request) => lineResponse(async () => { envGate(); return response(await listLineLinks(cookie(request, SESSION_COOKIE))); }),
  };
@@ -209,7 +210,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    }
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b) }, proof, resolve, meta(request), purpose);
    const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
-   if (result.joined) res.cookies.set("condola_line_joined", result.orgId, { secure: true, httpOnly: false, sameSite: "lax", path: "/", maxAge: 900 });
+   if (result.joined) res.cookies.set(cookieName(LINE_JOINED_COOKIE), result.orgId, { secure: true, httpOnly: false, sameSite: "lax", path: "/", maxAge: 900 });
    return res;
   });
  }

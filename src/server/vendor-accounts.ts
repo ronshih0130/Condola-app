@@ -1,3 +1,4 @@
+import { cookieFrom, SESSION_COOKIE, ORG_COOKIE, ENV_COOKIE } from "@/lib/cookie-names";
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
 import { svc } from "./db";
@@ -24,7 +25,7 @@ async function actorOn(client: Client, token: string) {
 }
 /** Account routes use the auth cookie directly: no persona provisioning or session-touch writes. */
 export async function authorizeVendorAccountRequest(request: Request) {
-  const raw = request.headers.get("cookie")?.split(";").map(s => s.trim()).find(s => s.startsWith("condola_session="))?.slice("condola_session=".length);
+  const raw = cookieFrom(request, SESSION_COOKIE);
   if (!raw) throw new FlowError("errors.forbidden");
   const actor = await svc(null, client => actorOn(client, raw));
   if (!consentCoversCurrent(await readConsent(actor))) throw new FlowError("errors.consentRequired");
@@ -33,10 +34,10 @@ export async function authorizeVendorAccountRequest(request: Request) {
 /** Staff context is selected explicitly and revalidated by each SQL gateway. No session touch. */
 export async function authorizeVendorAccountStaffRequest(request: Request): Promise<Session> {
   const credential = await authorizeVendorAccountRequest(request);
-  const org = request.headers.get("cookie")?.split(";").map(s => s.trim()).find(s => s.startsWith("condola_org="))?.slice("condola_org=".length);
+  const org = cookieFrom(request, ORG_COOKIE);
   if (!org) throw new FlowError("errors.forbidden");
   assertIdentifiers(org);
-  const env = request.headers.get("cookie")?.split(";").map(s => s.trim()).find(s => s.startsWith("condola_env="))?.slice("condola_env=".length) ?? "live";
+  const env = cookieFrom(request, ENV_COOKIE) ?? "live";
   if (env !== "live" && env !== "sandbox") throw new FlowError("errors.forbidden");
   return svc(null, async client => {
     const row = (await client.query<{ user_id: string; session_id: string; org_id: string; environment: "live" | "sandbox"; live_org_id: string; role: "admin" | "manager" }>(

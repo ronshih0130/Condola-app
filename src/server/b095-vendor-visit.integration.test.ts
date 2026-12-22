@@ -33,7 +33,8 @@ let lease: { id: string; property: string; unit: string | null; room: string | n
 const brandEnv = process.env.BRAND_V2;
 // Spec-Change B118: the original S1 question tests explicitly use outside
 // slot hours; their acceptance/change/concurrency assertions remain intact.
-const T1 = "2026-12-05T14:00:00.000Z", T2 = "2026-12-06T15:00:00.000Z";
+const T1 = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10) + "T14:00:00.000Z";
+const T2 = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10) + "T15:00:00.000Z";
 type Fixture = { ticket: string; job: string; token: string; contact: string; version: string | null };
 
 async function setPlatform(key: string, value: unknown, client: Q = db) {
@@ -360,6 +361,29 @@ test("B118 inside current tenant slot agrees once without a fabricated tenant ac
  assert.equal((await respond(f.ticket,id,"change_requested",["weekday_evening"])).status,"recorded");
  assert.equal((await tenantVisit(f.ticket)).state,"waiting");
  assert.deepEqual(await outbound(),before);
+});
+
+test("an expired proposal is refused and every row it wrote rolls back; an exact retry of a saved one still succeeds", async t => {
+  const f = await fixture();
+  const agreements = async () => (await db.query("SELECT count(*)::int n FROM app.b118_slot_agreements")).rows[0].n as number;
+  const before = await snapshot(), sent = await outbound(), agreed = await agreements();
+  assert.deepEqual(await propose(f, new Date(Date.now() - 3600_000).toISOString()), { status: "rejected_invalid" });
+  assert.deepEqual(await snapshot(), before);
+  // The database still sees a future in-slot start here, so it does write the automatic agreement before the app refuses.
+  const start = (await db.query(`SELECT ((((clock_timestamp() AT TIME ZONE pr.timezone)::date+1)+time '10:00') AT TIME ZONE pr.timezone) AS start
+    FROM public.maintenance_tickets t JOIN public.properties pr ON pr.org_id=t.org_id AND pr.id=t.property_id WHERE t.org_id=$1 AND t.id=$2`,
+    [ORG_ID, f.ticket])).rows[0].start.toISOString() as string;
+  const late = async <T,>(run: () => Promise<T>) => {
+    const clock = t.mock.method(Date, "now", () => Date.parse(start));
+    try { return await run(); } finally { clock.mock.restore(); }
+  };
+  assert.deepEqual(await late(() => propose(f, start)), { status: "rejected_invalid" });
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await agreements(), agreed);
+  assert.deepEqual(await outbound(), sent);
+  const request = randomUUID(), id = recorded(await propose(f, start, null, request));
+  assert.equal(await agreements(), agreed + 1);
+  assert.deepEqual(await late(() => propose(f, start, null, request)), { status: "recorded", appointmentId: id, replayed: true });
 });
 
 test("VEN-27-AC3 / MGT-146-AC2: a phone-recorded time (vendor or staff) is agreed at once; 可以 is refused, 換個時間 still works", async () => {

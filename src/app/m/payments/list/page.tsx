@@ -1,4 +1,5 @@
 import { LegacyPaymentsList } from "@/components/legacy-payments-list";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { getSession } from "@/server/session";
 
@@ -8,5 +9,6 @@ export default async function PaymentsListPage({ searchParams }: { searchParams:
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const params = await searchParams;
-  return LegacyPaymentsList({ session, error: params.error, returnTo: "/m/payments/list" });
+  const v3 = await brandV3EnabledForOrg(session.orgId);
+  return LegacyPaymentsList({ session, v3, error: params.error, returnTo: "/m/payments/list" });
 }

@@ -1,3 +1,4 @@
+import { cookieName, LEASE_COOKIE } from "@/lib/cookie-names";
 import { resolveCustomRoleSession, resolveCustomRoleSessionOn } from "./b017-custom-role-governance";
 import { consentCoversCurrent, withMissingConsentFallback, type StoredConsent } from "./consent";
 import { createHash } from "node:crypto";
@@ -30,7 +31,7 @@ export async function requestPrefs(): Promise<Prefs> {
   const jar = await cookies();
   const locale: Locale = isLocale(jar.get("condola_locale")?.value) ? (jar.get("condola_locale")!.value as Locale) : "zh-TW";
   const calendar: CalendarMode = jar.get("condola_calendar")?.value === "roc" ? "roc" : "gregorian";
-  const leaseId = jar.get("condola_lease")?.value ?? null;
+  const leaseId = jar.get(cookieName(LEASE_COOKIE))?.value ?? null;
   return { locale, calendar, leaseId };
 }
 
@@ -54,7 +55,7 @@ export type SessionLoad = {
 export async function readSessionOn(client: Client, options?: { touch?: boolean }): Promise<SessionLoad> {
   const prefs = await requestPrefs();
   const jar = await cookies();
-  const token = jar.get(SESSION_COOKIE)?.value;
+  const token = jar.get(cookieName(SESSION_COOKIE))?.value;
   if (!token) return { session: null, seedSample: false };
   let path = "";
   try {
@@ -66,7 +67,7 @@ export async function readSessionOn(client: Client, options?: { touch?: boolean 
   // and unrelated persona/sandbox provisioning, including while its flag is OFF.
   // B-063: the vendor workbench routes under it use the same account authentication.
   if (path === "/vendor-account" || path.startsWith("/vendor-account/")) return { session: null, seedSample: false };
-  const portalCookie = jar.get(PORTAL_ROLE_COOKIE)?.value ?? null;
+  const portalCookie = jar.get(cookieName(PORTAL_ROLE_COOKIE))?.value ?? null;
   let seedSample = false;
   const found = await withMissingConsentFallback(() => client.query<IdentityRow>(
         `SELECT s.id::text AS session_id, s.user_id::text, p.display_name AS name,
@@ -104,8 +105,8 @@ export async function readSessionOn(client: Client, options?: { touch?: boolean 
       [identity.session_id],
     );
   }
-      const preferredOrg = jar.get(ORG_COOKIE)?.value ?? null;
-      const rawEnv = jar.get(ENV_COOKIE)?.value;
+      const preferredOrg = jar.get(cookieName(ORG_COOKIE))?.value ?? null;
+      const rawEnv = jar.get(cookieName(ENV_COOKIE))?.value;
       const envChoice: OrgEnvironment | null = rawEnv === "sandbox" ? "sandbox" : rawEnv === "live" ? "live" : null;
       const ctx: IdentityResolveCtx = {
         preferredOrg,

@@ -491,9 +491,11 @@ test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant 
   }
 });
 
-async function renderPreview(input: typeof row & { directRent: string }, locale: i18n.Locale, prepay = "0", payments: unknown[] = [], v3 = false) {
+async function renderPreview(input: typeof row & { directRent: string }, locale: i18n.Locale, prepay = "0", payments: unknown[] = [], v3 = false, baseline = false) {
   const ownerId = "00000000-0000-4000-8000-000000000011";
-  const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(source("src/app/m/statements/preview/page.tsx"), {
+  const path = "src/app/m/statements/preview/page.tsx";
+  const code = baseline ? execFileSync("git", ["show", `092dbc28:${path}`], { encoding: "utf8" }) : source(path);
+  const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(code, {
     "next/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
     "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview,
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
@@ -1032,5 +1034,17 @@ test("J7 self-test #7: preview prices use bill currency and service periods end 
   const en = await renderPreview({ ...input, currency: "USD" }, "en", "0", payments, true);
   assert.match(en, /Unit amount: \$8,000\.00/);
   assert.match(en, /Service period: 2026-12-01 – 2026-12-31/);
+  assert.equal(await renderPreview(input, "zh-TW", "0", payments, false),
+    await renderPreview(input, "zh-TW", "0", payments, false, true));
   assert.match(await renderPreview(input, "zh-TW", "0", payments, false), /800000\.000000/);
+});
+
+test("Design N5 / MGT-60: R1-STMT-ONE preview uses issued amount columns and preserves the OFF definition list", async () => {
+  const input = { ...row, directRent: "100", closing: "-900719925474099300" };
+  const html = await renderPreview(input, "zh-TW", "0", [], true);
+  assert.match(html, /<table class="t"><tbody><tr><td>期初.*?<td class="num">NT\$700<\/td>/);
+  assert.match(html, /<tr class="muted"><td>屋主直收<\/td><td class="num">NT\$1<\/td>/);
+  assert.match(html, /<td class="num"><span class="amount-neg">−NT\$9,007,199,254,740,993<\/span>/);
+  assert.doesNotMatch(html, /<dl>/);
+  assert.match(await renderPreview(input, "zh-TW"), /<dl>/);
 });

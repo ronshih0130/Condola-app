@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { RevokeSessionForm } from "@/components/revoke-session-form";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { cookies } from "next/headers";
@@ -51,8 +52,8 @@ export default async function AccountPage({
   const profileCopy = staffProfileCopy(session.locale);
   const profileMessage = params.profile && ['stale','invalid','unavailable'].includes(params.profile) ? profileCopy[params.profile as 'stale'|'invalid'|'unavailable'] : null;
   const jar = await cookies();
-  const challenge = params.enroll === "1" ? await peekChallenge(jar.get(CHALLENGE_COOKIE)?.value ?? "") : null;
-  const backup = params.backup === "1" ? backupDisplay(jar.get(BACKUP_COOKIE)?.value) : null;
+  const challenge = params.enroll === "1" ? await peekChallenge(jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "") : null;
+  const backup = params.backup === "1" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
   return (
     <>
       <PageHeader title={t("i_account")} />

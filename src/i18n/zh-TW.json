@@ -1038,6 +1038,7 @@
  "i_pay_rejected": "未通過",
  "i_pay_withdrawn": "已撤回",
  "i_pay_replaced": "已修改",
+ "i_pay_reversed": "已沖銷",
  "i_cat_plumbing": "給排水",
  "i_cat_electrical": "電力",
  "i_cat_appliance": "家電",
