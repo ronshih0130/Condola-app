@@ -3073,11 +3073,12 @@ test("MGT-172 Today invite failure reader distinguishes permission/esign OFF fro
   const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
   for (const scenario of ["native-denied", "esign-global-off", "permission-denied", "esign-org-off", "read-failed"] as const) {
     const calls: string[] = [];
+    const logged: string[] = [];
     const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
       if (name === "./access") return { management, esignEnabled: () => scenario !== "esign-global-off", EsignDenied, EsignUnavailable,
         requireManagement: () => undefined, requireEsign: () => undefined,
         requireEsignOrganization: async () => { if (scenario === "esign-org-off") throw new EsignUnavailable("fixture"); } };
-      if (name === "../errors") return {FlowError};
+      if (name === "../errors") return {FlowError, logServerError: (tag: string) => { logged.push(tag); }};
       if (name === "../room-invite") return {roomInviteEnabledForOrg: async () => { calls.push("flag"); return true; }};
       if (name === "../b017-custom-role-governance") return {
         guardEffectiveSession: async () => { calls.push("guard"); if (scenario === "permission-denied") throw new FlowError("errors.forbidden"); return viewer; },
@@ -3092,6 +3093,8 @@ test("MGT-172 Today invite failure reader distinguishes permission/esign OFF fro
     }) as typeof import("./esign/create-signing-state");
     const subject = scenario === "native-denied" ? {...viewer,role:"accountant" as const} : viewer;
     assert.deepEqual(await reader.readInviteFailureTurns(subject),{state:scenario === "read-failed" ? "unavailable" : "off"},scenario);
+    // MGT-193-AC1: only a real failure is logged, so the staging log can name it.
+    assert.deepEqual(logged, scenario === "read-failed" ? ["mgt172_invite_failure_turns"] : [], scenario);
     assert.deepEqual(calls, scenario === "native-denied" || scenario === "esign-global-off" ? [] :
       scenario === "permission-denied" ? ["flag","guard"] :
       scenario === "esign-org-off" ? ["flag","guard","svc"] : ["flag","guard","svc","read"],scenario);

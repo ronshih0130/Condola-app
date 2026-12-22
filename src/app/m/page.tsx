@@ -19,9 +19,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     // B3A-TODAY-NUM interim rule: 未結餘額, 報修 and 出租 stay below the large number until their destination pages show them.
     const [turns, monthly, setup, query, legacy] = await Promise.all([
       readTodayTurns(session), readTodayMonthly(session),
-      session.role === "admin" || session.role === "manager" ? readTodayTurn(async () => ({ state: "ready" as const, setup: await readSetupStep(session) })) : undefined,
+      session.role === "admin" || session.role === "manager" ? readTodayTurn(async () => ({ state: "ready" as const, setup: await readSetupStep(session) }), "setup") : undefined,
       searchParams,
-      readTodayTurn(async () => ({ state: "ready" as const, data: await dashboard(session) })),
+      readTodayTurn(async () => ({ state: "ready" as const, data: await dashboard(session) }), "interim"),
     ]);
     return <TodayPage session={session} turns={turns} monthly={monthly} interim={legacy.state === "ready" ? legacy.data : undefined} setup={setup?.state === "ready" ? setup.setup : undefined} setupFailed={setup?.state === "unavailable"} query={query} />;
   }

@@ -15,7 +15,7 @@ import { maskInviteEmail } from "../../lib/invite-mask";
 import { inviteStoredEmail, portalInviteUrl, readPortalTokenForSigning } from "../portal-invite";
 import { deliveryPlan, SANDBOX_NOT_SENT } from "../outbound";
 import { writeAudit } from "../audit";
-import { FlowError } from "../errors";
+import { FlowError, logServerError } from "../errors";
 import { management, esignEnabled, EsignDenied, EsignUnavailable, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { dispatchMail3, renderMail3, signingMailDeadline3, MailDispatchError3, type MailOptions3 } from "./mail-v3";
 import type { MailMessage } from "../mail";
@@ -263,8 +263,10 @@ export async function readInviteFailureTurns(session:Session, propertyId?:string
       return {state:"ready" as const,rows:rows.map(row=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed" as const}))};
     });
   } catch(error) {
-    return error instanceof EsignDenied || error instanceof EsignUnavailable ||
-      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key)) ? {state:"off"} : {state:"unavailable"};
+    if (error instanceof EsignDenied || error instanceof EsignUnavailable ||
+      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key))) return {state:"off"};
+    logServerError("mgt172_invite_failure_turns", error); // MGT-193-AC1: this failure was silent
+    return {state:"unavailable"};
   }
 }
 

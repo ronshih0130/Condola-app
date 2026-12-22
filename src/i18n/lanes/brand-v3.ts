@@ -72,6 +72,11 @@ const todayCopy = {
     title: "今天", greeting: "{name}，", greetingOnly: "{name}早。", headline: "今天有 {count} 件待你處理。",
     waitingHeadline: "今天沒有待你處理的事項。", clearHeadline: "今天的事項皆已處理完成。", clear: "今天的事項皆已處理完成",
     failure: "待辦暫時讀不到。", failureDetail: "你的資料均已保留，請稍後再試。", retry: "再試一次",
+    // MGT-193-AC1 (adopted 2026-12-22): one line per source that couldn't be read. The group titles are the approved
+    // 「待你處理・{count} 件」／「等待他人・{count} 件」 without the count, which isn't known then.
+    sourceFailed: "{item}目前無法載入，請再試一次。", setupFailed: "目前無法載入，請再試一次。", minePartial: "待你處理", othersPartial: "等待他人",
+    sourcePayments: "繳款", sourceRentals: "租約", sourceOverdue: "逾期", sourceRepairs: "維修", sourceBank: "銀行對帳",
+    sourceMonthClose: "月結", sourceReply: "訊息", sourceInvites: "邀請",
     sandbox: "此處的人名、地址和金額皆為範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
     paymentSummary: "確認 {count} 筆繳款", vacantSummary: "找新租客 {count} 件",
     renewalSummary: "詢問 {count} 份續約", earlySummary: "提早找租客 {count} 件",
@@ -109,6 +114,10 @@ const todayCopy = {
     title: "Today", greeting: "Good morning, {name}. ", greetingOnly: "Good morning, {name}.", headline: "It's your turn on {count} items today.",
     waitingHeadline: "Nothing needs your action today.", clearHeadline: "Everything is handled today.", clear: "Everything is handled today",
     failure: "Your tasks are temporarily unavailable.", failureDetail: "Your data is still here. Check again shortly.", retry: "Try again",
+    sourceFailed: "{item}: temporarily unavailable. Please try again.", setupFailed: "This is temporarily unavailable. Please try again.",
+    minePartial: "Your turn", othersPartial: "Waiting on others",
+    sourcePayments: "Payments", sourceRentals: "Leases", sourceOverdue: "Overdue", sourceRepairs: "Maintenance", sourceBank: "Bank reconciliation",
+    sourceMonthClose: "Month close", sourceReply: "Messages", sourceInvites: "Invitations",
     sandbox: "The names, addresses and amounts here are examples.", mine: "Your turn · {count} items", others: "Waiting on others · {count} items",
     paymentSummary: "Confirm {count} payments", vacantSummary: "Find new tenants: {count} items",
     renewalSummary: "Ask about renewal: {count} items", earlySummary: "Find tenants early: {count} items",
