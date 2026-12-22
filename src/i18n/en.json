@@ -1038,6 +1038,7 @@
  "i_pay_rejected": "Returned",
  "i_pay_withdrawn": "Withdrawn",
  "i_pay_replaced": "Edited",
+ "i_pay_reversed": "Reversed",
  "i_cat_plumbing": "Plumbing",
  "i_cat_electrical": "Electrical",
  "i_cat_appliance": "Appliance",

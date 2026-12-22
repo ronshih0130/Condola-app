@@ -28,6 +28,9 @@ html[data-brand="v2"][data-brand-v3] .v3-today-bills h2 { font-size: 16px; font-
 html[data-brand="v2"][data-brand-v3] .v3-today-bills .v3-today-amount { font-size: clamp(30px, 4vw, 48px); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.25; margin-top: 8px; color: var(--c-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-today-bills .v3-today-amount-empty { font-size: 28px; }
 html[data-brand="v2"][data-brand-v3] .v3-today-bills a { display: inline-flex; align-items: center; }
+html[data-brand="v2"][data-brand-v3] .v3-today-monthly .v3-today-bills a,
+html[data-brand="v2"][data-brand-v3] .v3-today-interim .kpi .val,
+html[data-brand="v2"][data-brand-v3] .v3-today-snooze .v3-today-snooze-later { color: var(--c-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-today-bills progress { width: 100%; height: 10px; accent-color: var(--c-primary); appearance: none; -webkit-appearance: none; border: 0; border-radius: var(--r-pill); background: var(--c-surface-2); overflow: hidden; }
 /* The approved frame draws the filled part in navy (--c-primary) on a flat track; style the native parts explicitly. */
 html[data-brand="v2"][data-brand-v3] .v3-today-bills progress::-webkit-progress-bar { background: var(--c-surface-2); border-radius: var(--r-pill); }

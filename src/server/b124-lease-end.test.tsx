@@ -221,7 +221,8 @@ function page(rows: MoneyMonthBill[], leaseEnd?: Partial<import("../components/v
 test("render (flag ON): lease-end badge + sub-line + 寄提醒/不再收這筆 for admin; accountant gets labels and 看紀錄 only", () => {
   need();
   const html = page([row("overdue", LEASE, ended())], {});
-  assert.match(html, /陳怡君・2026年11月5日 到期・11\/30 已搬出/);
+  // Spec-Change: Design 12/21 (c). The lease-end note wraps independently of the due date.
+  assert.ok(html.includes(`${row("overdue", LEASE).tenantName}・<span class="v3-money-due-date">2026年11月5日 到期</span>・11/30 已搬出`));
   assert.match(html, /data-testid="money-lease-end">[^]*?逾期未繳/);
   assert.doesNotMatch(html, /已退租・待收</);
   assert.match(html, /href="\/m\/rent\/remind\/30000000-0000-4000-8000-000000000001"[^>]*>寄提醒/);

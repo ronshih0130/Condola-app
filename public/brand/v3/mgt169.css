@@ -16,7 +16,7 @@ html[data-brand="v2"][data-brand-v3] .v3-r169-toast { position:fixed; top:72px; 
 html[data-brand="v2"][data-brand-v3] .v3-r169-toast:empty { display:none; }
 /* R35-REJ-DONE 來源 line, its 看紀錄 link and the open list (R10-PAY-SHOT-HIST rows, grey 未通過 tag). */
 html[data-brand="v2"][data-brand-v3] .v3-r169-rejected, html[data-brand="v2"][data-brand-v3] .v3-r169-log { display:block; }
-html[data-brand="v2"][data-brand-v3] .v3-r169-history-link { display:inline-flex; align-items:center; min-height:44px; color:var(--c-brand-ink); }
+html[data-brand="v2"][data-brand-v3] .v3-r169-history-link { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-r169-history { display:grid; gap:8px; margin-block-start:4px; }
 html[data-brand="v2"][data-brand-v3] .v3-r169-history-line { display:block; padding-block:8px; border-block-start:1px solid var(--c-divider); overflow-wrap:anywhere; }
 /* R35-TODAY-NOBILL: the large-number card with one sentence and the text link; no progress column. */
