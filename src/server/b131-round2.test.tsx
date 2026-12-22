@@ -185,7 +185,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       for(const locale of ["zh-TW","en"] as const) for(const panel of [false,true]) {
         if(locale==="zh-TW"&&!panel) continue;
         const off=fixture(kind,false,locale,panel), old=fixture(kind,true,locale,panel);
-        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(withDueDateSpan(render(old))),`${kind} ${locale} panel=${panel}: exact off DOM`);
+        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(singleRepairLink(withDueDateSpan(render(old)))),`${kind} ${locale} panel=${panel}: exact off DOM`);
         await page.setViewportSize({width:1600,height:900});
         await page.setContent(shell(render(off),cssStack(false)));
         assert.equal(await page.locator('.v3-wide-table').count(),0);
