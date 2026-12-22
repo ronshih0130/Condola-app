@@ -56,6 +56,8 @@ export const ERRORS: Record<string, string> = {
   "errors.emailTaken": "i_email_taken",
   "errors.ownerSigningOpen": "i_owner_signing_open",
   "errors.ownerSigningOpenAskAdmin": "i_owner_signing_open_ask_admin",
+  "errors.tenantSigningOpen": "i_tenant_signing_open",
+  "errors.tenantSigningOpenAskAdmin": "i_tenant_signing_open_ask_admin",
   "errors.teamInvitesSoon": "i_team_invites_soon",
   "errors.teamInviteUnavailable": "i_team_invite_unavailable",
   "errors.tenantExists": "i_tenant_exists",

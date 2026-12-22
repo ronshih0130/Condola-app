@@ -1784,6 +1784,8 @@
  "i_month_locked": "This month is closed. Please choose a month that is still open.",
  "i_owner_signing_open": "This owner has a signing in progress, so the phone and Email can’t be changed yet. Void that signing first, then correct them. Until then, the original invitation still works, so please do this soon.",
  "i_owner_signing_open_ask_admin": "This owner has a signing in progress, so the phone and Email can’t be changed yet. Ask an admin to void that signing, then correct them. Until then, the original invitation still works, so please do this soon.",
+ "i_tenant_signing_open": "This tenant has a signing in progress, so the phone and Email can’t be changed yet. Void that signing first, then correct them. Until then, the original invitation still works, so please do this soon.",
+ "i_tenant_signing_open_ask_admin": "This tenant has a signing in progress, so the phone and Email can’t be changed yet. Ask an admin to void that signing, then correct them. Until then, the original invitation still works, so please do this soon.",
  "i_expense_void_done": "This expense is already void. Please add a new expense.",
  "i_expense_locked": "This expense is on an issued owner statement, so the amount, date, and property cannot change and it cannot be voided. Please correct that statement first.",
  "i_expense_closed_hint": "This month is closed, so it cannot be edited, approved, or voided.",

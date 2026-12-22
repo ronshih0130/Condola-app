@@ -1,3 +1,16 @@
+import { randomUUID } from "node:crypto";
+
+const MINTED_LOGIN_EMAIL = /^portal-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@demo\.condola\.local$/;
+
+/** Only the address provision mints. Any other stored email is a real login. */
+export function mintedLoginEmail(email: string) {
+  return MINTED_LOGIN_EMAIL.test(email.trim().toLowerCase());
+}
+
+export function mintPortalLoginEmail() {
+  return `portal-${randomUUID()}@demo.condola.local`;
+}
+
 /**
  * Login email for a 租客 contact that has no portal user yet.
  * Null means mint `portal-<uuid>@demo.condola.local` and do not use the contact email.

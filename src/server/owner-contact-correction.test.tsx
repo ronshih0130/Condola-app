@@ -36,7 +36,7 @@ async function recordingEdit(options: { joined?: boolean; foreign?: boolean; mis
     queries.push(sql);
     if (sql.includes("set_config('app.change_reason'")) reasons.push(params[0]);
     if (sql.includes("mgt172_contact_joined")) return { rows: [{ joined: options.joined ?? false }] };
-    if (/FROM invitations.*FOR UPDATE/.test(sql)) return { rows: options.missing ? [] : [{ id: inviteId }] };
+    if (/FROM invitations.*FOR UPDATE/.test(sql)) return { rows: options.missing ? [] : [{ id: inviteId, kind: "owner" }] };
     if (/FROM contacts.*FOR NO KEY UPDATE/.test(sql) || /FROM contacts.*AND is_owner/.test(sql)) {
       return { rows: options.foreign ? [] : [{ id: ownerId, email: "before@example.test", phone: null }] };
     }
@@ -149,7 +149,7 @@ test("MGT-160-AC10 a directory save of a shared contact retires only the owner l
     if (sql.includes("b015_edit_contact")) persisted = intent.email;
     if (sql.includes("FROM contacts")) return { rows: [{ email: persisted, phone: null, user_id: null }] };
     if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked: true }] };
-    if (sql.includes("FROM invitations")) return { rows: [{ id: randomUUID() }] };
+    if (sql.includes("FROM invitations")) return { rows: [{ id: randomUUID(), kind: "owner" }] };
     if (sql.includes("mgt172_contact_joined")) return { rows: [{ joined: false }] };
     if (sql.includes("UPDATE invitations")) {
       assert.match(sql, /kind\s*=\s*'owner'/);

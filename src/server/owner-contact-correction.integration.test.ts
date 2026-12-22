@@ -12,7 +12,7 @@ import { inviteJoinViewOn, lineTransaction } from "./line/login-link";
 import { LineError } from "./line/login-token";
 import { lineInviteEntry } from "./line/tenant-entry";
 import { updateOwner } from "./portfolio";
-import { hashInviteToken, lockPortalContact, newInviteToken } from "./portal-invite";
+import { hashInviteToken, issuePortalInvite, lockPortalContact, newInviteToken } from "./portal-invite";
 import { portalResendControl } from "./portal-resend";
 import { ownerEditor } from "./queries";
 import { ownerInviteState } from "./owner-invite-state";
@@ -192,16 +192,43 @@ test("MGT-160-AC10 shared directory contact is all-or-nothing under contention a
   });
 });
 
-test("MGT-160-AC10 leave expired invitations and the other role's invitation alone", async () => {
+// Spec-Change: 07-brand/brand-3.0-1113/stories.md — MGT-177-AC9 covers a tenant correction through the shared owner edit.
+test("MGT-160-AC10 / MGT-177-AC9 keep expired links and withdraw a shared contact's live tenant link", async () => {
   const expired = await fixture("owner"), elsewhere = await fixture("tenant");
   await query("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", [expired.id]);
   await query("UPDATE contacts SET is_owner=true WHERE id=$1", [elsewhere.contact]);
   for (const f of [expired, elsewhere]) {
-    assert.equal((await ownerInviteState(staff, f.contact))?.open, false);
+    assert.equal((await ownerInviteState(staff, f.contact))?.open, f === elsewhere);
     await updateOwner(staff, f.contact, edit(address()));
-    assert.equal((await state(f)).status, "pending");
+    assert.equal((await state(f)).status, f === elsewhere ? "revoked" : "pending");
     assert.equal((await ownerInviteState(staff, f.contact))?.withdrawn, false);
   }
+});
+
+test("MGT-177-AC9 owner correction updates a shared tenant login and leaves a notice without directory editing",async()=>{
+  const before=`${randomUUID()}@example.com`, after=`${randomUUID()}@example.com`, contact=randomUUID();
+  const user=(await query("SELECT app.provision_portal_user($1,'Fixture',NULL) AS id",[before])).rows[0].id;
+  const lease=(await query("SELECT lease_id FROM lease_parties WHERE org_id=$1 AND role='primary' LIMIT 1",[ORG_ID])).rows[0].lease_id;
+  await query(`INSERT INTO contacts(id,org_id,is_owner,is_tenant,display_name,email,user_id)
+    VALUES($1,$2,true,true,'Fixture',$3,$4)`,[contact,ORG_ID,before,user]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')",[ORG_ID,lease,contact]);
+  const invite=await issuePortalInvite(staff,{kind:"tenant",contactId:contact,pageId:lease,leaseId:lease},"https://example.com");
+  assert.ok(!invite.activated);
+  const id=(await query("SELECT id FROM invitations WHERE contact_id=$1 AND status='pending'",[contact])).rows[0].id;
+  const f:Fixture={contact,lease,id,email:before,token:invite.token,kind:"tenant"};
+  await assert.rejects(updateOwner(staff,f.contact,edit(after,"",[randomUUID()])));
+  assert.equal((await state(f)).status,"pending");
+  assert.ok((await query("SELECT 1 FROM auth.users u JOIN profiles p USING(id) WHERE u.id=$1 AND u.email=$2 AND p.email=$2",
+    [user,before])).rowCount);
+  assert.deepEqual(await updateOwner(staff,f.contact,edit(after)),{withdrawn:true,tenant:true});
+  assert.ok((await query(`SELECT 1 FROM auth.users u JOIN profiles p USING(id) JOIN contacts c ON c.user_id=u.id
+    JOIN invitations i ON i.contact_id=c.id WHERE u.id=$1 AND u.email=$2 AND p.email=$2 AND c.email=$2
+      AND i.id=$3 AND i.status='revoked'`,[user,after,f.id])).rowCount);
+  const view=await directoryContactEditView(staff,f.contact,"v3");
+  assert.ok(view.state==="notice" && view.withdrawn && view.inviteHref===`/m/leases/${f.lease}`);
+  const next=await issue(f,false);
+  assert.ok(!next.activated && next.email===after && (await web({...f,token:next.token})).ok);
+  assert.equal((await state(f)).user_id,user);
 });
 
 for (const mode of ["web", "LINE"] as const) for (const first of ["join", "correction"] as const) {

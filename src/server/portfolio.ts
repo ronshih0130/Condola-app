@@ -3,8 +3,8 @@ import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-cus
 import { typedAddressDisplay } from "@/property-address";
 import { maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
-import { normalizeOwnerPhone, ownerContactReplaced } from "../lib/owner-contact";
-import { lockOwnerInviteOn, withdrawOwnerInviteOn } from "./portal-invite";
+import { normalizeContactPhone, contactEmailChanged, contactReplaced } from "../lib/owner-contact";
+import { correctWizardLoginOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
 import { toMinor } from "./money";
 import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
@@ -317,7 +317,7 @@ function cleanEmail(email: string) {
 
 function cleanPhone(phone: string) {
   if (!phone.trim()) return null;
-  const value = normalizeOwnerPhone(phone);
+  const value = normalizeContactPhone(phone);
   if (!value) throw new FlowError("errors.phone");
   return value;
 }
@@ -447,10 +447,10 @@ export async function updateOwner(
     if (!await maybe(client, `SELECT id FROM contacts WHERE id=$1 AND org_id=$2 AND is_owner
       AND archived_at IS NULL AND app.has_role(org_id,'{admin,manager}')`, [ownerId, session.orgId]))
       throw new FlowError("errors.notFound");
-    const pending = await lockOwnerInviteOn(client, session.orgId, ownerId);
-    const owner = await maybe<{ id: string; email: string | null; phone: string | null }>(
+    const pending = await lockContactInvitesOn(client, session.orgId, ownerId);
+    const owner = await maybe<{ id: string; user_id: string | null; email: string | null; phone: string | null }>(
       client,
-      `SELECT id::text, email::text, phone_e164 AS phone FROM contacts
+      `SELECT id::text, user_id::text, email::text, phone_e164 AS phone FROM contacts
         WHERE id = $1 AND org_id = $2 AND is_owner AND archived_at IS NULL
           AND app.has_role(org_id,'{admin,manager}') FOR NO KEY UPDATE`,
       [ownerId, session.orgId],
@@ -465,9 +465,9 @@ export async function updateOwner(
       [session.orgId, email, ownerId],
     );
     if (taken) throw new FlowError("errors.emailTaken");
-    const changed = ownerContactReplaced("phone", owner.phone, phone) || ownerContactReplaced("email", owner.email, email);
-    const withdrawn = pending && changed
-      ? await withdrawOwnerInviteOn(client, session.orgId, owner.id, pending.id, "authenticated", session.role === "admin")
+    const changed = contactReplaced("phone", owner.phone, phone) || contactReplaced("email", owner.email, email);
+    const withdrawn = changed
+      ? await withdrawContactInvitesOn(client, session.orgId, owner.id, pending, "authenticated", session.role === "admin")
       : false;
     const saved = await client.query(
       `UPDATE contacts
@@ -476,8 +476,10 @@ export async function updateOwner(
       [owner.id, session.orgId, input.name.trim(), email, phone],
     );
     if (saved.rowCount !== 1) throw new FlowError("errors.notFound");
+    if (owner.user_id && contactEmailChanged(owner.email, email))
+      await correctWizardLoginOn(client, session.orgId, owner.id, owner.user_id, email, session.environment, "authenticated");
     await syncOwnerProperties(client, session.orgId, owner.id, input.propertyIds);
-    return { withdrawn };
+    return { withdrawn, ...(withdrawn && pending.some(i => i.kind === "tenant") ? { tenant: true } : {}) };
   }), requireOrgScope(session));
 }
 

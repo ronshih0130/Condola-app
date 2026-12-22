@@ -199,7 +199,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
         ? await maybe<{ id: string }>(
             client,
             `SELECT id::text FROM contacts
-              WHERE org_id = $1 AND is_vendor AND archived_at IS NULL AND display_name = $2
+              WHERE org_id = $1 AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name = $2
               ORDER BY created_at
               LIMIT 1`,
             [session.orgId, vendorName],

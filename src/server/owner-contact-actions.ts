@@ -11,7 +11,7 @@ import { getSession } from "./session";
 
 const text = (value: FormDataEntryValue | null) => String(value ?? "");
 
-/** MGT-160-AC10. A correction that withdraws the invitation returns to the owner's page, which says so. */
+/** MGT-160-AC10 / MGT-177-AC9. Return to the page for the withdrawn invitation. */
 export async function actionCorrectOwner(formData: FormData) {
   await requireCurrentConsent();
   const ownerId = text(formData.get("ownerId")), back = `/m/owners/${encodeURIComponent(ownerId)}`;
@@ -21,13 +21,13 @@ export async function actionCorrectOwner(formData: FormData) {
   let next: string;
   try {
     const session = await guardEffectiveSession(current, "props.edit");
-    const { withdrawn } = await updateOwner(session, ownerId, {
+    const { withdrawn, tenant } = await updateOwner(session, ownerId, {
       name: text(formData.get("name")),
       email: text(formData.get("email")),
       phone: phone.trim() ? normalizePhone(phone, text(formData.get("phoneCountry")) || "+886") ?? phone : "",
       propertyIds: formData.getAll("propertyId").map(String),
     });
-    next = withdrawn ? back : "/m/owners";
+    next = tenant ? `/m/tenants/${encodeURIComponent(ownerId)}` : withdrawn ? back : "/m/owners";
   } catch (error) {
     const key = error instanceof FlowError ? error.key : "errors.generic";
     if (key === "errors.generic") logServerError("owner update", error);
