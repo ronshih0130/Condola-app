@@ -1422,7 +1422,7 @@ test("MGT-185a AC12 private hold functions are pinned, revoked and checked in th
   for (const suffix of signatures) {
     const signature = "app.mgt185a_" + suffix;
     assert.ok(sql.includes(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC, anon, authenticated, service_role;`));
-    assert.ok(read("scripts/check-function-privileges.sh").includes(signature));
+    assert.ok(read("src/server/mgt185a.integration.test.ts").includes(`"mgt185a_${suffix}"`));
   }
   assert.doesNotMatch(sql, /\bGRANT\b/i);
 });
