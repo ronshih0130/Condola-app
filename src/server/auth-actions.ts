@@ -742,6 +742,7 @@ export async function actionAddExpense(formData: FormData) {
       description: text(formData.get("description")),
       amountText: text(formData.get("amount")),
       receiptName: text(formData.get("receipt")),
+      requestId: text(formData.get("requestId")),
     });
     redirect("/m/statements?saved=1");
   } catch (error) {
@@ -753,7 +754,7 @@ export async function actionCreateExpense(formData: FormData) {
   await requireCurrentConsent();
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    const created = await createExpense(session, expenseFields(formData));
+    const created = await createExpense(session, { ...expenseFields(formData), requestId: text(formData.get("requestId")) });
     redirect(`/m/expenses/${created.expenseId}?saved=1`);
   } catch (error) {
     bounce("/m/expenses/new", error);

@@ -186,6 +186,9 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       expenseId: existingExpense,
       canPost: can(session, "exp.add"),
     });
+    const bearer = input.costBearer || "undecided";
+    // Someone must pay it before it becomes an expense. Otherwise it would reach no report and no bill.
+    if (link === "create" && bearer === "undecided") throw new FlowError("errors.expensePayer");
 
     // MGT-116 / MGT-150: v3 assignment belongs to dispatch. Only v2 assigns by display name.
     const brandV3 = await brandV3ReadForOrg(ticket.org_id, undefined, orgId =>
@@ -246,7 +249,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
         estimated,
         finalCost,
         currency,
-        input.costBearer || "undecided",
+        bearer,
         scheduledOn,
         completedOn,
       ],
@@ -311,7 +314,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
         currency || ticket.property_currency,
         finalCost,
         day,
-        input.costBearer || "owner",
+        bearer,
         REPAIR_EXPENSE_STATUS,
         session.userId,
       ],
