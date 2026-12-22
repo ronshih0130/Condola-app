@@ -191,8 +191,9 @@ jobs:
         timeout-minutes: 15
 
       # Mounted (Playwright) unit tests need a browser; hosted images have no Playwright Chromium.
+      # Only machines 1 and 2 run such tests. The download of its system fonts sometimes takes 3 to 5 minutes.
       - name: Install Playwright Chromium on Ubuntu
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && matrix.shard <= 2
         timeout-minutes: 10
         run: npx playwright install --with-deps chromium
 
@@ -339,7 +340,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
           fi
-          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --other-seconds 590,370,110,110,110,110 --run
+          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --other-seconds 580,390,95,95,95,95 --run
 
       - run: npm run cf:build
         if: matrix.shard == 2
