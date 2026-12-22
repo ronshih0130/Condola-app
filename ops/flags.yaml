@@ -369,6 +369,15 @@ flags:
     org_override: "organizations.feature_flags.owner_net_ledger must be boolean true"
     activation: "local synthetic validation only; no hosted activation or network delivery"
 
+  statement_money_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.statement_money_check requires boolean true enabled and a valid allowed_org_ids array containing the selected organization"
+    org_override: "organizations.feature_flags.statement_money_check must be boolean true"
+    activation: "MGT-182a close blocking only. Missing or malformed means warnings only. No hosted activation."
+
   monthly_report_delivery:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"

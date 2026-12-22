@@ -39,7 +39,7 @@ test("MGT-27: issue and correction write detail inside the admitted offset opera
   const zero = BigInt(0);
   const calc = { orgId: "org", ownerContactId: "o", currency: "USD", start: "2095-11-01", end: "2095-11-30",
     fingerprint: "f", calculationPolicy: "calc-s3-v1", closing: "0", fee: zero, feeOffset: { assessed: zero, applied: zero },
-    propertyAmounts: [], expenses: [], payments: [], transfers: [], netInput: { opening: zero, companyRent: zero,
+    properties: [], rule: null, propertyAmounts: [], expenses: [], payments: [], transfers: [], netInput: { opening: zero, companyRent: zero,
       directRent: zero, otherIncome: zero, managementFee: zero, expenses: zero, payouts: zero, prepayDraws: zero },
   } as unknown as StatementCalculation;
   const detail = buildStatementDetail("s", calc);
@@ -93,7 +93,7 @@ test("MGT-25 / MGT-60: exact allocation, direct, deposit, payout and receipt evi
   const n = BigInt, rent = n("9007199254740993"), zero = n(0);
   const payment = (collector: string, amount: bigint) => ({
     id: collector, property_id: "p", collector, is_deposit: false, allocations: [{
-      id: "a", invoice_id: "i", attributed: { rent: amount, utility: n(10), other: n(2), deposit: n(5) },
+      id: "a-" + collector, invoice_id: "i", lines: [], prior_minor: "0", amount_minor: String(amount + n(17)), attributed: { rent: amount, utility: n(10), other: n(2), deposit: n(5) },
     }],
   });
   const calc = {
@@ -102,6 +102,7 @@ test("MGT-25 / MGT-60: exact allocation, direct, deposit, payout and receipt evi
     netInput: { opening: n(2), companyRent: rent, directRent: n(50), otherIncome: n(12),
       managementFee: n(5), expenses: n(3), payouts: n(-10), prepayDraws: zero },
     closing: String(rent + n(16)), fee: n(5), rule: { name: "Fee" },
+    properties: [{ property_id: "p", effective_from: "2095-11-01", effective_to: null }],
     propertyAmounts: [{ name: "P", propertyId: "p", rent, utility: n(10), other: n(2) }],
     payments: [payment("company", rent), payment("owner_direct", n(50)),
       { id: "deposit", property_id: "p", is_deposit: true, amount_minor: "120", allocations: [

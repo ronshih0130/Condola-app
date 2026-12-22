@@ -13,20 +13,30 @@ type Line = {
   receipt_file_id?: string | null;
 };
 
-export function statementMoneyInputs(calc: Pick<StatementCalculation, "start" | "end" | "properties" | "payments" | "expenses">) {
-  // MGT-182-AC9. The private detail is append-only. Preserve source values
-  // even for unapplied expenses and payments without any allocation. The
-  // public snapshot, preview fingerprint and all amounts stay unchanged.
-  // The legacy calculator can also read future properties. Do not let
-  // pre-ownership money block a close or make a new version look stale.
+// MGT-182-AC9. Mirror the set-based projection in statement-money.ts.
+// Only the electricity credit classifier uses description in attribution.
+// Keep decimals as strings and ignore xmin, labels and attachments.
+export function statementMoneyInputs(calc: Pick<StatementCalculation,
+  "start" | "end" | "properties" | "payments" | "expenses" | "transfers" | "rule">) {
   const held = new Set(calc.properties.filter(p => p.effective_from <= calc.end
     && (!p.effective_to || p.effective_to > calc.start)).map(p => p.property_id));
+  const payments = calc.payments.filter(p => held.has(p.property_id));
+  const rule = calc.rule;
   return {
-    payments: Object.fromEntries(calc.payments.filter(p => held.has(p.property_id)).map(p => [p.id,
+    payments: Object.fromEntries(payments.map(p => [p.id,
       [p.property_id, p.paid_on, p.amount_minor, p.is_deposit, p.collector]])),
+    allocations: Object.fromEntries(payments.flatMap(p => p.allocations.map(a => [a.id,
+      [p.id, a.invoice_id, a.amount_minor, p.is_deposit ? null : a.prior_minor,
+        p.is_deposit ? [] : a.lines.map(l => [l.charge_type, l.amount_minor,
+          l.charge_type === "credit" && l.description.startsWith("沖銷電費")])]]))),
     expenses: Object.fromEntries(calc.expenses.filter(e => held.has(e.property_id)).map(e => [e.id,
-      [e.property_id, e.incurred_on, e.amount_minor, e.status, e.category, e.description,
-        e.receipt_file_id, e.ticket_id, e.utility_run_id]])),
+      [e.property_id, e.incurred_on, e.amount_minor, e.category === "utility", e.utility_run_id]])),
+    transfers: calc.transfers.map(t => [t.transaction_id, t.amount]),
+    fee: rule && rule.kind !== "per_usage" ? [
+      rule.kind, rule.hybrid_mode, rule.kind === "fixed" ? null : rule.percent_bp,
+      rule.kind === "percent" || rule.hybrid_mode === "percent_with_minimum" ? null : rule.fixed_amount_minor,
+      rule.hybrid_mode === "percent_with_minimum" ? rule.minimum_minor : null,
+    ] : null,
   };
 }
 

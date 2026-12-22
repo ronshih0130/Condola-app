@@ -7,6 +7,8 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Illustration } from "../components/v3/illustrations";
+import { StatementIssues } from "../components/v3/m/statement-issues";
+import { monthCloseCopy } from "../i18n/lanes/brand-v3-close";
 import { StatementChangedChip } from "../components/statement-changed-chip";
 import ts from "typescript";
 import postcss from "postcss";
@@ -773,6 +775,8 @@ test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale an
 const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", period_start: row.period_start,
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
 const listMocks = {
+  "@/components/v3/m/statement-issues": { StatementIssues },
+  "@/i18n/lanes/brand-v3-close": { monthCloseCopy },
   "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
   "@/components/statement-changed-chip": { StatementChangedChip },
   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
@@ -1033,4 +1037,18 @@ test("J7 self-test #7: preview prices use bill currency and service periods end 
   assert.match(en, /Unit amount: \$8,000\.00/);
   assert.match(en, /Service period: 2026-12-01 – 2026-12-31/);
   assert.match(await renderPreview(input, "zh-TW", "0", payments, false), /800000\.000000/);
+});
+
+test("MGT-182-AC8 reports survive a check failure, retry keeps month and history survives owner exit", async () => {
+  const roster = [{ ...row, generated: true }];
+  const failed = await renderManagerRoster(Object.assign([...roster], { checkFailed: true }), "en", false, true);
+  assert.match(failed, /NT\$15,000/);
+  assert.ok(failed.includes(monthCloseCopy("en").readFailed.replace("'", "&#x27;")));
+  assert.match(failed, /href="\/m\/statements\?month=2026-10"/);
+  const withHistory = Object.assign(roster, { historical: [{ name: "Synthetic former owner", owner: "former", id: "old",
+    month: "2025-02", currency: "TWD", kind: "changed", action: "correct", blocking: false }] });
+  const viewer = await renderManagerRoster(withHistory,"en",false,true);
+  assert.match(viewer,/Synthetic former owner · 2025-02 · TWD/);
+  assert.doesNotMatch(viewer,/#correct|Correct the statement/);
+  assert.match(await renderManagerRoster(withHistory,"en",true,true), /href="\/m\/statements\/old#correct"/);
 });

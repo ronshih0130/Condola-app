@@ -156,6 +156,7 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
     if (sql.includes("month_closes")) return { rows: [{ closedAt: null }] };
     if (sql === BANK_ADMISSION_SQL_FOR_TEST) return { rows: [{ valid_session: true, valid_scope: true, enabled: flag("bank_matching") }] };
     if (sql.includes("current_user='authenticated'")) return { rowCount: 1 };
+    if (sql.includes("SELECT value FROM public.platform_settings")) return { rows: [] };
     if (sql.includes("app.owner_statement_details")) {
       reads.push("statements");
       const ledger = flag("owner_net_ledger"), delivery = flag("monthly_report_delivery");

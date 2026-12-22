@@ -1,3 +1,4 @@
+import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { ownerTransferView } from "@/server/owner-transfers";
@@ -123,6 +124,11 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
         <div className="hd">
           <h3>{t("i_statement_list")}</h3>
         </div>
+        {roster.checkFailed && <p role="alert">
+          {monthCloseCopy(session.locale).readFailed}{" "}
+          <a className="btn" href={`/m/statements?month=${month}`}>{brandV3OwnerStateCopy(session.locale).retry}</a>
+        </p>}
+        <StatementIssues issues={roster.historical} month={month} canGenerate={canGenerate} locale={session.locale} />
         {roster.length === 0 ? (
           <ManagementEmptyState session={session} page="STMT" />
         ) : (
@@ -141,7 +147,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             <tbody>
               {roster.map((row) => {
                 const period = row.period_start.slice(0, 7);
-                const issues = <StatementIssues issues={row.reportIssues} month={month} canGenerate={canGenerate} />;
+                const issues = <StatementIssues issues={row.reportIssues} month={month} canGenerate={canGenerate} locale={session.locale} />;
                 if (row.unavailable) return (
                   <tr key={row.id}>
                     <Cell>

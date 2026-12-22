@@ -919,12 +919,15 @@ export type RosterRow = { reportIssues?: ReportIssue[] } & (import("./statement-
   generated: boolean;
 });
 
-export async function statementRoster(session: Session, month: string, checkMoney = false): Promise<RosterRow[]> {
+// The preview consumes the existing array. List-only diagnostics also
+// survive an empty roster (all historical owners may have left).
+type StatementRoster = RosterRow[] & { historical?: ReportIssue[]; checkFailed?: boolean };
+
+export async function statementRoster(session: Session, month: string, checkMoney = false): Promise<StatementRoster> {
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     if (session.kind !== "staff" || !can(session, "stmt.view")) throw new FlowError("errors.forbidden");
-    if (checkMoney) await client.query("SET LOCAL statement_timeout = '2s'");
     const issued = (await resolveStatements(client, session, "roster", null, month))
       .map(row => row.unavailable ? row : { ...row, fee_rule: row.feeRule, generated: true });
     const pending = await many<RosterRow>(
@@ -960,16 +963,32 @@ export async function statementRoster(session: Session, month: string, checkMone
     );
     const roster: RosterRow[] = [...issued, ...pending];
     if (!checkMoney) return roster;
-    const { issues } = await statementMoneyOn(client, session, month);
+    await client.query("SAVEPOINT roster_money");
+    let issues: ReportIssue[];
+    try {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      ({ issues } = await statementMoneyOn(client, session, month));
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT roster_money");
+      if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
+      return Object.assign(roster, { checkFailed: true });
+    } finally {
+      await client.query("RELEASE SAVEPOINT roster_money");
+    }
     const byOwner = new Map<string, ReportIssue[]>();
     for (const issue of issues) {
-      if (issue.kind === "prepare" || issue.kind === "deliver") continue;
+      if ((issue.kind === "prepare" && !issue.reason) || issue.kind === "deliver") continue;
       const key = issue.owner + issue.currency;
       const group = byOwner.get(key) ?? [];
       group.push(issue);
       byOwner.set(key, group);
     }
-    return roster.map(row => ({ ...row, reportIssues: byOwner.get(row.owner_id + row.currency) }));
+    for (const row of roster) {
+      const key = row.owner_id + row.currency;
+      row.reportIssues = byOwner.get(key);
+      byOwner.delete(key);
+    }
+    return Object.assign(roster, { historical: [...byOwner.values()].flat() });
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 

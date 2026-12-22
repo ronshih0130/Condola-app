@@ -9,11 +9,12 @@ import { statementMoneyInputs } from "./statement-version-detail";
 import { statementIssueCopy } from "../i18n/lanes/brand-v3-close";
 import { StatementIssues } from "../components/v3/m/statement-issues";
 
+// Spec-Change: docs/design/r1-close.md (MGT-182a review, AC6–9).
 const checks: CloseChecks = {
-  bank: 0, statements: "off", changed: 0, expenses: 0, totals: [], closedAt: null,
+  canGenerate: true, bank: 0, statements: "off", changed: 0, expenses: 0, totals: [], closedAt: null,
   reportIssues: [
-    { owner: "owner", name: "Synthetic", currency: "TWD", month: "2024-12", kind: "gap", action: "generate", id: null },
-    { owner: "owner", name: "Synthetic", currency: "TWD", month: "2025-02", kind: "changed", action: "correct", id: "report" },
+    { blocking: true, owner: "owner", name: "Synthetic", currency: "TWD", month: "2024-12", kind: "gap", action: "generate", id: null },
+    { blocking: true, owner: "owner", name: "Synthetic", currency: "TWD", month: "2025-02", kind: "changed", action: "correct", id: "report" },
   ],
 };
 function render(input: CloseChecks) {
@@ -31,7 +32,7 @@ test("MGT-182-AC6/9 delivery off still blocks skipped money and stale reports, w
   assert.match(page, /前往 2024 年 12 月/);
   assert.ok(page.includes("/m/statements/preview?owner=owner&amp;month=2024-12"));
   assert.match(page, /2025-02/);
-  assert.match(page, /繳款或支出已變動，請更正報表。/);
+  assert.match(page, /報表金額資料已變動，請更正報表。/);
   assert.match(page, /href="\/m\/statements\/report#correct"[^>]*>去更正/);
   assert.doesNotMatch(page, /未啟用|屋主報表都已完成/);
   assert.match(page, /data-testid="close-month-submit"[^>]*disabled/);
@@ -39,7 +40,7 @@ test("MGT-182-AC6/9 delivery off still blocks skipped money and stale reports, w
 
 test("MGT-182-AC7/8 no dead end can lock the close", () => {
   const warnings: CloseChecks = { ...checks, statements: 0,
-    reportIssues: checks.reportIssues!.map(row => ({ ...row, action: null, reason: "currency" })) };
+    reportIssues: checks.reportIssues!.map(row => ({ ...row, blocking: false, action: null, reason: "currency" })) };
   assert.equal(closeStatus(warnings).enabled, true);
   const page = render(warnings);
   assert.match(page, /物件幣別不同，目前無法產生報表。/);
@@ -49,10 +50,10 @@ test("MGT-182-AC7/8 no dead end can lock the close", () => {
 
 const row: Parameters<typeof reportIssues>[0]["rows"][number] = {
   owner: "owner", name: "Synthetic", currency: "TWD", id: "report", month: "2025-02",
-  unsupported: false, gap: false, active: true, mixed: false, eligible: true, partial: false, issued: true, readable: true,
+  current: true, mandated: false, outside: false, unsupported: false, gap: false, active: true, mixed: false, eligible: true, partial: false, issued: true, readable: true,
   corrected: false, priorReadable: true, changed: true, opening: false, delivered: false,
 };
-const result = { admitted: true, complete: true, writer: true, delivery: true, ledger: true, rows: [row] };
+const result = { blocking: true, admitted: true, complete: true, writer: true, delivery: true, ledger: true, rows: [row] };
 const assess = (changes: Partial<typeof row>) => reportIssues({ ...result, rows: [{ ...row, ...changes }] }).issues[0];
 
 test("MGT-182-AC6/9 both flags and all four combinations, no fabricated off on read failure", () => {
@@ -66,9 +67,11 @@ test("MGT-182-AC6/9 both flags and all four combinations, no fabricated off on r
     assert.equal(reportIssues({ ...flags, rows: [{ ...row, changed: false }] }).issues[0]?.action,
       ledger && delivery ? "deliver" : undefined);
   }
-  for (const problem of [{ ledger: null }, { delivery: null }, { complete: false }]) {
-    assert.throws(() => reportIssues({ ...result, ...problem }), { key: "errors.monthCloseRetry" });
+  for (const value of [null, "true", 1, {}]) {
+    assert.equal(reportIssues({ ...result, ledger: value }).issues[0].action,null);
+    assert.equal(reportIssues({ ...result, delivery: value }).delivery,false);
   }
+  assert.throws(() => reportIssues({ ...result, complete: false }), { key: "errors.monthCloseRetry" });
   assert.throws(() => reportIssues({ ...result, admitted: false }), { key: "errors.forbidden" });
 });
 
@@ -93,7 +96,7 @@ test("MGT-182-AC6/8/9 list uses the approved copy and hides writer actions for v
     month: row.month, issues: [assess({}), assess({ readable: false })], canGenerate,
   }));
   assert.match(page(true), /#correct/);
-  assert.match(page(false), /繳款或支出已變動，請更正報表。/);
+  assert.match(page(false), /報表金額資料已變動。/);
   assert.doesNotMatch(page(false), /href=|去更正/);
 });
 
@@ -107,7 +110,7 @@ test("MGT-182-AC9 private facts preserve unallocated, unapplied and direct money
   const zero = BigInt(0);
   const input = statementMoneyInputs({
     start: "2025-04-01", end: "2025-04-30",
-    properties: [property, { ...property, property_id: "later", effective_from: "2025-05-01" }],
+    transfers: [], rule: null, properties: [property, { ...property, property_id: "later", effective_from: "2025-05-01" }],
     payments: [payment, { ...payment, id: "excluded", property_id: "later" }],
     expenses: [{ id: "advance", property_id: "held", incurred_on: "2025-04-22", amount_minor: "10",
       status: "posted", category: "repair", description: null, receipt_file_id: null, ticket_id: null,
@@ -116,6 +119,114 @@ test("MGT-182-AC9 private facts preserve unallocated, unapplied and direct money
   });
   assert.deepEqual(input, {
     payments: { receipt: ["held","2025-04-30",amount,false,"owner_direct"] },
-    expenses: { advance: ["held","2025-04-22","10","posted","repair",null,null,null,null] },
+    allocations: {}, transfers: [], fee: null, expenses: { advance: ["held","2025-04-22","10",false,null] },
   });
+});
+
+test("MGT-182-AC6/9 only strict opt-in blocks, warnings keep repair links", () => {
+  for (const enabled of [undefined, false, "true", null, true]) {
+    const flags = { ...result, delivery: false, blocking: enabled };
+    const issues = reportIssues(flags).issues;
+    assert.equal(issues[0].blocking, enabled === true);
+    assert.equal(issues[0].action, "correct");
+    assert.equal(closeStatus({ ...checks, reportIssues: issues }).enabled, enabled !== true);
+  }
+});
+
+test("MGT-182-AC6/8 classify first, retain warnings and the earliest repairable gap and opening", () => {
+  const missing = { ...row, current: false, issued: false, id: null, changed: false, gap: true };
+  const opening = { ...row, current: false, changed: false, opening: true };
+  const issues = reportIssues({ ...result, blocking: true, rows: [
+    { ...missing, month: "2024-01", partial: true }, { ...missing, month: "2024-02" },
+    { ...missing, month: "2024-03" }, { ...opening, month: "2024-04", unsupported: true },
+    { ...opening, month: "2024-05" }, { ...opening, month: "2024-06" },
+    { ...row, month: "2024-07", current: false, changed: false },
+  ] }).issues;
+  assert.deepEqual(issues.map(i => [i.month,i.blocking]), [
+    ["2024-01",false], ["2024-02",true], ["2024-04",false], ["2024-05",true],
+  ]);
+});
+
+test("MGT-182-AC8/9 viewers get facts only, opening without delivery never asks to redeliver", () => {
+  const issues = reportIssues({ ...result, delivery: false, rows: [
+    { ...row, changed: false, opening: true }, { ...row, month: "2025-01" },
+    { ...row, month: "2024-12", gap: true, issued: false, id: null },
+  ] }).issues;
+  const page = (canGenerate: boolean, locale: "en" | "zh-TW") => renderToStaticMarkup(createElement(StatementIssues, {
+    month: row.month, issues, canGenerate, locale,
+  }));
+  assert.match(page(true,"en"), /opening balance.*changed/i);
+  assert.match(page(true,"en"), /report#correct/);
+  assert.doesNotMatch(page(true,"en"), /deliver|[\u4e00-\u9fff]/i);
+  assert.doesNotMatch(page(false,"zh-TW"), /請|前往|去更正|href=/);
+  assert.doesNotMatch(page(false,"en"), /correct|generate|href=/i);
+  assert.match(page(true,"zh-TW"), /期初.*已變動/);
+});
+
+test("MGT-182-AC9 descriptions, attachments, ticket and approved-to-posted changes do not change money", () => {
+  const zero = BigInt(0);
+  const source = { id: "cost", property_id: "held", incurred_on: "2025-04-12", amount_minor: "100",
+    status: "approved", category: "repair", description: null, receipt_file_id: null, ticket_id: null,
+    utility_run_id: null, version: "1", applied: zero, assessed: BigInt(100), open: BigInt(100), fromRent: zero, fromUtility: zero };
+  const input = { start: "2025-04-01", end: "2025-04-30", properties: [{ property_id: "held", ownership_id: "term",
+    effective_from: "2025-04-01", effective_to: null, name: "Synthetic", currency: "TWD", owner_version: "1", property_version: "1" }],
+    payments: [], transfers: [], rule: null, expenses: [source] };
+  const before = statementMoneyInputs(input);
+  assert.deepEqual(statementMoneyInputs({ ...input, expenses: [{ ...source, status: "posted", description: "Synthetic",
+    ticket_id: "work", receipt_file_id: "receipt", category: "cleaning" }] }), before);
+  assert.notDeepEqual(statementMoneyInputs({ ...input, expenses: [{ ...source, category: "utility" }] }), before);
+  assert.notDeepEqual(statementMoneyInputs({ ...input, transfers: [{ transaction_id: "transfer", property_id: null,
+    amount: "3000000", source_id: null, reverses_transaction_id: null, kind: "owner_payout" }] }), before);
+});
+
+test("MGT-182-AC9 fee operands and allocation chronology, including the electricity-credit exception", () => {
+  const zero = BigInt(0);
+  const rule = { id:"fee",agreement_id:"agreement",agreement_version:"1",version:"1",kind:"percent",
+    hybrid_mode:null,percent_bp:500,fixed_amount_minor:null,minimum_minor:null,name:"Synthetic" };
+  const line = { id:"l",version:"1",charge_type:"credit",amount_minor:"-100",description:"Synthetic",service_period:null,
+    quantity:"1",unit_amount_minor:"-100" };
+  const allocation = { id:"a",version:"1",payment_id:"p",paid_on:"2025-02-01",confirmed_at:null,amount_minor:"4000",
+    invoice_id:"i",invoice_version:"1",invoice_status:"paid",prior_minor:"2000",history_hash:null,lines:[line],
+    attributed:{rent:zero,utility:zero,deposit:zero,other:zero},residual:zero };
+  const payment = { id:"p",property_id:"held",property_name:"Synthetic",version:"1",status:"confirmed",paid_on:"2025-02-01",
+    amount_minor:"4000",is_deposit:false,collector:"company" as const,allocations:[allocation],unallocated:zero };
+  const data = { start:"2025-02-01",end:"2025-02-28",payments:[payment],expenses:[],transfers:[],rule,
+    properties:[{property_id:"held",ownership_id:"term",effective_from:"2025-01-01",effective_to:null,currency:"TWD",
+      name:"Synthetic",owner_version:"1",property_version:"1"}] };
+  const original = statementMoneyInputs(data);
+  assert.deepEqual(statementMoneyInputs({ ...data,rule:{ ...rule,name:"Renamed",fixed_amount_minor:"100" } }),original);
+  assert.notDeepEqual(statementMoneyInputs({ ...data,rule:{ ...rule,percent_bp:600 } }),original);
+  line.description = "Synthetic renamed";
+  assert.deepEqual(statementMoneyInputs(data),original);
+  line.description = "沖銷電費";
+  assert.notDeepEqual(statementMoneyInputs(data),original);
+  line.description = "Synthetic";
+  allocation.prior_minor = "0";
+  assert.notDeepEqual(statementMoneyInputs(data),original);
+});
+
+test("MGT-182-AC9 current delivery still applies independently of the optional historical gate", () => {
+  for (const blocking of [true,false]) {
+    const issued = { ...row, changed: false };
+    assert.equal(reportIssues({ ...result, blocking, rows:[issued] }).issues[0].blocking,true);
+    assert.deepEqual(reportIssues({ ...result, blocking, rows:[{ ...issued,current:false }] }).issues,[]);
+    const opening = reportIssues({ ...result, delivery:false, blocking, rows:[{ ...issued,opening:true }] }).issues[0];
+    assert.equal(opening.blocking,blocking);
+    assert.equal(opening.redeliver,false);
+    const warning = reportIssues({ ...result, blocking, rows:[{ ...row,delivered:true }] }).issues[0];
+    assert.equal(warning.blocking,blocking);
+  }
+});
+
+test("MGT-182-AC7/9 an issued mixed-currency row only warns, and only the existing mandated opening survives OFF", () => {
+  const opening = { ...row, opening: true, changed: false, delivered: true };
+  for (const mandated of [false,true]) {
+    const gate = { ...result, blocking:false, rows:[{ ...opening,mandated }] };
+    assert.equal(reportIssues(gate).issues[0].blocking,mandated);
+    assert.equal(reportIssues({ ...gate, delivery:false }).issues[0].blocking,false);
+  }
+  const mixed = assess({ mixed:true, changed:false });
+  assert.equal(mixed.kind,"currency");
+  assert.equal(mixed.blocking,false);
+  assert.equal(mixed.action,null);
 });

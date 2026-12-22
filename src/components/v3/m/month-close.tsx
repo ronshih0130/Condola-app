@@ -29,9 +29,11 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   const t = makeT(locale), copy = monthCloseCopy(locale), money = moneyPageCopy(locale);
   const period = locale === "en" ? month : Number(month.slice(5));
   const text = (key: keyof typeof copy, n = 0) => translate(copy, key, { month: period, n });
+  const reports = <StatementIssues issues={checks.reportIssues} month={month} canGenerate={checks.canGenerate} locale={locale} />;
   if (checks.closedAt !== null) {
     return <section className="v3-close" data-closed-at={checks.closedAt}>
-      <header><div><h1>{text("closed")}</h1><p>{text("closedHint")}</p></div></header>
+      <header><div><h1>{text("closed")}</h1><p>{text(checks.reportIssues?.length ? "warningHint" : "closedHint")}</p></div></header>
+      {reports}
     </section>;
   }
   const { passed, pending, enabled } = closeStatus(checks);
@@ -39,7 +41,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
     const value = checks[key];
     const missing = value === null || value === "retry";
-    const reports = key === "statements" && !!checks.reportIssues?.length;
+    const hasReports = key === "statements" && !!checks.reportIssues?.length;
     return <li data-check={key} data-passed={passed[key]}>
       <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8"
         strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={passed[key] ? t("i_st_resolved") : money.yours}>
@@ -49,20 +51,20 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       <div>
         <strong>{label}</strong>
         {missing ?
-          <p role="alert">{value === "retry" ? copy.readFailed : unavailable}</p> : reports ?
-            <StatementIssues issues={checks.reportIssues} month={month} canGenerate={checks.canGenerate} showView /> : value === "off" ? null : detail}
+          <p role="alert">{value === "retry" ? copy.readFailed : unavailable}</p> : hasReports ? reports : value === "off" ? null : detail}
       </div>
       {/* Design 12/21: a feature that is off keeps its row title and shows 未啟用 where the 「去…」 button sits. */}
       {key === "statements" && value === "retry" ?
         <Link className="btn" href={`/m/close?month=${month}`}>{brandV3OwnerStateCopy(locale).retry}</Link> :
-        reports ? null : value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
+        hasReports ? null : value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
         href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
     </li>;
   }
+  const warnings = !!checks.reportIssues?.length;
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text("hint")}</p>{checks.future ? <p role="note" data-testid="close-month-future">{text("future")}</p> : null}</div>
+      <div><h1>{enabled && warnings ? text("leadWarnings") : pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text(warnings ? "warningHint" : "hint")}</p>{checks.future ? <p role="note" data-testid="close-month-future">{text("future")}</p> : null}</div>
       <button type="submit" data-testid="close-month-submit" className="btn pri" disabled={!enabled}>{text("submit")}</button>
     </header>
     <ul className="card">

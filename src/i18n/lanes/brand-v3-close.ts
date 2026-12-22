@@ -2,6 +2,7 @@ import type { Locale } from "../index";
 
 const zh = {
   lead: "{month} 月月結：還有 {n} 件事尚未處理完。", leadDone: "{month} 月月結：所有項目皆已處理完。",
+  leadWarnings: "{month} 月可月結，仍有報表提醒。", warningHint: "月結後，{month} 月的金額即固定。",
   hint: "全部處理完才能月結。月結後，{month} 月的金額就固定了；要改只能更正並重新交付。",
   submit: "完成 {month} 月月結",
   bank: "銀行明細有 {n} 筆待你查看", bankDone: "銀行明細都已核對", bankNote: "有對不上的明細，月報可能不完整", review: "去對帳",
@@ -14,6 +15,7 @@ const zh = {
 
 const en: typeof zh = {
   lead: "Close {month} · {n} checks remaining", leadDone: "Close {month} · all items are done",
+  leadWarnings: "You can close {month} with statement warnings.", warningHint: "Amounts for {month} are fixed after close.",
   hint: "Complete all checks before closing. After close, changes require a corrected statement and a new delivery.",
   submit: "Close {month}",
   bank: "Bank transactions to review · {n}", bankDone: "All bank transactions are reviewed", bankNote: "Unmatched transactions can leave statements incomplete.", review: "Reconcile",
@@ -27,14 +29,26 @@ const en: typeof zh = {
 export const monthCloseCopy = (locale: Locale) => locale === "en" ? en : zh;
 
 // MGT-182-AC6/7/8/9, Round 55 strings 5, 6, 17, 20–22.
-export function statementIssueCopy(month: string, selected: string) {
+export function statementIssueCopy(month: string, selected: string, locale: Locale = "zh-TW", writer = true, redeliver = false) {
+  if (locale === "en") return {
+    gap: writer ? `The statement for ${month} is missing. Generate it first.` : `The statement for ${month} is missing.`,
+    go: `Go to ${month}`, changed: writer ? "Statement inputs changed. Correct the statement." : "Statement inputs changed.",
+    correct: en.correct, currency: "Properties have different currencies. A statement cannot be generated.",
+    unavailable: "This can't be loaded right now. Please try again.",
+    ownership: "The calculation includes money outside the ownership period.",
+    opening: !writer ? "The opening balance changed." : redeliver ? en.changed.replace("{month}",month)
+      : "The opening balance changed. Correct the statement.",
+    prepare: "Statement not prepared", make: "Prepare", deliver: "Statement not delivered", view: "View",
+  };
   const n = Number(month.slice(5));
   const period = month.slice(0, 4) === selected.slice(0, 4) ? String(n) : `${month.slice(0, 4)} 年 ${n}`;
   return {
-    gap: `${period} 月報表尚未製作，請先產生 ${period} 月的報表。`, go: `前往 ${period} 月`,
-    changed: "繳款或支出已變動，請更正報表。", correct: zh.correct,
+    gap: writer ? `${period} 月報表尚未製作，請先產生 ${period} 月的報表。` : `${period} 月報表尚未製作。`, go: `前往 ${period} 月`,
+    changed: writer ? "報表金額資料已變動，請更正報表。" : "報表金額資料已變動。", correct: zh.correct,
     currency: "物件幣別不同，目前無法產生報表。", unavailable: "目前無法載入，請再試一次。",
-    opening: zh.changed.replace("{month}", period), prepare: "尚未製作", make: zh.prepare,
+    ownership: "報表計算包含持有期間以外的款項。",
+    opening: !writer ? "期初餘額已變動。" : redeliver ? zh.changed.replace("{month}", period) : "期初餘額已變動，請更正報表。",
+    prepare: "尚未製作", make: zh.prepare,
     deliver: "1 份屋主報表尚未交付", view: "查看",
   };
 }

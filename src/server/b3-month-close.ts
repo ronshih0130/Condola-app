@@ -37,7 +37,7 @@ export function closeStatus(checks: CloseChecks) {
   const passed = {
     bank: checks.bank === "off" || checks.bank === 0,
     statements: (checks.statements === "off" || checks.statements === 0) && checks.changed === 0
-      && !checks.reportIssues?.some(issue => issue.action !== null),
+      && !checks.reportIssues?.some(issue => issue.blocking),
     expenses: checks.expenses === 0,
     totals: checks.totals !== null && checks.totals.every(reconciles),
   };
@@ -143,7 +143,7 @@ async function checksOn(client: Client, s: Session, month: string, writing = fal
       const { delivery, issues } = await statementMoneyOn(client, s, month, writing);
       checks.reportIssues = issues;
       checks.canGenerate = can(s,"stmt.generate");
-      checks.changed = issues.filter(i => i.kind === "opening" && i.action).length;
+      checks.changed = issues.filter(i => i.kind === "opening" && i.blocking).length;
       return delivery ? issues.filter(i => (i.action === "generate" && i.kind === "prepare") || i.action === "deliver").length : "off";
     });
     checks.totals = (await client.query<Total>(TOTALS, period)).rows;
@@ -232,6 +232,7 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
         WHERE key IN ('bank_matching','owner_net_ledger','monthly_report_delivery') FOR SHARE NOWAIT`);
       await client.query(PARENTS, org);
       await client.query(SOURCES, org);
+      await client.query("SELECT 1 FROM public.fee_rules WHERE org_id=$1 FOR SHARE NOWAIT", org);
       await client.query(`SELECT count(*) FROM (
         SELECT 1 FROM public.invoice_lines WHERE org_id=$1 FOR SHARE NOWAIT
       ) locked`, org);

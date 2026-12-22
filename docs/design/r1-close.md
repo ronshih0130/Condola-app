@@ -82,3 +82,47 @@ failed reads, role and organization boundaries, and the legacy path.
   details omit some inputs, so compare known source IDs and use confirmation,
   reversal and expense timestamps against the current version as a fallback.
   Transaction time can miss concurrent commits or flag unrelated edits.
+
+### MGT-182a review · AC6–9 edge cases (supersedes the gate above)
+
+* Inspect all issued calendar months through the selection, even after
+  close, and use ownership history for omissions from the first issued
+  company month. An owner who left remains visible. An archived contact
+  cannot use a missing preview but can still have an issued report corrected.
+  Show all unrepairable months and select the earliest repairable gap and
+  opening per owner and currency after checking recovery. Never hide an
+  independently changed report. A correction changes only its immediate
+  successor's opening, only if its closing amount changed.
+* The blocking switch is `statement_money_check`. Require JSON true for the
+  organization, global enabled true and a valid allowlist containing the
+  organization. Missing, malformed or failed switch reads mean warning only.
+  Keep warnings in both views. Preserve MGT-26's independent current delivery
+  and mandated opening requirements when ledger and delivery are enabled. Keep the
+  retry gate for unreadable accounting data on close. Isolate the list check
+  behind a savepoint and timeout, keeping the roster and offering retry.
+  Show instructions and action links only to authorized writers.
+* **Two currencies** (AC7 exception for this slice). Warn only, without
+  generation, conversion or merging. For eligibility use half-open ownership
+  overlap. The existing calculator includes future holdings and terms ending
+  exactly on day one. Warn separately for money on those properties, even
+  without a roster row. Payouts follow the recipient and currency directly,
+  as in the calculator. Leave the calculation and preview fingerprint alone.
+* Compare immutable private source projections by month. Include payment
+  identity, collector, deposit, allocation amount, prior non-deposit amount
+  and charge types/amounts (including the electricity-credit classifier),
+  the active fee terms, raw advances in offset order with utility eligibility
+  and run, and signed transfers and reversals. Ignore ordinary descriptions,
+  attachments, ticket references, names, row versions and posting metadata.
+  Compare the opening amount to the immediately preceding issued closing,
+  independent of version identity.
+* Older details retain transfer rows, fee terms, receipts, deposit identities
+  and, when present, assessed offsets. Project old expense arrays onto money
+  fields. Where evidence is missing use the version creation or issue time
+  against confirmation/reversal, allocation, expense and transfer timestamps.
+  A generic expense edit time cannot distinguish metadata from a financial
+  edit. Use entry, approval and void times. For a fee with no saved terms,
+  use the rule edit and agreement creation times. If issue time is missing,
+  fall back to the statement creation time.
+  Historical attribution, utility classification, removed sources and prior
+  values can be unknowable. Concurrent transactions may share or predate the
+  cutoff. No historical rewrite.

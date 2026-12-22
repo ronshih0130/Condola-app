@@ -3376,3 +3376,40 @@ test("MGT178_ACTION_RESULTS: ON saves the form's fields; field errors pass throu
   assert.deepEqual(await mgt178Action(true, async () => { throw new Error("db"); }, crashCalls).actionMgt178SaveRoom(form), { state: "failed" }, "MGT178_ACTION_RESULTS crash");
   assert.ok(crashCalls.includes("logged"), "MGT178_ACTION_RESULTS crash logged");
 });
+
+// MGT-182-AC6/9 is an optional close rule, not a new endpoint. OFF keeps
+// both existing readers and their warnings. Failures roll back only the switch.
+test("MGT-182 statement_money_check registry, malformed settings and failed lookup never enable blocking", async () => {
+  const { statementMoneyOn } = await import("./statement-money");
+  assert.match(read("ops/flags.yaml"), /\n  statement_money_check:\n(?:    .+\n)*    default: false\n/);
+  const org = "00000000-0000-4000-8000-000000000001";
+  const staff = { orgId: org, liveOrgId: org, kind: "staff", role: "admin", environment: "live" } as import("./types").Session;
+  const global = { enabled: true, allowed_org_ids: [org] };
+  for (const [value, local, enabled] of [
+    [global,true,true], [global,false,false], [global,"true",false], [null,true,false],
+    [{ ...global, enabled: "true" },true,false], [{ ...global, allowed_org_ids: [org,12] },true,false],
+    [{ ...global, allowed_org_ids: [] },true,false], ["failure",true,false],
+  ] as const) {
+    let comparisons = 0, rolledBack = false;
+    const client = { query: async (sql: string, args?: unknown[]) => {
+      if (sql.includes("current_user='authenticated'")) return { rowCount: 1 };
+      if (sql.includes("SELECT value FROM public.platform_settings")) {
+        assert.deepEqual(args,[org,"statement_money_check"]);
+        if (value === "failure") throw new Error("Synthetic lookup failure");
+        return { rows: [{ value, feature_flags: { statement_money_check: local } }] };
+      }
+      if (sql.includes("ROLLBACK TO SAVEPOINT money_switch")) rolledBack = true;
+      if (sql.includes("app.owner_statement_details")) {
+        comparisons++;
+        return { rows: [{ admitted: true, writer: true, complete: true, ledger: true, delivery: false,
+          rows: [{ owner: "Synthetic", currency: "TWD", month: "2025-02", active: true, gap: true, eligible: true, priorReadable: true }] }] };
+      }
+      assert.match(sql,/^(SAVEPOINT|SET LOCAL ROLE|ROLLBACK TO|RELEASE SAVEPOINT)/);
+      return { rows: [] };
+    } } as unknown as import("pg").Client;
+    const { issues } = await statementMoneyOn(client,staff,"2025-04");
+    assert.equal(comparisons,1);
+    assert.equal(rolledBack,value === "failure");
+    assert.deepEqual(issues.map(i => [i.kind,i.blocking]),[["gap",enabled]]);
+  }
+});
