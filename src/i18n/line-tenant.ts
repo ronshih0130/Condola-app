@@ -11,7 +11,7 @@ export function lineTenantCopy(locale: Locale) {
   again: 'One more step: tap "Join with LINE" again here.',
   unfinished: "Sign-in isn't finished yet",
   differentWindow: "LINE opened a different window, and you can't continue here.",
-  reopen: "Open your invitation link again, or scan the QR code again.",
+  reopen: "Open the original link again, or scan the QR code again.",
   // PLT-75-AC7, wording proposed by Design 2026-12-22, waiting for adoption.
   paused: "Joining with LINE is paused for now and will be back within an hour. Your invitation still works, and you can join with Email right away.",
   incomplete: "LINE sign-in did not finish. Please try again or sign in with Email.",
@@ -23,7 +23,7 @@ export function lineTenantCopy(locale: Locale) {
   again: "還差一步，請在這裡再按一次「用 LINE 加入」。",
   unfinished: "登入尚未完成",
   differentWindow: "LINE 開啟了另一個視窗，無法在這裡繼續。",
-  reopen: "請重新打開邀請連結，或再掃描一次 QR Code。",
+  reopen: "請重新打開原本的連結，或再掃描一次 QR Code。",
   paused: "目前暫時無法用 LINE 加入，最晚一小時後恢復。邀請仍然有效，你可以直接用 Email 加入。",
   incomplete: "LINE 登入沒有完成，請再試一次，或用 Email 登入。",
   openInvite: "請打開管理公司傳給你的邀請連結。找不到時，請向管理公司索取。",

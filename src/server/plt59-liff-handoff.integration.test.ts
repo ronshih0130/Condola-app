@@ -528,7 +528,8 @@ function phoneCookies(jar: Map<string, string>) { return Array.from(jar, ([key, 
 function phoneReturn(p: Awaited<ReturnType<typeof preparePhone>>, params: Record<string, string> = {}) {
  const url = new URL("/api/line/login/callback", origin);
  url.search = new URLSearchParams({ state: p.state, code: "fixture", ...params }).toString();
- return new Request(url, { headers: { cookie: phoneCookies(p.jar) } });
+ // LINE returns a person by opening this address as a page.
+ return new Request(url, { headers: { cookie: phoneCookies(p.jar), accept: "text/html" } });
 }
 for (const existing of [false, true]) test("PLT-75 AC1/2 two simultaneous first loads, either order, verified browser join " + (existing ? "with Email" : "with consent"), async () => {
  if (existing) await db.query("UPDATE contacts SET user_id=$2,email=(SELECT email FROM auth.users WHERE id=$2) WHERE id=$1", [contact, USERS.tenant]);
@@ -619,10 +620,12 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
  assert.equal(response.status, 303);
  const url = new URL(response.headers.get("location")!, origin);
  assert.equal(url.origin, origin);
- // Spec-Change: 20-build/specs/B-033.md:25 — an intact attempt returns to its own invitation.
- assert.equal(url.pathname, "/accept/line-" + p.slot);
+ // Spec-Change: 20-build/specs/B-033.md:25 — an intact attempt returns to its own invitation. PLT-75-AC7: another
+ // journey's state never opens the invitation this browser happens to hold.
+ assert.equal(url.pathname, reason === "mismatch" ? "/accept/line-return" : "/accept/line-" + p.slot);
  if (reason === "lost binding") assert.equal(url.search, "?line=again");
- if (reason !== "lost binding") assert.equal(url.search, reason === "expired" ? "" : "?line=incomplete");
+ else if (reason === "mismatch") assert.equal(url.search, "");
+ else assert.equal(url.search, reason === "expired" ? "" : "?line=incomplete");
  assert.ok(!url.href.includes(f.token));
  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
  await unbound(f.id);
@@ -743,8 +746,8 @@ test("PLT-75 AC3 another website opening the callback cannot use up the invitati
  const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => { exchanges++; return jwt(p.nonce); } });
  for (let i = 0; i < 6; i++) for (const state of ["x", randomProof(), "p75_" + randomProof()]) {
   const forged = await local.callback(phoneReturn(p, { state, ...(i % 2 ? { error: "access_denied" } : {}) }));
-  // Spec-Change: 20-build/specs/B-033.md:26 — a guessed phone state cannot open an unrelated slot.
-  assert.equal(new URL(forged.headers.get("location")!, origin).pathname, state.startsWith("p75_") ? "/accept/line-return" : "/accept/line-" + p.slot);
+  // Spec-Change: 20-build/specs/B-033.md:26 — a guessed state cannot open any invitation.
+  assert.equal(new URL(forged.headers.get("location")!, origin).pathname, "/accept/line-return");
   assert.deepEqual(forged.headers.getSetCookie(), []);
  }
  assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].attempts, 0);

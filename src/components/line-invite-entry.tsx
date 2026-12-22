@@ -136,7 +136,7 @@ export function createInviteHandoff(mint: () => Promise<string | PhoneInvite>, n
    const clearTimer = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
    const visible = () => {
     clearTimer();
-    if (reconcile !== visible || doc.visibilityState !== "visible" || pending || state.needsRefresh || mintedAt === undefined) return;
+    if (reconcile !== visible || doc.visibilityState !== "visible" || pending || state.needsRefresh || state.paused || mintedAt === undefined) return;
     if (phone && state.href && (used || expired())) { drop(); void refresh(); return; }
     // A failed background refresh becomes retryable at the deadline.
     if (expired()) { drop(); return; }
@@ -145,14 +145,16 @@ export function createInviteHandoff(mint: () => Promise<string | PhoneInvite>, n
     else timer = setTimeout(visible, Math.min(refreshAge, Math.max(0, remaining)));
    };
    reconcile = visible;
-   doc.addEventListener("visibilitychange", visible);
+   // While paused only a person coming back asks again. A refused attempt does not count towards the limit.
+   const returned = () => { if (state.paused && doc.visibilityState === "visible") void refresh(); else visible(); };
+   doc.addEventListener("visibilitychange", returned);
    const restored = () => { if (phone) visible(); };
    page?.addEventListener?.("pageshow", restored);
    if (!started) { started = true; void refresh(); }
    else { visible(); listener(state); }
    return () => {
     clearTimer();
-    doc.removeEventListener("visibilitychange", visible);
+    doc.removeEventListener("visibilitychange", returned);
     page?.removeEventListener?.("pageshow", restored);
     if (reconcile === visible) { reconcile = undefined; publish = undefined; }
    };

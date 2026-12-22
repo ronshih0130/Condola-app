@@ -460,6 +460,36 @@ test("PLT-75 AC7 only the hourly LINE limit shows the paused sentence", async ()
   } finally { g.fetch = saved.fetch; g.document = saved.document; }
 });
 
+test("PLT-75 AC7 the paused sentence stays past the old link's expiry and a returning person tries again", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const old = globalThis.document, oldFetch = globalThis.fetch;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+  const link = "https://liff.line.me/1234567890-Shared?handoff=" + "A".repeat(43);
+  let calls = 0, open = false, state: HandoffAnchorState = { href: null, failed: false };
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  try {
+    (globalThis as unknown as Record<string, unknown>).document = { cookie: "condola_line_csrf=fixture" };
+    (globalThis as unknown as Record<string, unknown>).fetch = async (path: string) => {
+      if (path.startsWith("/t/liff")) return { ok: true };
+      calls++;
+      return calls === 1 || open ? { ok: true, status: 201, json: async () => ({ handoffUrl: link }) }
+        : { ok: false, status: 429, json: async () => ({ error: "line_paused" }) };
+    };
+    const disconnect = createInviteHandoff(() => mintLineInvite({ token: TOKEN, orgId: "org-1" })).connect(doc, value => { state = value; });
+    await flush(); assert.equal(state.href, link);
+    t.mock.timers.tick(12 * 60 * 1000); await flush();
+    const paused = { href: null, failed: true, paused: true };
+    assert.deepEqual(state, paused); assert.equal(calls, 2);
+    t.mock.timers.tick(30 * 60 * 1000); await flush();
+    assert.deepEqual(state, paused); assert.equal(calls, 2, "no attempt without a person");
+    doc.dispatchEvent(new Event("visibilitychange")); await flush();
+    assert.deepEqual(state, paused); assert.equal(calls, 3);
+    open = true; doc.dispatchEvent(new Event("visibilitychange")); await flush();
+    assert.equal(state.href, link);
+    disconnect();
+  } finally { globalThis.document = old; globalThis.fetch = oldFetch; }
+});
+
 test("PLT-59 foreground refresh at 12 minutes disables the old href before mint and schedules the next refresh", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
@@ -1436,8 +1466,8 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
   const accept = page.default as typeof import("../app/accept/[token]/page").default;
   const show = async (token: string) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ line: "again" }) }));
   for (const [lang, again, title, detail, guidance] of [
-    ["zh-TW", "還差一步，請在這裡再按一次「用 LINE 加入」。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開邀請連結，或再掃描一次 QR Code。"],
-    ["en", 'One more step: tap "Join with LINE" again here.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open your invitation link again, or scan the QR code again."],
+    ["zh-TW", "還差一步，請在這裡再按一次「用 LINE 加入」。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
+    ["en", 'One more step: tap "Join with LINE" again here.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
   ]) {
     locale = lang;
     const normalize = (html: string) => html.replaceAll("&quot;", '"').replaceAll("&#x27;", "'");
