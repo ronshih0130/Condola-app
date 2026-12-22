@@ -5,13 +5,12 @@ import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import { dictionary } from "@/i18n";
 import { formatDate } from "@/server/format";
-import { taipeiToday } from "@/server/money";
 import { errorText } from "@/i18n/errors";
 import { confirmDeposit, confirmSpace, confirmSpaceFromSnapshot, depositMonthsOnHalfStep, formatMajor, nextSpaceSnapshot, twdRentIsWhole } from "@/lease-confirm";
 import { actionCreateLease, type ActionState } from "@/server/actions";
 import { actionDepositPolicy } from "@/server/deposit-rules-actions";
 import { depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
-import { leaseTermEnd, normalizePhone, overlappingLease } from "@/server/lease-rules";
+import { normalizePhone, overlappingLease, wizardLeaseTerm } from "@/server/lease-rules";
 import type { RoomOption } from "@/server/queries";
 import { activeTenantPick, filterTenants, tenantByEmail, type TenantOption } from "@/tenant-pick";
 import { useLocale, useT } from "./locale";
@@ -181,6 +180,8 @@ export function LeaseWizard({
   const [tenantError, setTenantError] = useState(false);
   const [phoneError, setPhoneError] = useState<false | "required" | "format">(false);
   const [tenantPickError, setTenantPickError] = useState(false);
+  const [startError, setStartError] = useState(false);
+  const [monthsError, setMonthsError] = useState(false);
   const [rentError, setRentError] = useState(false);
   const [depositError, setDepositError] = useState<false | "incomplete" | "step">(false);
   const [dueError, setDueError] = useState(false);
@@ -195,11 +196,9 @@ export function LeaseWizard({
   const depositCap = depositPolicy ? depositPolicyCap(depositPolicy, Number(depositMonths)) : null;
   const depositOver = depositState === "reason";
   const depositBlocked = depositState === "block" || (depositOver && depositReason.trim() === "") || (step >= 4 && (!depositPolicy || policyLoading));
-  const termEnd = leaseTermEnd(start, months);
-  // Match leaseInputFromForm defaults when the optional term fields were left blank.
-  const confirmStart = start || (step === 8 ? taipeiToday() : "");
-  const confirmEnd = leaseTermEnd(confirmStart, months);
-  const confirmMonths = Number.isFinite(Number(months)) && Number(months) > 0 ? Number(months) : 12;
+  const { startBad, monthsBad, termEnd } = wizardLeaseTerm(start, months);
+  const confirmStart = startBad ? "" : start;
+  const confirmMonths = monthsBad ? "" : months;
   const firstCopy = firstPeriodCopy(locale);
   const firstPeriod = useMemo(() => {
     if (!billingEnabled || !amountOk(rent) || !termEnd) return null;
@@ -248,14 +247,14 @@ export function LeaseWizard({
   useEffect(() => {
     let cancelled = false;
     setDepositPolicy(null);
-    if (!roomId || !start) { setPolicyLoading(false); return; }
+    if (!roomId || startBad) { setPolicyLoading(false); return; }
     setPolicyLoading(true);
     void settleDepositPolicy(() => actionDepositPolicy({ spaceId: roomId, startDate: start }))
       .then((policy) => { if (!cancelled) setDepositPolicy(policy); })
       .catch(() => { if (!cancelled) setDepositPolicy(null); })
       .finally(() => { if (!cancelled) setPolicyLoading(false); });
     return () => { cancelled = true; };
-  }, [roomId, start]);
+  }, [roomId, start, startBad]);
 
   useEffect(() => {
     if (!pending && state.error) {
@@ -339,6 +338,14 @@ export function LeaseWizard({
     setPhoneError(false);
   }
 
+  function checkTerms() {
+    const rentBad = !amountOk(rent) || !twdRentIsWhole(currency, Number(rent));
+    setStartError(startBad);
+    setMonthsError(monthsBad);
+    setRentError(rentBad);
+    return !startBad && !monthsBad && !rentBad;
+  }
+
   function goNext() {
     if (step === 2) {
       if (tenantMode === "existing") {
@@ -355,10 +362,7 @@ export function LeaseWizard({
         if (nameBad || phoneBad || duplicate) return;
       }
     }
-    if (step === 3 && (!amountOk(rent) || !twdRentIsWhole(currency, Number(rent)))) {
-      setRentError(true);
-      return;
-    }
+    if (step === 3 && !checkTerms()) return;
     if (step === 4) {
       if (!amountOk(depositMonths)) {
         setDepositError("incomplete");
@@ -397,7 +401,7 @@ export function LeaseWizard({
           <div className={signingOn ? "mgt172-step8-submit" : undefined}>
             {state.leaseHref ? (
               <div className="alert ok" data-testid="lease-created-toast" role="status" style={{ marginBottom: 12 }}>
-                {signingOn && (!state.signing || ["send_failed","unavailable"].includes(state.signing.state)) ? mgt172Copy(locale).leaseCreated : t("i_lease_created_sent")}
+                {signingOn && signingFile && state.signing?.state === "email" ? t("i_lease_created_sent") : mgt172Copy(locale).leaseCreated}
               </div>
             ) : null}
             {state.error === "errors.leaseNetwork" ? (
@@ -443,14 +447,13 @@ export function LeaseWizard({
           setStep(3);
           return;
         }
-        const rentBad = !amountOk(rent) || !twdRentIsWhole(currency, Number(rent));
+        const termsOk = checkTerms();
         const depositIncomplete = !amountOk(depositMonths);
         const depositStep = !depositIncomplete && !depositMonthsOnHalfStep(Number(depositMonths));
-        if (rentBad || depositIncomplete || depositStep) {
+        if (!termsOk || depositIncomplete || depositStep) {
           event.preventDefault();
-          setRentError(rentBad);
           setDepositError(depositStep ? "step" : depositIncomplete ? "incomplete" : false);
-          if (rentBad) setStep(3);
+          if (!termsOk) setStep(3);
           else setStep(4);
           return;
         }
@@ -647,16 +650,18 @@ export function LeaseWizard({
           <div className="grid3">
             <div className="fg">
               <label className="f">{t("s_28aabc4")}</label>
-              <input className="inp" type="date" data-testid="start-date" readOnly={locked} value={start} onChange={(event) => setStart(event.target.value)} />
+              <input className="inp" type="date" data-testid="start-date" readOnly={locked} value={start} aria-invalid={startError || undefined} aria-describedby={startError ? "start-date-error" : undefined} onChange={(event) => { setStart(event.target.value); setStartError(false); }} />
+              {startError ? <p className="hint" role="alert" id="start-date-error" data-testid="start-date-error">{t("i_lease_start_required")}</p> : null}
             </div>
             <div className="fg">
               <label className="f">{t("s_02229b6")}</label>
-              <input className="inp" data-testid="term-months" inputMode="numeric" readOnly={locked} value={months} onChange={(event) => setMonths(event.target.value)} />
+              <input className="inp" data-testid="term-months" inputMode="numeric" readOnly={locked} value={months} aria-invalid={monthsError || undefined} aria-describedby={monthsError ? "term-months-error" : undefined} onChange={(event) => { setMonths(event.target.value); setMonthsError(false); }} />
+              {monthsError ? <p className="hint" role="alert" id="term-months-error" data-testid="term-months-error">{t("i_lease_months_required")}</p> : null}
             </div>
             <div className="fg">
               <label className="f">{t("i_base_rent")}</label>
-              <input className="inp" data-testid="rent" inputMode="decimal" readOnly={locked} value={rent} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
-              {rentError ? <p className="hint" data-testid="rent-error">{t("i_step_incomplete", { field: t("i_base_rent") })}</p> : null}
+              <input className="inp" data-testid="rent" inputMode="decimal" readOnly={locked} value={rent} aria-invalid={rentError || undefined} aria-describedby={rentError ? "rent-error" : undefined} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
+              {rentError ? <p className="hint" role="alert" id="rent-error" data-testid="rent-error">{t("i_step_incomplete", { field: t("i_base_rent") })}</p> : null}
               <div className="hint">{t("s_759b7ba")}</div>
               {room ? <div className="hint">{t("i_base_hint", { amount: money(room.baseRentMinor / 100, currency, locale) })}</div> : null}
             </div>
@@ -676,7 +681,7 @@ export function LeaseWizard({
               </p>
             ) : null}
           </div>
-          {policyLoading ? <p className="hint">{t("deposit_policy_checking")}</p> : !depositPolicy ? <p className="alert bad" role="alert">{leasesCopy(locale).failed}</p> : null}
+          {policyLoading ? <p className="hint">{t("deposit_policy_checking")}</p> : !startBad && !depositPolicy ? <p className="alert bad" role="alert">{leasesCopy(locale).failed}</p> : null}
           {depositPolicy?.regionalEnabled && depositPolicy.maxMonths === null ? <p className="hint">{t("deposit_policy_missing")}</p> : null}
           {depositState === "warn" || depositState === "block" ? <p className="alert warn">{t(depositState === "warn" ? "deposit_policy_warn" : "deposit_policy_block", { cap: depositCap ?? 0 })}</p> : null}
           {depositOver ? (
@@ -775,7 +780,7 @@ export function LeaseWizard({
                 <td data-testid="lease-confirm-tenant">{tenant}</td>
               </tr>
               <tr><td>{t("s_28aabc4")}</td><td>{signingOn ? confirmStart : formatDate(confirmStart, locale, "gregorian", dictionary(locale))}</td></tr>
-              <tr><td>{t("i_end_date")}</td><td>{signingOn ? confirmEnd : formatDate(confirmEnd, locale, "gregorian", dictionary(locale))}</td></tr>
+              <tr><td>{t("i_end_date")}</td><td>{signingOn ? termEnd : formatDate(termEnd, locale, "gregorian", dictionary(locale))}</td></tr>
               <tr><td>{t(signingOn ? "i_term" : "s_02229b6")}</td><td>{signingOn ? confirmMonths + " " + t("s_ce4a62c") : confirmMonths}</td></tr>
               {!signingOn ? <><tr><td>{t("s_aa47e23")}</td><td>{dueDay}</td></tr>
               <tr><td>{t("i_template_lang")}</td><td>{t(bilingual ? "s_ba81c1a" : templateLang === "en" ? "i_template_en" : "i_template_zh")}</td></tr></> : null}
