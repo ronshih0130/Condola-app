@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { resolveConnectionString } from "./db";
 
-test("Hyperdrive is bound only on staging and defaults off", () => {
+test("Hyperdrive is bound and on only on staging; production has neither", () => {
   const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, ""));
   const { env, ...root } = config;
-  assert.equal(env.staging.vars.HYPERDRIVE_ENABLED, "false");
+  assert.equal(env.staging.vars.HYPERDRIVE_ENABLED, "true");
   assert.equal(env.staging.hyperdrive[0].binding, "HYPERDRIVE");
   assert.ok(env.staging.hyperdrive[0].id);
   for (const other of [root, env.production]) {

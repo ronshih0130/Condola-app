@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1391,4 +1392,24 @@ test("F14 inventories all eight functions and restricts their execution privileg
   assert.match(block, /aclexplode/);
   assert.match(block, /a\.privilege_type='EXECUTE'/);
   assert.match(block, /a\.grantee<>f\.proowner/);
+});
+
+test("N2 pins M2 prosrc and preserves ownership, volatility, path and service-only grants", () => {
+  const previous = read("supabase/migrations/20261231120000_b3_staff_proxy_decline.sql");
+  const sql = read("supabase/migrations/20261231234500_b3_vendor_direct_decline.sql");
+  const signature = "app.b3_staff_repair_turns(uuid,uuid,text,uuid,uuid,uuid,text,jsonb,integer)";
+  const digest = createHash("md5").update(previous.split("$$")[1]).digest("hex");
+  assert.ok(sql.includes(`WHERE p.oid='${signature}'::regprocedure)
+     IS DISTINCT FROM '${digest}' THEN
+   RAISE EXCEPTION`));
+  assert.ok(sql.indexOf("RAISE EXCEPTION") < sql.indexOf("CREATE OR REPLACE FUNCTION"));
+  assert.equal(sql.split("$$").length, 3);
+  assert.equal(sql.slice(sql.indexOf("CREATE OR REPLACE"), sql.indexOf("AS $$")),
+    previous.slice(previous.indexOf("CREATE OR REPLACE"), previous.indexOf("AS $$")));
+  assert.doesNotMatch(sql, /ALTER .*OWNER|GRANT .*TABLE/i);
+  assert.equal(sql.split("$$")[2].trim(), `;
+REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION ${signature} TO service_role;
+COMMIT;`);
+  for (const file of ["scripts/check-function-privileges.sh", "supabase/rpc-allowlist.txt"]) assert.ok(read(file).includes(signature));
 });

@@ -1,6 +1,7 @@
 import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
-import type { TenantOverview } from "../../../../server/b3-tenant-one";
+import type { DirectoryEditView } from "../../../../server/tenant-directory-edit";
+import type { TenantOneReady, TenantOverview } from "../../../../server/b3-tenant-one";
 import { tenantPageInviteV3 } from "../../../../server/invite-card";
 import { mostUrgent, type RoomUrgency } from "../properties/overview-rules";
 import { readRenewalUrgencies } from "../properties/overview-data";
@@ -30,4 +31,14 @@ export async function readTenantPageOverview(session: Session, data:TenantOvervi
   const base={...data};
   delete base.invite; delete base.urgency; delete base.canCreateLease;
   return {...base,...(manage && live.length===0 ? {canCreateLease:true as const}:{}),...(invite?{invite}:{}),...(urgency?{urgency}:{})};
+}
+
+// MGT-177-AC9. The plain page and the issue action must agree on a single
+// current target. Never infer a room from the posted form or a former lease.
+export async function correctedTenantInvite(session: Session, data: TenantOneReady, view: DirectoryEditView) {
+  if (!data.canViewContact || (view.state!=="enabled" && view.state!=="notice") || !view.withdrawn || view.contactId!==data.id) return;
+  const lease=currentTenantLease(data.leases);
+  if (!lease && data.leases.some(l=>l.status==="active" || l.status==="pending_signature")) return;
+  const invite=await tenantPageInviteV3(session,data.id,lease?.id);
+  return invite?.data.state==="none" ? invite : undefined;
 }

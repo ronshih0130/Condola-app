@@ -48,7 +48,7 @@ test.before(async () => {
   process.env.LINE_CHANNEL_SECRETS = JSON.stringify({ "b041-sa25-ref": { secret: loginSecret, identityPepper: loginPepper, destination: "local-bot" } });
   for (const org of [A, B]) {
     for (const key of ["line_platform", "line_vendor_portal", "line_tenant_portal", "line_owner_portal"]) await flag(key, org);
-    await flag("line_unified_entry", org, { expires_at: "2026-12-31T23:59:59-08:00" });
+    await flag("line_unified_entry", org, { expires_at: "2099-12-31T00:00:00Z" });
   }
   channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
   await db.query("UPDATE line_channels SET login_channel_id='b041-sa25',login_channel_secret_ref='b041-sa25-ref',line_provider_id='b041-sa25-provider' WHERE id=$1", [channel]);

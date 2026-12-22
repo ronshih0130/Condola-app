@@ -456,6 +456,7 @@ export async function actionIssuePortalInvite(input: {
   pageId: string;
   leaseId?: string;
   targetId?: string;
+  qrInviteId?: string;
   rotate?: boolean;
 }) {
   await requireCurrentConsent();
@@ -467,10 +468,20 @@ export async function actionIssuePortalInvite(input: {
     const tenantPage = kind === "tenant" && tenantInvitePageMatches(path,input.contactId) && sameId(input.pageId,input.contactId);
     if (tenantPage) {
       if (session.locale !== "zh-TW") return {ok:false as const,error:"errors.portalMismatch"};
-      const { tenantOverview } = await import("./b3-tenant-one");
+      const { brandTenantOne, tenantOverview } = await import("./b3-tenant-one");
       // Read the same admitted R42 page projection; do not trust a posted lease or room.
       const overview = await tenantOverview(session,input.contactId,{page174:true});
-      const scope = overview.state==="ready" ? overview.invite : undefined;
+      let scope = overview.state==="ready" ? overview.invite : undefined;
+      // The plain 3.0 page only offers a fresh invitation after a correction.
+      if (overview.state==="off" && !input.rotate && input.qrInviteId===undefined) {
+        const plain = await brandTenantOne(session,input.contactId);
+        if (plain.state==="ready" && plain.canViewContact) {
+          const { directoryContactEditView } = await import("./tenant-directory-edit");
+          const { correctedTenantInvite } = await import("../components/v3/m/tenants/overview-data");
+          const view = await directoryContactEditView(session,input.contactId,"v3");
+          scope = await correctedTenantInvite(session,plain,view);
+        }
+      }
       if (!scope || scope.data.state === "elsewhere" || scope.data.state === "joined" ||
           !sameId(scope.leaseId ?? "",input.leaseId ?? "") ||
           !sameId(scope.targetId ?? "",input.targetId ?? "")) {
@@ -496,6 +507,7 @@ export async function actionIssuePortalInvite(input: {
         leaseId: input.leaseId || undefined,
         ...(tenantPage ? {tenantPage:true, targetId:input.leaseId ? undefined : input.targetId} : {}),
         rotate: input.rotate === true,
+        ...(input.qrInviteId !== undefined ? { qrInviteId: input.qrInviteId } : {}),
       },
       await requestOrigin(),
     );

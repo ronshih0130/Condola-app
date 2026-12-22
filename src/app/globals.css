@@ -308,10 +308,7 @@ table.t td.mine,table.t th.mine{background:var(--pri2)}
 }
 @media (max-width:400px){.grid5{grid-template-columns:1fr}}
 .main{container:main / inline-size}
-/* WebKit can ignore relative positioning on a tr; a transform establishes the row containing block and clip-path confines its hit area. */
-table.t tr.click{position:relative;transform:translate(0);clip-path:inset(0)}
-table.t tr.click a.hit::after{content:"";position:absolute;inset:0}
-table.t tr.click a:not(.hit){position:relative;z-index:1}
+table.t tr.click a.hit{display:block}
 @container main (max-width:800px){
   .card:has(table.t.rf){overflow-x:visible}
   table.t.rf{width:100%;min-width:0}

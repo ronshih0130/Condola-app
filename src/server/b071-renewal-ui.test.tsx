@@ -559,7 +559,7 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
     // The historical source uses the current catalog, so retired keys render as their key names.
     .replace('data-testid="term-months" inputMode="numeric" placeholder="i_ph_term"', 'data-testid="term-months" inputMode="numeric"')
     .replace('data-testid="rent" inputMode="decimal" placeholder="i_ph_rent"', 'data-testid="rent" inputMode="decimal"')
-    .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td>12</td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
+    .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td></td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
   assert.equal(ssr(read('src/components/lease-wizard.tsx')), ordinary, 'no renewal prop: only the specified UX changes');
   const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
     rent: '18500', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} } });
