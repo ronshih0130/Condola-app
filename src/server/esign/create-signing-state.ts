@@ -28,10 +28,22 @@ type Delivery = { invitationId: string; state: CreateDeliveryState };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** createLease provisions a wizard login even before it is joined. User_id
- * alone is not activation evidence. Preserve pre-existing signing behavior
- * outside the new create path. SQL alias is supplied only by server code. */
+ * alone is not activation evidence. SQL alias is supplied only by server code. */
 export function joinedContactSql(c: string) {
   return `app.mgt172_contact_joined(${c}.org_id,${c}.id)`;
+}
+
+// MGT-188-AC4. A wizard login can still be awaiting activation after a void.
+// Use the same decision in the form, invitation preflight and lease-locked send.
+// Outside create and previously bound invitees, preserve the legacy user-id rule.
+export function signingJoinedSql(onCreate: boolean) {
+  if (onCreate) return joinedContactSql("c");
+  return `(c.user_id IS NOT NULL AND (NOT EXISTS (
+    SELECT 1 FROM invitations i JOIN esign_versions v ON v.id=i.signing_version_id
+      JOIN esign_cases ec ON ec.id=v.case_id
+    WHERE i.org_id=c.org_id AND i.contact_id=c.id AND i.status='revoked'
+      AND ec.org_id=c.org_id AND ec.lease_id=$2 AND v.status='voided'
+  ) OR ${joinedContactSql("c")}))`;
 }
 
 export async function createSigningReceiptOn(c: Connection, orgId: string, leaseId: string, requestId: string, inputDigest:string) {

@@ -246,7 +246,8 @@ function page(scenario: Scenario, calls: string[]) {
     "./create-invite-banner": { CreateInviteBanner: () => null },
     "../../paper-contract/entry": { PaperContractEntry: () => <aside data-testid="paper-card" /> },
     "../../../idv-card": { IdvCard: () => null },
-    "../../../lease-terms-form": { LeaseTermsForm: () => null },
+    "../../../lease-terms-form": { LeaseTermsSaved: () => <span data-testid="saved-terms" />, LeaseTermsForm: ({ voidOffer }: { voidOffer?: { savedProrate: boolean | null; depositMinor: string; rentFrequency: string } }) =>
+      <aside data-void={!!voidOffer} data-prorate={voidOffer?.savedProrate} data-deposit={voidOffer?.depositMinor} data-frequency={voidOffer?.rentFrequency} /> },
     "../../../first-period-summary": { FirstPeriodSummary: () => null },
     "../../../move-in-invoice-preview": { MoveInInvoicePreview: () => null },
     "../../../handover-page": { HandoverPage: typeof scenario.handover === "function" ? scenario.handover : async () => <div data-testid="handover" /> },
@@ -447,4 +448,35 @@ test("MGT-180-AC2 renewal tab drops the renewal page's own heading and lead (the
     assert.ok(!/v3-rnw-cmp-head|renewal-create/.test(selector), `MGT180_AC2_RENEWAL_CREATE_VISIBLE ${selector.trim()}`);
     assert.ok(!/\.v3-rnw-head(?![-\w])(?!\[data-testid="renewal-lead"\])/.test(selector), `MGT180_AC2_RENEWAL_HEAD_NARROW ${selector.trim()}`);
   }
+});
+
+test("MGT-188-AC2 open signing shows admin editor, manager only the adopted sentence even with ?edit=terms", async () => {
+  for (const role of ["admin", "manager"]) for (const edit of ["", "terms"]) {
+    const editor = { open: true, preparedTerms: "terms", version: "revision|0",
+      offer: role === "admin" ? { signing: "a".repeat(64), invited: true } : undefined };
+    const read = ready(role, undefined, { status: "pending_signature", esign: "sent", editor });
+    const html = await prerender(await page({ read }, []).mgt180LeasePage({ session: staff(role), id: LEASE, query: { edit } }));
+    assert.equal(html.includes("mgt180-terms-edit"), role === "admin");
+    assert.equal(html.includes('data-void="true"'), role === "admin" && edit === "terms");
+    assert.equal(html.includes("此租約已送出簽署，目前無法修改租金和押金。請由管理員作廢該份簽署後，再修改。"), role === "manager");
+    assert.doesNotMatch(html, /請先作廢該份簽署，再修改。/);
+  }
+});
+
+test("MGT-188-AC2 the editor receives saved proration, actual deposit and billing frequency", async () => {
+  const editor = { open: true, preparedTerms: "terms", version: "revision|1", offer: { signing: "b".repeat(64), invited: false } };
+  const read = ready("admin", undefined, { status: "pending_signature", esign: "sent", editor, savedProrate: false,
+    depositMinor: "123400", rentFrequency: "quarterly" });
+  const html = await prerender(await page({ read }, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: { edit: "terms" } }));
+  assert.ok(html.includes('data-prorate="false"'));
+  assert.ok(html.includes('data-deposit="123400"'));
+  assert.ok(html.includes('data-frequency="quarterly"'));
+});
+
+test("MGT-188-AC4 the summary stops showing the voided version's waiting-to-join deadline", async () => {
+  const read = ready("admin", undefined, { status: "pending_signature", esign: "sent" });
+  const scenario = { read, signing: { state: "voided" }, lead: "Stale invitation deadline" };
+  const html = await prerender(await page(scenario, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: { saved: "rent" } }));
+  assert.match(html, /saved-terms/);
+  assert.doesNotMatch(html, /Stale invitation deadline/);
 });

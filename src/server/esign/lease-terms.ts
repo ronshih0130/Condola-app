@@ -1,6 +1,9 @@
 import type { Connection } from "./repo";
 import { EsignDenied } from "./access";
 
+// Fixed evidence label, never the private reason. An AC2 resend always needs a new file.
+export const TERMS_CORRECTED = "Lease terms corrected";
+
 // MGT-188-AC3. Same projection on the send form, in the create transaction,
 // and under the send lock. Stable party order, no invite/login or audit fields.
 export const SIGNING_TERMS_SQL = `encode(sha256(convert_to(jsonb_build_array(
