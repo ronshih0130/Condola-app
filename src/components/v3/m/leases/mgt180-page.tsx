@@ -28,6 +28,7 @@ import { majorField } from "../../../../server/portfolio";
 import { tx } from "../../../../server/db";
 import { leaseRecordHistory, recordHistoryEnabledForOrg } from "../../../../server/b076-record-history";
 import { presentAuditV3 } from "../../../../server/b073-audit";
+import { errorText } from "../../../../i18n/errors";
 import { makeT } from "../../../../i18n";
 import { archiveCopy } from "../../../../i18n/record-archive";
 import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
@@ -41,7 +42,7 @@ import { signingLead } from "./esign-model";
 import { CreateInviteBanner, type CreateInviteBannerData } from "./create-invite-banner";
 import { PaperContractEntry } from "../../paper-contract/entry";
 import { IdvCard } from "../../../idv-card";
-import { LeaseTermsForm } from "../../../lease-terms-form";
+import { LeaseTermsForm, LeaseTermsSaved } from "../../../lease-terms-form";
 import { FirstPeriodSummary } from "../../../first-period-summary";
 import { MoveInInvoicePreview } from "../../../move-in-invoice-preview";
 import { HandoverPage } from "../../../handover-page";
@@ -55,7 +56,7 @@ import { mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mg
 import { MGT180_SIGNING_ANCHOR, Mgt180BillsCard, Mgt180Error, Mgt180Header, Mgt180Loading, Mgt180Styles, Mgt180Successor, Mgt180TenantsCard, Mgt180TermsCard,
   mgt180MessageLabel } from "./mgt180-view";
 
-export type Mgt180Query = { tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string };
+export type Mgt180Query = { saved?: string; tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string };
 
 /**
  * MGT-180 (Round 50): the Brand 3.0 lease page at /m/leases/[id]. Returns null (the host renders the shipped page,
@@ -84,19 +85,19 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   const { viewer, role, lease, tenants } = read;
   const manager = role === "admin" || role === "manager";
   const leasesEdit = manager && can(viewer, "leases.edit");
-  const payRecord = can(viewer, "pay.record");
-  const stmtView = can(viewer, "stmt.view");
-  const signingVisible = manager && management(viewer);
+  const stmtView = can(viewer, "stmt.view") && lease.rentMinor !== "";
+  const payRecord = stmtView && can(viewer, "pay.record");
+  const signingVisible = manager && stmtView && management(viewer);
 
   // Independent reads in one round. 點交 is read once: on its own tab the built page is the read, elsewhere the
   // reader alone decides whether the tab shows. OQ-078: hidden for P-ACC until the reader admits them read only.
   const [bills, cards, renewal, signingV3, paperV3, fees, depositOn, handover, settlementOn] = await Promise.all([
     stmtView ? readMgt180Bills(viewer, id) : Promise.resolve<Mgt180Bills>({ state: "forbidden" }),
     leasesEdit ? leaseInviteCardsV3(viewer, id).catch(() => null) : Promise.resolve(null),
-    mgt180RenewalFacts(viewer, id, lease.status),
+    stmtView ? mgt180RenewalFacts(viewer, id, lease.status) : { tab: false, urgent: false, successor: null },
     signingVisible ? esignV3PresentationFor(viewer).catch(() => false) : Promise.resolve(false),
     signingVisible ? paperContractAvailableFor(viewer).catch(() => false) : Promise.resolve(false),
-    feesApply(viewer, id, lease, leasesEdit),
+    stmtView ? feesApply(viewer, id, lease, leasesEdit) : false,
     viewer.kind === "staff" && payRecord ? receiptsEnabled(viewer).catch(() => false) : Promise.resolve(false),
     role === "accountant" ? Promise.resolve({ shown: false as const })
       : query.tab === "handover" ? handoverTab(viewer, id) : readHandover(viewer, id).then(() => ({ shown: true as const }), () => ({ shown: false as const })),
@@ -121,7 +122,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   const line = mgt180LineOne({ lease, tenants: tenants.map(t => ({ name: displaySampleName(t.name) })), signingLead: lead, notJoined });
   const urgent = mgt180LineTwo({ leaseId: id, role, room: room.label, lease, bills: bills.state === "ready" ? bills.months : [], failedInvites,
     renewal: renewal.urgent && lease.endDate ? { date: lease.endDate } : null });
-  const historyOn = manager && await recordHistoryEnabledForOrg(viewer.orgId).catch(() => false);
+  const historyOn = manager && stmtView && await recordHistoryEnabledForOrg(viewer.orgId).catch(() => false);
   const menu: React.ReactNode[] = [];
   // AC1: 「傳訊息」 opens THIS lease's conversation. It is created by the lease's own writes (activation, signing), never by
   // this read-only page (AC6), so without one the item is left out rather than opening the org-wide 訊息 list.
@@ -244,7 +245,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
   const manager = role === "admin" || role === "manager";
   const paper = { place: displaySampleName(`${lease.propertyName} ${lease.unitLabel}${lease.roomLabel ? ` ${lease.roomLabel}` : ""}`),
     tenant: tenants[0] ? displaySampleName(tenants[0].name) : "", esign: lease.esign, status: lease.status, archived: lease.archiveState !== "active" };
-  const signing = !signingCard ? null : signingV3 ? <EsignPanelV3 session={viewer} leaseId={id} paper={paper} />
+  const signing = !signingCard ? null : signingV3 ? <EsignPanelV3 session={viewer} leaseId={id} paper={paper} preparedTerms={lease.editor?.preparedTerms} />
     : paperV3 ? <PaperContractEntry {...paper} session={viewer} leaseId={id} /> : null;
   const signingTop = mgt180SigningAtTop(lease);
 
@@ -270,10 +271,11 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
   const t = makeT("zh-TW");
   const idvToast = query.idv === "ok" ? t("idv_ok_toast") : query.idv === "returned" ? t("idv_return_toast") : undefined;
 
-  // 6. 租約條件: 「修改」 opens the existing edit (LeaseTermsForm), only while not sent and not cancelled.
+  // MGT-188: a sent file keeps the link but replaces the inline editor with a single refusal.
   const terms = mgt180TermsEdit(lease);
-  const edit = terms.edit && leasesEdit && lease.archiveState === "active";
-  const billing = edit && query.edit === "terms" && lease.rentFrequency === "monthly"
+  const editor = terms.edit && leasesEdit && can(viewer, "stmt.view") ? lease.editor : undefined;
+  const editing = query.edit === "terms" && editor;
+  const billing = editing && !editing.open && lease.rentFrequency === "monthly"
     ? await tx(viewer.userId, client => billingPreviewsEnabled(client, viewer.orgId), { orgId: viewer.orgId, environment: viewer.environment }, { readOnly: true }).catch(() => false)
     : false;
   const lessor = lease.firmKind === "self" ? lease.companyName
@@ -293,10 +295,13 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
           partyRole={card.role} data={card.data} requestId={randomUUID()} locale="zh-TW" /></div>)}
     </section>}
     {idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />}
-    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={edit} locked={terms.locked} depositTab={depositTab}
-      editing={edit && query.edit === "terms" ? <LeaseTermsForm key={lease.updatedAt} leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
-        depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
-        startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={lease.updatedAt} /> : undefined} />
+    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editor} locked={terms.locked} depositTab={depositTab}
+      editing={editing ? editing.open
+        ? <p role="alert">{errorText(t, role === "admin" ? "errors.leaseSigningOpen" : "errors.leaseSigningOpenAskAdmin")}</p>
+        : <LeaseTermsForm key={id} v3 leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
+            depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
+            startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
+        : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined} />
     {successor && <Mgt180Successor leaseId={successor} />}
     {!signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
   </div>;

@@ -22,6 +22,7 @@ import type { MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { preserveSigningFailure } from "./failure-v3";
 import { requireSelfManagingSigner } from "./self-signer3";
+import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn } from "./lease-terms";
 import { signingDeadline3 } from "./deadline3";
 import { contractVersionDigest } from "./document";
 import { emailCodeV3, matchesEmailCodeV3 } from "./email-v3";
@@ -35,6 +36,8 @@ import { stampSignature } from "./stamp";
 
 export type SendInput3 = {
   leaseId: string;
+  /** Required on prepared forms. Immediate internal sends have no earlier form. */
+  preparedTerms?: string;
   /** MGT-158-AC1: required; there is no default on the 3.0 path. */
   pair: SigningPair;
   /** MGT-158-AC6: defaults to the sender for company_tenant. */
@@ -181,6 +184,8 @@ export class EsignFlowV3 {
         if (receipt.version_id && receipt.case_id) return {leaseId,caseId:receipt.case_id,versionId:receipt.version_id};
         ensure(receipt.started_at && receipt.outcome === null, "Signing receipt unavailable");
       }
+      const leaseTerms = await signingTermsOn(c, session.orgId, leaseId);
+      if (input.preparedTerms !== undefined) checkSigningTerms(input.preparedTerms, leaseTerms);
       const at = this.now(); // Send clock after lock waits; also persisted in state.sentNotice.
       ensure(input.pair === "company_tenant" || input.pair === "owner_tenant", "Signing pair required");
       await requireSelfManagingSigner(c, session, input);
@@ -236,7 +241,7 @@ export class EsignFlowV3 {
       const repo = this.repo(c, at);
       await repo.createCase3(session, {
         caseId, newCase: !prior.rows[0], leaseId, versionId, previousVersionId: prior.rows[0]?.version_id ?? null,
-        body: "Uploaded contract PDF", pdfBytes: input.pdf, signingPair: input.pair, signBy,
+        body: "Uploaded contract PDF", pdfBytes: input.pdf, signingPair: input.pair, signBy, leaseTerms,
         signers, pending,
       });
       await repo.apply(session, caseId, { type: "send", versionId, at, termsVersion: "esign-explicit-v1",
@@ -572,6 +577,8 @@ export class EsignFlowV3 {
           pair: v.state.signingPair ?? null,
           companySignerId: v.state.signers.find((s) => s.role === "company")?.id ?? null,
           previousVersionId: v.id,
+          // AC3: its file may be reused only while the lease still says the same.
+          leaseTerms: v.state.leaseTerms ?? null,
           foreign: [...v.state.signers.filter(s => s.documentCheckRequired).map(s => s.contactId ?? s.id),
             ...(v.state.pendingSigners ?? []).filter(p => p.documentCheckRequired).map(p => p.contactId)],
         } : null,
@@ -644,9 +651,9 @@ export class EsignFlowV3 {
       const owners = await this.parties(c, session.orgId, leaseId, "owner");
       const company = await this.sendFormCompany(c, session);
       // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
-      const recorded = (await c.query<{ blocked: boolean }>(
+      const recorded = (await c.query<{ blocked: boolean; terms: string }>(
         `SELECT (l.esign_status='fully_signed'
-          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked
+          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, ${SIGNING_TERMS_SQL} AS terms
          FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
       ensure(recorded);
       let onlineSendBlocked = recorded.blocked === true;
@@ -658,7 +665,7 @@ export class EsignFlowV3 {
       }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        ...company, onlineSendBlocked,
+        ...company, onlineSendBlocked, preparedTerms: recorded.terms,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
       };
     });

@@ -74,7 +74,7 @@ test("MGT-158-AC26 R25-LEASE-IMPORTED: admin and manager see 既有租約（匯�
   }
   // A voided or expired online signing on the lease never brings back the send form or 重新送出.
   for (const state of ["voided", "expired"] as const) {
-    const html = await withRouter(<PaperCard {...base} imported="2026-11-24" electronic={electronic({ ...open, state, resend: { pair: "company_tenant", companySignerId: id, previousVersionId: "version", foreign: [] } })} />);
+    const html = await withRouter(<PaperCard {...base} imported="2026-11-24" electronic={electronic({ ...open, state, resend: { pair: "company_tenant", companySignerId: id, previousVersionId: "version", leaseTerms: null, foreign: [] } })} />);
     assert.ok(html.includes(e.imported), state); assert.doesNotMatch(html, NO_SEND);
   }
   // Archived / ended leases keep the facts and offer no upload (canUpload is decided by the entry, unchanged).

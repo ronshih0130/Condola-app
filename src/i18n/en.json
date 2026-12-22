@@ -1521,6 +1521,7 @@
  "lease_paper_signed": "Signed paper lease uploaded",
  "lease_deposit_cap": "The security deposit is over two months' rent. Type a reason, then save.",
  "lease_terms_locked": "This lease is signed or active. Rent and security deposit stay with the signed document and cannot be edited here.",
+ "i_lease_previously_signed": "Someone previously signed this lease. You can’t change the rent or security deposit. If the amounts are incorrect, don’t resend it for signature.",
  "i_lease_signing_open": "This lease has been sent for signature, so the rent and security deposit can’t be changed yet. Void that signing first, then change them.",
  "i_lease_signing_open_ask_admin": "This lease has been sent for signature, so the rent and security deposit can’t be changed yet. Ask an admin to void that signing, then change them.",
  "lease_terms_stale": "This lease was just changed. Reload, then save again.",
