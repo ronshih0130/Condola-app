@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231234930_mgt188_voided_signing_first_period.sql": {
+    addOnly: false,
+    reason: "MGT-188-AC6: replaces the B-056 first-period capture function. Only signatures and images on voided versions stop blocking recapture. Existing ownership, grants, search path and locks are preserved.",
+  },
   "supabase/migrations/20261231234900_mgt190_cancel_retention.sql": {
     addOnly: false,
     reason: "MGT-190: service-only eligibility, cancellation retention triggers and historical case metadata repair. Preserves evidence and disposal holds.",

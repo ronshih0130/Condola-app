@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { joinedContactSql, signingJoinedSql } from "./create-signing-state";
 import type { EsignFlowV3 } from "./v3";
 import type { Session } from "../types";
 
@@ -42,7 +43,7 @@ function load(scenario: Scenario) {
     return { rows, rowCount: rows.length };
   };
   const mocks: Record<string, unknown> = {
-    "./create-signing-state": { joinedContactSql: (alias:string) => `app.mgt172_contact_joined(${alias}.org_id,${alias}.id)` },
+    "./create-signing-state": { joinedContactSql, signingJoinedSql },
     "../portal-tenant-gate": { roomInviteEnabledOn: async (_c:unknown,orgId:string) => {
       assert.equal(orgId,session.orgId);
       if(scenario.createFlag==="throws")throw new Error("flag lookup");

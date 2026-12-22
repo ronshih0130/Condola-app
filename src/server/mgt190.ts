@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
 import { asService } from "./b109b-run-split";
-import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
+import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { FlowError } from "./errors";
-import { esignEnabled, requireEsign } from "./esign/access";
-import { EsignRepo } from "./esign/repo";
+import { esignEnabled } from "./esign/access";
+import { lockLeaseBrandOn, lockLeaseSigningOn, pending, voidLeaseSigningOn } from "./lease-signing-void";
 import { leaseTermsFactsOn } from "./lease-terms";
 import { requireOrgScope } from "./org-guard";
 import { admitLeaseArchiveAncestry } from "./record-archive-admission";
@@ -22,16 +22,8 @@ export type Cancellation = { actor: string; at: string; reason: string | null };
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const stale = () => new FlowError("errors.staleLease");
 
-// MGT-160 has one pending portal invitation per contact. A tenant link is
-// lease-specific. An owner link is contact-wide until bound to ONE version.
-// Never collect invitations by contact, property or target room.
-const pending = `FROM invitations i WHERE i.org_id=$1 AND i.status='pending' AND (
-  (i.kind='tenant' AND i.lease_id=$2) OR (i.kind='owner' AND EXISTS (
-    SELECT 1 FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id
-    WHERE v.id=i.signing_version_id AND c.org_id=i.org_id AND c.lease_id=$2))) ORDER BY i.id`;
-
 type Version = { id: string; caseId: string; status: string; open: boolean };
-type Terms = Awaited<ReturnType<typeof leaseTermsFactsOn>>;
+type Terms = Pick<Awaited<ReturnType<typeof leaseTermsFactsOn>>, "locked" | "preparedTerms" | "signatures">;
 
 /** Same projection in the staff page snapshot and after all writer waits.
  * A halted file needs an admin void even though it cannot take another signature. */
@@ -89,28 +81,12 @@ export async function cancelLease(session: Session, input: CancelInput) {
   const request = `mgt190:${idempotencyKey}:${version}`;
   return tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", async () => {
     await assertCurrentArchiveCaller(client, session);
-    await asService(client, async () => {
-      const org = await client.query("SELECT id FROM organizations WHERE id=$1 AND feature_flags->'brand_v3'='true'::jsonb FOR SHARE", [orgId]);
-      if (!org.rowCount) throw new FlowError("errors.notFound");
-    });
+    await lockLeaseBrandOn(client, orgId);
     const target = await admitLeaseArchiveAncestry(client, orgId, leaseId);
     const lease = (await client.query<typeof target & { status: string }>(
       `SELECT status,property_id,unit_id,target_room_id FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE`, args)).rows[0];
     if (!lease || lease.property_id !== target.property_id || lease.unit_id !== target.unit_id || lease.target_room_id !== target.target_room_id) throw stale();
-    await asService(client, async () => {
-      await client.query("SELECT id FROM esign_cases WHERE org_id=$1 AND lease_id=$2 ORDER BY id FOR UPDATE", args);
-      await client.query(`SELECT v.id FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id
-        WHERE c.org_id=$1 AND c.lease_id=$2 ORDER BY c.id,v.id FOR UPDATE OF v`, args);
-      await client.query(`SELECT i.id ${pending} FOR UPDATE OF i`, args);
-      const member = await client.query(`SELECT 1 FROM org_members m JOIN auth_sessions s ON s.user_id=m.user_id
-        WHERE m.org_id=$1 AND m.user_id=$2 AND m.status='active' AND m.role=$3 AND s.id=$4
-          AND NOT app.b056_member_paused(m.org_id,m.user_id) FOR SHARE OF m,s`,
-        [session.liveOrgId, session.userId, session.role, session.sessionId]);
-      if (!member.rowCount) throw new FlowError("errors.forbidden");
-      await client.query("SELECT public.b017_authorize($1,$2,$3,'leases.edit',false)", [orgId, session.userId, session.sessionId]);
-    });
-    await assertCurrentArchiveCaller(client, session);
-    await assertCustomAuthorityOn(client, session, "leases.edit");
+    await lockLeaseSigningOn(client, session, leaseId);
     if (lease.status === "cancelled") {
       const replay = await asService(client, () => client.query(`SELECT 1 FROM audit_log
         WHERE org_id=$1 AND table_name='leases' AND row_id=$2 AND actor_user_id=$3
@@ -122,12 +98,7 @@ export async function cancelLease(session: Session, input: CancelInput) {
     const ctx = await contextOn(client, orgId, leaseId, await leaseTermsFactsOn(client, orgId, leaseId));
     if (!ctx?.offer || ctx.offer.version !== version) throw stale();
     if (ctx.offer.open) {
-      assertStaff(session, ["admin"], "leases.edit");
-      requireEsign(session);
-      const repo = new EsignRepo({ check: async () => false }, (_, work) => asService(client, () => work(client)));
-      for (const v of ctx.open) {
-        await repo.voidUnsigned(session, v.caseId, v.id, "Lease cancelled", new Date().toISOString());
-      }
+      await voidLeaseSigningOn(client, session, ctx.open, "Lease cancelled");
     }
     if (ctx.ids.length) await asService(client, async () => {
       // Signing's sync trigger already revoked bound links. Both updates
