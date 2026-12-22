@@ -77,7 +77,7 @@ async function render(t: TestContext, mode: Mode, view: "selected" | "picker" | 
   const argsFor = (part: string) => calls.filter(c => c.sql.includes(part)).map(c => c.args);
   const org = leaseId ? ORG2_ID : ORG_ID;
   assert.equal(connect.mock.callCount(), 1);
-  assert.deepEqual(argsFor("app.active_org_id"), [[org]]);
+  assert.deepEqual(argsFor("app.active_org_id"), [[org, "live"]]);
   assert.deepEqual(argsFor("tenant_lease_picker"), [[]]);
   assert.deepEqual(argsFor("tenant_account_settings"), [[org]]);
   assert.deepEqual(argsFor("b020_my_sessions"), mode === "off" || mode === "unreadable" ? [] : [[org]]);
