@@ -37,7 +37,7 @@ export default async function TenantHome() {
   const t = makeT(session.locale);
   // B047 TEN-30/Q9. The account flag remains OFF until the queue ships.
   // Keep the exact prior tree when this separate account entry is unavailable.
-  const { leases, accountAllowed } = await tenantHomeLeases(session);
+  const { leases, accountAllowed, cancellationMessage } = await tenantHomeLeases(session, v3);
   const joinedCookie = joinedNoticeCookieName();
   const joinedOrg = (await cookies()).get(joinedCookie)?.value;
   let joinedCompany: string | undefined;
@@ -68,6 +68,7 @@ export default async function TenantHome() {
     );
   }
   const lease = leases.find((item) => item.lease_id === session.leaseId) ?? leases[0];
+  if (v3 && !lease && cancellationMessage) return withAccount(<p>{cancellationMessage}</p>);
   if (!lease) return withAccount(<p data-v2-page={v2 ? "t-home" : undefined}>{t("i_empty")}</p>);
   // B-090 slice 1, RT-HOME (TEN-54): under brand_v3 the 首頁 sentence and cards. While the tenant payment-history
   // gate is not live for the org the v3 reader answers "off" and the existing body below renders inside the v3 shell.

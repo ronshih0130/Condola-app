@@ -6,6 +6,7 @@
 import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { PDFDocument } from "pdf-lib";
 import { depositHoldEnabled, svc } from "../db";
+import { checkSigningTerms, signingTermsOn } from "./lease-terms";
 import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
 import type { Session } from "../types";
@@ -30,6 +31,7 @@ export async function sendSigning3(
   if (input.pair !== "company_tenant" && input.pair !== "owner_tenant") throw new EsignDenied("Signing pair required");
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.leaseId)) throw new EsignDenied("Unavailable");
 
+  if (input.preparedTerms !== undefined && !/^[a-f0-9]{64}$/.test(input.preparedTerms)) throw new EsignDenied("Lease terms changed");
   validateForeignKeys(input.foreign);
 
   // Phase 0 (design r1 §4, code r1 SHOULD 4): every common refusal is checked read-only BEFORE any invitation is
@@ -46,7 +48,10 @@ export async function sendSigning3(
       if (receipt.version_id && receipt.case_id) return { replay: { leaseId: input.leaseId, caseId: receipt.case_id, versionId: receipt.version_id } };
       if (!receipt.started_at || receipt.outcome !== null) throw new EsignDenied("Signing receipt unavailable");
     }
+    let preparedTerms = "";
     await validateSigningEligibility(c, session, input, async () => {
+      preparedTerms = await signingTermsOn(c, session.orgId, input.leaseId);
+      if (input.preparedTerms !== undefined) checkSigningTerms(input.preparedTerms, preparedTerms);
       const lease = await c.query<{ held: boolean; open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
         `SELECT EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
                   AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open, l.deposit_hold IS NOT NULL AS held,
@@ -60,7 +65,7 @@ export async function sendSigning3(
                   WHERE po.property_id=l.property_id AND po.org_id=l.org_id AND c.archived_at IS NULL
                     AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
                     AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)) AS owners
-           FROM leases l WHERE l.id=$1 AND l.org_id=$2`, [input.leaseId, session.orgId]);
+           FROM leases l WHERE l.id=$1 AND l.org_id=$2 AND l.status<>'cancelled'`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
       if (facts.held && await depositHoldEnabled(session.orgId)) throw new EsignDenied("Held lease requires paper");
@@ -97,7 +102,7 @@ export async function sendSigning3(
         if (bound.rowCount) throw new EsignDenied("Unavailable");
       }
     }
-    return { unjoined: rows.rows };
+    return { unjoined: rows.rows, preparedTerms };
   });
 
   if (preflight.replay) return preflight.replay;
@@ -108,7 +113,7 @@ export async function sendSigning3(
     try {
       await invite(session, party.role === "tenant"
         ? { kind: "tenant", contactId: party.contact_id, pageId: input.leaseId, leaseId: input.leaseId, signing: true }
-        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true }, requestOrigin);
+        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true, signingLeaseId: input.leaseId }, requestOrigin);
     } catch (error) {
       // MGT-160-AC9 (pending elsewhere), timeouts and other refusals stop the send before phase 2.
       if (error instanceof FlowError) throw new EsignDenied("Invitation unavailable: " + error.key);
@@ -117,7 +122,9 @@ export async function sendSigning3(
   }
 
   // Phase 2: the send itself.
+  // MGT-188-AC3: always pinned to what phase 0 read, and compared again under the lease lock.
+  const pinned = { ...input, preparedTerms: preflight.preparedTerms };
   return deps.createRequestId
-    ? (deps.flow ?? esignFlowV3).send(session,input,deps.createRequestId,deps.createInputDigest)
-    : (deps.flow ?? esignFlowV3).send(session, input);
+    ? (deps.flow ?? esignFlowV3).send(session,pinned,deps.createRequestId,deps.createInputDigest)
+    : (deps.flow ?? esignFlowV3).send(session, pinned);
 }

@@ -6,6 +6,13 @@ export type LiffMode = "legacy" | "unified";
 export const LINE_PERSONAS = ["tenant", "owner", "vendor"] as const;
 export const LINE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const LIFF_ID = /^[0-9]{6,20}-[A-Za-z0-9_-]{1,64}$/;
+/** Both neutral entry and phone preparation must be able to resume on the same unique platform channel. */
+export async function unifiedChannelOn(c: Client) {
+ const channels = (await c.query<{ id: string; liff_id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string }>(
+  `SELECT id,liff_id,login_channel_id,login_channel_secret_ref,line_provider_id
+   FROM line_channels WHERE mode='platform_default' AND is_active AND tenant_config_verified_at IS NOT NULL LIMIT 2`)).rows;
+ return channels.length === 1 && LIFF_ID.test(channels[0].liff_id ?? "") ? channels[0] : null;
+}
 export function vendorJobPath(value: string): boolean {
  return /^\/v\/[A-Za-z0-9_-]{43,497}$/.test(value) && vendorTokenAcceptable(value.slice(3)) && !/[?%#\\\r\n]/.test(value);
 }

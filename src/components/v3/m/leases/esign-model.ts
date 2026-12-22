@@ -1,3 +1,4 @@
+import { renewalV3Copy } from "../../../../i18n/lanes/brand-v3-renewal";
 import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
 import type { Locale } from "../../../../i18n";
 import type { CalendarMode } from "../../../../server/types";
@@ -8,7 +9,8 @@ import type { OrgRole } from "../../../../server/types";
 
 export type SigningView = Awaited<ReturnType<EsignFlowV3["view"]>>;
 export type OnlineSigning = Extract<SigningView, { mode: "online" }>;
-export type SendForm = Awaited<ReturnType<EsignFlowV3["sendForm"]>>;
+// The create wizard also renders these fields before a lease exists.
+export type SendForm = Omit<Awaited<ReturnType<EsignFlowV3["sendForm"]>>, "preparedTerms"> & { preparedTerms?: string };
 export type SigningLog = Awaited<ReturnType<EsignFlowV3["log"]>>;
 import type { SigningResult } from "../../../../server/esign/failure-v3";
 export type { SigningResult } from "../../../../server/esign/failure-v3";
@@ -42,6 +44,7 @@ export function refusalSentence(reason: string | undefined, name = "", company =
   const c = esignCopy(locale);
   switch (reason) {
     case "held": return c.held;
+    case "stale": return renewalV3Copy(locale).stale;
     case "open": return c.openFailure;
     case "tenant": case "owner": return esignText(c.partyFailure, { role: reason === "tenant" ? c.tenant : c.owner });
     case "company": return name && company ? esignText(c.companyFailure, { name, company }) : c.saveFailure;

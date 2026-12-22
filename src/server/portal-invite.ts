@@ -491,7 +491,7 @@ export function pendingPortalInviteConflict(pending: PendingInviteScope, input: 
 
 export async function issuePortalInvite(
   session: Session,
-  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean; tenantPage?: boolean; qrInviteId?: string },
+  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean; signingLeaseId?: string; tenantPage?: boolean; qrInviteId?: string },
   requestOrigin: string,
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
@@ -520,6 +520,12 @@ export async function issuePortalInvite(
         // Opening a link still runs the purge.
         await client.query(`SET LOCAL lock_timeout = '1s'`);
         await client.query(`SET LOCAL statement_timeout = '2s'`);
+        // MGT-190: serialize lease-scoped issuance before contact/invitation locks.
+        const signingLease = input.kind === "tenant" ? input.leaseId : input.signingLeaseId;
+        // A missing or foreign lease keeps its own error below.
+        if (signingLease && (await maybe<{ cancelled: boolean }>(client,
+          "SELECT status='cancelled' AS cancelled FROM leases WHERE org_id=$1 AND id=$2 FOR SHARE", [session.orgId, signingLease]))?.cancelled)
+          throw new FlowError("errors.portalMismatch");
         let target: Awaited<ReturnType<typeof lockFreshLeaseTarget>> | null = null;
         if (roomTarget) {
           if (!await withServiceRole(client,()=>lockRoomInviteFlagOn(client,session.orgId),"authenticated")) throw new FlowError("errors.required");

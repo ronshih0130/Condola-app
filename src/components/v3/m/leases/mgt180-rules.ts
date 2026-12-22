@@ -136,10 +136,9 @@ export function mgt180CanMessage(input: { status: string; threadId: string | nul
   return input.messagesSend && input.status !== "cancelled" && (input.anyJoined || !!input.threadId);
 }
 
-/** AC3 item 6 「修改」 and the lock line: 修改 only while not sent and not cancelled; the lock line on signed, active or
- * ended leases; neither during signing or on a cancelled lease. */
-export function mgt180TermsEdit(lease: Pick<Mgt180Lease, "status" | "signed" | "esign">): { edit: boolean; locked: boolean } {
-  if (lease.status === "draft") return { edit: true, locked: false };
+/** Summary placement only. The reader supplies an editor only after the MGT-188 checks. */
+export function mgt180TermsEdit(lease: Pick<Mgt180Lease, "status" | "signed" | "esign" | "editor">): { edit: boolean; locked: boolean } {
+  if (lease.status === "draft" || lease.editor) return { edit: true, locked: false };
   if (lease.status === "cancelled" || lease.status === "pending_signature") return { edit: false, locked: false };
   return { edit: false, locked: true };
 }

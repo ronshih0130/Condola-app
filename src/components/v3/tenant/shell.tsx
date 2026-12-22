@@ -56,6 +56,7 @@ export function TenantShellV3({ children, initialLineSwitch, lineSwitchEnabled, 
       menuContext={view.company ? brandV3ShellCopy(locale).menuContext.replace("{role}", party).replace("{company}", view.company) : party}
       menuExtra={view.canSwitchToOwner ? <Link className="shell-account" role="menuitem" data-testid="switch-role" href="/o/statements">{t("i_switch_role_owner")}</Link> : null}
       notification={view.notification ?? undefined}>
+      {path === "/t/lease" && view.cancelledSigning && <p role="status">{view.cancelledSigning}</p>}
       {children}
     </ShellV3>
   </>;

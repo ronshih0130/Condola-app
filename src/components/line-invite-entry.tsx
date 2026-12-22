@@ -2,6 +2,7 @@
 import { defaultCsrfCookieName } from "@/lib/cookie-names";
 import { useState } from "react";
 import { lineTenantCopy } from "@/i18n/line-tenant";
+export { phoneOutsideLine } from "../lib/line-phone";
 import type { Locale } from "@/i18n";
 
 /** Establish browser/CSRF proof only. Neither request carries an invite token or mints a handoff. */
@@ -41,12 +42,40 @@ export async function mintLineInvite({ token, orgId }: { token: string; orgId: s
  return result.handoffUrl;
 }
 
+type PhoneInvite = { url: string; expiresIn: number };
+function validPhoneUrl(value: unknown): value is string {
+ if (typeof value !== "string" || !value.startsWith("https://access.line.me/oauth2/v2.1/authorize?") || value.includes("#")) return false;
+ const params = new URL(value).searchParams;
+ const required: Record<string, string> = {
+  response_type: "code", redirect_uri: location.origin + "/api/line/login/callback", scope: "openid", code_challenge_method: "S256",
+ };
+ if (Object.entries(required).some(([key, expected]) => params.get(key) !== expected)) return false;
+ if (!/^[\w-]+$/.test(params.get("client_id") ?? "") || !/^p75_[\w-]{43}$/.test(params.get("state") ?? "")
+  || !["code_challenge", "nonce"].every(key => /^[\w-]{43}$/.test(params.get(key) ?? ""))) return false;
+ return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0);
+}
+
+/** A single same-origin POST, including on first visit. The click itself performs no fetch or redirect. */
+export async function preparePhoneInvite(token: string, retry: boolean): Promise<PhoneInvite> {
+ const name = document.body?.dataset.lineCsrfCookie ?? defaultCsrfCookieName;
+ const csrf = document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith(name + "="))?.split("=")[1] ?? "";
+ const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
+  // Suppress the entire Referer, but retain the Origin required by the same-origin CSRF check.
+  referrer: "", referrerPolicy: "origin", redirect: "error", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ purpose: "invite", inviteToken: token, handoff: "authorize", csrf, ...(retry ? { retry: "true" } : {}) }) });
+ const result = await response.json();
+ if (!response.ok || !validPhoneUrl(result.url) || result.url.includes(token)
+  || new URL(result.url).searchParams.has("disable_auto_login") !== retry
+  || !Number.isSafeInteger(result.expiresIn) || result.expiresIn <= 0) throw new Error("unavailable");
+ return { url: result.url, expiresIn: result.expiresIn };
+}
+
 export type HandoffAnchorState = { href: string | null; failed: boolean; needsRefresh?: true };
 const refreshAge = 12 * 60 * 1000;
 const expiryAge = 15 * 60 * 1000;
 
 /** One load mint, then single-flight foreground/visible-return refreshes. Survives React effect replay. */
-export function createInviteHandoff(mint: () => Promise<string>, now = Date.now,
+export function createInviteHandoff(mint: () => Promise<string | PhoneInvite>, now = Date.now,
  monotonicNow = () => typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : now()) {
  type ClockStamp = { wall: number; monotonic: number };
  const stamp = (): ClockStamp => ({ wall: now(), monotonic: monotonicNow() });
@@ -54,11 +83,12 @@ export function createInviteHandoff(mint: () => Promise<string>, now = Date.now,
  const elapsed = (since: ClockStamp) => Math.max(0, now() - since.wall, monotonicNow() - since.monotonic);
  let state: HandoffAnchorState = { href: null, failed: false };
  let mintedAt: ClockStamp | undefined;
- let started = false, pending = false;
+ let started = false, pending = false, phone = false, used = false;
+ let lifetime = expiryAge;
  let publish: ((state: HandoffAnchorState) => void) | undefined;
  let reconcile: (() => void) | undefined;
  function update(next: HandoffAnchorState) { state = next; publish?.(state); }
- const expired = () => mintedAt !== undefined && elapsed(mintedAt) >= expiryAge;
+ const expired = () => mintedAt !== undefined && elapsed(mintedAt) >= lifetime;
  function drop() { update({ href: null, failed: state.failed, needsRefresh: true }); }
  async function refresh() {
   if (pending) return;
@@ -68,8 +98,13 @@ export function createInviteHandoff(mint: () => Promise<string>, now = Date.now,
   // The server may void the previous code before this request's response arrives.
   update({ href: null, failed: false });
   try {
-   const href = await mint();
-   if (!validHandoffUrl(href) || elapsed(requestedAt) >= expiryAge) throw new Error("unavailable");
+   const result = await mint();
+   const href = typeof result === "string" ? result : result.url;
+   const ttl = typeof result === "string" ? expiryAge : Math.min(expiryAge, result.expiresIn * 1000);
+   if (!(typeof result === "string" ? validHandoffUrl(href) : validPhoneUrl(href)) || !(elapsed(requestedAt) < ttl)) throw new Error("unavailable");
+   phone = typeof result !== "string";
+   lifetime = ttl;
+   used = false;
    mintedAt = requestedAt;
    update({ href, failed: false });
   } catch { update({ href: null, failed: true, ...(wasRetryable ? { needsRefresh: true } : {}) }); }
@@ -81,33 +116,38 @@ export function createInviteHandoff(mint: () => Promise<string>, now = Date.now,
   activate(href: string | null): boolean {
    if (pending) return false;
    if (href && href === state.href) {
-    if (!expired()) return true;
+    // Keep the DOM href intact for this native navigation, but reject a second click immediately.
+    if (!used && !expired()) { used = phone; return true; }
     drop();
    }
    if (state.needsRefresh) void refresh();
    return false;
   },
-  connect(doc: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">, listener: (state: HandoffAnchorState) => void) {
+  connect(doc: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">, listener: (state: HandoffAnchorState) => void,
+   page: Pick<Window, "addEventListener" | "removeEventListener"> | undefined = typeof window === "undefined" ? undefined : window) {
    publish = listener;
    let timer: ReturnType<typeof setTimeout> | undefined;
    const clearTimer = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
    const visible = () => {
     clearTimer();
     if (reconcile !== visible || doc.visibilityState !== "visible" || pending || state.needsRefresh || mintedAt === undefined) return;
-    // Once the old code expires, only an explicit tap starts another mint. A failed
-    // background refresh retains the fallback, and becomes retryable at that deadline.
+    if (phone && state.href && (used || expired())) { drop(); void refresh(); return; }
+    // A failed background refresh becomes retryable at the deadline.
     if (expired()) { drop(); return; }
-    const remaining = (state.href ? refreshAge : expiryAge) - elapsed(mintedAt);
+    const remaining = (state.href ? Math.min(refreshAge, lifetime) : lifetime) - elapsed(mintedAt);
     if (state.href && remaining <= 0) void refresh();
     else timer = setTimeout(visible, Math.min(refreshAge, Math.max(0, remaining)));
    };
    reconcile = visible;
    doc.addEventListener("visibilitychange", visible);
+   const restored = () => { if (phone) visible(); };
+   page?.addEventListener?.("pageshow", restored);
    if (!started) { started = true; void refresh(); }
    else { visible(); listener(state); }
    return () => {
     clearTimer();
     doc.removeEventListener("visibilitychange", visible);
+    page?.removeEventListener?.("pageshow", restored);
     if (reconcile === visible) { reconcile = undefined; publish = undefined; }
    };
   },

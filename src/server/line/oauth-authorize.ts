@@ -11,6 +11,6 @@ export function lineAuthorizationUrl(input: {
     code_challenge: Buffer.from(lineHash(input.verifier), 'hex').toString('base64url'), code_challenge_method: 'S256',
   }).toString();
   if (input.fresh) url.searchParams.set('max_age', '0');
-  if (input.fresh && input.disableAutoLogin) url.searchParams.set('disable_auto_login', 'true');
+  if (input.disableAutoLogin) url.searchParams.set('disable_auto_login', 'true');
   return url.toString();
 }

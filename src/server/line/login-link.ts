@@ -1,8 +1,9 @@
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
 import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
-import { lineHandoffBrandOn, mintLiffHandoffOn } from "./invite-handoff";
-import { buildLiffFlowPath, type LiffMode } from "./liff-url";
+import { lineHandoffBrandOn, mintLiffHandoffOn, recordPhoneMintOn } from "./invite-handoff";
+import { buildLiffFlowPath, unifiedChannelOn, type LiffMode } from "./liff-url";
+import { phoneSlot, sealPhoneReturn } from "./phone-return";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
@@ -26,7 +27,7 @@ import { rememberVerifiedRecipientOn } from "./recipient";
 import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
 
 export const randomProof = () => randomBytes(32).toString("base64url");
-export type BrowserProof = { browser: string; csrf: string };
+export type BrowserProof = { browser: string; csrf: string; phoneSlot?: string };
 export type LineFlow = {
  id: string; flow_hash: string; kind: "login" | "invite" | "bind" | "unlink" | "esign_identity"; persona: LinePersona;
  org_id: string; contact_id: string | null; invitation_id: string | null; invitation_hash: string | null;
@@ -100,10 +101,24 @@ export async function inviteOn(c: Client, id: string, hash: string): Promise<Inv
  return i;
 }
 export async function flowOn(c: Client, handle: string, proof: BrowserProof, lock = false, renderExpiredJoin = false): Promise<LineFlow> {
+ const f = await flowRowOn(c, handle, lock);
+ if (!browserMatches(f, proof)) rejectLine(404, "not_found");
+ return checkFlowOn(c, f, proof, renderExpiredJoin);
+}
+function browserMatches(f: LineFlow, proof: BrowserProof) {
+ return equalHash(proof.browser, f.browser_hash) && equalHash(proof.csrf, f.csrf_hash);
+}
+async function flowRowOn(c: Client, handle: string, lock: boolean) {
  const f = (await c.query<LineFlow>(`SELECT * FROM app.b033_line_flows WHERE flow_hash=$1${lock ? " FOR UPDATE" : ""}`, [lineHash(handle)])).rows[0];
- if (!f || f.kind === "esign_identity" || !f.org_id || !equalHash(proof.browser, f.browser_hash) || !equalHash(proof.csrf, f.csrf_hash)) rejectLine(404, "not_found");
+ if (!f || f.kind === "esign_identity" || !f.org_id) rejectLine(404, "not_found");
+ return f;
+}
+async function checkFlowOn(c: Client, f: LineFlow, proof: BrowserProof, renderExpiredJoin = false) {
  const ch = await channelOn(c, f.org_id, f.persona);
  if (ch.id !== f.line_channel_id) rejectLine(404, "not_found");
+ if (proof.phoneSlot && (f.kind !== "invite" || f.persona !== "tenant" || !f.entry_unified || ch.mode !== "unified"
+  || !f.oauth_started_at || !f.state_hash.startsWith(proof.phoneSlot) || !await lineJoinEnabledOn(c, f.org_id)
+  || !await lineHandoffBrandOn(c, f.org_id))) rejectLine(404, "not_found");
  // B101 OFF must stop before OAuth start, attempt admission, verification or writes.
  if (f.return_path === "/v/link" && !(await c.query("SELECT app.b101_enabled($1,$2) enabled", [f.org_id, brandV2Enabled()])).rows[0].enabled) rejectLine(404, "not_found");
  const renderJoin = renderExpiredJoin && f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id);
@@ -124,7 +139,7 @@ export async function admit(c: Client, scope: string, limit = 30) {
 }
 type CreateLineFlowInput = { purpose: Exclude<LineFlow["kind"], "esign_identity">; inviteToken?: string; orgId?: string; contactId?: string;
  persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string; handoff?: string };
-type FlowEntry = { identityId?: string; showSwitch?: boolean };
+type FlowEntry = { identityId?: string; showSwitch?: boolean; phoneInvite?: boolean };
 type CreatedLineFlow = { handoffUrl?: string; joinRecovery: boolean; cookieMaxAge?: number; mode: LiffMode; flow: string; expiresAt: string; persona: LinePersona; liffId: string | null };
 export async function createLineFlow(input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry) {
  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
@@ -176,6 +191,7 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   const next = input.vendorMatch === "true" ? "/v/link" : returnPath(persona, input.returnPath);
   const joinEnabled = input.purpose === "invite" && persona === "tenant" && await lineJoinEnabledOn(c, org);
   const handoffEnabled = input.handoff === "true" && !!invitation && joinEnabled && ch.mode === "unified" && !!ch.liff_id && await lineHandoffBrandOn(c, org);
+  if (entry?.phoneInvite && (!handoffEnabled || (await unifiedChannelOn(c))?.id !== ch.id)) rejectLine(404, "not_found");
   await admit(c, `create-org:${org}`, 100);
   await admit(c, `create:${org}:${proof.browser}`, 20);
   const flow = randomProof();
@@ -194,7 +210,9 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
    [result.rows[0].id, entry?.identityId ?? null, entry?.showSwitch === true]);
   let handoffUrl: string | undefined;
   if (handoffEnabled && invitation && ch.liff_id) {
-   handoffUrl = await mintLiffHandoffOn(c, { orgId: org, invitationId: invitation.id, flowId: result.rows[0].id, liffId: ch.liff_id });
+   const scope = { orgId: org, invitationId: invitation.id, flowId: result.rows[0].id };
+   if (entry?.phoneInvite) await recordPhoneMintOn(c, scope);
+   else handoffUrl = await mintLiffHandoffOn(c, { ...scope, liffId: ch.liff_id });
   }
   return { ...(handoffUrl ? { handoffUrl } : {}), joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
 }
@@ -210,8 +228,9 @@ async function checkInviteFlowOn(c: Client, f: LineFlow) {
  return invite;
 }
 export async function admitFlow(handle: string, proof: BrowserProof) {
- return lineTransaction(async c => {
-  const f = await flowOn(c, handle, proof, true);
+ return lineTransaction(async c => admitFlowOn(c, await flowOn(c, handle, proof, true), proof));
+}
+async function admitFlowOn(c: Client, f: LineFlow, proof: BrowserProof) {
   const invited = await checkInviteFlowOn(c, f);
   if (f.attempts >= 5) rejectLine(429, "rate_limited");
   if (invited && f.persona === "tenant" && (!f.contact_id ||
@@ -221,7 +240,6 @@ export async function admitFlow(handle: string, proof: BrowserProof) {
   const contactUser = f.contact_id ? (await c.query("SELECT app.b033_contact_user($1,$2,$3) AS id", [f.org_id, f.contact_id, f.persona])).rows[0].id : null;
   if (contactUser) await admit(c, `credentials:${contactUser}`, 10);
   await c.query("UPDATE app.b033_line_flows SET attempts=attempts+1 WHERE id=$1", [f.id]);
- });
 }
 // Request-local only: never persist a raw subject on a pending flow or expose it
 // through a returned flow object. Cross-request OAuth accept without a fresh
@@ -607,35 +625,73 @@ export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string 
   LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.org_id=$1 AND l.id=$2`, [f.org_id, leaseId])).rows[0]?.label;
 }
 
-export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
+/** PLT-75: the same create and start transactions, committed together before the anchor is published. */
+export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof, origin: string, retry: boolean) {
  return lineTransaction(async c => {
+  const created = await createLineFlowOn(c, { purpose: "invite", inviteToken, handoff: "true" }, proof, { phoneInvite: true });
+  const state = "p75_" + randomProof();
+  const started = await startLineLoginOn(c, created.flow, proof, origin, { state, retry });
+  const recovery = sealPhoneReturn(phoneSlot(state), inviteToken);
+  return { ...started, state, flow: created.flow, recovery };
+ });
+}
+export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
+ return lineTransaction(c => startLineLoginOn(c, handle, proof, origin));
+}
+async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, origin: string, phone?: { state: string; retry: boolean }) {
   const f = await flowOn(c, handle, proof, true);
   await checkInviteFlowOn(c, f);
   if (f.oauth_started_at || f.verified_hash) rejectLine(409, "already_consumed");
   const channel = await channelOn(c, f.org_id, f.persona);
-  const state = randomProof(), nonce = randomProof(), verifier = randomProof();
+  const state = phone?.state ?? randomProof(), nonce = randomProof(), verifier = randomProof();
   await c.query(`UPDATE app.b033_line_flows SET state_hash=$2,nonce_hash=$3,pkce_hash=$4,oauth_started_at=now() WHERE id=$1`,
    [f.id, lineHash(state), lineHash(nonce), lineHash(verifier)]);
   const ttl = f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id) ? 900 : undefined;
+  if (phone && !ttl) rejectLine(404, "not_found");
   return { joinRecovery: Boolean(ttl), ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
-   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier }), verifier };
- });
+   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry }), verifier };
 }
 /** Token-endpoint exchange contract; the live implementation is createLineCodeExchange in oauth-exchange.ts. */
 export type LineCodeExchange = (input: { code: string; verifier: string; redirectUri: string; channelId: string; secretRef: string }) => Promise<string>;
 export async function callbackLineLogin(input: { flow: string; state: string; code?: string; error?: string; verifier: string; origin: string },
  proof: BrowserProof, resolve: SecretResolver, exchange: LineCodeExchange, meta: RequestMeta, auth: AuthInput) {
- // Check state before any credential exchange or admission write.
- await lineTransaction(async c => {
-  const f = await flowOn(c, input.flow, proof);
-  if (!f.oauth_started_at || !equalHash(input.state, f.state_hash) || !equalHash(input.verifier, f.pkce_hash)) rejectLine(401, "invalid_line_token");
- });
- await admitFlow(input.flow, proof);
+ const validOAuth = (f: LineFlow) => f.oauth_started_at && equalHash(input.state, f.state_hash) && equalHash(input.verifier, f.pkce_hash);
+ if (proof.phoneSlot) {
+  // Only a fully authenticated cancellation is free. Commit failed attempts
+  // before rejecting, without allowing bad proof to consume or verify a flow.
+  const outcome = await lineTransaction(async c => {
+   const f = await flowRowOn(c, input.flow, true);
+   await checkFlowOn(c, f, proof);
+   // PKCE was spent at verification. A replay can only revisit this slot's confirm page.
+   if (f.verified_hash) {
+    if (!browserMatches(f, proof) || !equalHash(input.state, f.state_hash)) rejectLine(401, "invalid_line_token");
+    return "resume";
+   }
+   const valid = browserMatches(f, proof) && validOAuth(f);
+   if (valid && input.error) {
+    await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
+    return "cancelled";
+   }
+   await admitFlowOn(c, f, proof);
+   return valid ? "continue" : "invalid";
+  });
+  if (outcome === "resume") return { next: `/liff?join=${proof.phoneSlot}` };
+  if (outcome === "cancelled") return { next: "/login" };
+  if (outcome === "invalid") rejectLine(401, "invalid_line_token");
+ } else {
+  await lineTransaction(async c => {
+   if (!validOAuth(await flowOn(c, input.flow, proof))) rejectLine(401, "invalid_line_token");
+  });
+  await admitFlow(input.flow, proof);
+ }
  return lineTransaction(async c => {
   const peek = await flowOn(c, input.flow, proof);
   if (peek.invitation_id && peek.invitation_hash) await inviteOn(c, peek.invitation_id, peek.invitation_hash);
   const f = await flowOn(c, input.flow, proof, true);
-  if (!f.oauth_started_at || !equalHash(input.state, f.state_hash) || !equalHash(input.verifier, f.pkce_hash)) rejectLine(401, "invalid_line_token");
+  if (!validOAuth(f)) rejectLine(401, "invalid_line_token");
+  // Another callback may have completed between admission and this lock.
+  if (proof.phoneSlot && f.verified_hash) return { next: `/liff?join=${proof.phoneSlot}` };
+  if (proof.phoneSlot && !input.code) rejectLine(401, "invalid_line_token");
   if (input.error && f.return_path === "/v/link") rejectLine(401, "invalid_line_token");
   if (input.error) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }
   if (!input.code || f.verified_hash) rejectLine(409, "already_consumed");
@@ -645,6 +701,18 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   await verifyFlowOn(c, f, idToken, resolve, true);
   if (f.kind !== "login") {
    await refreshVerifiedRecipientOn(c, f);
+   if (proof.phoneSlot) {
+    // The invitation and flow are locked. Recheck both deadlines after provider I/O.
+    const renewed = await c.query<{ ttl: number }>(`WITH stamp AS (SELECT clock_timestamp() AS t)
+     UPDATE app.b033_line_flows f SET expires_at=least(stamp.t+interval '15 minutes',i.expires_at)
+     FROM invitations i, stamp WHERE f.id=$1 AND f.consumed_at IS NULL AND f.expires_at>stamp.t
+      AND i.id=f.invitation_id AND i.org_id=f.org_id AND i.code_hash=f.invitation_hash
+      AND i.status='pending' AND i.expires_at>stamp.t
+     RETURNING floor(extract(epoch FROM f.expires_at-stamp.t))::int AS ttl`, [f.id]);
+    const ttl = renewed.rows[0]?.ttl;
+    if (!ttl || ttl < 1) rejectLine(410, "flow_expired");
+    return { next: `/liff?join=${proof.phoneSlot}`, cookieMaxAge: ttl };
+   }
    return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode) };
   }
   const result = await sessionFromFlowOn(c, f, meta, auth);

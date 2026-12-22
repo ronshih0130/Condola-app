@@ -26,6 +26,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   const signing = await signerLeaseUI3(session, leaseId);
   if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
   const voided = await signerVoidedUI3(session, leaseId);
+  if (voided?.cancelled) return <SignerVoidedNotice3 view={voided} />;
   const t = makeT(session.locale);
   const view = await tenantLeaseView(session, leaseId);
   if (view.state === "error") return <TenantLeaseError locale={session.locale} />;

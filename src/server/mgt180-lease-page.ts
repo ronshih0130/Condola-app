@@ -5,7 +5,10 @@ import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
-import { assertPerm } from "./perms";
+import { cancellationOn, cancelOfferOn, type CancelBlocked, type Cancellation, type CancelOffer } from "./mgt190";
+import { leaseTermsFactsOn } from "./lease-terms";
+import { leaseTermsEditable } from "./lease-rules";
+import { assertPerm, can } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { OrgRole, Session } from "./types";
 
@@ -24,6 +27,8 @@ export type Mgt180Tenant = { contactId: string; name: string; role: "primary" | 
 export type Mgt180Lease = {
   id: string; status: string; esign: string; currency: string; rentMinor: string; depositMinor: string; rentFrequency: string;
   dueDay: number | null; startDate: string | null; endDate: string | null; terminatedOn: string | null; movedOutOn: string | null;
+  cancel?: CancelOffer | CancelBlocked; cancellation?: Cancellation;
+  editor?: { open: boolean; version: string; preparedTerms: string };
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown;
   propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;
   roomId: string | null; roomLabel: string | null; unitCount: number;
@@ -93,6 +98,20 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
         const role = context.role as Mgt180Role;
         const lease = (await client.query<Mgt180Lease>(MGT180_LEASE_SQL, [admitted.orgId, leaseId])).rows[0];
         if (!lease) return { state: "not_found" };
+        const money = can(admitted, "stmt.view") && await customAuthorityAllowsOn(client, admitted, "stmt.view");
+        if (!money) {
+          lease.rentMinor = lease.depositMinor = "";
+          lease.depositReason = lease.depositMonths = lease.firstPeriodBasis = null;
+        }
+        if (lease.status === "cancelled") {
+          lease.cancellation = await cancellationOn(client, admitted.orgId, lease.id);
+        } else if (role !== "accountant" && can(admitted, "leases.edit") && lease.archiveState === "active"
+          && ["draft", "pending_signature"].includes(lease.status) && await customAuthorityAllowsOn(client, admitted, "leases.edit")) {
+          const facts = await leaseTermsFactsOn(client, admitted.orgId, lease.id);
+          const offer = await cancelOfferOn(client, admitted.orgId, lease.id, facts);
+          if (offer) lease.cancel = offer;
+          if (money && !facts.locked && leaseTermsEditable(lease)) lease.editor = { open: facts.open, preparedTerms: facts.preparedTerms, version: `${lease.updatedAt}|${facts.signatures}` };
+        }
         const contact = role !== "accountant" && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
         const tenants = (await client.query<Mgt180Tenant>(MGT180_TENANTS_SQL, [admitted.orgId, leaseId, contact])).rows
           .map(({ contactId, name, role: partyRole, phone }) => ({ contactId, name, role: partyRole, ...(contact ? { phone } : {}) }));

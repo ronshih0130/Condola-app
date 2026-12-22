@@ -32,7 +32,7 @@ function refresh(leaseId: string) {
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
 type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "sent" | "unknown" }
-  | { ok: false; error: string; emailOutcome?: "rejected" | "paused" | "unknown"; reason?: SigningFailureReason; retryAfterSeconds?: number };
+  | { ok: false; error: string; cancelled?: boolean; emailOutcome?: "rejected" | "paused" | "unknown"; reason?: SigningFailureReason; retryAfterSeconds?: number };
 const failed = (error: unknown): Result => {
   if (error instanceof MailDispatchError3) {
     return { ok: false, error: 'errors.generic', emailOutcome: error.outcome };
@@ -50,10 +50,13 @@ export async function actionEsignSend3(form: FormData): Promise<Result> {
   const session = await admitted();
   try {
     const leaseId = text(form, "leaseId");
+    // Missing or malformed pins must fail the same comparison as stale ones.
+    const pin = form.get("preparedTerms");
+    const preparedTerms = typeof pin === "string" ? pin : "";
     const signing = await parseSigningForm(form);
     const h = await headers();
     const origin = (h.get("x-forwarded-proto") ?? "https") + "://" + (h.get("host") ?? "");
-    const result = await sendSigning3(session, { leaseId, ...signing }, origin);
+    const result = await sendSigning3(session, { leaseId, ...signing, preparedTerms }, origin);
     refresh(result.leaseId);
     return { ok: true, leaseId: result.leaseId };
   } catch (error) { return failed(error); }
@@ -93,7 +96,15 @@ export async function actionEsignSign3(input: { caseId: string; versionId: strin
       digest: input.digest, strokes: input.strokes, ip, userAgent: h.get("user-agent") ?? "" });
     // Dynamic routes read fresh on navigation; do not replace the current visit's done frame.
     return { ok: true, ...result };
-  } catch (error) { return failed(error); }
+  } catch (error) {
+    // MGT-190-AC7. A refresh can select a different live lease. Re-admit the
+    // signer to this exact version before returning the cancellation signal.
+    if (input && (session.kind === "tenant" || session.kind === "owner")) {
+      const view = await esignFlowV3.signerView(session, input.caseId, input.versionId).catch(() => null);
+      if (view?.cancelled && view.versionStatus === "voided") return { ok: false, error: "errors.staleLease", cancelled: true };
+    }
+    return failed(error);
+  }
 }
 
 /** TEN-60-AC5: mail-only admission before reading any FormData. Other signing steps stay independent. */
