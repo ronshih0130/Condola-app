@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { cookies } from "next/headers";
 import { writeAudit } from "./audit";
-import { createSession, normalizeEmail, SESSION_COOKIE, type RequestMeta } from "./auth";
+import { createSession, normalizeEmail, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
 import { firmDisplayName, normalizePartnerCode } from "./billing";
 import { query, withClient } from "./db";
 import { recordFunnel } from "./funnel";
@@ -231,6 +231,12 @@ async function markConfirmed(userId: string, email: string) {
   });
 }
 
+async function verifiedSignup(userId: string, email: string, meta: RequestMeta) {
+  const challenge = await signInChallenge(userId, email, true);
+  if (challenge) return challenge;
+  return { ok: true as const, token: await createSession(userId, true, meta) };
+}
+
 export async function startSignup(input: {
   email: string;
   password: string;
@@ -245,6 +251,7 @@ export async function startSignup(input: {
 }): Promise<
   | { ok: true; status: "verify"; email: string; devToken: string | null; mail?: SignupMailFlag; unitQrBound?: true }
   | { ok: true; status: "firm"; token: string; unitQrBound?: true }
+  | SignInStep
   | { ok: false; error: SignupError }
 > {
   if (input.consent !== true) return { ok: false, error: "consent" };
@@ -284,8 +291,9 @@ export async function startSignup(input: {
           );
         });
         await writeConsent(existing.id, "signup", acceptedAt);
-        const token = await createSession(existing.id, true, input.meta);
-        return { ok: true, status: "firm", token, ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+        const result = await verifiedSignup(existing.id, email, input.meta);
+        if (!result.ok) return result;
+        return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
       }
       return { ok: false, error: "duplicate" };
     }
@@ -581,7 +589,7 @@ export async function confirmSignupToken(token: string, meta: RequestMeta) {
     return row;
   });
   if(!hit)return {ok:false as const,error:"expired" as const};
-  return {ok:true as const,token:await createSession(hit.user_id,true,meta)};
+  return verifiedSignup(hit.user_id, hit.email, meta);
 }
 
 /** Record a confirm JWT so a second presentation is rejected. The raw token is not stored. */
@@ -631,8 +639,7 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [body.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(body.id, email);
-  const sessionToken = await createSession(body.id, true, meta);
-  return { ok: true as const, token: sessionToken };
+  return verifiedSignup(body.id, email, meta);
 }
 
 export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup" | "email", meta: RequestMeta) {
@@ -651,8 +658,7 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [user.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(user.id, email);
-  const sessionToken = await createSession(user.id, true, meta);
-  return { ok: true as const, token: sessionToken };
+  return verifiedSignup(user.id, email, meta);
 }
 
 export async function readSignupIdentity() {

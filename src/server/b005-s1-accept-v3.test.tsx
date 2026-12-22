@@ -935,6 +935,9 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
  assert.match(source, /if \(!await lineCardEnabled\(\)\) return null;/);
  // Spec-Change: PLT-59 PR 3, CoS 12/07 A1 — strip only the live entry additions; demo markup stays pinned.
  const off = source.replace('import { lineCardEnabled } from "@/server/line/card-gate";\n', "")
+  // PLT-56-AC6: pin the backup continuation separately and retain both original source checks.
+  .replace('import { sameAppPath } from "@/server/public-origin";\n', "")
+  .replace('href={sameAppPath(next) || "/auth/continue"}', 'href="/auth/continue"')
   .replace('import { unifiedEntryAdmission } from "@/server/line/entry";\n', "")
   .replace('import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";\n', "")
   .replace('import { lineTenantCopy } from "@/i18n/line-tenant";\n', "")
@@ -988,6 +991,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       } },
       "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); } },
       "@/server/role-home-v3": { roleHomeForSession: async () => "/t" },
+      "@/server/public-origin": await import("./public-origin"),
       "@/lib/cookie-names": await import("../lib/cookie-names"),
       "@/server/auth": { CHALLENGE_COOKIE: "c", peekChallenge: async () => null },
       "@/server/backup": { BACKUP_COOKIE: "b", backupDisplay: () => (opts.backupCodes ? { codes: ["1111-2222"], clearCookie: true } : null) },
@@ -1068,6 +1072,11 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   assert.deepEqual(backupReads, [], "backup codes screen");
   assert.match(codes, /backup-codes/);
   assert.doesNotMatch(codes, /login-line-entry|login-submit/);
+  assert.match(codes, /href="\/auth\/continue"/);
+  for (const next of ["/t", "/o/statements", "/signup/firm", "/consent/portal?next=%2Ft&v=3", "//other.invalid"]) {
+    const html = await offOn(false, undefined, false, true, { params: { step: "backup", next }, session: true, backupCodes: true });
+    assert.ok(html.includes(`href="${next.startsWith("//") ? "/auth/continue" : next.replace("&", "&amp;")}"`));
+  }
   // step=backup without codes falls through to the Email form, so the link renders there.
   const noCodes = await offOn(true, undefined, false, true, { params: { step: "backup" } });
   assert.match(noCodes, /login-submit/);
