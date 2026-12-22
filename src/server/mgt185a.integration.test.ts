@@ -105,6 +105,18 @@ async function rentOnly(id: string, pending = true) {
   assert.equal(!!after.held?.some(x => x.leaseId === id && x.pending), pending);
 }
 
+test("MGT-185a: the eleven new functions are private, run as the owner of the tables and pin their search path", async () => {
+  const signatures = ["mgt185a_enabled(uuid)", "mgt185a_bill(public.leases)", "mgt185a_unanswered(public.leases,boolean)",
+    "mgt185a_renewal(public.leases)", "mgt185a_coverage(public.leases)", "mgt185a_stamp()", "mgt185a_due(public.leases)",
+    "mgt185a_evidence()", "mgt185a_refresh()", "mgt185a_guard_bill()", "mgt185a_signing()"];
+  const rows = (await h.db.query(`SELECT s.signature, p.prosecdef, p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.leases'::regclass) AS owned, p.proconfig,
+      has_function_privilege('public',p.oid,'EXECUTE') OR has_function_privilege('anon',p.oid,'EXECUTE')
+        OR has_function_privilege('authenticated',p.oid,'EXECUTE') OR has_function_privilege('service_role',p.oid,'EXECUTE') AS open
+    FROM unnest($1::text[]) WITH ORDINALITY s(signature,n) JOIN pg_proc p ON p.oid=('app.'||s.signature)::regprocedure ORDER BY s.n`, [signatures])).rows;
+  assert.deepEqual(rows, signatures.map(signature => ({ signature, prosecdef: true, owned: true, proconfig: ["search_path=pg_catalog, pg_temp"], open: false })));
+  assert.equal((await h.db.query("SELECT count(*)::int AS n FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'mgt185a%'")).rows[0].n, signatures.length, "no other function");
+});
+
 test("MGT-185a AC5 import, hand and renewal repros", async () => {
   await flags({ brand_v3: false });
   await bothOn();
