@@ -42,11 +42,16 @@ test("tx() and human svcOn project after the principal claim and before the busi
     assert.ok(sub > 0 && sub < projection && projection < work, name);
   }
   assert.match(body("svcOn"), /if \(userId\) \{[\s\S]*projectSessionContext[\s\S]*\} else \{/, "system svc (no user) projects nothing");
-  const projection = body("projectSessionContext");
+  // The merged and standalone statements share both transaction-local settings.
+  const projection = db.slice(db.indexOf("const SESSION_PROJECTION"), db.indexOf("async function pinOrg"));
   assert.equal(projection.match(/set_config\('app\.(?:session_id|context_revision)', coalesce\(max\([a-z.:_]+\), ''\), true\)/g)?.length, 2);
   assert.doesNotMatch(projection, /\b(INSERT|UPDATE|DELETE)\b|FOR (UPDATE|SHARE)/);
-  assert.match(projection, /FROM app\.b041_bearer_projection\(\$1\) p/, "the definer returns only auth.uid()'s own live session");
-  for (const name of ["tx", "svcOn"]) assert.match(body(name), /if \(bearer && UUID_TEXT\.test\(userId\)\) await projectSessionContext/, name);
+  assert.match(body("projectSessionContext"), /\$\{SESSION_PROJECTION\}\s+FROM app\.b041_bearer_projection\(\$1\) p/);
+  assert.match(projection, /\$\{SESSION_PROJECTION\} FROM app\.b041_bearer_projection\(\$3\) p/);
+  assert.match(body("tx"), /const project = bearer && UUID_TEXT\.test\(userId\);/);
+  assert.match(body("tx"), /await setOrgContext\(client, scope, project \? bearer : null\)/);
+  assert.match(body("tx"), /if \(project\) await projectSessionContext/);
+  assert.match(body("svcOn"), /if \(bearer && UUID_TEXT\.test\(userId\)\) await projectSessionContext/);
 });
 
 test("every session mint passes through createSessionOn, which writes the context on the same client", () => {

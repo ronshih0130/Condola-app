@@ -221,20 +221,44 @@ export async function requestSessionTokenHash(): Promise<string | null> {
 
 /**
  * B-041 S-a2.4 (PLT-34, DESIGN-r3 §5): transaction-local app.session_id and app.context_revision for the
- * request's own live session of THIS principal (auth.uid(), set just before; never a caller-supplied id;
- * another user's or a revoked session projects ''). The lookup is the read-only definer
+ * request's own live session of THIS principal (auth.uid(); never a caller-supplied id; another user's or a
+ * revoked session projects ''). Both users of this constant (projectSessionContext and setOrgContext) must
+ * have set request.jwt.claim.sub in an EARLIER statement. The lookup is the read-only definer
  * app.b041_bearer_projection, so it also works for svc nested inside an authenticated transaction.
  * set_config(..., true) ends with the transaction, so nothing leaks to the next transaction on a pooled
  * connection. SHADOW MODE: no helper, policy or RPC reads these yet; only app.b041_session_context() does.
  * One statement, SELECT only, no write: works in READ ONLY transactions.
  */
+const SESSION_PROJECTION = `set_config('app.session_id', coalesce(max(p.session_id::text), ''), true),
+            set_config('app.context_revision', coalesce(max(p.revision::text), ''), true)`;
+
 export async function projectSessionContext(client: Pick<Client, "query">, tokenHash: string) {
   await client.query(
-    `SELECT set_config('app.session_id', coalesce(max(p.session_id::text), ''), true),
-            set_config('app.context_revision', coalesce(max(p.revision::text), ''), true)
+    `SELECT ${SESSION_PROJECTION}
        FROM app.b041_bearer_projection($1) p`,
     [tokenHash],
   );
+}
+
+function authenticatedClaims() {
+  return `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`;
+}
+
+async function setOrgContext(client: Client, scope: Extract<TxScope, { orgId: string }>, bearer: string | null) {
+  // Keep $1 as the exact text supplied. Only a missing environment needs a
+  // second, UUID-typed binding of the org id and a read of organizations.
+  const env = scope.environment == null
+    ? "coalesce((SELECT environment::text FROM organizations WHERE id = $2), 'live')"
+    : "$2";
+  const values = [scope.orgId, scope.environment ?? scope.orgId];
+  const sql = `${authenticatedClaims()}, set_config('app.active_org_id', $1, true), set_config('app.env', ${env}, true)`;
+  if (bearer) {
+    // The ungrouped aggregates produce one row even for a revoked bearer,
+    // so the claims and pins still run and both projection settings become ''.
+    await client.query(`${sql}, ${SESSION_PROJECTION} FROM app.b041_bearer_projection($3) p`, [...values, bearer]);
+  } else {
+    await client.query(sql, values);
+  }
 }
 
 async function pinOrg(client: Client, orgId: string, environment: OrgEnvironment) {
@@ -248,39 +272,32 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
     try {
       const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
       await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
+      // The projection reads auth.uid(), so the sub must already be visible.
       await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
       const bearer = await requestSessionTokenHash();
-      if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
-      await client.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
-      if (scope && "pin" in scope) {
-        // Explicitly unpinned: sandbox rows stay hidden, live membership is unchanged.
-      } else if (scope && "orgId" in scope) {
-        const environment =
-          scope.environment ??
-          (
-            await client.query<{ environment: OrgEnvironment }>(
-              `SELECT environment::text AS environment FROM organizations WHERE id = $1`,
-              [scope.orgId],
-            )
-          ).rows[0]?.environment ??
-          "live";
-        await pinOrg(client, scope.orgId, environment);
+      const project = bearer && UUID_TEXT.test(userId);
+      const unpinned = scope && "pin" in scope;
+      if (scope && !unpinned && "orgId" in scope) {
+        await setOrgContext(client, scope, project ? bearer : null);
       } else {
-        // Request paths must pass requireOrgScope(session) or use txForSession.
-        // This fallback is for non-request callers such as seed and cron.
-        // pinOrg sets app.active_org_id. post_reversal and fn_invoice_recalc
-        // compare that setting when current_user is authenticated.
-        // cookies() throws outside a request; still resolve the live firm so
-        // the setting exists for those functions.
-        const choice = await readEnvChoice();
-        const firm = await resolveStaffOrg(
-          client,
-          userId,
-          choice?.preferred ?? null,
-          choice?.environment ?? null,
-        );
-        if (firm) await pinOrg(client, firm.orgId, firm.environment);
+        if (project) await projectSessionContext(client, bearer);
+        await client.query(authenticatedClaims());
+        if (!unpinned) {
+          // Request paths must pass requireOrgScope(session) or use txForSession.
+          // Seed and cron still need the live firm for post_reversal and
+          // fn_invoice_recalc, even when cookies() throws outside a request.
+          const choice = await readEnvChoice();
+          const firm = await resolveStaffOrg(
+            client,
+            userId,
+            choice?.preferred ?? null,
+            choice?.environment ?? null,
+          );
+          if (firm) await pinOrg(client, firm.orgId, firm.environment);
+        }
       }
+      // PostgreSQL does not guarantee SELECT target evaluation order. Await
+      // all projection and pin work before switching roles transaction-locally.
       await client.query("SET LOCAL ROLE authenticated");
       const result = await withUsageTransaction(client, () => fn(client));
       await client.query("COMMIT");
