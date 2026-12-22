@@ -41,7 +41,7 @@ type Fx = Awaited<ReturnType<typeof fixture>>;
 async function fixture(c: Client, options: { bell?: boolean } = {}) {
   await c.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('esign',true,'brand_v2',true,'brand_v3',true,'esign_bell',$2::boolean,'notification_center_v2',$2::boolean) WHERE id=$1`,
     [ORG_ID, options.bell === true]);
-  // The ID-before-sign gate is not under test: ON for this org with require_id_before_sign false (not blocking).
+  // Default to non-blocking unless a test requires ID before signing.
   await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='id_sign_gate_v2'`, [ORG_ID]);
   await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"id_sign_gate_v2":true}'::jsonb, settings=coalesce(settings,'{}'::jsonb) || '{"collect_id":false,"require_id_before_sign":false}'::jsonb WHERE id=$1`, [ORG_ID]);
   const mails: MailMessage[] = [];
@@ -168,6 +168,21 @@ test("MGT-158-AC1/AC6/AC15: company_tenant, the sender signs 代表{公司}; the
     const opened = (await f.c.query("SELECT 1 FROM esign_audit_events WHERE version_id=$1 AND event_type='content_open'", [sent.versionId])).rowCount;
     assert.equal(opened, 2, "MGT-158-AC16: 開啟時間 once per signer");
     assert.equal(realMailCalls, 0);
+  });
+});
+
+test("MGT-158-AC28: in-app signing still refuses completion without required tenant ID photos", async () => {
+  await rolledBack(async f => {
+    await f.c.query(`UPDATE organizations SET settings=settings || '{"collect_id":true,"require_id_before_sign":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    const admin = await f.member("admin"), lease = await f.lease(), tenant = await f.tenant(lease.id);
+    const { caseId, versionId } = await f.send(admin.session, { leaseId: lease.id, pair: "company_tenant" });
+    await f.signAll(tenant.session!, caseId, versionId);
+    const final = await f.savepoint(() => f.signAll(admin.session, caseId, versionId));
+    assert.equal(final.ok, false);
+    assert.equal(final.error.message, "errors.idDocRequired");
+    assert.equal((await f.version(versionId)).status, "partially_signed");
+    assert.equal((await f.c.query("SELECT 1 FROM leases WHERE id=$1 AND status='active'", [lease.id])).rowCount, 0);
+    assert.equal((await f.c.query("SELECT 1 FROM invoices WHERE lease_id=$1 AND source='move_in'", [lease.id])).rowCount, 0);
   });
 });
 
