@@ -117,6 +117,24 @@ flags:
     org_override: "organizations.feature_flags.brand_v3 must be JSON boolean true; missing organization or lookup failure disables v3; the DB CHECK organizations_brand_v3_needs_v2 (B001-S3-flags) refuses brand_v3 true unless the same organization's brand_v2 is JSON boolean true, so set brand_v2 first (or both in one write) and turn brand_v3 off before brand_v2"
     activation: "staging test organization only; no activation UI or script; other organizations require Tier 3 approval"
 
+  brand_v4:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "ineffective brand_v3 disables v4; no environment variable can enable it for a signed-in organization"
+    org_override: "organizations.feature_flags.brand_v4 must be JSON boolean true on top of effective brand_v3; missing organization, malformed value or lookup failure is OFF (src/server/brand-v4.ts)"
+    activation: "Brand 4.0 (direction C) step 0: presentation only, no permission, wording or data change. Staging test organizations first; production ON needs Ron's own yes. Rollback = remove the key (pages return to brand_v3)."
+
+  BRAND_V4_PUBLIC:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "Worker var BRAND_V4_PUBLIC must be exactly true; unset or any other value is OFF; it is not set in wrangler.jsonc"
+    org_override: "none (no organization is known before sign-in); once an organization is known, brand_v4 decides"
+    activation: "Brand 4.0 on login, sign-up, forgot and reset pages only; presentation only. Production ON needs Ron's own yes. Rollback = unset the var."
+
   unit_qr_signup:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
