@@ -166,7 +166,3 @@ test("tx wrapper: another principal cannot project the session or read its org, 
     { orgId: org, environment: "live" }, options);
   assert.deepEqual(result, [{ sid: "", revision: "", visible: false, anon: false }]);
 });
-
-test("CI proof: this temporary test fails on purpose and this branch is never merged", () => {
-  assert.fail("temporary CI proof in the time-balanced layout");
-});
