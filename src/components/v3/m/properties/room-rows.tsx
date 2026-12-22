@@ -1,7 +1,7 @@
 "use client";
 import React, { useState } from "react";
 import { ToastRegion, type ToastMessage } from "../../kit/toast";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";

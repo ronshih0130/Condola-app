@@ -4,7 +4,7 @@ import { LineJoinNotice } from "@/components/line-join-notice";
 import { NotificationCenterEntry } from "@/components/notification-center-entry";
 import { HandoverEntry } from "@/components/handover-entry";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { actionPickLease } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";

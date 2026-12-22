@@ -1,7 +1,7 @@
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
-import Link from "next/link";
+import Link from "@/components/link";
 import type { Locale } from "../../../../i18n";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { moneyStopPresentation, type StopCharge, type StopHistory, type StopKind } from "../../../../server/b124-lease-end";

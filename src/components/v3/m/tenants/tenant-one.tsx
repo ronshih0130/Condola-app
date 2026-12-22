@@ -1,6 +1,6 @@
 import { contactNotificationCopy } from "../../../../i18n/lanes/notification-center";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
 import { tenantOneCopy } from "../../../../i18n/lanes/brand-v3-tenant-one";

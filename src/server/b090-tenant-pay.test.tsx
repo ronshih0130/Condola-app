@@ -333,7 +333,7 @@ test("TEN-53-AC6: no double submit — one send per press, and the button is dis
   gate.release();
   assert.equal(gate.take(), true);
   const mocks = (pending: boolean) => ({
-    "react-dom": { useFormStatus: () => ({ pending }) }, "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+    "react-dom": { useFormStatus: () => ({ pending }) }, "@/components/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
     "../../../server/b090-tenant-pay-form": formRules,
     "./screenshot-field": { ScreenshotField: () => null },
     "../../../i18n/lanes/brand-v3-b086": { b086Copy: {} },

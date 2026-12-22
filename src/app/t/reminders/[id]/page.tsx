@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { reminderCopy } from "@/i18n/lanes/reminders";
 import { requireCurrentConsent } from "@/server/consent-gate";

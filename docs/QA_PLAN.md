@@ -50,3 +50,12 @@ TODO(owner): populate retention periods and approved deletion scope from that pl
 Never include ID-document photos in model-task evidence.
 
 Sources: `decisions.md` Q4/Q5/Q7/Q9; `repo_.depot_workflows_ci.yml`; `deploy-checklist.md`; `RULES.md`; `PRINCIPLES.md`; `tree.txt`; `issues-headings.txt`.
+
+## Link navigation regression
+
+Given a visible link, scrolling it into view, crossing it with the pointer,
+hovering, focusing or starting a touch scroll must issue zero page requests.
+This includes destinations that set cookies or mint access on GET. Only
+activation navigates. Preserve native modified clicks and Next's pending state.
+Check with `src/components/link.test.tsx` and compare idle requests and first-row
+latency with `scripts/link-prefetch-count.mjs` on a production build.

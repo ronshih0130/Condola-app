@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import type { Locale } from "../../../../i18n";
 import { leasesCopy } from "../../../../i18n/lanes/brand-v3-leases";
 import type { LeasePanel } from "../../../../server/b3-lease-panel";

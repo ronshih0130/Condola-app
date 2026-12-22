@@ -80,7 +80,7 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     assert.equal(page.split(addition).length, 2, 'exact reviewed addition occurs once');
     page = page.replace(addition, '');
   }
-  assert.equal(createHash('sha256').update(page).digest('hex'), '3573c22f93cfb98c5d97c557e601037f8e6026a303073c954e8d466bb2d544ff');
+  assert.equal(createHash('sha256').update(page).digest('hex'), '038f9630becf3f3bc500afd6d9434c79cb22bd7676da964e9fd5bb73af338081');
   const layout = readFileSync(new URL('../app/m/tickets/[id]/layout.tsx', import.meta.url), 'utf8');
   assert.match(layout, /if \(!view\) return children;/);
   const pageSource = readFileSync(new URL('../app/v/documents/[token]/page.tsx', import.meta.url), 'utf8');

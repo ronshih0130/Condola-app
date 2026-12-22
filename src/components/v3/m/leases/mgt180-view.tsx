@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "../../../../i18n";
 import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
 import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "../../../../i18n/lanes/brand-v3";

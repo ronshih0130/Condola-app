@@ -1,5 +1,5 @@
 "use client";
-import Link from 'next/link';
+import Link from '@/components/link';
 import {useEffect,useState,useTransition} from 'react';
 import {useRouter} from 'next/navigation';
 import {archiveCommandAction,archiveViewAction} from '@/server/record-archive-actions';

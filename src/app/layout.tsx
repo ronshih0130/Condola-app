@@ -1,6 +1,6 @@
 import { stagingCsrfCookieName } from "@/lib/cookie-names";
 import type { Metadata, Viewport } from "next";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { AuthHashForward } from "@/components/auth-hash";
 import { ChunkReloadListener } from "@/components/chunk-reload";

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import type { Locale } from "@/i18n";
 import { moneyLabel } from "@/server/format";
 import { displaySampleName } from "@/sample-name";

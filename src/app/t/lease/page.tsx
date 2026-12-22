@@ -1,5 +1,5 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, makeT } from "@/i18n";
 import { PdfDownloadButton } from "@/components/pdf-download-button";
 import { FirstPeriodSummary } from "@/components/first-period-summary";

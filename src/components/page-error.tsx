@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/link";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 
 // Reuse the approved GS-02 read-error pair in the shared zh-TW boundary.

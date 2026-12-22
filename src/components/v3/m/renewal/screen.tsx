@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useId, useRef, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/link';
 import { makeT, type Locale } from '@/i18n';
 import { formatDate, moneyLabel } from '@/server/format';
 import { dictionary } from '@/i18n';

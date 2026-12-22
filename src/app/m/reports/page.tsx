@@ -4,7 +4,7 @@ import { IncomeReportPageV3 } from "@/components/v3/m/reports/page";
 import { ReportSkeleton } from "@/components/v3/m/reports/report";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { archiveCopy } from "@/i18n/record-archive";
 import { makeT } from "@/i18n";
 import { Cell, RfTable } from "@/components/rf";

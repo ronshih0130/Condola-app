@@ -1,6 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- Private evidence must bypass the shared image optimizer (as the legacy page). */
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import type { Locale } from "../../../i18n";
 import { brandV3TenantHandoverCopy, handoverShortDate } from "../../../i18n/lanes/brand-v3-tenant-handover";
 import type { TenantHandoverDetail, TenantHandoverPhaseRow } from "../../../server/handover";

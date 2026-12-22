@@ -143,7 +143,7 @@ test("OFF page/export legacy bodies and legacy reader stay byte-identical", () =
   let route = readFileSync("src/app/m/reports/export/route.ts", "utf8");
   route = route.slice(route.indexOf('import { guardEffectiveSession'))
     .replace(/    if \(await brandV3EnabledForOrg\(session.orgId\)\) \{[\s\S]*?\n    \}\n/, "");
-  assert.equal(sha(page), "1902b326637a537aa8a979cc38a7dec319039208e78a54e33d2cfc5a4bc3141a"); assert.equal(sha(route), "15bda5dc8e694fb4a1fa127c6176a2931b8aa9143caa82dc004ee8cea53b3db4");
+  assert.equal(sha(page), "baf1ed983dff1aee0f85e671ede69fe5d13545685ea2e367cb61110cf903d83d"); assert.equal(sha(route), "15bda5dc8e694fb4a1fa127c6176a2931b8aa9143caa82dc004ee8cea53b3db4");
   assert.equal(sha(readFileSync("src/server/income-expense.ts", "utf8")), "1e0d426e7d0f627bec41cd376f550b29077e100530ba70350f012dde4d3c8574");
 });
 

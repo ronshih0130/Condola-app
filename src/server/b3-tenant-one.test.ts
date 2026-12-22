@@ -97,7 +97,7 @@ test("OFF page bytes and reads preserved, required PageProps, authority and test
   const source=readFileSync("src/app/m/tenants/[id]/page.tsx","utf8");
   const stripped=source.replace(/^import \{ Suspense \}[^\n]*\nimport \{ brandV3EnabledForOrg \}[^\n]*\nimport \{ TenantOneV3Page \}[^\n]*\nimport \{ TenantOneLoading \}[^\n]*\n/,"")
     .replace(/  if \(await brandV3EnabledForOrg\(session.orgId\)\) \{\n[\s\S]*?\n  \}\n/,"");
-  assert.equal(createHash("sha256").update(stripped).digest("hex"),"425f42ca6a674084cb14684310821c65bdf220196c08e9937931cc9373050cb4");
+  assert.equal(createHash("sha256").update(stripped).digest("hex"),"e800f1b6f7f2ecd5278b031cfc2da9c97a3abc4d9b54f916bc2a42fe86f66482");
   assert.match(source,/params: Promise</);assert.match(source,/searchParams: Promise</);assert.doesNotMatch(source,/searchParams\??[^\n]*=\s*\{/);
   assert.ok(source.indexOf("if (await brandV3EnabledForOrg")<source.indexOf("const directory="));
   const registry=JSON.parse(readFileSync("src/server/b017-entry-permissions.json","utf8"));

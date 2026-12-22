@@ -19,7 +19,7 @@ const exported: Record<string, unknown> = {};
 new Function("require", "exports", code)((name: string) => {
   if (name === "react") return {...React, default: React};
   if (name === "next/navigation") return { useRouter: () => ({refresh() {}}) };
-  if (name === "next/link") return { default: ({href,children}: React.PropsWithChildren<{href:string}>) => <a href={href}>{children}</a> };
+  if (name === "@/components/link") return { default: ({href,children}: React.PropsWithChildren<{href:string}>) => <a href={href}>{children}</a> };
   if (name.includes("b062-owner-payment-actions")) return {};
   if (name.includes("brand-v3-owner-payment")) return paymentCopy;
   if (name.includes("server/format")) return {moneyLabel};

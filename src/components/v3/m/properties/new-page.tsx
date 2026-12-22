@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { redirect } from "next/navigation";
 import { makeT } from "../../../../i18n";
 import { propertyNewCopy } from "../../../../i18n/lanes/brand-v3-property-new";

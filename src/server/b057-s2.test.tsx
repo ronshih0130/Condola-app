@@ -206,6 +206,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
@@ -221,7 +222,7 @@ test("/m/tickets v2 flag OFF matches the base page; v3 uses the assigned contact
     const page = compile(source, {
       "@/components/management-empty-state": { ManagementEmptyState: Stub("es") },
       "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },
-      "next/link": { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
+      "@/components/link": { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
       "@/i18n": { makeT: () => (key: string) => key },
       "@/components/ui": { ErrorBanner: () => null, PageHeader: ({ title }: { title: string }) => <h1>{title}</h1>, statusClass: (s: string) => s, statusKey: (s: string) => s },
       "@/lib/repair-labels": { REPAIR_CATS: ["plumbing"], REPAIR_CAT_KEY: { plumbing: "cat" } },
