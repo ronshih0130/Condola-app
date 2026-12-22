@@ -21,6 +21,7 @@ import type { Session } from "../types";
 import type { MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { preserveSigningFailure } from "./failure-v3";
+import { SIGNING_MAIL_PATH } from "../../lib/signing-mail";
 import { requireSelfManagingSigner } from "./self-signer3";
 import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn, TERMS_CORRECTED } from "./lease-terms";
 import { signingDeadline3 } from "./deadline3";
@@ -280,7 +281,7 @@ export class EsignFlowV3 {
         for (const s of signers) {
           if (!s.email || s.id === session.userId) continue;
           const email = await this.signerEmail(c, session, versionId, s);
-          const path = s.role === "owner" ? "/o/leases/" + leaseId + "/esign" : s.role === "tenant" ? "/t/lease" : "/m/leases/" + leaseId;
+          const path = s.role === "owner" ? "/o/leases/" + leaseId + "/esign" : s.role === "tenant" ? SIGNING_MAIL_PATH : "/m/leases/" + leaseId;
           const url = new URL(path, portalInviteOrigin(""));
           url.searchParams.set("caseId", caseId);
           url.searchParams.set("versionId", versionId);

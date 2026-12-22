@@ -39,6 +39,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
+    if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
     // Lauren 2b: migrated routes import the real wrapper, compiled with the same mocks (consent, session, errors).
     if (name === "@/server/flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/flag-gate.ts"), mocks);
     // Lauren 2d: migrated gate pages import the real page wrapper, compiled with the same mocks (consent, session, notFound).
@@ -788,7 +789,7 @@ const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/a
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, signingMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -1988,6 +1989,28 @@ test('B-089 S2 admitted tenant routes preserve shown revision, fingerprint and r
   const req=new Request('http://localhost/api/tenant-intent',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'staff_change',form})});
   assert.equal((await post(req,{})).status,422);
   assert.equal(seen.length,5);
+});
+
+// TEN-63-AC3: the signing mail's route. OFF it hands on to today's page before any lease is read or cookie set.
+const signingMailRoute = 'src/app/t/lease/signing/route.ts';
+test('TEN-63-AC3 signing mail route: flag OFF reads no lease and sets no cookie', async () => {
+  for (const mode of ['off', 'on']) {
+    const calls: string[] = [];
+    const mod = compile(read(signingMailRoute), {
+      'next/navigation': { redirect: () => assert.fail('signed in') }, '@/lib/signing-mail': requireHere('../lib/signing-mail'),
+      '@/server/session': { readSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'tenant' }; } },
+      '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); return null; } },
+      '@/server/brand-v3': { brandV3EnabledForOrg: async () => { calls.push('flag'); return mode === 'on'; } },
+      '@/server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => { calls.push('guard'); return s; } },
+      '@/server/signing-mail': { signingMailLease: async () => { calls.push('lease'); return UNIT; } },
+      '@/server/errors': { logServerError: () => assert.fail('no failure') },
+      '@/server/b064-notification-landing': requireHere('./b064-notification-landing'),
+    });
+    const answer = await (mod.GET as (r: Request) => Promise<Response>)(new Request(`https://app.test/t/lease/signing?caseId=${UNIT}&versionId=${UNIT}`));
+    assert.equal(answer.headers.get('location'), `/t/lease?caseId=${UNIT}&versionId=${UNIT}&opened=1`);
+    assert.equal(answer.headers.has('set-cookie'), mode === 'on');
+    assert.deepEqual(calls, mode === 'on' ? ['session', 'consent', 'flag', 'guard', 'lease'] : ['session', 'consent', 'flag']);
+  }
 });
 
 // TEN-58-AC1/AC2, Ron review r1: selecting a closed lease is a server-only GET transition.

@@ -542,7 +542,7 @@ async function runLinePortal(config, sdk) {
 
 /** OWN-37-AC4 / TEN-60-AC8: a join that came with a pending signing lands on that signing, with or without the consent page. */
 function signingLanding(persona, value) {
- const own = path => persona === "tenant" ? path === "/t/lease" : persona === "owner" && new RegExp(`^/o/leases/${uuid}/esign$`).test(path);
+ const own = path => persona === "tenant" ? new RegExp(`^/t/lease/signing\\?caseId=${uuid}&versionId=${uuid}$`).test(path) : persona === "owner" && new RegExp(`^/o/leases/${uuid}/esign$`).test(path);
  if (typeof value !== "string") return false;
  if (own(value)) return true;
  const inner = /^\/consent\/portal\?next=([^&]+)(?:&v=3)?$/.exec(value)?.[1];

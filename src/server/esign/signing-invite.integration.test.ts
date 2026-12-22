@@ -12,14 +12,16 @@ import { query, svc, withClient } from "../db";
 import { ORG_ID } from "../ids";
 import { describeInviteIdentity } from "../invite-identity";
 import { readPortalTokenForSigning } from "../portal-invite";
+import { tenantLeases } from "../queries";
 import * as signingInvite from "../signing-invite";
+import { signingMailLease } from "../signing-mail";
 import { insertTestAuthSession } from "../test-auth-session";
 import { cloneTestDatabase } from "../test-database-clone";
 import { disposableDbUrl } from "../test-disposable-db";
 import { randomBase32, totpCode } from "../totp";
 import type { Session } from "../types";
 import { sendSigning3 } from "./send3";
-import { signerLeaseUI3 } from "./signer-ui";
+import { signerLeaseUI3, signerVoidedUI3 } from "./signer-ui";
 import { EsignFlowV3 } from "./v3";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -80,7 +82,7 @@ async function withoutTriggers(sql: string, params: unknown[]) {
   });
 }
 const home = { owner: "/o/statements", tenant: "/t" };
-const step1 = (f: Fixture) => f.kind === "owner" ? `/o/leases/${f.lease}/esign` : "/t/lease";
+const step1 = (f: Party) => f.kind === "owner" ? `/o/leases/${f.lease}/esign` : `/t/lease/signing?caseId=${f.caseId}&versionId=${f.versionId}`;
 async function joined(f: Fixture): Promise<Session> {
   const user = (await query<{ id: string; email: string }>("SELECT u.id::text,u.email::text FROM contacts c JOIN auth.users u ON u.id=c.user_id WHERE c.id=$1", [f.contact])).rows[0];
   return { userId: user.id, email: user.email, sessionId: await withClient(c => insertTestAuthSession(c, user.id)), orgId: ORG_ID, liveOrgId: ORG_ID,
@@ -185,4 +187,32 @@ test("OWN-37-AC4 with e-signing or Brand 3.0 off, nothing is shown and the landi
       assert.ok(done.ok); assert.equal("destination" in done && done.destination, home.owner, flag);
     } finally { await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, flag]); }
   }
+});
+
+test("TEN-63-AC3 a signing mail finds its own lease among the reader's leases, whatever the picker chose, and nobody else's", async () => {
+  const mine = (await signing()).tenant, theirs = (await signing()).tenant, second = (await signing()).tenant;
+  await v3(mine); await v3(theirs);
+  // The reader also lives in another lease, and that is the one the picker's cookie names.
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'occupant')", [ORG_ID, second.lease, mine.contact]);
+  const reader = { ...await joined(mine), leaseId: second.lease }, other = await joined(theirs);
+  const own = (await tenantLeases(reader)).map(row => row.lease_id);
+  assert.deepEqual(own.sort(), [mine.lease, second.lease].sort());
+  assert.equal(await signingMailLease(reader, mine), mine.lease);
+  assert.equal(await signingMailLease(reader, second), second.lease);
+  await atStepOne(mine);
+  // Another tenant's signing, a signing that does not exist and a mixed pair are the same answer.
+  for (const ids of [theirs, { caseId: randomUUID(), versionId: randomUUID() }, { caseId: mine.caseId, versionId: theirs.versionId }])
+    assert.equal(await signingMailLease(reader, ids), null);
+  assert.equal(await signingMailLease(other, mine), null);
+  assert.equal(await signingMailLease({ ...reader, kind: "owner" }, mine), null);
+});
+
+test("TEN-63-AC3 / TEN-60-AC14 the mail of a voided signing still opens that lease, with the company's sentence", async () => {
+  const f = (await signing()).tenant;
+  await v3(f);
+  const reader = await joined(f);
+  await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
+  assert.equal(await signingMailLease(reader, f), f.lease);
+  const view = await signerVoidedUI3(reader, f.lease, { enabled, brand: async () => true, available: async () => true, flow, link: async () => `${f.caseId}/${f.versionId}` });
+  assert.equal(view?.versionStatus, "voided");
 });

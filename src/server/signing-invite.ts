@@ -2,6 +2,7 @@ import type { Client } from "pg";
 import { svc } from "./db";
 import { logServerError } from "./errors";
 import { esignEnabled } from "./esign/access";
+import { signingMailHref } from "../lib/signing-mail";
 import { hashInviteToken, SIGNING_OPEN_SQL, withServiceRole } from "./portal-invite";
 
 /**
@@ -45,10 +46,11 @@ export async function describeInviteSigning(token: string, kind: "tenant" | "own
 }
 
 const landingOn = async (c: Pick<Client, "query">, invitationId: string, userId: string) => {
-  const row = (await c.query<{ kind: string; lease_id: string }>(
-    `SELECT i.kind::text, l.id::text AS lease_id FROM ${boundSigningSql()}
+  const row = (await c.query<{ kind: string; lease_id: string; case_id: string; version_id: string }>(
+    `SELECT i.kind::text, l.id::text AS lease_id, ec.id::text AS case_id, v.id::text AS version_id FROM ${boundSigningSql()}
        AND i.id=$1 AND i.status='accepted' AND i.accepted_by=$2`, [invitationId, userId])).rows[0];
-  return row ? row.kind === "owner" ? `/o/leases/${row.lease_id}/esign` : "/t/lease" : null;
+  // A tenant may already have another lease here, so theirs goes through the signing's own address (TEN-63-AC3).
+  return row ? row.kind === "owner" ? `/o/leases/${row.lease_id}/esign` : signingMailHref({ caseId: row.case_id, versionId: row.version_id }) : null;
 };
 
 /** Where the person who accepted this invitation goes first, or null for the usual home. Read from the accepted row only. */

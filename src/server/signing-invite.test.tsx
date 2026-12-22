@@ -57,7 +57,7 @@ test("OWN-37-AC4 without an open signing, and in a language without the approved
   }
 });
 
-const lease = "11111111-1111-4111-8111-111111111111", owner = `/o/leases/${lease}/esign`, tenant = "/t/lease";
+const lease = "11111111-1111-4111-8111-111111111111", owner = `/o/leases/${lease}/esign`, tenant = `/t/lease/signing?caseId=${lease}&versionId=${lease}`;
 const wrap = (path: string) => `/consent/portal?next=${encodeURIComponent(path)}`;
 const bootstrap = () => {
   const visited: string[] = [];
@@ -72,7 +72,7 @@ test("OWN-37-AC4 a LINE join may land on the signing of its own portal, and on n
   const allowed = (persona: string, path: string) => runInNewContext(`lineLandingAllowed(${JSON.stringify(persona)},${JSON.stringify(path)})`, sandbox) as boolean;
   for (const [persona, mine, other] of [["owner", owner, tenant], ["tenant", tenant, owner]] as const) {
     for (const form of [mine, wrap(mine), `${wrap(mine)}&v=3`]) assert.equal(allowed(persona, form), true, form);
-    for (const form of [other, wrap(other), `${wrap(other)}&v=3`, `${mine}/x`, `${mine}?step=sign`, `//evil.test${mine}`, wrap(`//evil.test${mine}`), wrap(wrap(mine)), `${wrap(mine)}&v=2`])
+    for (const form of [other, wrap(other), `${wrap(other)}&v=3`, `${mine}/x`, `${mine}${mine.includes("?") ? "&" : "?"}step=sign`, `//evil.test${mine}`, wrap(`//evil.test${mine}`), wrap(wrap(mine)), `${wrap(mine)}&v=2`])
       assert.equal(allowed(persona, form), false, `${persona} ${form}`);
   }
   for (const form of [owner, tenant]) assert.equal(allowed("vendor", form), false);
