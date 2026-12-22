@@ -204,7 +204,8 @@ const CLASSIFIED: Record<string, Entry> = {
   // predicate: every test that authorises the ACTING user carries the pause predicate
   "app.is_member(p_org uuid)": { cls: "predicate", active: 2, guarded: 2, fp: "430fa5cba030081d3367d6598626569d" },
   "app.has_role(p_org uuid, p_roles org_role[])": { cls: "predicate", active: 1, guarded: 1, fp: "6a9bbafd11b9a457f432ef41ab165ff9" },
-  "app.b008_capture_first_period(p_lease uuid, p_prorate boolean)": { cls: "predicate", active: 1, guarded: 1, fp: "ed679a6e23c0e1fb39ca6264e699c62a" },
+  // Spec-Change: MGT-188-AC6 (20261231234930, re-reviewed 2026-12-22): voided signings no longer lock recapture; membership predicate unchanged.
+  "app.b008_capture_first_period(p_lease uuid, p_prorate boolean)": { cls: "predicate", active: 1, guarded: 1, fp: "2bfc0f8a290eba299a64b8e82faf4851" },
   // B-010 fix-forward 20261119120000: the unpinned (uuid) audit is dropped; the org/env-pinned replacement keeps the predicate.
   // Spec-Change: MGT-176-AC5/8 rev. 12/09 (hub 9b7079cf): current collector and bounded lease lock; membership predicates unchanged.
   "app.b010_confirmation_audit(p_payment uuid, p_org uuid, p_environment text)": { cls: "predicate", active: 1, guarded: 1, fp: "addeb385ee3ab702c6231df6bbc417b9" },
