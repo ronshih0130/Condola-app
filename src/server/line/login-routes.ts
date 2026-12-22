@@ -240,8 +240,9 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
    if (phone) return phone;
    // PLT-75-AC7. LINE may answer in another browser for every journey. A person then gets the neutral page;
    // scripts keep the error. Nothing is looked up, charged or explained before this browser's proof is complete.
-   if (opensPage(request) && ![LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_PKCE_COOKIE]
-     .every(key => /^[\w-]{43}$/.test(cookie(request, key) ?? ""))) return unfinishedReturn(url.origin);
+   const held = [cookie(request, LINE_BROWSER_COOKIE), cookie(request, LINE_CSRF_COOKIE),
+    cookie(request, LINE_FLOW_COOKIE), cookie(request, LINE_PKCE_COOKIE)];
+   if (opensPage(request) && !held.every(value => /^[\w-]{43}$/.test(value ?? ""))) return unfinishedReturn(url.origin);
    const proof = browserProof(request);
    const result = await (async (): Promise<Awaited<ReturnType<typeof callbackLineLogin>>> => {
     try {
