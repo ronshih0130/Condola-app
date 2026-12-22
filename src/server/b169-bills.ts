@@ -1,4 +1,4 @@
-import { heldLeases, type HeldLease } from "./held-leases";
+import { BILL_LEASE_LIMIT as CAP, heldLeases, type BillWarnings } from "./held-leases";
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
@@ -75,9 +75,8 @@ export type BillLease = {
   state: "generated" | "ready" | "unsupported";
   amountMinor: string | null; digest: string | null; reason: MonthlyRentUnsupportedReason | null;
 };
-export type BillPreview = { state: "forbidden" | "unavailable" } | { state: "ready"; month: string; rows: BillLease[]; held?: HeldLease[] };
+export type BillPreview = { state: "forbidden" | "unavailable" } | BillWarnings & { state: "ready"; month: string; rows: BillLease[] };
 
-const CAP = 2000;
 /** $1 org, $2 cap + 1. Active leases on non-archived properties (the writer bills only active
  * leases), named like the money month rows. */
 export const BILL_LEASES_SQL = `SELECT l.id::text AS "leaseId", l.deposit_hold AS hold, pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, l.currency::text AS currency,
@@ -102,17 +101,20 @@ type PreviewDeps = { transaction?: typeof tx; preview?: typeof monthlyRentPrevie
 
 /** A page may have stayed open since a successful preview. Fail before the first write. */
 export async function billWarningsAvailable(input: Session, transaction = tx) {
+  return (await readBillWarnings(input, transaction)) !== null;
+}
+
+export async function readBillWarnings(input: Session, transaction = tx): Promise<BillWarnings | null> {
   const session = await guardEffectiveSession(input, "stmt.generate");
   if (session.kind !== "staff" || session.needsSandbox || !can(session, "stmt.generate")) throw new FlowError("errors.forbidden");
   try {
     return await transaction(session.userId, (client, holds) => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
-      if (!(await billingPreviewAuthorityOn(client, session))) return false;
-      if (holds) await heldLeases(client, session.orgId);
-      return true;
+      if (!(await billingPreviewAuthorityOn(client, session))) return null;
+      return holds ? heldLeases(client, session.orgId) : {};
     }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true, depositHold: true });
   } catch (error) {
     logServerError("bill_warnings", error);
-    return false;
+    return null;
   }
 }
 
@@ -173,7 +175,7 @@ export async function readBillPreview(input: Session, month: string | undefined,
  */
 export type BillsMode = "empty" | "nothing" | "preview" | "done" | "part";
 export type BillTotals = { count: number; amounts: { currency: string; amountMinor: string }[] };
-export type BillsView = { held?: HeldLease[]; mode: BillsMode; month: string; rows: BillLease[]; generated: BillTotals; ready: BillTotals;
+export type BillsView = BillWarnings & { mode: BillsMode; month: string; rows: BillLease[]; generated: BillTotals; ready: BillTotals;
   /** Leases that can still be generated (ready), the k of 「{k} 份未產生」. */
   missing: number;
   /** "leaseId:digest" for each lease the solid button may generate (never a generated or unsupported one). */
@@ -200,7 +202,7 @@ export function billsView(preview: Extract<BillPreview, { state: "ready" }>, tri
     : tried || generated.length > 0 ? ready.length > 0 ? "part" : "done" : "preview";
   const failedByLease = new Map(failedEntries.map(entry => [entry.split(":")[0], entry]));
   const readyConflicts = ready.filter(row => conflicts.includes(row.leaseId)).map(row => row.leaseId);
-  return { mode, held: preview.held, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing: ready.length,
+  return { mode, held: preview.held, heldCount: preview.heldCount, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing: ready.length,
     entries: ready.map(row => failedByLease.get(row.leaseId) ?? `${row.leaseId}:${row.digest}`), conflicts: readyConflicts,
     failures: ready.filter(row => failedByLease.has(row.leaseId) || readyConflicts.includes(row.leaseId)).map(row => row.leaseId) };
 }

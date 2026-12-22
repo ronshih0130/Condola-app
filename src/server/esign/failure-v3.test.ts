@@ -31,7 +31,9 @@ test("unknown errors and missing interpolation evidence never expose internals o
     assert.equal(refusalSentence(result.reason), "沒有存成功，請再試一次。");
   }
   for (const code of ["company", "resend_limit", "resend_too_soon", "unknown"]) assert.equal(refusalSentence(code), esignCopy().saveFailure);
-  assert.deepEqual(esignCopy("en"), esignCopy("zh-TW"));
+  // Spec-Change: MGT-185, the refusal for a held lease now has an English sentence. Every other string stays zh-TW.
+  assert.deepEqual({ ...esignCopy("en"), held: esignCopy("zh-TW").held }, esignCopy("zh-TW"));
+  assert.match(esignCopy("en").held, /^This lease has already started, or the tenant may have an earlier lease/);
 });
 
 test("action results carry reason codes for send, step and signature failures, never raw messages", async () => {

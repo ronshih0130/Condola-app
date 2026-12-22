@@ -44,10 +44,25 @@ export async function ensureThread(client: Client, leaseId: string) {
   return thread.id;
 }
 
-export async function issueMoveInInvoice(client: Client, leaseId: string, actualActor?: string) {
+// MGT-185a D. Callers have admitted and locked this lease. An earlier signer
+// could have skipped it. Wait on the unit before reading evidence in a new
+// statement. The stamp owns classification even under authenticated RLS.
+export async function moveInHeld(client: Client, leaseId: string) {
   const { held, org_id } = await one<{ held: boolean; org_id: string }>(client,
-    "SELECT org_id, deposit_hold IS NOT NULL AS held FROM leases WHERE id=$1", [leaseId]);
-  if (held && await depositHoldEnabled(org_id, client)) return null;
+    `SELECT org_id, deposit_hold IS NOT NULL AS held,
+            pg_advisory_xact_lock(hashtextextended('mgt185a:'||unit_id::text,0))
+       FROM (SELECT org_id,unit_id,deposit_hold FROM leases WHERE id=$1 FOR UPDATE) locked`, [leaseId]);
+  if (!held) {
+    const fresh = await one<{ held: boolean }>(client,
+      `UPDATE leases SET deposit_hold=NULL WHERE id=$1 AND org_id=$2
+       RETURNING deposit_hold IS NOT NULL AS held`, [leaseId, org_id]);
+    if (!fresh.held) return false;
+  }
+  return depositHoldEnabled(org_id, client);
+}
+
+export async function issueMoveInInvoice(client: Client, leaseId: string, actualActor?: string) {
+  if (await moveInHeld(client, leaseId)) return null;
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id FROM invoices WHERE lease_id = $1 AND source = 'move_in' AND status <> 'void' LIMIT 1`,

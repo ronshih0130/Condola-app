@@ -32,7 +32,7 @@ const added = {
   },
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": {
     addOnly: false,
-    reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, adds private triggers and replaces both full-bill planners and their digest helper.",
+    reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, indexes unit history, adds private triggers and updates the full-bill writer, both planners and their digest helper.",
   },
   "supabase/migrations/20261231233000_b074_can_record_money.sql": {
     addOnly: false,

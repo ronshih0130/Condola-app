@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import React from "react";
@@ -11,6 +12,8 @@ import { billWarningsAvailable, billsView, readBillPreview } from "./b169-bills"
 import { applyFullBillResult, fullBillView, parseFullBillRow, readFullBillPreview } from "./j32-full-bill-preview";
 import { planMonthlyRentOperation } from "./monthly-rent-operation-plan";
 import { issueMoveInInvoice } from "./move-in-invoice";
+import { heldLeases } from "./held-leases";
+import { svcOn } from "./db";
 import { buildStoredConsent } from "./consent";
 import type { Session } from "./types";
 
@@ -66,8 +69,9 @@ test("MGT-185a AC7 both previews name every lease, including those outside this 
   const complete = renderToStaticMarkup(<FullBillsPage view={full} locale="zh-TW" />);
   const simple = renderToStaticMarkup(<BillsPage view={rent} posting locale="zh-TW" action={async () => null} />);
   for (const html of [simple, complete]) {
-    assert.match(html, /27 份租約在加入租多啦前已經開始，請先核對。/);
-    assert.match(html, /請確認本期租金是否已在租多啦以外收取。已收取的，產生帳單後請記錄收款。/);
+    // Spec-Change: MGT-185, the title also fits a renewal or a room change, and a new line points to the earlier lease.
+    assert.match(html, /27 份租約的押金或租金可能先前已收取，請先核對。<\/strong><\/p><p>如果租客先前已在此居住，請查看較早的租約，確認押金是否已收。<\/p><p>請確認本期租金/);
+    assert.match(html, /請確認本期租金是否已在租多啦以外收取。已收取的，產生帳單後請記錄收到的錢。/);
     assert.equal(html.match(/押金尚未確認，未列入。/g)?.length, 25);
     for (const h of held) {
       assert.ok(html.includes(h.place + " 林：2026-01-01 起租。"));
@@ -118,7 +122,107 @@ test("MGT-185a AC4 a held signing offers paper only", () => {
   const props = { role: "admin", data: { depositHeld: true }, view: { mode: "none" },
     paperEntry: <button>上傳已簽署的紙本租約</button> } as unknown as EsignCardProps;
   const html = renderToStaticMarkup(<EsignCardV3 {...props} />);
-  assert.match(html, /此租約已經開始，目前無法使用電子簽署。請上傳已簽署的紙本租約。/);
+  // Spec-Change: MGT-185, the refusal also covers a lease that has not started but follows an earlier one.
+  assert.match(html, /此租約已經開始，或租客可能有較早的租約，目前無法使用電子簽署。請上傳已簽署的紙本租約。/);
   assert.match(html, /<button>上傳已簽署的紙本租約<\/button>/);
   assert.doesNotMatch(html, /送出簽署/);
+});
+
+test("MGT-185a D/AC11 move-in refreshes an unstamped lease after waiting for evidence", async () => {
+  const leaseId = randomUUID();
+  const statements: string[] = [];
+  const client = { query: async (sql: string) => {
+    statements.push(sql);
+    if (sql.includes("pg_advisory_xact_lock")) return { rows: [{ org_id: orgId, held: false }] };
+    if (/UPDATE leases/.test(sql)) return { rows: [{ org_id: orgId, held: true }] };
+    if (sql.includes("full_bill_v1")) return { rows: [{ enabled: true }] };
+    assert.fail("writer planned a bill before the locked recheck");
+  } };
+  assert.equal(await issueMoveInInvoice(client as unknown as Client, leaseId), null);
+  assert.match(statements[0], /FOR UPDATE/);
+  assert.match(statements[1], /SET deposit_hold/);
+});
+
+test("MGT-185a AC7 both warning panels display the uncapped total", async () => {
+  const item = { leaseId: randomUUID(), place: "A", tenant: null, start: "2032-01-01", pending: true };
+  const client = { query: async (sql: string, args: unknown[]) => {
+    assert.match(sql, /count\(\*\) OVER\s*\(\)/i);
+    assert.match(sql, /ORDER BY place, l.id LIMIT \$2/);
+    assert.deepEqual(args, [orgId, 2000]);
+    return { rows: [{ ...item, total: 2001 }] };
+  } };
+  const warnings = await heldLeases(client as unknown as Client, orgId);
+  const ready = { state: "ready" as const, month, rows: [], ...warnings };
+  const rent = billsView(ready, false);
+  const full = fullBillView(ready);
+  for (const html of [
+    renderToStaticMarkup(<FullBillsPage view={full} locale="zh-TW" />),
+    renderToStaticMarkup(<BillsPage view={rent} posting locale="zh-TW" action={async () => null} />),
+  ]) {
+    assert.match(html, /2001 份租約/);
+    assert.ok(html.includes(item.leaseId));
+  }
+});
+
+test("MGT-185a AC7 a covered lease beyond the displayed page leaves the total on issue", () => {
+  const held = [{ leaseId: randomUUID(), place: "A", tenant: null, start: "2032-01-01", pending: true }];
+  const leaseId = randomUUID();
+  const full = fullBillView({ state: "ready", month, held, heldCount: 2001, rows: [
+    parseFullBillRow({ leaseId, place: "Z", state: "ready", currency: "TWD", digest: "a".repeat(64),
+      totalMinor: "100", parts: [{ kind: "rent", state: "ready", amountMinor: "100" }] }),
+  ] });
+  const next = applyFullBillResult(full, { outcomes: [{ leaseId, status: "issued" }], totals: { generated: 1, failed: 0 },
+    warnings: { held, heldCount: 2000 } });
+  assert.equal(next?.heldCount, 2000);
+  assert.deepEqual(next?.held, held);
+});
+
+test("MGT-185a AC11 the pinned monthly writer rechecks before planning and undo restores its exact body", () => {
+  const file = "20261231234960_mgt185a_deposit_hold.sql";
+  const up = readFileSync("supabase/migrations/" + file, "utf8");
+  const down = readFileSync("scripts/rollback/" + file, "utf8");
+  const original = readFileSync("supabase/migrations/20261216090000_mgt170_postlease_electricity.sql", "utf8")
+    .split("FUNCTION app.j32_full_bill_issue(")[1].split("AS $$")[1].split("$$;")[0];
+  function patch(sql: string, body: string) {
+    const section = sql.split("fn := 'app.j32_full_bill_issue(")[1].split("EXECUTE replace(pg_get_functiondef")[0];
+    const hash = () => createHash("md5").update(body).digest("hex");
+    assert.ok(section.includes("md5(body)!='" + hash() + "'"));
+    for (const [, before, after] of section.matchAll(/replace\(\w+, \$sql\$([\s\S]*?)\$sql\$, \$sql\$([\s\S]*?)\$sql\$\);/g)) {
+      assert.equal(body.split(before).length, 2);
+      body = body.replace(before, () => after);
+    }
+    assert.ok(section.includes("!='" + hash() + "'"));
+    return body;
+  }
+  const issued = patch(up, original);
+  assert.match(issued, /mgt185a:[\s\S]+utility-post:[\s\S]+invoice-seq[\s\S]+FOR UPDATE SKIP LOCKED[\s\S]+mgt185a_due\(l\)[\s\S]+v_plan := app\.j32_full_bill_plan[\s\S]+INSERT INTO public\.invoices/);
+  assert.equal(patch(down, issued), original);
+});
+
+test("MGT-185a AC6 the activation transaction rolls back a refused header and allows a fresh retry", async () => {
+  const boundaries: string[] = [];
+  const client = { query: async (sql: string) => {
+    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) boundaries.push(sql);
+    if (sql === "INSERT INTO invoices") throw Object.assign(new Error("Deposit hold"), { code: "23514" });
+    return { rows: [] };
+  } } as unknown as Client;
+  await assert.rejects(svcOn(client, null, async c => {
+    await c.query("INSERT INTO esign_signature_images");
+    await c.query("UPDATE leases");
+    await c.query("INSERT INTO invoices");
+  }, { errorLog: "caller" }), { cause: { code: "23514" } });
+  assert.deepEqual(boundaries, ["BEGIN", "ROLLBACK"]);
+  await svcOn(client, null, async c => { await c.query("UPDATE leases"); });
+  assert.deepEqual(boundaries, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
+});
+
+test("MGT-185a A/E release pins cover both files and undo removes every new trigger", () => {
+  const file = "20261231234960_mgt185a_deposit_hold.sql";
+  const up = readFileSync("supabase/migrations/" + file, "utf8");
+  const down = readFileSync("scripts/rollback/" + file, "utf8");
+  const release = readFileSync("docs/j32/MGT-185a.md", "utf8");
+  for (const sql of [up, down]) assert.ok(release.includes(createHash("sha256").update(sql).digest("hex")));
+  const created = [...up.matchAll(/CREATE (?:CONSTRAINT )?TRIGGER (\w+) [^;]*? ON ([\w.]+)/g)].map(m => m[1] + " ON " + m[2]);
+  const dropped = [...down.matchAll(/DROP TRIGGER ([^;]+);/g)].map(m => m[1]);
+  assert.deepEqual(created.sort(), dropped.sort());
 });

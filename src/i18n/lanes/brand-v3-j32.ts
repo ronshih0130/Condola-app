@@ -8,8 +8,9 @@ import type { Locale } from "../index";
 // reasons below, the row note pastEnd, the fragments electricityChanged and depositPending, rentFull and electricityPeriod.
 // English is dev-drafted and unreviewed, as in the MGT-169 lane.
 const zh = {
-  heldTitle: "{n} 份租約在加入租多啦前已經開始，請先核對。",
-  checkRent: "請確認本期租金是否已在租多啦以外收取。已收取的，產生帳單後請記錄收款。",
+  heldTitle: "{n} 份租約的押金或租金可能先前已收取，請先核對。",
+  heldEarlier: "如果租客先前已在此居住，請查看較早的租約，確認押金是否已收。",
+  checkRent: "請確認本期租金是否已在租多啦以外收取。已收取的，產生帳單後請記錄收到的錢。",
   heldRow: "{lease}：{date} 起租。",
   heldDeposit: "押金尚未確認，未列入。",
   hint: "產生前請先核對。電費依上一期度數計算，破月依天數計算（月租 ÷ 30 × 天數）。",
@@ -57,10 +58,11 @@ const zh = {
   },
 };
 const en: typeof zh = {
-  heldTitle: "Check these {n} leases that began before they were added to Condola.",
+  heldTitle: "The security deposit or rent for {n} leases may already have been collected. Check them first.",
+  heldEarlier: "If the tenant already lived here, check their earlier lease to see whether the security deposit was collected.",
   checkRent: "Check whether this period’s rent was collected outside Condola. If so, record the payment after generating the bill.",
   heldRow: "{lease}: Lease started on {date}.",
-  heldDeposit: " Deposit unconfirmed and excluded.",
+  heldDeposit: " Security deposit unconfirmed and excluded.",
   hint: "Check before generating. Electricity uses the previous period's readings; part months are charged by day (monthly rent ÷ 30 × days).",
   electricity: "Electricity",
   deposit: "Security deposit",

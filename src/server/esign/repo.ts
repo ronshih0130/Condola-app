@@ -1,10 +1,10 @@
 import { recordUsage, usageDedupeKey } from '../usage-events';
 import type { Client } from "pg";
-import { depositHoldEnabled, svc } from "../db";
+import { svc } from "../db";
 import { leaseIdentityReady } from "../id-docs";
 import { identityRequiredForSigning } from "../id-sign-gate";
 import { FlowError } from "../errors";
-import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "../move-in-invoice";
+import { ensureThread, issueMoveInInvoice, moveInHeld, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "../move-in-invoice";
 import { lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate, type SigningActor } from "./lock";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 import { esignEnabled } from "./access";
@@ -103,7 +103,7 @@ export class EsignRepo {
   ) {}
 
   private async lock(client: Connection, actor: Actor, caseId: string, versionId?: string, active = false) {
-    await lockSigningCase(client, actor, caseId, versionId, this.enabled(), active);
+    return lockSigningCase(client, actor, caseId, versionId, this.enabled(), active);
   }
 
   private async role(
@@ -381,7 +381,7 @@ export class EsignRepo {
 
   async recordSignature(actor: Actor, caseId: string, input: SignatureInput) {
     return this.run(actor.userId, async (client) => {
-      await this.lock(client, actor, caseId, input.versionId, true);
+      const leaseId = await this.lock(client, actor, caseId, input.versionId, true);
       const { state } = await this.load(client, caseId);
       const v = state.versions.find((x) => x.id === input.versionId);
       const role = await this.role(client, actor, v, true);
@@ -410,14 +410,15 @@ export class EsignRepo {
       let activationHeld = false;
       // Only a signing already underway can reach this branch. The version trigger
       // verifies this exact audit and activates atomically with the final signature.
-      if (completed?.status === "completed" && v?.status !== "completed") {
+      // Decide before saving the version and keep the unit lock through issue.
+      if (completed?.status === "completed" && v?.status !== "completed" && await moveInHeld(client as Client, leaseId)) {
         const held = (await client.query<FirstPeriodLeaseSource & { id: string; creator: string }>(
           `SELECT l.id, c.created_by AS creator, l.first_period_basis, l.rent_amount_minor::text, l.currency,
                   l.start_date::text, l.end_date::text, l.rent_frequency::text, l.prorate_first_period
              FROM esign_cases c JOIN leases l ON l.org_id=c.org_id AND l.id=c.lease_id
             WHERE c.id=$1 AND c.org_id=$2 AND l.deposit_hold IS NOT NULL
               AND l.status IN ('draft','pending_signature') AND l.esign_status!='imported'`, [caseId, actor.orgId])).rows[0];
-        if (held && await depositHoldEnabled(actor.orgId, client)) {
+        if (held) {
           activationHeld = true;
           validateFirstPeriodSource(held, true);
           if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, held.id)))

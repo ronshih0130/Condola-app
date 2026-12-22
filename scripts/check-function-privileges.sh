@@ -114,7 +114,7 @@ BEGIN
   FOREACH signature IN ARRAY ARRAY[
     'app.mgt185a_enabled(uuid)', 'app.mgt185a_bill(public.leases)', 'app.mgt185a_unanswered(public.leases,boolean)',
     'app.mgt185a_renewal(public.leases)', 'app.mgt185a_coverage(public.leases)', 'app.mgt185a_stamp()',
-    'app.mgt185a_refresh()', 'app.mgt185a_guard_bill()', 'app.mgt185a_signing()'
+    'app.mgt185a_due(public.leases)', 'app.mgt185a_evidence()', 'app.mgt185a_refresh()', 'app.mgt185a_guard_bill()', 'app.mgt185a_signing()'
   ] LOOP
     SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
     IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole

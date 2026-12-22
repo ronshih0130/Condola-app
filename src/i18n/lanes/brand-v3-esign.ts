@@ -2,7 +2,7 @@ import type { Locale } from "../index";
 // Approved: brand-3.0-1113 stories Round 15 wording / Round 22 / Round 25, frames R3/R14/R15/R18/R19/R25;
 // tone-formal-r16. English awaits approved copy and deliberately resolves to zh-TW.
 const zh = {
-  held: "此租約已經開始，目前無法使用電子簽署。請上傳已簽署的紙本租約。",
+  held: "此租約已經開始，或租客可能有較早的租約，目前無法使用電子簽署。請上傳已簽署的紙本租約。",
   title: "簽約", send: "送出簽署", checkTitle: "送出前請先確認租客資料", method: "方式", pair: "簽約方式",
   companyPair: "管理公司與租客簽署", ownerPair: "屋主與租客簽署", selfPair: "出租人與租客簽署",
   selfHelp: "由你以出租人身分簽署。", companyHelp: "由{company}指定人員代表公司簽署。", ownerHelp: "由屋主{name}本人簽署。",
@@ -43,9 +43,14 @@ const zh = {
   // Round 25 frame 「租約・既有租約（匯入）」 (MGT-158-AC26, B-126).
   imported: "既有租約（匯入）", importedOn: "匯入日", importedNote: "此租約匯入時已在履行，無須重新簽署。",
 } as const;
-export function esignCopy(locale: Locale = "zh-TW"): typeof zh {
-  // No English is approved yet; do not return the editorial status as display copy.
-  switch (locale) { case "en": case "zh-TW": return zh; }
+type EsignCopy = { readonly [K in keyof typeof zh]: string };
+// MGT-185: the one English sentence asked for in this lane. Drafted by Dev, to be adopted with the story.
+const en: EsignCopy = { ...zh,
+  held: "This lease has already started, or the tenant may have an earlier lease, so it can’t be signed online yet. Upload the signed paper lease.",
+};
+export function esignCopy(locale: Locale = "zh-TW"): EsignCopy {
+  // No other English is approved yet; do not return the editorial status as display copy.
+  switch (locale) { case "en": return en; case "zh-TW": return zh; }
 }
 export function esignText(template: string, values: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));

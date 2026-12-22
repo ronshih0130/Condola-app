@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { Client } from "pg";
+import { receiptAction } from "./b011-receipts";
 import { buildStoredConsent } from "./consent";
-import { depositHoldEnabled } from "./db";
+import { depositHoldEnabled, svc, tx } from "./db";
 import { createLease, createProperty, signLease, uploadSignedLeasePdf } from "./domain";
 import { EsignRepo } from "./esign/repo";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
@@ -11,8 +13,11 @@ import { ORG2_ID } from "./ids";
 import { commitImportBatch } from "./import-batch";
 import { readBillPreview } from "./b169-bills";
 import { readFullBillPreview } from "./j32-full-bill-preview";
+import { leaseTermsFactsOn } from "./lease-terms";
+import { cancelLease, cancelOfferOn } from "./mgt190";
 import { moveInPreview } from "./move-in-preview";
 import { writeMonthlyRent } from "./monthly-rent-writer";
+import { requireOrgScope } from "./org-guard";
 import { recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
 import { ORG_ID, USERS, scheduleHarness } from "./r34-handover-schedule-fixtures";
 import { insertTestAuthSession } from "./test-auth-session";
@@ -216,27 +221,44 @@ test("MGT-185a AC1/6 local day, immutable ordinary stamp, zero and draft promoti
   assert.ok(rent.state === "ready" && rent.held?.some(r => r.leaseId === zero && !r.pending));
 });
 
-test("MGT-185a AC4 a sent signing caught by the hold still completes with no invoice", async () => {
-  await flags({ brand_v3: false });
-  await bothOn();
-  const { leaseId } = await make(await room(), "2032-01-01");
+async function prepareLastSignature(leaseId: string, beforeSign = async () => {}, beforeCommit?: (c: Client) => Promise<void>) {
   const repo = new EsignRepo({ check: async () => true }, undefined, () => true);
   const staff = { ...admin, kind: "staff" as const }, caseId = randomUUID(), versionId = randomUUID();
   let state = await repo.createCase(staff, { leaseId, caseId, versionId, body: "Synthetic contract", pdfBytes: pdf.bytes,
     signers: [{ id: USERS.owner, role: "owner", email: "owner@example.com" }, { id: USERS.tenant, role: "tenant", email: "tenant@example.com" }] });
   const at = new Date().toISOString(), expiresAt = new Date(Date.now() + 86400000).toISOString();
   await repo.apply(staff, caseId, { type: "send", versionId, at, presumedConsentDeadline: expiresAt, termsVersion: "fixture" });
-  await h.db.query("UPDATE leases SET previous_lease_id=$2 WHERE id=$1", [leaseId, await h.fixture()]);
+  await beforeSign();
   for (const kind of ["owner", "tenant"] as const) {
     const signerId = USERS[kind], actor = { ...admin, userId: signerId, sessionId: h.sessions[kind], kind, role: null };
     await repo.apply(actor, caseId, { type: "consent", versionId, signerId, kind: "explicit", at });
     await repo.apply(actor, caseId, { type: "issue_identity", versionId, signerId, method: "email", expiresAt, attemptCap: 3, at });
     await repo.recordEmailStep(actor, caseId, { versionId, signerId, response: "fixture", at });
     await repo.apply(actor, caseId, { type: "review", versionId, signerId, scrolledToEnd: true, at });
-    state = await repo.recordSignature(actor, caseId, { versionId, signerId, at, documentDigest: state.versions[0].documentDigest,
+    const writer = kind === "tenant" && beforeCommit
+      ? new EsignRepo({ check: async () => true }, (user, run) => svc(user, async client => {
+          const result = await run(client);
+          await beforeCommit(client);
+          return result;
+        }), () => true)
+      : repo;
+    const sign = () => writer.recordSignature(actor, caseId, { versionId, signerId, at, documentDigest: state.versions[0].documentDigest,
       strokes: [[{ x: 0, y: 0 }, { x: 8, y: 12 }, { x: 20, y: 4 }]], imageBytes: Buffer.from("fixture-image"),
       ip: "127.0.0.1", device: "fixture", userAgent: "fixture", finalPdfBytes: kind === "tenant" ? Buffer.from("%PDF-1.4 signed") : undefined });
+    if (kind === "tenant") return sign;
+    state = await sign();
   }
+  throw new Error("Missing final signer");
+}
+
+test("MGT-185a AC4 a sent signing caught by the hold still completes with no invoice", async () => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  const { leaseId } = await make(await room(), "2032-01-01");
+  const sign = await prepareLastSignature(leaseId, async () => {
+    await h.db.query("UPDATE leases SET previous_lease_id=$2 WHERE id=$1", [leaseId, await h.fixture()]);
+  });
+  const state = await sign();
   assert.equal(state.versions[0].status, "completed");
   await activeWithoutBill(leaseId);
 });
@@ -353,7 +375,7 @@ test("MGT-185a C: closed leases and archived ancestors leave the list but retain
   }
 });
 
-test("MGT-185a D: exact space, signed evidence, actual departure, holdover and inclusive day 30", async () => {
+test("MGT-185a D: same unit, signed evidence, actual departure, holdover and inclusive day 30", async () => {
   await bothOn();
   for (const kind of ["unsigned", "paper", "imported", "31", "30", "early", "moved", "continued"]) {
     const target = await room();
@@ -391,6 +413,7 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   await flags({ brand_v3: false, billing_previews: true });
   await bothOn();
   const old = await active();
+  const { a, b } = await pair();
   const electricity = await active();
   const onTimeUtility = await active("2032-01-01");
   const zero = await h.fixture();
@@ -399,9 +422,11 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   await bothOn();
   const rollback = readFileSync("scripts/rollback/20261231234960_mgt185a_deposit_hold.sql", "utf8");
   await h.db.query(rollback);
+  await h.db.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [a]);
+  await h.db.query("UPDATE lease_parties SET role='co_tenant' WHERE lease_id=$1", [a]);
   const pins = await h.db.query(`SELECT proname,md5(prosrc) AS hash FROM pg_proc WHERE pronamespace='app'::regnamespace
-    AND proname IN ('j32_full_bill_plan','j32_full_bill_plans','j32_plan_row') ORDER BY proname`);
-  assert.deepEqual(pins.rows.map(x => x.hash), ["c2f3fe6088c9efd4929588c3e1af065b", "1819d4ea9fbbd5764584758d69c59799", "45af54890812eaec2edf80f532c5411f"]);
+    AND proname IN ('j32_full_bill_issue','j32_full_bill_plan','j32_full_bill_plans','j32_plan_row') ORDER BY proname`);
+  assert.deepEqual(pins.rows.map(x => x.hash), ["0b27abfcf75a52a8cc88e7451a82ab02", "c2f3fe6088c9efd4929588c3e1af065b", "1819d4ea9fbbd5764584758d69c59799", "45af54890812eaec2edf80f532c5411f"]);
   const scalar = async (id: string) => (await h.db.query("SELECT app.j32_full_bill_plan($1,$2,$3,current_date) AS plan",
     [ORG_ID, id, month + "-01"])).rows[0].plan;
   const before = await scalar(ordinary);
@@ -412,6 +437,7 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   for (const id of [electricity, onTimeUtility, zero]) await previousBill(id, "utility");
   await previousBill(rent, "rent");
   await h.db.query(migration);
+  assert.equal(await stamp(b), "pending");
   assert.deepEqual(await scalar(ordinary), before);
   assert.equal(await stamp(ordinary), null);
   assert.equal(await stamp(zero), "covered");
@@ -457,4 +483,591 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   await h.db.query(rollback);
   await h.db.query(migration);
   assert.equal(await stamp(rent), "pending");
+});
+
+// MGT-185a D. Both contracts initially precede any evidence of occupancy.
+async function pair(name = "Lin", start = "2032-01-01") {
+  const target = await room();
+  const { leaseId: a } = await make(target, "2031-01-01", phone(), "Lin", "2031-12-31");
+  const { leaseId: b } = await make(target, start, phone(), name);
+  assert.equal(await stamp(b), null);
+  return { a, b };
+}
+
+test("MGT-185a D late paper and final e-signature protect the next lease before upload", async () => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  for (const paper of [true, false]) {
+    const { a, b } = await pair();
+    if (paper) assert.ok((await uploadSignedLeasePdf(admin, a, pdf)).invoiceId);
+    else assert.equal((await (await prepareLastSignature(a))()).versions[0].status, "completed");
+    assert.equal(await stamp(b), "pending");
+    assert.equal(await moveInPreview(admin, b), null);
+    assert.equal((await uploadSignedLeasePdf(admin, b, pdf)).invoiceId, null);
+    await activeWithoutBill(b);
+    await rentOnly(b);
+  }
+});
+
+test("MGT-185a D importing the earlier lease in a later file holds the existing lease", async () => {
+  await bothOn();
+  const name = "Import " + randomUUID(), tenantPhone = phone();
+  const row = { line: 2, propertyName: name, address: "台北市大安區測試路" + name, ownerName: "合成屋主",
+    ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000", tenantName: name, tenantPhone, deposit: "20000", dueDay: "5" };
+  const load = async (year: number) => {
+    const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [
+      { ...row, startDate: year + "-01-01", endDate: year + "-12-31" }] });
+    assert.deepEqual(result.errors, []);
+  };
+  await load(2032);
+  const b = (await h.db.query("SELECT l.id FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1", [name])).rows[0].id;
+  assert.equal(await stamp(b), null);
+  await load(2031);
+  assert.equal(await stamp(b), "pending");
+  await rentOnly(b);
+});
+
+test("MGT-185a D party added or replaced, either tenant role, other tenant, 30/31 days", async () => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  for (const kind of ["added", "replaced", "swap", "other", "30", "31"]) {
+    const gap = kind === "30" || kind === "31";
+    const { a, b } = await pair(gap ? "Lin" : "Chen", gap ? "2032-01-" + kind : undefined);
+    await h.db.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [a]);
+    if (!gap) assert.equal(await stamp(b), null);
+    if (kind === "added" || kind === "swap") {
+      const [to, from] = kind === "added" ? [a, b] : [b, a];
+      await h.db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role)
+        SELECT org_id,$1,contact_id,'occupant' FROM lease_parties WHERE lease_id=$2 AND role='primary'`, [to, from]);
+      assert.equal(await stamp(b), null);
+      await h.db.query("UPDATE lease_parties SET role='co_tenant' WHERE lease_id=$1 AND role='occupant'", [to]);
+    }
+    if (kind === "replaced") await h.db.query(`UPDATE lease_parties SET contact_id=
+      (SELECT contact_id FROM lease_parties WHERE lease_id=$2 AND role='primary') WHERE lease_id=$1 AND role='primary'`, [a, b]);
+    assert.equal(await stamp(b), ["other", "31"].includes(kind) ? null : "pending", kind);
+  }
+});
+
+test("MGT-185a D room to unit, unit to room and another room in the same unit", async () => {
+  await bothOn();
+  for (const change of ["whole", "room", "other"]) {
+    const first = await room();
+    const unit = (await h.db.query("SELECT unit_id FROM rooms WHERE id=$1", [first])).rows[0].unit_id;
+    if (change === "room") await h.db.query("UPDATE units SET rental_mode='whole_unit' WHERE id=$1", [unit]);
+    const { leaseId: a } = await make(change === "room" ? unit : first, "2031-01-01", phone(), "Lin", "2031-12-31");
+    await h.db.query("UPDATE leases SET status='ended',esign_status='imported' WHERE id=$1", [a]);
+    if (change !== "other") await h.db.query("UPDATE units SET rental_mode=$2 WHERE id=$1", [unit, change === "room" ? "by_room" : "whole_unit"]);
+    const target = change === "whole" ? unit : change === "room" ? first :
+      (await h.db.query("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'B') RETURNING id", [ORG_ID, unit])).rows[0].id;
+    assert.equal(await stamp((await make(target, "2032-01-01", phone(), "Lin")).leaseId), "pending", change);
+  }
+});
+
+test("MGT-185a D evidence edits do not reopen a covered decision or a deposit already issued", async () => {
+  await bothOn();
+  const billed = await pair();
+  assert.ok((await uploadSignedLeasePdf(admin, billed.b, pdf)).invoiceId);
+  await h.db.query("UPDATE leases SET signed_at=now() WHERE id=$1", [billed.a]);
+  assert.equal(await stamp(billed.b), null);
+  const { a, b } = await pair();
+  await h.db.query("UPDATE leases SET signed_at=now(),terminated_on='2031-10-01' WHERE id=$1", [a]);
+  assert.equal(await stamp(b), null);
+  await h.db.query("UPDATE leases SET terminated_on=NULL WHERE id=$1", [a]);
+  assert.equal(await stamp(b), "pending");
+  await h.db.query("UPDATE leases SET status='active' WHERE id=$1", [b]);
+  await bothOn();
+  await recordDeposit(b, "2032-01-01");
+  assert.equal(await stamp(b), "covered");
+  await h.db.query("UPDATE leases SET esign_status='fully_signed' WHERE id=$1", [a]);
+  assert.equal(await stamp(b), "covered");
+  await rentOnly(b, false);
+  await h.db.query("UPDATE leases SET status='ended' WHERE id=$1", [a]);
+  assert.equal(await stamp(b), "billed");
+});
+
+test("MGT-185a AC4/11 busy successor skipped during paper upload is protected by each writer", async () => {
+  await bothOn();
+  for (const path of ["monthly", "esign", "paper"]) {
+    const { a, b } = await pair();
+    const sign = path === "esign" ? await prepareLastSignature(b) : null;
+    if (path === "monthly") {
+      await h.db.query("UPDATE leases SET status='active' WHERE id=$1", [b]);
+      await bothOn();
+    }
+    const stale = path === "monthly" ? await preview(true, b) : null;
+    const busy = await h.begin();
+    try {
+      await busy.query("SELECT id FROM leases WHERE id=$1 FOR UPDATE", [b]);
+      assert.ok((await uploadSignedLeasePdf(admin, a, pdf)).invoiceId);
+      assert.equal(await stamp(b), null);
+    } finally { await h.close(busy); }
+    if (stale) {
+      assert.equal(stale.amount, "3000000");
+      assert.equal(await issue(true, b, stale.digest), "rejected_conflict");
+    } else if (sign) assert.equal((await sign()).versions[0].status, "completed");
+    else assert.equal((await uploadSignedLeasePdf(admin, b, pdf)).invoiceId, null);
+    await activeWithoutBill(b);
+    assert.equal(await stamp(b), "pending");
+    await rentOnly(b);
+  }
+});
+
+test("MGT-185a AC11 two connections: earlier signing wins while the later bill owns its lease", async () => {
+  const { a, b } = await pair();
+  await h.db.query("UPDATE leases SET status='active' WHERE id=$1", [b]);
+  await bothOn();
+  const stale = await preview(true, b);
+  const billing = await h.begin();
+  let pending: ReturnType<typeof h.call> | undefined;
+  try {
+    await billing.query("SET LOCAL statement_timeout='10s'");
+    const pid = (await billing.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const sign = await prepareLastSignature(a, undefined, async signing => {
+      // The real final signer has issued A's invoice and still owns the unit.
+      pending = h.call(billing, "j32_full_bill_issue", [randomUUID(), b, month + "-01", stale.digest]);
+      pending.catch(() => undefined);
+      for (let i = 0; i < 150; i++) {
+        const blocked = await signing.query("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS waiting", [pid]);
+        if (blocked.rows[0].waiting) return;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.fail("issue must wait for signing evidence");
+    });
+    await billing.query("SELECT id FROM leases WHERE id=$1 FOR UPDATE", [b]);
+    assert.equal((await sign()).versions[0].status, "completed");
+    assert.ok(pending);
+    assert.equal((await pending).status, "rejected_conflict");
+    await billing.query("COMMIT");
+  } finally { await h.close(billing); }
+  await activeWithoutBill(b);
+  assert.equal(await stamp(b), "pending");
+  await rentOnly(b);
+});
+
+// Model the previous server. Its move-in writer had no recheck, so the two new
+// statements never reach the database here. Everything after them, including the
+// invoice insert, is unchanged from the previous release and really runs.
+async function previousServer<T>(t: TestContext, attempt: () => Promise<T>, refused?: () => void) {
+  const query = Client.prototype.query;
+  const mock = t.mock.method(Client.prototype, "query", function (this: Client, sql: string, ...params: unknown[]) {
+    if (typeof sql === "string" && (sql.includes("hashtextextended('mgt185a:'") || sql.includes("UPDATE leases SET deposit_hold=NULL")))
+      return Promise.resolve({ rows: [{ held: false, org_id: ORG_ID }], rowCount: 1 });
+    const result = Reflect.apply(query, this, [sql, ...params]);
+    if (typeof sql === "string" && sql.includes("INSERT INTO invoices") && sql.includes("'move_in'")) {
+      return result.catch((err: { code: string; message: string }) => {
+        if (err.code === "23514" && err.message === "Deposit hold") refused?.();
+        throw err;
+      });
+    }
+    return result;
+  });
+  try { return await attempt(); } finally { mock.mock.restore(); }
+}
+
+async function legacyRefusal(t: TestContext, lease: string, attempt: () => Promise<unknown>, hold: string | null = "pending") {
+  const snapshot = async () => (await h.db.query(`SELECT l.xmin::text, l.status,l.esign_status,l.signed_at,l.deposit_hold,
+    (SELECT array_agg(x.xmin::text ORDER BY x.id) FROM lease_signatures x WHERE x.lease_id=l.id) signatures,
+    (SELECT array_agg(x.xmin::text ORDER BY x.id) FROM esign_versions x JOIN esign_cases c ON c.id=x.case_id WHERE c.lease_id=l.id) versions,
+    (SELECT array_agg(x.xmin::text ORDER BY x.id) FROM esign_signers x JOIN esign_versions v ON v.id=x.version_id
+      JOIN esign_cases c ON c.id=v.case_id WHERE c.lease_id=l.id) signers,
+    (SELECT array_agg(id ORDER BY id) FROM app.lease_paper_staged_files WHERE lease_id=l.id) staged,
+    (SELECT count(*) FROM app.lease_paper_contracts WHERE lease_id=l.id) contracts,
+    (SELECT count(*) FROM app.lease_paper_contract_files) attachments,
+    (SELECT count(*) FROM lease_signed_pdfs WHERE lease_id=l.id) pdfs,
+    (SELECT count(*) FROM files WHERE org_id=l.org_id) files,
+    (SELECT count(*) FROM lease_signature_events) events,
+    (SELECT count(*) FROM esign_signature_images) images,
+    (SELECT count(*) FROM esign_audit_events) signing_audit,
+    (SELECT count(*) FROM app.b001_completion_requirements) proofs,
+    (SELECT count(*) FROM audit_log WHERE org_id=l.org_id) audit,
+    (SELECT count(*) FROM app.usage_events WHERE org_id=l.org_id) usage_count,
+    (SELECT count(*) FROM message_threads WHERE lease_id=l.id) threads,
+    (SELECT count(*) FROM notifications WHERE lease_id=l.id) notices,
+    (SELECT count(*) FROM invoices WHERE lease_id=l.id) invoices,
+    (SELECT count(*) FROM invoice_lines WHERE org_id=l.org_id) lines,
+    (SELECT count(*) FROM ledger_transactions WHERE lease_id=l.id) postings,
+    (SELECT count(*) FROM ledger_entries WHERE lease_id=l.id) entries
+    FROM leases l WHERE id=$1`, [lease])).rows[0];
+  const before = await snapshot();
+  assert.equal(before.deposit_hold, hold);
+  let refused = false;
+  await previousServer(t, attempt, () => { refused = true; });
+  assert.ok(refused, "the database rejected the legacy move-in insert");
+  assert.deepEqual(await snapshot(), before);
+}
+
+test("MGT-185a AC6 old server paper refuses cleanly, same upload retries after upgrade", async t => {
+  await bothOn();
+  await flags({ brand_v3: false });
+  const old = (await make(await room())).leaseId;
+  await legacyRefusal(t, old, () => assert.rejects(uploadSignedLeasePdf(admin, old, pdf), { cause: { code: "23514" } }));
+  assert.equal((await uploadSignedLeasePdf(admin, old, pdf)).invoiceId, null);
+  await activeWithoutBill(old);
+  await flags({ brand_v3: true });
+  const leaseId = (await make(await room())).leaseId;
+  const staged = await stagePaperFile3(admin, { requestId: randomUUID(), leaseId, ...pdf });
+  assert.ok(staged.ok);
+  const form = { leaseId, requestId: randomUUID(), signedOn: "2025-01-01", stagedIds: [staged.stagedId] };
+  await legacyRefusal(t, leaseId, async () => {
+    assert.equal((await recordPaperContract3(admin, form)).ok, false);
+  });
+  const saved = await recordPaperContract3(admin, form);
+  assert.ok(saved.ok && saved.activated && !saved.invoiceId);
+  const replay = await recordPaperContract3(admin, form);
+  assert.ok(replay.ok && replay.replayed && replay.contractId === saved.contractId);
+  await activeWithoutBill(leaseId);
+});
+
+test("MGT-185a AC6 old final signature refuses cleanly, same signer can retry after upgrade", async t => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  const { a, b } = await pair();
+  const sign = await prepareLastSignature(b);
+  await uploadSignedLeasePdf(admin, a, pdf);
+  await legacyRefusal(t, b, () => assert.rejects(sign(), { cause: { code: "23514" } }));
+  assert.equal((await sign()).versions[0].status, "completed");
+  await activeWithoutBill(b);
+});
+
+test("MGT-185a AC6 the previous server is refused even when the warning was skipped, then the new writer completes", async t => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  for (const signature of [false, true]) {
+    const { a, b } = await pair();
+    const sign = signature ? await prepareLastSignature(b) : null;
+    const busy = await h.begin();
+    try {
+      await busy.query("SELECT id FROM leases WHERE id=$1 FOR UPDATE", [b]);
+      await uploadSignedLeasePdf(admin, a, pdf);
+    } finally { await h.close(busy); }
+    await legacyRefusal(t, b, () => assert.rejects(sign ? sign() : uploadSignedLeasePdf(admin, b, pdf), { cause: { code: "23514" } }), null);
+    if (sign) assert.equal((await sign()).versions[0].status, "completed");
+    else assert.equal((await uploadSignedLeasePdf(admin, b, pdf)).invoiceId, null);
+    await activeWithoutBill(b);
+    assert.equal(await stamp(b), "pending");
+  }
+});
+
+test("MGT-185a D corrected dates, status and unit are fresh evidence", async () => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  for (const [initial, correction] of [
+    ["moved_out_on='2031-10-01'", "moved_out_on=NULL"],
+    ["end_date='2031-10-01'", "end_date='2031-12-31'"],
+    ["status='cancelled'", "status='ended'"],
+    ["status='ended',start_date='2032-01-01',end_date='2032-01-31'", "start_date='2031-12-01'"],
+  ]) {
+    const { a, b } = await pair();
+    await h.db.query(`UPDATE leases SET signed_at=now(),${initial} WHERE id=$1`, [a]);
+    assert.equal(await stamp(b), null);
+    await h.db.query(`UPDATE leases SET ${correction} WHERE id=$1`, [a]);
+    assert.equal(await stamp(b), "pending", correction);
+  }
+  const target = await room();
+  const { leaseId: a } = await make(await room(), "2031-01-01", phone(), "Lin", "2031-12-31");
+  const { leaseId: b } = await make(target, "2032-01-01", phone(), "Lin");
+  await h.db.query("UPDATE leases SET signed_at=now() WHERE id=$1", [a]);
+  assert.equal(await stamp(b), null);
+  await h.db.query("UPDATE leases SET target_room_id=$2 WHERE id=$1", [a, target]);
+  assert.equal(await stamp(b), "pending");
+});
+
+const onUnitKey = (param: string) => `locktype='advisory' AND ((classid::bigint<<32)|objid::bigint)=hashtextextended('mgt185a:'||${param}::text,0)`;
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// Run two real writers at once. The first stops at its own COMMIT, holding every
+// lock it took, until the second is seen waiting for it. With `skip` the second
+// already owns its lease, so the first cannot stamp it and only the unit key is left.
+async function overlap<A, B>(t: TestContext, lease: string, first: () => Promise<A>, second: () => Promise<B>, skip = false) {
+  const unit = (await h.db.query("SELECT unit_id FROM leases WHERE id=$1", [lease])).rows[0].unit_id;
+  const query = Client.prototype.query;
+  let stopped!: (pid: number) => void, commit!: () => void, parked!: () => void, resume!: () => void;
+  const held = new Promise<number>(resolve => { stopped = resolve; });
+  const release = new Promise<void>(resolve => { commit = resolve; });
+  const atFile = new Promise<void>(resolve => { parked = resolve; });
+  const unpark = new Promise<void>(resolve => { resume = resolve; });
+  let taken = false, parking = skip;
+  const mock = t.mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+    const run = () => Reflect.apply(query, this, args);
+    if (parking && typeof args[0] === "string" && args[0].includes("INSERT INTO files")) {
+      parking = false;
+      parked();
+      return unpark.then(run);
+    }
+    if (args[0] !== "COMMIT" || taken) return run();
+    return (async () => {
+      const own = await Reflect.apply(query, this, [`SELECT pid FROM pg_locks
+        WHERE pid=pg_backend_pid() AND granted AND ${onUnitKey("$1")} LIMIT 1`, [unit]]);
+      if (own.rows[0] && !taken) {
+        taken = true;
+        stopped(own.rows[0].pid);
+        await release;
+      }
+      return run();
+    })();
+  });
+  const start = <T>(run: () => Promise<T>) => { const p = run(); p.catch(() => undefined); return p; };
+  let running: Promise<A> | undefined, later: Promise<B> | undefined;
+  try {
+    if (skip) {
+      later = start(second);
+      await Promise.race([atFile, later.then(() => assert.fail("the second writer never reached its file"))]);
+    }
+    running = start(first);
+    const pid = await Promise.race([held, running.then(() => assert.fail("the first writer never took the unit key"))]);
+    if (skip) resume(); else later = start(second);
+    let wait: { unitKey: boolean } | undefined;
+    for (let i = 0; i < 250 && !wait; i++) {
+      wait = (await h.db.query(`SELECT coalesce(${onUnitKey("$2")},false) AS "unitKey"
+        FROM pg_locks WHERE NOT granted AND $1::int=ANY(pg_blocking_pids(pid)) LIMIT 1`, [pid, unit])).rows[0];
+      if (!wait) await sleep(20);
+    }
+    assert.ok(wait, "the second writer must wait for the first");
+    commit();
+    return { first: await running, second: await later!, unitKey: wait.unitKey };
+  } finally {
+    commit();
+    resume();
+    await Promise.allSettled([running, later]);
+    mock.mock.restore();
+  }
+}
+
+/** The later lease `b` with no hold, and the real writer that records its earlier lease. */
+async function lateRecord(kind: "paper" | "signature" | "import"): Promise<{ b: string; record: () => Promise<unknown> }> {
+  if (kind !== "import") {
+    const { a, b } = await pair();
+    return { b, record: kind === "paper" ? () => uploadSignedLeasePdf(admin, a, pdf) : await prepareLastSignature(a) };
+  }
+  const name = "Import " + randomUUID();
+  const load = async (year: number, tenantName: string) => {
+    const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
+      address: "台北市大安區測試路" + name, ownerName: "合成屋主", ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000",
+      tenantName, tenantPhone: phone(), startDate: year + "-01-01", endDate: year + "-12-31", deposit: "20000", dueDay: "5" }] });
+    assert.deepEqual(result.errors, []);
+  };
+  await load(2030, "Another tenant " + randomUUID());
+  const unit = (await h.db.query("SELECT u.id FROM units u JOIN properties p ON p.id=u.property_id WHERE p.name=$1", [name])).rows[0].id;
+  const { leaseId: b } = await make(unit, "2032-01-01", phone(), name);
+  assert.equal(await stamp(b), null);
+  return { b, record: () => load(2031, name) };
+}
+
+async function firstBill(lease: string) {
+  return (await h.db.query(`SELECT i.id,i.xmin::text,i.status,i.total_minor,
+    (SELECT array_agg(il.xmin::text||' '||il.charge_type||' '||il.amount_minor ORDER BY il.line_no) FROM invoice_lines il WHERE il.invoice_id=i.id) lines,
+    (SELECT array_agg(e.account::text||' '||e.amount_minor ORDER BY e.id) FROM ledger_entries e WHERE e.invoice_id=i.id) entries
+    FROM invoices i WHERE i.lease_id=$1 ORDER BY i.id`, [lease])).rows;
+}
+
+for (const kind of ["paper", "signature", "import"] as const) {
+  test(`MGT-185a AC11 check and bill are one step, both orders: ${kind}`, async t => {
+    await flags({ brand_v3: false });
+    for (const monthly of [false, true]) for (const evidenceFirst of [true, false]) {
+      await bothOn();
+      const label = `${kind} monthly=${monthly} evidenceFirst=${evidenceFirst}`;
+      const { b, record } = await lateRecord(kind);
+      let digest = "";
+      if (monthly) {
+        await h.db.query("UPDATE leases SET status='active' WHERE id=$1", [b]);
+        await bothOn();
+        const p = await preview(true, b);
+        assert.equal(p.amount, "3000000", label);
+        digest = p.digest;
+      }
+      const bill = async () => monthly ? issue(true, b, digest) : (await uploadSignedLeasePdf(admin, b, pdf)).invoiceId;
+      if (evidenceFirst) {
+        const out = await overlap(t, b, record, bill);
+        // The monthly writer waits for the unit key. The paper writer waits
+        // earlier, for its own lease row, which the evidence has just stamped.
+        assert.equal(out.unitKey, monthly, label);
+        assert.equal(out.second, monthly ? "rejected_conflict" : null, label);
+        await activeWithoutBill(b);
+        assert.equal(await stamp(b), "pending", label);
+      } else {
+        const out = await overlap(t, b, bill, record);
+        assert.equal(out.unitKey, true, label);
+        if (monthly) assert.equal(out.first, "created", label); else assert.ok(out.first, label);
+        const [only, ...more] = await firstBill(b);
+        assert.equal(more.length, 0, label);
+        assert.equal(only.total_minor, "3000000", label);
+        assert.equal(only.lines.length, 2, label);
+        assert.equal(await stamp(b), null, label);
+      }
+    }
+  });
+}
+
+test("MGT-185a AC11 a paper bill that already owns its lease still waits on the unit key", async t => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  const { b, record } = await lateRecord("paper");
+  const out = await overlap(t, b, record, () => uploadSignedLeasePdf(admin, b, pdf), true);
+  assert.equal(out.unitKey, true);
+  assert.equal(out.second.invoiceId, null);
+  await activeWithoutBill(b);
+  assert.equal(await stamp(b), "pending");
+  await rentOnly(b);
+});
+
+test("MGT-185a AC9/11 later evidence never changes an issued deposit bill, and only a void lets the hold return", async () => {
+  await enableFlag("lease_end_invoices");
+  for (const kind of ["paper", "signature", "import"] as const) {
+    await flags({ brand_v3: false });
+    await bothOn();
+    const { b, record } = await lateRecord(kind);
+    const { invoiceId } = await uploadSignedLeasePdf(admin, b, pdf);
+    assert.ok(invoiceId);
+    const before = await firstBill(b);
+    assert.equal(before[0].total_minor, "3000000");
+    await record();
+    assert.deepEqual(await firstBill(b), before, kind);
+    assert.equal(await stamp(b), null);
+    // Part 1 shows staff nothing here. This pins the known gap in the doc.
+    const view = await readFullBillPreview(admin, month);
+    assert.equal(view.state, "ready");
+    assert.ok(!view.held?.some(x => x.leaseId === b));
+    await flags({ brand_v3: true });
+    const stop = async () => {
+      const c = await h.begin();
+      try {
+        const result = await h.call(c, "b124_stop_bill", [randomUUID(), b, "2032-01-01", "void", "Test", [invoiceId]]);
+        await c.query("COMMIT");
+        return result;
+      } finally { await h.close(c); }
+    };
+    assert.deepEqual({ ...await stop() }, { status: "ineligible", code: "not_ended", replayed: false });
+    assert.deepEqual(await firstBill(b), before, kind);
+    await h.db.query("UPDATE leases SET status='ended',end_date='2032-01-31' WHERE id=$1", [b]);
+    assert.equal((await stop()).status, "stopped");
+    assert.equal((await h.db.query("SELECT app.mgt185a_due(l) AS due FROM leases l WHERE id=$1", [b])).rows[0].due, true);
+    await assert.rejects(previousBill(b, "deposit"), /deposit hold/i);
+  }
+  await flags({ brand_v3: false, lease_end_invoices: false });
+});
+
+test("MGT-185a way back: undo restores the previous functions and the previous bill writers charge the deposit again", async t => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  const undo = readFileSync("scripts/rollback/20261231234960_mgt185a_deposit_hold.sql", "utf8");
+  const functions = async () => (await h.db.query(`SELECT p.oid::regprocedure::text AS name, md5(p.prosrc) AS body, pg_get_functiondef(p.oid) AS definition,
+      p.proacl::text AS acl, p.proowner::regrole::text AS owner, p.proconfig AS config, p.provolatile AS volatility
+    FROM pg_proc p WHERE p.pronamespace='app'::regnamespace
+      AND p.proname IN ('j32_full_bill_issue','j32_full_bill_plan','j32_full_bill_plans','j32_plan_row') ORDER BY p.proname`)).rows;
+  const leftovers = async () => (await h.db.query(`SELECT proname::text AS name FROM pg_proc WHERE proname LIKE '%mgt185a%'
+    UNION ALL SELECT tgname::text FROM pg_trigger WHERE tgname LIKE '%mgt185a%'
+    UNION ALL SELECT relname::text FROM pg_class WHERE relname LIKE '%mgt185a%'
+    UNION ALL SELECT attname::text FROM pg_attribute WHERE attrelid='public.leases'::regclass AND attname='deposit_hold' AND NOT attisdropped`)).rows;
+  const monthly = await active();
+  assert.equal(await stamp(monthly), "pending");
+  const paper = await pair(), signed = await pair();
+  const sign = await prepareLastSignature(signed.b);
+  for (const { a, b } of [paper, signed]) {
+    await uploadSignedLeasePdf(admin, a, pdf);
+    assert.equal(await stamp(b), "pending");
+  }
+  await bothOn();
+  let applied = true;
+  try {
+    await h.db.query(undo);
+    applied = false;
+    const previous = await functions();
+    // The migration refuses to run unless it finds exactly these four bodies.
+    assert.deepEqual(previous.map(f => f.body), ["0b27abfcf75a52a8cc88e7451a82ab02", "c2f3fe6088c9efd4929588c3e1af065b",
+      "1819d4ea9fbbd5764584758d69c59799", "45af54890812eaec2edf80f532c5411f"]);
+    assert.equal(previous[3].volatility, "i");
+    assert.deepEqual(await leftovers(), []);
+    await h.db.query(migration);
+    applied = true;
+    assert.equal(await stamp(paper.b), "pending");
+    assert.notDeepEqual(await functions(), previous);
+    await h.db.query(undo);
+    applied = false;
+    assert.deepEqual(await functions(), previous);
+    assert.deepEqual(await leftovers(), []);
+
+    const plan = (await h.db.query("SELECT app.j32_full_bill_plan($1,$2,$3,current_date) AS plan", [ORG_ID, monthly, month + "-01"])).rows[0].plan;
+    assert.equal(plan.totalMinor, "3000000");
+    assert.equal(await issue(true, monthly, plan.digest), "created");
+    assert.ok((await previousServer(t, () => uploadSignedLeasePdf(admin, paper.b, pdf))).invoiceId);
+    assert.equal((await previousServer(t, sign)).versions[0].status, "completed");
+    for (const lease of [monthly, paper.b, signed.b]) {
+      const bills = await firstBill(lease);
+      assert.equal(bills.length, 1);
+      assert.equal(bills[0].total_minor, "3000000");
+      assert.ok(bills[0].lines.some((line: string) => line.endsWith(" deposit 2000000")));
+      assert.ok(bills[0].entries.length >= 3);
+    }
+  } finally {
+    if (!applied) await h.db.query(migration);
+  }
+  // A deposit billed while the release was undone is not asked about again.
+  for (const lease of [monthly, paper.b, signed.b]) assert.equal(await stamp(lease), null);
+});
+
+/** 「取消租約」 on the lease page (MGT-190), with the version the page would show. */
+async function cancel(leaseId: string) {
+  const version = await tx(admin.userId, async c => {
+    const offer = await cancelOfferOn(c, ORG_ID, leaseId, await leaseTermsFactsOn(c, ORG_ID, leaseId));
+    assert.ok(offer && !("blocked" in offer));
+    return offer.version;
+  }, requireOrgScope(admin));
+  await cancelLease(admin, { leaseId, version, reason: "Test", idempotencyKey: randomUUID() });
+}
+
+test("MGT-185a D a lease cancelled before everyone signed is not an earlier lease: the new one signs in the app and gets its first bill", async () => {
+  const setting = process.env.ESIGN_ENABLED;
+  process.env.ESIGN_ENABLED = "true";
+  try {
+    for (const partlySigned of [false, true]) for (const start of ["2032-01-01", "2032-02-01"]) {
+      const label = `partlySigned=${partlySigned} start=${start}`;
+      await flags({ brand_v3: false });
+      await bothOn();
+      const target = await room(), tel = phone();
+      const { leaseId: old } = await make(target, "2032-01-01", tel, "Lin");
+      if (partlySigned) await prepareLastSignature(old); // The owner has signed, the tenant has not.
+      await flags({ brand_v3: true });
+      await cancel(old);
+      assert.equal((await h.db.query("SELECT status FROM leases WHERE id=$1", [old])).rows[0].status, "cancelled", label);
+      await flags({ brand_v3: false });
+      const { leaseId } = await make(target, start, tel, "Lin");
+      assert.equal(await stamp(leaseId), null, label);
+      assert.equal((await (await prepareLastSignature(leaseId))()).versions[0].status, "completed", label);
+      assert.equal(await stamp(leaseId), null, label);
+      const bills = await firstBill(leaseId);
+      assert.equal(bills.length, 1, label);
+      assert.equal(bills[0].status, "open", label);
+      assert.equal(bills[0].total_minor, "3000000", label);
+      assert.deepEqual(bills[0].lines.map((line: string) => line.replace(/^\d+ /, "")), ["rent 1000000", "deposit 2000000"], label);
+    }
+  } finally {
+    if (setting === undefined) delete process.env.ESIGN_ENABLED; else process.env.ESIGN_ENABLED = setting;
+  }
+});
+
+test("MGT-185a D/AC7 two people with one name: 押金 tab, 「記錄收到押金」 settles the hold for that lease only", async () => {
+  await flags({ brand_v3: false });
+  await bothOn();
+  // Same name and unit, different contact and phone. Nothing says they are one person.
+  const { a, b } = await pair();
+  const other = await pair();
+  for (const earlier of [a, other.a]) await uploadSignedLeasePdf(admin, earlier, pdf);
+  for (const held of [b, other.b]) assert.equal(await stamp(held), "pending");
+  await bothOn(); // The property now has an active lease, so the fixture names who keeps its deposits.
+  // 查看租約 in the bill preview opens the 押金 tab. Its button 「記錄收到押金」 has 收到日期 and 金額, then 「儲存」.
+  const saved = await receiptAction(admin, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: b,
+    receivedOn: "2032-01-01", amountMinor: "2000000", expectedSourceRevision: "0" } }));
+  assert.equal(saved.status, "saved");
+  assert.equal(await stamp(b), "covered");
+  assert.equal(await stamp(other.b), "pending");
+  // The answer settles the deposit. In part 1 it does not reopen in-app signing.
+  await assert.rejects(prepareLastSignature(b), { reason: "Held lease requires paper" });
+  assert.equal((await uploadSignedLeasePdf(admin, b, pdf)).invoiceId, null);
+  await rentOnly(b, false);
+  assert.equal(await stamp(b), "billed");
+  assert.equal(await stamp(other.b), "pending");
+  const view = await readFullBillPreview(admin, month);
+  assert.equal(view.state, "ready");
+  assert.ok(!view.held?.some(x => x.leaseId === b));
+  assert.ok(view.held?.some(x => x.leaseId === other.b && x.pending));
+  assert.equal((await uploadSignedLeasePdf(admin, other.b, pdf)).invoiceId, null);
 });

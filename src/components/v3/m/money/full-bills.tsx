@@ -116,7 +116,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
   </div>;
   if (view.mode === "empty") return <div className="v3-money v3-r169-bills v3-j32-bills" data-testid="bills-v3" data-full="true" data-mode="empty" data-month={view.month}>
     {title}
-    <HeldLeases held={view.held} locale={locale} />
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
     <section className="card v3-r169-empty" data-testid="bills-empty">
       <EmptyIllustration name="doc" />
       <h1>{fill(m.emptyTitle, { month })}</h1>
@@ -146,7 +146,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{hasFailures ? m.retry : fill(m.generate, { month })}</button>
         </form> : null}
     </header>
-    <HeldLeases held={view.held} locale={locale} />
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
     {view.excluded.length > 0 ? <section className="card v3-j32-excluded" data-testid="bills-excluded">
       <p><strong>{fill(c.excludedLead, { n: view.excluded.length })}</strong></p>
       <ul>{view.excluded.map(e => <li key={e.leaseId} data-testid="bills-excluded-line">{fill(c.excludedLine, { lease: name(e), items: excludedText(e.items, c) })}</li>)}</ul>
