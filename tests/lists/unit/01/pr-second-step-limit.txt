@@ -1,0 +1,3 @@
+tsx --test --test-force-exit
+src/server/invite-sign-in-steps.test.ts
+src/server/second-step-limit.test.ts
