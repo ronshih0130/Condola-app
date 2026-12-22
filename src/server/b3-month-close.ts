@@ -50,9 +50,10 @@ export function closeStatus(checks: CloseChecks) {
  */
 export const monthClosedSql = (org: string, period: string) =>
   `EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=${org} AND mc.period_month >= ${period})`;
-/** Months with money recorded here: bills and expenses, dated the way the close itself reads them. */
+/** Months with money recorded here: bills and expenses, dated the way the close itself reads them.
+ * A voided or written-off bill (B-124) leaves nothing to close. */
 export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.period_start)::date AS period
-    FROM public.invoices i WHERE i.org_id=${org} AND i.status <> 'void' AND i.period_start IS NOT NULL
+    FROM public.invoices i WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start IS NOT NULL
   UNION SELECT date_trunc('month', e.incurred_on)::date
     FROM public.expenses e WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')`;
 
