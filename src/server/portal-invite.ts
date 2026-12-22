@@ -260,14 +260,16 @@ async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore:
   }
 }
 
+export const SIGNING_OPEN_SQL = `v.status IN ('sent','partially_signed')
+        AND coalesce(v.state->>'halted','') = '' AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())`;
+
 /** Whether people can still sign a sent file for this lease. Caller has authorized the lease and holds its row lock.
  * Signings from before 3.0 have no deadline: they stay open until finished or voided.
  * Staff cannot read the signing tables themselves, so this projects one yes/no. */
 export async function leaseSigningOpenOn(client: Client, orgId: string, leaseId: string) {
   return withServiceRole(client, async () => (await client.query(
     `SELECT 1 FROM esign_cases ec JOIN esign_versions v ON v.case_id = ec.id
-      WHERE ec.lease_id = $1 AND ec.org_id = $2 AND v.status IN ('sent','partially_signed')
-        AND coalesce(v.state->>'halted','') = '' AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp()) LIMIT 1`,
+      WHERE ec.lease_id = $1 AND ec.org_id = $2 AND ${SIGNING_OPEN_SQL} LIMIT 1`,
     [leaseId, orgId])).rowCount !== 0, "authenticated");
 }
 

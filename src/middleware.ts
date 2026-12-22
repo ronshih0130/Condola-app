@@ -16,6 +16,17 @@ export function middleware(request: NextRequest) {
   const headers = new Headers(request.headers);
   const path = request.nextUrl.pathname;
   headers.set("x-pathname", path);
+  // MGT-188. A mail link can select a void notice only. Never forward a
+  // caller-supplied header, the whole query string or a requested signing step.
+  headers.delete("x-esign-link");
+  if (path === "/t/lease" || /^\/o\/leases\/[^/]+\/esign$/.test(path)) {
+    const id = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+    const caseId = request.nextUrl.searchParams.get("caseId");
+    const versionId = request.nextUrl.searchParams.get("versionId");
+    if (caseId && versionId && id.test(caseId) && id.test(versionId)) {
+      headers.set("x-esign-link", (caseId + "/" + versionId).toLowerCase());
+    }
+  }
   const response = NextResponse.next({ request: { headers } });
   if (path === "/auth/enter") {
     for (const line of expiredEnvChoiceCookies()) response.headers.append("Set-Cookie", line);
