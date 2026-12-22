@@ -111,7 +111,7 @@ test("MGT-26 R1-CLOSE: both retry and stale banners retain the selected month", 
   assert.doesNotMatch(page, /params.error !== "errors.monthClosePending"/);
   assert.match(page, /<ErrorBanner t=\{t\} error=\{params.error\}/);
   const action = readFileSync("src/server/auth-actions.ts", "utf8").split("export async function actionCloseMonth")[1].split("\n}")[0];
-  // CoS 12/21: every bounce (pending, retry, the future-month refusal, any other error) keeps a validated ?month=.
+  // CoS 12/21: every bounce (pending, retry, an unfinished month, any other error) keeps a validated ?month=.
   assert.match(action, /\/\^\\d\{4\}-\(0\[1-9\]\|1\[0-2\]\)\$\/\.test\(month\) \? `\/m\/close\?month=\$\{month\}` : "\/m\/close"/);
   assert.equal(action.match(/bounce\(/g)?.length, 1, "a single bounce path, so no error drops the month");
 });
@@ -130,7 +130,6 @@ test("MGT-26 R1-CLOSE: the v3 lock path reports contention even if no further re
       assert.equal(failed, false, "no additional query after a failed lock");
       if (sql.includes("current_user")) return { rows: [{ role: "authenticated" }] };
       if (sql.includes("brand_v3")) return { rows: [{ v2: true, v3: true }] };
-      if (sql.includes("AT TIME ZONE")) return { rows: [{ future: false }] };
       if (sql.includes("FOR UPDATE NOWAIT")) {
         failed = true;
         throw Object.assign(new Error("synthetic contention"), { code });
@@ -154,7 +153,7 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
     };
     if (sql.includes("brand_v3")) return { rows: [{ v2: true, v3: flag("brand_v3") }] };
     if (sql.includes("public.org_members")) return { rowCount: 1 };
-    if (sql.includes("month_closes")) return { rows: [{ closedAt: null }] };
+    if (sql.includes("month_closes")) return { rows: [{ closedAt: null, notEnded: false, earlier: null }] };
     if (sql === BANK_ADMISSION_SQL_FOR_TEST) return { rows: [{ valid_session: true, valid_scope: true, enabled: flag("bank_matching") }] };
     if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [org] },
       feature_flags: { [args[1]]: flag(args[1]) } }] };
@@ -199,17 +198,31 @@ for (const feature of ["bank_matching", "owner_net_ledger", "monthly_report_deli
   });
 }
 
-test("R1-CLOSE (CoS 12/21): a month that has not started shows the button disabled with a short reason", () => {
-  const future = render({ future: true });
-  assert.match(future, /11 月尚未開始，無法月結。/);
-  assert.match(future, /<button[^>]*data-testid="close-month-submit"[^>]*disabled/);
-  assert.equal(closeStatus({ ...clear, future: true }).enabled, false);
-  assert.match(render({ future: true }, "en"), /has not started yet, so it cannot be closed\./);
-  const now = render({ future: false });
-  assert.doesNotMatch(now, /close-month-future|尚未開始/);
-  assert.doesNotMatch(now.match(/<button[^>]*data-testid="close-month-submit"[^>]*>/)?.[0] ?? "", /disabled/);
-  const source = readFileSync("src/server/b3-month-close.ts", "utf8");
-  assert.match(source, /\$2::date > \(CURRENT_TIMESTAMP AT TIME ZONE o\.timezone\)::date AS future/, "the preview uses the same org-timezone rule as the close");
+// Spec-Change: MGT-193-AC2 replaces 「尚未開始」: a month can be closed only after it has ended.
+test("MGT-193-AC2: an unfinished month shows the button disabled with the reason", () => {
+  const submit = (html: string) => html.match(/<button[^>]*data-testid="close-month-submit"[^>]*>/)?.[0] ?? "";
+  const open = render({ notEnded: true });
+  assert.match(open, /11 月尚未結束，月底之後才能月結。/);
+  assert.match(submit(open), /disabled/);
+  assert.equal(closeStatus({ ...clear, notEnded: true }).enabled, false);
+  assert.match(render({ notEnded: true }, "en"), /2030-11 isn&#x27;t over yet\. You can close it after the month ends\./);
+  const ended = render({ notEnded: false, earlier: null });
+  assert.doesNotMatch(ended, /role="note"/);
+  assert.doesNotMatch(submit(ended), /disabled/);
+});
+
+test("MGT-193-AC2: an earlier open month comes first, alone, with its link", () => {
+  for (const notEnded of [false, true]) {
+    const html = render({ earlier: "2030-09", notEnded });
+    assert.match(html, /請先完成 9 月月結。/);
+    assert.match(html, /<a href="\/m\/close\?month=2030-09">前往 9 月月結<\/a>/);
+    assert.match(html, /<button[^>]*data-testid="close-month-submit"[^>]*disabled/);
+    assert.equal(html.match(/role="note"/g)?.length, 1);
+    assert.doesNotMatch(html, /尚未結束/);
+  }
+  assert.match(render({ earlier: "2029-03" }), /請先完成 2029 年 3 月月結。.*前往 2029 年 3 月月結/);
+  assert.equal(closeStatus({ ...clear, earlier: "2030-09" }).enabled, false);
+  assert.match(render({ earlier: "2030-09" }, "en"), /Close 2030-09 first\..*Go to 2030-09/);
 });
 
 test("R1-CLOSE (Design 12/21): a feature that is off keeps its title and shows 未啟用 in place of the button; totals never read 未啟用", () => {
