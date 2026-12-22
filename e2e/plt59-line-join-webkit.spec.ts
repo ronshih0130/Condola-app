@@ -460,18 +460,20 @@ for (const kind of ["oauth", "liff"] as const) {
         throw await recordFailure(page, dir, log, handoffCaptured ? "03-liff-landing" : "02-line-handoff", routeFailure() ?? cause);
       } finally { await Promise.allSettled([flowResponse, liffSession]); }
       const card = page.getByTestId("plt59-line-new");
-      // The pinned NEW panel calls this control 用 LINE 加入, not 確認.
-      // Exercise the real confirm action by its stable ID; record the copy mismatch.
+      // PLT-76: the last step, 「同意並加入」. It can always be pressed; an empty box says what is missing.
       const submit = card.locator("#line-submit");
-      await step(page, dir, log, "04-confirm-disabled", async () => {
+      await step(page, dir, log, "04-confirm-needs-consent", async () => {
         await expect(card).toBeVisible();
         log.confirmLabel = (await submit.textContent())?.trim();
-        await expect(submit).toBeDisabled();
+        expect(log.confirmLabel).toBe("同意並加入");
+        await submit.click();
+        await expect(card.locator("#line-consent-missing")).toBeVisible();
       });
       await step(page, dir, log, "05-consent-ticked", async () => {
         await card.locator('input[name="consent"]').check();
-        await expect(submit).toBeDisabled();
+        await expect(card.locator("#line-consent-missing")).toBeVisible();
         await card.locator('input[name="portalConsent"]').check();
+        await expect(card.locator("#line-consent-missing")).toBeHidden();
         await expect(submit).toBeEnabled();
       });
       // Capture the mounted submit state while the real acceptance request is paused.
@@ -828,7 +830,8 @@ test.describe("PLT-75 outside LINE", () => {
       await expect(card).toBeVisible();
       expect(log.oauthTrace.some(line => line.startsWith("SDK:") || line.startsWith("login/start:"))).toBe(false);
       await card.locator('input[name="consent"]').check();
-      await expect(card.locator("#line-submit")).toBeDisabled();
+      await card.locator("#line-submit").click();
+      await expect(card.locator("#line-consent-missing")).toBeVisible();
       await card.locator('input[name="portalConsent"]').check();
       await card.locator("#line-submit").click();
       await page.waitForURL(url => url.pathname === "/t");

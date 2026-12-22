@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { requireCurrentConsent } from "./consent-gate";
 import { dailyOpsPayConfirmEnabledForOrg } from "./b057-daily-ops-flags";
 import { brandV3EnabledForOrg } from "./brand-v3";
-import { billPostingEnabledForOrg, billsView, generateBills, readBillPreview, type BillsView } from "./b169-bills";
+import { billWarningsAvailable, billPostingEnabledForOrg, billsView, generateBills, readBillPreview, type BillsView } from "./b169-bills";
 import { BILLS_PATH, validBillMonth } from "./b169-paths";
 import { FlowError } from "./errors";
 import { rejectReport, type RejectReportResult } from "./b169-reject";
@@ -36,6 +36,7 @@ export async function generateBillsAction(formData: FormData): Promise<BillsView
   const entries = formData.getAll("lease");
   let result;
   try {
+    if (!await billWarningsAvailable(session)) return null;
     result = await generateBills(session, { month, entries });
   } catch (error) {
     if (!(error instanceof FlowError && error.key === "errors.forbidden")) throw error;

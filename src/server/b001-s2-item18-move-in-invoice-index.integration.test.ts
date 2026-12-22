@@ -83,7 +83,7 @@ test("B001-S2 item 18: unique index blocks a second live move_in invoice per lea
       await client.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'Item 18','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
       await client.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'Item 18')`, [unit, ORG_ID, property]);
       for (const id of [lease, otherLease]) {
-        await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0)`, [id, ORG_ID, property, unit]);
+        await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [id, ORG_ID, property, unit]);
       }
       const insert = (leaseId: string, source: string, status: string) => attempt(
         `INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,source,void_reason)

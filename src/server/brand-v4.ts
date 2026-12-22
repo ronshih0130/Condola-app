@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { headers } from "next/headers";
+import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 
 /** The browser bar follows the white 4.0 header. */
@@ -24,9 +25,9 @@ export async function brandV4EnabledForOrg(
   }
 }
 
-/** Sign-in, sign-up and password reset: no organization is known yet, so these follow the site-wide switch. */
+/** Sign-in, sign-up, password reset and the sign-up consent step: no organization is known yet, so these follow the site-wide switch. */
 export function brandV4PublicPath(path: string): boolean {
-  return /^\/(login|signup|forgot|reset)(\/|$)/.test(path);
+  return /^\/(login|signup|forgot|reset)(\/|$)|^\/consent$/.test(path);
 }
 
 export function brandV4PublicEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -38,4 +39,9 @@ export async function brandV4ForRequest(orgId: string | null | undefined): Promi
   if (orgId) return brandV4EnabledForOrg(orgId);
   if (!brandV4PublicEnabled()) return false;
   return brandV4PublicPath((await headers()).get("x-pathname") || "");
+}
+
+/** For a page outside the vendor workbench that draws 4.0 markup: the root layout's own rule, so markup and sheets switch together. */
+export async function pageBrandV4(orgId: string | null | undefined): Promise<boolean> {
+  return await brandV2EnabledForOrg(orgId) && await brandV4ForRequest(orgId);
 }
