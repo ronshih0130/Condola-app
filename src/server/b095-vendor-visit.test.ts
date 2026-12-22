@@ -177,7 +177,7 @@ test("B095 S2 retry reuses the same exact request id and cannot submit a second 
   fetch:async (_path,init)=>{requests.push(JSON.parse(String(init.body)));if(++sends===1)throw Error("fixture network failure");return Response.json({status:"recorded"});},
   onRecorded:()=>{recorded++;},onConflict:()=>assert.fail("unexpected conflict"),
  });
- const fields={start:"2026-12-07T02:00:00.000Z",reason:"測試原因"};
+ const fields={start:new Date(Date.now()+86400_000).toISOString(),reason:"測試原因"};
  assert.equal(await ctl.submit("synthetic-token",fields),"retry");
  assert.equal(ctl.pending,true);
  assert.equal(await ctl.submit("synthetic-token",{...fields,start:"2026-12-07T06:00:00.000Z"}),"retry");

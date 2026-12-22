@@ -1,3 +1,4 @@
+import { isFutureVisit } from "../lib/b095-visit-time";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { brandV2Enabled } from "./brand-v2";
 import { svc } from "./db";
@@ -10,7 +11,7 @@ import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
  * B-095 VEN-VISIT S1 (back end only; VEN-27-AC1…AC4 / AC6 data, MGT-146-AC1 / AC2 / AC4). The vendor's 「送出時間」, the
  * vendor's and staff's 「記下電話約好的時間」, and the RV-TIME / RV-MGR reads, all through the service-only app.b095_*
  * gateways (supabase/migrations/20261123120000_b095_ven_visit.sql) behind vendor_job_v3 AND tenant_visit. This module
- * only shapes input and maps results; the gateways repeat every rule that matters. No route uses it yet (S2 / S4).
+ * also enforces future-only proposals inside the service transaction, after the gateway decides replay.
  * Nothing here sends anything outside the app.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -119,7 +120,9 @@ export type StaffPhoneInput = PhoneInput & { ticketId: string };
 export type WriteResult = { status: "recorded"; appointmentId: string; replayed: boolean }
   | { status: "rejected_invalid" | "rejected_conflict" | "rejected_closed" | "rejected_state" | "busy" };
 
-const instant = (value: unknown) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) && /[zZ]|[+-]\d{2}:\d{2}$/.test(value)
+/** ISO only: JS and Postgres must read the same instant (a form like "10:00 UTC-08:00" flips its sign in one of them). */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/i;
+const instant = (value: unknown) => (typeof value === "string" && INSTANT.test(value) && !Number.isNaN(Date.parse(value))
   ? value : null);
 const keysWithin = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).every(key => keys.includes(key));
 
@@ -192,11 +195,14 @@ function writeResult(raw: unknown): WriteResult {
   }
   return malformed();
 }
+class ExpiredProposal extends FlowError {}
+
 /** Maps the gateway outcome. `denied` is thrown for 42501 (not admitted, or the gate OFF): nothing was written. */
 async function gateway(run: () => Promise<unknown>, denied: FlowError): Promise<WriteResult> {
   try {
     return writeResult(await run());
   } catch (error) {
+    if (error instanceof ExpiredProposal) return { status: "rejected_invalid" };
     const code = sqlState(error);
     if (code === "42501") throw denied;
     if (code && INVALID_CODES.has(code)) return { status: "rejected_invalid" };
@@ -219,9 +225,17 @@ export async function loadVendorVisit(token: string): Promise<VendorVisit | null
 /** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */
 export async function proposeVendorVisit(token: string, input: ProposeInput): Promise<WriteResult> {
   if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");
-  return gateway(() => svc(null, async client => (await client.query<{ r: unknown }>(
-    "SELECT app.b095_vendor_propose($1,$2,$3::uuid,$4::timestamptz,$5) AS r",
-    [hashVendorToken(token), brandV2Enabled(), input.requestId, input.start, input.reason])).rows[0]?.r), new FlowError("errors.notFound"));
+  return gateway(() => svc(null, async client => {
+    const result = writeResult((await client.query<{ r: unknown }>(
+      "SELECT app.b095_vendor_propose($1,$2,$3::uuid,$4::timestamptz,$5) AS r",
+      [hashVendorToken(token), brandV2Enabled(), input.requestId, input.start, input.reason])).rows[0]?.r);
+    // Only the locked gateway can verify an exact replay. Throw inside svc so
+    // any fresh expired appointment, receipt and handoffs roll back together.
+    if (result.status === "recorded" && !result.replayed && !isFutureVisit(input.start, Date.now())) {
+      throw new ExpiredProposal("errors.required");
+    }
+    return result;
+  }), new FlowError("errors.notFound"));
 }
 
 /** 記下電話約好的時間 by the vendor (VEN-27-AC3). */
