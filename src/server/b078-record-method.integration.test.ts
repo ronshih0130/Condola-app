@@ -214,7 +214,13 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
     ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)", `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`],
   ]);
   for (const name of Object.keys(traces)) {
-    const expected = fixture.traces[name].map(entry => ({ ...entry, text: typeof entry.text === "string" ? setupPins.get(entry.text) ?? entry.text : entry.text }));
+    const upgraded = fixture.traces[name].map(entry => ({ ...entry, text: typeof entry.text === "string" ? setupPins.get(entry.text) ?? entry.text : entry.text }));
+    // Spec-Change: tx() now sends claims, organization and environment in one statement with the same values.
+    const at = upgraded.findIndex(entry => entry.text === setupPins.get("SELECT set_config('request.jwt.claim.role', 'authenticated', true)"));
+    const [claims, orgPin, envPin] = upgraded.slice(at, at + 3);
+    assert.deepEqual([orgPin.text, envPin.text], ["SELECT set_config('app.active_org_id', $1, true)", "SELECT set_config('app.env', $1, true)"]);
+    const expected = [...upgraded.slice(0, at), { text: `${claims.text}, set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)`,
+      values: [orgPin, envPin].flatMap(pin => pin.values as unknown[]) }, ...upgraded.slice(at + 3)];
     assert.deepEqual(traces[name], expected, `${name}: head trace differs from base with B-120 session setup`);
   }
 });
