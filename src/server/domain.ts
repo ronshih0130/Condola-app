@@ -24,6 +24,7 @@ import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { validateWizardSigning, WIZARD_TENANT } from "./esign/send-preflight";
+import { signingTermsOn } from "./esign/lease-terms";
 import { runLeaseCreateSigning, validateLeaseCreateSigning, leaseCreateSigningDigest, type LeaseCreateSigningInput } from "./esign/create-signing";
 import { createSigningReceiptOn, type CreateSigningResult } from "./esign/create-signing-state";
 import { handOverRoomInviteOn, roomInviteEnabledForOrg } from "./room-invite";
@@ -65,7 +66,8 @@ import { identityRequiredForSigning } from "./id-sign-gate";
 import { recordInitialVisitOn } from "./b088-visit";
 import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
-import { hashInviteToken, leaseSigningOpenOn, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
+import { leaseTermsFactsOn } from "./lease-terms";
+import { hashInviteToken, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
 import { assertTeamInvitesAllowed } from "./team-invites";
 import { assertStaff, type OrgRole, type Session } from "./types";
@@ -946,6 +948,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   if (!idempotencyKey.ok) throw new FlowError("errors.leaseFailed");
   const roomInvite = !renewal && await roomInviteEnabledForOrg(session.orgId);
   const signing = roomInvite ? input.signing : undefined;
+  let preparedTerms: string | undefined;
   let mappedSigningForeign: readonly string[] | undefined;
   let result;
   try {
@@ -1153,6 +1156,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     if (carryRoomInvite && signing && idempotencyKey.value) {
       await client.query("SET LOCAL ROLE service_role");
       // Spec-Change: MGT-172 — reserve the sole attempt in the same lease-key transaction.
+      preparedTerms = await signingTermsOn(client, session.orgId, lease.id);
       await createSigningReceiptOn(client,session.orgId,lease.id,idempotencyKey.value,leaseCreateSigningDigest(signing));
       await client.query("SET LOCAL ROLE authenticated");
     }
@@ -1445,7 +1449,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   if (signing && idempotencyKey.value) {
     let signingResult: CreateSigningResult;
     try {
-      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,signing,result.reused,{}, mappedSigningForeign);
+      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,{ ...signing, preparedTerms },result.reused,{}, mappedSigningForeign);
     } catch {
       // No provider details, recipient addresses or bearer links in logs.
       signingResult = { state: "unavailable" };
@@ -1486,10 +1490,15 @@ export async function updateLease(
   if (!finiteNumber(rentMajor) || rentMajor < 0) throw new FlowError("errors.amount", { field: "i_base_rent" });
   if (!finiteNumber(depositMonths) || depositMonths < 0) throw new FlowError("errors.amount", { field: "s_8ed103e" });
   if (!input.updatedAt?.trim()) throw new FlowError("errors.required");
+  // AC7: 3.0 extends the form revision with signatures. Older callers send only the timestamp.
+  const [updatedAt, signatures] = input.updatedAt.split("|");
+  // The 3.0 form shows amounts, so it also needs the money permission. The older page is unchanged.
+  if (signatures !== undefined) assertPerm(session, "stmt.view");
   return leaseWrite(() => tx(
     session.userId,
     async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
-    await assertCustomAuthorityOn(client, session, "leases.edit");
+      await assertCustomAuthorityOn(client, session, "leases.edit");
+      if (signatures !== undefined) await assertCustomAuthorityOn(client, session, "stmt.view");
       await assertCurrentArchiveCaller(client, session);
       const archiveTarget = await admitLeaseArchiveAncestry(client, session.orgId, input.leaseId);
       await assertCurrentArchiveCaller(client, session);
@@ -1529,18 +1538,23 @@ export async function updateLease(
            FROM leases l
           WHERE l.id = $1 AND l.org_id = $2
           FOR UPDATE`,
-        [input.leaseId, session.orgId, input.updatedAt],
+        [input.leaseId, session.orgId, updatedAt],
       );
       if (!existing) throw new FlowError("errors.notFound");
       await assertCurrentArchiveCaller(client, session);
       if (existing.property_id !== archiveTarget.property_id || existing.unit_id !== archiveTarget.unit_id || existing.target_room_id !== archiveTarget.target_room_id) throw new FlowError("errors.notFound");
-      if (!leaseTermsEditable({ status: existing.status, esign: existing.esign, signed: Boolean(existing.signed_at) || existing.party_signed })) {
+      const facts = await leaseTermsFactsOn(client, session.orgId, input.leaseId);
+      if (signatures !== undefined && (!existing.same_version || signatures !== String(facts.signatures)
+        || existing.signed_at || existing.party_signed || existing.esign === "fully_signed")) {
+        throw new FlowError("errors.staleLease");
+      }
+      if (facts.locked || !leaseTermsEditable({ status: existing.status, esign: existing.esign, signed: Boolean(existing.signed_at) || existing.party_signed })) {
         throw new FlowError("errors.leaseLocked");
       }
       // The sent file carries these amounts, and signing never marks the lease row until everyone has signed.
       // Sending takes this same lease lock first, so a signing sent meanwhile is seen here.
       // Only an admin can void a signing (MGT-158-AC3).
-      if (await leaseSigningOpenOn(client, session.orgId, input.leaseId)) throw new FlowError(session.role === "admin" ? "errors.leaseSigningOpen" : "errors.leaseSigningOpenAskAdmin");
+      if (facts.open) throw new FlowError(session.role === "admin" ? "errors.leaseSigningOpen" : "errors.leaseSigningOpenAskAdmin");
       if (!existing.same_version) throw new FlowError("errors.staleLease");
       assertLeaseMoney(existing.currency, rentMajor, depositMonths);
       const depositPolicy = await resolveDepositPolicy(client, session.orgId, existing.property_id, existing.start_date);
@@ -1581,7 +1595,7 @@ export async function updateLease(
           override.at,
           documentHash,
           session.orgId,
-          input.updatedAt,
+          updatedAt,
         ],
       );
       if (existing.first_period_basis !== null) await client.query("SET LOCAL ROLE authenticated");
@@ -1589,8 +1603,10 @@ export async function updateLease(
       const choice = input.firstPeriodProrate ?? (existing.first_period_basis !== null ? existing.prorate_first_period : undefined);
       if (choice !== undefined) {
         await captureFirstPeriod(client, input.leaseId, choice).catch((error: { code?: string; message?: string }) => {
-          // Someone has already signed these amounts once, so voiding does not reopen them (B-008). Say so plainly.
-          if (error.code === "23514" && error.message === "Billing source is locked") throw new FlowError("errors.leaseLocked");
+          // B-008 can also refuse a disposal tombstone with no evidence of a signature.
+          if (error.code === "23514" && error.message === "Billing source is locked") {
+            throw new FlowError(existing.first_period_basis !== null && facts.signedBefore ? "errors.leasePreviouslySigned" : "errors.leaseLocked");
+          }
           throw error;
         });
       }
@@ -1801,7 +1817,7 @@ export async function uploadSignedLeasePdf(
         WHERE l.org_id = $1 AND l.id = $2`,
       [session.orgId, leaseId],
     );
-    if (archived?.archived) throw new FlowError("errors.notFound");
+    if (archived?.archived || lease.status === "cancelled") throw new FlowError("errors.notFound");
     if (target) await assertCurrentArchiveCaller(client, session);
     if((needsAdmission(lease)&&!target)||(target&&(target.property_id!==lease.property_id||target.unit_id!==lease.unit_id||target.target_room_id!==lease.target_room_id)))throw new FlowError("errors.notFound");
     if (lease.status === "draft" || lease.status === "pending_signature") validateFirstPeriodSource(lease, true);

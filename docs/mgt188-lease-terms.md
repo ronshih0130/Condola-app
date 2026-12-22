@@ -1,0 +1,5 @@
+# MGT-188 lease corrections
+
+- AC1 and AC5. The existing summary editor applies to unsigned drafts and pending leases, including B-071 successors. A real open signing shows only the role-specific refusal. A completed contract, recorded paper or any invoice closes editing. B-008's locked billing source gets the prior-signature message only for a captured calculation and an earlier signature on any version that is no longer open.
+- AC7. A form covers both the lease revision and signatures. Signing can leave the lease timestamp unchanged. Compare after the lease lock and retain the draft on refusal.
+- AC3. Prepare against the displayed lease terms, and compare again under the lease lock. Each sent version keeps a fingerprint of those terms, so 重新送出 reuses the earlier file only while the lease is unchanged. Invitations keep their own earlier transaction (contact locks and signing locks are taken in the opposite order when voiding). If a colleague saves in between, the unused invitation stays and the next send reuses it; no signing or notice is created.

@@ -93,7 +93,7 @@ export function Mgt180TermsCard({ id, lease, lessor, room, edit, locked, deposit
   id: string; lease: Mgt180Lease; lessor: string; room: { label: string; href: string };
   edit: boolean; locked: boolean; depositTab: boolean; editing?: React.ReactNode;
 }) {
-  const deposit = moneyLabel(lease.depositMinor, lease.currency, L);
+  const deposit = lease.depositMinor && moneyLabel(lease.depositMinor, lease.currency, L);
   const row = (label: string, value: React.ReactNode, key: string) => <div className="v3-lease-row" key={key}><dt>{label}</dt><dd>{value}</dd></div>;
   return <section className="v3-lease-card v3-lease-terms" id="lease-terms" data-testid="mgt180-terms" aria-labelledby="mgt180-terms-title">
     <h2 id="mgt180-terms-title">{mgt180Copy.terms}{edit && <Link className="v3-lease-text" href={`/m/leases/${encodeURIComponent(id)}?edit=terms#lease-terms`} data-testid="mgt180-terms-edit">{t("s_ab26193")}</Link>}</h2>
@@ -101,9 +101,9 @@ export function Mgt180TermsCard({ id, lease, lessor, room, edit, locked, deposit
       {row(mgt180Copy.place, <Link href={room.href}>{room.label}</Link>, "place")}
       {row(esignCopy(L).lessor, lessor, "lessor")}
       {row(t("i_period"), <span className="num">{lease.startDate ?? "—"} – {lease.endDate ?? "—"}</span>, "period")}
-      {row(t("i_rent_label"), <span className="num">{mgt180Rent(lease)}</span>, "rent")}
+      {lease.rentMinor && row(t("i_rent_label"), <span className="num">{mgt180Rent(lease)}</span>, "rent")}
       {row(t("i_due_day_label"), lease.dueDay ? renewalV3Copy(L).dueDayValue.replace("{n}", String(lease.dueDay)) : "—", "due")}
-      {row(t("i_deposit_label"), depositTab ? <Link href={`/m/leases/${encodeURIComponent(id)}?tab=deposit`}>{deposit}</Link> : deposit, "deposit")}
+      {deposit && row(t("i_deposit_label"), depositTab ? <Link href={`/m/leases/${encodeURIComponent(id)}?tab=deposit`}>{deposit}</Link> : deposit, "deposit")}
     </dl>
     {locked && <p className="v3-lease-note" data-testid="lease-terms-locked">{t("lease_terms_locked")}</p>}
     {editing}

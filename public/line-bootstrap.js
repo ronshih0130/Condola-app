@@ -208,6 +208,22 @@ async function recoverUnifiedStartup(config) {
  return failUnifiedLoad(config);
 }
 async function startUnifiedEntry(config, loadSdk) {
+ // PLT-75: this is our own completed web OAuth redirect, never a LIFF primary URL.
+ const slot = !config.alias && /^\?join=([a-f0-9]{24})$/.exec(location.search)?.[1];
+ if (slot) {
+  try {
+   const prefix = config.joinCsrfPrefix + slot + "=";
+   const csrf = document.cookie.split(";").map(s => s.trim()).find(s => s.startsWith(prefix))?.slice(prefix.length);
+   if (csrf) {
+    const resumed = await resumeUnifiedFlow({ csrf }, slot);
+    if (resumed?.verified && resumed.lineJoin && resumed.purpose === "invite" && resumed.persona === "tenant") {
+     return { config: resumed, sdk: null };
+    }
+   }
+  } catch { return failUnifiedLoad(config); }
+  location.replace("/accept/line-" + slot);
+  return null;
+ }
  let sdk;
  try { sdk = await loadSdk(); }
  catch { return recoverUnifiedStartup(config); }
@@ -237,6 +253,17 @@ async function startUnifiedEntry(config, loadSdk) {
 // LINE Login v2.1 WEB OAuth fallback used whenever the host did not inject a LIFF SDK.
 function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow)); }
 
+// On private pages use an empty Referer and retain Origin for CSRF validation.
+function recoverPhoneJoin(flow, error) {
+ if (!/^line-[a-f0-9]{24}$/.test(flow) || !["csrf", "flow_expired", "not_found", "already_consumed", "invite_expired"].includes(error?.message)) return false;
+ location.replace("/accept/" + flow);
+ return true;
+}
+
+function phonePostOptions(flow) {
+ return /^line-[a-f0-9]{24}$/.test(flow) ? { referrer: "", referrerPolicy: "origin", redirect: "error" } : {};
+}
+
 async function runLinePortal(config, sdk) {
  if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
  if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
@@ -250,7 +277,7 @@ async function runLinePortal(config, sdk) {
     const status = document.getElementById("line-status");
     const showError = error => showLineStatus(status, error);
     async function post(path, body, method = "POST") {
-      const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store",
+      const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store", ...phonePostOptions(config.flow),
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, csrf: config.csrf }) });
       if (!response.ok) throw lineResponseError(await response.json().catch(() => null));
       return response.json();
@@ -274,7 +301,7 @@ async function runLinePortal(config, sdk) {
     async function once(work) {
       if (busy) return;
       busy = true;
-      try { await work(); } catch (error) { showError(error); } finally { busy = false; }
+      try { await work(); } catch (error) { if (!recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
     if (config.purpose === "manage") {
@@ -516,11 +543,14 @@ function lineLandingAllowed(persona, value) {
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
  * Pending SDK state and bare discovery must not resume as web OAuth. */
-async function resumeUnifiedFlow(config) {
+async function resumeUnifiedFlow(config, slot) {
  const url = new URL(location.href);
- if ([...url.searchParams.keys()].some(key => key.startsWith("liff.")) || !/^[\w-]{43}$/.test(url.searchParams.get("flow") || "")) return null;
+ if (slot) {
+  if (url.search !== "?join=" + slot) return null;
+ } else if ([...url.searchParams.keys()].some(key => key.startsWith("liff.")) || !/^[\w-]{43}$/.test(url.searchParams.get("flow") || "")) return null;
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ query: url.search, csrf: config.csrf, ...(config.alias ? { alias: config.alias } : {}) }) });
+  ...(slot ? phonePostOptions("line-" + slot) : {}), body: JSON.stringify({ query: url.search, csrf: config.csrf, ...(config.alias ? { alias: config.alias } : {}) }) });
+ if (slot && (response.status === 429 || response.status >= 500)) throw new Error("line_unavailable");
  if (!response.ok) return null;
  const result = await response.json(), panel = document.getElementById("line-panel");
  if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona) || !panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;
@@ -543,13 +573,14 @@ function runInviteEmailCode(config) {
   }
  }
  async function post(fields) {
-  const res = await fetch("/api/line/invites/accept", { method: "POST", credentials: "same-origin", cache: "no-store",
+  const res = await fetch("/api/line/invites/accept", { method: "POST", credentials: "same-origin", cache: "no-store", ...phonePostOptions(config.flow),
    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow: config.flow, csrf: config.csrf, ...fields }) });
   const result = await res.json();
   if (!res.ok) throw lineResponseError(result);
   return result;
  }
- function reload() { location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow)); }
+ function reload() {
+  location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow)); }
  function install(result) {
   const root = node("plt59-join-panel");
   if (!root || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) throw new Error("line_unavailable");
@@ -562,9 +593,13 @@ function runInviteEmailCode(config) {
   busy = true; sync();
   try { await task(); }
   catch (error) {
+   if (recoverPhoneJoin(config.flow, error)) return;
    if (error.message === "flow_expired") { reload(); return; }
    if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
-    try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) { if (error.message === "flow_expired") reload(); else showLineStatus(node("line-status"), error); }
+    try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) {
+     if (recoverPhoneJoin(config.flow, error)) return;
+     if (error.message === "flow_expired") reload(); else showLineStatus(node("line-status"), error);
+    }
    } else if (error.message === "code_wrong") {
     const message = node("plt59-code-error"); message.textContent = "驗證碼不正確，請再試一次。"; message.hidden = false;
    } else showLineStatus(node("line-status"), error);

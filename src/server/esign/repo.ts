@@ -471,6 +471,7 @@ export class EsignRepo {
     pdfBytes: Uint8Array;
     signingPair: SigningPair;
     signBy: string;
+    leaseTerms?: string;
     signers: ReadonlyArray<{ id: string; role: SignerRole; email: string | null; documentCheckRequired: boolean;
       contactId?: string; identityMethods: ("email" | "line")[]; represents?: { orgId: string; name: string } }>;
     pending: readonly PendingSigner[];
@@ -483,6 +484,7 @@ export class EsignRepo {
       }).versions[0];
       if (input.previousVersionId) fresh.previous_version_id = input.previousVersionId;
       fresh.initiatedBy = actor.userId;
+      if (input.leaseTerms) fresh.leaseTerms = input.leaseTerms;
       if (input.newCase) {
         await client.query(
           `INSERT INTO esign_cases(id, org_id, lease_id, created_by, retention_until)

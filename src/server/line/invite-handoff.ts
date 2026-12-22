@@ -24,10 +24,22 @@ export async function lineHandoffBrandOn(c: Client, orgId: string) {
  return !!flags && inviteBrandV3(flags);
 }
 /** createLineFlowOn has already locked the invitation and admitted the browser. */
-export async function mintLiffHandoffOn(c: Client, input: { orgId: string; invitationId: string; flowId: string; liffId: string }) {
+type MintScope = { orgId: string; invitationId: string; flowId: string };
+async function admitInviteMintOn(c: Client, input: MintScope) {
  const scope = [input.orgId, input.invitationId];
  const count = (await c.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE org_id=$1 AND invitation_id=$2 AND minted_at>clock_timestamp()-interval '1 hour'", scope)).rows[0].n;
  if (count >= 10) rejectLine(503, "line_unavailable");
+ return scope;
+}
+/** PLT-75 shares the rolling invitation budget under the same invitation lock.
+ * Record an already void entry with no redeemable code. No outstanding LIFF or OAuth attempt is invalidated. */
+export async function recordPhoneMintOn(c: Client, input: MintScope) {
+ const scope = await admitInviteMintOn(c, input);
+ await c.query(`INSERT INTO app.plt59_liff_handoffs(code_hash,org_id,invitation_id,mint_flow_id,voided_at)
+  VALUES($1,$2,$3,$4,clock_timestamp())`, [handoffHash(randomProof()), ...scope, input.flowId]);
+}
+export async function mintLiffHandoffOn(c: Client, input: MintScope & { liffId: string }) {
+ const scope = await admitInviteMintOn(c, input);
  const code = randomProof(), hash = handoffHash(code), url = buildLiffHandoffUrl(input.liffId, code);
  await c.query("UPDATE app.plt59_liff_handoffs SET voided_at=clock_timestamp() WHERE org_id=$1 AND invitation_id=$2 AND used_at IS NULL AND voided_at IS NULL", scope);
  await c.query(`INSERT INTO app.plt59_liff_handoffs(code_hash,org_id,invitation_id,mint_flow_id,minted_at,expires_at)

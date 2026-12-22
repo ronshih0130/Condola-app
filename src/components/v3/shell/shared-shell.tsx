@@ -143,7 +143,12 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
           {lineSwitchOn && party !== "m" ? null : menuExtra}
         </> : popup.kind === "more" ? <>
           <div className="shell-menu-heading" role="presentation"><b>{copy.more}</b></div>
-          {moreEntries?.map(item => <Link role="menuitem" key={item.id} href={item.href} className="shell-more-entry" aria-current={currentId === item.id ? "page" : undefined}><ShellIcon name={item.icon} /><span>{item.label}</span></Link>)}
+          {moreEntries?.map(item => {
+            const shared = { role: "menuitem", href: item.href, className: "shell-more-entry", "aria-current": currentId === item.id ? "page" as const : undefined };
+            const label = <><ShellIcon name={item.icon} /><span>{item.label}</span></>;
+            // The LINE entry is a separate document, not an app page, so the browser opens it directly.
+            return item.id === "line" ? <a key={item.id} {...shared}>{label}</a> : <Link key={item.id} {...shared}>{label}</Link>;
+          })}
         </> : lineSwitchOn && lineSwitch.view ? <LineSwitchRows view={lineSwitch.view} readFailed={lineSwitch.failed} locale={locale} onClose={close} reload={() => { void lineSwitch.load(); }} /> : orgMenu}
       </div>
     </> : null}

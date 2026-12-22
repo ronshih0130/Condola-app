@@ -251,7 +251,7 @@ async function activatePaperContract3(client: Pick<Client, "query">, session: Se
     `SELECT id::text, status::text, esign_status::text AS esign, first_period_basis, rent_amount_minor::text, currency,
             start_date::text, end_date::text, rent_frequency::text, prorate_first_period
        FROM public.leases WHERE id=$1 AND org_id=$2 FOR UPDATE`, [leaseId, session.orgId])).rows[0];
-  if (!lease) throw new Refused("not_found");
+  if (!lease || lease.status === "cancelled") throw new Refused("not_found");
   const imported = lease.esign === "imported";
   const activate = !imported && (lease.status === "draft" || lease.status === "pending_signature");
   if (lease.status === "draft" || lease.status === "pending_signature") validateFirstPeriodSource(lease, true);

@@ -3,7 +3,9 @@ import { lineCardEnabled } from "@/server/line/card-gate";
 import { handoffSecretReady } from "@/server/line/invite-handoff";
 import { LineInviteEntry } from "@/components/line-invite-entry";
 import { lineInviteEntry } from "@/server/line/tenant-entry";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { openPhoneReturn, phoneCookieNames } from "@/server/line/phone-return";
 import { makeT } from "@/i18n";
 import { AcceptForm, AcceptSubmit } from "@/components/accept-form";
 import { AuthBrand } from "@/components/brand";
@@ -25,9 +27,12 @@ export default async function AcceptPage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ error?: string; mode?: string }>;
+  searchParams: Promise<{ error?: string; mode?: string; line?: string }>;
 }) {
-  const { token } = await params;
+  const { token: address } = await params;
+  const slot = /^line-([a-f0-9]{24})$/.exec(address)?.[1];
+  const token = slot ? openPhoneReturn(slot, (await cookies()).get(phoneCookieNames(slot).recovery)?.value)?.token : address;
+  if (token === undefined) redirect("/login?error=line-invite");
   const query = await searchParams;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
@@ -85,7 +90,7 @@ export default async function AcceptPage({
       const company = invitePage.firm;
       if (otherAccount) {
         return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={maskInviteEmail(invite.email)}
-          currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} />;
+          currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}`)}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
@@ -99,7 +104,7 @@ export default async function AcceptPage({
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={v3Copy.lead.replaceAll("{company}", company)} identity={identityLine}
-            line={line}
+            line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
         </InviteShellV3>
       );
@@ -118,7 +123,7 @@ export default async function AcceptPage({
           <div className="alert info" data-testid="portal-other-account">
             {t("i_portal_signed_in_other", { current: session?.email ?? "", invite: maskInviteEmail(invite.email) })}
           </div>
-          <form action={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} method="post">
+          <form action={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}`)}`} method="post">
             <button className="btn pri block" type="submit" data-testid="portal-sign-out-continue">
               {t("i_portal_sign_out_continue")}
             </button>
@@ -139,6 +144,7 @@ export default async function AcceptPage({
           <>
             {error ? <div className="alert bad">{error}</div> : null}
             <input type="hidden" name="token" value={token} />
+            {slot ? <input type="hidden" name="lineReturn" value={address} /> : null}
             <div className="fg">
               <label className="f">{t("i_portal_login_email")}</label>
               {invite.collectEmail ? (

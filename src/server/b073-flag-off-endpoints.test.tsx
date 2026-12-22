@@ -3340,6 +3340,26 @@ test("PLT-55 channels GET and POST map gateway denial to 404 and unexpected erro
   }
 });
 
+test("MGT-190-AC1 brand_v3 OFF or failed stops cancellation before input, authority, writer and audit", async () => {
+  for (const failed of [false, true]) {
+    const calls: string[] = [];
+    const unexpected = () => assert.fail("MGT-190 cancellation reached while OFF");
+    const mod = compile(read("src/server/mgt190-action.ts"), {
+      "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+      "next/cache": { revalidatePath: unexpected },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", orgId: ORG }; } },
+      "./brand-v3": { brandV3EnabledForOrg: async () => { calls.push("v3"); if (failed) throw new Error("lookup"); return false; } },
+      "./b017-custom-role-governance": { guardEffectiveSession: unexpected },
+      "./errors": { FlowError },
+      "./mgt190": { cancelLease: unexpected },
+    }) as typeof import("./mgt190-action");
+    const input = new Proxy({} as import("./mgt190").CancelInput, { get: unexpected });
+    await assert.rejects(() => mod.actionCancelLease(input), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "v3"]);
+  }
+});
+
 // MGT-178-AC4 (Round 49): the room page's 房間資料 save joins the flag-OFF inventory. brand_v3 OFF, or a failed lookup,
 // is 404 after consent and session, before any form field, writer or audit. room_invite_v1 is not read (R41, #549).
 class Mgt178FlowError extends Error { constructor(public key: string) { super(key); } }

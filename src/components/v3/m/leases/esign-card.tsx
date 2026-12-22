@@ -21,7 +21,7 @@ export function EsignCardV3(props: EsignCardProps) {
   if (!staffSigningRole(props.role)) return null;
   if (props.data.onlineSendBlocked && (props.view.mode === "none" || props.view.state === "voided")) return null;
   if (props.imported && importedSigningShown(props.view)) return <ImportedSigning {...props} imported={props.imported} />;
-  return <SigningController {...props} />;
+  return <SigningController key={props.data.preparedTerms} {...props} />;
 }
 /** R25-LEASE-IMPORTED (MGT-158-AC26): 方式, 匯入日 and the approved line; no 送出簽署 and no reminder. Paper upload, when admitted, is the caller's paperEntry. */
 function ImportedSigning({ imported, paperEntry, locale = "zh-TW", calendar = "gregorian", data }: EsignCardProps & { imported: string }) {
@@ -38,6 +38,8 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
   const router = useRouter();
   const self = data.organization.firm_kind === "self";
   const resend = view.mode === "online" ? view.resend : null;
+  // MGT-188-AC3: the earlier file carries the earlier amounts, so 重新送出 keeps it only while the lease is unchanged.
+  const reusePdf = !!resend?.leaseTerms && resend.leaseTerms === data.preparedTerms;
   const [editing, setEditing] = useState(view.mode === "none" || view.state === "voided");
   const [pair, setPair] = useState(self ? "company_tenant" : resend?.pair ?? "");
   const [company, setCompany] = useState(self ? data.organization.created_by : resend?.companySignerId ?? data.defaultCompanySigner ?? "");
@@ -73,11 +75,11 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
       return;
     }
     const form = new FormData(event.currentTarget);
-    // Preserve the previous PDF on 重新送出; selecting another file explicitly replaces it.
+    form.set("preparedTerms", data.preparedTerms ?? "");
     const file = form.get("pdf");
     locked.current = true; setBusy(true); setError("");
     try {
-      if (resend && (!(file instanceof File) || file.size === 0) && view.mode === "online") {
+      if (reusePdf && resend && (!(file instanceof File) || file.size === 0) && view.mode === "online") {
         const response = await fetch(`/api/esign/${view.caseId}/${resend.previousVersionId}`, { cache: "no-store" });
         if (!response.ok) throw new Error("PDF unavailable");
         form.set("pdf", new File([await response.blob()], "contract.pdf", { type: "application/pdf" }));
@@ -113,7 +115,7 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
     {editing ? <>
       {resend && view.mode === "online" ? <a className="btn txt" href={`/api/esign/${view.caseId}/${resend.previousVersionId}`} target="_blank" rel="noreferrer">{c.download}</a> : null}
       <SigningSendForm locale={locale} data={data} leaseId={leaseId} pair={pair} companySigner={company} date={date} foreign={foreign}
-        busy={busy} error={error} reusePdf={!!resend} paperEntry={paperEntry} onPair={setPair} onCompany={setCompany} onDate={setDate}
+        busy={busy} error={error} reusePdf={reusePdf} paperEntry={paperEntry} onPair={setPair} onCompany={setCompany} onDate={setDate}
         onForeign={(id, checked) => setForeign(list => checked ? [...new Set([...list, id])] : list.filter(v => v !== id))} onSubmit={submitSend} />
     </> : view.mode === "online" ? <SigningStatus locale={locale} calendar={calendar} view={view} role={role} timezone={data.organization.timezone} ownerSelf={self}
       invitations={invitations} signerInvitations={signerInvitations} signerHref={signerHref} paperReady={!!onPaper} onResend={() => { setError(""); setEditing(true); }}

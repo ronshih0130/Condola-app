@@ -26,6 +26,7 @@ async function signerLeaseRead3(session: Session, leaseId: string, deps = defaul
   if (!(await admitted(session, deps))) return null;
   try {
     const version = await deps.flow.signerLeaseVersion(session, leaseId);
+    if (version?.cancelledCompany) return { company: version.cancelledCompany, cancelled: true, versionStatus: "voided" } as const;
     return version ? await deps.flow.signerView(session, version.caseId, version.versionId) : null;
   } catch (error) { logServerError("esign.signer.optional-read", error); return null; }
 }
@@ -47,7 +48,7 @@ export async function signerTasksUI3(session: Session, leaseId?: string, deps = 
 
 export async function signerLeaseUI3(session: Session, leaseId: string, deps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
-  return view && signerHasFrame3(view) ? view : null;
+  return view && "versionId" in view && signerHasFrame3(view) ? view : null;
 }
 export async function signerVoidedUI3(session: Session, leaseId: string, deps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
@@ -55,7 +56,7 @@ export async function signerVoidedUI3(session: Session, leaseId: string, deps = 
 }
 export async function signerCompletedUI3(session: Session, leaseId: string, deps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
-  return view && ["completed", "superseded"].includes(view.versionStatus) ? view : null;
+  return view && "versionId" in view && ["completed", "superseded"].includes(view.versionStatus) ? view : null;
 }
 export async function ownerLeaseFilesUI3(session: Session, target: Parameters<typeof esignFlowV3.ownerLeaseFiles>[1],
   deps: SignerReadDeps & { ownerFiles: typeof esignFlowV3.ownerLeaseFiles } = { ...defaults, ownerFiles: esignFlowV3.ownerLeaseFiles.bind(esignFlowV3) }) {
