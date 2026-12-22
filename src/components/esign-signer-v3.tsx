@@ -24,6 +24,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   const [error, setError] = useState("");
   const [seconds, setSeconds] = useState(view.secondsUntilResend);
   const [completion, setCompletion] = useState<"done" | "complete" | null>(null);
+  const [cancelled, setCancelled] = useState(false);
   const [emailAttempt, setEmailAttempt] = useState<{ outcome: "sent" | "failed" | "unknown" | "paused"; at: number } | null>(null);
   const state = completion ?? signerState3(view), pending = busy || refreshing;
   const previousState = useRef(state);
@@ -87,6 +88,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
       lock.current = false; setBusy(false);
     }
   }
+  if (cancelled) return <section role="status" className="card pad"><p>{c.voided(view.company)}</p></section>;
   if (!completion && !signerHasFrame3(view)) return null;
   return <section className="signer-v3" data-testid="signer-v3" data-state={state}>
     <h1 ref={heading} tabIndex={-1}>{title}</h1>
@@ -121,7 +123,10 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         {state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,
           label: c.signature, error: c.saveFailed, submitError: c.saveFailed, clearClassName: "btn txt", submitClassName: "btn pri block" }} onSubmit={async ({ strokes }) => {
           const result = await actions.sign({ caseId: view.caseId, versionId: view.versionId, digest: view.digest, strokes });
-          if (!result.ok) throw new Error("Signing refused");
+          if (!result.ok) {
+            if (result.cancelled) { setCancelled(true); return; }
+            throw new Error("Signing refused");
+          }
           setCompletion(result.completion ?? "done");
         }} /> : null}
       </fieldset>

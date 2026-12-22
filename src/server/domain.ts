@@ -1817,7 +1817,7 @@ export async function uploadSignedLeasePdf(
         WHERE l.org_id = $1 AND l.id = $2`,
       [session.orgId, leaseId],
     );
-    if (archived?.archived) throw new FlowError("errors.notFound");
+    if (archived?.archived || lease.status === "cancelled") throw new FlowError("errors.notFound");
     if (target) await assertCurrentArchiveCaller(client, session);
     if((needsAdmission(lease)&&!target)||(target&&(target.property_id!==lease.property_id||target.unit_id!==lease.unit_id||target.target_room_id!==lease.target_room_id)))throw new FlowError("errors.notFound");
     if (lease.status === "draft" || lease.status === "pending_signature") validateFirstPeriodSource(lease, true);

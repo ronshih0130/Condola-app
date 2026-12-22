@@ -4,6 +4,9 @@ import { ErrorBanner } from "@/components/ui";
 import { actionMessage, actionStartTenantThread } from "@/server/actions";
 import { randomUUID } from "node:crypto";
 import { tenantThreadCreateEnabled } from "@/server/tenant-thread";
+import { tenantCancelledThreads } from "@/server/tenant-lease-history";
+import { logServerError } from "@/server/errors";
+import { mgt190, mgt190English } from "@/i18n/lanes/brand-v3-mgt190";
 import { threadMessages } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { selectedLease } from "@/lib/tenant-lease";
@@ -15,7 +18,13 @@ export default async function TenantMessagesPage({ searchParams }: { searchParam
   const { session, lease } = await selectedLease();
   const t = makeT(session.locale);
   const params = await searchParams;
-  if (!lease) return <p>{t("i_empty")}</p>;
+  // Earlier threads are extra. A failed read must not take the current conversation down.
+  const history = await tenantCancelledThreads(session).catch(error => { logServerError("tenant_cancelled_threads", error); return []; });
+  const earlier = history.map(thread => <details key={thread.id} className="card pad">
+    <summary>{thread.company} · {thread.start} · {(session.locale === "en" ? mgt190English : mgt190).cancelled}</summary>
+    {thread.messages.map(message => <p key={message.id} className={message.mine ? "b" : ""}>{message.body}</p>)}
+  </details>);
+  if (!lease) return history.length ? <div><h2>{t("i_rich_msg")}</h2>{earlier}</div> : <p>{t("i_empty")}</p>;
   const messages = lease.thread_id ? await threadMessages(session, lease.thread_id) : [];
   const canStart = !lease.thread_id && await tenantThreadCreateEnabled(session);
   return (
@@ -49,6 +58,7 @@ export default async function TenantMessagesPage({ searchParams }: { searchParam
       ) : (
         <p className="muted">{t("i_empty")}</p>
       )}
+      {earlier}
     </div>
   );
 }

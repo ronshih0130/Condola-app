@@ -1,3 +1,6 @@
+import { mgt190 } from "../../../../i18n/lanes/brand-v3-mgt190";
+import { actionCancelLease } from "../../../../server/mgt190-action";
+import { CancelLease } from "./mgt180-cancel";
 import React, { Suspense } from "react";
 import Link from "@/components/link";
 import { notFound, redirect } from "next/navigation";
@@ -87,13 +90,14 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   const leasesEdit = manager && can(viewer, "leases.edit");
   const stmtView = can(viewer, "stmt.view") && lease.rentMinor !== "";
   const payRecord = can(viewer, "pay.record");
-  const signingVisible = manager && management(viewer);
+  const cancelled = lease.status === "cancelled";
+  const signingVisible = !cancelled && manager && management(viewer);
 
   // Independent reads in one round. 點交 is read once: on its own tab the built page is the read, elsewhere the
   // reader alone decides whether the tab shows. OQ-078: hidden for P-ACC until the reader admits them read only.
   const [bills, cards, renewal, signingV3, paperV3, fees, depositOn, handover, settlementOn] = await Promise.all([
     stmtView ? readMgt180Bills(viewer, id) : Promise.resolve<Mgt180Bills>({ state: "forbidden" }),
-    leasesEdit ? leaseInviteCardsV3(viewer, id).catch(() => null) : Promise.resolve(null),
+    !cancelled && leasesEdit ? leaseInviteCardsV3(viewer, id).catch(() => null) : Promise.resolve(null),
     stmtView ? mgt180RenewalFacts(viewer, id, lease.status) : { tab: false, urgent: false, successor: null },
     signingVisible ? esignV3PresentationFor(viewer).catch(() => false) : Promise.resolve(false),
     signingVisible ? paperContractAvailableFor(viewer).catch(() => false) : Promise.resolve(false),
@@ -131,11 +135,29 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   }
   if (historyOn) menu.push(<Link key="history" href={`/m/leases/${encodeURIComponent(id)}?${route.tab === "summary" ? "" : `tab=${route.tab}&`}history=1#lease-history`} data-testid="mgt180-history">{mgt169Copy("zh-TW").history}</Link>);
 
+  if (leasesEdit && lease.cancel) {
+    menu.push("blocked" in lease.cancel || (lease.cancel.open && role !== "admin")
+      ? <p key="cancel" style={{ width: "min(18rem, 76vw)", padding: 12 }}>{"blocked" in lease.cancel ? mgt190.moneyRecorded : mgt190.askAdmin}</p>
+      : <CancelLease key={lease.cancel.version} leaseId={id} room={room.label} offer={lease.cancel}
+          action={actionCancelLease} idempotencyKey={randomUUID()} />);
+  }
   const title = displaySampleName(mgt180Title(lease));
   return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
     {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
     <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}
       tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab} />
+    {lease.cancel && <>
+      {/* eslint-disable-next-line @next/next/no-css-tags -- same dialog as signing, including leases without a signing card */}
+      <link rel="stylesheet" href="/brand/v3/esign.css" />
+    </>}
+    {cancelled && <section className="v3-lease-card" data-testid="mgt190-cancelled">
+      {lease.cancellation && <>
+        <p>{displaySampleName(lease.cancellation.actor)} · {lease.cancellation.at}</p>
+        {lease.cancellation.reason && <p style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{mgt190.reason}　{lease.cancellation.reason}</p>}
+      </>}
+      <p><strong>{mgt190.manual}</strong></p>
+      {leasesEdit && lease.archiveState === "active" && <Link className="btn" href={`/m/leases/new?roomId=${encodeURIComponent(lease.roomId ?? lease.unitId)}`}>{mgt190.create}</Link>}
+    </section>}
     {historyOn && query.history === "1" && <LeaseHistory viewer={viewer} id={id} title={title} after={query.after} tab={route.tab} />}
     <div className="v3-lease-panel" data-tab={route.tab}>
       {route.tab === "summary" ? <Summary viewer={viewer} id={id} query={query} lease={lease} tenants={tenants} role={role} cards={cards} joined={joined}
