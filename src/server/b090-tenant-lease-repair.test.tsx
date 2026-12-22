@@ -364,7 +364,7 @@ test("TEN-56 ON: /t/repair shows the list or the own repair's progress with toda
     + '<button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair</button></form>'));
   assert.equal((list.match(/btn pri/g) ?? []).length, 1, "the only solid button is today's 送出報修");
   assert.match(await renderRepairRoute({}, { repairs: [] }), /data-testid="repair-tenant-empty"><svg class="v3-illustration" data-v3-illustration="08"[^>]*>.*?<\/svg><p><b>i_repair_tenant_empty<\/b><\/p><p class="t-rp-muted">i_repair_tenant_empty_hint<\/p>/);
-  assert.match(await renderRepairRoute({ done: "1" }), /data-testid="repair-sent"><p>i_repair_success_hint<\/p>/);
+  assert.match(await renderRepairRoute({ done: "1" }), /data-testid="repair-sent"><p>i_repair_success_alone<\/p>/);
   assert.match(await renderRepairRoute({ error: "errors.generic" }), /<div data-stub="error-banner">errors.generic<\/div>/);
   // another lease's repair or a malformed id: the list, never its detail
   for (const id of [ID.other, "nope"]) { const out = await renderRepairRoute({ id }); assert.match(out, /data-view="list"/); assert.doesNotMatch(out, /data-stub="thread"/); }

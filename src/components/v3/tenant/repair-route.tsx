@@ -99,7 +99,7 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
     return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale}
       notices={<>
         <ErrorBanner t={t} error={params.error} />
-        {params.done ? <div className="alert ok" data-testid="repair-sent"><p>{t("i_repair_success_hint")}</p></div> : null}
+        {params.done ? <div className="alert ok" data-testid="repair-sent"><p>{t("i_repair_success_alone")}</p></div> : null}
       </>}
       empty={{ title: t("i_repair_tenant_empty"), hint: t("i_repair_tenant_empty_hint") }}
       newForm={view.visitsOn

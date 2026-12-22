@@ -1,3 +1,4 @@
+import { validRenewalDate } from "../lib/renewal-comparison";
 import { addCalendarMonths } from "./money";
 
 /** Product rule: a deposit above this many months of rent needs a typed reason. */
@@ -121,6 +122,15 @@ export function leaseTermEnd(start: string, monthsRaw: string) {
   const months = Number(monthsRaw);
   const count = Number.isFinite(months) && months > 0 ? months : 12;
   return addCalendarMonths(start, count);
+}
+
+/** Match MGT-130 renewalTerms, including the four-digit calendar end date. */
+export function wizardLeaseTerm(start: string, months: string) {
+  const startBad = !validRenewalDate(start);
+  const validMonths = /^[1-9][0-9]{0,3}$/.test(months);
+  const end = !startBad && validMonths ? leaseTermEnd(start, months) : "";
+  const monthsBad = !validMonths || (!startBad && !validRenewalDate(end));
+  return { startBad, monthsBad, termEnd: monthsBad ? "" : end };
 }
 
 export function overlappingLease(leases: readonly LeaseSpan[] | undefined, start: string, end: string): LeaseSpan | null {

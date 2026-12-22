@@ -57,7 +57,7 @@ export default async function RepairPage({
       <ErrorBanner t={t} error={params.error} />
       {params.done ? (
         <div className="alert ok" data-testid="repair-sent">
-          <p>{own ? t("i_repair_success_title", { number: own.ticket.number }) : t("i_repair_success_hint")}</p>
+          <p>{own ? t("i_repair_success_title", { number: own.ticket.number }) : t("i_repair_success_alone")}</p>
           {own ? <p>{t("i_repair_success_hint")}</p> : null}
           {own ? (
             <p>

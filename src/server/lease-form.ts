@@ -1,6 +1,6 @@
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { createLease, type LeaseInput } from "./domain";
-import { normalizePhone } from "./lease-rules";
+import { normalizePhone, wizardLeaseTerm } from "./lease-rules";
 import { addCalendarMonths, monthBounds, taipeiToday } from "./money";
 import type { Session } from "./types";
 
@@ -69,6 +69,15 @@ export function leaseInputFromForm(formData: FormData): LeaseInput {
 /** The lease wizard's server action calls this, then the database. */
 export async function createLeaseFromForm(session: Session, formData: FormData) {
   session = await guardEffectiveSession(session, "leases.edit");
+  // Partial forms without a room or terms still use the legacy parser. Renewal
+  // supplies its own verified terms and never enters this adapter.
+  if (formData.has("roomId") || formData.has("startDate") || formData.has("months")) {
+    const { startBad, monthsBad } = wizardLeaseTerm(text(formData.get("startDate")), text(formData.get("months")));
+    if (startBad || monthsBad) {
+      const { FlowError } = await import("./errors");
+      throw new FlowError("errors.required", { field: startBad ? "s_28aabc4" : "s_02229b6", step: 3 });
+    }
+  }
   const input = leaseInputFromForm(formData);
   const { roomInviteEnabledForOrg } = await import("./room-invite");
   if (await roomInviteEnabledForOrg(session.orgId)) {
