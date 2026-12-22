@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { createInviteHandoff, phoneOutsideLine, preparePhoneInvite, type HandoffAnchorState } from "../../components/line-invite-entry";
 import { HandoffAnchor } from "../../components/v3/invite/invite-accept";
 import { lineTenantCopy } from "../../i18n/line-tenant";
+import { phoneFixture } from "./phone-return-fixture";
 import { randomProof } from "./login-link";
 import { createLineHandlers, createLineReadHandlers } from "./login-routes";
 import { lineAuthorizationUrl } from "./oauth-authorize";
@@ -103,18 +104,15 @@ test("PLT-75 AC1 a used address cannot be tapped twice, pageshow, foreground and
 });
 
 test("PLT-75 AC3 no binding never trusts query targets or exchanges a code", async t => {
- const old = process.env.LINE_PLATFORM_ENABLED;
- t.after(() => { if (old === undefined) delete process.env.LINE_PLATFORM_ENABLED; else process.env.LINE_PLATFORM_ENABLED = old; });
- process.env.LINE_PLATFORM_ENABLED = "true";
- let calls = 0;
- const handlers = createLineReadHandlers({ exchangeCode: async () => { calls++; return ""; } });
+ const { handlers, calls: activity } = phoneFixture(t);
  const url = new URL(redirectUri);
  url.search = new URLSearchParams({ state: input().state, code: "fixture", next: "/accept/untrusted" }).toString();
  const response = await handlers.callback(new Request(url));
  assert.equal(response.status, 303);
- assert.equal(new URL(response.headers.get("location")!, origin).pathname, "/login");
+ // Spec-Change: 20-build/specs/B-033.md:26 — unknown phone returns have no login form.
+ assert.equal(new URL(response.headers.get("location")!, origin).pathname, "/accept/line-return");
  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
- assert.equal(calls, 0);
+ assert.equal(activity.exchanges, 0);
  assert.equal(lineTenantCopy("zh-TW").incomplete, "LINE 登入沒有完成，請再試一次，或用 Email 登入。");
 });
 
@@ -184,7 +182,7 @@ test("PLT-75 AC3 only the original slot opens a private return, even with lost O
  const destination = async (cookie: string, returned: string) => {
   const url = new URL(redirectUri);
   url.search = new URLSearchParams({ state: returned, error: "access_denied", next: "https://untrusted.invalid" }).toString();
-  const response = await callback(new Request(url, { headers: { cookie } }));
+  const response = await callback(new Request(url, { headers: { cookie, accept: "text/html" } }));
   assert.equal(response.status, 303);
   assert.equal(response.headers.get("cache-control"), "no-store");
   const target = new URL(response.headers.get("location")!, origin);
@@ -192,11 +190,12 @@ test("PLT-75 AC3 only the original slot opens a private return, even with lost O
   assert.equal(target.origin, origin);
   return target.pathname + target.search;
  };
- assert.equal(await destination(first, randomProof()), "/accept/line-" + slot);
+ // Spec-Change: PLT-75-AC7 — another journey's state never opens an invitation this browser happens to hold.
+ assert.equal(await destination(first, randomProof()), "/accept/line-return");
  assert.equal(await destination(first + "; " + second, state), "/accept/line-" + slot);
  const sameInvite = phoneCookieNames(other).recovery + "=" + sealPhoneReturn(other, token);
- assert.equal(await destination(first + "; " + sameInvite, randomProof()), "/accept/line-" + slot);
- assert.equal(await destination(first + "; " + second, randomProof()), phoneLoginFailure);
+ assert.equal(await destination(first + "; " + sameInvite, randomProof()), "/accept/line-return");
+ assert.equal(await destination(first + "; " + second, randomProof()), "/accept/line-return");
  assert.equal(await destination(phoneCookieNames(slot).flow + "=" + randomProof() + "; " + second, state), phoneLoginFailure);
  assert.equal(await destination(first + "; " + first, state), phoneLoginFailure);
  assert.equal(await destination(phoneCookieNames(slot).recovery + "=" + changed, state), phoneLoginFailure);
@@ -364,4 +363,194 @@ test("PLT-75 AC3 a valid cancellation consumes the locked phone flow without adm
  Object.assign(row, { consumed_at: new Date() });
  await assert.rejects(replay(state), { code: "already_consumed" });
  assert.ok(!statements.some(sql => /INSERT|UPDATE app\.|DELETE/.test(sql)));
+});
+
+test("PLT-75 AC7 only one invitation-only cookie, same-window double load and a fresh second return", async t => {
+ const { phoneCookieNames, phoneSlot, openPhoneReturn, sealPhoneReturn } = await import("./phone-return");
+ const { handlers, issue, token, calls } = phoneFixture(t);
+ const other = phoneSlot(input().state);
+ let jar = "condola_session=" + randomProof() + "; " + phoneCookieNames(other).recovery + "=" + sealPhoneReturn(other, randomProof());
+ for (let n = 0; n < 2; n++) {
+  const state = input().state, slot = phoneSlot(state);
+  issue(state);
+  const url = new URL(redirectUri);
+  url.search = new URLSearchParams({ state, code: randomProof(), next: "/other" }).toString();
+  const get = (cookie: string) => handlers.callback(new Request(url, { headers: { cookie } }));
+  const response = await get(jar);
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+  const expected = origin + "/accept/line-" + slot + "?line=again";
+  assert.ok(response.headers.get("location") === expected, "reopen only the matched invitation");
+  const cookies = response.headers.getSetCookie();
+  assert.equal(cookies.length, 1);
+  const [header] = cookies;
+  assert.ok(header.startsWith(phoneCookieNames(slot).recovery + "=") && !header.includes(token));
+  assert.ok(/HttpOnly/.test(header) && /Secure/.test(header) && /SameSite=lax/i.test(header));
+  const pair = header.split(";")[0];
+  assert.ok(openPhoneReturn(slot, pair.split("=")[1])?.token === token);
+  jar += "; " + pair;
+  const replay = await get(jar);
+  assert.ok(replay.headers.get("location") === expected);
+  assert.equal(replay.headers.has("set-cookie"), false);
+  const stolen = await get("");
+  assert.equal(stolen.headers.get("location"), origin + "/accept/line-return");
+  assert.equal(stolen.headers.has("set-cookie"), false);
+ }
+ assert.deepEqual(calls, { lookups: 4, callbacks: 0, exchanges: 0, mints: 0 });
+});
+
+test("PLT-75 AC7 ambiguous, missing and guessed states cannot spend a mint or redirect to a different tab", async t => {
+ const { phoneCookieNames, phoneSlot, sealPhoneReturn } = await import("./phone-return");
+ const { handlers, calls, live, issue } = phoneFixture(t);
+ const state = input().state, slot = phoneSlot(state);
+ issue(state);
+ const cookie = phoneCookieNames(slot).recovery + "=" + sealPhoneReturn(slot, randomProof());
+ const head = await handlers.callback(new Request(redirectUri + "?state=" + state, { method: "HEAD" }));
+ assert.ok(head.headers.get("location") === origin + "/accept/line-return" && !head.headers.has("set-cookie"));
+ for (const query of ["", "?state=p75_bad", "?state=" + state + "&state=" + state, "?state=" + input().state]) {
+  for (const jar of ["", cookie]) {
+   const r = await handlers.callback(new Request(redirectUri + query, { headers: { cookie: jar, accept: "text/html", "sec-fetch-site": "cross-site" } }));
+   assert.equal(r.status, 303);
+   assert.ok(r.headers.get("location") === origin + "/accept/line-return");
+   assert.equal(r.headers.has("set-cookie"), false);
+  }
+ }
+ assert.equal(live.size, 1);
+ assert.deepEqual(calls, { lookups: 2, exchanges: 0, callbacks: 0, mints: 0 });
+});
+
+test("PLT-75 AC7 partial, malformed or duplicate slot cookies never authorize a transfer", async t => {
+ const { phoneCookieNames, phoneSlot, sealPhoneReturn, phoneLoginFailure } = await import("./phone-return");
+ const { handlers, calls, live, issue } = phoneFixture(t);
+ const state = input().state, slot = phoneSlot(state), names = phoneCookieNames(slot);
+ issue(state);
+ const get = (cookie: string) => handlers.callback(new Request(redirectUri + "?state=" + state, { headers: { cookie } }));
+ for (const key of Object.values(names)) for (const value of ["", "%", randomProof(), "x; " + key + "=x"]) {
+  const r = await get(key + "=" + value);
+  assert.equal(r.headers.get("location"), origin + phoneLoginFailure);
+  assert.equal(r.headers.has("set-cookie"), false);
+ }
+ const bad = await get(names.recovery + "=" + sealPhoneReturn(slot, randomProof()) + "; " + names.flow + "=" + randomProof());
+ assert.ok(bad.headers.get("location") === origin + "/accept/line-" + slot + "?line=incomplete");
+ assert.deepEqual(calls, { lookups: 0, callbacks: 1, exchanges: 0, mints: 0 });
+ assert.equal(live.size, 1);
+});
+
+test("PLT-75 AC7 return seals are slot and purpose specific, expire and reject tampering", async t => {
+ const { phoneSlot, openPhoneReturn, sealPhoneReturn, sealPhoneAttempt, openPhoneAttempt } = await import("./phone-return");
+ const { token } = phoneFixture(t);
+ const slot = phoneSlot(input().state), sealed = sealPhoneAttempt(slot, token);
+ assert.ok(!sealed.includes(token) && sealed.length <= 160 && openPhoneAttempt(slot, sealed) === token);
+ assert.ok(openPhoneAttempt(phoneSlot(input().state), sealed) === null);
+ assert.ok(openPhoneAttempt(slot, sealPhoneReturn(slot, token)) === null);
+ assert.ok(openPhoneReturn(slot, sealed) === null);
+ assert.ok(openPhoneAttempt(slot, (sealed.startsWith("a") ? "b" : "a") + sealed.slice(1)) === null);
+ t.mock.method(Date, "now", () => new Date().getTime() + 900001);
+ assert.ok(openPhoneAttempt(slot, sealed) === null);
+});
+
+test("PLT-75 AC7 failed eligibility checks never issue a cookie or charge admission", async t => {
+ const { handlers, calls, issue, flow, invite, statements } = phoneFixture(t);
+ const original = { ...flow }, initial = { ...invite };
+ for (const [label, attempt, invitation] of [
+  ["expired", { expires_at: new Date(0) }, {}], ["consumed", { consumed_at: new Date() }, {}],
+  ["verified", { verified_hash: randomProof() }, {}], ["cancelled", {}, {}],
+  ["unstarted", { oauth_started_at: null }, {}], ["owner", { persona: "owner" }, {}],
+  ["wrong hash", { invitation_hash: randomProof() }, {}], ["exhausted", { attempts: 5 }, {}],
+  ["cross-org", {}, { org_id: "other" }], ["other contact", {}, { contact_id: "other" }],
+  ["revoked", {}, { status: "revoked" }], ["used", {}, { status: "accepted" }],
+  ["invitation expired", {}, { expires_at: new Date(0) }],
+ ] as const) {
+  Object.assign(flow, original, attempt);
+  Object.assign(invite, initial, invitation);
+  const state = input().state;
+  issue(state);
+  const response = await handlers.callback(new Request(redirectUri + "?state=" + state + (label === "cancelled" ? "&error=access_denied" : "")));
+  assert.ok(response.headers.get("location") === origin + "/accept/line-return", label);
+  assert.equal(response.headers.has("set-cookie"), false, label);
+ }
+ assert.equal(calls.exchanges + calls.callbacks + calls.mints, 0);
+ assert.ok(!statements.some(sql => /b033_line_limits|plt59_liff_handoffs|attempts=attempts|auth_sessions/.test(sql)));
+});
+
+test("PLT-75 AC7 ordinary web returns without proof use the neutral page only for document GETs", async t => {
+ const { handlers, calls } = phoneFixture(t);
+ const { LINE_FLOW_COOKIE, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_PKCE_COOKIE } = await import("./login-routes");
+ const { cookieName } = await import("../../lib/cookie-names");
+ const { phoneCookieNames, phoneSlot, sealPhoneReturn } = await import("./phone-return");
+ const unrelated = phoneSlot(input().state);
+ const url = redirectUri + "?state=" + randomProof() + "&code=" + randomProof();
+ const keys = [LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_PKCE_COOKIE];
+ const pairs = keys.map(key => cookieName(key) + "=" + randomProof());
+ const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", accept: "text/html,application/xhtml+xml" };
+ // Owner, vendor, sign-in and bind have the same opaque state. Without proof no journey can be inferred.
+ for (const cookie of ["", phoneCookieNames(unrelated).recovery + "=" + sealPhoneReturn(unrelated, randomProof()),
+  ...pairs.map((_, i) => pairs.filter((_, j) => j !== i).join("; ")), [...pairs, pairs[0]].join("; ")]) {
+  for (const headers of [navigation, { accept: "text/html" }]) {
+   const r = await handlers.callback(new Request(url, { headers: { ...headers, cookie } }));
+   assert.equal(r.status, 303);
+   assert.equal(r.headers.get("location"), origin + "/accept/line-return");
+   assert.equal(r.headers.get("cache-control"), "no-store");
+   assert.equal(r.headers.get("referrer-policy"), "no-referrer");
+   assert.ok(!r.headers.has("set-cookie") && !await r.text());
+  }
+ }
+ assert.deepEqual(calls, { lookups: 0, callbacks: 0, exchanges: 0, mints: 0 });
+});
+
+test("PLT-75 AC7 ordinary JSON, subresource, frame and non-GET proof failures keep the CSRF response", async t => {
+ const { handlers, calls } = phoneFixture(t);
+ const url = redirectUri + "?state=" + randomProof();
+ const inits: RequestInit[] = [
+  {}, { headers: { accept: "application/json", "sec-fetch-site": "cross-site" } },
+  { headers: { accept: "application/json", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } },
+  { headers: { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" } },
+  { headers: { accept: "text/html", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" } },
+  { method: "POST", headers: { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } },
+ ];
+ for (const init of inits) {
+  const r = await handlers.callback(new Request(url, init));
+  assert.equal(r.status, 403);
+  assert.deepEqual(await r.json(), { error: "csrf" });
+  assert.ok(!r.headers.has("set-cookie") && !r.headers.has("location"));
+ }
+ assert.deepEqual(calls, { lookups: 0, callbacks: 0, exchanges: 0, mints: 0 });
+});
+
+test("PLT-75 AC5 phone prepares at most 16 per rolling hour, LIFF still stops at 10 shared mints", async t => {
+ const { recordPhoneMintOn, mintLiffHandoffOn } = await import("./invite-handoff");
+ phoneFixture(t);
+ let mints = 0;
+ const scope = { orgId: "org", invitationId: "invite", flowId: "flow", liffId: "123456-test" };
+ const db = { query: async (sql: string, args: string[]) => {
+  if (sql.startsWith("SELECT count")) {
+   assert.match(sql, /minted_at>clock_timestamp\(\)-interval '1 hour'/);
+   assert.deepEqual(args, [scope.orgId, scope.invitationId]);
+   return { rows: [{ n: mints }] };
+  }
+  if (sql.startsWith("INSERT INTO app.plt59_liff_handoffs")) mints++;
+  return { rows: [] };
+ } } as unknown as import("pg").Client;
+ const denied = { status: 429, code: "line_paused" };
+ await mintLiffHandoffOn(db, scope);
+ for (let i = 1; i < 10; i++) await recordPhoneMintOn(db, scope);
+ await assert.rejects(mintLiffHandoffOn(db, scope), denied);
+ for (let i = 10; i < 16; i++) await recordPhoneMintOn(db, scope);
+ await assert.rejects(recordPhoneMintOn(db, scope), denied);
+ await assert.rejects(mintLiffHandoffOn(db, scope), denied);
+ assert.equal(mints, 16);
+});
+
+test("PLT-75 AC7 ordinary flow reads and recovery eligibility never project the seal", async t => {
+ const { handlers, issue, statements } = phoneFixture(t);
+ const state = input().state;
+ issue(state);
+ await handlers.callback(new Request(redirectUri + "?state=" + state));
+ const peek = statements.find(sql => sql.includes("FOR UPDATE OF i"))!;
+ assert.ok(peek && !/\*|return_seal/.test(peek.split("FROM")[0]));
+ for (const file of ["login-link", "vendor-match"]) {
+  const source = readFileSync("src/server/line/" + file + ".ts", "utf8");
+  assert.doesNotMatch(source, /SELECT\s+(?:\w+\.)?\*\s+FROM app\.b033_line_flows/i);
+ }
 });

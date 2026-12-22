@@ -273,23 +273,18 @@ test("TEN-57-AC1: 我的租約 terms 物件／租期／租金／繳租日／押�
   assert.match(html(undefined, "en"), /<span>Rent<\/span><b class="t-ls-num">NT\$18,500 \/ month<\/b>.*<span>Rent due<\/span><b>Day 5 of each month<\/b>/);
 });
 
-test("TEN-57-AC1: the lease view makes the existing page's four reads with its arguments; empty and error states", async () => {
+// Spec-Change: db6c17ba 07-brand/brand-3.0-1113/stories.md:2475,5118 (TEN-62-AC2). Only an open signing reads photo readiness.
+test("TEN-57-AC1 / TEN-62: the lease view reads terms and copies only, including empty and error states", async () => {
   const calls: unknown[][] = [];
   const rec = <V,>(name: string, value: V | (() => V)) => (async (...args: unknown[]) => { calls.push([name, ...args]); return typeof value === "function" ? (value as () => V)() : value; }) as never;
-  const leaseDeps = (over: Record<string, unknown> = {}) => ({ money: rec("money", fullMoney), idCheck: rec("id_check", { ready: false }), signed: rec("signed", signed),
-    idRequired: rec("id_required", true), ...over });
+  const leaseDeps = (over: Record<string, unknown> = {}) => ({ money: rec("money", fullMoney), signed: rec("signed", signed), ...over });
   const view = await tenantLeaseView(session, "lease-a", leaseDeps());
-  assert.deepEqual(calls, [["money", session, "lease-a"], ["id_check", session, "lease-a"], ["signed", session, "lease-a"], ["id_required", session]]);
+  assert.deepEqual(calls, [["money", session, "lease-a"], ["signed", session, "lease-a"]]);
   assert.equal(view.state, "ready");
-  assert.ok(view.state === "ready" && view.idGate && view.signedPdfs.length === 2 && view.terms.dueDay === 5);
-  assert.equal((await tenantLeaseView(session, "lease-a", leaseDeps({ idCheck: rec("id_check", { ready: true }) }))).state === "ready", true);
-  const ready = await tenantLeaseView(session, "lease-a", leaseDeps({ idCheck: rec("id_check", null) }));
-  assert.ok(ready.state === "ready" && !ready.idGate, "no ID check row: no gate");
-  const notRequired = await tenantLeaseView(session, "lease-a", leaseDeps({ idRequired: rec("id_required", false) }));
-  assert.ok(notRequired.state === "ready" && !notRequired.idGate);
+  assert.ok(view.state === "ready" && !("idGate" in view) && view.signedPdfs.length === 2 && view.terms.dueDay === 5);
   assert.deepEqual(await tenantLeaseView(session, "lease-a", leaseDeps({ money: rec("money", null) })), { state: "empty" });
   await quietly(async () => {
-    for (const key of ["money", "idCheck", "signed", "idRequired"]) {
+    for (const key of ["money", "signed"]) {
       assert.deepEqual(await tenantLeaseView(session, "lease-a", leaseDeps({ [key]: (async () => { throw new Error("db"); }) as never })), { state: "error" }, key);
     }
   });
@@ -400,7 +395,7 @@ test("TEN-56 ON: /t/repair shows the list or the own repair's progress with toda
   assert.equal(renderToStaticMarkup((element.props as { fallback: React.ReactElement }).fallback), renderToStaticMarkup(<TenantRepairLoading />));
 });
 
-type LeaseState = { money?: unknown; idReady?: boolean; signed?: unknown[]; fail?: boolean; intentEnabled?: boolean; inactive?: boolean; handover?: boolean; paper?: boolean; onIntentRead?: () => void };
+type LeaseState = { money?: unknown; signed?: unknown[]; fail?: boolean; intentEnabled?: boolean; inactive?: boolean; handover?: boolean; paper?: boolean; onIntentRead?: () => void };
 function leaseRouteMocks(state: LeaseState) {
   const fail = async <T,>(value: T) => { if (state.fail) throw new Error("db"); return value; };
   return {
@@ -409,8 +404,8 @@ function leaseRouteMocks(state: LeaseState) {
     "../../../i18n": { makeT: tFn },
     "../../../i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "已簽署", notice: "n", current: "目前", historical: "舊", uploaded: "上傳", view: "看", download: "下載" }) },
     "../../../server/b090-tenant-lease-repair": { tenantLeaseView: (s: Session, l: string) => tenantLeaseView(s, l, {
-      money: (async () => fail("money" in state ? state.money : fullMoney)) as never, idCheck: (async () => fail({ ready: state.idReady ?? true })) as never,
-      signed: (async () => fail(state.signed ?? signed)) as never, idRequired: (async () => true) as never }) },
+      money: (async () => fail("money" in state ? state.money : fullMoney)) as never,
+      signed: (async () => fail(state.signed ?? signed)) as never }) },
     "../../../server/paper-lease-history-time": { signedPdfUploadedAt: (v: string) => ({ label: `T(${v})` }) },
     // B001-S3: no 3.0 signing in these legacy lease renders.
     "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
@@ -442,7 +437,7 @@ const renderLeaseRoute = async (state: LeaseState = {}) => {
   return prerender(<TenantLeaseV3Route session={{...session, leaseId: "lease-a"}} leaseId="lease-a" intentEnabled={state.intentEnabled} />);
 };
 
-test("TEN-57-AC1 ON: the terms card with today's ID check, PDF, signed copies, first-period summary and firm line; G-ERR on a failed read", async () => {
+test("TEN-57-AC1 ON: the terms card with PDF, signed copies, first-period summary and firm line; G-ERR on a failed read", async () => {
   const out = await renderLeaseRoute();
   assert.match(out, /^<section class="v3-tenant-lease" data-testid="tenant-lease-v3"><h1 class="t-ls-lead">我的租約<\/h1><div class="t-ls-card" data-testid="tenant-lease-terms">/);
   assert.match(out, /<span>物件<\/span><b>«信義路四段 120 號 2 樓»<\/b>/);
@@ -453,9 +448,9 @@ test("TEN-57-AC1 ON: the terms card with today's ID check, PDF, signed copies, f
   assert.match(out, /<p class="fn">i_firm_uses:\{&quot;firm&quot;:&quot;安居物業&quot;,&quot;brand&quot;:&quot;i_brand&quot;\}<\/p><\/section>$/);
   assert.doesNotMatch(out, /idv-gate|btn pri|<h2>i_rich_lease/);
   assert.doesNotMatch(out, OMITTED);
-  const gated = await renderLeaseRoute({ idReady: false, signed: [] });
-  assert.match(gated, /<h1 class="t-ls-lead">我的租約<\/h1><div class="card pad" id="idvGate" data-testid="idv-gate"><h3>idv_gate_h<\/h3><p>idv_gate<\/p><a href="\/t\/id" class="btn pri">idv_start<\/a><\/div>/, "the ID check keeps its place above the terms");
-  assert.doesNotMatch(gated, /aria-label="已簽署"/);
+  const unsigned = await renderLeaseRoute({ signed: [] });
+  assert.match(unsigned, /我的租約.*tenant-lease-terms/);
+  assert.doesNotMatch(unsigned, /aria-label="已簽署"|idv-gate|\/t\/id/);
   assert.equal(await renderLeaseRoute({ money: null }), "<p>i_empty</p>");
   assert.equal(await quietly(() => renderLeaseRoute({ fail: true })), renderToStaticMarkup(<TenantLeaseError locale="zh-TW" />));
   const { TenantLeaseV3Route } = compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks({})) as { TenantLeaseV3Route: (p: unknown) => React.ReactElement };
@@ -466,7 +461,7 @@ test("TEN-57-AC1 ON: the terms card with today's ID check, PDF, signed copies, f
 
 // DS-2: hub #210 af845ed5, TEN-57 / TEN-58 AC1/AC2.
 const ds2LeaseState = (kind: "future" | "ended" | "expired" | "moved-out"): LeaseState => ({
-  idReady: false, handover: true, intentEnabled: true, inactive: true, paper: kind !== "future",
+  handover: true, intentEnabled: true, inactive: true, paper: kind !== "future",
   money: { currency: "TWD", lease: { ...leaseMoney,
     ...(kind === "future" ? { start_date: "2026-12-01", end_date: "2027-01-15" } : {}),
     ...(kind === "ended" ? { status: "ended" } : {}),
@@ -478,7 +473,8 @@ test("TEN-57/TEN-58 DS-2 SSR: no lease, future lease parity, and ended/moved-out
   const future = ds2LeaseState("future");
   const html = await renderLeaseRoute(future);
   assert.equal(html, await renderLeaseRoute({ ...future, intentEnabled: false }));
-  assert.match(html, /我的租約.*idv-gate.*tenant-lease-terms.*href="\/t\/handover\/lease-a"/);
+  assert.doesNotMatch(html, /idv-gate|\/t\/id/);
+  assert.match(html, /我的租約.*tenant-lease-terms.*href="\/t\/handover\/lease-a"/);
   assert.doesNotMatch(html, /b089-intent|b089-nolease/);
   for (const kind of ["ended", "expired", "moved-out"] as const) {
     const closed = await renderLeaseRoute(ds2LeaseState(kind));
@@ -499,7 +495,7 @@ test("TEN-57/TEN-58 DS-2 mounted SSR lease page", {timeout:120000}, async t => {
       assert.equal(await page.locator("body").innerText(), B089_COPY.noLease);
       assert.equal(await page.getByRole("link").count(), 0);
     } else if (!state.paper) {
-      assert.equal(await page.getByTestId("idv-gate").count(), 1);
+      assert.equal(await page.getByTestId("idv-gate").count(), 0);
       assert.equal(await page.getByTestId("tenant-lease-terms").count(), 1);
       assert.equal(await page.getByRole("link", { name: "點交", exact: true }).getAttribute("href"), "/t/handover/lease-a");
     } else {
@@ -682,4 +678,13 @@ test("TEN-56-AC4 proxy decline exposes neither vendor nor private reason in prog
   const html = progressHtml(view.repair);
   assert.match(html, /data-testid="tenant-repair-steps"/);
   assert.doesNotMatch(JSON.stringify(view) + html, /PrivateVendor150|PrivateReason150|decline_reason|vendor_name/);
+});
+
+test("TEN-62-AC1/3: no ID prompt outside open signing, including recorded paper", async () => {
+  for (const paper of [false, true]) {
+    const html = await renderLeaseRoute({ paper });
+    assert.doesNotMatch(html, /idv-gate|\/t\/id/);
+    assert.equal(html.includes('data-stub="paper"'), paper);
+    assert.match(html, /tenant-lease-terms/);
+  }
 });

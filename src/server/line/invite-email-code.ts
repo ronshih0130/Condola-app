@@ -4,7 +4,7 @@ import { normalizeEmail, type RequestMeta } from "../auth";
 import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal-invite";
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { verifyTotp } from "../totp";
-import { sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
+import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount } from "./invite-join";
 import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, inviteJoinPlaceOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
@@ -117,9 +117,9 @@ export async function auditEmailCodeOn(c: Client, f: LineFlow, user: string, ema
 /** Dispatch only after the gated reservation commits; never hold DB locks during mail I/O. */
 export async function deliverJoinCode(message: MailMessage, mail: typeof sendMail = sendMail): Promise<"accepted" | "failed"> {
  try {
-  const sent = await mail(message);
+  const sent = await mail(message, "joining_code");
   if (sent.ok) return "accepted";
-  console.warn("plt59 join mail failed: provider_error");
+  if (sent.reason !== MAIL_RECIPIENT_REFUSED) console.warn("plt59 join mail failed: provider_error");
  } catch {
   console.warn("plt59 join mail failed: sender_error");
  }

@@ -1,6 +1,6 @@
 import { query } from "./db";
 import type { SignupConsentMetadata } from "./legal-versions";
-import { sendMail, SERVICE_EMAIL } from "./mail";
+import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL } from "./mail";
 import { accountMail } from "./b129-email-copy";
 import { accountBrandV3 } from "./b129-account-brand";
 import { consumeMailAttempt, signupSendBlock } from "./reset-limit";
@@ -115,7 +115,7 @@ export async function deliverSignupMail(email: string, hashedToken: string, orig
     text: rendered.text,
     html: rendered.html,
     replyTo: SERVICE_EMAIL,
-  });
-  if (!sent.ok) console.warn(`signup mail failed ${sent.reason}`);
+  }, "signup_verification");
+  if (!sent.ok && sent.reason !== MAIL_RECIPIENT_REFUSED) console.warn(`signup mail failed ${sent.reason}`);
   return sent.ok;
 }

@@ -19,6 +19,7 @@ import { insertTestAuthSession } from '../test-auth-session';
 import { useEmailBinding as setEmailBinding, type MailMessage } from '../mail';
 import type { Session } from '../types';
 import { issuePortalInvite } from '../portal-invite';
+import { signingTermsOn } from './lease-terms';
 import { esignFlowV3 } from './v3';
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -35,10 +36,10 @@ const fixtureCatalog = {
 // Execute the production action with only its Next/request admission boundary supplied.
 // The real singleton, transaction, renderer and transport remain intact. Loaded AFTER
 // the base transport marker, so newer action imports cannot make the base proof red.
-function emailAction(session: Session) {
+function actions(session: Session) {
   const source = readFileSync(new URL('./actions-v3.ts', import.meta.url), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const exports: { actionEsignEmail3?: (form: FormData) => Promise<unknown> } = {};
+  const exports: { actionEsignEmail3?: (form: FormData) => Promise<unknown>; actionEsignSend3?: (form: FormData) => Promise<unknown> } = {};
   const requireHere = createRequire(import.meta.url);
   const mocks: Record<string, unknown> = {
     '@/server/b017-custom-role-governance': { guardEffectiveSession: async () => session },
@@ -51,15 +52,21 @@ function emailAction(session: Session) {
     './v3': { esignFlowV3 },
   };
   new Function('require', 'exports', code)((name: string) => name in mocks ? mocks[name] : requireHere(name), exports);
-  return exports.actionEsignEmail3!;
+  return exports;
 }
 
+const emailAction = (session: Session) => actions(session).actionEsignEmail3!;
+
 test('B001-S3a-mail production composition, rollback and recipient binding', async t => {
-  const envKeys = ['ESIGN_ENABLED', 'ESIGN_V3_MAIL_ENABLED', 'ESIGN_EMAIL_SECRET', 'MAIL_PROVIDER', 'BREVO_API_KEY', 'CONDOLA_SITE_URL'] as const;
+  const envKeys = ['ESIGN_ENABLED', 'ESIGN_V3_MAIL_ENABLED', 'ESIGN_EMAIL_SECRET', 'MAIL_PROVIDER', 'BREVO_API_KEY', 'CONDOLA_SITE_URL', 'CONDOLA_ENV', 'MAIL_ALLOWED_RECIPIENTS', 'MAIL_ALLOWED_UNTIL', 'MAIL_DAILY_LIMIT'] as const;
   const savedEnv = envKeys.map(key => [key, process.env[key]] as const);
   const savedDeps = internal.deps, savedFetch = globalThis.fetch;
   const org = randomUUID(), admin = randomUUID(), tenant = randomUUID(), contact = randomUUID();
   const users = [admin, tenant];
+  process.env.CONDOLA_ENV = 'test';
+  process.env.MAIL_ALLOWED_UNTIL = new Date(Date.now() + 3_600_000).toISOString();
+  process.env.MAIL_DAILY_LIMIT = '200';
+  process.env.MAIL_ALLOWED_RECIPIENTS = `${tenant}@example.invalid,${admin}@example.invalid,pending@example.invalid`;
   const captured: MailMessage[] = [];
   const logs: unknown[] = [];
   const originals = { info: console.info, warn: console.warn, error: console.error };
@@ -101,6 +108,13 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
     const doc = await PDFDocument.create(); doc.addPage(); const pdf = new Uint8Array(await doc.save());
     const send = (leaseId: string) => esignFlowV3.send(manager, { leaseId, pair: 'company_tenant', foreign: [], pdf });
     const sent = await send(await newLease());
+    // TEN-62: this mail fixture starts with a ready passport. No object storage or external transport.
+    await query(`WITH doc AS (
+      INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref,review_status,created_by)
+      VALUES ($1,$2,$3,'passport','***',$4,'fixture','pending_review',$5) RETURNING id,org_id,storage_path
+    ) INSERT INTO identity_document_photos(org_id,document_id,slot,storage_path,mime_type,size_bytes,sha256)
+      SELECT org_id,id,slot,storage_path || '/' || slot,'image/jpeg',4,'abc' FROM doc CROSS JOIN unnest(ARRAY['front','selfie']) slot`,
+    [org, contact, sent.leaseId, randomUUID(), tenant]);
     const step = (type: 'email' | 'consent', who = signer) => esignFlowV3.step(who, { type, caseId: sent.caseId, versionId: sent.versionId });
     const state = async () => (await query<{ state: { signers: { id: string; emailChallenge?: unknown; emailResends?: unknown[] }[] } }>('SELECT state FROM esign_versions WHERE id=$1', [sent.versionId])).rows[0].state;
     await step('consent');
@@ -128,6 +142,30 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       install({ code: fixtureCatalog.code, signing: null }); process.env.ESIGN_V3_MAIL_ENABLED = 'false';
       await assert.rejects(step('email')); assert.deepEqual(await state(), before);
       assert.equal(captured.length, count); process.env.ESIGN_V3_MAIL_ENABLED = 'true';
+    });
+    await t.test('one signer outside the test list stops the whole send before the first Email', async () => {
+      const second = randomUUID(), other = randomUUID(), listed = process.env.MAIL_ALLOWED_RECIPIENTS!, count = captured.length;
+      users.push(second);
+      // The same mailbox name with two tags is two people. Only the first tag is on the list.
+      const tagged = `${second}+two@example.invalid`;
+      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [second, tagged]);
+      await query(`INSERT INTO profiles(id,display_name) VALUES($1,'Mail fixture') ON CONFLICT(id) DO NOTHING`, [second]);
+      await query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_tenant) VALUES($1,$2,'Second tenant',$3,$4,true)`, [other, org, tagged, second]);
+      const leaseId = await newLease();
+      await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')`, [org, leaseId, other]);
+      const cases = async () => (await query('SELECT 1 FROM esign_cases WHERE lease_id=$1', [leaseId])).rowCount;
+      const form = new FormData();
+      form.set('leaseId', leaseId); form.set('pair', 'company_tenant'); form.set('preparedTerms', await withClient(c => signingTermsOn(c, org, leaseId))); form.set('pdf', new File([pdf], 'lease.pdf', { type: 'application/pdf' }));
+      install();
+      process.env.MAIL_ALLOWED_RECIPIENTS = `${listed},${second}+one@example.invalid`;
+      const { actionEsignSend3 } = actions(manager);
+      assert.deepEqual(await actionEsignSend3!(form), { ok: false, error: 'errors.generic', emailOutcome: 'rejected', reason: 'recipient' });
+      assert.equal(captured.length, count, 'the listed first signer gets nothing either');
+      assert.equal(await cases(), 0, 'nothing is saved');
+      process.env.MAIL_ALLOWED_RECIPIENTS = `${listed},${tagged}`;
+      assert.equal((await send(leaseId)).leaseId, leaseId);
+      assert.deepEqual(captured.slice(count).map(m => m.to).sort(), [`${tenant}@example.invalid`, tagged].sort());
+      captured.length = count; process.env.MAIL_ALLOWED_RECIPIENTS = listed; install({ code: fixtureCatalog.code, signing: null });
     });
     await t.test('AC12 definite rejection rolls back without a wait; unknown keeps challenge and countdown; no automatic retry', async () => {
       clock = new Date(clock.getTime() + 61_000);

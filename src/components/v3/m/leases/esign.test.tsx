@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
+import { SigningReadError } from "../../paper-contract/views";
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { signingOwnerInviteTarget } from "./esign-invite-target";
 import { EsignCardV3 } from "./esign-card";
@@ -401,7 +402,7 @@ test("MGT-158-AC7 paper OFF keeps both legacy paper paths behind the ID gate", a
   }
 });
 
-test("MGT-158 GS-02 panel read failures stay in the card with the approved retry state", async () => {
+test("MGT-191-AC5 GS-02 panel read failures stay in the card with the approved retry button", async () => {
   const { EsignUnavailable } = await import("../../../../server/esign/access");
   for (const reader of ["view", "sendForm", "log"] as const) for (const failure of [new EsignUnavailable("disabled"), Error("private read failure")]) {
     const read = (name: string, result: unknown) => async () => { if (name === reader) throw failure; return result; };
@@ -410,7 +411,7 @@ test("MGT-158 GS-02 panel read failures stay in the card with the approved retry
       "../../../../server/esign/v3": { esignFlowV3: { view: read("view", view), sendForm: read("sendForm", data), log: read("log", []) } },
       "../../../../server/esign/actions-v3": {}, "../../../../server/invite-card": {},
       "../../../../i18n/lanes/brand-v3-invite-card": {}, "../invite-card": {},
-      "../../paper-contract/entry": {}, "../../../../server/paper-contract-v3": {}, "./esign-card": {},
+      "../../paper-contract/entry": {}, "../../paper-contract/views": { SigningReadError }, "../../../../server/paper-contract-v3": {}, "./esign-card": {},
       "../../../../server/paper-contract-ui": {}, // B-126: imported-day reader, never reached after a failed read.
       "../../../../server/esign/access": { management: () => true },
       "../../../../i18n/lanes/brand-v3-esign": { esignCopy: (await import("../../../../i18n/lanes/brand-v3-esign")).esignCopy },
@@ -418,8 +419,8 @@ test("MGT-158 GS-02 panel read failures stay in the card with the approved retry
     const html = render(<><p>lease page remains</p>{await api.EsignPanelV3({ session: { role: "admin", locale: "zh-TW" }, leaseId: "lease/id", paper: {} })}</>);
     assert.ok(html.includes("lease page remains"));
     assert.match(html, /role="alert">目前無法載入，請再試一次。/);
-    assert.match(html, /href="\/m\/leases\/lease%2Fid\?tab=sign#esign">再試一次/);
-    assert.doesNotMatch(html, /private read failure|送出簽署|type="submit"/);
+    assert.match(html, /<form(?=[^>]*method="get")(?=[^>]*action="\/m\/leases\/lease%2Fid")[^>]*><button(?=[^>]*name="tab")(?=[^>]*value="sign")[^>]*>再試一次<\/button>/);
+    assert.doesNotMatch(html, /private read failure|送出簽署|v3-esign-send|type="file"/);
   }
 });
 
@@ -462,7 +463,7 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
     } },
     "../../../../server/esign/actions-v3": { actionEsignSend3: never, actionEsignStep3: never },
     "../../../../server/invite-card": {}, "../../../../i18n/lanes/brand-v3-invite-card": {},
-    "../invite-card": {}, "../../paper-contract/entry": {}, "../../../../server/paper-contract-v3": { paperContractAvailableFor: off },
+    "../invite-card": {}, "../../paper-contract/entry": {}, "../../paper-contract/views": { SigningReadError }, "../../../../server/paper-contract-v3": { paperContractAvailableFor: off },
     "../../../../server/paper-contract-ui": {}, "./esign-card": { EsignCardV3 },
     "../../../../server/esign/access": { management: () => true },
     "../../../../i18n/lanes/brand-v3-esign": { esignCopy },
@@ -565,4 +566,10 @@ test("MGT-172: wizard multipart fields match shared parser, no-file sends none",
   assert.deepEqual(await parseSigningForm(form),{pdf:bytes,pair:"company_tenant",companySignerId:company,signBy:"2026-12-24",foreign:["wizard:tenant"]});
   writeWizardSigningFields(form,null,"company_tenant",company,"2026-12-24",["wizard:tenant"]);
   assert.deepEqual([...form.keys()],["roomId"]);
+});
+
+test("TEN-62: a company signer waiting for ID sees why the last signature cannot proceed", () => {
+  const html = status({ ...view, selfSign: true, waitingForId: true }, { signerHref: "/sign" });
+  assert.match(html, /租客尚未上傳身分證件與手持證件自拍，上傳後才能簽署。/);
+  assert.doesNotMatch(html, /前往簽署|開始拍攝/);
 });

@@ -7,6 +7,7 @@ import ts from "typescript";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import type { PaperContractView } from "../../../server/paper-contract-v3";
 import * as views from "./views";
+import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { EsignCardV3 } from "../m/leases/esign-card";
 import * as requests from "./request";
 import * as datesModule from "./dates";
@@ -15,8 +16,8 @@ import { paperCopy as c } from "./copy";
 const dates = { timezone: "Asia/Taipei", calendar: "gregorian" as const, locale: "zh-TW" as const };
 const id = "00000000-0000-4000-8000-000000000001";
 const file = { id: "00000000-0000-4000-8000-000000000002", name: "租約.pdf", mime: "application/pdf", size: 123 };
-const live: PaperContractView = { contract: { id, signedOn: "2026-11-23", uploadedAt: "2026-11-23T08:40:00+00:00", uploadedBy: { id, name: "王怡君" }, files: [file] }, legacy: [], voidedCount: 0 };
-const empty: PaperContractView = { contract: null, legacy: [], voidedCount: 0 };
+const live: PaperContractView = { contract: { id, signedOn: "2026-11-23", uploadedAt: "2026-11-23T08:40:00+00:00", uploadedBy: { id, name: "王怡君" }, files: [file] }, legacy: [], voidedCount: 0, upload: "signed" };
+const empty: PaperContractView = { contract: null, legacy: [], voidedCount: 0, upload: "allowed" };
 const requireHere = createRequire(import.meta.url);
 function compile(path: string, mocks: Record<string, unknown>) {
   const source = readFileSync(path, "utf8");
@@ -32,6 +33,7 @@ function compile(path: string, mocks: Record<string, unknown>) {
 }
 const cardModule = compile("src/components/v3/paper-contract/card.tsx", {
   "next/navigation": { useRouter: () => ({ refresh() {} }) },
+  "../../../i18n/lanes/brand-v3-esign": { esignCopy },
   "../../../server/esign/actions-v3": { actionEsignStep3() { throw new Error("unexpected write"); } },
   "./dates": datesModule, "./views": views, "./request": requests, "./copy": { paperCopy: c },
 });
@@ -40,7 +42,7 @@ const base = { dates, subtitle: "信義路 2 樓・陳怡君", leaseId: id, role
 
 test("MGT-158-AC5/AC13 R14-SIGN-PAPER upload uses verbatim Round 15 strings, bounds and required date", () => {
   const html = render(<PaperCard {...base} view={empty} />);
-  for (const text of [c.title, c.entry, c.uploadTitle, c.choose, c.limits, c.date, c.dateHint, c.visibility, c.cancel, c.upload]) assert.ok(html.includes(text), text);
+  for (const text of [c.title, "尚未簽約。", c.uploadTitle, c.choose, c.limits, c.date, c.dateHint, c.visibility, c.cancel, c.upload]) assert.ok(html.includes(text), text);
   assert.match(html, /type="file"[^>]*multiple/);
   assert.match(html, /accept="application\/pdf,image\/jpeg,image\/png,image\/webp"/);
   assert.match(html, /type="date" required="" max="2026-11-24"/);
@@ -76,7 +78,7 @@ test("MGT-158-AC25 R22 dialog: reason is required, whitespace/over-limit cannot 
 });
 test("MGT-158-AC25 R22 VOIDED and RECORD show count and all fields; re-upload enabled", () => {
   const html = render(<PaperCard {...base} view={{ ...empty, voidedCount: 2 }} />);
-  for (const text of [c.history, "已作廢紙本租約 2 份", c.historyEntry, c.entry]) assert.ok(html.includes(text), text);
+  for (const text of [c.history, "已作廢紙本租約 2 份", c.historyEntry, c.uploadTitle]) assert.ok(html.includes(text), text);
   const record = render(<views.PaperHistory dates={dates} leaseId={id} items={[{ contractId: id, voidedAt: "2026-11-24T02:05:00Z", voidedBy: { id, name: "陳志明" }, reason: "上傳錯誤", signedOn: "2026-11-23", recordedAt: "2026-11-23T08:40:00Z", files: [file] }]} />);
   for (const text of [c.voidedAt, c.voidedBy, c.reason, c.date, "陳志明", "上傳錯誤", c.download]) assert.ok(record.includes(text), text);
 });
@@ -150,7 +152,7 @@ test("MGT-158-AC5/AC10/AC11/AC25 admitted entry: current state determines upload
     { view: live, status: "ended", esign: "fully_signed", role: "admin", upload: false, void: false },
     { view: { ...empty, voidedCount: 1 }, status: "active", esign: "not_sent", role: "admin", upload: true, void: false },
     { view: empty, status: "active", esign: "fully_signed", role: "admin", upload: false, void: false },
-    { view: empty, status: "pending_signature", esign: "sent", role: "manager", upload: false, void: false },
+    { view: { ...empty, upload: "open" }, status: "pending_signature", esign: "sent", role: "manager", upload: false, void: false },
   ]) {
     let passed: Record<string, unknown> = {};
     const mod = compile("src/components/v3/paper-contract/entry.tsx", {
@@ -262,7 +264,7 @@ test("MGT-158-AC7 GS-02 retries failed signing reads; online admission OFF is no
     const mod = compile("src/components/v3/paper-contract/entry.tsx", {
       "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => true, paperContractView3: async () => {
         if (failure === "paper-throw") throw Error("unavailable");
-        return failure === "paper-null" ? null : empty;
+        return failure === "paper-null" ? null : failure === "online" ? { ...empty, upload: undefined } : empty;
       } },
       "../../../server/paper-contract-ui": { paperDateContext: async () => failure === "date" ? null : { today: "2026-11-24", timezone: dates.timezone } },
       "../../../server/esign/access": { esignAvailableFor: async () => failure !== "off" },
@@ -274,13 +276,14 @@ test("MGT-158-AC7 GS-02 retries failed signing reads; online admission OFF is no
       esign: "sent", status: "pending_signature", archived: false, place: "信義路 2 樓", tenant: "陳怡君",
     }));
     if (failure === "off") { assert.doesNotMatch(html, /role="alert"/); assert.match(html, /normal-paper-state/); }
-    else { assert.match(html, /role="alert"/); assert.ok(html.includes(c.readFailed)); assert.ok(html.includes(c.retry)); assert.match(html, /\?tab=sign/); }
+    else { assert.match(html, /role="alert"/); assert.ok(html.includes(c.readFailed)); assert.ok(html.includes(c.retry)); assert.ok(html.includes(`action="/m/leases/${id}"`)); assert.match(html, /<button(?=[^>]*name="tab")(?=[^>]*value="sign")[^>]*>再試一次<\/button>/); }
   }
 });
 
 test("MGT-158-AC25 history uploader read is scoped to gateway-admitted IDs, org and lease, with no private-table read", async () => {
   const source = readFileSync("src/server/paper-contract-v3.ts", "utf8");
   const dependencies: Record<string, unknown> = Object.fromEntries([...source.matchAll(/from "([^"]+)"/g)].map(m => [m[1], {}]));
+  dependencies.react = React;
   dependencies["@/server/b017-custom-role-governance"] = { guardEffectiveSession: async (session: unknown, permission: string) => {
     assert.equal(permission, "leases.edit"); return session;
   } };
@@ -333,4 +336,62 @@ test("AC7/AC10 composite has one signing card, paper action inside the send form
     assert.ok(recorded.includes("已簽約（紙本）"));
     assert.doesNotMatch(recorded, /v3-esign-send|送出簽署/);
   }
+});
+
+test("MGT-158-AC5/10 staff paper read checks every version in the same scoped statement, never exposes state to parties", async () => {
+  const { paperContractView3 } = await import("../../../server/paper-contract-v3");
+  const session = { kind: "staff", role: "admin", userId: id, sessionId: id, orgId: id, liveOrgId: id, environment: "live" } as const;
+  for (const kind of ["staff", "tenant", "owner"] as const) {
+    const calls: { sql: string; args: unknown[] }[] = [];
+    const result = await paperContractView3({ ...session, kind } as import("../../../server/types").Session, file.id, {
+      transaction: async (_user, work) => work({ query: async (sql: string, args: unknown[]) => {
+        if (sql.startsWith("SET LOCAL") || sql.includes("set_config(")) return { rows: [] };
+        calls.push({ sql, args });
+        return { rows: [{ result: { status: "ok", contract: null, legacy: [] }, upload: "open" }] };
+      } } as unknown as import("pg").Client),
+    });
+    assert.equal(calls.length, 1);
+    const [{ sql, args }] = calls;
+    assert.deepEqual(args, [id, id, "live", id, kind, file.id]);
+    assert.match(sql, /b001s3b_paper_view/);
+    assert.match(sql, /\$5 = 'staff' AND result->>'status' = 'ok'/);
+    assert.match(sql, /esign_cases c ON c.org_id=l.org_id AND c.lease_id=l.id/);
+    assert.match(sql, /esign_versions v ON v.case_id=c.id/);
+    assert.match(sql, /l.org_id=\$1 AND l.id=\$6/);
+    assert.match(sql, /'draft',\s*'sent',\s*'partially_signed'/);
+    assert.match(sql, /sign_by IS NULL OR v.sign_by > clock_timestamp\(\)/);
+    assert.match(sql, /'fully_signed',\s*'superseded'/);
+    assert.doesNotMatch(sql, /LIMIT 1|v\.state|app\.lease_paper_/);
+    assert.ok(result);
+    assert.equal(result.upload, kind === "staff" ? "open" : undefined);
+  }
+});
+
+test("MGT-158-AC28 paper activation never reads the ID policy or documents and issues the move-in bill", async () => {
+  const calls: string[] = [];
+  const target = { property_id: id, unit_id: id, target_room_id: null };
+  const { recordPaperContract3 } = compile("src/server/paper-contract-v3.ts", {
+    react: React, "node:crypto": requireHere("node:crypto"), "./brand-v3": {}, "./db": {},
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
+    "./errors": requireHere("../../../server/errors"), "./repair-rules": { isUuid: (s: string) => s === id || s === file.id },
+    "./record-archive-admission": { admitLeaseArchiveAncestry: async () => target },
+    "./record-archive-caller": { assertCurrentArchiveCaller: async () => {} },
+    "./id-sign-gate": { identityRequiredForSigning: async () => { calls.push("policy"); return true; } },
+    "./id-docs": { leaseIdentityReady: async () => { calls.push("photos"); return false; } },
+    "./usage-events": { recordUsage: async () => {}, usageDedupeKey: () => "usage" },
+    "./move-in-invoice": { validateFirstPeriodSource() {}, ensureThread: async () => {},
+      issueMoveInInvoice: async () => { calls.push("invoice"); return file.id; } },
+  }) as typeof import("../../../server/paper-contract-v3");
+  const session = { kind: "staff", role: "manager", userId: id, sessionId: id, orgId: id, liveOrgId: id, environment: "live" } as import("../../../server/types").Session;
+  const result = await recordPaperContract3(session, { requestId: id, leaseId: id, signedOn: "2026-11-23", stagedIds: [file.id] }, {
+    transaction: async (_user, work) => work({ query: async (sql: string) => {
+      if (sql.includes("b001s3b_paper_record")) return { rows: [{ result: { status: "saved", contractId: id, replayed: false, files: [file], recordedAt: "2026-11-24" } }] };
+      if (sql.includes("FROM public.leases") && sql.includes("FOR UPDATE")) return { rows: [{ id, status: "pending_signature", esign: "sent" }] };
+      if (sql.includes("UPDATE public.leases")) calls.push("activate");
+      if (sql.includes("SELECT property_id")) return { rows: [target] };
+      return { rows: [] };
+    } } as unknown as import("pg").Client),
+  });
+  assert.deepEqual(calls, ["activate", "invoice"]);
+  assert.ok(result.ok && result.activated && result.invoiceId === file.id);
 });

@@ -1,11 +1,11 @@
 import type { Client } from "pg";
 import { brandV2Enabled } from "../brand-v2";
 import { equalHash, lineHash, rejectLine } from "./login-token";
-import { channelOn, type BrowserProof, type LineFlow } from "./login-link";
+import { channelOn, lineFlowColumns, type BrowserProof, type LineFlow } from "./login-link";
 
 /** Consumed OAuth flows authorize only V-LINK, never a token-only list or account session. */
 export async function vendorMatchContextOn(c: Client, handle: string, proof: BrowserProof, recovery = false) {
- const f = (await c.query<LineFlow>("SELECT * FROM app.b033_line_flows WHERE flow_hash=$1 FOR UPDATE", [lineHash(handle)])).rows[0];
+ const f = (await c.query<LineFlow>(`SELECT ${lineFlowColumns.join(",")} FROM app.b033_line_flows WHERE flow_hash=$1 FOR UPDATE`, [lineHash(handle)])).rows[0];
  if (!f || f.kind === "esign_identity" || f.return_path !== "/v/link" || f.persona !== "vendor" || f.kind !== "login"
   || !equalHash(proof.browser, f.browser_hash) || !equalHash(proof.csrf, f.csrf_hash)) rejectLine(404, "not_found");
  await channelOn(c, f.org_id, "vendor");

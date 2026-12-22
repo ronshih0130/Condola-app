@@ -1,3 +1,4 @@
+import { productionMailFixture } from "../../tests/mail-env";
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { Client } from "pg";
@@ -5,6 +6,8 @@ import nextHeaders from "next/headers";
 import { isValidElement, type ReactElement } from "react";
 import SignupVerifyPage from "@/app/signup/verify/page";
 import { resendSignup, signupResendAcknowledgement, supabaseResend } from "./signup";
+
+productionMailFixture(test);
 
 test("legacy resend detects provider rejection and transport failure without leaking response details", async () => {
   const auth = { url: "https://example.invalid", anon: "synthetic", service: "" };
