@@ -8,7 +8,7 @@ const LINUX = '.github/workflows/ci-shadow-linux.yml';
 const MAC_JOB = 'shadow (self-hosted macOS)';
 // Only the compatibility pair awards Linux green. Matrix jobs can veto it early.
 const COMPAT = ['check (shard 1/2)', 'check (shard 2/2)'];
-const MATRIX = Array.from({ length: 6 }, (_, i) => `check (shard ${i + 1}/6)`);
+export const MATRIX = Array.from({ length: 6 }, (_, i) => `check (shard ${i + 1}/6)`);
 const SHARDS = [...MATRIX, ...COMPAT];
 const red = job => ['failure', 'cancelled', 'timed_out'].includes(job.conclusion);
 const isLane = path => path === MAC || path === LINUX;
