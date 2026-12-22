@@ -2012,7 +2012,7 @@
  "i_repair_staff_prefix": "Management company:",
  "i_repair_required_short": "Enter a short description",
  "i_date_invalid": "Enter a valid date.",
- "i_paid_future": "The payment date cannot be later than today. Please check the date.",
+ "i_paid_future": "The payment date can't be after today. Please check it.",
  "i_tenant_use_existing": "Choose this tenant",
  "i_portal_copy": "Copy invite link",
  "i_portal_copied": "Copied. It works for 7 days and can be used once.",
