@@ -1839,7 +1839,9 @@ export async function beginMfa(session: Session) {
   return { challengeId, secret, otpauth: otpauthUrl(secret, session.email) };
 }
 
-export async function confirmMfa(session: Session, challengeId: string, code: string) {
+export async function confirmMfa(session: Session, handle: string, code: string) {
+  const challengeId = challengeReference(handle)?.id;
+  if (!challengeId) throw new FlowError("errors.authInvalid");
   const challenge = await loadChallenge(challengeId);
   if (!challenge || challenge.user_id !== session.userId || challenge.purpose !== "enroll" || !challenge.totp_secret) {
     throw new FlowError("errors.authInvalid");

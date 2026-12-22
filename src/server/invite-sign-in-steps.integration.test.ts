@@ -145,13 +145,46 @@ for (const mode of ["signin", "create"]) {
   });
 }
 
-test("PLT-56 a later sign-in retains the accepted tenant grant", async () => {
-  const invite = await fixture();
+for (const role of ["owner", "tenant", "staff"] as const) {
+  test(`PLT-56 a later sign-in keeps the accepted ${role} grant after the second step ran out`, async () => {
+    const invite = await invitation(role);
+    const { id, secret } = await account(invite.email, true);
+    const first = await acceptInvite(invite.token, "Member", password, password, meta, "", "", true);
+    assert.ok("step" in first && typeof first.challengeId === "string");
+    await query("UPDATE auth_challenges SET expires_at=now() WHERE user_id=$1", [id]);
+    assert.equal((await completeSecondFactor(first.challengeId, totpCode(secret), meta)).ok, false);
+    const later = await signIn(invite.email, password, true, meta);
+    await checkSession(await finish(later, id, secret, "2fa"), id, role);
+    const accepted = await query("SELECT status FROM invitations WHERE id=$1", [invite.id]);
+    assert.deepEqual(accepted.rows, [{ status: "accepted" }]);
+  });
+}
+
+test("PLT-34 a backup code finishes an invitation, also without a stored authenticator secret, and works once", async () => {
+  const invite = await fixture("owner");
+  const { id } = await account(invite.email, false);
+  const codes = ["BACKUP-ONE", "BACKUP-TWO"];
+  await query("INSERT INTO user_mfa(user_id,enabled,totp_secret,backup_code_hashes) VALUES($1,true,NULL,$2)", [id, codes.map(hashInviteToken)]);
+  const result = await acceptInvite(invite.token, "", password, "", meta);
+  assert.ok("step" in result && result.step === "2fa" && typeof result.challengeId === "string");
+  assert.equal((await completeSecondFactor(result.challengeId, "WRONG", meta)).ok, false);
+  const done = await completeSecondFactor(result.challengeId, codes[0], meta);
+  assert.ok(done.ok);
+  await checkSession(done.token, id, "owner");
+  const again = await signIn(invite.email, password, true, meta);
+  assert.ok("step" in again && typeof again.challengeId === "string");
+  assert.equal((await completeSecondFactor(again.challengeId, codes[0], meta)).ok, false);
+  assert.equal((await completeSecondFactor(again.challengeId, codes[1], meta)).ok, true);
+});
+
+test("PLT-34 a member paused before the second step gets no session", async () => {
+  const invite = await invitation("staff");
   const { id, secret } = await account(invite.email, true);
-  const first = await acceptInvite(invite.token, "", password, "", meta);
-  assert.ok("step" in first);
-  const later = await signIn(invite.email, password, true, meta);
-  await checkSession(await finish(later, id, secret, "2fa"), id, "tenant");
+  const result = await acceptInvite(invite.token, "Member", password, password, meta, "", "", true);
+  assert.ok("step" in result && typeof result.challengeId === "string");
+  await query("UPDATE org_members SET status='suspended' WHERE user_id=$1 AND org_id=$2", [id, ORG_ID]);
+  assert.equal((await completeSecondFactor(result.challengeId, totpCode(secret), meta)).ok, false);
+  assert.equal(await sessionCount(id), 0);
 });
 
 test("PLT-34 invitation challenges stay with the accepted grant and expire normally", async () => {

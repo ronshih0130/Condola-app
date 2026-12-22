@@ -374,8 +374,9 @@ export async function startSignup(input: {
   await writeConsent(userId, "signup", acceptedAt);
   if (confirmed) {
     await markConfirmed(userId, email);
-    const token = await createSession(userId, true, input.meta);
-    return { ok: true, status: "firm", token, ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+    const result = await verifiedSignup(userId, email, input.meta);
+    if (!result.ok) return result;
+    return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
   if (hashedToken) {
     const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId, input.v3);
