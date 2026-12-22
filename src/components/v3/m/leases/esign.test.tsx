@@ -566,3 +566,9 @@ test("MGT-172: wizard multipart fields match shared parser, no-file sends none",
   writeWizardSigningFields(form,null,"company_tenant",company,"2026-12-24",["wizard:tenant"]);
   assert.deepEqual([...form.keys()],["roomId"]);
 });
+
+test("TEN-62: a company signer waiting for ID sees why the last signature cannot proceed", () => {
+  const html = status({ ...view, selfSign: true, waitingForId: true }, { signerHref: "/sign" });
+  assert.match(html, /租客尚未上傳身分證件與手持證件自拍，上傳後才能簽署。/);
+  assert.doesNotMatch(html, /前往簽署|開始拍攝/);
+});
