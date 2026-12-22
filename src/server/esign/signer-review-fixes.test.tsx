@@ -131,7 +131,7 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
   }
   const route = compile('src/components/v3/tenant/lease-route.tsx', {
     '../../../server/esign/signer-ui': reads, '../../esign-signer-v3-route': parts,
-    '../../../server/b090-tenant-lease-repair': { tenantLeaseView: async () => ({ state: 'ready', idGate: true,
+    '../../../server/b090-tenant-lease-repair': { tenantLeaseView: async () => ({ state: 'ready',
       terms: { start: '2026-01-01', end: '2027-01-01', rentMinor: 100000, depositMinor: 200000, currency: 'TWD', dueDay: 5 },
       signedPdfs: [{ id: 'existing-copy', current: true, created_at: '2026-01-01T00:00:00Z' }],
       money: { lease: { place: '信義路', firm: '公司' } } }) },
@@ -142,12 +142,18 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
   const shell = route.TenantLeaseV3Route({ session: actor, leaseId: 'lease' });
   return renderToStaticMarkup(await shell.props.children.type(shell.props.children.props));
 }
+test('TEN-62-AC2: a personally signed open lease keeps its terms alongside the upload step', async () => {
+  const html = await visit({ status: 'completed', versionStatus: 'signing', needsIdPhotos: true }, 't');
+  assert.match(html, /我的租約.*unexpected-signer-page.*tenant-lease-terms.*existing lease PDF/);
+});
 for (const party of ['t', 'o'] as const) {
+  // Spec-Change: db6c17ba 07-brand/brand-3.0-1113/stories.md:2475 (TEN-62). No standalone ID gate on ordinary/voided leases.
   test(`TEN-60-AC3 / OWN-37 R3-B1 ${party}: later personally completed visit retains the lease`, async () => {
     const html = await visit({ status: 'completed', versionStatus: 'signing' }, party);
     assert.match(html, party === 't' ? /我的租約/ : /租約與合約/);
     assert.doesNotMatch(html, /unexpected-signer-page|你已完成簽署。/);
-    if (party === 't') for (const content of ['tenant-lease-terms', 'idv-gate', 'existing lease PDF',
+    if (party === 't') assert.doesNotMatch(html, /idv-gate|\/t\/id/);
+    if (party === 't') for (const content of ['tenant-lease-terms', 'existing lease PDF',
       'existing-copy', 'existing first period', 'existing handover']) assert.ok(html.includes(content), content);
     assert.deepEqual(await signerTasksUI3(session, undefined, deps({ ...base, status: 'completed' })), []);
   });
@@ -159,7 +165,8 @@ for (const party of ['t', 'o'] as const) {
     assert.match(html, /如安居物業重新送出，你會另外收到通知。/);
     assert.ok(html.indexOf('signer-voided-v3') < html.indexOf(party === 't' ? '我的租約' : '租約與合約'));
     assert.doesNotMatch(html, /unexpected-signer-page/);
-    if (party === 't') for (const content of ['tenant-lease-terms', 'idv-gate', 'existing lease PDF',
+    if (party === 't') assert.doesNotMatch(html, /idv-gate|\/t\/id/);
+    if (party === 't') for (const content of ['tenant-lease-terms', 'existing lease PDF',
       'existing-copy', 'existing first period', 'existing handover']) assert.ok(html.includes(content), content);
   });
   test(`TEN-60-AC3 / OWN-37 R3-B1 ${party}: sign action completion alone shows the immediate done heading`, async () => {

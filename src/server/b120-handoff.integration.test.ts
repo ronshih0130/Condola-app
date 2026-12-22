@@ -1,4 +1,5 @@
 // PLT-55 AC1–AC7; binding design-review-r1 amendments 1–16. Never run against shared/prod DB.
+import { productionMailFixture } from "../../tests/mail-env";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -891,7 +892,8 @@ test("PLT-55 same principal across organizations has independent delivery prefer
  assert.equal(await allowed(ORG2_ID,foreign),true);
 });
 
-test("PLT-55 signing and signup verification Email exempt with both switches OFF",async()=>{
+test("PLT-55 signing and signup verification Email exempt with both switches OFF",async t=>{
+ productionMailFixture(t);
  await switches(false,false);
  const {dispatchMail3}=await import("./esign/mail-v3");
  const {deliverSignupMail}=await import("./signup-mail");

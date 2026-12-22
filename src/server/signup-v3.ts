@@ -6,7 +6,7 @@ import { brandV3SignupEnabled, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 import { previewPartnerCodeLimited, partnerCodeAttemptKey } from "./partner-code-limit";
 import { attemptLocked } from "./invite-attempts";
 import { startSignup, createFirm, readSignupIdentity, changeSignupEmail, signupResendAcknowledgement } from "./signup";
-import { sessionCookie } from "./auth";
+import { sessionCookie, startSignInStep } from "./auth";
 import { clearStoredEnvChoice, ORG_COOKIE, ENV_COOKIE_MAX_AGE } from "./org-scope";
 import { appCookieOptions } from "./public-origin";
 import { sessionEntryPath } from "./sign-out";
@@ -39,6 +39,7 @@ export async function startSignupV3(_previous: string, form: FormData): Promise<
   let result;
   try { result = await startSignup({ entryCheck:SIGNUP_ENTRY_CHECKED,email: value(form,"email"), password: String(form.get("password") ?? ""), confirm: String(form.get("confirm") ?? ""), partnerCode: value(form,"partnerCode"), consent: form.get("consent")==="on", origin, meta, v3: true }); }
   catch { return "save"; }
+  if ("step" in result) redirect(startSignInStep(await cookies(), result, "/signup/firm"));
   if (!result.ok) return result.error;
   if (result.status === "firm") {
     const jar = await cookies(); const cookie = sessionCookie(result.token,true);

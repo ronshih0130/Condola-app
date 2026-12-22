@@ -2,6 +2,7 @@ import React, { type ReactNode } from "react";
 import Link from "@/components/link";
 import type { Locale } from "../../../i18n";
 import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
+import { signerCopy3 } from "../../../i18n/lanes/brand-v3-signer";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
@@ -20,6 +21,14 @@ function billDueText(detail: TenantBillDetail, currency: string, locale: Locale)
   const copy = brandV3TenantHomeCopy(locale), amount = moneyLabel(detail.balanceMinor, currency, locale);
   return detail.month ? copy.billDue.replace("{month}", copy.month(detail.month)).replace("{amount}", amount)
     : `${tenantPaymentHistoryCopy(locale).dueTotal} ${amount}`;
+}
+
+/** TEN-62: when a task is present its own card supplies the next step. */
+export function UnsignedLease({ company, signing }: { company: string; signing?: ReactNode }) {
+  return <header className="v3-lead">
+    <h1 className="t-home-lead">{signing ? signerCopy3.afterSigning : signerCopy3.preparing(company)}</h1>
+    {!signing ? <p>{signerCopy3.afterSigning}</p> : null}
+  </header>;
 }
 
 /** TEN-54-AC1: the one sentence for the tenant's current month. */
@@ -99,11 +108,12 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
   const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent && !view.redo;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
+    {headline.kind === "none" && headline.state === "unsigned" ? <UnsignedLease company={company} signing={signing} /> :
     <header className="v3-lead"><h1 className="t-home-lead">{headline.kind === "reported"
       ? copy.reportedHome.replace("{amount}", moneyLabel(headline.amountMinor, view.currency, locale))
       : tenantHomeSentence(headline, view.currency, locale, name, company, view.detail)}
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
-    </h1></header>
+    </h1></header>}
     {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
     {signing}
     {intent}

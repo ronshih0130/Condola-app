@@ -1,7 +1,6 @@
 import { signerLeaseUI3, signerCompletedUI3, signerVoidedUI3 } from "../../../server/esign/signer-ui";
 import { SignerRoute3, SignerPaper3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
-import Link from "@/components/link";
 import { B089_COPY } from "../../../i18n/lanes/brand-v3-b089";
 import { makeT } from "../../../i18n";
 import { tenantSignedPdfStrings } from "../../../i18n/tenant-signed-pdf";
@@ -19,12 +18,14 @@ type Props = { session: Session; leaseId: string; intentEnabled?: boolean };
 
 /**
  * RT-LEASE body in its own boundary so the skeleton shows while the readers run (G-LOAD); a failed read is G-ERR.
- * Today's ID check (above the terms), lease PDF, signed copies (same links), first-period summary and firm line stay.
+ * The signing view owns the photo step. Lease PDF, signed copies (same links), first-period summary and firm line stay.
  */
 async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Props) {
   const paper = await SignerPaper3({ session, leaseId });
-  const signing = await signerLeaseUI3(session, leaseId);
-  if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
+  const task = paper ? null : await signerLeaseUI3(session, leaseId);
+  // TEN-60-AC3: after a personal signature keep the lease visible, even if a new upload is needed.
+  const signing = task?.status === "completed" ? null : task;
+  if (signing) return <SignerRoute3 view={signing} party="t" />;
   const voided = await signerVoidedUI3(session, leaseId);
   if (voided?.cancelled) return <SignerVoidedNotice3 view={voided} />;
   const t = makeT(session.locale);
@@ -42,11 +43,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
     return <TenantLeaseHandoverOnly session={session} leaseId={leaseId} />;
   }
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
-    before={<>{intent?.noLease ? null : intent?.node}{view.idGate ? <div className="card pad" id="idvGate" data-testid="idv-gate">
-      <h3>{t("idv_gate_h")}</h3>
-      <p>{t("idv_gate")}</p>
-      <Link className="btn pri" href="/t/id">{t("idv_start")}</Link>
-    </div> : null}</>}
+    before={<>{intent?.noLease ? null : intent?.node}{task?.needsIdPhotos ? <SignerRoute3 view={task} party="t" /> : null}</>}
     after={<>
       {paper}
       <TenantSignedFile3 view={await signerCompletedUI3(session, leaseId)} />

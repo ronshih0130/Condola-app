@@ -35,7 +35,7 @@ type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; ema
   | { ok: false; error: string; cancelled?: boolean; emailOutcome?: "rejected" | "paused" | "unknown"; reason?: SigningFailureReason; retryAfterSeconds?: number };
 const failed = (error: unknown): Result => {
   if (error instanceof MailDispatchError3) {
-    return { ok: false, error: 'errors.generic', emailOutcome: error.outcome };
+    return { ok: false, error: 'errors.generic', emailOutcome: error.outcome, ...(error.recipient ? { reason: 'recipient' as const } : {}) };
   }
   // Legacy delivery failures remain save failures; real admission failures still 404.
   // The production transport now reports paused via MailDispatchError3 above.

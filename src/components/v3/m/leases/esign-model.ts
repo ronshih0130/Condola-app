@@ -50,6 +50,7 @@ export function refusalSentence(reason: string | undefined, name = "", company =
     case "deadline": return c.deadlineFailure;
     case "resend_too_soon": return seconds && seconds > 0 ? esignText(c.resendSoon, { n: Math.ceil(seconds) }) : c.saveFailure;
     case "resend_limit": return company ? esignText(c.resendLimit, { company }) : c.saveFailure;
+    case "recipient": return c.recipientFailure;
     default: return c.saveFailure;
   }
 }

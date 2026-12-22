@@ -443,6 +443,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231234600_line_entry_expiry.sql", // Spec-Change: PLT-34-AC4, the setting alone ends the shared LINE entry
     "20261231234900_mgt190_cancel_retention.sql", // MGT-190-AC8
     "20261231234930_mgt188_voided_signing_first_period.sql", // MGT-188-AC6
+    "20261231234940_plt75_return_seal.sql", // Spec-Change: 20-build/specs/B-033.md:25
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
