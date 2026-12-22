@@ -32,7 +32,7 @@ import { defaultFont } from "./flow";
 import { currentSigningPartySql, lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate } from "./lock";
 import { EsignRepo, requireSigningPhotos, signingPhotoGate, type Connection, type TransactionRunner } from "./repo";
 import { requireReviewDelivery } from "./review";
-import type { PendingSigner, SigningPair, Stroke, Version } from "./rules";
+import { waitingForAfter, type PendingSigner, type SigningPair, type Stroke, type Version } from "./rules";
 import { stampSignature } from "./stamp";
 
 export type SendInput3 = {
@@ -836,6 +836,7 @@ export class EsignFlowV3 {
         challenge: s?.emailChallenge ? { issuedAt: s.emailChallenge.issuedAt, expiresAt: s.emailChallenge.expiresAt } : null,
         identityAvailable: { email: s?.status === "pending_identity" ? emailAvailable : await this.emailAvailable(session), line: false },
         identityFailed: s?.identity?.result === "failed" && (!s.emailChallenge || Date.parse(s.identity.at) >= Date.parse(s.emailChallenge.issuedAt)),
+        ...(session.kind === "tenant" && s?.status === "completed" ? { waitingFor: waitingForAfter(loaded.state, s.id) } : {}),
         status: s?.status ?? "pending_consent", identityMethods: s?.identityMethods ?? methods(ownEmail ?? null, pendingFacts?.lineLinked ?? false), signBy: loaded.state.signBy ?? null,
         halted: loaded.state.halted ?? null, expired: !!loaded.sign_by && loaded.sign_by.getTime() <= at,
         pages: (await PDFDocument.load(loaded.pdf_bytes)).getPageCount(),

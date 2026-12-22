@@ -778,6 +778,40 @@ test("TEN-62-AC1/2: unsigned home has either preparation copy or a single signin
   }
 });
 
+test("TEN-60-AC3: after the tenant signs, 首頁 says once who is left, by role only, and when the first bill comes", async () => {
+  const home = compile("src/components/v3/tenant/home.tsx", {}), route = compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/errors": { logServerError() {} }, "../server/esign/actions-v3": {}, "./esign-signer-v3": ui,
+    "../server/esign/signer-ui": { signerTasksUI3: async () => tasks },
+  });
+  let tasks: SignerView3[] = [];
+  const show = async (view: SignerView3 | null, headline: object, locale = "zh-TW") => {
+    tasks = view ? [view] : [];
+    const task = await route.TenantSigningHome3({ ...session, locale }, base.leaseId);
+    return renderToStaticMarkup(React.createElement(home.TenantHomeV3, { view: { headline, repairs: [], currency: "TWD" }, locale, company: "測試公司", name: "", ...task }));
+  };
+  const unsigned = { kind: "none", state: "unsigned" }, done: SignerView3 = { ...base, status: "completed" };
+  for (const [waitingFor, line, en] of [
+    ["owner", "你已完成簽署，正在等待屋主簽署。", "You have signed. Waiting for the owner to sign."],
+    ["company", "你已完成簽署，正在等待公司簽署。", "You have signed. Waiting for the company to sign."],
+    ["others", "你已完成簽署，正在等待其他簽署人簽署。", "You have signed. Waiting for the other signers."],
+    [null, "你已完成簽署，正在等待其他簽署人簽署。", "You have signed. Waiting for the other signers."],
+  ] as const) {
+    const html = await show({ ...done, waitingFor }, unsigned);
+    assert.equal(html.split(line).length, 2, "said once");
+    assert.match(html, /所有人完成簽署後，第一張帳單會顯示在這裡。/);
+    assert.doesNotMatch(html, /簽約完成後|正在準備租約|陳怡君|<a |<button/);
+    const english = await show({ ...done, waitingFor }, unsigned, "en");
+    assert.ok(english.includes(en) && english.includes("Your first bill appears here once everyone has signed."));
+  }
+  // A bill is already there: the page keeps its own headline and only the waiting line is added.
+  const billed = await show({ ...done, waitingFor: "owner" }, { kind: "none", state: "no_invoice" });
+  assert.match(billed, /正在等待屋主簽署。/); assert.doesNotMatch(billed, /第一張帳單/);
+  // Not signed yet: as before.
+  const before = await show(base, unsigned);
+  assert.match(before, /簽約完成後，帳單會顯示在這裡。/); assert.match(before, /前往簽署/); assert.doesNotMatch(before, /你已完成簽署/);
+  assert.match(await show(null, unsigned), /正在準備租約/);
+});
+
 test("TEN-62-AC2: direct visits, stale steps and an earlier signature can all reach upload", async () => {
   for (const status of ["pending_consent", "pending_identity", "pending_review", "pending_signature", "completed"] as const) {
     const view = { ...base, status, needsIdPhotos: true, identityAvailable: { email: false, line: false } };

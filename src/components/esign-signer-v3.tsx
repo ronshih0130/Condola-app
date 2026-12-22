@@ -1,8 +1,8 @@
 "use client";
 import React, { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { makeT } from "../i18n";
-import { signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
+import { makeT, type Locale } from "../i18n";
+import { signedHomeCopy3, signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
 import { canResend3, resendSeconds3, signerState3, signerCanAct3, signerHasFrame3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
 import type { Stroke } from "../server/esign/rules";
 import EsignSignatureCanvas from "./esign-signature-canvas";
@@ -152,9 +152,11 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   </section>;
 }
 
-export function SigningTaskV3({ view, party }: { view: SignerView3; party: "t" | "o" }) {
+export function SigningTaskV3({ view, party, locale = "zh-TW" }: { view: SignerView3; party: "t" | "o"; locale?: Locale }) {
   const state = signerState3(view);
-  if (state === "done" && party === "t") return <p>{c.waiting}</p>;
+  if (state === "done" && party === "t") {
+    return <section className="card pad signer-v3-card" data-testid="signer-v3-signed"><p>{signedHomeCopy3(locale)[view.waitingFor ?? "others"]}</p></section>;
+  }
   if (!signerCanAct3(view)) return null;
   const href = party === "t" ? "/t/lease" : `/o/leases/${view.leaseId}/esign`;
   return <section className="card pad signer-v3-card" data-testid="signer-v3-task"><h2>{view.status === "completed" ? c.done : c.title}</h2>
