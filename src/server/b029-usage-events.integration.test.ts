@@ -40,7 +40,7 @@ async function property(session: Session) {
 async function lease(session: Session, p: Awaited<ReturnType<typeof property>>, imported: boolean) {
   const id = randomUUID();
   await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor,esign_status)
-    VALUES($1,$2,$3,$4,$4,'2026-11-01','2027-10-31','TWD',10000,0,$5)`, [id, session.orgId, p.propertyId, p.unitId, imported ? 'imported' : 'not_sent']);
+    VALUES($1,$2,$3,$4,$4,'2032-11-01','2033-10-31','TWD',10000,0,$5)`, [id, session.orgId, p.propertyId, p.unitId, imported ? 'imported' : 'not_sent']);
   return id;
 }
 async function electronic(session: Session, p: Awaited<ReturnType<typeof property>>) {
