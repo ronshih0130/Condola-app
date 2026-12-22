@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse, parseDocument } from 'yaml';
-import { decide, reconcile, watch } from './merge-gate.mjs';
+import { decide, MATRIX, reconcile, watch } from './merge-gate.mjs';
+import { listSuite } from './run-test-lists.mjs';
 
 const mac = '.github/workflows/ci-shadow.yml';
 const linux = '.github/workflows/ci-shadow-linux.yml';
@@ -21,8 +22,8 @@ const job = (index, conclusion, run = index ? 20 : 10, attempt = 1) => ({
 });
 const green = [job(0, 'success'), job(1, 'success'), job(2, 'success')];
 const [macGreen, one, two] = green;
-const shards = Array.from({ length: 6 }, (_, i) => ({
-  ...one, name: `check (shard ${i + 1}/6)`,
+const shards = Array.from({ length: 8 }, (_, i) => ({
+  ...one, name: `check (shard ${i + 1}/8)`,
 }));
 const ciChanged = 'CI/gate files changed in PR, approval required';
 
@@ -479,6 +480,32 @@ test('gate follows the real lane names and checks out only the main script', () 
   assert.ok(gate.includes('[[ "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1'));
   assert.match(gate, /-f context=condola\/merge-gate -f state=pending/);
   assert.doesNotMatch(gate, /condola\/merge-check/);
+});
+
+test('eight hosted Linux shards match the gate inventory and cover every real RLS segment in order', () => {
+  const { check } = parse(readFileSync(new URL('../' + linux, import.meta.url), 'utf8')).jobs;
+  const matrix = check.strategy.matrix.shard;
+  assert.deepEqual(matrix, [1, 2, 3, 4, 5, 6, 7, 8]);
+  const shard = '${{ matrix.shard }}';
+  const fraction = `${shard}/${matrix.length}`;
+  assert.equal(check.name, `check (shard ${fraction})`);
+  const step = check.steps.find(s => s.run?.includes('scripts/ci-shard-rls.mjs'));
+  assert.equal(step.name, `Run test:rls (shard ${fraction})`);
+  assert.ok(step.run.split('\n').includes(`node scripts/ci-shard-rls.mjs --shard "${fraction}" --run`));
+  assert.deepEqual(MATRIX, matrix.map(i => check.name.replace(shard, String(i))));
+
+  const expected = listSuite('rls').map(({ prefix, files }, i) => `${i + 1}: ${[...prefix, ...files].join(' ')}`);
+  const actual = matrix.flatMap(i => {
+    const slice = `${i}/${matrix.length}`;
+    const { status, stdout, stderr } = spawnSync(process.execPath,
+      [fileURLToPath(new URL('ci-shard-rls.mjs', import.meta.url)), '--shard', slice, '--list'], { encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    const segments = stdout.trimEnd().split('\n');
+    assert.ok(segments.pop().startsWith(`shard ${slice}: `));
+    assert.ok(segments.length > 0, `empty shard ${slice}`);
+    return segments;
+  });
+  assert.deepEqual(actual, expected);
 });
 
 test('status writers run only trusted workflow definitions and never execute PR content', () => {

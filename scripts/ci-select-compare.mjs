@@ -66,7 +66,7 @@ function member(artifact, name) {
 
 export async function report(run, list, read, pause) {
   const linux = run.path?.endsWith('ci-shadow-linux.yml');
-  const suffix = linux ? '[1-6]' : 'hosted';
+  const suffix = linux ? '[1-8]' : 'hosted';
   const receipts = list(`runs/${run.id}/artifacts?per_page=100`)
     .filter(a => new RegExp(`^failures-${run.run_attempt}-${suffix}$`).test(a.name));
   const data = receipts.flatMap(a => read(a, 'failures.jsonl').trim().split('\n').map(line => JSON.parse(line)));
@@ -87,7 +87,7 @@ export async function report(run, list, read, pause) {
       const failures = data.flatMap(d => d.files);
       const result = compare(JSON.parse(read(found, 'selection.json')), failures);
       return { pr, ...result, receipts: receipts.length, failures: new Set(failures.filter(safePath)).size,
-        incomplete: receipts.length !== (linux ? 6 : 1)
+        incomplete: receipts.length !== (linux ? 8 : 1)
           || (run.conclusion !== 'success' && !failures.length) };
     }
     if (attempt < 4) await pause(15000);

@@ -48,19 +48,19 @@ test('join the exact attempt, head, base, PR and full label, waiting for a slow 
   assert.deepEqual(missing, { pr: 14, incomplete: true });
 });
 
-test('Linux joins all six current receipts and explicitly identifies partial coverage', async () => {
+test('Linux joins all eight current receipts and explicitly identifies partial coverage', async () => {
   const base = 'a'.repeat(40);
   const run = { id: 99, run_attempt: 1, head_sha: 'b'.repeat(40), conclusion: 'failure',
     path: '.github/workflows/ci-shadow-linux.yml', pull_requests: [{ number: 17 }] };
-  const receipts = Array.from({ length: 6 }, (_, i) => ({ name: 'failures-1-' + (i + 1) }));
+  const receipts = Array.from({ length: 8 }, (_, i) => ({ name: 'failures-1-' + (i + 1) }));
   const list = path => path.startsWith('runs/') ? receipts
     : [{ name: `selection-17-${base}-${run.head_sha}-true`, workflow_run: run }];
   const read = a => a.workflow_run ? JSON.stringify({ ...selection, escalate: true })
-    : JSON.stringify({ pr: 17, base, full: true, files: a.name.endsWith('-4') ? [rls] : [] });
+    : JSON.stringify({ pr: 17, base, full: true, files: a.name.endsWith('-8') ? [rls] : [] });
   assert.deepEqual(await report(run, list, read), {
-    pr: 17, escalated: true, unit: 1, rls: 0, misses: [], receipts: 6, failures: 1, incomplete: false,
+    pr: 17, escalated: true, unit: 1, rls: 0, misses: [], receipts: 8, failures: 1, incomplete: false,
   });
-  receipts.pop();
+  receipts.shift();
   assert.equal((await report(run, list, read)).incomplete, true);
   await assert.rejects(report({ ...run, pull_requests: [{ number: 18 }] }, list, read), /Wrong PR/);
 });

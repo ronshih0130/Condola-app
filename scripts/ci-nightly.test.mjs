@@ -6,7 +6,7 @@ import { commands, issue, perf } from './ci-nightly.mjs';
 
 const workflow = name => parse(readFileSync('.github/workflows/' + name + '.yml', 'utf8'));
 
-test('nightly is main-only with isolated write permission and complete Linux shard coverage', () => {
+test('nightly is main-only with isolated write permission and complete six-shard coverage', () => {
   const nightly = workflow('nightly');
   assert.deepEqual(Object.keys(nightly.on), ['schedule', 'workflow_dispatch']);
   const { tests, report } = nightly.jobs;
@@ -18,8 +18,8 @@ test('nightly is main-only with isolated write permission and complete Linux sha
   for (const script of ['test:unit', 'test:e2e', 'test:fn-priv', 'cf:build', 'test:worker']) {
     assert.ok(all.some(cmd => cmd.includes(script)), script);
   }
-  const shards = workflow('ci-shadow-linux').jobs.check.strategy.matrix.shard;
-  assert.deepEqual(all.filter(c => c.includes('--shard')).map(c => c[3]), shards.map(i => i + '/6'));
+  // Nightly has its own six-shard schedule, independent of the PR matrix.
+  assert.deepEqual(all.filter(c => c.includes('--shard')).map(c => c[3]), [1, 2, 3, 4, 5, 6].map(i => i + '/6'));
   assert.equal(perf.length, 10);
   for (const file of perf) assert.ok(existsSync(file), file);
 });
