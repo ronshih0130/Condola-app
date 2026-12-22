@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
+import { withClient } from "./db";
 import { LOCKOUT_LIMIT, LOCKOUT_MS } from "./lockout";
 
 /**
@@ -33,6 +34,10 @@ export async function reserveSecondStep(db: Db, userId: string, step: SecondStep
   );
   return reserved.rows.length === 1;
 }
+
+/** For a check inside a transaction that may roll back: the attempt is counted on its own connection first. */
+export const reserveSecondStepApart = (userId: string, step: SecondStep) =>
+  withClient(client => reserveSecondStep(client, userId, step));
 
 /** Give back a reservation whose code was never read. */
 export async function releaseSecondStep(db: Db, userId: string, step: SecondStep) {

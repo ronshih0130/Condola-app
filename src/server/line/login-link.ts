@@ -19,6 +19,7 @@ import { appendConsentOn, buildStoredConsent, consentCoversCurrent, writeConsent
 import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
+import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
 import type { SecretResolver } from "./webhook";
@@ -281,7 +282,11 @@ export async function credentialsOn(c: Client, userId: string, input: AuthInput,
  const required = (await c.query(`SELECT EXISTS(SELECT 1 FROM org_members m JOIN organizations o ON o.id=m.org_id
   WHERE m.user_id=$1 AND m.status='active' AND o.settings->>'require_2fa'='true') AS yes`, [userId])).rows[0].yes;
  if (mfa?.enabled || required) {
-  if (!mfa?.enabled || !mfa.totp_secret || !verifyTotp(mfa.totp_secret, input.secondFactor ?? "")) rejectLine(401, "reauth_required");
+  if (!mfa?.enabled || !mfa.totp_secret || !input.secondFactor) rejectLine(401, "reauth_required");
+  // One count per person with the web sign-in. While they wait, no code is read.
+  if (!await reserveSecondStepApart(userId, "2fa")) rejectLine(429, "rate_limited");
+  if (!verifyTotp(mfa.totp_secret, input.secondFactor)) rejectLine(401, "reauth_required");
+  await clearSecondStep(c, userId, "2fa");
  }
  return { ...account, mfaVerified: Boolean(mfa?.enabled || required) };
 }

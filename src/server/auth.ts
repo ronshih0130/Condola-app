@@ -1870,7 +1870,8 @@ export async function confirmMfa(session: Session, handle: string, code: string)
     [session.userId, challenge.totp_secret, codes.map((item) => sha256(item))],
   );
   await query(`DELETE FROM auth_challenges WHERE id = $1`, [challengeId]);
-  await withClient(client => clearSecondStep(client, session.userId, "enroll"));
+  // The step is on and the codes must reach the person, so a failed clean-up is not an error here.
+  await withClient(client => clearSecondStep(client, session.userId, "enroll")).catch(() => {});
   await writeAudit(session.orgId, session.userId, "mfa_enabled", {});
   return codes;
 }
