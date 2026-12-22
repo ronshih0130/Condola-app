@@ -1,0 +1,188 @@
+// OWN-37-AC4 / TEN-60-AC8: an invitation that carries a pending signing says so, and joining lands on step 1.
+// Synthetic rows in a disposable clone. No mail, LINE or storage call leaves this process.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { PDFDocument } from "pdf-lib";
+import { acceptInvite, completeSecondFactor, describeInviteForPage, upsertInvitedUser } from "../auth";
+import { fixture, line, meta, password, setup, staff, v3, type Fixture } from "../b005-s2b-test-fixture";
+import { buildStoredConsent } from "../consent";
+import { query, svc, withClient } from "../db";
+import { ORG_ID } from "../ids";
+import { describeInviteIdentity } from "../invite-identity";
+import { readPortalTokenForSigning } from "../portal-invite";
+import * as signingInvite from "../signing-invite";
+import { insertTestAuthSession } from "../test-auth-session";
+import { cloneTestDatabase } from "../test-database-clone";
+import { disposableDbUrl } from "../test-disposable-db";
+import { randomBase32, totpCode } from "../totp";
+import type { Session } from "../types";
+import { sendSigning3 } from "./send3";
+import { signerLeaseUI3 } from "./signer-ui";
+import { EsignFlowV3 } from "./v3";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const savedEsign = process.env.ESIGN_ENABLED;
+const origin = "http://127.0.0.1:43123", enabled = () => true;
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, restore: () => Promise<void>;
+const flow = new EsignFlowV3({ enabled, secret: randomUUID(),
+  font: () => readFile(new URL("../../../public/fonts/DroidSansFallback-subset.ttf", import.meta.url)) });
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  restore = await setup();
+  process.env.ESIGN_ENABLED = "true";
+  staff.consent = buildStoredConsent("reconsent");
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true}'::jsonb,
+    settings=coalesce(settings,'{}') || '{"collect_id":false,"require_id_before_sign":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+});
+test.after(async () => {
+  await restore?.(); await clone?.cleanup();
+  if (savedEsign === undefined) delete process.env.ESIGN_ENABLED; else process.env.ESIGN_ENABLED = savedEsign;
+});
+
+type Party = Fixture & { property: string; name: string; caseId: string; versionId: string };
+/** A lease whose owner and tenant have not joined, sent for signing. Each gets an invitation bound to it. */
+async function signing(): Promise<{ owner: Party; tenant: Party }> {
+  const property = randomUUID(), unit = randomUUID(), lease = randomUUID(), name = `物件${property.slice(0, 6)}`;
+  await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')", [property, ORG_ID, name]);
+  await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'2 樓')", [unit, ORG_ID, property]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
+    VALUES($1,$2,$3,$4,$4,current_date,current_date+365,'TWD',1234500,0)`, [lease, ORG_ID, property, unit]);
+  const contact = async (kind: "owner" | "tenant") => (await query<{ id: string }>(`INSERT INTO contacts(org_id,display_name,email,is_owner,is_tenant)
+    VALUES($1,$2,$3,$4,$5) RETURNING id::text`, [ORG_ID, kind === "owner" ? "屋主甲" : "租客乙", `${randomUUID()}@example.invalid`, kind === "owner", kind === "tenant"])).rows[0].id;
+  const ids = { owner: await contact("owner"), tenant: await contact("tenant") };
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, ids.tenant]);
+  await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2026-01-01')", [ORG_ID, property, ids.owner]);
+  const pdf = await PDFDocument.create(); pdf.addPage();
+  const sent = await sendSigning3(staff, { leaseId: lease, pair: "owner_tenant", pdf: new Uint8Array(await pdf.save()), foreign: [],
+    signBy: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10) }, origin, { flow, enabled });
+  const party = async (kind: "owner" | "tenant"): Promise<Party> => {
+    const row = (await query<{ id: string; email: string }>("SELECT id::text,email::text FROM invitations WHERE contact_id=$1 AND status='pending'", [ids[kind]])).rows[0];
+    const token = await svc(null, c => readPortalTokenForSigning(c, ORG_ID, row.id));
+    assert.ok(token);
+    return { token, id: row.id, contact: ids[kind], lease, email: row.email, kind, property, name, caseId: sent.caseId, versionId: sent.versionId };
+  };
+  return { owner: await party("owner"), tenant: await party("tenant") };
+}
+const read = (f: Fixture) => signingInvite.describeInviteSigning(f.token, f.kind);
+/** Only the clock or state moves: the triggers that also withdraw the invitation stay out of the way. */
+async function withoutTriggers(sql: string, params: unknown[]) {
+  const table = /^UPDATE (esign_versions|invitations) /.exec(sql)![1];
+  await withClient(async c => {
+    await c.query("BEGIN");
+    try {
+      await c.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`); await c.query(sql, params);
+      await c.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`); await c.query("COMMIT");
+    }
+    catch (error) { await c.query("ROLLBACK"); throw error; }
+  });
+}
+const home = { owner: "/o/statements", tenant: "/t" };
+const step1 = (f: Fixture) => f.kind === "owner" ? `/o/leases/${f.lease}/esign` : "/t/lease";
+async function joined(f: Fixture): Promise<Session> {
+  const user = (await query<{ id: string; email: string }>("SELECT u.id::text,u.email::text FROM contacts c JOIN auth.users u ON u.id=c.user_id WHERE c.id=$1", [f.contact])).rows[0];
+  return { userId: user.id, email: user.email, sessionId: await withClient(c => insertTestAuthSession(c, user.id)), orgId: ORG_ID, liveOrgId: ORG_ID,
+    environment: "live", name: "", locale: "zh-TW", calendar: "gregorian", leaseId: null, kind: f.kind, role: null, consent: buildStoredConsent("portal") };
+}
+const atStepOne = async (f: Party) => {
+  const view = await signerLeaseUI3(await joined(f), f.lease);
+  assert.deepEqual([view?.versionId, view?.status], [f.versionId, "pending_consent"], `${f.kind}: the landing page shows step 1`);
+};
+
+test("OWN-37-AC4 the invitation of an open signing gives the property and the deadline, and nothing else about the lease", async () => {
+  const s = await signing();
+  for (const f of [s.owner, s.tenant]) {
+    const found = await read(f);
+    const signBy = (await query<{ at: Date }>("SELECT sign_by AS at FROM esign_versions WHERE id=$1", [f.versionId])).rows[0].at.toISOString();
+    assert.deepEqual(found, { property: f.name, signBy, timezone: "Asia/Taipei" });
+    assert.equal(await signingInvite.describeInviteSigning(f.token, f.kind === "owner" ? "tenant" : "owner"), null, "the other kind reads nothing");
+  }
+  // The identity reader itself still gives an owner no property.
+  assert.deepEqual(await describeInviteIdentity(s.owner.token, "owner", meta), { role: "owner", places: [] });
+});
+
+for (const kind of ["owner", "tenant"] as const) {
+  test(`OWN-37-AC4 / TEN-60-AC8 ${kind}: joining by Email lands on step 1`, async () => {
+    const f = (await signing())[kind], out = await v3(f);
+    assert.ok(out.kind === "session"); assert.equal(out.destination, step1(f));
+    await atStepOne(f);
+  });
+
+  test(`OWN-37-AC4 / TEN-60-AC8 ${kind}: joining by LINE lands on step 1`, async () => {
+    const f = (await signing())[kind], entry = await line(f);
+    assert.equal(await entry.run(), 200);
+    assert.equal(entry.landed(), `/consent/portal?next=${encodeURIComponent(step1(f))}&v=3`);
+    await atStepOne(f);
+  });
+
+  test(`OWN-37-AC4 ${kind}: a second sign-in step keeps the landing; it is worked out again from the accepted invitation`, async () => {
+    for (const voidedMeanwhile of [false, true]) {
+      const f = (await signing())[kind], secret = randomBase32();
+      const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user);
+      await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
+      const first = await acceptInvite(f.token, "", password, password, meta, "", "", true);
+      assert.ok("step" in first && typeof first.challengeId === "string"); assert.equal("destination" in first && first.destination, step1(f));
+      if (voidedMeanwhile) await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
+      const done = await completeSecondFactor(first.challengeId, totpCode(secret), meta);
+      assert.ok(done.ok); assert.equal(done.inviteDestination, voidedMeanwhile ? home[kind] : step1(f));
+    }
+  });
+
+  test(`OWN-37-AC4 ${kind}: a voided signing shows nothing, and its link no longer joins`, async () => {
+    const f = (await signing())[kind];
+    await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
+    assert.equal(await read(f), null);
+    assert.deepEqual((await describeInviteForPage(f.token, meta)).view, { state: "revoked", kind });
+    // Also when only the signing changed and the invitation is still open.
+    const g = (await signing())[kind];
+    await withoutTriggers("UPDATE esign_versions SET status='voided' WHERE id=$1", [g.versionId]);
+    assert.equal(await read(g), null);
+  });
+
+  test(`OWN-37-AC4 ${kind}: a halted signing or a past deadline shows nothing`, async () => {
+    const halted = (await signing())[kind], late = (await signing())[kind], lapsed = (await signing())[kind];
+    await withoutTriggers(`UPDATE esign_versions SET state=state || '{"halted":"identity_failed"}'::jsonb WHERE id=$1`, [halted.versionId]);
+    await withoutTriggers("UPDATE esign_versions SET sign_by=clock_timestamp()-interval '1 second' WHERE id=$1", [late.versionId]);
+    await withoutTriggers("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [lapsed.id]);
+    for (const f of [halted, late, lapsed]) assert.equal(await read(f), null);
+    assert.equal((await describeInviteForPage(lapsed.token, meta)).view.state, "expired");
+  });
+
+  test(`OWN-37-AC4 ${kind}: an ordinary invitation is unchanged`, async () => {
+    const f = await fixture(kind);
+    assert.equal(await read(f), null);
+    if (kind === "owner") assert.deepEqual(await describeInviteIdentity(f.token, "owner", meta), { role: "owner", places: [] }, "role only");
+    const out = await v3(f);
+    assert.ok(out.kind === "session"); assert.equal(out.destination, home[kind]);
+    const g = await fixture(kind), entry = await line(g);
+    assert.equal(await entry.run(), 200);
+    assert.equal(entry.landed(), `/consent/portal?next=${encodeURIComponent(home[kind])}&v=3`);
+  });
+}
+
+test("OWN-37-AC4 another owner's link shows nothing of this property", async () => {
+  const s = await signing(), other = await signing(), ordinary = await fixture("owner");
+  assert.equal((await read(other.owner))?.property, other.owner.name);
+  assert.equal(await read(ordinary), null);
+  // A link that points at this signing without being one of its parties, and an owner who no longer has the property.
+  await withoutTriggers("UPDATE invitations SET signing_version_id=$2 WHERE id=$1", [ordinary.id, s.owner.versionId]);
+  assert.equal(await read(ordinary), null, "not a party of the signing");
+  await query("UPDATE property_owners SET effective_to=current_date-1 WHERE owner_contact_id=$1", [s.owner.contact]);
+  assert.equal(await read(s.owner), null, "no longer the owner");
+  const out = await v3(ordinary);
+  assert.ok(out.kind === "session"); assert.equal(out.destination, home.owner);
+});
+
+test("OWN-37-AC4 with e-signing or Brand 3.0 off, nothing is shown and the landing is the usual one", async () => {
+  for (const flag of ["esign", "brand_v3"]) {
+    const { owner: f } = await signing();
+    await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,false) WHERE id=$1", [ORG_ID, flag]);
+    try {
+      assert.equal(await read(f), null, flag);
+      const done = await acceptInvite(f.token, "", password, password, meta, "", "", true);
+      assert.ok(done.ok); assert.equal("destination" in done && done.destination, home.owner, flag);
+    } finally { await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, flag]); }
+  }
+});

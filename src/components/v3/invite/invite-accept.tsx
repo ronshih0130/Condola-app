@@ -67,10 +67,12 @@ export type InviteAcceptMode = "create" | "signin";
  *   actionAcceptInviteV3. Labels, hints and errors are today's approved portal-accept keys.
  * The token is rendered only in the form's hidden input and handed to the LINE helper in a POST body.
  */
-export function InviteAcceptV3({ locale, token, action, lead, identity, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false }: {
+export function InviteAcceptV3({ locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false }: {
   lineReturn?: string; lineIncomplete?: boolean; lineAgain?: boolean;
   locale: Locale; token: string; action: (formData: FormData) => unknown | Promise<unknown>;
   lead: string; identity: string | null;
+  /** OWN-37-AC4: the invitation also asks for a signature. */
+  signing?: { label: string; deadline: string; next: string } | null;
   line: { orgId: string; persona: "tenant" | "owner"; handoff?: boolean } | null;
   email: string; collectEmail: boolean; initialMode: InviteAcceptMode | null; error: string;
 }) {
@@ -88,6 +90,8 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, line, em
   const head = <>
     <h2 className="inv-v3-lead" data-testid="invite-v3-lead">{lead}</h2>
     {identity ? <p className="inv-v3-kv" data-testid="invite-v3-identity"><span>{copy.identity}</span><b>{identity}</b></p> : null}
+    {signing ? <><p className="inv-v3-kv" data-testid="invite-v3-sign-by"><span>{signing.label}</span><b>{signing.deadline}</b></p>
+      <p data-testid="invite-v3-sign-next">{signing.next}</p></> : null}
   </>;
   if (!mode) {
     return <div className="inv-v3-stack">

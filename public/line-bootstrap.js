@@ -289,7 +289,7 @@ async function runLinePortal(config, sdk) {
     function next(path) {
       if (config.unified) { if (lineLandingAllowed(config.persona, path)) location.assign(path); else showError(); return; }
       // The server picks the landing route; guard navigation even against a malformed response.
-      if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || handoffReturnPath(config.persona, path)) location.assign(path);
+      if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || signingLanding(config.persona, path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
     }
     async function verifyPassword(form) {
@@ -540,10 +540,18 @@ async function runLinePortal(config, sdk) {
   }
 }
 
+/** OWN-37-AC4 / TEN-60-AC8: a join that came with a pending signing lands on that signing, with or without the consent page. */
+function signingLanding(persona, value) {
+ const own = path => persona === "tenant" ? path === "/t/lease" : persona === "owner" && new RegExp(`^/o/leases/${uuid}/esign$`).test(path);
+ if (typeof value !== "string") return false;
+ if (own(value)) return true;
+ const inner = /^\/consent\/portal\?next=([^&]+)(?:&v=3)?$/.exec(value)?.[1];
+ try { return !!inner && own(decodeURIComponent(inner)); } catch { return false; }
+}
 /** No cross-portal landing, even if a malformed server response reaches the adapter. */
 function lineLandingAllowed(persona, value) {
  const landings = persona === "tenant" ? ["/t", "/t/liff"] : persona === "owner" ? ["/o/statements", "/o/liff"] : persona === "vendor" ? ["/vendor-account", "/v/liff", "/v/liff/job"] : [];
- if (value === "/login" || landings.includes(value) || handoffReturnPath(persona, value)) return true;
+ if (value === "/login" || landings.includes(value) || signingLanding(persona, value) || handoffReturnPath(persona, value)) return true;
  const prefix = persona === "vendor" ? "/consent?next=" : "/consent/portal?next=";
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
 }
