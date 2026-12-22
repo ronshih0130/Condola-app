@@ -65,6 +65,7 @@ export const ERRORS: Record<string, string> = {
   "errors.phone": "i_phone",
   "errors.meter": "i_meter",
   "errors.utilityMethod": "i_utility_method_skip",
+  "errors.leaseEndUnknown": "i_lease_end_unknown",
   // B-109b posting blocks (a config spanning units / a whole unit; missing or estimated readings; an archived or
   // missing selected room; 平均分攤 under a revision). No approved
   // sentence yet: the generic text until P52 copy exists; the key itself is the status.

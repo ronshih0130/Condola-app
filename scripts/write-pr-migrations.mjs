@@ -34,6 +34,10 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
+  "supabase/migrations/20261231234980_electricity_stays.sql": {
+    addOnly: false,
+    reason: "Electricity after a lease's end date (CoS 12/22): one new STABLE SECURITY DEFINER reader app.electricity_stays, bound to the caller through app.has_role; EXECUTE for authenticated/service_role only. It writes nothing and changes no existing object.",
+  },
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": {
     addOnly: false,
     reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, indexes unit history, adds private triggers and updates the full-bill writer, both planners and their digest helper.",
