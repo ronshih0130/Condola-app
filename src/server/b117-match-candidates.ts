@@ -106,13 +106,14 @@ export const B117_UI_EDITS: ReadonlyArray<readonly [string, string]> = [[
 export const withB117UiEdits = once("ui.tsx", B117_UI_EDITS);
 // Spec-Change: STMT-V1b / screens.md R1-STMT-ONE. Keep the full-file
 // parity test. Both sides of each statement-only replacement are pinned.
+// Spec-Change: MGT-197 — the roster names the fee rule in force on the month's last day (feeRuleInForceSql), like the report itself.
 // R3 / D8: only the roster and detail/property blocks gain per-row refusal.
 function withStatementVersionEdits(text: string) {
   const current = readFileSync("src/server/queries.ts", "utf8");
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   for (const [start, end, before, after] of [
-    ["import { ownerPropertyScope", "import { effectiveReadOptions", "61f3b1630ddb8229fd5368be80ded85ebdf046927d1237e65d8c4d5ea302cde5", "ccc07c03fb39fbbb7724c599b076adaf4619919ac52edcb7c887f75aecd26b1e"],
-    ["export async function listStatements", "export async function rentRoll", "7b2c0204bebc4fd78dcb55a145b6ec3f5bbfb2d6a863ce1f61c3994fa363246b", "24a2bbec583f20157c92d1d46970cb98371c0a9fb847cd2c81d00835595feb0f"],
+    ["import { ownerPropertyScope", "import { effectiveReadOptions", "61f3b1630ddb8229fd5368be80ded85ebdf046927d1237e65d8c4d5ea302cde5", "d522d43b53f97152997c48e74e4196a8c62de8c84f1a852253e7560618d77208"],
+    ["export async function listStatements", "export async function rentRoll", "7b2c0204bebc4fd78dcb55a145b6ec3f5bbfb2d6a863ce1f61c3994fa363246b", "eea9930dfa32230e915f0bd2db02db28170d757529f16099ec24a4f7f643ba9d"],
     ["export async function statementDetail", "export async function listTicketProperties", "58af93c30a099a5522f12f88c594e6a71fa2c65dc83e498cb36c7d89c6034653", "e64321b28c1356c6c21d02a3bd4efa8b1540ef8a9be2d7ad6275414d14f26097"],
     ["export async function statementPdfSource", "export async function counts", "5c7ea7c2f4ddc9b31994f94e3d62a771bbac43c2d8280c7f14856a3b210b5fc5", "38e95ce4ca6b2f8ed75129f867e48e458e32986cc32e38c51ad1f622e03341bc"],
   ]) {

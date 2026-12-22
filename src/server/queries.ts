@@ -1,6 +1,6 @@
-import { feeRuleInForceSql } from "./owner-fee-rules";
 import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
+import { feeRuleInForceSql } from "./owner-fee-rules";
 import { resolveStatements } from "./statement-current";
 import { ownerRentAttribution } from "./owner-rent-payments";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
