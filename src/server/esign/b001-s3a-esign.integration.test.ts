@@ -21,6 +21,7 @@ import { EsignUnavailable } from "./access";
 import { EsignFlow } from "./flow";
 import { EsignRepo, type TransactionRunner } from "./repo";
 import { sendSigning3 } from "./send3";
+import { issuePortalInvite } from "../portal-invite";
 import { EsignFlowV3 } from "./v3";
 import { testMailCatalog } from "./mail-v3-fixture";
 
@@ -563,6 +564,14 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   const invites = await query<{ contact_id: string; kind: string; lease_id: string | null }>(
     "SELECT contact_id::text, kind::text, lease_id::text FROM invitations WHERE contact_id = ANY($1::uuid[]) AND status='pending' ORDER BY kind", [[co, owner]]);
   assert.deepEqual(invites.rows.map((r) => [r.contact_id, r.kind, r.lease_id]), [[owner, "owner", null], [co, "tenant", lease]]);
+  // The owner's link asked for from the lease page is the same invitation. Someone who owns another property gets none.
+  const stranger = await mk("owner", null), ask = (contactId: string) => issuePortalInvite(session, { kind: "owner", contactId, pageId: contactId, signingLeaseId: lease }, "http://127.0.0.1:43123");
+  assert.equal((await ask(owner)).activated, false);
+  await assert.rejects(ask(stranger), { key: "errors.portalMismatch" });
+  await query("UPDATE property_owners SET effective_to=current_date-1 WHERE owner_contact_id=$1", [owner]);
+  await assert.rejects(ask(owner), { key: "errors.portalMismatch" }, "nor does someone whose time as owner has ended");
+  await query("UPDATE property_owners SET effective_to=NULL WHERE owner_contact_id=$1", [owner]);
+  assert.equal((await query("SELECT 1 FROM invitations WHERE contact_id=$1", [stranger])).rowCount, 0);
   const pending = (await query<{ state: { pendingSigners: { contactId: string; role: string }[] } }>("SELECT state FROM esign_versions WHERE id=$1", [sent.versionId])).rows[0].state.pendingSigners;
   assert.deepEqual(pending.map((p) => [p.contactId, p.role]).sort(), [[co, "tenant"], [owner, "owner"]].sort());
   // A second attempt reuses both invitations (and is then refused because the signing is open).
