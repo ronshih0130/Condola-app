@@ -14,12 +14,14 @@ import { describeInviteIdentity } from "../invite-identity";
 import { readPortalTokenForSigning } from "../portal-invite";
 import { tenantLeases } from "../queries";
 import * as signingInvite from "../signing-invite";
+import { signingInviteElsewhere } from "../invite-card";
 import { signingMailLease } from "../signing-mail";
 import { insertTestAuthSession } from "../test-auth-session";
 import { cloneTestDatabase } from "../test-database-clone";
 import { disposableDbUrl } from "../test-disposable-db";
 import { randomBase32, totpCode } from "../totp";
 import type { Session } from "../types";
+import { signingFailure } from "./failure-v3";
 import { sendSigning3 } from "./send3";
 import { signerLeaseUI3, signerVoidedUI3 } from "./signer-ui";
 import { EsignFlowV3 } from "./v3";
@@ -45,8 +47,7 @@ test.after(async () => {
 });
 
 type Party = Fixture & { property: string; name: string; caseId: string; versionId: string };
-/** A lease whose owner and tenant have not joined, sent for signing. Each gets an invitation bound to it. */
-async function signing(): Promise<{ owner: Party; tenant: Party }> {
+async function unsent(tenant?: string) {
   const property = randomUUID(), unit = randomUUID(), lease = randomUUID(), name = `物件${property.slice(0, 6)}`;
   await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')", [property, ORG_ID, name]);
   await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'2 樓')", [unit, ORG_ID, property]);
@@ -54,12 +55,20 @@ async function signing(): Promise<{ owner: Party; tenant: Party }> {
     VALUES($1,$2,$3,$4,$4,current_date,current_date+365,'TWD',1234500,0)`, [lease, ORG_ID, property, unit]);
   const contact = async (kind: "owner" | "tenant") => (await query<{ id: string }>(`INSERT INTO contacts(org_id,display_name,email,is_owner,is_tenant)
     VALUES($1,$2,$3,$4,$5) RETURNING id::text`, [ORG_ID, kind === "owner" ? "屋主甲" : "租客乙", `${randomUUID()}@example.invalid`, kind === "owner", kind === "tenant"])).rows[0].id;
-  const ids = { owner: await contact("owner"), tenant: await contact("tenant") };
+  const ids = { owner: await contact("owner"), tenant: tenant ?? await contact("tenant") };
   await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, ids.tenant]);
   await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2026-01-01')", [ORG_ID, property, ids.owner]);
+  return { property, name, lease, ids };
+}
+async function terms(leaseId: string) {
   const pdf = await PDFDocument.create(); pdf.addPage();
-  const sent = await sendSigning3(staff, { leaseId: lease, pair: "owner_tenant", pdf: new Uint8Array(await pdf.save()), foreign: [],
-    signBy: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10) }, origin, { flow, enabled });
+  return { leaseId, pair: "owner_tenant" as const, pdf: new Uint8Array(await pdf.save()), foreign: [],
+    signBy: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10) };
+}
+/** A lease whose owner and tenant have not joined, sent for signing. Each gets an invitation bound to it. */
+async function signing(): Promise<{ owner: Party; tenant: Party }> {
+  const { property, name, lease, ids } = await unsent();
+  const sent = await sendSigning3(staff, await terms(lease), origin, { flow, enabled });
   const party = async (kind: "owner" | "tenant"): Promise<Party> => {
     const row = (await query<{ id: string; email: string }>("SELECT id::text,email::text FROM invitations WHERE contact_id=$1 AND status='pending'", [ids[kind]])).rows[0];
     const token = await svc(null, c => readPortalTokenForSigning(c, ORG_ID, row.id));
@@ -215,4 +224,32 @@ test("TEN-63-AC3 / TEN-60-AC14 the mail of a voided signing still opens that lea
   assert.equal(await signingMailLease(reader, f), f.lease);
   const view = await signerVoidedUI3(reader, f.lease, { enabled, brand: async () => true, available: async () => true, flow, link: async () => `${f.caseId}/${f.versionId}` });
   assert.equal(view?.versionStatus, "voided");
+});
+
+test("MGT-160-AC9 / MGT-158-AC24 a signer with an open invitation for another lease: staff learn which one, nobody else does", async () => {
+  const held = (await signing()).tenant, next = await unsent(held.contact);
+  const invitations = async () => (await query("SELECT id::text,status::text,signing_version_id::text FROM invitations WHERE contact_id=ANY($1::uuid[]) ORDER BY id", [[held.contact, next.ids.owner]])).rows;
+  const before = await invitations(), data = await terms(next.lease);
+  await assert.rejects(sendSigning3(staff, data, origin, { flow, enabled }), error => signingFailure(error).reason === "invitation");
+  assert.equal((await query("SELECT 1 FROM esign_cases WHERE lease_id=$1", [next.lease])).rowCount, 0);
+  assert.ok((await invitations()).some(row => row.id === held.id && row.status === "pending"), "the other invitation stays open");
+  assert.equal(before.length, 1);
+  const found = { name: "租客乙", role: "tenant", place: `${held.name} 2 樓`, href: `/m/leases/${held.lease}` };
+  assert.deepEqual(await signingInviteElsewhere(staff, next.lease, true), found);
+  assert.deepEqual(await signingInviteElsewhere(staff, next.lease, false), found);
+  // The lease that holds the invitation has nothing elsewhere, and roles without the right get nothing.
+  assert.equal(await signingInviteElsewhere(staff, held.lease, true), null);
+  for (const role of ["accountant", "maintenance"] as const) assert.equal(await signingInviteElsewhere({ ...staff, role }, next.lease, true), null);
+  assert.equal(await signingInviteElsewhere({ ...staff, kind: "tenant", role: null }, next.lease, true), null);
+});
+
+test("MGT-160-AC9 another company's open invitation for the same person is never looked up or named", async () => {
+  const theirs = (await signing()).tenant;
+  const org = (await query<{ id: string }>("SELECT id::text FROM organizations WHERE id<>$1 AND environment='live' ORDER BY id LIMIT 1", [ORG_ID])).rows[0].id;
+  // The same person (same Email) is a tenant of this company with no invitation here; the other company has one open.
+  const mine = await unsent();
+  await query("UPDATE contacts SET email=$2 WHERE id=$1", [mine.ids.tenant, theirs.email]);
+  await withoutTriggers("UPDATE invitations SET org_id=$2 WHERE id=$1", [theirs.id, org]);
+  assert.equal(await signingInviteElsewhere(staff, mine.lease, true), null);
+  assert.equal(await signingInviteElsewhere(staff, theirs.lease, true), null, "nor through this company's own contact");
 });

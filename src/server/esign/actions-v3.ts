@@ -9,6 +9,7 @@ import { brandV3ReadForOrg } from "../brand-v3";
 import { requireCurrentConsent } from "../consent-gate";
 import { getSession } from "../session";
 import { EsignUnavailable, esignAvailableFor, esignEnabled } from "./access";
+import { signingInviteElsewhere, type SigningInviteElsewhere } from "../invite-card";
 import { signingFailure, type SigningFailureReason } from "./failure-v3";
 import type { Stroke } from "./rules";
 import { MailDispatchError3 } from "./mail-v3";
@@ -32,7 +33,7 @@ function refresh(leaseId: string) {
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
 type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "sent" | "unknown" }
-  | { ok: false; error: string; cancelled?: boolean; emailOutcome?: "rejected" | "paused" | "unknown"; reason?: SigningFailureReason; retryAfterSeconds?: number };
+  | { ok: false; error: string; cancelled?: boolean; emailOutcome?: "rejected" | "paused" | "unknown"; reason?: SigningFailureReason; retryAfterSeconds?: number; elsewhere?: SigningInviteElsewhere };
 const failed = (error: unknown): Result => {
   if (error instanceof MailDispatchError3) {
     return { ok: false, error: 'errors.generic', emailOutcome: error.outcome, ...(error.recipient ? { reason: 'recipient' as const } : {}) };
@@ -48,18 +49,26 @@ const failed = (error: unknown): Result => {
 export async function actionEsignSend3(form: FormData): Promise<Result> {
   await requireCurrentConsent();
   const session = await admitted();
+  let leaseId = "", owners = false;
   try {
-    const leaseId = text(form, "leaseId");
+    leaseId = text(form, "leaseId");
     // Missing or malformed pins must fail the same comparison as stale ones.
     const pin = form.get("preparedTerms");
     const preparedTerms = typeof pin === "string" ? pin : "";
     const signing = await parseSigningForm(form);
+    owners = signing.pair === "owner_tenant";
     const h = await headers();
     const origin = (h.get("x-forwarded-proto") ?? "https") + "://" + (h.get("host") ?? "");
     const result = await sendSigning3(session, { leaseId, ...signing, preparedTerms }, origin);
     refresh(result.leaseId);
     return { ok: true, leaseId: result.leaseId };
-  } catch (error) { return failed(error); }
+  } catch (error) {
+    const refused = failed(error);
+    if (refused.ok || refused.reason !== "invitation") return refused;
+    // Name the invitation only when this person may read it; otherwise it is the general failure.
+    const elsewhere = await signingInviteElsewhere(session, leaseId, owners).catch(() => null);
+    return elsewhere ? { ...refused, elsewhere } : { ...refused, reason: "generic" };
+  }
 }
 
 /** TEN-60-AC2 steps, MGT-158-AC3 void and AC9 document check on a 3.0 signing. */
