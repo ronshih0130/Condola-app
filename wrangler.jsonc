@@ -33,10 +33,11 @@
         "region": "aws:ap-northeast-1"
       },
       // Staging Hyperdrive config (query caching disabled). Not a secret; origin details live only in Cloudflare.
+      // On since 2026-12-22. Its connection limit is 15, set in the Cloudflare dashboard; the database allows 60 in all.
       "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "574ba4a2c2ec4c8fa6a25e00535a79b0" }],
       "vars": {
         "CONDOLA_ENV": "staging",
-        "HYPERDRIVE_ENABLED": "false",
+        "HYPERDRIVE_ENABLED": "true",
         "BRAND_V2": "true",
         "CONDOLA_SITE_URL": "https://staging.condola.app",
         "DEMO_MODE": "false",
