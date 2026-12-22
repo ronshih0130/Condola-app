@@ -322,6 +322,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/tenant-signed-pdf-download-audit.integration.test.ts": "237dddd8c2693246d2134ef3be4b521197c94a7ae11e3650f2c3c28aff869ad6",
   "src/server/tenant-signed-pdf-route.integration.test.ts": "49740a6527fb02dbaaf9fa2e5ec0dde00164aac44fa168a586de599977e87d92",
   "src/server/tenant-signed-pdf.integration.test.ts": "88bbceae9a0cb5d7a6f199e90e00eab3df4f8ad3092f4e45eccd7de7ee68cc0c",
+  // PLT-34: one expected authenticated role statement in the fake-client trace.
+  "src/server/tx-wrapper.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/usage-events.test.ts": "562b01f324010ddd6624ca6826ca60d16eba39a3199c737d7b48cf973eaa9601",
   "src/server/usage-events.ts": "89c2cd2e8bd02316159f9d2197918297613195b3490ef890d341b57b33dc5849",
   "src/server/utility-migration.integration.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
