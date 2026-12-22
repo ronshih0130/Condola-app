@@ -558,7 +558,10 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/line/tenant-entry": { tenantLineEntryEnabled: read("line", true) },
-    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", false) },
+    "@/server/tenant-account": { tenantHomeLeases: async () => ({
+      leases: await read("leases", [lease])(),
+      accountAllowed: await read("account_gate", false)(),
+    }) },
     "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/queries": { tenantLeases: read("leases", [lease]), tenantLeaseMoney: read("lease_money", { lease: { rent: "1", deposit: "2", currency: "TWD", status: "active", place: "P 2F" }, dueMinor: 1, paidMinor: 0, currency: "TWD",
       rentLines: [{ amount: "1" }], depositLines: [], utilityLines: [], otherLines: [] }),

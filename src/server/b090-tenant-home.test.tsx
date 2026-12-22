@@ -409,7 +409,10 @@ function pageMocks(state: PageState, calls: unknown[] = []) {
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/brand-v3": { brandV3EnabledForOrg: read("brand_v3", state.v3) },
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: stub("tenant-home-v3") },
-    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", state.account ?? false) },
+    "@/server/tenant-account": { tenantHomeLeases: async (session: Session) => ({
+      leases: await read("leases", state.leases)(session),
+      accountAllowed: await read("account_gate", state.account ?? false)(session),
+    }) },
     "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/format": { moneyLabel: (m: unknown, c: string) => `${c}:${m}` },
     "@/server/id-docs": { loadLeaseIdCheck: read("id_check", { ready: state.idReady }) },
