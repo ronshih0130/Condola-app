@@ -17,6 +17,7 @@ import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
 import { ErrorBanner } from "../../../ui";
 import { RoleAvatar } from "../../role-avatar";
+import { MonthSwitch } from "../../month-switch";
 import { CompletionCheck } from "../../completion-check";
 import { WideStatus } from "../wide-status";
 import type { LeaseEndView } from "./lease-end";
@@ -156,11 +157,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       <RejectedToast param="proxyDone" testId="proxy-toast" message={ownStatusCopy(locale).proxyDone.replace("{屋主}", displaySampleName(proxyAudit.doneOwner))} />
     </>}
     <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money}</span>
-      <nav className="v3-money-month" aria-label={month}>
-        {month !== "0001-01" && <Link href={moneyHref(adjacentMoneyMonth(month, -1), monthTab)} aria-label={adjacentMoneyMonth(month, -1)}>‹</Link>}
-        <span>{text("month", { month: Number(month.slice(5)) })}</span>
-        {month !== "9999-12" && <Link href={moneyHref(adjacentMoneyMonth(month, 1), monthTab)} aria-label={adjacentMoneyMonth(month, 1)}>›</Link>}
-      </nav>
+      <MonthSwitch month={month} locale={locale}
+        previous={month !== "0001-01" && <Link href={moneyHref(adjacentMoneyMonth(month, -1), monthTab)} aria-label={adjacentMoneyMonth(month, -1)}>‹</Link>}
+        next={month !== "9999-12" && <Link href={moneyHref(adjacentMoneyMonth(month, 1), monthTab)} aria-label={adjacentMoneyMonth(month, 1)}>›</Link>} />
     </div>
     <ErrorBanner t={t} error={error} />
     {error && error !== "errors.firstBillCustodianMissing" && error !== "errors.firstBillDepositReversalRefused" && <Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link>}

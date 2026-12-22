@@ -1,14 +1,36 @@
+/* D2 / data-components §2. The shared v2 base still sets body to 14px and table.t to 13px. */
+html[data-brand="v2"][data-brand-v3] {
+  --fs-body:1rem; --fs-small:.875rem; --fs-caption:.75rem;
+  font-size:var(--fs-body);
+}
+html[data-brand="v2"][data-brand-v3] body,
+html[data-brand="v2"][data-brand-v3] table,
+html[data-brand="v2"][data-brand-v3] .btn { font-size:var(--fs-body); }
+html[data-brand="v2"][data-brand-v3] th,
+html[data-brand="v2"][data-brand-v3] label,
+html[data-brand="v2"][data-brand-v3] dt,
+html[data-brand="v2"][data-brand-v3] small,
+html[data-brand="v2"][data-brand-v3] .small,
+html[data-brand="v2"][data-brand-v3] .chip,
+html[data-brand="v2"][data-brand-v3] .pill { font-size:var(--fs-small); }
+html[data-brand="v2"][data-brand-v3] .tiny,
+html[data-brand="v2"][data-brand-v3] .caption { font-size:var(--fs-caption); }
+@media (max-width: 63.999em) {
+  /* Keep the iOS zoom floor even inside a small label with a page-level font:inherit. */
+  html[data-brand="v2"][data-brand-v3] input,
+  html[data-brand="v2"][data-brand-v3] select,
+  html[data-brand="v2"][data-brand-v3] textarea { font-size:max(16px, var(--fs-body)) !important; }
+}
 
 /* Shared PLT-58 type and spacing scale (approved v2 scale, v3 scope). */
 html[data-brand="v2"][data-brand-v3] .v3-wide-only,
 html[data-brand="v2"][data-brand-v3] .v3-wide-status {
   --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-6:24px; --sp-8:32px; --sp-10:40px; --lh-zh:1.6;
-  --fs-body:1rem; --fs-small:.875rem; --fw-regular:400; --fw-medium:500; --fw-bold:700; --tap-min:44px;
+  --fw-regular:400; --fw-medium:500; --fw-bold:700; --tap-min:44px;
 }
 /* Brand 3.0 basic components (hub 07-brand/brand-3.0-1113/components-basic-spec.md §1, PROPOSED): the full approved
    v2 type and spacing scale (07-brand/brand-v2/tokens.css, data-components §2/§3) on every component root (.v3k).
-   Scoped to .v3k so that no existing page resolves a token it does not resolve today; it moves to the v3 root when
-   the screens migrate onto the components. */
+   The kit also carries its own scale for isolated previews. */
 html[data-brand="v2"][data-brand-v3] .v3k {
   --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px; --sp-8:32px; --sp-10:40px;
   --fs-display:clamp(2rem, 1.75rem + 1vw, 2.5rem); --fs-h1:clamp(1.375rem, 1.2rem + .5vw, 1.625rem); --fs-h2:clamp(1.0625rem, 1rem + .25vw, 1.25rem);

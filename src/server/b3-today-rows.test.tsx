@@ -1,7 +1,8 @@
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import { basename } from "node:path";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -46,6 +47,7 @@ const avatar = compile(source("src/components/v3/role-avatar.tsx"), { "../../i18
 const emptyState = compile(source("src/components/empty-state.tsx"), { "next/link": link, "@/i18n": i18n, "./empty-illustration": { EmptyIllustration: () => null } });
 const onboarding = compile(source("src/components/onboarding-progress.tsx"), { "@/i18n": i18n, "./empty-state": emptyState });
 const today = compile(source("src/components/v3/m/today/today.tsx"), {
+  "./row-link": requireHere("../components/v3/m/today/row-link"),
   "next/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
@@ -98,6 +100,44 @@ const kinds = {
 };
 const turnTexts = (html: string, group: "mine" | "others") =>
   [...(html.split(`data-testid="today-${group}"`)[1] ?? "").split("</section>")[0].matchAll(/<span class="v3-today-turn">.*?<\/span><span>(.*?)<\/span>/g)].map(m => m[1]);
+
+test("T-ROWS-2: the link follows Next pending, blocks repeat activation and resets without changing content", () => {
+  assert.match(source("src/components/v3/m/today/today.tsx"), /<TodayRowLink href=\{todayRowHref/);
+  let pending = false, busy = false;
+  let activate!: React.MouseEventHandler<HTMLAnchorElement>;
+  const { TodayRowLink } = compile(source("src/components/v3/m/today/row-link.tsx"), {
+    "next/link": { __esModule: true, useLinkStatus: () => ({ pending }),
+      default: ({ onClick, ...props }: React.ComponentProps<"a">) => { activate = onClick!; return <a {...props} />; } },
+    react: { ...React, useState: () => [busy, (value: boolean) => { busy = value; }], useLayoutEffect: (effect: () => void) => effect() },
+  }) as { TodayRowLink: React.ComponentType<{ href: string; children: React.ReactNode }> };
+  const row = () => renderToStaticMarkup(<TodayRowLink href="/m/tickets/a">A</TodayRowLink>);
+  const idle = row();
+  assert.match(idle, /^<a [^>]*class="v3-today-row"[^>]*>A<\/a>$/);
+  for (pending of [true, false]) {
+    row(); // flush the status child's layout effect, then render the link with its new state
+    const html = row();
+    assert.equal(html.includes('aria-busy="true"'), pending);
+    assert.equal(html.replace(' aria-busy="true"', ""), idle);
+    let blocked = false;
+    activate({ preventDefault: () => { blocked = true; } } as React.MouseEvent<HTMLAnchorElement>);
+    assert.equal(blocked, pending);
+  }
+  assert.match(source("public/brand/v3/today.css"), /\.v3-today-row\[aria-busy="true"\] *\{[^}]*opacity: \.55/);
+});
+
+test("MGT-116-AC7 / G-LOAD: no route loading boundary; only v3 staff get the in-page fallback", () => {
+  assert.deepEqual(readdirSync("src/app", { recursive: true, encoding: "utf8" }).filter(file => basename(file) === "loading.tsx"), []);
+  const page = source("src/app/m/tickets/[id]/page.tsx");
+  // v2 and non-staff render the original body directly; only Brand 3.0 staff stream it behind the kit skeleton.
+  assert.match(page, /export default async function TicketDetailPage\(props: Parameters<typeof TicketDetailBody>\[0\]\) \{\s*await requireCurrentConsent\(undefined, "page"\);\s*const session = await getSession\(\);\s*if \(session\.kind !== "staff" \|\| !\(await brandV3EnabledForOrg\(session\.orgId\)\)\) return TicketDetailBody\(props\);\s*return <Suspense fallback=\{<TicketSkeleton \/>\}><TicketDetailBody \{\.\.\.props\} \/><\/Suspense>;\s*\}/);
+  assert.equal((page.match(/<Suspense\b/g) ?? []).length, 1, "one boundary, v3 staff branch only");
+  assert.match(page, /^async function TicketDetailBody\(\{$/m, "the original page body, renamed");
+  assert.match(page, /function TicketSkeleton\(\) \{\s*return <PageSkeleton>\s*<Skeleton delay=\{false\} kind="line" width=\{60\} \/>\s*<Skeleton delay=\{false\} kind="block" height=\{80\} \/>\s*<Skeleton delay=\{false\} kind="rows" rows=\{3\} columns=\{2\} \/>\s*<\/PageSkeleton>;\s*\}/);
+  assert.match(source("src/components/v3/kit/skeleton.tsx"), /<KitRegion className="v3k-skel-delay"><Card as="div">\{children\}<\/Card><\/KitRegion>/);
+  const rule = source("public/brand/v3/components.css").split(".v3k-skel-delay {")[1]?.split("}")[0];
+  assert.match(rule, /visibility: hidden;/);
+  assert.match(rule, /animation: [\w-]+ 0s linear (?:\.3s|300ms) forwards;/);
+});
 
 test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per row, whole-row links, no buttons", () => {
   const mineRepairs = [repair("manager", "in_progress", { place: "松仁匯 7F", title: "冷氣不冷", rule: "R8-blocked", why: "link", since: "2026-11-01T00:00:00Z" }),

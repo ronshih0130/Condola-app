@@ -1,4 +1,6 @@
 import React from "react";
+import { preinit } from "react-dom";
+import { Card, KitRegion } from "./card";
 
 /** §7 Skeleton, one component with three uses: a text line (width %), a block (height), table rows (row count).
  * --c-surface-2, laid out as the final content so nothing jumps; static (no shimmer, no animation); no number, date
@@ -29,4 +31,12 @@ export function Skeleton(props: SkeletonProps) {
 
 export function SkeletonRegion({ children, ...rest }: { children: React.ReactNode; "data-testid"?: string }) {
   return <div className="v3k" aria-busy="true" data-testid={rest["data-testid"]}>{children}</div>;
+}
+
+/** Reveal the whole card together so even its surface stays hidden for the first 300 ms. */
+export function PageSkeleton({ children }: { children: React.ReactNode }) {
+  preinit("/brand/v3/components.css", { as: "style" });
+  return <SkeletonRegion>
+    <KitRegion className="v3k-skel-delay"><Card as="div">{children}</Card></KitRegion>
+  </SkeletonRegion>;
 }

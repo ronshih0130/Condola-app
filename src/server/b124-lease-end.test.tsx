@@ -33,6 +33,7 @@ import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
 import type { MoneyPage as View } from "../components/v3/m/money/money";
+import { MonthSwitch } from "../components/v3/month-switch";
 import { isMoneySummaryTab, moneyReadStatus } from "./money-page";
 import { launchMountedBrowser } from "./mounted-browser";
 
@@ -189,6 +190,7 @@ const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
   "../../../../server/b124-lease-end": b124, "../../../../server/format": format, "./stop-dialog": { StopBillButton: stub },
 }) as typeof import("../components/v3/m/money/lease-end");
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
+  "../../month-switch": { MonthSwitch },
   "../wide-status": { WideStatus }, "../../completion-check": { CompletionCheck },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,

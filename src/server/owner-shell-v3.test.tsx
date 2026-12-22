@@ -287,6 +287,7 @@ test("OV-SH-ME: dual-role owners get the shipped tenant switch in the avatar men
 test("OV-SH-PHONE: mounted marker, title-only lead, and surname initials in both locales", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const [name, initial] of [["Jane Smith", "S"], ["  alex   chen  ", "C"], ["林小姐", "林"], ["𠮷田 太郎", "𠮷"], ["Alex", "A"]]) {
     const html = renderOwner({ locale, name, path: "/o/statements" });
+    assert.match(html, /<header class="v3-lead"><div class="shell-phone-lead">/);
     assert.match(html, /<div data-v3-shell="" class="v3-shell v3-owner-shell"/);
     assert.match(html, /<div class="shell-phone-lead"><h1>[^<]+<\/h1><\/div>/);
     assert.equal((html.match(new RegExp(`party-name" aria-hidden="true">${initial}</span>`, "gu")) ?? []).length, 2);

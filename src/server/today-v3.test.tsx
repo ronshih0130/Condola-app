@@ -69,6 +69,7 @@ const avatar = compile(source("src/components/v3/role-avatar.tsx"), { "../../i18
 const drawing = compile(source("src/components/v3/m/today/clear-drawing.tsx"), {});
 const notice = compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n });
 const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
+  "./row-link": requireHere("../components/v3/m/today/row-link"),
   "next/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,

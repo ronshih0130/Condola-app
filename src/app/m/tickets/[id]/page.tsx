@@ -31,10 +31,12 @@ import { VendorAcceptanceHost } from "@/components/v3/m/tickets/vendor-acceptanc
 import { loadStaffReopenOffer } from "@/server/b097-vendor-close";
 import { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
+import { Suspense } from "react";
+import { PageSkeleton, Skeleton } from "@/components/v3/kit/skeleton";
 
 export const dynamic = "force-dynamic";
 
-export default async function TicketDetailPage({
+async function TicketDetailBody({
   params,
   searchParams,
 }: {
@@ -246,4 +248,20 @@ export default async function TicketDetailPage({
       ) : null}
     </>
   );
+}
+
+/** MGT-116-AC7 / G-LOAD (CoS 12/21): Brand 3.0 staff stream the ticket body behind the kit skeleton; v2 renders it directly. */
+export default async function TicketDetailPage(props: Parameters<typeof TicketDetailBody>[0]) {
+  await requireCurrentConsent(undefined, "page");
+  const session = await getSession();
+  if (session.kind !== "staff" || !(await brandV3EnabledForOrg(session.orgId))) return TicketDetailBody(props);
+  return <Suspense fallback={<TicketSkeleton />}><TicketDetailBody {...props} /></Suspense>;
+}
+
+function TicketSkeleton() {
+  return <PageSkeleton>
+    <Skeleton delay={false} kind="line" width={60} />
+    <Skeleton delay={false} kind="block" height={80} />
+    <Skeleton delay={false} kind="rows" rows={3} columns={2} />
+  </PageSkeleton>;
 }

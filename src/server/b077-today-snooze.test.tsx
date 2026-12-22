@@ -395,7 +395,7 @@ test("MGT-142-AC4/AC7, AC9 Q48 mounted: 收起中… while saving, failure and r
     plugins: [{ name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/(navigation|link)$/ }, a => ({ path: a.path, namespace: "stub" }));
       b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => window.afterRefresh(), push() {} });", loader: "js" }));
-      b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export default function Link({ href, children, ...p }) { return React.createElement('a', { href, ...p }, children); }", loader: "js", resolveDir: process.cwd() }));
+      b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, children, ...p }) { return React.createElement('a', { href, ...p }, children); }", loader: "js", resolveDir: process.cwd() }));
     } }],
   });
   const browser = await launchMountedBrowser();

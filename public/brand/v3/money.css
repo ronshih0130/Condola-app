@@ -1,7 +1,8 @@
 /* B3A-PAY; every selector is gated by the effective v3 root. Palette/type/radii use brand tokens. */
 html[data-brand="v2"][data-brand-v3] .v3-money { min-width: 0; color: var(--c-text); font-family: var(--font-sans); }
 html[data-brand="v2"][data-brand-v3] .v3-money-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-block-end: 16px; font-weight: 700; }
-html[data-brand="v2"][data-brand-v3] .v3-money-month { display: flex; align-items: center; gap: 8px; }
+html[data-brand="v2"][data-brand-v3] .v3-money-month { display: flex; align-items: center; gap: 8px; font-weight: 700; white-space: nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-money-month [aria-hidden="true"] { flex: none; width: 44px; height: 44px; }
 html[data-brand="v2"][data-brand-v3] .v3-money-month a { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--c-border-strong); border-radius: var(--r-btn); color: var(--c-primary); text-decoration: none; }
 html[data-brand="v2"][data-brand-v3] .v3-money-lead { padding: 24px; margin-block-end: 20px; border-radius: var(--r-lg); background: var(--c-tint-soft); }
 html[data-brand="v2"][data-brand-v3] .v3-money-lead h1 { margin: 0; font-family: var(--font-display); font-size: 1.5rem; line-height: 1.5; }
