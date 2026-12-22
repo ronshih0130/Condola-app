@@ -960,6 +960,8 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
   const liveLine = emailForm ? await loginLineEntry(prefs.locale) : null;
 `, "")
   .replace('            {liveLine}\n', "")
+  // Spec-Change: PLT-34 — remove only the second-step wait message before checking both original pins.
+  .replace('params.error === "wait" ? t("i_portal_invite_locked") :\n              ', "")
   // Spec-Change: PLT-75-AC3 — remove only the missing-invitation message before checking both original pins.
   .replace('params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :\n              ', "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
@@ -1021,6 +1023,9 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   assert.doesNotMatch(on, /data-testid="line-login"/);
   // PLT-75 AC3: the only login-page delta is the recovery message, including when the LINE entry is down.
   for (const enabled of [false, true]) {
+    const wait = await offOn(enabled, undefined, false, true, { params: { error: "wait" } });
+    assert.match(wait, /data-testid="login-error">i_portal_invite_locked<\/div>/);
+    assert.match(wait, /data-testid="login-submit"/);
     const returned = await offOn(enabled, undefined, false, true, { params: { error: "line-incomplete" } });
     const ordinary = await offOn(enabled, undefined, false, true, { params: { error: "wrong" } });
     assert.match(returned, /LINE 登入沒有完成，請再試一次，或用 Email 登入。/);
