@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { logServerError } from "../errors";
-import { signerCanAct3, signerHasFrame3 } from "../../lib/esign-signer-v3";
+import { signerCanAct3, signerHasFrame3, signerState3 } from "../../lib/esign-signer-v3";
 /** B001-S3 signer UI read wiring only. No actions, sends, binding or state changes. */
 import { brandV3ReadForOrg } from "../brand-v3";
 import type { Session } from "../types";
@@ -36,7 +36,8 @@ async function signerLeaseRead3(session: Session, leaseId: string, deps = defaul
 export async function signerTasksUI3(session: Session, leaseId?: string, deps = defaults) {
   if (!(await admitted(session, deps))) return [];
   try {
-    const tasks = await deps.flow.tasks(session);
+    // TEN-62: on the selected lease, a previous signature may still need a photo upload.
+    const tasks = await deps.flow.tasks(session, leaseId);
     const views = [];
     for (const task of tasks) {
       if (leaseId && task.leaseId !== leaseId) continue;
@@ -45,7 +46,7 @@ export async function signerTasksUI3(session: Session, leaseId?: string, deps = 
       views.push(await deps.flow.signerView(session, task.caseId, task.versionId));
     }
     // Re-check state after the task read: a completed/halted/expired signing no longer needs a home card.
-    return views.filter(signerCanAct3);
+    return views.filter(view => signerCanAct3(view) || (leaseId && session.kind === "tenant" && signerState3(view) === "done"));
   } catch (error) { logServerError("esign.signer.tasks", error); return []; }
 }
 
