@@ -1360,8 +1360,9 @@ test("PLT-75 AC3 Email validation error renews only a matching unexpired private
   t.after(() => { if (old === undefined) delete process.env.ESIGN_EMAIL_SECRET; else process.env.ESIGN_EMAIL_SECRET = old; });
   process.env.ESIGN_EMAIL_SECRET = (await import("./line/login-link")).randomProof();
   const slot = "a".repeat(24), name = phone.phoneCookieNames(slot).recovery, lineReturn = "line-" + slot;
-  let now = Date.now(), value = phone.sealPhoneReturn(slot, TOKEN), writes = 0;
+  let now = Date.now(), writes = 0;
   t.mock.method(Date, "now", () => now);
+  let value = phone.sealPhoneReturn(slot, TOKEN);
   const jar = {
     get: (key: string) => key === name ? { value } : undefined,
     set: (key: string, updated: string, options: unknown) => {
@@ -1385,7 +1386,7 @@ test("PLT-75 AC3 Email validation error renews only a matching unexpired private
   now += 110000;
   // Spec-Change: PLT-75-AC3 — renewal preserves mint order for cleanup.
   const renewed = phone.openPhoneReturn(slot, value);
-  assert.ok(renewed?.token === TOKEN && renewed.created <= now - 1810000);
+  assert.ok(renewed?.token === TOKEN && renewed.created === now - 1810000);
   now += 1800000;
   await fail(TOKEN);
   assert.equal(writes, 1);
