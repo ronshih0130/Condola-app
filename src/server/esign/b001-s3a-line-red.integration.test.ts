@@ -46,7 +46,7 @@ async function lineFixture(c:Client, coTenant=false) {
   const identities:string[]=[];
   for(const [index,kind] of (coTenant?['owner','tenant','tenant']:['owner','tenant']).entries()){
     const user=randomUUID(),contact=randomUUID();
-    await c.query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud) VALUES($1,$2,'{}',now(),'authenticated','authenticated')`,[user,`${user}@example.test`]);
+    await c.query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud) VALUES($1,$2,'{}',now(),now(),'authenticated','authenticated')`,[user,`${user}@example.test`]);
     await c.query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_owner,is_tenant) VALUES($1,$2,'Synthetic',$3,$4,$5,$6)`,[contact,ORG_ID,`${user}@example.test`,user,kind==='owner',kind==='tenant']);
     if(kind==='owner')await c.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2026-01-01')`,[ORG_ID,property,contact]);
     else await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)`,[ORG_ID,lease,contact,index===1?'primary':'co_tenant']);

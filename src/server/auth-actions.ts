@@ -470,6 +470,8 @@ export async function actionIssuePortalInvite(input: {
   contactId: string;
   pageId: string;
   leaseId?: string;
+  /** The owner's signer row sits on this lease's page (MGT-158-AC19). */
+  hostLeaseId?: string;
   targetId?: string;
   qrInviteId?: string;
   rotate?: boolean;
@@ -504,7 +506,8 @@ export async function actionIssuePortalInvite(input: {
       }
     }
     const page = portalPageTarget(path);
-    if (!tenantPage && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
+    const signingHost = kind === "owner" && page?.kind === "tenant" && sameId(page.pageId, input.hostLeaseId ?? "") ? page.pageId : undefined;
+    if (!tenantPage && !signingHost && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
     if (kind === "owner" && !sameId(input.pageId, input.contactId)) {
@@ -521,6 +524,7 @@ export async function actionIssuePortalInvite(input: {
         pageId: tenantPage ? (input.leaseId || input.targetId || "") : input.pageId,
         leaseId: input.leaseId || undefined,
         ...(tenantPage ? {tenantPage:true, targetId:input.leaseId ? undefined : input.targetId} : {}),
+        ...(signingHost ? { signingLeaseId: signingHost } : {}),
         rotate: input.rotate === true,
         ...(input.qrInviteId !== undefined ? { qrInviteId: input.qrInviteId } : {}),
       },

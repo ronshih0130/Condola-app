@@ -84,8 +84,8 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
     await query(`INSERT INTO organizations(id,name,country_code,default_currency,timezone,live_enabled,feature_flags)
       VALUES($1,'Mail fixture','TW','TWD','Asia/Taipei',true,'{"esign":true,"brand_v2":true,"brand_v3":true}')`, [org]);
     for (const user of users) {
-      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud)
-        VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [user, `${user}@example.invalid`]);
+      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud)
+        VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [user, `${user}@example.invalid`]);
       await query(`INSERT INTO profiles(id,display_name) VALUES($1,'Mail fixture') ON CONFLICT(id) DO NOTHING`, [user]);
     }
     await query(`INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')`, [org, admin]);
@@ -148,7 +148,7 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       users.push(second);
       // The same mailbox name with two tags is two people. Only the first tag is on the list.
       const tagged = `${second}+two@example.invalid`;
-      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [second, tagged]);
+      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [second, tagged]);
       await query(`INSERT INTO profiles(id,display_name) VALUES($1,'Mail fixture') ON CONFLICT(id) DO NOTHING`, [second]);
       await query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_tenant) VALUES($1,$2,'Second tenant',$3,$4,true)`, [other, org, tagged, second]);
       const leaseId = await newLease();

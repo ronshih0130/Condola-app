@@ -42,7 +42,7 @@ async function setup(c: Client, options: { foreign?: boolean; pair?: "owner_tena
   };
   const user = async (kind: "staff" | "tenant" | "owner") => {
     const id = randomUUID(), email = `${id}@example.com`;
-    await c.query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [id, email]);
+    await c.query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [id, email]);
     await c.query(`INSERT INTO profiles(id,display_name) VALUES($1,'Bell 2 fixture') ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name`, [id]);
     const session: Session = { userId: id, sessionId: await insertTestAuthSession(c, id), orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live",
       kind, role: kind === "staff" ? "admin" : null, email, name: "Bell 2 fixture", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("reconsent") };

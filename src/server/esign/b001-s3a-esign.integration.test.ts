@@ -59,7 +59,8 @@ async function fixture(c: Client, options: { bell?: boolean } = {}) {
   const legacyNoMail = new EsignFlow({ enabled: () => true, run, secret: SECRET });
   const user = async (name: string, email: string | null = `s3a.${randomUUID()}@example.com`) => {
     const id = randomUUID();
-    await c.query(`INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at, role, aud) VALUES ($1, $2, '{}'::jsonb, now(), 'authenticated', 'authenticated')`, [id, email]);
+    // Someone who has signed in before. A login that was only created with a lease has no last_sign_in_at.
+    await c.query(`INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at, last_sign_in_at, role, aud) VALUES ($1, $2, '{}'::jsonb, now(), now(), 'authenticated', 'authenticated')`, [id, email]);
     await c.query(`INSERT INTO profiles (id, display_name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name`, [id, name]);
     return id;
   };
@@ -538,11 +539,14 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a p1')`, [unit, ORG_ID, property]);
   await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
   const tenantUser = randomUUID();
-  await query(`INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at, role, aud) VALUES ($1, $2, '{}'::jsonb, now(), 'authenticated', 'authenticated')`, [tenantUser, `s3a.p1t.${tenantUser}@example.com`]);
+  // The co-tenant's login was created with the lease; nobody has ever signed in with it (Design's walk, 2026-12-22).
+  const leaseLogin = randomUUID();
+  await query(`INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at, last_sign_in_at, role, aud) VALUES ($1, $2, '{}'::jsonb, now(), now(), 'authenticated', 'authenticated'),
+    ($3, $4, '{}'::jsonb, now(), NULL, 'authenticated', 'authenticated')`, [tenantUser, `s3a.p1t.${tenantUser}@example.com`, leaseLogin, `s3a.p1w.${leaseLogin}@example.com`]);
   const mk = async (kind: "tenant" | "owner", userId: string | null) => (await query<{ id: string }>(
     `INSERT INTO contacts(org_id,display_name,email,user_id,is_owner,is_tenant) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id::text`,
     [ORG_ID, "S3a p1 " + kind, `p1.${randomUUID()}@example.com`, userId, kind === "owner", kind === "tenant"])).rows[0].id;
-  const primary = await mk("tenant", tenantUser), co = await mk("tenant", null), owner = await mk("owner", null);
+  const primary = await mk("tenant", tenantUser), co = await mk("tenant", leaseLogin), owner = await mk("owner", null);
   await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary'),($1,$2,$4,'co_tenant')`, [ORG_ID, lease, primary, co]);
   await query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES ($1,$2,$3,'2026-01-01')`, [ORG_ID, property, owner]);
   const sessionId = (await query<{ id: string }>(`INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour') RETURNING id::text`,
@@ -553,6 +557,8 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   const bytes = new Uint8Array(await doc.save());
   const flow = new EsignFlowV3({ enabled: () => true, secret: SECRET, font: () => FONT });
   const input = { leaseId: lease, pair: "owner_tenant" as const, pdf: bytes, signBy: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), foreign: [] };
+  assert.deepEqual((await flow.sendForm(session, lease)).tenants.map(p => [p.contactId, p.joined]).sort(), [[primary, true], [co, false]].sort(),
+    "the form says 尚未加入 for a login nobody has used");
   const sent = await sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true });
   const invites = await query<{ contact_id: string; kind: string; lease_id: string | null }>(
     "SELECT contact_id::text, kind::text, lease_id::text FROM invitations WHERE contact_id = ANY($1::uuid[]) AND status='pending' ORDER BY kind", [[co, owner]]);
