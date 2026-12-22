@@ -1587,7 +1587,13 @@ export async function updateLease(
       if (existing.first_period_basis !== null) await client.query("SET LOCAL ROLE authenticated");
       if (updated.rowCount !== 1) throw new FlowError("errors.staleLease");
       const choice = input.firstPeriodProrate ?? (existing.first_period_basis !== null ? existing.prorate_first_period : undefined);
-      if (choice !== undefined) await captureFirstPeriod(client, input.leaseId, choice);
+      if (choice !== undefined) {
+        await captureFirstPeriod(client, input.leaseId, choice).catch((error: { code?: string; message?: string }) => {
+          // Someone has already signed these amounts once, so voiding does not reopen them (B-008). Say so plainly.
+          if (error.code === "23514" && error.message === "Billing source is locked") throw new FlowError("errors.leaseLocked");
+          throw error;
+        });
+      }
       await assertCurrentArchiveCaller(client, session);
       return {
         leaseId: input.leaseId,

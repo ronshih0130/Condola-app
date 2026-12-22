@@ -557,6 +557,21 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true });
   assert.equal((await live()).length, 2);
   await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: corrected.at }), { key: "errors.leaseSigningOpen" });
+  // A signing sent before 3.0 has no deadline: it stays open until it is finished or voided.
+  const asOlder = (sql: string) => withClient(async (c) => {
+    await c.query("BEGIN"); await c.query("SET LOCAL session_replication_role = replica");
+    const done = await c.query(sql, [lease]); await c.query("COMMIT"); assert.equal(done.rowCount, 1);
+  });
+  await asOlder(`UPDATE esign_versions SET sign_by=NULL, state=state - 'v3' - 'signBy' - 'signingPair' - 'pendingSigners'
+    WHERE status='sent' AND case_id IN (SELECT id FROM esign_cases WHERE lease_id=$1)`);
+  await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: corrected.at }), { key: "errors.leaseSigningOpen" });
+  // Once someone has signed, voiding does not reopen amounts the first bill was set from: the refusal says so.
+  await asOlder("UPDATE esign_versions SET status='voided', void_reason='Wrong rent', voided_by=(SELECT user_id FROM org_members LIMIT 1), voided_at=clock_timestamp() WHERE status='sent' AND case_id IN (SELECT id FROM esign_cases WHERE lease_id=$1)");
+  await asOlder(`UPDATE esign_signers SET signed_at=clock_timestamp() WHERE ctid=(SELECT s.ctid FROM esign_signers s JOIN esign_versions v ON v.id=s.version_id
+    JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=$1 LIMIT 1)`);
+  await asOlder("UPDATE leases SET first_period_basis=jsonb_build_object('version','monthly-30-v1','prorateFirstPeriod',false), prorate_first_period=false WHERE id=$1");
+  await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: (await terms()).at }), { key: "errors.leaseLocked" });
+  assert.equal((await terms()).rent, "2000000", "nothing changed");
   assert.equal(realMailCalls, 0);
   } finally {
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);
