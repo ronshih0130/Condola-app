@@ -176,7 +176,6 @@ test("PLT-34 LINE sign-in and the web share one count of second-step codes per p
  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
  const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
  const count = async () => (await db.query("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")])).rows[0]?.attempts;
- // Every try is a new flow from a new browser, so only the count per person can stop it.
  const attempt = async (secondFactor?: string) => {
   browser = randomProof(); csrf = randomProof();
   const f = await flow();
@@ -192,7 +191,7 @@ test("PLT-34 LINE sign-in and the web share one count of second-step codes per p
  await parsed(done); assert.ok(sessionCookie(done));
  assert.equal(await count(), 0);
 });
-test("PLT-34 wrong codes spread over LINE sign-in, joining by LINE and the web add up and close all three", async () => {
+test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the web", async () => {
  const factor = "JBSWY3DPEHPK3PXP";
  await bindPersona("tenant");
  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
@@ -208,7 +207,6 @@ test("PLT-34 wrong codes spread over LINE sign-in, joining by LINE and the web a
   assert.ok("step" in opened && opened.step === "2fa", JSON.stringify(opened));
   return completeSecondFactor(opened.challengeId, code, meta);
  };
- // Each one is a fresh sign-in. None of them starts the count over.
  await parsed(await line(wrong), 401);
  assert.deepEqual(await web(wrong), { ok: false, error: "invalid" });
  await parsed(await join(wrong), 401);
