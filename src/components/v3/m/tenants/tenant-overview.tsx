@@ -90,11 +90,11 @@ export async function tenantEditor(session: Session, id: string, plain?: TenantO
   return {
     editable: view.state === "enabled",
     withdrawn: visible && view.withdrawn,
-    render: (children?: React.ReactNode) => <>
+    render: (jump?: string) => <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       {visible && <link rel="stylesheet" href="/brand/v3/invite-card.css" />}
-      <TenantContactDialog key={`${scope}:${id}`} locale={session.locale} scope={scope} contactId={id} view={view} plain={!!plain}>
-        {invite && visible ? tenantInviteCard(invite,id,view.name) : children}
+      <TenantContactDialog key={`${scope}:${id}`} locale={session.locale} scope={scope} contactId={id} view={view} plain={!!plain} jump={jump}>
+        {invite && visible && tenantInviteCard(invite,id,view.name)}
       </TenantContactDialog>
     </>,
   };
@@ -127,7 +127,7 @@ export function TenantOverviewView({ data, id, editor, reminderEvidence = [] }: 
       {data.urgency && <UrgentLine item={data.urgency} month={payments?.state==="ready" && payments.currentMonth ? String(Number(payments.currentMonth.slice(5))) : ""} locale="zh-TW"/>}
     </header>
     <Grid contactCard={(notJoined || data.contact) && <>
-      {(!editor || !data.contact) && card}
+      {card}
       {data.contact && <OverviewCard section="contact">
         <dl>
           <div><dt>{contact.phone}</dt><dd className="num">{data.contact.phone?.replace(/^\+886(9\d{2})(\d{3})(\d{3})$/, "0$1-$2-$3") || c.absent}</dd></div>
@@ -135,7 +135,7 @@ export function TenantOverviewView({ data, id, editor, reminderEvidence = [] }: 
           <div><dt>{tenantOneCopy("zh-TW").email}</dt><dd>{data.contact.email || c.absent}</dd></div>
         </dl>
         {data.contact.notificationOff && <p>{contactNotificationCopy["zh-TW"].off}</p>}
-        {editor?.render((!withdrawn || invite?.data.state === "none") && card)}
+        {editor?.render(card ? "#tenant-invite" : undefined)}
         {data.contact.phoneHistory && <Action href={phoneHistoryHref(data.id)}>{phoneHistoryCopy("zh-TW").entry}</Action>}
       </OverviewCard>}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>

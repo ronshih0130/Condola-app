@@ -10,10 +10,10 @@ import {tenantOneCopy} from '../i18n/lanes/brand-v3-tenant-one';
 import {directoryEditCopy} from '@/i18n/lanes/tenant-directory-edit';
 import type {DirectoryEditResult,DirectoryEditView} from '@/server/tenant-directory-edit';
 
-type Props={locale:Locale;scope:string;contactId:string;view:DirectoryEditView;plain?:boolean;children?:React.ReactNode};
+type Props={locale:Locale;scope:string;contactId:string;view:DirectoryEditView;plain?:boolean;jump?:string;children?:React.ReactNode};
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // One request lifecycle for the inline directory editor and the 3.0 contact dialog.
-function useDirectoryEdit({locale,scope,contactId,view,children,plain}:Props, dialog=false){
+function useDirectoryEdit({locale,scope,contactId,view,children,plain,jump}:Props, dialog=false){
  const copy=directoryEditCopy(locale),key=`b015-edit:${scope}:${contactId}`;
  const [phase,setPhase]=useState<'loading'|'idle'|'editing'|'pending'|'unknown'|'done'|'storage'>('loading');
  const [requestId,setRequestId]=useState<string|null>(null),[result,setResult]=useState<DirectoryEditResult|null>(null);
@@ -85,7 +85,7 @@ function useDirectoryEdit({locale,scope,contactId,view,children,plain}:Props, di
  // through the issuing refresh, scoped to this mounted actor and contact.
  const [preview]=useState(plain && withdrawn ? children : null);
  const card=children || (plain && (view.state==="disabled" || (view.state==="enabled" && view.open)) && preview);
- const inviteArea=(withdrawn || (dialog && card)) && <OwnerInviteArea kind="tenant" withdrawn={withdrawn} scroll={scroll} canInvite={!!contact?.inviteHref || (dialog && !!card)}
+ const inviteArea=(withdrawn || (dialog && card)) && <OwnerInviteArea kind="tenant" jump={jump} withdrawn={withdrawn} scroll={scroll} canInvite={!!contact?.inviteHref || (dialog && !!card)}
    name={contact?.name??""} email={contact?.email??null} phone={contact?.phone??null}>
    {card || (withdrawn && contact?.inviteHref && <Link href={contact.inviteHref}>{makeT(locale)(contact.inviteHref.startsWith("/m/leases/") ? "i_nav_leases" : "i_space")}</Link>)}
  </OwnerInviteArea>;

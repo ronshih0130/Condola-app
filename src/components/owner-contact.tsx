@@ -31,7 +31,9 @@ export function ContactWarning({ field, saved, value, open }: {
 
 /** MGT-160-AC10 / MGT-177-AC9. Opening the preview is local. Only the existing, separate
  * issue control reads the authoritative recipient and creates a new link. */
-export function OwnerInviteArea({ kind = "owner", scroll = true, withdrawn, canInvite, name, phone, email, children }: {
+export function OwnerInviteArea({ kind = "owner", scroll = true, withdrawn, canInvite, name, phone, email, jump, children }: {
+  /** The page already shows the invitation card: go to it instead of opening one here. */
+  jump?: string;
   kind?: "owner" | "tenant"; scroll?: boolean; withdrawn: boolean; canInvite: boolean; name: string; phone: string | null; email: string | null; children: ReactNode;
 }) {
   const t = useT();
@@ -49,7 +51,7 @@ export function OwnerInviteArea({ kind = "owner", scroll = true, withdrawn, canI
     {withdrawn && <section ref={notice} tabIndex={-1} style={{ outline: "none" }} className="card pad row wrap" data-testid={`${kind}-invite-withdrawn`} data-state="none">
       <p role="status" style={{ margin: 0 }}>{copy.correctionSaved}</p>
       <span className="sp" />
-      {canInvite && <button type="button" className="btn pri" aria-expanded={open} aria-controls={`${kind}-reinvite`}
+      {jump ? <a className="btn pri" href={jump}>{t(kind === "tenant" ? "es_TEN_action" : "i_dash_step3")}</a> : canInvite && <button type="button" className="btn pri" aria-expanded={open} aria-controls={`${kind}-reinvite`}
         onClick={() => setOpen(!open)}>{t(kind === "tenant" ? "es_TEN_action" : "i_dash_step3")}</button>}
     </section>}
     {withdrawn && open && canInvite && <div id={`${kind}-reinvite`} className="card pad">

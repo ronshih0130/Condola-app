@@ -303,13 +303,12 @@ test("MGT-177-AC9 a stale QR cannot issue, rotate or expose a replacement link",
   }
 });
 
-test("MGT-177-AC9 the corrected room tenant has no waiting lead and only the existing invite card in the preview", async () => {
+test("MGT-177-AC9 the corrected room tenant has no waiting lead; the notice leads to the page's one invite card", async () => {
   const data = {state:"ready" as const,id:contactId,name:"Fixture",lease:{state:"ready" as const,leases:[]},
     contact:{phone:view.phone,email:intent.email,lineLinked:false,phoneHistory:true as const},
     invite:{targetId:randomUUID(),place:"Unit",data:{state:"none" as const}}};
-  for(const open of [false,true]) {
-    const area=load("../components/owner-contact.tsx",{react:{...React,useState:()=>[open,()=>{}]}});
-    const controls=load("../components/tenant-directory-edit.tsx",{"./owner-contact":area});
+  {
+    const controls=load("../components/tenant-directory-edit.tsx",{"./owner-contact":load("../components/owner-contact.tsx")});
     const overview=load("../components/v3/m/tenants/tenant-overview.tsx",{
       "../../../tenant-directory-edit":controls,
       "../../../../server/tenant-directory-edit":{directoryContactEditView:async()=>({...view,email:intent.email,withdrawn:true,inviteHref:`/m/rooms/${data.invite.targetId}`})},
@@ -318,8 +317,9 @@ test("MGT-177-AC9 the corrected room tenant has no waiting lead and only the exi
     const editor=await overview.tenantEditor(session,contactId);
     const html=renderToStaticMarkup(<overview.TenantOverviewView data={data} editor={editor} id={contactId}/>);
     assert.doesNotMatch(html,/已受邀|等待加入|data-state="pending"/);
-    assert.ok(html.includes(saved) && html.includes("邀請租客"));
-    assert.equal(html.includes(`<button type="button">${data.invite.targetId}</button>`),open);
+    assert.ok(html.includes(saved) && html.includes('href="#tenant-invite">邀請租客</a>'));
+    assert.equal(html.split(`<button type="button">${data.invite.targetId}</button>`).length,2);
+    assert.ok(html.indexOf('id="tenant-invite"')<html.indexOf('data-overview-section="contact"'));
     assert.ok(!html.includes(view.email));
   }
 });
