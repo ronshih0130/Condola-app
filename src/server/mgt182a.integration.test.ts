@@ -42,9 +42,10 @@ async function flag(org: string, key: string, on: boolean) {
   await db.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,$3::boolean)
     WHERE id=$1`, [org, key, on]);
 }
-async function fixture(from = "2024-01-01", blocking = true) {
-  const org = await insert(`INSERT INTO organizations(name,country_code,default_currency,timezone,feature_flags)
-    VALUES ('Synthetic','TW','TWD','Asia/Taipei','{"brand_v2":true,"brand_v3":true}')`, []);
+// Spec-Change: docs/design/r1-close.md (MGT-182a explicit reporting start).
+async function fixture(from = "2024-01-01", blocking = true, start: unknown = "2024-01") {
+  const org = await insert(`INSERT INTO organizations(name,country_code,default_currency,timezone,feature_flags,settings)
+    VALUES ('Synthetic','TW','TWD','Asia/Taipei','{"brand_v2":true,"brand_v3":true}',$1::jsonb)`, [JSON.stringify({ reporting_start_month:start })]);
   const userId = randomUUID(), sessionId = randomUUID();
   await db.query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud)
     VALUES ($1,$2,'{}',now(),'authenticated','authenticated')`, [userId, userId + "@example.invalid"]);
@@ -117,9 +118,10 @@ function expense(f: Fixture, incurredOn = "2025-04-18") {
   return { propertyId: f.property, category: "repair", amountCents: 1200, incurredOn, description: "Synthetic" };
 }
 
-test("MGT-182-AC6 first-ever month and empty intervening month do not block", async () => {
-  const f = await fixture();
+test("MGT-182-AC6 pre-start payment and empty intervening month do not block", async () => {
+  const f = await fixture("2024-01-01",true,"2025-02");
   await pay(f, "2025-01-02");
+  assert.deepEqual((await ready(f)).reportIssues?.map(i => [i.month,i.kind,i.blocking]),[["2025-01","gap",false]]);
   assert.equal(closeStatus(await ready(f)).enabled, true);
   await issue(f, "2025-02");
   await issue(f);
@@ -663,7 +665,7 @@ test("MGT-182-AC9 an equal-closing correction never invalidates its successor by
 });
 
 test("MGT-182-AC9 a pre-boundary reversal changes the prior amount allocated to a later receipt", async () => {
-  const f = await fixture();
+  const f = await fixture("2024-01-01",true,"2025-03");
   const first = await submit(f,"2025-01-12");
   await db.query(`UPDATE invoice_lines SET amount_minor=4000,unit_amount_minor=4000
     WHERE invoice_id IN (SELECT i.id FROM invoices i JOIN payments p ON p.lease_id=i.lease_id WHERE p.id=$1)`,[first]);
@@ -676,7 +678,8 @@ test("MGT-182-AC9 a pre-boundary reversal changes the prior amount allocated to 
   await confirmPayment(f.s,later);
   const mar = await issue(f,"2025-03");
   assert.equal((await statementRoster(f.s,"2025-03"))[0].other,"4000");
-  assert.deepEqual((await ready(f)).reportIssues,[]);
+  // Spec-Change: docs/design/r1-close.md (MGT-182a, warnings before the first issue).
+  assert.deepEqual((await ready(f)).reportIssues?.map(i => [i.month,i.kind,i.blocking]),[["2025-01","gap",false]]);
   await reversePayment(f.s,first,"Synthetic");
   await blocked(f,"changed","2025-03");
   await correct(f,mar);
@@ -723,5 +726,47 @@ test("MGT-182-AC9 legacy input arrays retain NT$12 utility eligibility but ignor
   await updateExpense(f.s,expenseId,{ ...expense(f),category:"utility" });
   await blocked(f,"changed");
   await correct(f,id);
+  await finish(f);
+});
+
+test("MGT-182-AC6/9 a trial closing cannot feed issue, correction or a later close", async () => {
+  const f = await fixture("2024-01-01",true,"2025-03");
+  await flag(f.org,"billing_previews",true);
+  await pay(f,"2024-01-09");
+  const trial = await issue(f,"2024-01");
+  await pay(f,"2024-02-01");
+  await pay(f,"2025-03-01");
+  assert.deepEqual((await ready(f)).reportIssues?.map(i => [i.month,i.blocking]),
+    [["2024-02",false],["2025-03",true]]);
+  assert.equal((await statementPreview(f.s,f.owner,"2025-03"))?.opening,"0");
+  const march = await issue(f,"2025-03");
+  assert.equal((await statementRoster(f.s,"2025-03"))[0].opening,"0");
+  await pay(f,"2024-01-15");
+  await correct(f,trial);
+  assert.equal((await ready(f)).reportIssues?.some(i => i.blocking),false);
+  await pay(f,"2025-03-15");
+  await blocked(f,"changed","2025-03");
+  await correct(f,march);
+  assert.equal((await ownerNetLedgerView(f.s,march))?.latest?.snapshot.opening_minor,"0");
+  await issue(f);
+  assert.equal((await statementRoster(f.s,month))[0].opening,"8000");
+  await finish(f);
+});
+
+test("MGT-182-AC6/8 a start needs no previous issue and the close rechecks settings", async () => {
+  const f = await fixture("2024-01-01",true,"2025-02");
+  await pay(f,"2025-02-01");
+  await blocked(f,"gap","2025-02");
+  await issue(f,"2025-02");
+  await pay(f,"2025-02-02");
+  await flag(f.org,"monthly_report_delivery",true);
+  for (const settings of [{},{ reporting_start_month:["2025-02"] },{ reporting_start_month:"0000-02" },
+    { reporting_start_month:"2025-13" },{ reporting_start_month:"2099-01" }]) {
+    await db.query("UPDATE organizations SET settings=$2::jsonb WHERE id=$1",[f.org,JSON.stringify(settings)]);
+    const checks = await ready(f);
+    assert.equal(closeStatus(checks).enabled,true);
+    assert.deepEqual(checks.reportIssues?.map(i => [i.kind,i.blocking]),[["changed",false],["prepare",false]]);
+    assert.equal((await statementRoster(f.s,month,true))[0].reportIssues?.[0].blocking,false);
+  }
   await finish(f);
 });

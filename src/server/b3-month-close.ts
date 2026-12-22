@@ -144,7 +144,7 @@ async function checksOn(client: Client, s: Session, month: string, writing = fal
       checks.reportIssues = issues;
       checks.canGenerate = can(s,"stmt.generate");
       checks.changed = issues.filter(i => i.kind === "opening" && i.blocking).length;
-      return delivery ? issues.filter(i => (i.action === "generate" && i.kind === "prepare") || i.action === "deliver").length : "off";
+      return delivery ? issues.filter(i => i.blocking && (i.kind === "prepare" || i.kind === "deliver")).length : "off";
     });
     checks.totals = (await client.query<Total>(TOTALS, period)).rows;
   }

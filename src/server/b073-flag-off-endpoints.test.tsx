@@ -3401,7 +3401,7 @@ test("MGT-182 statement_money_check registry, malformed settings and failed look
       if (sql.includes("ROLLBACK TO SAVEPOINT money_switch")) rolledBack = true;
       if (sql.includes("app.owner_statement_details")) {
         comparisons++;
-        return { rows: [{ admitted: true, writer: true, complete: true, ledger: true, delivery: false,
+        return { rows: [{ reportingStart: "2025-02", admitted: true, writer: true, complete: true, ledger: true, delivery: false,
           rows: [{ owner: "Synthetic", currency: "TWD", month: "2025-02", active: true, gap: true, eligible: true, priorReadable: true }] }] };
       }
       assert.match(sql,/^(SAVEPOINT|SET LOCAL ROLE|ROLLBACK TO|RELEASE SAVEPOINT)/);

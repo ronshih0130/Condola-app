@@ -16,7 +16,7 @@ import { actionStatement } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { moneyLabel, ownerSettlementBig, signedMoney } from "@/server/statement-format";
-import { taipeiToday } from "@/server/money";
+import { currentStatementMonth } from "@/server/statement-reporting";
 import { can, rolesFor } from "@/server/perms";
 import { listOwners, listProperties, listStatements, statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
@@ -30,7 +30,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
   const v3 = await brandV3EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const params = await searchParams;
-  const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
+  const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : await currentStatementMonth(session);
   const data = await Promise.all([
     !session.customRole || can(session, "props.view") ? listOwners(session) : Promise.resolve([]),
     v3 ? Promise.resolve([]) : listStatements(session),

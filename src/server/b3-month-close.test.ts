@@ -143,7 +143,8 @@ test("MGT-26 R1-CLOSE: the v3 lock path reports contention even if no further re
   }
 });
 
-function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
+function preview(feature: string, mode: "off" | "lookup-error" | "timeout",
+  reports: { reportingStart?: string; rows: unknown[] } = { rows: [] }) {
   const reads: string[] = [];
   const transaction: typeof tx = async (_, fn) => fn({ query: async (sql: string) => {
     if (/^(SET LOCAL|SAVEPOINT|RELEASE|ROLLBACK TO)/.test(sql)) return { rows: [] };
@@ -161,7 +162,7 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
       reads.push("statements");
       const ledger = flag("owner_net_ledger"), delivery = flag("monthly_report_delivery");
       if (mode === "timeout" && feature !== "bank_matching") throw Object.assign(new Error("synthetic timeout"), { code: "57014" });
-      return { rows: [{ admitted: true, complete: true, writer: true, ledger, delivery, rows: [] }] };
+      return { rows: [{ admitted: true, complete: true, writer: true, ledger, delivery, ...reports }] };
     }
     if (sql.includes("public.org_members")) return { rowCount: 1 };
     if (sql.includes("public.expenses")) return { rows: [{ count: 0 }] };
@@ -175,6 +176,18 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
   } } as unknown as Client);
   return { reads, result: monthCloseReadiness(session, "2025-11", transaction) };
 }
+
+test("MGT-182-AC8 close counters never turn advisory prepare and delivery actions into blockers", async () => {
+  const common = { month:"2025-11", currency:"TWD", current:true, active:true, eligible:true, priorReadable:true };
+  const rows = [{ ...common, owner:"A", issued:false }, { ...common, owner:"B", issued:true, readable:true, id:"issued" }];
+  for (const reportingStart of [undefined,"2025-13","2025-12","2025-11"]) {
+    const checks = await preview("bank_matching","off",{ reportingStart, rows }).result;
+    assert.ok(checks);
+    assert.deepEqual(checks.reportIssues?.map(i => i.action),["generate","deliver"]);
+    assert.equal(checks.statements,reportingStart === "2025-11" ? 2 : 0);
+    assert.equal(closeStatus(checks).enabled,reportingStart !== "2025-11");
+  }
+});
 
 test("MGT-26 R1-CLOSE: failed brand lookup renders the legacy page", async () => {
   assert.equal(await preview("brand_v3", "lookup-error").result, null);

@@ -140,8 +140,9 @@ test.describe("MGT-26 · month close", () => {
   }
 
   async function fixture() {
-    const org = await insert(`INSERT INTO organizations (name,country_code,default_currency,timezone,feature_flags)
-      VALUES ('Synthetic close','TW','TWD','Asia/Taipei',$1::jsonb)`, [JSON.stringify({
+    // Spec-Change: docs/design/r1-close.md (MGT-182a explicit reporting start).
+    const org = await insert(`INSERT INTO organizations (name,country_code,default_currency,timezone,feature_flags,settings)
+      VALUES ('Synthetic close','TW','TWD','Asia/Taipei',$1::jsonb,'{"reporting_start_month":"2025-10"}')`, [JSON.stringify({
       brand_v2: true, brand_v3: true, bank_matching: true, owner_net_ledger: true, monthly_report_delivery: true,
     })]);
     const admin = await staff(org,"admin"), accountant = await staff(org,"accountant");
@@ -259,6 +260,13 @@ test.describe("MGT-26 · month close", () => {
     assert.equal(closeStatus(await ready(f.accountant)).enabled,true);
     await insert(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at,opening_balance_minor,closing_balance_minor)
       VALUES ($1,$2,'TWD','2025-10-01','2025-10-31','issued',$3,now(),100,100)`, [f.org,owner,f.admin.userId]);
+    const off = await ready(f.accountant);
+    assert.equal(closeStatus(off).enabled,true);
+    assert.equal(off.reportIssues?.find(i => i.id === id && i.kind === "opening")?.blocking,false);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"statement_money_check":true}' WHERE id=$1`,[f.org]);
+    await db.query(`INSERT INTO platform_settings(key,value) VALUES ('statement_money_check',
+      jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[f.org]);
     await refuse(f,"statements",{ changed: 1 });
   });
 

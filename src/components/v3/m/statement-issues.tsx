@@ -9,7 +9,7 @@ export function StatementIssues({ issues, month, locale = "zh-TW", canGenerate =
 }) {
   return issues?.map(issue => {
     const writer = canGenerate && issue.action !== null;
-    const copy = statementIssueCopy(issue.month, month, locale, writer, issue.redeliver);
+    const copy = statementIssueCopy(issue.month, month, locale, writer && issue.blocking, issue.redeliver);
     const href = !writer ? null : issue.action === "generate"
       ? `/m/statements/preview?owner=${issue.owner}&month=${issue.month}`
       : issue.id ? `/m/statements/${issue.id}#${issue.action}` : null;
@@ -19,7 +19,7 @@ export function StatementIssues({ issues, month, locale = "zh-TW", canGenerate =
       <span className="chip warn" style={{ whiteSpace: "normal" }}>{copy[issue.kind]}</span>{" "}
       {issue.reason && issue.kind !== "unavailable" && <span>{copy[issue.reason]} </span>}
       {href && <Link className="btn" href={href}>{issue.kind === "gap" ? copy.go :
-        issue.action === "correct" ? copy.correct : issue.action === "deliver" ? copy.view : copy.make}</Link>}
+        !issue.blocking || issue.action === "deliver" ? copy.view : issue.action === "correct" ? copy.correct : copy.make}</Link>}
     </p>;
   });
 }

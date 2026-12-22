@@ -50,10 +50,10 @@ test("MGT-182-AC7/8 no dead end can lock the close", () => {
 
 const row: Parameters<typeof reportIssues>[0]["rows"][number] = {
   owner: "owner", name: "Synthetic", currency: "TWD", id: "report", month: "2025-02",
-  current: true, mandated: false, outside: false, unsupported: false, gap: false, active: true, mixed: false, eligible: true, partial: false, issued: true, readable: true,
+  current: true, outside: false, unsupported: false, gap: false, active: true, mixed: false, eligible: true, partial: false, issued: true, readable: true,
   corrected: false, priorReadable: true, changed: true, opening: false, delivered: false,
 };
-const result = { blocking: true, admitted: true, complete: true, writer: true, delivery: true, ledger: true, rows: [row] };
+const result = { reportingStart: "2024-01", blocking: true, admitted: true, complete: true, writer: true, delivery: true, ledger: true, rows: [row] };
 const assess = (changes: Partial<typeof row>) => reportIssues({ ...result, rows: [{ ...row, ...changes }] }).issues[0];
 
 test("MGT-182-AC6/9 both flags and all four combinations, no fabricated off on read failure", () => {
@@ -218,15 +218,87 @@ test("MGT-182-AC9 current delivery still applies independently of the optional h
   }
 });
 
-test("MGT-182-AC7/9 an issued mixed-currency row only warns, and only the existing mandated opening survives OFF", () => {
+test("MGT-182-AC7/9 an issued mixed-currency row only warns, and OFF also makes a mandated opening advisory", () => {
   const opening = { ...row, opening: true, changed: false, delivered: true };
   for (const mandated of [false,true]) {
     const gate = { ...result, blocking:false, rows:[{ ...opening,mandated }] };
-    assert.equal(reportIssues(gate).issues[0].blocking,mandated);
+    assert.equal(reportIssues(gate).issues[0].blocking,false);
     assert.equal(reportIssues({ ...gate, delivery:false }).issues[0].blocking,false);
   }
   const mixed = assess({ mixed:true, changed:false });
   assert.equal(mixed.kind,"currency");
   assert.equal(mixed.blocking,false);
   assert.equal(mixed.action,null);
+});
+
+// Spec-Change: docs/design/r1-close.md (MGT-182a explicit reporting start).
+test("MGT-182-AC6/9 trial history cannot claim an in-scope gap or opening", () => {
+  const gap = { ...row, current:false, issued:false, id:null, changed:false, gap:true };
+  const opening = { ...row, current:false, changed:false, opening:true };
+  for (const blocking of [false,true]) {
+    const input = { ...result, reportingStart:"2025-02", blocking, delivery:false, rows:[
+      { ...row, current:false, month:"2010-01" }, { ...gap, month:"2010-02" },
+      { ...opening, month:"2025-01" }, { ...gap, month:"2025-02" },
+      { ...opening, month:"2025-03" }, { ...row, month:"2025-04" },
+    ] };
+    const issues = reportIssues(input).issues;
+    assert.deepEqual(issues.map(i => [i.month,i.blocking]),[
+      ["2010-01",false],["2010-02",false],["2025-01",false],
+      ["2025-02",blocking],["2025-03",blocking],["2025-04",blocking],
+    ]);
+    assert.equal(closeStatus({ ...checks, reportIssues:issues.slice(0,3) }).enabled,true);
+    assert.equal(closeStatus({ ...checks, reportIssues:issues }).enabled,!blocking);
+  }
+});
+
+test("MGT-182-AC6/8/9 absent, malformed or future starts leave every statement check advisory", () => {
+  for (const reportingStart of [undefined,null,{},["2025-01"],202501,"","0000-01","2025-1","2024-00","2024-13",
+    "2024-01-01"," 2024-01","2024-01\n","2025-03","2099-12"]) {
+    const input = { ...result, reportingStart, rows:[
+      { ...row, owner:"A", changed:false, opening:true, mandated:true },
+      { ...row, owner:"B", issued:false, id:null, changed:false },
+      { ...row, owner:"C", delivered:true },
+    ] };
+    const issues = reportIssues(input).issues;
+    assert.deepEqual(issues.map(i => [i.kind,i.blocking]),[
+      ["opening",false],["deliver",false],["prepare",false],["changed",false],
+    ],String(reportingStart));
+    assert.ok(closeStatus({ ...checks, statements:0, reportIssues:issues }).enabled);
+  }
+});
+
+test("MGT-182-AC6/9 earlier warnings describe facts and keep optional writer links in both locales", () => {
+  const input = { ...result, reportingStart:"2025-03", delivery:false, rows:[
+    { ...row, owner:"A", gap:true, issued:false, id:null },
+    { ...row, owner:"B", changed:false, opening:true }, row,
+  ] };
+  const { issues } = reportIssues(input);
+  for (const locale of ["zh-TW","en"] as const) {
+    const html = renderToStaticMarkup(createElement(StatementIssues, { month:"2025-04", issues, canGenerate:true, locale }));
+    assert.match(html,/preview\?owner=A/);
+    assert.match(html,/#correct/);
+    assert.match(html,locale === "en" ? /is missing/ : /尚未製作/);
+    assert.doesNotMatch(html,/請|您|去更正|Generate it first|Correct the statement|redeliver/i);
+  }
+});
+
+test("MGT-182-AC6/9 the same instant falls on different sides of the start in each org calendar", async () => {
+  const { currentStatementMonth } = await import("./statement-reporting");
+  const now = new Date("2025-02-01T02:00:00Z");
+  for (const [timezone, expected] of [["Asia/Taipei","2025-02"],["America/Los_Angeles","2025-01"]]) {
+    const session = { userId:"staff", orgId:"synthetic", environment:"sandbox" } as import("./types").Session;
+    const transaction: typeof import("./db").tx = async (user, read, scope) => {
+      assert.equal(user,session.userId);
+      assert.deepEqual(scope,{ orgId:session.orgId, environment:session.environment });
+      return read({ query: async (sql: string, args: unknown[]) => {
+        assert.match(sql,/FROM public.organizations WHERE id=\$1/);
+        assert.deepEqual(args,[session.orgId]);
+        return { rows:[{ timezone }] };
+      } } as unknown as import("pg").Client);
+    };
+    const month = await currentStatementMonth(session,now,transaction);
+    assert.equal(month,expected);
+    const issues = reportIssues({ ...result, reportingStart:"2025-02", rows:[{ ...row, month, delivered:true }] }).issues;
+    assert.equal(issues[0].blocking,expected === "2025-02");
+  }
 });

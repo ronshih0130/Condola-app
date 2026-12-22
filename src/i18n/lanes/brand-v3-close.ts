@@ -34,7 +34,7 @@ export function statementIssueCopy(month: string, selected: string, locale: Loca
     gap: writer ? `The statement for ${month} is missing. Generate it first.` : `The statement for ${month} is missing.`,
     go: `Go to ${month}`, changed: writer ? "Statement inputs changed. Correct the statement." : "Statement inputs changed.",
     correct: en.correct, currency: "Properties have different currencies. A statement cannot be generated.",
-    unavailable: "This can't be loaded right now. Please try again.",
+    unavailable: writer ? "This can't be loaded right now. Please try again." : "This statement is currently unavailable.",
     ownership: "The calculation includes money outside the ownership period.",
     opening: !writer ? "The opening balance changed." : redeliver ? en.changed.replace("{month}",month)
       : "The opening balance changed. Correct the statement.",
@@ -45,7 +45,7 @@ export function statementIssueCopy(month: string, selected: string, locale: Loca
   return {
     gap: writer ? `${period} 月報表尚未製作，請先產生 ${period} 月的報表。` : `${period} 月報表尚未製作。`, go: `前往 ${period} 月`,
     changed: writer ? "報表金額資料已變動，請更正報表。" : "報表金額資料已變動。", correct: zh.correct,
-    currency: "物件幣別不同，目前無法產生報表。", unavailable: "目前無法載入，請再試一次。",
+    currency: "物件幣別不同，目前無法產生報表。", unavailable: writer ? "目前無法載入，請再試一次。" : "目前無法載入報表。",
     ownership: "報表計算包含持有期間以外的款項。",
     opening: !writer ? "期初餘額已變動。" : redeliver ? zh.changed.replace("{month}", period) : "期初餘額已變動，請更正報表。",
     prepare: "尚未製作", make: zh.prepare,

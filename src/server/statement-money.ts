@@ -6,6 +6,7 @@ import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { assertPerm } from "./perms";
 import { STATEMENT_COLLECTOR_SQL } from "./statement-opening";
+import { REPORTING_START_SQL, STATEMENT_MONTH } from "./statement-reporting";
 import type { Session } from "./types";
 
 type Target = { owner: string; name: string; currency: string; month: string; id: string | null };
@@ -18,12 +19,12 @@ export type ReportIssue = Target & {
 };
 
 type Candidate = Target & {
-  current: boolean; outside: boolean; mandated: boolean;
+  current: boolean; outside: boolean;
   unsupported: boolean; gap: boolean; active: boolean; mixed: boolean; eligible: boolean; partial: boolean;
   issued: boolean; readable: boolean; corrected: boolean; priorReadable: boolean;
   changed: boolean; opening: boolean; delivered: boolean;
 };
-type Result = { blocking?: unknown; admitted: boolean; complete: boolean; writer: boolean; ledger: unknown; delivery: unknown; rows: Candidate[] };
+type Result = { reportingStart?: unknown; blocking?: unknown; admitted: boolean; complete: boolean; writer: boolean; ledger: unknown; delivery: unknown; rows: Candidate[] };
 
 // Same pending population as statementRoster. A change of ownership during
 // the month qualifies both tenures, without prorating the calculation.
@@ -35,7 +36,7 @@ export const STATEMENT_MONTH_OVERLAP = `po.effective_from < $2::date + interval 
 // independently models the existing writer (which also sees future holdings
 // and end == start), so we never offer a preview that will reject its currency.
 const SQL = `WITH gate AS MATERIALIZED (
-  SELECT o.id,coalesce(o.live_org_id,o.id) AS live_id,
+  SELECT o.id,coalesce(o.live_org_id,o.id) AS live_id, ${REPORTING_START_SQL} AS reporting_start,
          app.has_role(o.id,'{admin,manager,accountant}'::public.org_role[])
          AND 'stmt.view'=ANY(app.b017_effective(coalesce(o.live_org_id,o.id),auth.uid()))
          AND EXISTS (SELECT 1 FROM public.auth_sessions a WHERE a.id=$3 AND a.user_id=auth.uid()
@@ -57,18 +58,17 @@ const SQL = `WITH gate AS MATERIALIZED (
     FROM app.b014_statement_versions WHERE org_id=$1 ORDER BY statement_id,version_no DESC
 ), reports AS MATERIALIZED (
   SELECT s.id,s.owner_contact_id AS owner,s.currency,s.period_start,s.period_end,s.status,
+         (s.period_start>=g.reporting_start) IS TRUE AS in_scope,
          v.id AS version_id,coalesce(v.created_at,s.issued_at,s.created_at) AS cutoff,d.detail AS saved,
          coalesce(v.snapshot->>'opening_minor',s.opening_balance_minor::text) AS opening,
          coalesce(v.closing_minor,s.closing_balance_minor)::text AS closing,
          s.payouts_minor,s.fee_rule_snapshot
-    FROM public.owner_statements s LEFT JOIN latest v ON v.statement_id=s.id
+    FROM public.owner_statements s CROSS JOIN gate g LEFT JOIN latest v ON v.statement_id=s.id
     LEFT JOIN app.owner_statement_details d ON d.org_id=$1 AND d.statement_id=s.id
       AND d.version_id IS NOT DISTINCT FROM v.id
    WHERE s.org_id=$1 AND s.status<>'void' AND s.period_start < $2::date + interval '1 month'
-), bounds AS (
-  SELECT coalesce(date_trunc('month',min(period_start))::date,$2::date) AS first_month,
-         ($2::date + interval '1 month')::date AS until_month FROM reports WHERE status='issued'
 ), receipts AS MATERIALIZED (
+  -- Warnings include earlier activity even if no statement has ever been issued.
   SELECT p.id,l.property_id,p.currency,p.paid_on,p.amount_minor,p.is_deposit,p.status,
          CASE WHEN p.status='confirmed' THEN p.confirmed_at ELSE p.updated_at END AS changed_at,
          ${STATEMENT_COLLECTOR_SQL} AS collector
@@ -76,26 +76,24 @@ const SQL = `WITH gate AS MATERIALIZED (
     LEFT JOIN app.m176_payment_attributions a ON a.org_id=p.org_id AND a.payment_id=p.id
     LEFT JOIN app.b010_payment_confirmations c ON c.org_id=p.org_id AND c.payment_id=p.id
     LEFT JOIN app.b010_lease_collectors lc ON lc.org_id=p.org_id AND lc.lease_id=p.lease_id
-    CROSS JOIN bounds b
    WHERE p.org_id=$1 AND p.status IN ('confirmed','reversed')
-     AND p.paid_on>=b.first_month AND p.paid_on<b.until_month
+     AND p.paid_on < $2::date + interval '1 month'
 ), advances AS MATERIALIZED (
   SELECT e.id,e.property_id,e.currency,e.incurred_on,e.amount_minor,e.category,e.utility_run_id,
          (${STATEMENT_EXPENSE_SQL}) AS included,
          CASE WHEN e.status='void' THEN e.updated_at ELSE greatest(e.created_at,e.approved_at) END AS changed_at
-    FROM public.expenses e CROSS JOIN bounds b
+    FROM public.expenses e
    WHERE e.org_id=$1 AND e.bill_to='owner' AND e.status IN ('approved','posted','void')
-     AND e.incurred_on>=b.first_month AND e.incurred_on<b.until_month
+     AND e.incurred_on < $2::date + interval '1 month'
 ), transfers AS (
   -- The calculator uses recipient and currency, with no property filter.
   SELECT e.contact_id AS owner,t.currency,date_trunc('month',t.effective_date)::date AS period,
          jsonb_agg(jsonb_build_array(t.id,e.amount_minor::text) ORDER BY t.id,e.id) AS inputs,
          sum(e.amount_minor) AS total,max(t.created_at) AS changed_at
     FROM public.ledger_transactions t JOIN public.ledger_entries e ON e.org_id=t.org_id AND e.transaction_id=t.id
-    CROSS JOIN bounds b
    WHERE t.org_id=$1 AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')
      AND e.currency=t.currency AND e.account='owner_payable' AND e.contact_id IS NOT NULL
-     AND t.effective_date>=b.first_month AND t.effective_date<b.until_month
+     AND t.effective_date < $2::date + interval '1 month'
    GROUP BY 1,2,3
 ), property_months AS (
   SELECT property_id,currency,date_trunc('month',paid_on)::date AS period FROM receipts
@@ -174,25 +172,16 @@ const SQL = `WITH gate AS MATERIALIZED (
   SELECT DISTINCT owner,currency,date_trunc('month',period_start)::date AS period FROM reports
    WHERE extract(day FROM period_start)<>1 OR period_end<>(period_start+interval '1 month')::date-1
 ), closing_dates AS (
-  -- The writer breaks ties on id. Each closing is the predecessor only
-  -- until the next issued period ends, including partial periods.
-  SELECT DISTINCT ON (owner,currency,period_end) owner,currency,period_end,id,closing
-    FROM reports WHERE status='issued' ORDER BY owner,currency,period_end,id DESC
+  -- Split before tie-breaking and LEAD so even a partial trial report
+  -- ending after the start cannot displace an in-scope predecessor.
+  SELECT DISTINCT ON (owner,currency,in_scope,period_end) owner,currency,in_scope,period_end,id,closing
+    FROM reports WHERE status='issued' ORDER BY owner,currency,in_scope,period_end,id DESC
 ), predecessors AS (
-  SELECT *,lead(period_end) OVER (PARTITION BY owner,currency ORDER BY period_end) AS next_end
+  SELECT *,lead(period_end) OVER (PARTITION BY owner,currency,in_scope ORDER BY period_end) AS next_end
     FROM closing_dates
 ), facts AS MATERIALIZED (
   SELECT t.owner,t.currency,t.period,t.mixed,t.eligible,c.display_name AS name,c.is_owner AND c.archived_at IS NULL AS active,
          s.id,s.version_id,s.status,s.saved,s.cutoff,s.payouts_minor,s.opening,prev.id AS prior_id,prev.closing AS prior_closing,
-         -- Preserve the original MGT-26 current opening gate only for
-         -- mandates present in that checklist, even without the new opt-in.
-         t.period=$2 AND EXISTS (
-           SELECT 1 FROM public.management_agreements ma JOIN holdings h ON h.owner=ma.owner_contact_id
-            AND (ma.property_id IS NULL OR ma.property_id=h.property_id)
-           WHERE ma.org_id=$1 AND h.owner=t.owner AND h.currency=t.currency
-             AND greatest(ma.effective_from,h.effective_from,t.period)
-               < least(ma.effective_to,h.effective_to,(t.period+interval '1 month')::date)
-         ) AS mandated,
          coalesce(s.saved->'fee_rule',s.fee_rule_snapshot) AS old_rule,fee.terms,
          x.owner IS NOT NULL AS partial,a.unsupported,
          p.outside IS TRUE OR e.outside IS TRUE AS outside,
@@ -203,7 +192,7 @@ const SQL = `WITH gate AS MATERIALIZED (
          coalesce(tr.total,0) AS payout_total,
          greatest(p.changed_at,e.changed_at,a.changed_at,tr.changed_at,
            CASE WHEN s.saved IS NULL AND s.fee_rule_snapshot IS NULL THEN fee.changed_at END) AS last_change
-    FROM eligibility t JOIN public.contacts c ON c.id=t.owner AND c.org_id=$1
+    FROM eligibility t JOIN public.contacts c ON c.id=t.owner AND c.org_id=$1 CROSS JOIN gate g
     LEFT JOIN reports s ON s.owner=t.owner AND s.currency=t.currency AND s.period_start=t.period
     LEFT JOIN partials x ON x.owner=t.owner AND x.currency=t.currency AND x.period=t.period
     LEFT JOIN paid p ON p.owner=t.owner AND p.currency=t.currency AND p.period=t.period
@@ -212,6 +201,7 @@ const SQL = `WITH gate AS MATERIALIZED (
     LEFT JOIN transfers tr ON tr.owner=t.owner AND tr.currency=t.currency AND tr.period=t.period
     LEFT JOIN predecessors prev ON prev.owner=t.owner AND prev.currency=t.currency AND prev.period_end<t.period
       AND (prev.next_end IS NULL OR prev.next_end>=t.period)
+      AND prev.in_scope=((t.period>=g.reporting_start) IS TRUE)
     LEFT JOIN LATERAL (
       SELECT CASE WHEN fr.kind<>'per_usage' THEN jsonb_build_array(
                fr.kind,fr.hybrid_mode,CASE WHEN fr.kind<>'fixed' THEN fr.percent_bp END,
@@ -274,7 +264,7 @@ const SQL = `WITH gate AS MATERIALIZED (
 ), candidates AS MATERIALIZED (
   -- The expensive document gateway is needed only for the roster and
   -- suspected problems. No per-owner or per-month round trip.
-  SELECT owner,currency,period,name,active,mixed,eligible,id,version_id,status,prior_id,partial,unsupported,outside,gap,changed,mandated
+  SELECT owner,currency,period,name,active,mixed,eligible,id,version_id,status,prior_id,partial,unsupported,outside,gap,changed
     FROM compared
    WHERE period=$2 OR gap OR outside OR partial OR changed
      OR (status='issued' AND (opening<>coalesce(prior_closing,'0') OR (version_id IS NOT NULL AND saved IS NULL)))
@@ -285,7 +275,7 @@ const SQL = `WITH gate AS MATERIALIZED (
   ) needed
 ), findings AS (
   SELECT q.owner,q.name,q.currency,to_char(q.period,'YYYY-MM') AS month,q.id,gap,active,mixed,eligible,partial,
-         unsupported IS TRUE AS unsupported,changed IS TRUE AS changed,outside,mandated,period=$2 AS "current",
+         unsupported IS TRUE AS unsupported,changed IS TRUE AS changed,outside,period=$2 AS "current",
          status='issued' AS issued,d.doc->>'versionNo' IS NOT NULL AND d.doc->>'opening' IS NOT NULL AS readable,
          q.version_id IS NOT NULL AS corrected,
          prior_id IS NULL OR prev.doc->>'closing' IS NOT NULL AS "priorReadable",
@@ -297,7 +287,7 @@ const SQL = `WITH gate AS MATERIALIZED (
     FROM candidates q CROSS JOIN flags
     LEFT JOIN documents d ON d.id=q.id LEFT JOIN documents prev ON prev.id=q.prior_id
 )
-SELECT g.admitted,
+SELECT g.admitted,to_char(g.reporting_start,'YYYY-MM') AS "reportingStart",
        EXISTS (SELECT 1 FROM public.org_members m WHERE m.org_id=g.live_id AND m.status='active'
          AND m.role IN ('admin','accountant')
          AND app.b017_effective(g.live_id,m.user_id) @> ARRAY['stmt.view','stmt.generate']) AS writer,
@@ -318,6 +308,8 @@ SELECT g.admitted,
 export function reportIssues(result: Result) {
   if (!result.admitted) throw new FlowError("errors.forbidden");
   if (!result.complete || typeof result.writer !== "boolean" || !Array.isArray(result.rows)) throw new FlowError("errors.monthCloseRetry");
+  const start = typeof result.reportingStart === "string" && STATEMENT_MONTH.test(result.reportingStart)
+    ? result.reportingStart : null;
   const ledger = result.ledger === true;
   const delivery = ledger && result.delivery === true;
   const issues: ReportIssue[] = [];
@@ -327,18 +319,22 @@ export function reportIssues(result: Result) {
     const { owner, name, currency, month, id } = row;
     const target = { owner, name, currency, month, id };
     const reason = row.mixed ? "currency" : !result.writer || row.unsupported || !row.eligible || row.partial || !row.priorReadable ? "unavailable" : undefined;
+    const inScope = start !== null && month >= start;
+    const moneyBlocks = inScope && result.blocking === true;
     const deliveryDue = row.current && delivery;
+    // A trial warning must never consume the first in-scope repair.
+    const group = owner + currency + (inScope ? ":reporting:" : ":trial:");
     if (row.outside) issues.push({ ...target, kind: "ownership", action: null, blocking: false });
     if (row.gap || !row.issued) {
       if (row.gap || row.partial || (row.current && (delivery || row.mixed))) {
         const warning = reason ?? (id || !row.active ? "unavailable" : undefined);
         if (row.gap && !warning) {
-          const key = owner + currency + "gap";
+          const key = group + "gap";
           if (first.has(key)) continue;
           first.add(key);
         }
         issues.push({ ...target, kind: row.gap ? "gap" : "prepare", action: warning ? null : "generate",
-          blocking: !warning && (row.gap ? result.blocking === true : deliveryDue), reason: warning });
+          blocking: !warning && (row.gap ? moneyBlocks : inScope && deliveryDue), reason: warning });
       }
       continue;
     }
@@ -349,9 +345,9 @@ export function reportIssues(result: Result) {
     if (!row.readable || !row.priorReadable || row.changed || row.opening || row.partial) {
       const kind = !row.readable ? "unavailable" : row.changed ? "changed" : row.opening ? "opening" : "unavailable";
       const repair = ledger && !reason && (row.readable || row.corrected);
-      const key = owner + currency + "opening";
-      if (kind !== "opening" || !repair || !first.has(key) || (deliveryDue && row.mandated && result.blocking !== true)) {
-        const blocking = repair && (result.blocking === true || (deliveryDue && row.mandated && row.opening));
+      const key = group + "opening";
+      if (kind !== "opening" || !repair || !first.has(key)) {
+        const blocking = repair && moneyBlocks;
         issues.push({ ...target, kind, action: repair ? "correct" : null, reason, blocking,
           redeliver: kind === "opening" && delivery && repair });
         if (kind === "opening" && repair) first.add(key);
@@ -359,7 +355,7 @@ export function reportIssues(result: Result) {
       }
     }
     if (deliveryDue && !row.delivered) {
-      issues.push({ ...target, kind: "deliver", action: result.writer ? "deliver" : null, blocking: result.writer });
+      issues.push({ ...target, kind: "deliver", action: result.writer ? "deliver" : null, blocking: inScope && result.writer });
     }
   }
   return { delivery, issues };
@@ -399,7 +395,7 @@ export async function statementMoneyOn(client: Client, s: Session, month: string
 
 async function compareMoney(client: Client, s: Session, month: string, writing = false) {
   assertPerm(s, "stmt.view");
-  if (s.kind !== "staff" || s.needsSandbox || !/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.forbidden");
+  if (s.kind !== "staff" || s.needsSandbox || !STATEMENT_MONTH.test(month)) throw new FlowError("errors.forbidden");
   const auth = await client.query(`SELECT 1 WHERE current_user='authenticated'
     AND current_setting('app.active_org_id',true)=$1::uuid::text
     AND app.has_role($1,'{admin,manager,accountant}'::public.org_role[])`, [s.orgId]);

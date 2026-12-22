@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { one } from "./db";
+import { REPORTING_START_SQL } from "./statement-reporting";
 import { FlowError } from "./errors";
 
 export type PreviousStatementClosing = {
@@ -74,7 +75,8 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
       `SELECT guard.admitted, guard.bypass, to_jsonb(prior) AS previous,
                 coalesce(receipts.collectors,'{}'::jsonb) AS collectors
          FROM (SELECT CASE WHEN $5::boolean THEN ${STAFF_SCOPE} ELSE true END AS admitted,
-                      ${RLS_BYPASS} AS bypass) guard
+                      ${RLS_BYPASS} AS bypass, ${REPORTING_START_SQL} AS reporting_start
+                 FROM public.organizations o WHERE o.id=$1) guard
          LEFT JOIN LATERAL (
            SELECT st.id::text,st.xmin::text AS version,coalesce(v.id::text,'base') AS version_id,
                   CASE WHEN v.id IS NULL THEN st.closing_balance_minor::text
@@ -94,6 +96,9 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
              ) v ON true
             WHERE guard.admitted AND st.org_id=$1 AND st.owner_contact_id=$2 AND st.currency=$3
               AND st.status='issued' AND st.period_end<$4::date
+              -- Preview, issue and correction share the same first-period zero.
+              AND (guard.reporting_start IS NULL OR $4::date<guard.reporting_start
+                   OR st.period_start>=guard.reporting_start)
             ORDER BY st.period_end DESC,st.id DESC LIMIT 1
          ) prior ON true
          LEFT JOIN LATERAL (

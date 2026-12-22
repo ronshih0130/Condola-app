@@ -126,3 +126,36 @@ failed reads, role and organization boundaries, and the legacy path.
   Historical attribution, utility classification, removed sources and prior
   values can be unknowable. Concurrent transactions may share or predate the
   cutoff. No historical rewrite.
+
+### MGT-182a · explicit reporting start (AC6–9, supersedes review above)
+
+| Store | Who can set it | Audit | Isolation | Missing or invalid | Migration |
+| --- | --- | --- | --- | --- | --- |
+| **organizations.settings.reporting_start_month** | Org admin under existing update policy or authorized operator | Organization audit trigger | Session org row, RLS | Warnings only | No |
+| Separate feature_flags key | Same writers | Same trigger | Same row | Warnings only, but a month conflicts with boolean override conventions | No |
+| Dedicated period field | Would need a settings writer | Would need change history | Org-scoped RLS | Warnings only | Yes. month_closes records completed closes, not reporting intent |
+
+Use the existing settings object. At partner admission record the agreed
+Gregorian month (JSON string `"2025-03"`, exact YYYY-MM, years 0001–9999)
+and enable `statement_money_check` for that organization. Keep the default OFF.
+There is no new settings UI or automatic activation. Compare calendar months
+in the organization time zone. Never derive the start from trial activity,
+the first statement or close, or the date the flag was enabled.
+
+* Given a missing or malformed start, or a selected month before it, all
+  statement issues are warnings. Keep optional actions without instructions
+  to fix. Unrelated close checks and read failures retain their own rules.
+* Given a valid start, check money from that month inclusive, even before
+  the first issue. Show earlier money gaps even with no issued reports.
+  An earlier gap or opening cannot hide the first repairable issue in the
+  reporting period. Only the
+  strict money switch can block on gaps, changes or openings, including
+  mandated openings. Current preparation and delivery keep their separate
+  MGT-26 switches within the reporting period.
+* For preview, issue, correction and comparison, a predecessor must be on
+  the same side of the start. The first in-scope statement opens at zero
+  under the existing no-predecessor rule, even with an unreadable trial
+  correction. Later statements carry the latest in-scope issued closing.
+  A valid start defines this accounting boundary independently of the
+  blocking switch. Without one, retain legacy carry-forward. Never rewrite
+  history or discard earlier allocations needed to classify current receipts.

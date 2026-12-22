@@ -792,7 +792,7 @@ async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = acto
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
-    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
+    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/statement-reporting": { currentStatementMonth: async () => "2026-10" },
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/perms": { can: (_s: Session, permission: string) => generate && permission === "stmt.generate", rolesFor: () => [] },
@@ -1051,4 +1051,5 @@ test("MGT-182-AC8 reports survive a check failure, retry keeps month and history
   assert.match(viewer,/Synthetic former owner · 2025-02 · TWD/);
   assert.doesNotMatch(viewer,/#correct|Correct the statement/);
   assert.match(await renderManagerRoster(withHistory,"en",true,true), /href="\/m\/statements\/old#correct"/);
+  assert.doesNotMatch(await renderManagerRoster(withHistory,"en",true,true), /Correct the statement/);
 });

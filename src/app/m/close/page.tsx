@@ -6,7 +6,7 @@ import { CloseMonthSwitch, MonthCloseChecklist } from "@/components/v3/m/month-c
 import { monthCloseReadiness } from "@/server/b3-month-close";
 import { can } from "@/server/perms";
 import { actionCloseMonth } from "@/server/auth-actions";
-import { taipeiToday } from "@/server/money";
+import { currentStatementMonth } from "@/server/statement-reporting";
 import { getSession } from "@/server/session";
 import { maybe, tx } from "@/server/db";
 import { requireOrgScope } from "@/server/org-guard";
@@ -21,7 +21,8 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
   const session = await guardEffectiveSession(await getSession(), "month.close");
   const t = makeT(session.locale);
   const params = await searchParams;
-  const month = params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
+  const today = await currentStatementMonth(session);
+  const month = params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : today;
   const checks = await monthCloseReadiness(session, month);
   const utility = !checks || can(session, "stmt.view") ? await utilityReconciliation(session, month) : null;
   const copy = billingPreviewCopy(session.locale);
@@ -33,7 +34,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
     ),
     requireOrgScope(session),
   );
-  const monthSwitch = <CloseMonthSwitch month={month} today={taipeiToday().slice(0, 7)} title={t("i_nav_close")} locale={session.locale} />;
+  const monthSwitch = <CloseMonthSwitch month={month} today={today} title={t("i_nav_close")} locale={session.locale} />;
   const periodPicker = <form method="get"><label>{copy.period} <input type="month" name="month" defaultValue={month} /></label> <button className="btn" type="submit">{copy.select}</button></form>;
   return (
     <>

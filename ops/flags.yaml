@@ -376,7 +376,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.statement_money_check requires boolean true enabled and a valid allowed_org_ids array containing the selected organization"
     org_override: "organizations.feature_flags.statement_money_check must be boolean true"
-    activation: "MGT-182a close blocking only. Missing or malformed means warnings only. No hosted activation."
+    activation: "At partner admission set organizations.settings.reporting_start_month (YYYY-MM) and enable for that org. Earlier months or missing or malformed starts only warn."
 
   monthly_report_delivery:
     owner: Ron
