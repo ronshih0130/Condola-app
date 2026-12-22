@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import { logServerError } from "../errors";
 import { signerCanAct3, signerHasFrame3 } from "../../lib/esign-signer-v3";
 /** B001-S3 signer UI read wiring only. No actions, sends, binding or state changes. */
@@ -9,9 +10,10 @@ import { esignFlowV3 } from "./v3";
 type Reads = Pick<typeof esignFlowV3, "signerLeaseVersion" | "signerView" | "tasks">;
 export type SignerReadDeps = {
   enabled: () => boolean; brand: (id: string) => Promise<boolean>;
-  available: (session: Session) => Promise<boolean>; flow: Reads;
+  available: (session: Session) => Promise<boolean>; flow: Reads; link?: () => Promise<string | null>;
 };
-const defaults: SignerReadDeps = { enabled: esignEnabled, brand: brandV3ReadForOrg, available: esignAvailableFor, flow: esignFlowV3 };
+const defaults: SignerReadDeps = { enabled: esignEnabled, brand: brandV3ReadForOrg, available: esignAvailableFor, flow: esignFlowV3,
+  link: async () => (await headers()).get("x-esign-link") };
 async function admitted(session: Session, deps: SignerReadDeps) {
   if (session.kind !== "tenant" && session.kind !== "owner") return false;
   if (!deps.enabled()) return false;
@@ -25,7 +27,8 @@ export async function signerAvailableFor3(session: Session, deps = defaults) {
 async function signerLeaseRead3(session: Session, leaseId: string, deps = defaults) {
   if (!(await admitted(session, deps))) return null;
   try {
-    const version = await deps.flow.signerLeaseVersion(session, leaseId);
+    const version = await deps.flow.signerLeaseVersion(session, leaseId, await deps.link?.());
+    if (version?.voidedCompany) return { company: version.voidedCompany, cancelled: false, versionStatus: "voided" } as const;
     if (version?.cancelledCompany) return { company: version.cancelledCompany, cancelled: true, versionStatus: "voided" } as const;
     return version ? await deps.flow.signerView(session, version.caseId, version.versionId) : null;
   } catch (error) { logServerError("esign.signer.optional-read", error); return null; }
