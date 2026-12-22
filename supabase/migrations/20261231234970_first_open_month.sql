@@ -50,7 +50,7 @@ BEGIN
     INTO v_month FROM public.month_closes m WHERE m.org_id = p_org;
   -- Anything but a voided report keeps its month, exactly what stops generateStatement from issuing a second one.
   WHILE EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id = p_org AND s.owner_contact_id = p_owner
-      AND s.currency = p_currency AND s.period_start = v_month AND s.status <> 'void') LOOP
+      AND s.currency = p_currency AND s.period_start = v_month AND s.status IN ('draft','issued')) LOOP
     v_month := (v_month + interval '1 month')::date;
   END LOOP;
   RETURN v_month;
