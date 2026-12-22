@@ -13,7 +13,9 @@ import { lineEntryPanel } from "./entry";
 const script = readFileSync("public/line-bootstrap.js", "utf8");
 test("PLT-59 AC7: approved R38 card has identity, consent and solid LINE join, no password/code", () => {
  const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true, company: "安居物業", joinIdentity: "信義路 2 樓" }, "zh-TW")!;
- for (const copy of ["安居物業邀請你加入租多啦", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "用 LINE 加入"]) assert.ok(html.includes(copy), copy);
+ for (const copy of ["LINE 已確認，最後一步", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "同意並加入"]) assert.ok(html.includes(copy), copy);
+ assert.doesNotMatch(html, /用 LINE 加入/, "PLT-76-AC1: not the start again");
+ assert.match(html, /id="line-consent-missing"[^>]*role="alert" hidden>請先勾選兩項，才能加入。</);
  assert.match(html, /type="checkbox" name="consent" required/);
  assert.match(html, /type="checkbox" name="portalConsent" required/);
  assert.match(html, /class="inv-v3-btn pri"/);
@@ -69,7 +71,7 @@ test("PLT-59 AC0: LIFF verifies flow before reloading a branch; token never ente
  assert.deepEqual(next, ["/t/liff?flow=opaque"]);
 });
 
-test("PLT-59 AC7 hub #324: R38 consent enables join only while ticked, for legacy and unified entry", async () => {
+test("PLT-59 AC7 hub #324: R38 consent is required to join, and PLT-76-AC2 an empty box says so, for legacy and unified entry", async () => {
  const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true }, "zh-TW")!;
  assert.doesNotMatch(html.match(/<input[^>]*name="consent"[^>]*>/)![0], /\bchecked\b/);
  assert.match(html, /<button[^>]*id="line-submit"[^>]*\bdisabled\b/);
@@ -77,24 +79,29 @@ test("PLT-59 AC7 hub #324: R38 consent enables join only while ticked, for legac
   const calls: string[] = [];
   const consent = { checked: false, onchange: undefined as undefined | (() => void) };
   const portalConsent = { checked: false, onchange: undefined as undefined | (() => void) };
-  const form = { elements: { consent, portalConsent }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
-  const submit = { disabled: true };
-  const nodes: Record<string, unknown> = { "line-confirm": form, "line-submit": submit, "line-status": { hidden: true } };
+  const form = { noValidate: false, elements: { consent, portalConsent }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+  const submit = { disabled: true }, missing = { hidden: true };
+  const nodes: Record<string, unknown> = { "line-confirm": form, "line-submit": submit, "line-status": { hidden: true }, "line-consent-missing": missing };
   const context = { document: { getElementById: (id: string) => nodes[id] }, window: {},
    location: { assign() {} }, fetch: async (path: string) => { calls.push(path); return { ok: true, json: async () => ({ next: "/t" }) }; } };
   // Both entry renderers invoke this shared portal handler after installing the server card.
   await runInNewContext(script + `\nrunLinePortal(${JSON.stringify({ persona: "tenant", purpose: "invite", verified: true, lineJoin: true, joinWithoutCredentials: true, unified, flow: "opaque", csrf: "proof" })}, null);`, context);
-  assert.equal(submit.disabled, true, "initial unchecked card must stay disabled");
+  assert.equal(submit.disabled, false, "PLT-76-AC2: the button can always be pressed");
+  assert.equal(form.noValidate, true, "our sentence, not the browser's bubble");
+  assert.equal(missing.hidden, true);
   await form.onsubmit!({ preventDefault() {} });
   assert.equal(consent.checked, false, "submitting is not consent");
+  assert.equal(missing.hidden, false, "an empty box shows the sentence");
   assert.deepEqual(calls, []);
   consent.checked = true; consent.onchange!();
-  assert.equal(submit.disabled, true);
-  portalConsent.checked = true; portalConsent.onchange!();
-  assert.equal(submit.disabled, false);
-  consent.checked = false; consent.onchange!();
-  assert.equal(submit.disabled, true, "revoking consent disables join again");
+  assert.equal(missing.hidden, false, "one box is not enough");
   await form.onsubmit!({ preventDefault() {} });
+  assert.deepEqual(calls, []);
+  portalConsent.checked = true; portalConsent.onchange!();
+  assert.equal(missing.hidden, true, "both boxes clear the sentence");
+  consent.checked = false; consent.onchange!();
+  await form.onsubmit!({ preventDefault() {} });
+  assert.equal(missing.hidden, false, "revoking consent stops the join again");
   assert.deepEqual(calls, []);
   consent.checked = true; consent.onchange!();
   await form.onsubmit!({ preventDefault() {} });

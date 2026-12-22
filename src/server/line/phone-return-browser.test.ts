@@ -91,7 +91,7 @@ for (const engine of ["chromium", "webkit"]) test("PLT-75 AC7 " + engine + " joi
   await a.goto(origin + "/start");
   const first = await tap(a);
   await b.goto(first);
-  assert.equal(await b.getByRole("alert").textContent(), "還差一步，請在這裡再按一次「用 LINE 加入」。");
+  assert.equal(await b.getByRole("status").textContent(), "還差一步，請在這裡再按一次「用 LINE 加入」。");
   assert.ok(await b.getByText("用 Email 加入").isVisible());
   assert.equal(calls.exchanges, 0);
   const second = await tap(b);

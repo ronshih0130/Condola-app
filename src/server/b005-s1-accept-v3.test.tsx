@@ -1487,7 +1487,7 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
     const normalize = (html: string) => html.replaceAll("&quot;", '"').replaceAll("&#x27;", "'");
     for (let i = 0; i < 2; i++) {
       const html = normalize(await show(alias));
-      assert.ok(html.includes('role="alert">' + again) && html.indexOf(again) < html.indexOf("invite-v3-line"));
+      assert.ok(html.includes('class="inv-v3-next" role="status">' + again) && html.indexOf(again) < html.indexOf("invite-v3-line"));
       assert.ok(html.includes("invite-v3-email") && (locale === "en" || html.includes("用 Email 加入")));
     }
     assert.ok(!normalize(await show(TOKEN)).includes(again));
