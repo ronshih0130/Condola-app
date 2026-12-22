@@ -15,8 +15,9 @@ const count = (html: string, part: string) => html.split(part).length - 1;
 test("/login in 4.0 keeps today's fields, wording and ways in, and drops the sales line", () => {
   const html = page();
   assert.match(html, /<h1 class="b4-h1">登入<\/h1>/);
-  assert.match(html, /<input[^>]*name="email"[^>]*type="email"[^>]*autoComplete="username"/i);
-  assert.match(html, /<input[^>]*name="password"[^>]*type="password"[^>]*autoComplete="current-password"/i);
+  for (const parts of [['name="email"', 'type="email"', 'autoComplete="username"'], ['name="password"', 'type="password"', 'autoComplete="current-password"']]) {
+    assert.ok(html.match(/<input[^>]*>/g)?.some(input => parts.every(part => input.includes(part))), parts[0]);
+  }
   assert.match(html, /<input type="hidden" name="next" value="\/t"\/>/);
   assert.match(html, /<input type="checkbox" name="remember"\/> 記住我/);
   assert.match(html, /href="\/forgot">忘記密碼</);
