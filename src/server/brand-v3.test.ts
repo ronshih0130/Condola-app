@@ -19,6 +19,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (name === "react/jsx-runtime") return requireHere(name);
     if (name.endsWith(".css")) return {};
@@ -79,7 +80,7 @@ test("PLT-46-AC1: actual root layout OFF serialization matches the pre-v3 commit
     const stub = () => null;
     const mocks = {
       "next/headers": { headers: async () => ({ get: () => "/m" }) },
-      "next/link": { __esModule: true, default: "a" },
+      "@/components/link": { __esModule: true, default: "a" },
       "@/i18n": { makeT: () => (key: string) => key },
       "@/components/auth-hash": { AuthHashForward: stub },
       "@/components/chunk-reload": { ChunkReloadListener: stub },

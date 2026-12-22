@@ -1,5 +1,5 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { makeT } from "@/i18n";

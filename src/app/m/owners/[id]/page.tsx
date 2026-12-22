@@ -19,7 +19,7 @@ import { portalLoginReady } from "@/server/portal-invite";
 import { listProperties, ownerEditor } from "@/server/queries";
 import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
-import Link from "next/link";
+import Link from "@/components/link";
 import { custodianSettingsEnabled } from "@/server/b135b-custodian";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
 

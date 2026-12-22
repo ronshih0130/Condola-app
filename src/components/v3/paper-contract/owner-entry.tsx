@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import type { Session } from "../../../server/types";
 import { paperContractAvailableFor, paperContractView3 } from "../../../server/paper-contract-v3";
 import { ownerPaperLease } from "../../../server/paper-contract-ui";

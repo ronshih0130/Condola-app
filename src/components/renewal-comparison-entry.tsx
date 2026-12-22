@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { renewalCopy } from "@/i18n/renewal";
 import { renewalComparisonView } from "@/server/renewal-comparison";
 import type { Session } from "@/server/types";

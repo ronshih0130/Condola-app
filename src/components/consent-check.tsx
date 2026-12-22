@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { PendingSubmit } from "./pending-submit";
 import { useT } from "./locale";
 

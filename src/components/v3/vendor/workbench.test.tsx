@@ -163,7 +163,7 @@ test("vendor.css: tokens only, 44px targets, scoped to the v3 shell (B1-NOPERM c
 const link = { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => <a {...props}>{children}</a> };
 function shell(locale: i18n.Locale, path: string, open: "avatar" | "more" | null = null) {
   const base = {
-    "next/link": link, "next/navigation": { usePathname: () => path, useRouter: () => ({ refresh() {} }) },
+    "@/components/link": link, "next/navigation": { usePathname: () => path, useRouter: () => ({ refresh() {} }) },
     "./locale": { useT: () => i18n.makeT(locale), useLocale: () => locale },
     "@/server/perms": {}, "@/line-copy": {}, "./brand": { BrandImage: () => <span /> }, "@/i18n/lanes/repair-owner-policy": {},
   };

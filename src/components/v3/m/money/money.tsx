@@ -2,7 +2,7 @@ import React from "react";
 import { ResponsiveList } from "../responsive-list";
 import { WideMoneyTable } from "./wide-money";
 import { billActionCell } from "./action-cell";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { centerCopy } from "../../../../i18n/lanes/notification-center";
 import { moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3-money";

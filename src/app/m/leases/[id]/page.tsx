@@ -19,7 +19,7 @@ import { HandoverEntry } from "@/components/handover-entry";
 import { RenewalEntry } from "@/components/v3/m/renewal/entry";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { staffRoleMayDownloadSignedPdf } from "@/server/signed-pdf-http";
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { dictionary, makeT } from "@/i18n";
 import { AuditHistory } from "@/components/audit-log";

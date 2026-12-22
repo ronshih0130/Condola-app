@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
-import Link from "next/link";
+import Link from "@/components/link";
 import { ScreenshotField, type ScreenshotState } from "./screenshot-field";
 import { b086Copy } from "../../../i18n/lanes/brand-v3-b086";
 import { parseAmountMinor, reportProblems, type ReportField, type ReportProblem } from "../../../server/b090-tenant-pay-form";

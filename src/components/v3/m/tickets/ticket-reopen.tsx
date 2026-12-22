@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/link";
 import React, { useId, useRef, useState } from "react";
 import { makeT, type Locale } from "../../../../i18n";
 import { errorText } from "../../../../i18n/errors";

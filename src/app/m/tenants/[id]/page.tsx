@@ -4,7 +4,7 @@ import { TenantOneV3Page } from "@/components/v3/m/tenants/tenant-one-page";
 import { TenantOneLoading } from "@/components/v3/m/tenants/tenant-one";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { tenantDirectoryHistory } from "@/server/tenant-directory";
 import { TenantDirectoryDetail, DirectoryUnavailable } from "@/components/tenant-directory";
 import { notFound } from "next/navigation";
