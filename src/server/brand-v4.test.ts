@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import postcss from "postcss";
 import tokens from "../brand/v4/tokens.json";
-import { BRAND_V4_STYLES, brandRoot } from "../lib/brand-root";
+import { attachBrandV4, BRAND_V4_STYLES, brandRoot } from "../lib/brand-root";
 import { brandV4EnabledForOrg, brandV4PublicEnabled, brandV4PublicPath } from "./brand-v4";
 
 // Brand 4.0 step 0 (hub 07-brand/brand-4.0/README.md 「怎麼逐步替換」 0): both switches default OFF.
@@ -31,8 +31,7 @@ test("BRAND_V4_PUBLIC is exactly true, covers only sign-in, sign-up and password
 
 test("OFF keeps the 3.0 and 2.0 document exactly; ON adds the three sheets last", () => {
   for (const v2 of [false, true]) for (const v3 of [false, true]) {
-    assert.deepEqual(brandRoot({ v2, v3, v4: false }), brandRoot({ v2, v3 }));
-    const off = brandRoot({ v2, v3 }), on = brandRoot({ v2, v3, v4: true });
+    const off = brandRoot({ v2, v3 }), on = attachBrandV4(brandRoot({ v2, v3 }));
     assert.equal("data-brand-v4" in off.attributes, false);
     assert.equal(off.stylesheets.some(sheet => sheet.includes("/v4/")), false);
     if (!v2) assert.deepEqual(on, off, "4.0 never attaches without the 2.0 base");
