@@ -112,7 +112,7 @@ const streamText = (object: unknown) => {
   return new TextDecoder().decode(decodePDFRawStream(object).decode());
 };
 
-/** Text of the last page in drawing order, decoded with each font's own map. */
+/** Every drawn text of the last page with its place, decoded with each font's own map. */
 async function drawnText(bytes: Uint8Array) {
   const pdf = await PDFDocument.load(bytes);
   const page = pdf.getPage(pdf.getPageCount() - 1), contents = page.node.Contents();
@@ -120,31 +120,54 @@ async function drawnText(bytes: Uint8Array) {
   const code = Array.from({ length: contents.size() }, (_, i) => streamText(contents.lookup(i))).join("\n");
   const fonts = page.node.Resources()!.lookup(PDFName.of("Font"), PDFDict);
   const maps = new Map<string, Map<string, string>>();
-  let out = "", face = "";
-  for (const [, name, hex] of code.matchAll(/\/(\S+) [\d.]+ Tf|<([0-9A-Fa-f]+)> Tj/g)) {
-    if (name) { face = name; continue; }
+  const spots: { text: string; x: number; y: number; size: number }[] = [];
+  let face = "", size = 0, x = 0, y = 0;
+  const add = (text: string) => spots.push({ text, x, y, size });
+  for (const [, name, points, left, base, hex] of code.matchAll(
+    /\/(\S+) ([\d.]+) Tf|1 0 0 1 ([\d.]+) ([\d.]+) Tm|<([0-9A-Fa-f]+)> Tj/g)) {
+    if (name) { face = name; size = Number(points); continue; }
+    if (left) { x = Number(left); y = Number(base); continue; }
     const unicode = fonts.lookup(PDFName.of(face), PDFDict).lookup(PDFName.of("ToUnicode"));
-    if (!unicode) { out += Buffer.from(hex, "hex").toString("latin1"); continue; }
+    if (!unicode) { add(Buffer.from(hex, "hex").toString("latin1")); continue; }
     if (!maps.has(face)) maps.set(face, new Map(Array.from(streamText(unicode).matchAll(/<([0-9A-F]{4})> <([0-9A-F]+)>/gi),
       ([, glyph, text]) => [glyph.toUpperCase(), Buffer.from(text, "hex").swap16().toString("utf16le")])));
-    for (const glyph of hex.toUpperCase().match(/.{4}/g)!) out += maps.get(face)!.get(glyph) ?? "?";
+    add(hex.toUpperCase().match(/.{4}/g)!.map((glyph) => maps.get(face)!.get(glyph) ?? "?").join(""));
   }
-  return out;
+  return spots;
 }
 
 for (const [label, signerDisplayName, drawn] of [
-  ["a Latin name representing a company", "Ann Lee（代表測試公司）", "Ann Lee（代表測試公司）"],
-  ["a company with letters, digits and a space", "測試人（代表ABC 123租賃）", "測試人（代表ABC 123租賃）"],
-  ["accented Latin next to Chinese", "Zoë 測試", "Zoë 測試"],
+  ["a Latin name representing a company", "Ann Lee（代表測試公司）"],
+  ["a company with letters, digits and a space", "測試人（代表ABC 123租賃）"],
+  ["accented Latin next to Chinese", "Zoë 測試"],
   ["letters neither font has", "Nguyễn Đức（代表測試公司）", "Nguyen Duc（代表測試公司）"],
   ["an emoji", "測試🙂", "測試〓"],
-  ["a long company name, on more than one line", "Ann（代表" + "測".repeat(80) + "）", "Ann（代表" + "測".repeat(80) + "）"],
-] as const) test("MGT-158-AC15 signature page prints " + label, async () => {
+  ["separate accents", "Jose\u0301（代表測試公司）", "José（代表測試公司）"],
+  ["a tab, a line break and a hidden direction mark", "Ann\tLee\n\u202e（代表測試\r公司）", "Ann Lee （代表測試 公司）"],
+  ["a long company name on more than one line", "Ann（代表" + "測".repeat(80) + "）"],
+  ["the longest names sign-up allows", "王".repeat(200) + "（代表" + "測".repeat(200) + "）"],
+] as [string, string, string?][]) test("MGT-158-AC15 signature page prints " + label, async () => {
   const fontBytes = new Uint8Array(await readFile("public/fonts/DroidSansFallback-subset.ttf"));
   const source = await fixture();
   const { bytes } = await stampSignature(source, png, {
     signerDisplayName, signedAt: "2026-10-26T16:30:00Z", documentDigest: await contractVersionDigest(source), fontBytes,
   });
-  const text = (await drawnText(bytes)).replace(/\s/g, "");
-  assert.ok(text.includes("Signer:" + drawn.replace(/\s/g, "") + "Signedat:"), text);
+  const spots = await drawnText(bytes);
+  const name = spots.slice(spots.findIndex((s) => s.text === "Signer:") + 1, spots.findIndex((s) => s.text.startsWith("Signed at:")));
+  assert.equal(name.map((s) => s.text).join(""), drawn ?? signerDisplayName);
+  name.forEach((spot, i) => {
+    const next = name[i + 1];
+    assert.ok(spot.x >= 48 && spot.x < 547 && spot.y >= 698 && spot.y <= 730, "inside the name area");
+    if (next?.y === spot.y) assert.ok(next.x - spot.x > spot.size * 0.2, "letters do not overlap");
+    else if (next) assert.ok(next.x === 48 && spot.y - next.y >= spot.size, "lines do not overlap");
+  });
+});
+
+test("a name of only invisible characters is refused, not printed blank", async () => {
+  const source = await fixture();
+  const documentDigest = await contractVersionDigest(source);
+  for (const signerDisplayName of ["\u200d\u2060", " \t\n"]) {
+    await assert.rejects(() => stampSignature(source, png, { signerDisplayName, signedAt: "2026-10-26T16:30:00Z", documentDigest }),
+      /Invalid signer name/);
+  }
 });
