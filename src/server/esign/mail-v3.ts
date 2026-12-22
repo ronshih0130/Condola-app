@@ -1,5 +1,5 @@
 import { esignMailLocales, type EsignMailCatalog } from '../../i18n/lanes/brand-v3-esign-mail';
-import { mailReady, sendMail, type MailMessage, type MailResult } from '../mail';
+import { mailReady, sendMail, type MailKind, type MailMessage, type MailResult } from '../mail';
 import type { Session } from '../types';
 import { EsignUnavailable } from './access';
 import { emailCodeKeyReady } from './email-v3';
@@ -9,7 +9,7 @@ export type MailOptions3 = {
   catalog?: EsignMailCatalog;
   locale?: string;
   pending?: boolean;
-  mail?: (message: MailMessage) => Promise<MailResult>;
+  mail?: typeof sendMail;
   secret?: string;
   timeoutMs?: number;
 };
@@ -61,7 +61,11 @@ export async function dispatchMail3(session: Session, kind: MailKind3, message: 
     const result = await Promise.race([
       Promise.resolve().then(() => {
         if (!mailEnabled3(session)) throw new MailDispatchError3('paused');
-        return (options.mail ?? sendMail)(message);
+        const kinds: Record<MailKind3, MailKind> = {
+          signing: options.pending ? 'joining_invitation' : 'signing_notice',
+          code: 'signing_code',
+        };
+        return (options.mail ?? sendMail)(message, kinds[kind]);
       }),
       new Promise<MailResult>((resolve) => { timer = setTimeout(() => resolve({ ok: false, skipped: true, reason: 'timeout', outcome: 'unknown' }), options.timeoutMs ?? 5000); }),
     ]);

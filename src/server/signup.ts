@@ -22,6 +22,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail } from "./signup-mail";
+import { mailRecipientAllowed } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
 import { bindUnitQrOn, readUnitQrContext } from "./unit-qr-signup";
@@ -184,6 +185,7 @@ async function supabaseSignUp(email: string, password: string, requestOrigin: st
   const { url, anon } = supabaseAuth();
   if (!url || !anon) return null;
   const redirectTo = signupConfirmUrl(requestOrigin, v3);
+  if (!await mailRecipientAllowed(email, "signup_verification")) return "unavailable";
   const response = await fetch(gotrueEndpoint(url, "/auth/v1/signup", redirectTo), {
     method: "POST",
     headers: { apikey: anon, "Content-Type": "application/json" },
@@ -200,6 +202,7 @@ export async function supabaseResend(email: string, requestOrigin: string, send:
   if (!url || !anon) return false;
   const redirectTo = signupConfirmUrl(requestOrigin, v3);
   try {
+    if (!await mailRecipientAllowed(email, "signup_verification")) return false;
     const response = await send(gotrueEndpoint(url, "/auth/v1/resend", redirectTo), {
       method: "POST",
       headers: { apikey: anon, "Content-Type": "application/json" },

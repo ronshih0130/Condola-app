@@ -66,6 +66,7 @@ Plain vars (not secrets):
 | `DEMO_MODE` | `false` |
 | `LINE_LOGIN_ENABLED` | `false` |
 | `MAIL_PROVIDER` | `cloudflare` |
+| `PAPER_CONTRACT_V3_ENABLED` | `true` (each company also needs `paper_contract_v3`) |
 
 `CONDOLA_ENV=staging` is a locked environment: demo mode and the demo LINE sign-in stay off, and the process refuses to start if either flag is `true`. The same lock applies to `production` and the older name `staging-real`.
 
@@ -90,7 +91,13 @@ Each ID key is 64 hex characters, or standard base64 that decodes to 32 bytes (4
 
 Optional Worker secrets. Deploy does not require them.
 
-- `BREVO_API_KEY` — used only when `MAIL_PROVIDER` is `brevo`. That is the fallback if Cloudflare Email Sending blocks reminders. The Worker posts to Brevo's SMTP API (`https://api.brevo.com/v3/smtp/email`) as `租多啦 Condola <no-reply@condola.app>`, the same sender Supabase already uses on `smtp-relay.brevo.com`. A missing key logs and skips the send.
+- `MAIL_ALLOWED_UNTIL` — ISO date-time with a UTC offset, in the future and at most 31 days ahead.
+- `MAIL_ALLOWED_RECIPIENTS` — comma-separated full ASCII addresses. Case and surrounding spaces are ignored. Plus tags must match exactly. Domains, wildcards and empty entries invalidate the list.
+- `MAIL_DAILY_LIMIT` — integer from 1 through 200 across the environment per Asia/Taipei calendar day. Reservations count even if delivery fails.
+
+Only the explicit production marker in `CONDOLA_ENV` exempts a Worker from these settings. Outside production, only signing notices, signing codes and joining codes are eligible. Missing or unknown environments, missing or invalid settings and counter failures block delivery. Refusals count as unsent and do not trigger automatic retries.
+
+- `BREVO_API_KEY` — used only when `MAIL_PROVIDER` is `brevo`. The Worker uses the same authenticated sender as Supabase. A missing key logs and skips the send.
 - `RESEND_API_KEY` — used only when `MAIL_PROVIDER` is `resend`. The default provider is Cloudflare Email Sending (`MAIL_PROVIDER=cloudflare`), which needs no API token. The sender is `"租多啦 Condola" <noreply@send.condola.app>`. The staging and production envs bind `send_email` as `EMAIL`.
 
 Do not set `NEXT_PUBLIC_SUPABASE_URL` or `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Those would be inlined into the client bundle. The server reads the secret names above.

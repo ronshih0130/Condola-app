@@ -11,6 +11,10 @@ export const BREVO_FROM_NAME = "租多啦 Condola";
 export const BREVO_FROM_EMAIL = "no-reply@condola.app";
 export const SERVICE_EMAIL = "service@condola.app";
 
+const permittedKinds = ["signing_notice", "signing_code", "joining_code"] as const;
+export type MailKind = typeof permittedKinds[number] | "password_reset" | "signup_verification"
+  | "joining_invitation" | "team_invitation" | "reminder" | "report";
+
 export type MailMessage = {
   to: string;
   subject: string;
@@ -22,6 +26,56 @@ export type MailMessage = {
 export type MailResult =
   | { ok: true; messageId: string; provider: MailProvider }
   | { ok: false; skipped: true; reason: string; outcome?: "rejected" | "unknown" };
+
+export const MAIL_RECIPIENT_REFUSED = "recipient not allowed";
+
+// Reject controls and non-ASCII before trimming or case folding. Never interpret
+// a display name, list, wildcard or local-part alias as a single mailbox.
+function mailbox(raw: string): string | null {
+  if (typeof raw !== "string" || /[^ -~]/.test(raw)) return null;
+  const value = raw.trim().toLowerCase();
+  const [local, domain, extra] = value.split("@");
+  if (value.length > 254 || local.length > 64 || !domain || extra !== undefined) return null;
+  if (!/^[a-z0-9_%+'-]+(?:\.[a-z0-9_%+'-]+)*$/.test(local)) return null;
+  const labels = domain.split(".");
+  if (labels.length < 2 || !labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+  return value;
+}
+
+// Date.parse alone normalizes impossible dates and accepts local times without an offset.
+function mailDeadline(value: string | undefined): number {
+  const iso = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/;
+  const date = value && iso.exec(value)?.[1];
+  if (!value || !date) return 0;
+  const end = Date.parse(value);
+  const now = Date.now();
+  if (!(end > now && end <= now + 31 * 86_400_000)) return 0;
+  return new Date(date).toISOString().slice(0, 10) === date ? end : 0;
+}
+
+function refuse(): false {
+  console.warn("mail skipped: recipient not allowed");
+  return false;
+}
+
+/** Final, consuming check for both app mail and GoTrue. Only the explicit production Worker is exempt. */
+export async function mailRecipientAllowed(to: string, kind: MailKind, configured = true): Promise<boolean> {
+  const env = process.env.CONDOLA_ENV;
+  if (env === "production") return true;
+  if (!["staging", "staging-real", "local", "development", "test"].includes(env?.trim().toLowerCase() ?? "")) return refuse();
+  const until = mailDeadline(process.env.MAIL_ALLOWED_UNTIL);
+  if (!until || !permittedKinds.some(allowed => kind === allowed)) return refuse();
+  const recipient = mailbox(to);
+  const list = process.env.MAIL_ALLOWED_RECIPIENTS?.split(",").map(mailbox);
+  if (!recipient || !list || list.includes(null) || !list.includes(recipient) || !configured) return refuse();
+  try {
+    const { reserveMailSlot } = await import("./mail-limit");
+    return await reserveMailSlot(until) || refuse();
+  } catch {
+    // No fallback on counter errors, including an uncertain commit. Never log exception details.
+    return refuse();
+  }
+}
 
 export type EmailAddress = string | { email: string; name?: string };
 
@@ -69,27 +123,28 @@ async function resolveEmailBinding(): Promise<EmailSender | null> {
   return null;
 }
 
-export async function mailReady(): Promise<{ ok: true; provider: MailProvider } | { ok: false; reason: string }> {
+type Transport =
+  | { ok: false; reason: string }
+  | { ok: true; provider: "cloudflare"; binding: EmailSender }
+  | { ok: true; provider: "brevo" | "resend"; apiKey: string };
+
+async function resolveTransport(): Promise<Transport> {
   const provider = mailProviderName();
-  if (provider === "brevo") {
-    if (!process.env.BREVO_API_KEY) return { ok: false, reason: "BREVO_API_KEY missing" };
-    return { ok: true, provider };
+  if (provider === "cloudflare") {
+    const binding = await resolveEmailBinding();
+    return binding ? { ok: true, provider, binding } : { ok: false, reason: "EMAIL binding missing" };
   }
-  if (provider === "resend") {
-    if (!process.env.RESEND_API_KEY) return { ok: false, reason: "RESEND_API_KEY missing" };
-    return { ok: true, provider };
-  }
-  const binding = await resolveEmailBinding();
-  if (!binding) return { ok: false, reason: "EMAIL binding missing" };
-  return { ok: true, provider: "cloudflare" };
+  const key = provider === "brevo" ? "BREVO_API_KEY" : "RESEND_API_KEY";
+  const apiKey = provider === "brevo" ? process.env.BREVO_API_KEY : process.env.RESEND_API_KEY;
+  return apiKey ? { ok: true, provider, apiKey } : { ok: false, reason: key + " missing" };
 }
 
-async function sendCloudflare(message: MailMessage): Promise<MailResult> {
-  const binding = await resolveEmailBinding();
-  if (!binding) {
-    console.warn("mail skipped: EMAIL binding missing");
-    return { ok: false, skipped: true, reason: "EMAIL binding missing" };
-  }
+export async function mailReady(): Promise<{ ok: true; provider: MailProvider } | { ok: false; reason: string }> {
+  const transport = await resolveTransport();
+  return transport.ok ? { ok: true, provider: transport.provider } : transport;
+}
+
+async function sendCloudflare(message: MailMessage, binding: EmailSender): Promise<MailResult> {
   try {
     const result = await binding.send({
       to: message.to,
@@ -116,12 +171,7 @@ async function sendCloudflare(message: MailMessage): Promise<MailResult> {
   }
 }
 
-async function sendBrevo(message: MailMessage, fetchImpl: typeof fetch): Promise<MailResult> {
-  const apiKey = process.env.BREVO_API_KEY || "";
-  if (!apiKey) {
-    console.warn("mail skipped: BREVO_API_KEY missing");
-    return { ok: false, skipped: true, reason: "BREVO_API_KEY missing" };
-  }
+async function sendBrevo(message: MailMessage, apiKey: string, fetchImpl: typeof fetch): Promise<MailResult> {
   try {
     // HTTPS transactional API. It delivers through the same Brevo relay
     // (smtp-relay.brevo.com) Supabase already uses. Workers have no raw SMTP socket.
@@ -150,12 +200,7 @@ async function sendBrevo(message: MailMessage, fetchImpl: typeof fetch): Promise
   }
 }
 
-async function sendResend(message: MailMessage, fetchImpl: typeof fetch): Promise<MailResult> {
-  const apiKey = process.env.RESEND_API_KEY || "";
-  if (!apiKey) {
-    console.warn("mail skipped: RESEND_API_KEY missing");
-    return { ok: false, skipped: true, reason: "RESEND_API_KEY missing" };
-  }
+async function sendResend(message: MailMessage, apiKey: string, fetchImpl: typeof fetch): Promise<MailResult> {
   try {
     const response = await fetchImpl("https://api.resend.com/emails", {
       method: "POST",
@@ -182,9 +227,18 @@ async function sendResend(message: MailMessage, fetchImpl: typeof fetch): Promis
   }
 }
 
-export async function sendMail(message: MailMessage, fetchImpl: typeof fetch = fetch): Promise<MailResult> {
-  const provider = mailProviderName();
-  if (provider === "brevo") return sendBrevo(message, fetchImpl);
-  if (provider === "resend") return sendResend(message, fetchImpl);
-  return sendCloudflare(message);
+export async function sendMail(message: MailMessage, kind: MailKind, fetchImpl: typeof fetch = fetch): Promise<MailResult> {
+  // Pin the recipient across binding resolution and the independent counter write.
+  const checked = { ...message };
+  const transport = await resolveTransport();
+  if (!await mailRecipientAllowed(checked.to, kind, transport.ok)) {
+    return { ok: false, skipped: true, reason: MAIL_RECIPIENT_REFUSED, outcome: "rejected" };
+  }
+  if (!transport.ok) {
+    console.warn("mail skipped: " + transport.reason);
+    return { ok: false, skipped: true, reason: transport.reason };
+  }
+  if (transport.provider === "cloudflare") return sendCloudflare(checked, transport.binding);
+  if (transport.provider === "brevo") return sendBrevo(checked, transport.apiKey, fetchImpl);
+  return sendResend(checked, transport.apiKey, fetchImpl);
 }

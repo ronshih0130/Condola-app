@@ -23,7 +23,7 @@ test("a top-level GoTrue id starts the funnel, and a retry does not send another
   const email = `gotrue.${Date.now().toString(36)}@example.com`;
   const calls: { url: string; body: string; method: string }[] = [];
   const users: string[] = [];
-  process.env.CONDOLA_ENV = "staging";
+  process.env.CONDOLA_ENV = "production"; // Only production permits signup mail. Providers are mocked.
   process.env.CONDOLA_SITE_URL = "https://staging.condola.app";
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_ANON_KEY = "test-anon";
@@ -213,7 +213,7 @@ test("SIGNUP_MAIL_VIA=supabase keeps the anon signup and resend calls", async ()
   const email = `legacy.${Date.now().toString(36)}@example.com`;
   const calls: { url: string; body: string }[] = [];
   const users: string[] = [];
-  process.env.CONDOLA_ENV = "staging";
+  process.env.CONDOLA_ENV = "production"; // Only production permits signup mail. Providers are mocked.
   process.env.CONDOLA_SITE_URL = "https://staging.condola.app";
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_ANON_KEY = "test-anon";

@@ -55,11 +55,15 @@ function emailAction(session: Session) {
 }
 
 test('B001-S3a-mail production composition, rollback and recipient binding', async t => {
-  const envKeys = ['ESIGN_ENABLED', 'ESIGN_V3_MAIL_ENABLED', 'ESIGN_EMAIL_SECRET', 'MAIL_PROVIDER', 'BREVO_API_KEY', 'CONDOLA_SITE_URL'] as const;
+  const envKeys = ['ESIGN_ENABLED', 'ESIGN_V3_MAIL_ENABLED', 'ESIGN_EMAIL_SECRET', 'MAIL_PROVIDER', 'BREVO_API_KEY', 'CONDOLA_SITE_URL', 'CONDOLA_ENV', 'MAIL_ALLOWED_RECIPIENTS', 'MAIL_ALLOWED_UNTIL', 'MAIL_DAILY_LIMIT'] as const;
   const savedEnv = envKeys.map(key => [key, process.env[key]] as const);
   const savedDeps = internal.deps, savedFetch = globalThis.fetch;
   const org = randomUUID(), admin = randomUUID(), tenant = randomUUID(), contact = randomUUID();
   const users = [admin, tenant];
+  process.env.CONDOLA_ENV = 'test';
+  process.env.MAIL_ALLOWED_UNTIL = new Date(Date.now() + 3_600_000).toISOString();
+  process.env.MAIL_DAILY_LIMIT = '200';
+  process.env.MAIL_ALLOWED_RECIPIENTS = `${tenant}@example.invalid,${admin}@example.invalid,pending@example.invalid`;
   const captured: MailMessage[] = [];
   const logs: unknown[] = [];
   const originals = { info: console.info, warn: console.warn, error: console.error };
