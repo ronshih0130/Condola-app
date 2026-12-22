@@ -11,6 +11,7 @@ import { IMPORT_BODY_MAX_BYTES, IMPORT_WRITE_CHUNK, commitImportBatch, dryRunImp
 import {
   IMPORT_DRY_BATCH,
   IMPORT_FIELDS,
+  addOwner,
   importProblemRows,
   issueFields,
   mergeImportErrors,
@@ -208,7 +209,7 @@ test("an existing unit, tenant, and lease are reused and counted as already pres
   const index = emptyIndex();
   index.properties.set(parsed.propertyName, { id: "prop-1", addressKey: parsed.addressKey });
   index.units.set(`${parsed.addressKey}\n${parsed.unitLabel}`, { id: "unit-1", propertyId: "prop-1", mode: "whole_unit" });
-  index.ownersByEmail.set(parsed.ownerEmail ?? "", "owner-1");
+  addOwner(index, { id: "owner-1", name: parsed.ownerName, email: parsed.ownerEmail, properties: [] });
   index.tenantsByPhone.set(parsed.phoneE164 ?? "", [{ id: "tenant-1", name: parsed.tenantName ?? "" }]);
   index.leases.push({
     spaceKey: "unit:unit-1",

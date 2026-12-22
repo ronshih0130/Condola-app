@@ -276,6 +276,9 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
     im_e_terms: ["rent", "deposit", "dueDay", "startDate", "endDate"],
     im_e_tenant: ["tenantPhone"],
+    im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_current: ["propertyName", "ownerName"],
+    im_e_owner_email: ["ownerName", "ownerEmail"], im_e_owner_email_saved: ["ownerName", "ownerEmail"],
+    im_e_owner_ask: ["ownerName", "ownerEmail"], im_e_owner_saved: ["ownerName", "ownerEmail"], im_e_owner_which: ["ownerEmail"],
   };
   return byKey[issue.key] ?? [];
 }
@@ -362,7 +365,64 @@ export function unitKey(address: string, label: string) {
   return `${addressKey(address)}\n${label.normalize("NFKC").trim()}`;
 }
 
-export function validateImportRows(rows: ImportRequestRow[], today = taipeiToday(), region?: ImportRegion | null): ParsedImportRow[] {
+/**
+ * What the person importing said about owners who share a name. `file`: rows of this file with this name are one person.
+ * `saved`: the row's owner is this contact already in Condola. Without an answer, neither is ever assumed.
+ */
+export type SameOwners = { file: string[]; saved: string[] };
+
+/** One person written with other spacing, width or case is the same name. */
+export function ownerKey(name: string) {
+  return name.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+}
+
+/**
+ * A property has one owner, or co-owners who share all of it, so its rows name one owner. Two names on one Email, or one
+ * name that may be two people, are never merged by the import: the row waits for a correction or an answer.
+ */
+function checkOwners(rows: ParsedImportRow[], answers: SameOwners | undefined) {
+  const named = rows.filter((row) => row.ownerName);
+  const flag = (row: ParsedImportRow, key: string, vars?: ImportIssue["vars"]) =>
+    row.issues.push({ line: row.line, severity: "error", key, ...(vars ? { vars } : {}) });
+  const emailsOf = (list: ParsedImportRow[]) => [...new Set(list.flatMap((row) => row.ownerEmail ?? []))];
+  const oneEmail = (list: ParsedImportRow[]) => {
+    const emails = emailsOf(list);
+    if (emails.length === 1) for (const row of list) row.ownerEmail = emails[0];
+  };
+  for (const list of groupRows(named, (row) => row.ownerEmail ?? "")) {
+    if (list[0].ownerEmail && new Set(list.map((row) => ownerKey(row.ownerName))).size > 1) for (const row of list) flag(row, "im_e_owner_email");
+  }
+  // The same name on the same property is one person.
+  for (const list of groupRows(named, (row) => row.propertyName && `${row.propertyName}\n${ownerKey(row.ownerName)}`)) oneEmail(list);
+  const confirmed = new Set(answers?.file.map(ownerKey));
+  for (const list of groupRows(named, (row) => ownerKey(row.ownerName))) {
+    const open = list.filter((row) => !row.ownerEmail);
+    if (!open.length) continue;
+    const emails = emailsOf(list).length;
+    if (emails > 1) for (const row of open) flag(row, "im_e_owner_which", { name: row.ownerName });
+    else if (emails + new Set(open.map((row) => row.propertyName)).size < 2) continue;
+    else if (confirmed.has(ownerKey(list[0].ownerName))) oneEmail(list);
+    else for (const row of list) flag(row, "im_e_owner_ask", { name: list[0].ownerName });
+  }
+  for (const list of groupRows(named, (row) => row.propertyName)) {
+    if (new Set(list.map((row) => `${ownerKey(row.ownerName)}\n${row.ownerEmail ?? ""}`)).size > 1) for (const row of list) flag(row, "im_e_owner_property");
+  }
+}
+
+function groupRows(rows: ParsedImportRow[], key: (row: ParsedImportRow) => string) {
+  const groups = new Map<string, ParsedImportRow[]>();
+  for (const row of rows) {
+    const id = key(row);
+    const list = groups.get(id);
+    if (list) list.push(row);
+    else if (id) groups.set(id, [row]);
+  }
+  return [...groups.values()];
+}
+
+export function validateImportRows(
+  rows: ImportRequestRow[], today = taipeiToday(), region?: ImportRegion | null, sameOwners?: SameOwners,
+): ParsedImportRow[] {
   if (region) today = region.today;
   const parsed: ParsedImportRow[] = [];
   const seenSpace = new Map<string, number>();
@@ -495,6 +555,7 @@ export function validateImportRows(rows: ImportRequestRow[], today = taipeiToday
       issues,
     });
   }
+  checkOwners(parsed, sameOwners);
   return parsed;
 }
 
@@ -535,6 +596,8 @@ export function issuePreviewColumns(issue: ImportIssue): PreviewColumn[] {
     case "im_e_id_dup":
       return ["tenant"];
     case "im_e_exists":
+    case "im_e_owner_property":
+    case "im_e_owner_current":
       return ["property"];
     default:
       return [];
@@ -554,12 +617,26 @@ export type ExistingIndex = {
   properties: Map<string, { id: string; addressKey: string }>;
   units: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
   rooms: Map<string, { id: string; unitId: string }>;
-  ownersByEmail: Map<string, string>;
-  ownersByName: Map<string, string>;
+  /** Owners in Condola, then the ones this file creates (addOwner). By name: the ownerKey. */
+  ownersByEmail: Map<string, SavedOwner[]>;
+  ownersByName: Map<string, SavedOwner[]>;
+  /** Property id → its owners today. */
+  propertyOwners: Map<string, SavedOwner[]>;
   tenantsByPhone: Map<string, TenantRef[]>;
   tenantsByHash: Map<string, TenantRef[]>;
   leases: IndexedLease[];
 };
+
+/** `properties` are the names of what the owner owns today. */
+export type SavedOwner = { id: string; name: string; email: string | null; properties: string[] };
+
+export function addOwner(index: ExistingIndex, owner: SavedOwner) {
+  const add = (map: Map<string, SavedOwner[]>, key: string | null) => {
+    if (key) map.set(key, [...(map.get(key) ?? []).filter((item) => item.id !== owner.id), owner]);
+  };
+  add(index.ownersByEmail, owner.email);
+  add(index.ownersByName, ownerKey(owner.name));
+}
 
 export type TenantRef = { id: string; name: string };
 
@@ -582,6 +659,7 @@ export function emptyIndex(): ExistingIndex {
     rooms: new Map(),
     ownersByEmail: new Map(),
     ownersByName: new Map(),
+    propertyOwners: new Map(),
     tenantsByPhone: new Map(),
     tenantsByHash: new Map(),
     leases: [],
@@ -609,25 +687,44 @@ export type RowPlan = {
   tenantId: string | null;
 };
 
-export function planRows(rows: ParsedImportRow[], index: ExistingIndex): RowPlan[] {
+export function planRows(rows: ParsedImportRow[], index: ExistingIndex, sameOwners?: SameOwners): RowPlan[] {
   const plans: RowPlan[] = [];
   for (const row of rows) {
-    const plan = planOne(row, index);
+    const plan = planOne(row, index, sameOwners);
     if (!plan.blocked) rememberPlan(index, plan);
     plans.push(plan);
   }
   return plans;
 }
 
-export function planOne(row: ParsedImportRow, index: ExistingIndex): RowPlan {
-  return planRow(row, index);
+export function planOne(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOwners): RowPlan {
+  return planRow(row, index, sameOwners);
 }
 
 export function rememberPlan(index: ExistingIndex, plan: RowPlan) {
   remember(index, plan);
 }
 
-function planRow(row: ParsedImportRow, index: ExistingIndex): RowPlan {
+/** The row's owner: a saved id, null to create one, or the reason the import must not choose. */
+function matchOwner(row: ParsedImportRow, propertyId: string | null, index: ExistingIndex, saved: string[]): string | null | Omit<ImportIssue, "line" | "severity"> {
+  const sameName = index.ownersByName.get(ownerKey(row.ownerName)) ?? [];
+  const sameEmail = (row.ownerEmail && index.ownersByEmail.get(row.ownerEmail)) || [];
+  const byEmail = sameEmail.find((owner) => sameName.some((item) => item.id === owner.id));
+  if (sameEmail.length && !byEmail) return { key: "im_e_owner_email_saved", vars: { name: sameEmail[0].name } };
+  const current = (propertyId && index.propertyOwners.get(propertyId)) || [];
+  if (current.length) {
+    const own = sameName.find((owner) => current.some((item) => item.id === owner.id) && (!row.ownerEmail || !owner.email || owner.email === row.ownerEmail));
+    return own ? own.id : { key: "im_e_owner_current", vars: { name: current.map((owner) => owner.name).join("、") } };
+  }
+  if (row.ownerEmail) return byEmail?.id ?? null;
+  if (sameName.length > 1) return { key: "im_e_owner_which", vars: { name: row.ownerName } };
+  const [only] = sameName;
+  // checkOwners has already asked about names repeated inside the file.
+  if (!only || only.id.startsWith("new-") || saved.includes(only.id)) return only?.id ?? null;
+  return { key: "im_e_owner_saved", vars: { name: only.name, id: only.id, props: only.properties.join("、") } };
+}
+
+function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOwners): RowPlan {
   const issues = [...row.issues];
   const blockedByFile = rowHasError(row);
   const base: RowPlan = {
@@ -679,9 +776,14 @@ function planRow(row: ParsedImportRow, index: ExistingIndex): RowPlan {
     if (room) base.roomId = room.id;
     else base.createRoom = true;
   }
-  if (row.ownerEmail && index.ownersByEmail.has(row.ownerEmail)) base.ownerId = index.ownersByEmail.get(row.ownerEmail) ?? null;
-  else if (!row.ownerEmail && index.ownersByName.has(row.ownerName)) base.ownerId = index.ownersByName.get(row.ownerName) ?? null;
-  else base.createOwner = true;
+  const owner = matchOwner(row, base.propertyId, index, sameOwners?.saved ?? []);
+  if (owner && typeof owner === "object") {
+    issues.push({ line: row.line, severity: "error", ...owner });
+    base.blocked = true;
+    return base;
+  }
+  base.ownerId = owner;
+  base.createOwner = owner === null;
   if (row.lease) {
     const matched = matchTenant(row, index, issues);
     if (matched === "blocked") {
@@ -771,8 +873,10 @@ function remember(index: ExistingIndex, plan: RowPlan) {
   if (plan.createOwner) {
     const id = plan.ownerId ?? `new-owner:${row.ownerEmail ?? row.ownerName}`;
     plan.ownerId = id;
-    if (row.ownerEmail) index.ownersByEmail.set(row.ownerEmail, id);
-    index.ownersByName.set(row.ownerName, id);
+    addOwner(index, { id, name: row.ownerName, email: row.ownerEmail, properties: [] });
+  }
+  if (propertyId && plan.ownerId && !index.propertyOwners.get(propertyId)?.length) {
+    index.propertyOwners.set(propertyId, [{ id: plan.ownerId, name: row.ownerName, email: row.ownerEmail, properties: [] }]);
   }
   if (plan.createTenant) {
     const id = plan.tenantId ?? `new-tenant:${row.phoneE164 ?? row.line}`;
