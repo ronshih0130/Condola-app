@@ -12,7 +12,6 @@ import { buildStoredConsent } from "../consent";
 import { query, withClient } from "../db";
 import { ORG_ID, USERS } from "../ids";
 import { updateLease } from "../domain";
-import { leaseSigningOpenOn } from "../portal-invite";
 import * as mail from "../mail";
 import type { MailMessage } from "../mail";
 import { insertTestAuthSession } from "../test-auth-session";
@@ -579,6 +578,7 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
 });
 
 test("a signing sent before 3.0 has no deadline: it holds the lease terms until it is voided", async () => {
+  const { leaseSigningOpenOn } = await import("../portal-invite");
   await rolledBack(async (f) => {
     const admin = await f.member("admin");
     const l = await f.lease(), t = await f.tenant(l.id), o = await f.owner(l.property);
