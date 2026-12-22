@@ -48,16 +48,16 @@
     "sha256": "153114826eaeaec3ffd40389dfd8ae03597d61555a6243cc3a9bedfe8bfdfb6e"
   },
   "src/server/auth-actions.ts#actionSignIn": {
-    "reason": "Establish identity through signIn; PLT-55-AC13 preserves only the exact vendor notifications destination after authenticated vendor login, with consent and account admission at the destination.",
-    "sha256": "b67a08793c942ce96139dfea51c617b8fc0ebf94534d73566e55931001189427"
+    "reason": "Establish identity through signIn; PLT-55-AC13 preserves only the exact vendor notifications destination after authenticated vendor login, with consent and account admission at the destination.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "060ef7166fcd8194c62bd85bf66c07a38912371a7f7f3f9c0b34af2a6e201769"
   },
   "src/server/auth-actions.ts#actionLineLogin": {
     "reason": "Establish identity",
     "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
-    "reason": "Establish identity",
-    "sha256": "b7cd34b3ff5ccc6284e82a5faa3f9abac8fa90305ca04e139270856425feb6c4"
+    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "1b9e6fb29a169dc48d1ec4851690390408d49552f3c0928eaec09afdfaa5171c"
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity",
@@ -184,8 +184,8 @@
     "sha256": "bfde3408bcae324c92bd16656e313c30db94a2ecda4d07459cb04212b533e3f5"
   },
   "src/server/signup-actions.ts#actionStartSignup": {
-    "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "1d7cae4243cfb0f628da7f0bd7ee7efedded6e985c74b37b52febf687e76208d"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "5121c2a4b2b25c959cc20ea4d9b46464f49439c017961b09651b5627829eead0"
   },
   "src/server/signup-actions.ts#actionResendSignup": {
     "reason": "Public signup or firm creation before staff membership exists",
@@ -196,36 +196,36 @@
     "sha256": "c451b384b97ef755a21df16b71dfc9a01df8c4ae68ab227d4ccfa15f925968ec"
   },
   "src/server/signup-actions.ts#actionConfirmToken": {
-    "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "f902d31b8a3b2092c1d008e4e27c4f6db5ae07ab36879721c17641559f1be522"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "0849144f0b50b1859bb369b37f662d1320f7c3dbff3a88d30a7c29e25f7180e9"
   },
   "src/server/signup-actions.ts#actionConfirmSupabaseHash": {
-    "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "285a995bbe7c8926e2281dbe9fb116f8259602027a8e52482d58f6aebb108dc1"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "029bed9c9e95e1d9aa517a2204332fe089645c7f6582348b2c98ea6ab6306be6"
   },
   "src/server/signup-actions.ts#actionConfirmSupabase": {
-    "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "415930d50549a9ff0ce0f5d939dcdaef9d0b9a29bfe49b181c42a0eb4d6e6d99"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "1903558b4dd28a448b087c23aac2c0eff94fd6bb74ac4cf1b5aba98ada416497"
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
     "reason": "Public signup or firm creation before staff membership exists",
     "sha256": "63455ce21a19b28efe2c1a8b8326e48f2be175b21b21c0baa97850d26944ef71"
   },
   "src/server/auth-actions.ts#actionAccept": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged",
-    "sha256": "e72ac90c6bbdd8b9d2ddb3f0d46196d0e58b5c55ac530e5833509471950b1794"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "99990c7665103e2b2ab25ed20e81f1256ab5748f7d694822a53faf6900927edd"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
-    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie",
-    "sha256": "b6f049a03a200992f3611cb1fd645647a9263ab9d1be30fe8d232b7c40121353"
+    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "b1f0309b630a4c8a9a8f4fd42b06539ae1674a9a3d868abbeae5c65202ff9f2e"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
     "sha256": "b2603db1861cfb10e5452c906b369ccaa0e6ea18de3537cc9c5c3f93aee10c52"
   },
   "src/server/auth-actions.ts#actionAcceptTeamJoin": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "36de6e6696ace5a9c47ef8b137cfd3b36cc3d62f0838a66a82cc5fbf7595030e"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "511c1f939a172054f87461ae7874ba1abdd55d89516aaa3681bac38e94b8b4e7"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged.",
@@ -244,8 +244,8 @@
     "sha256": "c1d0448122fa2c292e24014aab2e23be426510a0d553faf0034c6e3f4878c993"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority",
-    "sha256": "1c32919a03aca1c92c6b5151ad936eb301733795a67256f2a9f33a8846101e49"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "dd1a0419db87ec673f1669a00601810d2091815e1c6a13a5acccd9eb159e3a1b"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
@@ -272,8 +272,8 @@
     "sha256": "ce7d495d3bd75b07b6b46682b0c4e34a4393e0a3e3ca227237b1c45bf623ebab"
   },
   "src/server/auth.ts#confirmMfa": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "2ee8d84c3757ca0c9427125c16e1c8c6d5055885901be6529a342ab275a2100b"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged",
+    "sha256": "34b50377791307ef846673d56194d5fd80e94217531b5e406ff025f058740b78"
   },
   "src/server/auth.ts#disableMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -720,8 +720,8 @@
     "sha256": "fc860056791d5716360f2a2eaa5b4d829fe222b3d33e70657ab0ecdb7db172f7"
   },
   "src/server/signup-v3.ts#startSignupV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "30ef963d08030dea5b1ab6a05c969fa2e1d25941730fcb091ad4debbb0469812"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "79fdb631480383613421bea2906fb8344d0c1980044980087a9372adb98bade9"
   },
   "src/server/signup-v3.ts#resendSignupV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
