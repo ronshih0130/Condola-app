@@ -48,7 +48,9 @@ async function admitStaffRepairs(session: Session, options: RepairOptions): Prom
   return { admitted, scope: { orgId: scope.orgId, environment: scope.environment ?? admitted.environment } };
 }
 async function beginRepairSnapshot(client: Client, scope: Admitted["scope"]) {
-  await client.query("SET LOCAL statement_timeout = '2s'");
+  // Planning this statement on a new database connection takes about 0.6 s, and longer when several start together.
+  // At 2 s the first visit after a quiet spell lost its repairs (MGT-149): late is better than missing.
+  await client.query("SET LOCAL statement_timeout = '5s'");
   await client.query("SET LOCAL lock_timeout = '1s'");
   await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [scope.orgId, scope.environment]);
 }

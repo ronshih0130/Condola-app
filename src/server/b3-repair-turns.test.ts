@@ -68,7 +68,7 @@ test("MGT-125/126 reader pins org and RR with bounds; timeout is unavailable, ne
     } });
   }) as never;
   assert.deepEqual(await staffRepairTurns(session, { limit: 120 }, { v3: async () => true, transaction }), result);
-  assert.ok(seen[0].includes("statement_timeout")); assert.ok(seen[1].includes("lock_timeout")); assert.ok(seen[2].includes("app.active_org_id"));
+  assert.equal(seen[0], "SET LOCAL statement_timeout = '5s'", "a cold first visit must not lose its repairs"); assert.ok(seen[1].includes("lock_timeout")); assert.ok(seen[2].includes("app.active_org_id"));
   assert.deepEqual(await staffRepairTurns(session, {}, { v3: async () => true,
     transaction: (async () => { throw Object.assign(new Error("statement timeout"), { code: "57014" }); }) as never }), { state: "unavailable" });
   await assert.rejects(staffRepairTurns(session, { after: { ticketId: session.orgId, since: null } }, { v3: async () => true }), /required/);
