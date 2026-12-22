@@ -87,7 +87,7 @@ export default async function EditOwnerPage({
             t={t}
             action={actionCorrectOwner}
             notificationLabel={notificationLabel}
-            ownerInviteOpen={invite.open && cardData.state === "pending"}
+            ownerInviteOpen={invite.open && cardData.state !== "none"}
             ownerId={owner.id}
             name={owner.name}
             email={owner.email ?? ""}

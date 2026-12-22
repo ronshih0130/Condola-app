@@ -1,0 +1,270 @@
+// MGT-177-AC9. Exercise the real transaction and UI with in-memory dependencies.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { makeT } from "../i18n";
+import { errorText } from "../i18n/errors";
+import { lineHash, LineError } from "./line/login-token";
+import type { Client } from "pg";
+import type { Session } from "./types";
+
+function load(file: string, mocks: Record<string, unknown>, globals: Record<string, unknown> = {}) {
+  const path = new URL(file, import.meta.url);
+  const require = createRequire(path);
+  const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
+  } }).outputText;
+  const exports = {};
+  new Function("require", "exports", ...Object.keys(globals), code)((id: string) => id in mocks ? mocks[id] : require(id), exports, ...Object.values(globals));
+  return exports;
+}
+
+const orgId = randomUUID(), contactId = randomUUID();
+const session = { orgId, liveOrgId: orgId, userId: randomUUID(), sessionId: randomUUID(), role: "manager",
+  kind: "staff", environment: "live", locale: "zh-TW" } as Session;
+const view = { state: "enabled" as const, contactId, name: "Fixture", expected: "a".repeat(64),
+  email: "old@example.com", phone: "+12025550101", isOwner: false, isVendor: false };
+const intent = { ...view, requestId: randomUUID(), email: "new@example.com" };
+const signing = Object.assign(new Error("Signing invitation cannot rotate while signing is open"), { code: "23514" });
+
+function record(options: { owner?: boolean; joined?: boolean; busy?: boolean; failure?: Error; short?: boolean;
+  before?: Partial<typeof view>; kind?: "owner" | "tenant"; count?: number } = {}) {
+  const kind = options.kind ?? "tenant";
+  const pending = Array.from({ length: options.count ?? 1 }, () => ({ id: randomUUID(), kind }));
+  const sql: string[] = [], reasons: unknown[] = [], revoked: unknown[] = [];
+  const receipt = { status: "recorded", request_id: intent.requestId, outcome: "changed", recorded_at: "2026-12-22" };
+  const client = { query: async (query: string, args: unknown[] = []) => {
+    sql.push(query.replace(/\s+/g," "));
+    if (query.includes("b015_edit_view")) return { rows: [{ view: { ...view, isOwner: options.owner, ...options.before } }] };
+    if (query.includes("FROM contacts")) return { rows: [intent] };
+    if (query.includes("pg_try_advisory")) return { rows: [{ locked: !options.busy }] };
+    if (query.includes("FROM invitations")) return { rows: pending };
+    if (query.includes("mgt172_contact_joined")) return { rows: [{ joined: !!options.joined }] };
+    if (query.includes("set_config('app.change_reason'")) reasons.push(args[0]);
+    if (query.includes("UPDATE invitations")) {
+      if (options.failure) throw options.failure;
+      assert.ok(args.includes(orgId) && args.includes(contactId));
+      assert.match(query, /status\s*=\s*'pending'/);
+      assert.match(query, new RegExp(`kind\\s*=\\s*'${kind}'`));
+      revoked.push(args[2]);
+      return { rows: [], rowCount: options.short ? 0 : 1 };
+    }
+    return { rows: [{ result: receipt }] };
+  } };
+  const directory = load("./tenant-directory-edit.ts", {
+    "./db": { withClient: (run: (c: typeof client) => Promise<unknown>) => run(client) },
+  }) as typeof import("./tenant-directory-edit");
+  return { save: (actor = session) => directory.editDirectoryContact(actor, intent), directory, sql, receipt, reasons, revoked, pending };
+}
+
+test("MGT-177-AC9 all live lease or room invitations of this contact retire before the command commits", async () => {
+  for (const owner of [false, true]) {
+    const r = record({ count: 3, owner });
+    assert.deepEqual(await r.save(), r.receipt);
+    assert.deepEqual(r.revoked, r.pending.map(p => p.id));
+    const lock = r.sql.find(q => q.includes("FROM invitations"))!;
+    assert.match(lock, /status\s*=\s*'pending'.*expires_at > clock_timestamp\(\).*ORDER BY .*FOR UPDATE NOWAIT/);
+    assert.doesNotMatch(lock, /lease_id|LIMIT/);
+    assert.ok(r.sql.some(q => q.includes("pg_try_advisory_xact_lock")));
+    assert.ok(r.reasons.includes("tenant_contact_corrected"));
+    assert.equal(r.reasons.at(-1), "");
+    assert.ok(r.sql.findIndex(q => q.includes("b015_edit_contact")) < r.sql.findIndex(q => q.includes("UPDATE invitations")));
+    assert.match(r.sql.slice(-3).join(" "), /SET CONSTRAINTS ALL IMMEDIATE .*b015_finish_edit_request.* COMMIT$/);
+  }
+});
+
+test("MGT-177-AC9 NOWAIT contention and failed withdrawal roll back without a receipt", async () => {
+  for (const opts of [{busy:true},{short:true},{failure:Object.assign(new Error("other"),{code:"23514"})}]) {
+    const r = record(opts);
+    assert.deepEqual(await r.save(), {status:opts.busy?"busy":"unknown"});
+    assert.equal(r.sql.at(-1), "ROLLBACK");
+    assert.ok(!r.sql.some(q=>q.includes("finish_edit_request")));
+  }
+});
+
+test("MGT-177-AC9 joined or unchanged, first fill, formatting, case, name and receipt replay retain links", async () => {
+  for (const r of [record({joined:true}), record({count:0}), record({before:{email:""}}),
+    record({before:{email:" NEW@example.com ",phone:"+1 (202) 555-0101"}}),
+    record({before:{...intent,name:"Before"}}),record({before:intent})]) {
+    assert.deepEqual(await r.save(),r.receipt);
+    assert.deepEqual(r.revoked,[]);
+  }
+});
+
+test("MGT-177-AC9 signing refusal identifies the blocking role and the permitted next step", async () => {
+  for (const kind of ["owner","tenant"] as const) for (const role of ["admin","manager"] as const) {
+    const r = record({kind,owner:true,failure:signing});
+    const error = `errors.${kind}SigningOpen${role==="admin"?"":"AskAdmin"}`;
+    assert.deepEqual(await r.save({...session,role}), {status:"signing_open",error});
+    assert.equal(r.sql.at(-1),"ROLLBACK");
+    const who = kind==="owner"?"屋主":"租客";
+    const next = role==="admin"?"請先作廢該份簽署，再更正。":"請由管理員作廢該份簽署後，再更正。";
+    assert.equal(errorText(makeT("zh-TW"),error),`此${who}有一份簽署正在進行，目前無法更改手機或 Email。${next}`);
+    assert.ok(errorText(makeT("en"),error).includes(kind));
+  }
+});
+
+test("MGT-177-AC9 legacy and unified LIFF get a context-free dead panel even when the new join flag is off", async () => {
+  const proof = {browser:randomUUID(),csrf:randomUUID()},handle=randomUUID();
+  const channel = {id:randomUUID(),tenant_config_verified_at:new Date(),login_channel_id:randomUUID(),
+    login_channel_secret_ref:randomUUID(),mode:"unified",liff_id:randomUUID()};
+  const flow = {kind:"invite",persona:"tenant",org_id:orgId,contact_id:contactId,browser_hash:lineHash(proof.browser),
+    csrf_hash:lineHash(proof.csrf),line_channel_id:channel.id,invitation_id:randomUUID(),invitation_hash:lineHash(randomUUID()),
+    expires_at:new Date(Date.now()+60_000)};
+  const queries:string[]=[];
+  const client = {query:async(sql:string)=>{
+    queries.push(sql);
+    if(sql.includes("FROM app.b033_line_flows")) return {rows:[flow]};
+    if(sql.includes("FROM line_channels")) return {rows:[channel]};
+    if(sql.includes("FROM invitations")) return {rows:[{kind:"tenant",status:"revoked"}]};
+    return {rows:[]};
+  }} as unknown as Client;
+  const config = {readLineConfig:()=>({platformEnabled:true})};
+  const line = load("./line/login-link.ts",{"../db":{withClient:(fn:(c:Client)=>unknown)=>fn(client)},"./config":config}) as typeof import("./line/login-link");
+  const dead = {lineJoin:true,joinDead:true};
+  assert.deepEqual(await line.inviteJoinViewOn(client,handle,proof),dead);
+  const entry = load("./line/entry.ts",{"./login-link":line}) as typeof import("./line/entry");
+  const result = await entry.resolveLiffEntry({proof,selectors:{kind:"flow",portal:"tenant",flow:handle},
+    admission:{scopes:[{org_id:orgId,persona:"tenant"}],channel} as unknown as import("./line/entry").EntryAdmission});
+  assert.ok(result.kind==="portal" && result.config.joinDead && !("orgId" in result.config) && !("company" in result.config));
+  const legacy = load("./line/bootstrap.ts",{"./login-link":line,"./config":config,
+    "./login-routes":{...await import("./line/login-routes"),browserProof:()=>proof}}) as typeof import("./line/bootstrap");
+  const html = await (await legacy.createLiffBootstrap("tenant")(new Request(`https://example.com/?flow=${handle}`))).text();
+  assert.ok(html.includes('"joinDead":true') && !html.includes(orgId) && !html.includes(contactId));
+  for(const fn of [()=>line.startLineLogin(handle,proof,"https://example.com"),()=>line.admitFlow(handle,proof)])
+    await assert.rejects(fn,e=>e instanceof LineError && e.status===404);
+  assert.ok(!queries.some(q=>/^(UPDATE|INSERT)|SELECT name FROM organizations/.test(q)));
+});
+
+const warning = "儲存後，原本的邀請會失效，需要重新邀請。";
+const saved = "已儲存，原本的邀請已失效。";
+
+test("MGT-177-AC9 only changed fields warn, undo clears it, opening a corrected preview never issues a link", () => {
+  let values: unknown[] = [];
+  const editor = load("../components/tenant-directory-edit.tsx",{
+    react:{...React,useState:(initial:unknown)=>[values.length?values.shift():initial,()=>{}]},
+  }) as typeof import("../components/tenant-directory-edit");
+  for(const open of [false,true]) for (const [phone,email,count] of [
+    [view.phone,view.email,0],["+1 (202) 555-0101",view.email.toUpperCase(),0],
+    ["+12025550102",view.email,1],[view.phone,intent.email,1],["",intent.email,2]
+  ] as const) {
+    values=["editing",null,null,view.name,email,phone];
+    const html=renderToStaticMarkup(<editor.TenantDirectoryEditor locale="zh-TW" scope="fixture" contactId={contactId} view={{...view,open}}/>);
+    assert.equal(html.split(warning).length-1,open?count:0);
+    if(open && count===1) assert.equal(html.indexOf(warning)>html.indexOf('name="phone"'),phone!==view.phone);
+  }
+  for(const open of [false,true]) {
+    const {OwnerInviteArea}=load("../components/owner-contact.tsx",{
+      react:{...React,useState:()=>[open,()=>{}]},
+    }) as typeof import("../components/owner-contact");
+    const html=renderToStaticMarkup(<OwnerInviteArea kind="tenant" withdrawn canInvite {...intent}><button type="button">Copy</button></OwnerInviteArea>);
+    assert.ok(html.includes(saved));
+    assert.match(html,/<button type="button"[^>]*>邀請租客<\/button>/);
+    for(const value of [intent.email,intent.phone,"Copy"])assert.equal(html.includes(value),open);
+    assert.doesNotMatch(html,/type="submit"|<form|old@example|屋主/);
+  }
+});
+
+test("MGT-177-AC9 a confirmed refusal frees only that request, retry has fresh id, reload scrolls once and recovers by status", async () => {
+  const key = `b015-edit:fixture:${contactId}`;
+  const storage = new Map<string,string>();
+  const requests: Record<string,string>[] = [];
+  const state: unknown[] = ["editing",null,null,view.name,intent.email,"+1 (202) 555-0101",view.expected,false];
+  let cursor = 0, reloads = 0, mount = () => {};
+  const {TenantDirectoryEditor} = load("../components/tenant-directory-edit.tsx", {
+    react: { ...React, useRef: () => ({current:false}), useEffect: (fn:()=>void) => {mount=fn;},
+      useState: () => {
+        const i = cursor++;
+        return [state[i],(v:unknown) => {state[i]=v;}];
+      } },
+  }, {
+    sessionStorage: {getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,v),removeItem:(k:string)=>storage.delete(k)},
+    window: {location:{reload:()=>{reloads++;}}},
+    fetch: async (_url:string, options:{body:string}) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      return {ok:true,json:async()=>requests.length===1 ? {status:"signing_open",error:"errors.tenantSigningOpenAskAdmin"}
+        : {status:"recorded",request_id:body.requestId,outcome:"changed"}};
+    },
+  }) as typeof import("../components/tenant-directory-edit");
+  const render = () => {
+    cursor=0;
+    return TenantDirectoryEditor({locale:"zh-TW",scope:"fixture",contactId,view:{...view,open:true}})!;
+  };
+  async function save() {
+    const section=render().props.children[1];
+    const form=React.Children.toArray(section.props.children).find(child=>React.isValidElement(child)&&child.type==="form");
+    assert.ok(React.isValidElement<{onSubmit:(event:unknown)=>void}>(form));
+    form.props.onSubmit({preventDefault(){}});
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  await save();
+  assert.equal(requests[0].phone,view.phone);
+  assert.equal(storage.has(key),false);
+  assert.equal(reloads,0);
+  assert.match(renderToStaticMarkup(render()),/請由管理員作廢該份簽署後，再更正。/);
+  await save();
+  assert.equal(reloads,1);
+  assert.notEqual(requests[0].requestId,requests[1].requestId);
+  assert.equal(storage.get(key),requests[1].requestId);
+  for(const scroll of [true,false]) {
+    state[7]=false;
+    render();
+    mount();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(state[7],scroll);
+    assert.equal(storage.get(key),requests[1].requestId);
+    assert.deepEqual(requests.at(-1),{mode:"status",contactId,requestId:requests[1].requestId});
+  }
+});
+
+test("MGT-177-AC9 vendor name matching cannot replace a tenant's phone", () => {
+  const source = readFileSync(new URL("./vendor-repair.ts",import.meta.url),"utf8");
+  const path = source.slice(source.indexOf("async function vendorContact("),source.indexOf("async function vendorById("));
+  assert.match(path,/FROM contacts\s+WHERE org_id = \$1 AND is_vendor AND NOT is_tenant/);
+  assert.match(path,/UPDATE contacts SET phone_e164[^\n]+AND NOT is_tenant/);
+});
+
+test("MGT-177-AC9 a stale QR cannot issue, rotate or expose a replacement link", async () => {
+  const leaseId=randomUUID(), qrInviteId=randomUUID();
+  for(const rows of [[],[{id:qrInviteId,live:false}],[{id:randomUUID(),live:true}]]) {
+    const queries:string[]=[];
+    const client={query:async(sql:string)=>{
+      queries.push(sql);
+      return {rows:sql.includes("FROM invitations") ? rows : []};
+    }};
+    const portal=load("./portal-invite.ts",{
+      "./db":{...await import("./db"),tx:(_user:string,run:(c:typeof client)=>Promise<unknown>)=>run(client)},
+    }) as typeof import("./portal-invite");
+    await assert.rejects(portal.issuePortalInvite(session,{kind:"tenant",contactId,pageId:leaseId,leaseId,qrInviteId},"https://example.com"),
+      {key:"errors.portalRenew"});
+    assert.ok(queries.some(q=>q.includes("FROM invitations") && q.includes("FOR UPDATE")));
+    assert.ok(!queries.some(q=>/portal_invite_secrets|INSERT INTO|UPDATE invitations/.test(q)));
+  }
+});
+
+test("MGT-177-AC9 the corrected room tenant has no waiting lead and only the existing invite card in the preview", async () => {
+  const data = {state:"ready" as const,id:contactId,name:"Fixture",lease:{state:"ready" as const,leases:[]},
+    contact:{phone:view.phone,email:intent.email,lineLinked:false,phoneHistory:true as const},
+    invite:{targetId:randomUUID(),place:"Unit",data:{state:"none" as const}}};
+  for(const open of [false,true]) {
+    const area=load("../components/owner-contact.tsx",{react:{...React,useState:()=>[open,()=>{}]}});
+    const controls=load("../components/tenant-directory-edit.tsx",{"./owner-contact":area});
+    const overview=load("../components/v3/m/tenants/tenant-overview.tsx",{
+      "../../../tenant-directory-edit":controls,
+      "../../../../server/tenant-directory-edit":{directoryContactEditView:async()=>({...view,email:intent.email,withdrawn:true,inviteHref:`/m/rooms/${data.invite.targetId}`})},
+      "../invite-card":{InviteCardV3:({targetId}:{targetId:string})=><button type="button">{targetId}</button>},
+    }) as typeof import("../components/v3/m/tenants/tenant-overview");
+    const editor=await overview.tenantEditor(session,contactId);
+    const html=renderToStaticMarkup(<overview.TenantOverviewView data={data} editor={editor} id={contactId}/>);
+    assert.doesNotMatch(html,/已受邀|等待加入|data-state="pending"/);
+    assert.ok(html.includes(saved) && html.includes("邀請租客"));
+    assert.equal(html.includes(`<button type="button">${data.invite.targetId}</button>`),open);
+    assert.ok(!html.includes(view.email));
+  }
+});

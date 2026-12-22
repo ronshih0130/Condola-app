@@ -20,7 +20,7 @@ const copy = {
     notJoined: "{name}尚未加入租多啦。", ownerCrumb: "物件與租客 › 屋主 › {name}", close: "關閉",
   },
   en: {
-    correctionWarning: "Saving will invalidate the original invitation. You’ll need to invite the owner again.",
+    correctionWarning: "Saving will invalidate the original invitation. You’ll need to invite them again.",
     correctionSaved: "Saved. The original invitation is no longer valid.",
     ownerTitle: "Invitation", tenantTitle: "Tenant invitation · {name}", sentAt: "Invited", sentTo: "Sent to",
     identity: "Role", primary: "Primary tenant", coTenant: "Co-tenant", roleOwner: "Owner", roleTenant: "Tenant",

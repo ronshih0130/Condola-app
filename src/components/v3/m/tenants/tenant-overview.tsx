@@ -4,6 +4,9 @@ import { randomUUID } from "node:crypto";
 import { taipeiDate } from "../../../../lib/b071-renewal-ui";
 import { mgt174Copy } from "../../../../i18n/lanes/brand-v3-mgt174";
 import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
+import { TenantDirectoryEditor } from "../../../tenant-directory-edit";
+import { directoryContactEditView } from "../../../../server/tenant-directory-edit";
+import type { Session } from "../../../../server/types";
 import { InviteCardV3 } from "../invite-card";
 import { UrgentLine } from "../properties/urgent-line";
 import { currentTenantLease, formerTenantLease, currentRoomAssociation } from "./overview-rules";
@@ -65,7 +68,19 @@ export function TenantOverviewLoading({ reach }: { reach: Readonly<OverviewReach
     </Grid>
   </section>;
 }
-export function TenantOverviewView({ data, id, reminderEvidence = [] }: { data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
+/** Only after contact access and the directory gate have been checked by the page reader. */
+export async function tenantEditor(session: Session, id: string) {
+  const view = await directoryContactEditView(session, id);
+  const scope = `${session.userId}:${session.orgId}:${session.environment}`;
+  return {
+    withdrawn: view.state === "enabled" && view.withdrawn,
+    render: (children?: React.ReactNode) => <TenantDirectoryEditor key={`${scope}:${id}`} locale={session.locale} scope={scope} contactId={id} view={view}>
+      {children}
+    </TenantDirectoryEditor>,
+  };
+}
+
+export function TenantOverviewView({ data, id, editor, reminderEvidence = [] }: { editor?: Awaited<ReturnType<typeof tenantEditor>>; data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
   if (data.state !== "ready") return <TenantOneView data={data} locale="zh-TW" id={id} />;
   const { lease, payments, repairs, messages } = data;
   const leases = lease?.state === "ready" ? lease.leases : [];
@@ -76,26 +91,28 @@ export function TenantOverviewView({ data, id, reminderEvidence = [] }: { data: 
   const hasCurrent = leases.some(item => item.status === "active" || item.status === "pending_signature");
   const former = formerTenantLease(leases);
   const invite = currentRoomAssociation(data.invite, former);
+  const withdrawn = editor?.withdrawn;
   const notJoined = !!invite && invite.data.state !== "joined";
   const room = invite?.targetId && invite.place ? invite : undefined;
   const format = (pattern:string,unit:string,date="") => pattern.replace(/\{(姓名|單位|date)\}/g,(_,key:string)=>({"姓名":name,"單位":displaySampleName(unit),date} as Record<string,string>)[key]!);
   const lead = current?.startDate && (current.status==="pending_signature" || current.startDate > taipeiDate(new Date())) ? format(mgt174Copy.future,current.place,current.startDate)
     : activeLead !== name ? activeLead
-    : room?.place ? format(notJoined ? mgt174Copy.invited : mgt174Copy.joined,room.place)
+    : room?.place && !withdrawn ? format(notJoined ? mgt174Copy.invited : mgt174Copy.joined,room.place)
     : former?.movedOutDate ? format(mgt174Copy.former,former.place,former.movedOutDate) : undefined;
   const latest = !notJoined && messages?.state === "ready" ? messages.latest : null;
+  const card = notJoined && invite && invite.data.state!=="joined" && <div id="tenant-invite">
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/invite-card.css" />
+        <InviteCardV3 tenantPage kind="tenant" contactId={data.id} leaseId={invite.leaseId} targetId={invite.targetId}
+          title={inviteCardCopy("zh-TW").tenantTitle.split("・")[0]} name={name} data={invite.data} requestId={randomUUID()} locale="zh-TW"/>
+      </div>;
   const distinctLeases = payments?.state === "ready" && new Set(payments.months.map(item => item.leaseId)).size > 1;
   return <section className="v3-tenants v3-tenant-overview" data-testid="v3-tenant-overview">
     <header className="v3-tenants-lead"><h1>{name}</h1>{lead && <p>{lead}</p>}
       {data.urgency && <UrgentLine item={data.urgency} month={payments?.state==="ready" && payments.currentMonth ? String(Number(payments.currentMonth.slice(5))) : ""} locale="zh-TW"/>}
     </header>
     <Grid contactCard={(notJoined || data.contact) && <>
-      {notJoined && invite && invite.data.state!=="joined" && <div id="tenant-invite">
-        {/* eslint-disable-next-line @next/next/no-css-tags */}
-        <link rel="stylesheet" href="/brand/v3/invite-card.css" />
-        <InviteCardV3 tenantPage kind="tenant" contactId={data.id} leaseId={invite.leaseId} targetId={invite.targetId}
-          title={inviteCardCopy("zh-TW").tenantTitle.split("・")[0]} name={name} data={invite.data} requestId={randomUUID()} locale="zh-TW"/>
-      </div>}
+      {!withdrawn && card}
       {data.contact && <OverviewCard section="contact">
         <dl>
           <div><dt>{contact.phone}</dt><dd className="num">{data.contact.phone?.replace(/^\+886(9\d{2})(\d{3})(\d{3})$/, "0$1-$2-$3") || c.absent}</dd></div>
@@ -104,7 +121,8 @@ export function TenantOverviewView({ data, id, reminderEvidence = [] }: { data: 
         </dl>
         {data.contact.notificationOff && <p>{contactNotificationCopy["zh-TW"].off}</p>}
         {data.contact.phoneHistory && <Action href={phoneHistoryHref(data.id)}>{phoneHistoryCopy("zh-TW").entry}</Action>}
-      </OverviewCard>}</>}>
+      </OverviewCard>}
+      {data.contact && editor?.render(invite?.data.state === "none" && card)}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>
         {lease.state === "unavailable" ? <SectionError id={id} /> : <>
           {leases.length === 0 && <p>{c.emptyLease}</p>}

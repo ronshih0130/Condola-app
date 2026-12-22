@@ -198,29 +198,24 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   }
   return { ...(handoffUrl ? { handoffUrl } : {}), joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
 }
-// MGT-160-AC10. OAuth start and attempt admission already hold the flow.
+// MGT-160-AC10 / MGT-177-AC9. OAuth start and attempt admission already hold the flow.
 // Never wait for the invitation in reverse order. Callback and acceptance
 // still take the invitation lock first and revalidate through inviteOn.
-async function checkOwnerFlowOn(c: Client, f: LineFlow) {
- if (f.kind !== "invite" || f.persona !== "owner") return;
- const invite = (await c.query<{status: string}>(
-  "SELECT status FROM invitations WHERE id=$1 AND code_hash=$2 AND org_id=$3 AND contact_id=$4 AND kind='owner'",
-  [f.invitation_id, f.invitation_hash, f.org_id, f.contact_id])).rows[0];
+async function checkInviteFlowOn(c: Client, f: LineFlow) {
+ if (f.kind !== "invite") return;
+ const invite = (await c.query<{status: string; lease_id: string | null}>(
+  "SELECT status,lease_id FROM invitations WHERE id=$1 AND code_hash=$2 AND org_id=$3 AND contact_id=$4 AND kind=$5",
+  [f.invitation_id, f.invitation_hash, f.org_id, f.contact_id, f.persona])).rows[0];
  if (!invite || invite.status === "revoked") rejectLine(404, "not_found");
+ return invite;
 }
 export async function admitFlow(handle: string, proof: BrowserProof) {
  return lineTransaction(async c => {
   const f = await flowOn(c, handle, proof, true);
-  await checkOwnerFlowOn(c, f);
+  const invited = await checkInviteFlowOn(c, f);
   if (f.attempts >= 5) rejectLine(429, "rate_limited");
-  // Read the pinned invite without taking its row lock after the flow lock.
-  // Eligibility must hold before the durable attempt counters or accept work.
-  if (f.kind === "invite" && f.persona === "tenant") {
-   const invited = (await c.query<{ lease_id: string | null }>(
-    "SELECT lease_id FROM invitations WHERE id=$1 AND code_hash=$2 AND org_id=$3 AND contact_id=$4 AND kind='tenant'",
-    [f.invitation_id, f.invitation_hash, f.org_id, f.contact_id])).rows[0];
-   if (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invited?.lease_id, f.contact_id, false, undefined, invited ? f.invitation_id : undefined)) rejectLine(404, "not_found");
-  }
+  if (invited && f.persona === "tenant" && (!f.contact_id ||
+    !await portalTenantPartyAllowedOn(c, f.org_id, invited.lease_id, f.contact_id, false, undefined, f.invitation_id))) rejectLine(404, "not_found");
   await admit(c, `exchange:${f.org_id}:${proof.browser}`);
   if (f.invitation_hash) await admit(c, `invite:${f.invitation_hash}`, 5);
   const contactUser = f.contact_id ? (await c.query("SELECT app.b033_contact_user($1,$2,$3) AS id", [f.org_id, f.contact_id, f.persona])).rows[0].id : null;
@@ -554,30 +549,25 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
 /** PLT-59 AC0: no branch or account/2FA reads before verified_hash exists on THIS flow. */
 export async function inviteJoinViewOn(c: Client, handle: string, proof: BrowserProof): Promise<JoinView> {
  const peek = await flowOn(c, handle, proof, false, true);
- // MGT-160-AC10: a withdrawn owner flow gets the same context-free
- // dead panel in both LIFF entries. Live owners keep the existing B-033 UI.
- if (peek.kind !== "invite") return {};
- if (peek.persona !== "owner" && (peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id))) return {};
- if (!peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
+ // Both LIFF entries must reject a dead invitation before projecting any
+ // company or account details, including when the tenant join flag is off.
+ if (peek.kind !== "invite" || (peek.persona !== "owner" && peek.persona !== "tenant")) return {};
+ if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
+ await lockPortalContact(c, peek.contact_id);
+ let invitation: Invite;
  try {
-  const invite = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
-  if (peek.persona === "owner") {
-   if (invite.org_id !== peek.org_id || invite.contact_id !== peek.contact_id || invite.kind !== "owner")
-    return { lineJoin: true, joinDead: true };
-   return {};
-  }
- }
- catch (error) {
+  invitation = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
+ } catch (error) {
   if (error instanceof LineError && ["not_found", "already_consumed", "invite_expired"].includes(error.code))
    return { lineJoin: true, joinDead: true };
   throw error;
  }
+ if (invitation.org_id !== peek.org_id || invitation.contact_id !== peek.contact_id || invitation.kind !== peek.persona)
+  return { lineJoin: true, joinDead: true };
+ if (peek.persona === "owner" || !await lineJoinEnabledOn(c, peek.org_id)) return {};
  if (peek.consumed_at) return { lineJoin: true, joinDead: true };
  if (peek.expires_at.getTime() <= Date.now()) return { lineJoin: true, joinExpired: true };
  if (!peek.verified_hash) return { lineJoin: true };
- if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
- await lockPortalContact(c, peek.contact_id);
- const invitation = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
  const f = await flowOn(c, handle, proof, true);
  if (!f.verified_hash || f.contact_id !== peek.contact_id || f.org_id !== invitation.org_id
   || invitation.contact_id !== f.contact_id || invitation.kind !== f.persona) rejectLine(404, "not_found");
@@ -620,7 +610,7 @@ export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string 
 export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
  return lineTransaction(async c => {
   const f = await flowOn(c, handle, proof, true);
-  await checkOwnerFlowOn(c, f);
+  await checkInviteFlowOn(c, f);
   if (f.oauth_started_at || f.verified_hash) rejectLine(409, "already_consumed");
   const channel = await channelOn(c, f.org_id, f.persona);
   const state = randomProof(), nonce = randomProof(), verifier = randomProof();

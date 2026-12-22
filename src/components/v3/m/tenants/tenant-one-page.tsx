@@ -9,7 +9,7 @@ import { readSetupStep } from "../../../../server/onboarding-progress";
 import { emptyPageAction, emptyActionAllowed } from "../../../../lib/empty-cta";
 import { TenantOneView } from "./tenant-one";
 import { isUnpaidMonth, type ReminderEvidence } from "./reminder-evidence";
-import { TenantOverviewLoading, TenantOverviewView } from "./tenant-overview";
+import { tenantEditor, TenantOverviewLoading, TenantOverviewView } from "./tenant-overview";
 
 // MGT-140: the outer page already checks effective brand_v3. The shared reader checks both
 // flags and admits the session/tenant before announcing the authorized skeleton sections.
@@ -34,7 +34,8 @@ async function loadReminderEvidence(session: Session, id: string, data: TenantOv
 async function TenantOverviewBody({ result, id, session }: { result: Promise<TenantOverview>; id: string; session: Session }) {
   const data = await result;
   if (data.state === "not_found") notFound();
-  return <TenantOverviewView data={data} id={id} reminderEvidence={await loadReminderEvidence(session, id, data)} />;
+  const editor = data.state === "ready" && data.contact?.phoneHistory ? await tenantEditor(session, id) : undefined;
+  return <TenantOverviewView editor={editor} data={data} id={id} reminderEvidence={await loadReminderEvidence(session, id, data)} />;
 }
 
 export async function TenantOneV3Page({ session,id }: { session: Session; id: string }) {
@@ -54,7 +55,7 @@ export async function TenantOneV3Page({ session,id }: { session: Session; id: st
     if (first.data.state !== "off") {
       if (first.data.state === "not_found") notFound();
       // eslint-disable-next-line @next/next/no-css-tags
-      return <><link rel="stylesheet" href="/brand/v3/data-tokens.css" /><TenantOverviewView data={first.data} id={id} reminderEvidence={await loadReminderEvidence(session, id, first.data)} /></>;
+      return <><link rel="stylesheet" href="/brand/v3/data-tokens.css" />{await TenantOverviewBody({result,id,session})}</>;
     }
   }
   // Item OFF (including failed lookup) and EN keep the shipped tenant detail.
@@ -72,5 +73,6 @@ export async function TenantOneV3Page({ session,id }: { session: Session; id: st
     return <TenantOneView data={{state:forbidden ? "forbidden" : "unavailable"}} locale={session.locale} id={id} />;
   }
   if (data.state==="not_found") notFound();
-  return <TenantOneView data={data} locale={session.locale} id={id} canAddLease={canAddLease} />;
+  const editor = data.state === "ready" && data.phoneHistory ? await tenantEditor(session, id) : undefined;
+  return <><TenantOneView data={data} locale={session.locale} id={id} canAddLease={canAddLease} />{editor?.render()}</>;
 }

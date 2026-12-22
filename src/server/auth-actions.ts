@@ -444,6 +444,7 @@ export async function actionIssuePortalInvite(input: {
   pageId: string;
   leaseId?: string;
   targetId?: string;
+  qrInviteId?: string;
   rotate?: boolean;
 }) {
   await requireCurrentConsent();
@@ -484,6 +485,7 @@ export async function actionIssuePortalInvite(input: {
         leaseId: input.leaseId || undefined,
         ...(tenantPage ? {tenantPage:true, targetId:input.leaseId ? undefined : input.targetId} : {}),
         rotate: input.rotate === true,
+        ...(input.qrInviteId !== undefined ? { qrInviteId: input.qrInviteId } : {}),
       },
       await requestOrigin(),
     );

@@ -192,14 +192,15 @@ test("MGT-160-AC10 shared directory contact is all-or-nothing under contention a
   });
 });
 
-test("MGT-160-AC10 leave expired invitations and the other role's invitation alone", async () => {
+// Spec-Change: 07-brand/brand-3.0-1113/stories.md — MGT-177-AC9 covers a tenant correction through the shared owner edit.
+test("MGT-160-AC10 / MGT-177-AC9 keep expired links and withdraw a shared contact's live tenant link", async () => {
   const expired = await fixture("owner"), elsewhere = await fixture("tenant");
   await query("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", [expired.id]);
   await query("UPDATE contacts SET is_owner=true WHERE id=$1", [elsewhere.contact]);
   for (const f of [expired, elsewhere]) {
-    assert.equal((await ownerInviteState(staff, f.contact))?.open, false);
+    assert.equal((await ownerInviteState(staff, f.contact))?.open, f === elsewhere);
     await updateOwner(staff, f.contact, edit(address()));
-    assert.equal((await state(f)).status, "pending");
+    assert.equal((await state(f)).status, f === elsewhere ? "revoked" : "pending");
     assert.equal((await ownerInviteState(staff, f.contact))?.withdrawn, false);
   }
 });

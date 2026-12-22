@@ -334,75 +334,85 @@ export async function deletePortalInviteSecret(client: Client, invitationId: str
   );
 }
 
-const OWNER_CORRECTION = "owner_contact_corrected";
+type ContactInvite = { id: string; kind: "owner" | "tenant" };
+const correction = { owner: "owner_contact_corrected", tenant: "tenant_contact_corrected" };
 
-// One revocation path for rotation and MGT-160-AC10. A correction may only
-// withdraw the exact locked owner invitation. The DB trigger drops its secret.
-function revokePendingOn(client: Client, orgId: string, contactId: string, ownerInviteId: string | null) {
+// Rotation clears pending rows. A correction retires only the live rows we locked.
+function revokePendingOn(client: Client, orgId: string, contactId: string, invite: ContactInvite | null) {
+  const scope = !invite ? "kind IN ('owner', 'tenant')" : invite.kind === "tenant" ? "kind = 'tenant' AND id = $3" : "kind = 'owner' AND id = $3";
   return client.query(
     `UPDATE invitations SET status = 'revoked'
-      WHERE org_id = $1 AND contact_id = $2 AND status = 'pending'
-        AND ${ownerInviteId === null ? "kind IN ('owner', 'tenant')" : "kind = 'owner' AND id = $3"}`,
-    ownerInviteId === null ? [orgId, contactId] : [orgId, contactId, ownerInviteId],
+      WHERE org_id = $1 AND contact_id = $2 AND status = 'pending' AND ${scope}`,
+    invite ? [orgId, contactId, invite.id] : [orgId, contactId],
   );
 }
 
 /** Same prefix as issuePortalInvite, acceptPortalInvite and acceptLineLink.
  * The advisory key also covers the no-row case. Never take it after locking
  * the contact with a blocking wait. LINE locks its flow between the invitation and the contact. */
-export async function lockOwnerInviteOn(client: Client, orgId: string, contactId: string, mode: "wait" | "nowait" = "wait") {
+export async function lockContactInvitesOn(client: Client, orgId: string, contactId: string, mode: "wait" | "nowait" = "wait") {
   if (mode === "nowait") {
     // B-015 already holds the contact row. On contention abort the entire
     // directory edit as busy, never wait in reverse order behind a join.
     const { locked } = await one<{ locked: boolean }>(client,
       `SELECT pg_try_advisory_xact_lock(${contactLockKey}) AS locked`,
       [INVITE_CONTACT_LOCK_NS, contactId]);
-    if (!locked) throw Object.assign(new Error("Owner invitation busy"), { code: "55P03" });
+    if (!locked) throw Object.assign(new Error("Contact invitation busy"), { code: "55P03" });
   } else await lockPortalContact(client, contactId);
-  return maybe<{ id: string }>(client,
-    `SELECT id::text FROM invitations
-      WHERE org_id = $1 AND contact_id = $2 AND kind = 'owner'
-        AND status = 'pending' AND expires_at > clock_timestamp() FOR UPDATE${mode === "nowait" ? " NOWAIT" : ""}`,
-    [orgId, contactId]);
+  return (await client.query<ContactInvite>(
+    `SELECT id::text, kind::text FROM invitations
+      WHERE org_id = $1 AND contact_id = $2 AND kind IN ('owner','tenant')
+        AND status = 'pending' AND expires_at > clock_timestamp()
+      ORDER BY id FOR UPDATE${mode === "nowait" ? " NOWAIT" : ""}`,
+    [orgId, contactId])).rows;
 }
 
-/** Caller holds the invitation and owner locks. A provisioned login may
- * still be unused. Use the same joined predicate as signing, including LINE. */
-export async function withdrawOwnerInviteOn(client: Client, orgId: string, contactId: string, inviteId: string, role: "authenticated" | "service_role",
-  canVoidSigning = false) {
+/** MGT-160-AC10 / MGT-177-AC9. Caller holds the invitation and contact locks.
+ * A provisioned login may still be unused. Signing's joined predicate includes LINE. */
+export async function withdrawContactInvitesOn(client: Client, orgId: string, contactId: string, pending: ContactInvite[],
+  role: "authenticated" | "service_role", canVoidSigning: boolean) {
+  if (!pending.length) return false;
   const withdraw = async () => {
     if ((await one<{ joined: boolean }>(client,
       "SELECT app.mgt172_contact_joined($1,$2) AS joined", [orgId, contactId])).joined) return false;
     const prior = await maybe<{ reason: string | null }>(client, "SELECT current_setting('app.change_reason', true) AS reason");
-    await client.query("SELECT set_config('app.change_reason',$1,true)", [OWNER_CORRECTION]);
-    const revoked = await revokePendingOn(client, orgId, contactId, inviteId);
-    if (revoked.rowCount !== 1) throw new FlowError("errors.portalRenew");
+    for (const invite of pending) {
+      const { kind } = invite;
+      await client.query("SELECT set_config('app.change_reason',$1,true)", [correction[kind]]);
+      try {
+        const revoked = await revokePendingOn(client, orgId, contactId, invite);
+        if (revoked.rowCount !== 1) throw new FlowError("errors.portalRenew");
+      } catch (error) {
+        // Only the signing guard's refusal is final. Other errors keep their SQLSTATE.
+        if ((error as { code?: string } | null)?.code === "23514" && error instanceof Error &&
+          error.message === "Signing invitation cannot rotate while signing is open")
+          throw new FlowError(`errors.${kind}SigningOpen${canVoidSigning ? "" : "AskAdmin"}`);
+        throw error;
+      }
+    }
     await client.query("SELECT set_config('app.change_reason',$1,true)", [prior?.reason ?? ""]);
     return true;
   };
-  try {
-    return await (role === "service_role" ? withdraw() : withServiceRole(client, withdraw, "authenticated"));
-  } catch (error) {
-    // The invitation guard (20261124170000) keeps a link that an open signing still needs.
-    // Only an admin can void a signing (MGT-158-AC3), so the next step differs by reader.
-    if ((error as { code?: string } | null)?.code === "23514" && error instanceof Error &&
-      error.message === "Signing invitation cannot rotate while signing is open") throw new FlowError(canVoidSigning ? "errors.ownerSigningOpen" : "errors.ownerSigningOpenAskAdmin");
-    throw error;
-  }
+  return role === "service_role" ? withdraw() : withServiceRole(client, withdraw, "authenticated");
 }
 
-/** Only after the caller has read the active owner under RLS. Managers do
- * not read the ledger. Project just the state of this owner's latest invite. */
-export async function ownerInviteStatusOn(client: Client, orgId: string, contactId: string) {
-  return withServiceRole(client, () => one<{ joined: boolean; withdrawn: boolean }>(client,
-    `SELECT app.mgt172_contact_joined($1,$2) AS joined,
-            EXISTS (SELECT 1 FROM (
-              SELECT id,status FROM invitations WHERE org_id=$1 AND contact_id=$2 AND kind='owner'
-                ORDER BY created_at DESC,id DESC LIMIT 1
-            ) latest JOIN audit_log a ON a.org_id=$1 AND a.table_name='invitations' AND a.row_id=latest.id::text
-              WHERE latest.status='revoked' AND a.action='update' AND a.reason=$3
-                AND a.old_row->>'status'='pending' AND a.new_row->>'status'='revoked') AS withdrawn`,
-    [orgId, contactId, OWNER_CORRECTION]), "authenticated");
+/** Only after reading the active contact under the page's authority. Return
+ * no ledger details. A newer invitation supersedes a correction on reload. */
+export async function contactInviteStatusOn(client: Client, orgId: string, contactId: string, role: "authenticated" | "service_role") {
+  const read = () => maybe<{ joined: boolean; kind: ContactInvite["kind"]; open: boolean; withdrawn: boolean; href: string | null }>(client,
+    `SELECT app.mgt172_contact_joined($1,$2) AS joined, latest.kind::text,
+            latest.status='pending' AND latest.expires_at > clock_timestamp() AS open,
+            coalesce('/m/leases/'||latest.lease_id, '/m/rooms/'||latest.target_room_id, '/m/units/'||latest.target_unit_id) AS href,
+            EXISTS (SELECT 1 FROM audit_log a WHERE a.org_id=$1 AND a.table_name='invitations' AND a.row_id=latest.id::text
+              AND latest.status='revoked' AND a.action='update'
+              AND a.reason=CASE latest.kind WHEN 'tenant' THEN $3 ELSE $4 END
+              AND a.old_row->>'status'='pending' AND a.new_row->>'status'='revoked') AS withdrawn
+       FROM (
+         SELECT id,kind,status,expires_at,lease_id,target_room_id,target_unit_id FROM invitations
+          WHERE org_id=$1 AND contact_id=$2 AND kind IN ('owner','tenant')
+          ORDER BY (status='pending' AND expires_at > now()) DESC,created_at DESC,id DESC LIMIT 1
+       ) latest`, [orgId, contactId, correction.tenant, correction.owner]);
+  return role === "service_role" ? read() : withServiceRole(client, read, "authenticated");
 }
 
 type PendingInviteScope = { kind: string; lease_id: string | null; target_room_id?: string | null; target_unit_id?: string | null };
@@ -423,7 +433,7 @@ export function pendingPortalInviteConflict(pending: PendingInviteScope, input: 
 
 export async function issuePortalInvite(
   session: Session,
-  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean; tenantPage?: boolean },
+  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean; tenantPage?: boolean; qrInviteId?: string },
   requestOrigin: string,
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
@@ -492,6 +502,9 @@ export async function issuePortalInvite(
           [session.orgId, contactId],
         );
         const pending = lockedPending?.live ? lockedPending : null;
+        // A stale QR button may only display its original, still-live invitation.
+        if (input.qrInviteId !== undefined && (input.rotate || !pending || pending.id !== input.qrInviteId))
+          throw new FlowError("errors.portalRenew");
         const contact = await maybe<ContactLogin>(
           client,
           `SELECT id::text, user_id::text AS user_id, display_name, email::text AS email, phone_e164,
@@ -545,6 +558,7 @@ export async function issuePortalInvite(
             };
           }
         }
+        if (input.qrInviteId !== undefined) throw new FlowError("errors.portalRenew");
         await withServiceRole(client, () => revokePendingOn(client, session.orgId, contact.id, null), "authenticated");
         const token = newInviteToken();
         const row = await one<{ id: string }>(
