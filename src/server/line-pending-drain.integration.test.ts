@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { ORG_ID, ORG2_ID } from "./ids";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
@@ -39,12 +40,12 @@ test("Gate b PLT-55 catalog, default ACL removal, service-only RPCs and inaccess
     assert.equal(r.prosecdef,service);
     assert.deepEqual([r.anon,r.auth,r.service,r.grants],[false,false,service,service?["service_role"]:[]]);
   }
-  for(const role of ["anon","authenticated"]) {
+  for(const role of ["anon","authenticated"] as const) {
     for(const fn of [...writes.map(w=>w+"(null,null,null)"),"line_pending_readout(null,null)",
       "b120_line_authorized(null,null,null,null)","b120_sent(null,null)"]) {
       await db.query("BEGIN");
       try {
-        await db.query("SET LOCAL ROLE "+role);
+        await asApiRole(db, role);
         await assert.rejects(db.query("SELECT * FROM app."+fn),{code:"42501"});
       } finally { await db.query("ROLLBACK"); }
     }
@@ -55,7 +56,7 @@ test("Gate b no pin, wrong org, bad arrays and absent references fail closed",as
   for(const pin of ["",ORG2_ID,ORG_ID]) {
     await db.query("BEGIN");
     try {
-      await db.query("SET LOCAL ROLE service_role");
+      await asApiRole(db, "service_role");
       await db.query("SELECT set_config('app.active_org_id',$1,true)",[pin]);
       const bad=async(sql:string, args:unknown[], code:string)=>{
         await db.query("SAVEPOINT refusal");
@@ -90,7 +91,7 @@ test("PLT-55 every apply checks the global send gate and brand before looking up
       await db.query("UPDATE public.platform_settings SET key='fixture-old-gate' WHERE key='line_push'");
       if (enabled !== null) await db.query(`INSERT INTO public.platform_settings(key,value,updated_at)
         VALUES('line_push',$1,now()-interval '20 minutes')`, [JSON.stringify({ enabled })]);
-      await db.query("SET LOCAL ROLE service_role");
+      await asApiRole(db, "service_role");
       await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
       for (const op of writes) {
         await db.query("SAVEPOINT gate");

@@ -8,6 +8,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc } from "./db";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { saveRepairRecord } from "./repairs";
 import { dispatchVendor, approveVendorSharing, __setVendorLinkKillSwitchForTests } from "./vendor-repair";
 import { insertTestAuthSession } from "./test-auth-session";
@@ -716,7 +717,7 @@ async function maintenance(op: Operation, run: string, quiet: Date, plan?: Plan,
 async function census(quiet: Date, org: string = ORG_ID) {
   await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
-    await db.query("SET LOCAL ROLE service_role");
+    await asApiRole(db, "service_role");
     await db.query("SELECT set_config('app.active_org_id',$1,true)", [org]);
     return (await db.query("SELECT app.line_pending_readout($1,$2) AS report", [org, quiet])).rows[0].report;
   } finally { await db.query("ROLLBACK"); }
@@ -916,7 +917,7 @@ test("PLT-55 H1/H2 losing a companion audit rolls back the reservation, owner an
       CREATE TRIGGER fixture_skip_receipt BEFORE INSERT ON public.audit_log FOR EACH ROW
        WHEN (NEW.table_name='deliveries' AND NEW.event_type='line_pending_settled')
        EXECUTE FUNCTION app.fixture_skip_receipt()`);
-    await db.query("SET LOCAL ROLE service_role");
+    await asApiRole(db, "service_role");
     await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
     await verifyRun(db,run);
     await db.query("SAVEPOINT before_apply");
@@ -1280,7 +1281,7 @@ async function competingDrain(worker: Client, run: string, quiet: Date, plan: Pl
   // Read the raw PostgreSQL message here. svc would redact it.
   await db.query("BEGIN");
   try {
-    await db.query("SET LOCAL ROLE service_role");
+    await asApiRole(db, "service_role");
     await verifyRun(db, run);
     await boundRace(db);
     const other = await db.query("SELECT pg_backend_pid() pid,set_config('app.active_org_id',$1,true)", [ORG_ID]);
@@ -1384,7 +1385,7 @@ test("PLT-55 rollout proof is external even at clear=true and every apply requir
   for (const proof of [null, randomUUID(), run]) {
     await db.query("BEGIN");
     try {
-      await db.query("SET LOCAL ROLE service_role");
+      await asApiRole(db, "service_role");
       await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
       if (proof) await verifyRun(db, proof);
       if (proof === run) await db.query("SET LOCAL statement_timeout=0");
@@ -1443,7 +1444,7 @@ test("PLT-55 reserved, running, lineage and expiry_evidence block preview and st
       }
       const before = await snapshot();
       await verifyRun(db, run);
-      await db.query("SET LOCAL ROLE service_role");
+      await asApiRole(db, "service_role");
       await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
       for (const dry of [true, false]) {
         // Invalid lineage also orphans the notice and reservation, so the
