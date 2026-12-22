@@ -465,7 +465,7 @@ test("MGT-169-AC7/AC8 S2c r3: component action rejection renders failed rows; nu
   } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => name === "react" ? react
-    : name === "next/link" ? { default: () => assert.fail("retry must be a plain anchor, not Next Link"), __esModule: true }
+    : name === "@/components/link" ? { default: () => assert.fail("retry must be a plain anchor, not Next Link"), __esModule: true }
     : requireBills(name), exports);
   const Page = exports.BillsPage as typeof BillsPage;
   let reject = true;

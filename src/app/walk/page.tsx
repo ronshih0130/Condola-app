@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { showDemoLineCopy } from "@/server/demo";
 import { readSession, requestPrefs } from "@/server/session";

@@ -1,5 +1,5 @@
 import React, { Suspense } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound, redirect } from "next/navigation";
 import { randomUUID } from "node:crypto";
 import { brandV3EnabledForOrg } from "../../../../server/brand-v3";

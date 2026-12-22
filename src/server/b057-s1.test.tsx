@@ -202,6 +202,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
@@ -214,7 +215,7 @@ function propertiesPageMocks(trace: string[], flag: boolean | "throw") {
     "@/components/property-entry-status": requireHere("../components/property-entry-status"),
     "@/components/management-empty-state": { ManagementEmptyState: ({ page }: { page: string }) => <div data-es={page} /> },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },
-    "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+    "@/components/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
     "@/i18n/record-archive": { archiveCopy: () => ({ entry: "archive-entry" }) },
     "@/i18n": { makeT: () => (key: string) => key },
     "@/components/list-search": { ListPager: () => <nav data-pager />, ListSearch: ({ q }: { q: string }) => <form data-q={q} />, listSummary: () => "summary" },
@@ -249,7 +250,7 @@ test("/m/properties flag OFF: pending create link uses the existing working text
   const page = compile(read("src/app/m/properties/page.tsx"), {
     ...propertiesPageMocks(trace, false),
     "@/components/property-entry-status": compile(read("src/components/property-entry-status.tsx"), {
-      "next/link": { useLinkStatus: () => ({ pending: true }) },
+      "@/components/link": { useLinkStatus: () => ({ pending: true }) },
     }),
   }).default as (p: unknown) => Promise<React.ReactElement>;
   const html = renderToStaticMarkup(await page({ searchParams: Promise.resolve({}) }));

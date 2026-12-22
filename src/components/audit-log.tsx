@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type T } from "@/i18n";
 import { loadAuditHistory, type AuditTable, type AuditView } from "@/server/audit-read";
 import { showDemoLineCopy } from "@/server/demo";

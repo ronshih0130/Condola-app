@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { randomUUID } from "node:crypto";
 import { requireCurrentConsent } from "@/server/consent-gate";

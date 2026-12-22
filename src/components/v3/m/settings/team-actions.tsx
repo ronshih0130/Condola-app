@@ -2,7 +2,7 @@ import React from "react";
 import { makeT, type Locale } from "@/i18n";
 import { brandV3TeamCopy } from "@/i18n/lanes/brand-v3-r5-team";
 import { brandV3AssignCopy } from "@/i18n/lanes/brand-v3-assign";
-import Link from "next/link";
+import Link from "@/components/link";
 import { ConfirmDeactivate } from "@/components/confirm-deactivate";
 import { TeamInviteLinkButton } from "@/components/team-invite-link-button";
 import { actionMemberActive, actionMemberRole, actionResendInvite, actionRevokeInvite } from "@/server/auth-actions";

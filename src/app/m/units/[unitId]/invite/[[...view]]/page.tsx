@@ -1,7 +1,7 @@
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { roomInviteEnabledForOrg } from "@/server/room-invite";
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { StaffInvitePanel } from "@/components/staff-invite/panel";
 import "@/components/staff-invite/panel.css";

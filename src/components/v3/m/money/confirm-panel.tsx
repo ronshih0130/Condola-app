@@ -1,6 +1,6 @@
 import { ERRORS, errorText } from "../../../../i18n/errors";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, makeT, type Locale } from "../../../../i18n";
 import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { areasFor, tabsFor, navLabel } from "@/server/nav-v3";
 import { maintUnitAssignEnabledForOrg } from "@/server/b059-maint-unit-assign";

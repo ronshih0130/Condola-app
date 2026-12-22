@@ -1,5 +1,5 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { redirect } from "next/navigation";
 import { makeT, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";

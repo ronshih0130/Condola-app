@@ -1,7 +1,7 @@
 import { landingV3 } from "@/server/nav-v3";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { NotificationDeniedV3, NotificationStyles } from "@/components/v3/notifications/notifications";
 import { makeT } from "@/i18n";
 import { PageHeader } from "@/components/ui";

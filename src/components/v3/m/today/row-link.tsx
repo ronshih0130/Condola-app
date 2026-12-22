@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useLayoutEffect, useState } from "react";
-import Link, { useLinkStatus } from "next/link";
+import Link, { useLinkStatus } from "@/components/link";
 
 // Next exposes this status only below the Link. Reflect it on the anchor before paint.
 function RowStatus({ onChange }: { onChange: (busy: boolean) => void }) {

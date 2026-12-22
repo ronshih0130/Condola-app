@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { useLinkStatus } from "next/link";
+import { useLinkStatus } from "@/components/link";
 
 /** Must be rendered inside the Link whose navigation it describes. */
 export function PropertyEntryStatus({ label, working }: { label: string; working: string }) {

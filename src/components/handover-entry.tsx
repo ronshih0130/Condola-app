@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { handoverCopy } from "@/i18n/handover";
 import { readHandover } from "@/server/handover";
 import type { Session } from "@/server/types";

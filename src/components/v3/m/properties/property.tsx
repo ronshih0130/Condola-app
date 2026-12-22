@@ -3,7 +3,7 @@ import { mgt179OpenUnits } from "../../../../server/mgt179-room-new-rules";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import { PropertyCreatedToast } from "./created-toast";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import type { PropertyResult } from "../../../../server/b3-property";

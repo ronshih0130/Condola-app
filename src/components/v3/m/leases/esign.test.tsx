@@ -490,7 +490,7 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
     "@/components/v3/m/renewal/entry": { RenewalEntry: empty },
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/signed-pdf-http": {},
-    "next/link": { default: ({ children }: { children: React.ReactNode }) => <a>{children}</a> },
+    "@/components/link": { default: ({ children }: { children: React.ReactNode }) => <a>{children}</a> },
     "next/navigation": { notFound: () => assert.fail("Lease exists") },
     "@/i18n": i18n,
     "@/components/audit-log": { AuditHistory: empty },

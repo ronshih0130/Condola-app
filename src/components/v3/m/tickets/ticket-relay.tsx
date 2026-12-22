@@ -1,7 +1,7 @@
 import type { StatusViewerRole } from "../../status-tone";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import type { Locale } from "../../../../i18n";
 import { brandV3Copy, brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { ticketRelayCopy } from "../../../../i18n/lanes/brand-v3-ticket-relay";

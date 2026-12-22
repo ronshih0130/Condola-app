@@ -45,6 +45,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked: ${name}`);
@@ -60,7 +61,7 @@ const session: Session = { kind: "staff", role: "admin", orgId: "org", liveOrgId
 const confirm = async () => {};
 const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "../../month-switch": { MonthSwitch },
-  "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
+  "@/components/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
   "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: confirm }, "../../../../server/money-page": model,
@@ -324,7 +325,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
     const read = <T,>(value: T) => async () => { reads++; if (v3 && !allowLegacy) assert.fail("v3 must not use old readers"); return value; };
     const node = ({ children, title }: { children?: React.ReactNode; title?: React.ReactNode }) => <div>{title}{children}</div>;
     const mocks = {
-      "react": React, "next/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
+      "react": React, "@/components/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
       "@/components/v3/m/money/page": { MoneyMonthPage: ({ params }: { params: Model.MoneyParams }) => <div data-month={params.month} data-tab={params.tab}>money</div> },
       "@/components/v3/completion-check": { CompletionCheck }, "@/components/management-empty-state": { ManagementEmptyState: () => <div>empty</div> },
