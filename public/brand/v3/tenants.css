@@ -14,14 +14,13 @@ html[data-brand="v2"][data-brand-v3] .v3-tenants-chips [aria-current] { backgrou
 html[data-brand="v2"][data-brand-v3] .v3-tenants-table { border-collapse:collapse; width:100%; text-align:left; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-table :is(th,td) { padding:16px 24px; border-top:1px solid var(--c-divider); overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-table th { color:var(--c-text-2); font-weight:500; }
-html[data-brand="v2"][data-brand-v3] .v3-tenants-table tr { position:relative; }
+html[data-brand="v2"][data-brand-v3] .v3-tenants-table tbody tr { cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-table tbody tr:hover { background:var(--c-tint-soft); }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-row-link { display:flex; align-items:center; gap:12px; min-height:44px; color:var(--c-text); text-decoration:none; }
-html[data-brand="v2"][data-brand-v3] .v3-tenants-row-link::after { content:""; position:absolute; inset:0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants .num { font-variant-numeric:tabular-nums; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-badges { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-badge { display:inline-block; border-radius:var(--r-btn); background:var(--c-surface-2); color:var(--c-text-2); padding:3px 8px; font-size:14px; }
-html[data-brand="v2"][data-brand-v3] .v3-tenants-tooltip { position:relative; z-index:1; display:inline-flex; align-items:center; min-height:44px; min-width:44px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenants-tooltip { cursor:default; position:relative; display:inline-flex; align-items:center; min-height:44px; min-width:44px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants [role="tooltip"] { display:none; position:absolute; bottom:100%; inset-inline-start:0; width:230px; max-width:70vw; padding:12px; border:1px solid var(--c-border); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); z-index:2; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-tooltip:is(:focus,:hover) [role="tooltip"] { display:block; }
 html[data-brand="v2"][data-brand-v3] .v3-tenants-empty { display:grid; justify-items:center; text-align:center; gap:16px; padding:32px 24px; }

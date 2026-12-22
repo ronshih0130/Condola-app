@@ -51,10 +51,16 @@ function fixture(kind: string, baseline = false, locale: "zh-TW" | "en" = "zh-TW
     : repairViews[Number(baseline)]({...repair,locale,params:panel ? {panel:"progress"} : {},panel:panel ? <aside>panel</aside> : null});
 }
 
+// docs/DESIGN_SYSTEM.md: the old repair name and action had the same href.
+// Adjust only that pair on the frozen side. Keep the destination and text exact.
+function singleRepairLink(html: string) {
+  return html.replace(/<a class="v3-ops-row-link" href="([^"]+)">(<strong>([^<]*)<\/strong><span>[^<]*<\/span>)<\/a>(.*?)<a class="btn v3-ops-action" href="\1">([^<]*)<\/a>/g,
+    '<span class="v3-ops-row-link">$2</span>$4<a data-row-link="" aria-label="$5 $3" class="btn v3-ops-action" href="$1">$5</a>');
+}
 test("MGT-166-AC7: repairs wide-off render equals origin/main, without wrappers", () => {
   for (const locale of ["zh-TW","en"] as const) for (const panel of [false,true]) for (const empty of [false,true]) {
     const props = {...repair,locale,params:panel ? {panel:"progress"} : {},data:repair.data.state === "ready" ? {...repair.data,wideReady:false,rows:empty ? [] : repair.data.rows} : repair.data};
-    assert.equal(withoutFocusKeys(render(repairViews[0](props))), normalizeStatusTags(render(repairViews[1](props))));
+    assert.equal(withoutFocusKeys(render(repairViews[0](props))), normalizeStatusTags(singleRepairLink(render(repairViews[1](props)))));
   }
 });
 // Spec-Change: Design 12/21 (c). Only the localized due date in the historical v3 money row gains a span.
@@ -69,10 +75,10 @@ test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM keeps resp
     assert.ok(wide.includes('v3-wide-only'));
     assert.equal(ssr.split(wide).length, 2, `${kind}: exactly one SSR wide slot`);
     const current = ssr.replace(wide, "").replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "");
-    assert.equal(withoutFocusKeys(current), normalizeStatusTags(withDueDateSpan(render(fixture(kind, true)))));
+    assert.equal(withoutFocusKeys(current), normalizeStatusTags(singleRepairLink(withDueDateSpan(render(fixture(kind, true))))));
     for (const locale of ["zh-TW", "en"] as const) for (const panel of [false, true]) {
       if (locale === "zh-TW" && !panel) continue;
-      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), normalizeStatusTags(withDueDateSpan(render(fixture(kind, true, locale, panel)))));
+      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), normalizeStatusTags(singleRepairLink(withDueDateSpan(render(fixture(kind, true, locale, panel))))));
     }
   }
 });
@@ -150,7 +156,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       await page.waitForFunction(() => !!document.querySelector('.v3-money-table,.v3-ops-table') && !document.querySelector('.v3-wide-only'));
       const narrow=await page.evaluate<{radius:string;table:string;tabs?:string}>(`(() => {const table=document.querySelector('.v3-money-table,.v3-ops-table');const cell=table.querySelector('tbody tr:last-child td:first-child');return {radius:getComputedStyle(cell).borderBottomLeftRadius,table:table.outerHTML.replace(' v3-narrow-only',''),tabs:document.querySelector('.v3-money-tabs')?.outerHTML};})()`);
       narrow.table = withoutFocusKeys(narrow.table);
-      assert.deepEqual({...narrow, table:normalizeStatusTags(narrow.table)}, {...baseline, table:normalizeStatusTags(withDueDateSpan(baseline.table))},`${kind}: narrow DOM and corners at 1100`);
+      assert.deepEqual({...narrow, table:normalizeStatusTags(narrow.table)}, {...baseline, table:normalizeStatusTags(singleRepairLink(withDueDateSpan(baseline.table)))},`${kind}: narrow DOM and corners at 1100`);
       for(const width of [390,1100,1280,threshold-1,threshold,1440,threshold-1]) {
         await page.setViewportSize({width,height:900});
         // Fresh SSR at each width, before any client script/mountList. Keep the
@@ -179,7 +185,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       for(const locale of ["zh-TW","en"] as const) for(const panel of [false,true]) {
         if(locale==="zh-TW"&&!panel) continue;
         const off=fixture(kind,false,locale,panel), old=fixture(kind,true,locale,panel);
-        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(withDueDateSpan(render(old))),`${kind} ${locale} panel=${panel}: exact off DOM`);
+        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(singleRepairLink(withDueDateSpan(render(old)))),`${kind} ${locale} panel=${panel}: exact off DOM`);
         await page.setViewportSize({width:1600,height:900});
         await page.setContent(shell(render(off),cssStack(false)));
         assert.equal(await page.locator('.v3-wide-table').count(),0);
@@ -368,6 +374,7 @@ test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers"
     import {ResponsiveList} from './src/components/v3/m/responsive-list';
     import {OpsDrawer} from './src/components/v3/m/ops-drawer';
     import {takeListFocus} from './src/components/v3/m/list-focus';
+    import {followRowLink} from './src/components/row-links';
     window.captureConsumed=()=>takeListFocus(document)===undefined;
     window.mountApp=(slots)=>{
       function App(){
@@ -377,6 +384,7 @@ test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers"
         function nodes(html){const t=document.createElement('template');t.innerHTML=html;
           function conv(n,i){ if(n.nodeType===3) return n.textContent; if(n.nodeType!==1) return null; const p={key:i};
             for(const a of n.attributes){ if(a.name==='style') continue; p[a.name==='class'?'className':a.name==='colspan'?'colSpan':a.name==='tabindex'?'tabIndex':a.name]=a.value; }
+            if(n.localName==='tbody') p.onClick=followRowLink;
             if(n.localName==='a'&&/[?&](confirm|ticket)=/.test(n.getAttribute('href')||'')) p.onClick=e=>{e.preventDefault();open(n.getAttribute('href'));};
             if(n.localName==='form') p.onSubmit=e=>{e.preventDefault();window.__submitted=(window.__submitted||0)+1;};
             return React.createElement(n.localName,p,...Array.from(n.childNodes,conv)); }
@@ -410,8 +418,8 @@ test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers"
         selector="#lease-open";
         await page.locator(selector).focus(); await page.keyboard.press("Enter");
       } else {
-        selector=`a[data-focus-key="ticket:progress${mode === "row" ? ":row" : ""}"]`;
-        if(mode === "row") {await page.locator(selector).focus(); await page.keyboard.press("Enter");}
+        selector='a[data-row-link][data-focus-key="ticket:progress"]';
+        if(mode === "row") await page.locator("tbody tr td:first-child strong").click();
         else await page.locator(selector).click();
       }
       await page.waitForFunction("document.activeElement?.id === 'close'");
