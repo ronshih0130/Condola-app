@@ -15,7 +15,7 @@ export function brandRoot({ v2, v3 }: { v2: boolean; v3: boolean }) {
   return { attributes, stylesheets };
 }
 
-export const BRAND_V4_STYLES = ["/brand/v4/tokens.css", "/brand/v4/bridge.css", "/brand/v4/shell.css"] as const;
+export const BRAND_V4_STYLES = ["/brand/v4/tokens.css", "/brand/v4/bridge.css", "/brand/v4/components.css", "/brand/v4/shell.css"] as const;
 
 /**
  * Brand 4.0 step 0: attaches last, over whichever v2 base the document has. The 4.0 rules need all three attributes, so

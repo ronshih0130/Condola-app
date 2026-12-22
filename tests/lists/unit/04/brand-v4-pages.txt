@@ -1,0 +1,3 @@
+node --import tsx --test --test-force-exit
+src/server/brand-v4-consent.test.tsx
+src/server/brand-v4-login.test.tsx
