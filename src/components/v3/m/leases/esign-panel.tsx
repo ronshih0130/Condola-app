@@ -1,5 +1,5 @@
 import React from "react";
-import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
+import { SigningReadError } from "../../paper-contract/views";
 import { randomUUID } from "node:crypto";
 import type { Session } from "../../../../server/types";
 import { esignFlowV3 } from "../../../../server/esign/v3";
@@ -20,11 +20,7 @@ export async function EsignPanelV3({ session, leaseId, paper, preparedTerms }: {
   try {
     card = await loadSigningCard(session, leaseId, paper, preparedTerms);
   } catch {
-    const c = esignCopy(session.locale);
-    card = <section id="esign" className="v3-esign" aria-label={c.title}>
-      <h2>{c.title}</h2><p role="alert">{c.readFailure}</p>
-      <a className="btn txt" href={`/m/leases/${encodeURIComponent(leaseId)}?tab=sign#esign`}>{c.retry}</a>
-    </section>;
+    card = <SigningReadError leaseId={leaseId} locale={session.locale} electronic />;
   }
   return <>
     {/* eslint-disable-next-line @next/next/no-css-tags */}

@@ -1,6 +1,6 @@
 import type { Locale } from "../index";
 // Approved: brand-3.0-1113 stories Round 15 wording / Round 22 / Round 25, frames R3/R14/R15/R18/R19/R25;
-// tone-formal-r16. English awaits approved copy and deliberately resolves to zh-TW.
+// tone-formal-r16. MGT-191-AC5 supplies the unsigned lease card. Other labels still fall back to zh-TW.
 const zh = {
   title: "簽約", send: "送出簽署", checkTitle: "送出前請先確認租客資料", method: "方式", pair: "簽約方式",
   companyPair: "管理公司與租客簽署", ownerPair: "屋主與租客簽署", selfPair: "出租人與租客簽署",
@@ -11,6 +11,7 @@ const zh = {
   changeSigner: "更換簽署人", file: "租約檔案", changeFile: "更換檔案", deadline: "簽署期限",
   deadlineHelp: "預設為 30 天，亦為最長期限；可改為較早的日期。期限過後，尚未簽署的人即無法簽署。",
   simultaneous: "所有簽署人同時簽署，不分先後。", choosePair: "請先選擇簽約方式",
+  unsigned: "尚未簽約。", uploadPaper: "上傳已簽署的紙本租約",
   paper: "改用紙本：上傳已簽署的租約", goSign: "前往簽署", resend: "重新送出", resendInvite: "再寄一次", voidPaper: "作廢並改用紙本",
   online: "線上簽署・", companyAndTenant: "管理公司與租客", ownerAndTenant: "屋主與租客", selfAndTenant: "出租人與租客",
   objected: "不同意電子簽署", identityFailed: "身分驗證未通過", signed: "已簽署", expired: "已過期",
@@ -44,9 +45,14 @@ const zh = {
   // Round 25 frame 「租約・既有租約（匯入）」 (MGT-158-AC26, B-126).
   imported: "既有租約（匯入）", importedOn: "匯入日", importedNote: "此租約匯入時已在履行，無須重新簽署。",
 } as const;
-export function esignCopy(locale: Locale = "zh-TW"): typeof zh {
-  // No English is approved yet; do not return the editorial status as display copy.
-  switch (locale) { case "en": case "zh-TW": return zh; }
+const en = {
+  ...zh,
+  title: "Signing", send: "Send for signing", paper: "Switch to paper: Upload the signed lease",
+  unsigned: "Not signed yet.", uploadPaper: "Upload the signed paper lease",
+  readFailure: "We couldn't load this. Please try again.", retry: "Try again",
+} as const;
+export function esignCopy(locale: Locale = "zh-TW") {
+  return locale === "en" ? en : zh;
 }
 export function esignText(template: string, values: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));

@@ -5,7 +5,8 @@ import { LineInviteEntry } from "@/components/line-invite-entry";
 import { lineInviteEntry } from "@/server/line/tenant-entry";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { openPhoneReturn, phoneCookieNames } from "@/server/line/phone-return";
+import { lineTenantCopy } from "@/i18n/line-tenant";
+import { openPhoneReturn, phoneCookieNames, phoneReturnFallback } from "@/server/line/phone-return";
 import { makeT } from "@/i18n";
 import { AcceptForm, AcceptSubmit } from "@/components/accept-form";
 import { AuthBrand } from "@/components/brand";
@@ -30,17 +31,25 @@ export default async function AcceptPage({
   searchParams: Promise<{ error?: string; mode?: string; line?: string }>;
 }) {
   const { token: address } = await params;
-  const slot = /^line-([a-f0-9]{24})$/.exec(address)?.[1];
-  const token = slot ? openPhoneReturn(slot, (await cookies()).get(phoneCookieNames(slot).recovery)?.value)?.token : address;
-  if (token === undefined) redirect("/login?error=line-invite");
   const query = await searchParams;
   const prefs = await requestPrefs();
+  if (`/accept/${address}` === phoneReturnFallback) {
+    const copy = lineTenantCopy(prefs.locale);
+    return <InviteShellV3 brand={inviteAcceptCopy(prefs.locale).brand} context="" title={copy.unfinished}>
+      <p className="inv-v3-lead">{copy.differentWindow}</p><p>{copy.reopen}</p>
+    </InviteShellV3>;
+  }
+  const slot = /^line-([a-f0-9]{24})$/.exec(address)?.[1];
+  const token = slot ? openPhoneReturn(slot, (await cookies()).get(phoneCookieNames(slot).recovery)?.value)?.token : address;
+  const lineAgain = !!slot && query.line === "again";
+  if (token === undefined) redirect(lineAgain ? phoneReturnFallback : "/login?error=line-invite");
   const t = makeT(prefs.locale);
   const headerList = await headers();
   const inviteMeta = {
     ip: headerList.get("x-forwarded-for")?.split(",")[0]?.trim() || headerList.get("x-real-ip"),
   };
   const { view: invite, page: invitePage } = await describeInviteForPage(token, inviteMeta);
+  if (lineAgain && (invite.state !== "ready" || invite.kind !== "tenant")) redirect(phoneReturnFallback);
   if (invite.kind === "team_member") {
     return (
       <div className="auth-wrap">
@@ -104,7 +113,7 @@ export default async function AcceptPage({
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={v3Copy.lead.replaceAll("{company}", company)} identity={identityLine}
-            line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"}
+            line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
         </InviteShellV3>
       );
