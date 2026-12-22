@@ -146,8 +146,8 @@ async function reportChanges() {
   // Same source fence as the original B117/B120 test.
   await flag("payment_results_v2", false);
   try {
-    const payment = await recordPayment(tenant, { leaseId: l, amountMajor: 50, paidOn: "2090-04-03", last5: "12345", reference: "" });
-    const edited = await changeTenantReport(tenant, { paymentId: payment.paymentId, kind: "edit", requestId: randomUUID(), amountMajor: 45, paidOn: "2090-04-04", last5: "54321" });
+    const payment = await recordPayment(tenant, { leaseId: l, amountMajor: 50, paidOn: "2026-04-03", last5: "12345", reference: "" });
+    const edited = await changeTenantReport(tenant, { paymentId: payment.paymentId, kind: "edit", requestId: randomUUID(), amountMajor: 45, paidOn: "2026-04-04", last5: "54321" });
     assert.equal(edited.state, "changed");
     if (edited.state !== "changed" || !edited.newPaymentId) throw new Error("B117 edit fixture");
     const withdrawn = await changeTenantReport(tenant, { paymentId: edited.newPaymentId, kind: "withdraw", requestId: randomUUID() });

@@ -300,7 +300,10 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
-      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';") : show(PAY_BASE, file);
+      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
+      // Spec-Change: CoS 2026-12-22 payment dates: the form starts on the reader's own day; the server refuses a later one.
+      : file === "src/components/dialogs.tsx" ? show(PAY_BASE, file).replace('import { taipeiToday } from "@/server/money";\n', "")
+        .replace("defaultValue={taipeiToday()}", 'defaultValue={new Intl.DateTimeFormat("en-CA").format(new Date())}') : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, expected), `${file} is origin/main's`);

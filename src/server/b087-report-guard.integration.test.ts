@@ -43,7 +43,7 @@ async function lease() {
   assert.equal((await db.query<{ b: string }>("SELECT balance_minor::text b FROM invoices WHERE id=$1", [inv])).rows[0].b, "100000");
   return { a, b, lease: l, invoice: inv };
 }
-const report = (s: Session, leaseId: string, amountMajor: number) => recordPayment(s, { leaseId, amountMajor, paidOn: "2090-01-17", last5: "12345", reference: "" });
+const report = (s: Session, leaseId: string, amountMajor: number) => recordPayment(s, { leaseId, amountMajor, paidOn: "2026-01-17", last5: "12345", reference: "" });
 async function writes(leaseId: string) {
   return (await db.query("SELECT id::text,status::text,amount_minor::text FROM payments WHERE lease_id=$1 ORDER BY id", [leaseId])).rows;
 }

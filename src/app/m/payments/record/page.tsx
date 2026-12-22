@@ -4,7 +4,7 @@ import { recordMoneyCopy as copy } from "@/i18n/lanes/brand-v3-record-money";
 import { recordMoneyBackHref, recordMoneyChoices } from "@/server/b074-record-money";
 import { recordMoneyEnabledForOrg } from "@/server/b074-quick-action-access";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
-import { taipeiToday } from "@/server/money";
+import { companyToday } from "@/server/paid-date";
 import { withPageFlagGate } from "@/server/page-flag-gate";
 import { isUuid } from "@/server/repair-rules";
 
@@ -33,6 +33,6 @@ export default withPageFlagGate({
   // The form stays mounted even with no choices left: after a save that pays off the last owing lease, router.refresh()
   // empties the list, and the form keeps its 「已記下此筆款項。」 view and 「返回」 (it renders the empty line itself).
   return <div className="v3-money" data-testid="record-money-v3" data-state={view.choices.length ? "ready" : "empty"}>{title}
-    <RecordMoneyForm choices={view.choices} today={taipeiToday()} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
+    <RecordMoneyForm choices={view.choices} today={await companyToday(session.orgId)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
   </div>;
 });

@@ -2,6 +2,7 @@ import { guardEffectiveSession } from './b017-custom-role-governance';
 import { brandV2Enabled } from './brand-v2';
 import { svc } from './db';
 import { FlowError } from './errors';
+import { assertPaidOn } from './paid-date';
 import { isUuid } from './repair-rules';
 import { screenshotMeta, screenshotBytes, sealScreenshotObject, readScreenshotObject, SCREENSHOT_MAX_BYTES } from './b086-storage';
 import { scheduleOwnerReportKick } from './line/owner-report-kick';
@@ -77,6 +78,7 @@ export async function submitScreenshotReport(input: Session, form: {leaseId: str
       'SELECT app.b086_submit($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint,$8::date,$9::text,$10::text,$11::boolean) result',
       [...pins(s),form.leaseId,form.screenshotIntentId,form.amountMinor,form.paidOn,form.last5,form.reference,brandV2Enabled()])).rows[0]?.result);
     if (v.status !== 'submitted' || typeof v.paymentId !== 'string' || !isUuid(v.paymentId)) throw new FlowError('errors.generic');
+    if (v.replayed === false) await assertPaidOn(c,s.orgId,form.paidOn,'tenant');
     return { paymentId: v.paymentId, freshScope: v.replayed === false ? s : null };
   });
   if (freshScope) scheduleOwnerReportKick(freshScope, paymentId);

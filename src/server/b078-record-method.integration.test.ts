@@ -5,6 +5,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
 import { recordPayment } from "./domain";
+import { PAID_DATE_MARK } from "./paid-date";
 import { ORG_ID, USERS } from "./ids";
 import { moneyMonthStatus } from "./b3-money-month";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -82,6 +83,15 @@ function normalizeTrace(entries: TraceEntry[]): TraceEntry[] {
     return v;
   };
   return entries.map((e) => ({ text: norm(e.text), values: norm(e.values) }));
+}
+
+/** The payment-date check came after the fixture: its two marked queries, between the role read, the role change and the change back. */
+function withoutPaidDateCheck(entries: TraceEntry[]): TraceEntry[] {
+  const at = entries.findIndex((entry) => String(entry.text).startsWith(PAID_DATE_MARK));
+  if (at < 0) return entries;
+  assert.equal(entries.filter((entry) => String(entry.text).startsWith(PAID_DATE_MARK)).length, 2);
+  assert.match(entries.slice(at - 2, at + 3).map((entry) => String(entry.text)).join("|"), /^SELECT current_user AS role\|[^|]*service_role\|[^|]*\|[^|]*\|[^|]*authenticated$/);
+  return [...entries.slice(0, at - 2), ...entries.slice(at + 3)];
 }
 
 async function tenant() {
@@ -184,7 +194,7 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
     const r = await spied("observe", fn);
     assert.equal(r.result.status, expect, `${name}: ${r.result.status === "rejected" ? String(r.result.reason) : "fulfilled"}`);
     assert.ok(r.trace.length > 5, `${name}: the spy recorded the call`);
-    traces[name] = normalizeTrace(r.trace);
+    traces[name] = normalizeTrace(withoutPaidDateCheck(r.trace));
   };
   await results(false);
   const a = await lease("TWD", "b0780000-0000-4000-8000-0000000000a1");
