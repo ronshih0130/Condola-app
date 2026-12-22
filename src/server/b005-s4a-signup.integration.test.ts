@@ -204,6 +204,7 @@ test("MGT-159 AC4: provider updated/mail failed, timeout/retry reconciliation, c
       assert.ok(started.ok&&started.status==='verify'&&started.devToken);if(!started.ok||started.status!=='verify'||!started.devToken)throw Error('local token expected');
       const user=(await db.query("SELECT id::text FROM auth.users WHERE email=$1",[email])).rows[0].id;
       process.env.SUPABASE_URL='https://example.invalid';process.env.SUPABASE_SERVICE_ROLE_KEY='synthetic';process.env.SUPABASE_ANON_KEY='synthetic';process.env.SIGNUP_MAIL_VIA='supabase';
+      process.env.CONDOLA_ENV='production'; // Production has no address list. GoTrue is mocked.
       let puts=0,resends=0;
       globalThis.fetch=async(url,init)=>{
         const path=new URL(String(url)).pathname;

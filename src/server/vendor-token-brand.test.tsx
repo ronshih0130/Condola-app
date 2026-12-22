@@ -29,6 +29,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency (including any history reader): ${name}`);
@@ -54,7 +55,7 @@ function page(text: string, scenario: Scenario) {
   const notificationEntry = compile(text === baseline
     ? legacyNotificationSource
     : source("src/components/notification-center-entry.tsx"), {
-    "next/link": { default: ({ prefetch, ...props }: React.ComponentProps<"a"> & { prefetch?: boolean }) => {
+    "@/components/link": { default: ({ prefetch, ...props }: React.ComponentProps<"a"> & { prefetch?: boolean }) => {
       assert.equal(prefetch, false); return <a {...props} />;
     } },
     "@/i18n/lanes/notification-center": notificationCopy,
@@ -324,9 +325,9 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutPlt55Pr3(withoutReopenDispatchClock(source(file))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(source(file)))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
-    assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
+    assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
 });
 
@@ -339,6 +340,19 @@ function withoutPlt55Pr4(file: string, text: string) {
   ]) {
     assert.equal(text.split(addition).length, 2, addition);
     text = text.replace(addition, "");
+  }
+  return text;
+}
+
+// Spec-Change: MGT-177-AC9, naming a vendor job never matches or overwrites a tenant's or owner's saved phone.
+function withoutContactMatch(text: string) {
+  for (const [from, to] of [
+    ["AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name", "AND is_vendor AND archived_at IS NULL AND display_name"],
+    ["      LIMIT 1 FOR NO KEY UPDATE`,", "      LIMIT 1`,"],
+    ["WHERE id = $1 AND org_id = $4 AND NOT is_tenant AND NOT is_owner`,", "WHERE id = $1 AND org_id = $4`,"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, to);
   }
   return text;
 }

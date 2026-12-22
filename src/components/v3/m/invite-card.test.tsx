@@ -35,7 +35,7 @@ const cardMocks = {
   "../../../i18n/lanes/brand-v3-mgt172":mgt172,
   "../../../server/mgt172-actions":{actionMgt172RetryMail:async()=>assert.fail("no retry during render")},
   "next/navigation": { usePathname: () => "/m/owners/c1", useRouter: () => ({ refresh() {} }) },
-  "next/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => <a {...props}>{children}</a> },
+  "@/components/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => <a {...props}>{children}</a> },
   "../../../i18n/lanes/brand-v3-esign": esignLane, "../../../i18n": i18n, "../../../i18n/errors": errors, "../../../i18n/lanes/brand-v3-invite-card": lane,
   "../../../i18n/portal-resend": resendCopy, "../../../lib/portal-copy": portalCopy, "../../../lib/portal-page": portalPage,
   "../../../lib/staff-invite-qr": qr,

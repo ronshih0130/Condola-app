@@ -1,11 +1,14 @@
 "use client";
 import React, { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { makeT } from "../i18n";
 import { signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
 import { canResend3, resendSeconds3, signerState3, signerCanAct3, signerHasFrame3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
 import type { Stroke } from "../server/esign/rules";
 import EsignSignatureCanvas from "./esign-signature-canvas";
 import { EsignReview } from "./esign-review";
+
+const t = makeT("zh-TW");
 
 type Result = Awaited<ReturnType<typeof import("../server/esign/actions-v3").actionEsignSend3>>;
 export type SignerActions3 = {
@@ -24,6 +27,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   const [error, setError] = useState("");
   const [seconds, setSeconds] = useState(view.secondsUntilResend);
   const [completion, setCompletion] = useState<"done" | "complete" | null>(null);
+  const [cancelled, setCancelled] = useState(false);
   const [emailAttempt, setEmailAttempt] = useState<{ outcome: "sent" | "failed" | "unknown" | "paused"; at: number } | null>(null);
   const state = completion ?? signerState3(view), pending = busy || refreshing;
   const previousState = useRef(state);
@@ -52,7 +56,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   const date = signingDate3(view.signBy, view.timezone), home = `/${party}`;
   const url = `/api/esign/${view.caseId}/${view.versionId}`;
   const step = state === "consent" ? 1 : ["identity", "method-unavailable", "document"].includes(state) ? 2 : state === "review" ? 3 : state === "signature" ? 4 : null;
-  const title = state === "done" ? c.done : state === "complete" ? c.allDone
+  const title = state === "done" || (state === "photos" && view.status === "completed") ? c.done : state === "complete" ? c.allDone
     : state === "consent" ? c.invite(view.company) : step === 2 ? c.identity : step === 3 ? c.review : step === 4 ? c.signature : c.signing;
 
   async function issue(data: FormData) {
@@ -61,6 +65,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
     let outcome: "sent" | "failed" | "unknown" | "paused";
     try {
       const result = await actions.email(data);
+      if (!result.ok && result.error === "errors.idDocRequired") return;
       outcome = result.ok ? (result.emailOutcome ?? "sent") :
         result.emailOutcome === "paused" || result.error === "esign.email.paused" ? "paused" : result.emailOutcome === "unknown" || result.error === "esign.email.unknown" ? "unknown" : "failed";
     } catch { outcome = "unknown"; }
@@ -78,6 +83,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
     try {
       if (command === "email") { await issue(data); return; }
       const result = await actions.step(data);
+      if (!result.ok && result.error === "errors.idDocRequired") return;
       if (!result.ok) { setError(command === "confirm" ? c.codeError : c.saveFailed); return; }
       // Explicit consent gesture may issue the first code; opening/rendering never does.
       if (command === "consent" && view.identityMethods.includes("email") && view.identityAvailable.email) await issue(data);
@@ -87,12 +93,19 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
       lock.current = false; setBusy(false);
     }
   }
+  if (cancelled) return <section role="status" className="card pad"><p>{c.voided(view.company)}</p></section>;
   if (!completion && !signerHasFrame3(view)) return null;
   return <section className="signer-v3" data-testid="signer-v3" data-state={state}>
     <h1 ref={heading} tabIndex={-1}>{title}</h1>
     <div className="card pad signer-v3-card" aria-busy={pending}>
       {step ? <p className="signer-v3-step">{c.step(step)}</p> : null}
       <fieldset disabled={pending} className="signer-v3-controls">
+        {state === "photos" ? <>
+          <p>{c.photos}</p>
+          <a className="btn pri block" href="/t/id">{t("idv_start")}</a>
+          {view.status === "pending_consent" ? <button className="btn txt block" type="button" onClick={() => send("object")}>{c.object}</button> : null}
+        </> : null}
+        {state === "wait-for-id" ? <p role="status">{t("idv_sign_wait")}</p> : null}
         {state === "consent" ? <><p>{c.consent(view.company, date)}</p>
           <button className="btn pri block" type="button" onClick={() => send("consent")}>{c.agree}</button>
           <button className="btn txt block" type="button" onClick={() => send("object")}>{c.object}</button></> : null}
@@ -121,21 +134,28 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         {state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,
           label: c.signature, error: c.saveFailed, submitError: c.saveFailed, clearClassName: "btn txt", submitClassName: "btn pri block" }} onSubmit={async ({ strokes }) => {
           const result = await actions.sign({ caseId: view.caseId, versionId: view.versionId, digest: view.digest, strokes });
-          if (!result.ok) throw new Error("Signing refused");
+          if (!result.ok) {
+            if (result.cancelled) { setCancelled(true); return; }
+            if (result.error === "errors.idDocRequired") { startRefresh(() => router.refresh()); return; }
+            throw new Error("Signing refused");
+          }
           setCompletion(result.completion ?? "done");
         }} /> : null}
       </fieldset>
-      {(["document", "done", "method-unavailable"].includes(state) || (state === "identity" && emailPaused)) ? <a className="btn sec block" href={home}>{c.home}</a> : null}
+      {(["document", "done", "method-unavailable", "wait-for-id"].includes(state) || (state === "identity" && emailPaused)) ? <a className="btn sec block" href={home}>{c.home}</a> : null}
       {error && state !== "identity" ? <p ref={alert} tabIndex={-1} role="alert">{error}</p> : null}
     </div>
   </section>;
 }
 
 export function SigningTaskV3({ view, party }: { view: SignerView3; party: "t" | "o" }) {
+  const state = signerState3(view);
+  if (state === "done" && party === "t") return <p>{c.waiting}</p>;
   if (!signerCanAct3(view)) return null;
   const href = party === "t" ? "/t/lease" : `/o/leases/${view.leaseId}/esign`;
-  return <section className="card pad signer-v3-card" data-testid="signer-v3-task"><h2>{c.title}</h2>
+  return <section className="card pad signer-v3-card" data-testid="signer-v3-task"><h2>{view.status === "completed" ? c.done : c.title}</h2>
     <p>{view.place}・{party === "o" && view.tenantName ? `租客${view.tenantName}・` : ""}{c.deadline} {signingDate3(view.signBy, view.timezone)}</p>
-    <a className="btn txt" href={href}>{c.entry}</a>
+    {state === "photos" ? <><p>{c.photos}</p><a className="btn txt" href="/t/id">{t("idv_start")}</a></>
+      : state === "wait-for-id" ? <p>{t("idv_sign_wait")}</p> : <a className="btn txt" href={href}>{c.entry}</a>}
   </section>;
 }

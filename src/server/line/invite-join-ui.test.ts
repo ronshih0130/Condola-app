@@ -104,14 +104,16 @@ test("PLT-59 AC7: tenant home renders the approved joined message only for its a
  for (const flash of [undefined, "foreign-org", "org"]) {
   const mocks: Record<string, unknown> = {
    "next/headers": { cookies: async () => ({ get: () => flash ? { value: flash } : undefined }) },
+   "@/lib/cookie-names": await import("../../lib/cookie-names"),
    "@/components/line-join-notice": { LineJoinNotice },
    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
    "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW", leaseId: "lease" }) },
    "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
    "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
    "@/i18n": { makeT: () => (key: string) => key },
-   "@/server/tenant-account": { tenantAccountEntryAllowed: async () => false },
-   "@/server/queries": { tenantLeases: async () => [{ lease_id: "lease", firm_name: company }] },
+   "@/server/tenant-account": { tenantHomeLeases: async () => ({
+    leases: [{ lease_id: "lease", firm_name: company }], accountAllowed: false,
+   }) },
    "@/components/v3/tenant/home-route": { TenantHomeV3Route: () => React.createElement("main", null, "首頁") },
   };
   const exports: { default?: () => Promise<React.ReactNode> } = {};

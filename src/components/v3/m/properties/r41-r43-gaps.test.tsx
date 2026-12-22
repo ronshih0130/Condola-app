@@ -202,7 +202,7 @@ test("LP-4: a signed or active lease drops 「上傳前無法簽署租約」; PL
 test("C-2: a carried-in room skips the room step and shows the room read only; an unseen room does not", () => {
   const Wizard = compile("src/components/lease-wizard.tsx", {
     "next/navigation": { useRouter: () => ({ push: () => {} }) },
-    "next/link": { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
+    "@/components/link": { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
     "@/server/actions": { actionCreateLease: async () => ({ error: "" }) },
     "@/server/deposit-rules-actions": { actionDepositPolicy: async () => null },
   }).LeaseWizard as React.FC<Record<string, unknown>>;

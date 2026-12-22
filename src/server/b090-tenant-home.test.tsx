@@ -37,6 +37,8 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
     if (name === "./line-switch") return { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null };
@@ -328,7 +330,7 @@ test("TEN-54-AC4: loading has no amount; a failed read shows the approved line w
 
 function shellModule(path: string, open: "more" | null = null) {
   const base = {
-    "next/link": { __esModule: true, default: "a" }, "next/navigation": { usePathname: () => path },
+    "@/components/link": { __esModule: true, default: "a" }, "next/navigation": { usePathname: () => path },
     "./locale": { useT: () => i18n.makeT("zh-TW"), useLocale: () => "zh-TW" }, "@/server/perms": {}, "@/line-copy": {},
     "./brand": { BrandImage: () => <span /> }, "@/i18n/lanes/repair-owner-policy": {},
   };
@@ -401,13 +403,16 @@ function pageMocks(state: PageState, calls: unknown[] = []) {
     "@/components/notification-center-entry": { NotificationCenterEntry: stub("notification-entry") },
     "@/components/handover-entry": { HandoverEntry: stub("handover-entry") },
     "@/server/consent-gate": { requireCurrentConsent: read("consent", undefined) },
-    "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+    "@/components/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
     "@/i18n": { makeT: () => (key: string, vars?: unknown) => vars ? `${key}:${JSON.stringify(vars)}` : key },
     "@/server/actions": { actionPickLease: "/pick" },
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/brand-v3": { brandV3EnabledForOrg: read("brand_v3", state.v3) },
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: stub("tenant-home-v3") },
-    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", state.account ?? false) },
+    "@/server/tenant-account": { tenantHomeLeases: async (session: Session) => ({
+      leases: await read("leases", state.leases)(session),
+      accountAllowed: await read("account_gate", state.account ?? false)(session),
+    }) },
     "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/format": { moneyLabel: (m: unknown, c: string) => `${c}:${m}` },
     "@/server/id-docs": { loadLeaseIdCheck: read("id_check", { ready: state.idReady }) },
@@ -470,7 +475,7 @@ function layoutMocks(state: { v3: boolean; path: string; line: boolean; kind?: s
     "@/server/line/tenant-entry": { tenantLineEntryEnabled: read("line", state.line) },
     "@/i18n/line-tenant": { lineTenantCopy: () => ({ manage: "LINE 設定" }) },
     "next/headers": { headers: async () => ({ get: () => state.path }) },
-    "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+    "@/components/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
     "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); } },
     "@/i18n": { makeT: () => (key: string) => key },
     "@/i18n/tenant-lease-history": { tenantLeaseHistoryCopy: () => ({ link: "查看已結束合約" }) },

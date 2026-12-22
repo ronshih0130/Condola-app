@@ -6,6 +6,8 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { notFound } from "next/navigation";
 import { makeT } from "@/i18n";
+import { OwnerInviteArea } from "@/components/owner-contact";
+import { can } from "@/server/perms";
 import { OwnerForm } from "@/components/owner-form";
 import { PortalResendEntry } from "@/components/portal-resend-entry";
 import { PortalInviteButton } from "@/components/portal-invite-button";
@@ -14,12 +16,13 @@ import { InviteCardV3 } from "@/components/v3/m/invite-card";
 import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { inviteCardV3, type InviteCardData } from "@/server/invite-card";
-import { actionUpdateOwner } from "@/server/actions";
+import { actionCorrectOwner } from "@/server/owner-contact-actions";
 import { portalLoginReady } from "@/server/portal-invite";
+import { ownerInviteState } from "@/server/owner-invite-state";
 import { listProperties, ownerEditor } from "@/server/queries";
 import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
-import Link from "next/link";
+import Link from "@/components/link";
 import { custodianSettingsEnabled } from "@/server/b135b-custodian";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
 
@@ -30,7 +33,7 @@ export default async function EditOwnerPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; try?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const { id } = await params;
@@ -38,8 +41,9 @@ export default async function EditOwnerPage({
   const query = await searchParams;
   const session = await guardEffectiveSession(await getSession(), "props.edit");
   const t = makeT(session.locale);
-  const [owner, properties] = await Promise.all([ownerEditor(session, id), listProperties(session)]);
+  const [owner, properties, invite] = await Promise.all([ownerEditor(session, id), listProperties(session), ownerInviteState(session, id)]);
   if (!owner) notFound();
+  if (!invite) notFound();
   const notificationOff = await readOwnerContactNotificationOff(session, owner.id);
   const notificationLabel = notificationOff ? contactNotificationCopy[session.locale].off : "";
   const staffInviter = session.role === "admin" || session.role === "manager";
@@ -57,6 +61,11 @@ export default async function EditOwnerPage({
     : null;
   // R20-INVITE-ELSEWHERE-O (MGT-160-AC9): a pending invitation elsewhere also gets the 3.0 page, without actions.
   const cardData = card && card.state !== "joined" ? card : null;
+  const inviteArea = {
+    name: owner.name, phone: owner.phone, email: owner.email,
+    withdrawn: invite.withdrawn && (!card || card.state === "none"),
+    canInvite: staffInviter && can(session, "leases.edit"),
+  };
   if (cardData) {
     const c = inviteCardCopy(session.locale);
     return (
@@ -68,14 +77,17 @@ export default async function EditOwnerPage({
           <h1>{c.notJoined.replace("{name}", owner.name)}</h1>
         </header>
         <ErrorBanner t={t} error={query.error} />
-        <div key={owner.id} data-owner-page={owner.id} className="v3-invite-page">
-          <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
-            requestId={randomUUID()} locale={session.locale} />
+        <div key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} data-owner-page={owner.id} className="v3-invite-page">
+          <OwnerInviteArea {...inviteArea}>
+            <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
+              requestId={randomUUID()} locale={session.locale} />
+          </OwnerInviteArea>
           <OwnerForm
             key={owner.id}
             t={t}
-            action={actionUpdateOwner}
+            action={actionCorrectOwner}
             notificationLabel={notificationLabel}
+            ownerInviteOpen={invite.open && cardData.state !== "none"}
             ownerId={owner.id}
             name={owner.name}
             email={owner.email ?? ""}
@@ -94,16 +106,19 @@ export default async function EditOwnerPage({
     <>
       <PageHeader title={t("i_owner_edit")} crumb={t("i_owners_title")} />
       <ErrorBanner t={t} error={query.error} />
-      <div key={owner.id} data-owner-page={owner.id}>
-        {session.role === "admin" || session.role === "manager" ? (
-          <PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={activated} />
-        ) : null}
-        <PortalResendEntry session={session} kind="owner" contactId={owner.id} />
+      <div key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} data-owner-page={owner.id}>
+        <OwnerInviteArea {...inviteArea}>
+          {staffInviter ? (
+            <PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={activated} reinviting={inviteArea.withdrawn} />
+          ) : null}
+          <PortalResendEntry session={session} kind="owner" contactId={owner.id} />
+        </OwnerInviteArea>
         <OwnerForm
           key={owner.id}
           t={t}
-          action={actionUpdateOwner}
+          action={actionCorrectOwner}
           notificationLabel={notificationLabel}
+          ownerInviteOpen={invite.open}
           ownerId={owner.id}
           name={owner.name}
           email={owner.email ?? ""}

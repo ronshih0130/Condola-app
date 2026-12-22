@@ -1,7 +1,7 @@
 import { publicSiteOrigin } from "./signup-gotrue";
 import { query, svc } from "./db";
 import { logServerError } from "./errors";
-import { mailReady, replyToAddress, sendMail, type MailMessage, type MailResult } from "./mail";
+import { MAIL_RECIPIENT_REFUSED, mailReady, replyToAddress, sendMail, type MailMessage, type MailResult } from "./mail";
 import {
   contactMethod,
   formatMailAmount,
@@ -378,7 +378,7 @@ type ClaimStore = {
   claim(plan: ReminderPlan): Promise<string | null>;
   complete(id: string, messageId: string): Promise<void>;
   release(id: string): Promise<void>;
-  send(message: MailMessage): Promise<MailResult>;
+  send(message: MailMessage, kind: "reminder"): Promise<MailResult>;
   preferenceAllowed?(orgId: string, contactId: string): Promise<boolean>;
 };
 
@@ -406,8 +406,12 @@ export async function deliverReminders(plans: ReminderPlan[], io: ClaimStore) {
       }
       const { contactId: _contactId, ...mail } = message;
       try {
-        const result = await io.send(mail);
+        const result = await io.send(mail, "reminder");
         if (!result.ok) {
+          if (result.reason === MAIL_RECIPIENT_REFUSED) {
+            suppressed = true;
+            continue;
+          }
           failed = true;
           break;
         }

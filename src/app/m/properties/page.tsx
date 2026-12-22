@@ -1,7 +1,8 @@
 import { PropertyEntryStatus } from "@/components/property-entry-status";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { archiveCopy } from "@/i18n/record-archive";
 import { makeT } from "@/i18n";
 import { ListPager, ListSearch, listSummary } from "@/components/list-search";
@@ -70,7 +71,7 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
               <th>{t("i_currency_label")}</th>
             </tr>
           </thead>
-          <tbody>
+          <LinkedRows>
             {rows.map((row) => (
               <tr key={row.id} className="click">
                 <td>
@@ -88,7 +89,7 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
                 <td data-label={t("i_currency_label")}>{row.currency}</td>
               </tr>
             ))}
-          </tbody>
+          </LinkedRows>
         </table>
         )}
       </div>

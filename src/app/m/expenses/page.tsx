@@ -1,6 +1,6 @@
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { redirect } from "next/navigation";
 import { noPermHref } from "@/server/perms";
 import { makeT } from "@/i18n";

@@ -1,10 +1,11 @@
+import { cookieName } from "@/lib/cookie-names";
 import { brandV3SignupEnabled, guardSignupUser, signupCohort, lockSignupUser, signupSchemaReady, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 import { previewPartnerCodeLimited } from "./partner-code-limit";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { cookies } from "next/headers";
 import { writeAudit } from "./audit";
-import { createSession, normalizeEmail, SESSION_COOKIE, type RequestMeta } from "./auth";
+import { createSession, normalizeEmail, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
 import { firmDisplayName, normalizePartnerCode } from "./billing";
 import { query, withClient } from "./db";
 import { recordFunnel } from "./funnel";
@@ -21,6 +22,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail } from "./signup-mail";
+import { mailRecipientAllowed, testMailWithheld } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
 import { bindUnitQrOn, readUnitQrContext } from "./unit-qr-signup";
@@ -183,6 +185,7 @@ async function supabaseSignUp(email: string, password: string, requestOrigin: st
   const { url, anon } = supabaseAuth();
   if (!url || !anon) return null;
   const redirectTo = signupConfirmUrl(requestOrigin, v3);
+  if (!await mailRecipientAllowed(email, "signup_verification")) return "unavailable";
   const response = await fetch(gotrueEndpoint(url, "/auth/v1/signup", redirectTo), {
     method: "POST",
     headers: { apikey: anon, "Content-Type": "application/json" },
@@ -199,6 +202,7 @@ export async function supabaseResend(email: string, requestOrigin: string, send:
   if (!url || !anon) return false;
   const redirectTo = signupConfirmUrl(requestOrigin, v3);
   try {
+    if (!await mailRecipientAllowed(email, "signup_verification")) return false;
     const response = await send(gotrueEndpoint(url, "/auth/v1/resend", redirectTo), {
       method: "POST",
       headers: { apikey: anon, "Content-Type": "application/json" },
@@ -230,6 +234,12 @@ async function markConfirmed(userId: string, email: string) {
   });
 }
 
+async function verifiedSignup(userId: string, email: string, meta: RequestMeta) {
+  const challenge = await signInChallenge(userId, email, true);
+  if (challenge) return challenge;
+  return { ok: true as const, token: await createSession(userId, true, meta) };
+}
+
 export async function startSignup(input: {
   email: string;
   password: string;
@@ -244,6 +254,7 @@ export async function startSignup(input: {
 }): Promise<
   | { ok: true; status: "verify"; email: string; devToken: string | null; mail?: SignupMailFlag; unitQrBound?: true }
   | { ok: true; status: "firm"; token: string; unitQrBound?: true }
+  | SignInStep
   | { ok: false; error: SignupError }
 > {
   if (input.consent !== true) return { ok: false, error: "consent" };
@@ -283,8 +294,9 @@ export async function startSignup(input: {
           );
         });
         await writeConsent(existing.id, "signup", acceptedAt);
-        const token = await createSession(existing.id, true, input.meta);
-        return { ok: true, status: "firm", token, ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+        const result = await verifiedSignup(existing.id, email, input.meta);
+        if (!result.ok) return result;
+        return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
       }
       return { ok: false, error: "duplicate" };
     }
@@ -307,6 +319,8 @@ export async function startSignup(input: {
 
   const auth = supabaseAuth();
   const appMail = Boolean(auth.url) && signupMailVia() !== "supabase";
+  // A test environment that will not send the confirmation creates no account. The next page says that nothing was sent.
+  if (testMailWithheld(email, "signup_verification")) return { ok: true, status: "verify", email, devToken: null, mail: "failed" };
   let remote: { id: string; confirmed: boolean } | null = null;
   let hashedToken: string | null = null;
   let mail: SignupMailFlag | undefined;
@@ -365,8 +379,9 @@ export async function startSignup(input: {
   await writeConsent(userId, "signup", acceptedAt);
   if (confirmed) {
     await markConfirmed(userId, email);
-    const token = await createSession(userId, true, input.meta);
-    return { ok: true, status: "firm", token, ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+    const result = await verifiedSignup(userId, email, input.meta);
+    if (!result.ok) return result;
+    return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
   if (hashedToken) {
     const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId, input.v3);
@@ -580,7 +595,7 @@ export async function confirmSignupToken(token: string, meta: RequestMeta) {
     return row;
   });
   if(!hit)return {ok:false as const,error:"expired" as const};
-  return {ok:true as const,token:await createSession(hit.user_id,true,meta)};
+  return verifiedSignup(hit.user_id, hit.email, meta);
 }
 
 /** Record a confirm JWT so a second presentation is rejected. The raw token is not stored. */
@@ -630,8 +645,7 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [body.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(body.id, email);
-  const sessionToken = await createSession(body.id, true, meta);
-  return { ok: true as const, token: sessionToken };
+  return verifiedSignup(body.id, email, meta);
 }
 
 export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup" | "email", meta: RequestMeta) {
@@ -650,13 +664,12 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [user.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(user.id, email);
-  const sessionToken = await createSession(user.id, true, meta);
-  return { ok: true as const, token: sessionToken };
+  return verifiedSignup(user.id, email, meta);
 }
 
 export async function readSignupIdentity() {
   const jar = await cookies();
-  const token = jar.get(SESSION_COOKIE)?.value;
+  const token = jar.get(cookieName(SESSION_COOKIE))?.value;
   if (!token) return null;
   const row = await query<{
     user_id: string;

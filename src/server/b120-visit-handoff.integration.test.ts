@@ -464,10 +464,28 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       await retire(next);
     }
   });
-  await t.test("past proposal cannot push", async () => {
+  await t.test("a refused expired proposal leaves no handoff event", async subtest => {
     const next=await prepare();
     assert.equal((await run()).length,1);
-    await propose(next,new Date(Date.now()-86400000).toISOString().slice(0,10)+"T14:00:00.000Z");
+    const events=async()=>(await db.query("SELECT count(*)::int n FROM app.b120_handoff_events WHERE org_id=$1 AND kind='visit_proposed'",[ORG_ID])).rows[0].n as number;
+    const before=await events();
+    const clock=subtest.mock.method(Date,"now",()=>Date.parse(T1));
+    try {
+      assert.deepEqual(await proposeVendorVisit(next.token,{requestId:randomUUID(),start:T1,reason:null}),{status:"rejected_invalid"});
+    } finally { clock.mock.restore(); }
+    assert.equal(await events(),before);
+    await propose(next,T1);
+    assert.equal(await events(),before+1);
+    await run();
+    await retire(next);
+  });
+  await t.test("past proposal cannot push", async subtest => {
+    const next=await prepare();
+    assert.equal((await run()).length,1);
+    // Seed a previously valid proposal, then run delivery after its start.
+    const start = new Date(Date.now()-86400000).toISOString().slice(0,10)+"T14:00:00.000Z";
+    const clock = subtest.mock.method(Date, "now", () => Date.parse(start) - 60_000);
+    try { await propose(next, start); } finally { clock.mock.restore(); }
     assert.equal((await run()).length,0);
     await retire(next);
   });

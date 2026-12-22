@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { LineSwitchRows, useLineSwitch, type LineSwitchView } from "./line-switch";
 import { lineSwitchCopy } from "../../../i18n/lanes/line-switch";
 import { makeT, type Locale } from "../../../i18n";
@@ -95,14 +95,16 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
   const avatar = <button type="button" className="shell-avatar" data-testid="avatar-menu-trigger" aria-label={t("i_account")}
     aria-haspopup="menu" aria-expanded={popup?.kind === "avatar"} aria-controls={popup?.kind === "avatar" ? menuId : undefined}
     onClick={event => open("avatar", event.currentTarget)}>{hasName ? <RoleAvatar role={party} locale={locale} name={name} decorative /> : <span className={`party party-${party} party-name shell-avatar-noname`} data-testid="avatar-noname" aria-hidden="true"><ShellIcon name="user" /></span>}</button>;
-  const identity = canSwitchCompany || lineSwitchOn ? <button type="button" className="cap shell-context" data-testid="org-switch"
+  const identity = (label: ReactNode) => canSwitchCompany || lineSwitchOn ? <button type="button" className="cap shell-context" data-testid="org-switch"
     aria-haspopup="menu" aria-expanded={popup?.kind === "org"} aria-controls={popup?.kind === "org" ? menuId : undefined}
-    onClick={event => open("org", event.currentTarget)}>{context}<span aria-hidden="true"> ▾</span></button> : <div className="cap">{context}</div>;
+    onClick={event => open("org", event.currentTarget)}>{label}<span aria-hidden="true"> ▾</span></button> : <div className="cap">{label}</div>;
   const bell = notification ? <Link className="shell-bell" data-testid="shell-bell" href={notification.href} aria-label={notification.label}><ShellIcon name="bell" /></Link> : null;
   return <div data-v3-shell="" className={`v3-shell${party !== "m" ? " v3-owner-shell" : ""}`} data-testid={party === "m" ? "manager-shell-v3" : party === "o" ? "owner-shell-v3" : party === "t" ? "tenant-shell-v3" : "vendor-shell-v3"}>
-    <header className="appbar navy"><div className="wm">{brand}</div>{identity}{search?.mobileTrigger}{bell}{avatar}</header>
+    <header className="appbar navy"><div className="wm">{brand}</div>{identity(context)}{search?.mobileTrigger}{bell}{avatar}</header>
     <aside className="sidebar">
-      <div className="side-head"><div className="wm">{brand}</div>{identity}</div>
+      <div className="side-head"><div className="wm">{brand}</div>
+        {identity(party === "m" ? <span className="shell-org-label" title={context}>{context}</span> : context)}
+      </div>
       <nav className="snav" aria-label={copy.navigation} data-testid="v3-sidebar-nav">
         {areas.map(area => <Fragment key={area.id}>
           <Link href={area.href} data-area={area.id} className={current?.id === area.id ? "on" : undefined} aria-current={current?.id === area.id ? "page" : undefined}>
@@ -141,7 +143,12 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
           {lineSwitchOn && party !== "m" ? null : menuExtra}
         </> : popup.kind === "more" ? <>
           <div className="shell-menu-heading" role="presentation"><b>{copy.more}</b></div>
-          {moreEntries?.map(item => <Link role="menuitem" key={item.id} href={item.href} className="shell-more-entry" aria-current={currentId === item.id ? "page" : undefined}><ShellIcon name={item.icon} /><span>{item.label}</span></Link>)}
+          {moreEntries?.map(item => {
+            const shared = { role: "menuitem", href: item.href, className: "shell-more-entry", "aria-current": currentId === item.id ? "page" as const : undefined };
+            const label = <><ShellIcon name={item.icon} /><span>{item.label}</span></>;
+            // The LINE entry is a separate document, not an app page, so the browser opens it directly.
+            return item.id === "line" ? <a key={item.id} {...shared}>{label}</a> : <Link key={item.id} {...shared}>{label}</Link>;
+          })}
         </> : lineSwitchOn && lineSwitch.view ? <LineSwitchRows view={lineSwitch.view} readFailed={lineSwitch.failed} locale={locale} onClose={close} reload={() => { void lineSwitch.load(); }} /> : orgMenu}
       </div>
     </> : null}

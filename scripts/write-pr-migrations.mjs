@@ -18,6 +18,26 @@ const added = {
     addOnly: false,
     reason: "Gate b / PLT-55 / G4: service-only LINE census, scoped audited drain and settlement, pending-only LINE authorization and pinned b120_sent and b033_push_reserve guards against operator overrides and cancelled sends. Function and privilege review required. No backfill or flag change.",
   },
+  "supabase/migrations/20261231234940_plt75_return_seal.sql": {
+    addOnly: false,
+    reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",
+  },
+  "supabase/migrations/20261231234930_mgt188_voided_signing_first_period.sql": {
+    addOnly: false,
+    reason: "MGT-188-AC6: replaces the B-056 first-period capture function. Only signatures and images on voided versions stop blocking recapture. Existing ownership, grants, search path and locks are preserved.",
+  },
+  "supabase/migrations/20261231234900_mgt190_cancel_retention.sql": {
+    addOnly: false,
+    reason: "MGT-190: service-only eligibility, cancellation retention triggers and historical case metadata repair. Preserves evidence and disposal holds.",
+  },
+  "supabase/migrations/20261231234600_line_entry_expiry.sql": {
+    addOnly: false,
+    reason: "PLT-34-AC4 (CoS 12/22): replace app.b033_unified_enabled without its fixed 2027-01-01 end date; the setting's own expires_at still ends the shared LINE entry. Same signature, SECURITY DEFINER and search_path; no grant, table, policy, trigger, data or flag change.",
+  },
+  "supabase/migrations/20261231234500_b3_vendor_direct_decline.sql": {
+    addOnly: false,
+    reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
+  },
   "supabase/migrations/20261231233000_b074_can_record_money.sql": {
     addOnly: false,
     reason: "B-074 / MGT-143-AC4 (CoS 12/21): one new STABLE SECURITY DEFINER boolean app.b074_can_record_money for the staff record-money list, bound to the caller through app.has_role. REVOKE from PUBLIC/anon and EXECUTE for authenticated/service_role change privileges on the new function only. No trigger, table, policy, existing function, existing grant, backfill or flag change.",

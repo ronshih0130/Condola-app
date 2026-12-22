@@ -21,6 +21,7 @@ function setup(opts: { failedList?: boolean; conflict?: boolean; next?: string; 
  // Emulates app.b101_review: each flow's frozen candidate list; remove/confirm require that flow's current digest.
  const frozen: Record<string, string[]> = { [FLOW_A]: [job], [FLOW_B]: [job, newer] };
  const mocks: Record<string, unknown> = {
+  "@/lib/cookie-names": requireHere("../../lib/cookie-names"),
   "next/server": requireHere("next/server"),
   "../auth": { SESSION_COOKIE: "condola_session", sessionCookie: (token: string) => ({ name: "condola_session", value: token, options: { httpOnly: true, path: "/", sameSite: "lax" } }) },
   "../org-scope": { ORG_COOKIE: "condola_org" }, "../portal-role": { PORTAL_ROLE_COOKIE: "condola_portal_role" },

@@ -1,10 +1,12 @@
 // Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
+import { phoneCookieNames } from "./line/phone-return";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
@@ -25,9 +27,9 @@ const handlers = createLineHandlers({ resolveSecret: resolve });
 const redeem = createHandoffRedeemHandler({ resolve });
 let db: Client, clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
 let contact: string, lease: string, sub: string, browser: string, csrf: string;
-function jwt() {
+function jwt(nonce?: string) {
  const now = Math.floor(Date.now() / 1000);
- const raw = [{ alg: "HS256", typ: "JWT" }, { iss: "https://access.line.me", aud: "plt59-local", sub, iat: now - 1, exp: now + 300 }]
+ const raw = [{ alg: "HS256", typ: "JWT" }, { iss: "https://access.line.me", aud: "plt59-local", sub, nonce, iat: now - 1, exp: now + 300 }]
   .map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
  return raw + "." + createHmac("sha256", secret).update(raw).digest("base64url");
 }
@@ -38,16 +40,10 @@ function req(path: string, body: Record<string, string>, fresh = false, locale: 
 }
 async function result(r: Response, status = 200) { assert.equal(r.status, status); return r.json(); }
 async function flag(on: boolean) {
- await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2027-01-01T07:59:59Z" })]);
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('plt59_line_join',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 }
-async function invite() {
- const token = randomProof(), id = randomUUID();
- await db.query("UPDATE invitations SET status='revoked' WHERE contact_id=$1 AND status='pending'", [contact]);
- await db.query(`INSERT INTO invitations(id,org_id,kind,contact_id,lease_id,email,code_hash,status,expires_at,invited_by)
-  SELECT $1,org_id,'tenant',id,$2,email,$3,'pending',now()+interval '1 day',$4 FROM contacts WHERE id=$5`, [id, lease, lineHash(token), USERS.admin, contact]);
- return { id, token };
-}
+const invite = () => phoneInvitation(db, contact, lease);
 async function mint(token: string) {
  return handlers.flows(req("/api/line/flows", { purpose: "invite", inviteToken: token, handoff: "true" }));
 }
@@ -74,21 +70,7 @@ test.beforeEach(async () => {
  process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
  await resetAndSeed(); process.env.DEMO_MODE = "false"; process.env.LINE_PLATFORM_ENABLED = "true";
  browser = randomProof(); csrf = randomProof(); sub = "U" + randomBytes(16).toString("hex");
- for (const key of ["line_platform", "line_tenant_portal", "line_unified_entry", "plt59_line_join"]) {
-  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
-   [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2027-01-01T07:59:59Z" })]);
-  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
- }
- await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
- const channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
- await db.query("SELECT app.b033_liff_configure($1,'plt59-tenant','plt59-vendor','plt59-owner')", [channel]);
- await db.query("SELECT app.b033_liff_configure_unified($1,'1234567890-plt59Local')", [channel]);
- await db.query("UPDATE line_channels SET login_channel_id='plt59-local',login_channel_secret_ref='PLT59_TEST_SECRET_REF' WHERE id=$1", [channel]);
- await db.query("SELECT app.b033_channel_verify($1)", [channel]);
- contact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.tenant])).rows[0].id;
- lease = (await db.query("SELECT lease_id FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND role='primary'", [ORG_ID, contact])).rows[0].lease_id;
- await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
- await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [contact, `plt59-${randomUUID()}@example.test`]);
+ ({ contact, lease } = await seedPhoneTenant(db));
 });
 test.after(async () => {
  await db?.end(); await clone?.cleanup();
@@ -128,7 +110,7 @@ test("JSON pre-mint: proof-only bootstrap, CSRF and origin admission, 10/hour bu
  assert.equal(await count(), 1);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1 AND used_at IS NULL AND voided_at IS NULL", [f.id])).rows[0].n, 1);
  for (let i = 1; i < 10; i++) await codeFrom(f.token);
- assert.equal((await mint(f.token)).status, 503);
+ assert.equal((await mint(f.token)).status, 429);
  assert.equal(await count(), 10);
 
 });
@@ -162,7 +144,7 @@ test("mint preserves used codes, supersedes unused codes and enforces DB-counted
  assert.ok(rows.find(r => r.code_hash === handoffHash(superseded))?.voided_at);
  assert.equal((await result(await open(superseded))).kind, "dead");
  assert.equal(JSON.stringify(rows).includes(first), false, "plaintext never stored");
- assert.equal((await mint(f.token)).status, 503);
+ assert.equal((await mint(f.token)).status, 429);
 });
 function assertDeadPanel(response: Response, value: { panel: string }, company: string, locale: "zh-TW" | "en" = "zh-TW") {
  for (const key of ["company", "orgId", "vendorMatch", "brandV3", "brandV2"]) assert.equal(Object.hasOwn(value, key), false, key);
@@ -452,7 +434,7 @@ test("handoff RLS and privileges; composite FK rejects unrelated org scope", asy
 test("mixed rollout: another enabled org cannot open an OFF org's handoff or touch its storage", async () => {
  const f = await invite(), code = await codeFrom(f.token);
  for (const key of ["line_platform","line_tenant_portal","line_unified_entry","plt59_line_join"]) {
-  await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({enabled:true,allowed_org_ids:[ORG_ID,ORG2_ID],expires_at:"2027-01-01T07:59:59Z"})]);
+  await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({enabled:true,allowed_org_ids:[ORG_ID,ORG2_ID],expires_at:"2099-12-31T00:00:00Z"})]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1",[ORG2_ID,key]);
  }
  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1",[ORG2_ID]);
@@ -505,4 +487,274 @@ for (const state of ["revoked", "accepted", "expired", "missing"] as const) test
  } finally {
   await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, originalName]);
  }
+});
+
+// PLT-75 AC1–3. Real transactions, synthetic provider and mail, independent request cookie jars.
+function phoneRequest(token: string, retry = false) {
+ const request = req("/api/line/flows", { purpose: "invite", inviteToken: token, handoff: "authorize", ...(retry ? { retry: "true" } : {}) }, true);
+ request.headers.set("user-agent", "iPhone Mobile Safari");
+ return request;
+}
+async function preparePhone(token: string, retry = false) {
+ const response = await handlers.flows(phoneRequest(token, retry));
+ const data = await result(response, 201);
+ assert.deepEqual(Object.keys(data).sort(), ["expiresIn", "url"]);
+ const url = new URL(data.url), params = url.searchParams;
+ assert.equal(url.origin + url.pathname, "https://access.line.me/oauth2/v2.1/authorize");
+ assert.equal(params.get("redirect_uri"), origin + "/api/line/login/callback");
+ assert.equal(params.get("disable_auto_login"), retry ? "true" : null);
+ assert.equal(params.has("max_age"), false);
+ const state = params.get("state")!, slot = lineHash(state).slice(0, 24);
+ const jar = new Map(response.headers.getSetCookie().map(header => {
+  assert.match(header, /Secure/);
+  if (!header.startsWith(LINE_CSRF_COOKIE)) assert.match(header, /HttpOnly/);
+  const [key, value] = header.split(";")[0].split("=");
+  return [key, value] as const;
+ }));
+ const handle = jar.get("condola_line_flow_" + slot)!, verifier = jar.get("condola_line_pkce_" + slot)!;
+ assert.ok(handle && verifier && jar.get(LINE_BROWSER_COOKIE + "_" + slot) && jar.get(LINE_CSRF_COOKIE + "_" + slot));
+ for (const value of [token, handle, verifier]) assert.ok(!data.url.includes(value));
+ assert.equal(params.get("code_challenge"), Buffer.from(lineHash(verifier), "hex").toString("base64url"));
+ const row = (await db.query("SELECT * FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(handle)])).rows[0];
+ assert.ok(row.oauth_started_at && !row.consumed_at);
+ assert.equal(data.expiresIn, 900);
+ assert.ok(Math.abs(row.expires_at.getTime() - Date.now() - data.expiresIn * 1000) < 10000);
+ assert.equal(row.state_hash, lineHash(state));
+ assert.equal(row.nonce_hash, lineHash(params.get("nonce")!));
+ assert.equal(row.pkce_hash, lineHash(verifier));
+ return { jar, slot, handle, verifier, state, nonce: params.get("nonce")! };
+}
+function phoneCookies(jar: Map<string, string>) { return Array.from(jar, ([key, value]) => key + "=" + value).join("; "); }
+function phoneReturn(p: Awaited<ReturnType<typeof preparePhone>>, params: Record<string, string> = {}) {
+ const url = new URL("/api/line/login/callback", origin);
+ url.search = new URLSearchParams({ state: p.state, code: "fixture", ...params }).toString();
+ // LINE returns a person by opening this address as a page.
+ return new Request(url, { headers: { cookie: phoneCookies(p.jar), accept: "text/html" } });
+}
+for (const existing of [false, true]) test("PLT-75 AC1/2 two simultaneous first loads, either order, verified browser join " + (existing ? "with Email" : "with consent"), async () => {
+ if (existing) await db.query("UPDATE contacts SET user_id=$2,email=(SELECT email FROM auth.users WHERE id=$2) WHERE id=$1", [contact, USERS.tenant]);
+ const f = await invite();
+ const pair = await Promise.all([preparePhone(f.token), preparePhone(f.token)]);
+ const jar = new Map([...pair[0].jar, ...pair[1].jar]);
+ let exchanges = 0, emailCode = "";
+ const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async input => {
+  exchanges++;
+  assert.equal(input.redirectUri, origin + "/api/line/login/callback");
+  return jwt(pair.find(p => p.verifier === input.verifier)!.nonce);
+ }, sendJoinMail: async message => {
+  emailCode = message.text.match(/\d{6}/)![0];
+  return { ok: true, messageId: "fixture", provider: "cloudflare" };
+ } });
+ if (existing) pair.reverse();
+ for (const p of pair) {
+  p.jar = jar;
+  await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()+interval '1 minute' WHERE flow_hash=$1", [lineHash(p.handle)]);
+  const response = await local.callback(phoneReturn(p));
+  assert.equal(response.status, 303);
+  assert.equal(new URL(response.headers.get("location")!, origin).search, "?join=" + p.slot);
+  assert.ok(!response.headers.get("location")!.includes(p.handle));
+  const refreshed = response.headers.getSetCookie();
+  for (const key of [LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, "condola_line_flow"]) {
+   const name = key + "_" + p.slot;
+   const header = refreshed.find(value => value.startsWith(name + "="))!;
+   assert.ok(header.startsWith(name + "=" + jar.get(name) + ";"));
+   assert.match(header, /Max-Age=900\b/i);
+   assert.equal(header.includes("HttpOnly"), key !== LINE_CSRF_COOKIE);
+  }
+  assert.ok(!refreshed.some(header => header.startsWith(LINE_BROWSER_COOKIE + "=") || header.startsWith(LINE_CSRF_COOKIE + "=")));
+  const renewed = await db.query("SELECT expires_at BETWEEN clock_timestamp()+interval '890 seconds' AND clock_timestamp()+interval '900 seconds' AS live FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)]);
+  assert.equal(renewed.rows[0].live, true);
+ }
+ const p = pair[0];
+ // Spec-Change: PLT-75-AC3 — verified replay resumes without re-exchange, admission or renewal, even after PKCE deletion.
+ const expiry = async () => (await db.query("SELECT expires_at FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].expires_at;
+ const original = await expiry();
+ for (const cleared of [false, true]) {
+  if (cleared) jar.delete(phoneCookieNames(p.slot).pkce);
+  const replay = await local.callback(phoneReturn(p));
+  assert.equal(replay.headers.get("location"), origin + "/liff?join=" + p.slot);
+  assert.ok(!replay.headers.getSetCookie().some(value => /Max-Age=[1-9]/i.test(value)));
+ }
+ const wrong = new Map(jar);
+ wrong.set(phoneCookieNames(p.slot).browser, randomProof());
+ const mismatch = await local.callback(phoneReturn({ ...p, jar: wrong }));
+ assert.equal(new URL(mismatch.headers.get("location")!).pathname, "/accept/line-" + p.slot);
+ assert.deepEqual(await expiry(), original);
+ assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].attempts, 1);
+ assert.equal(exchanges, 2);
+ await unbound(f.id);
+ const post = (path: string, fields: Record<string, string>) => new Request(origin + path, { method: "POST",
+  headers: { "Content-Type": "application/json", Origin: origin, Cookie: phoneCookies(jar) },
+  body: JSON.stringify({ ...fields, csrf: jar.get(LINE_CSRF_COOKIE + "_" + p.slot) }) });
+ const entry = await result(await createUnifiedLiffHandlers().POST(post("/api/line/entry", { query: "?join=" + p.slot })));
+ assert.equal(entry.config.verified, true);
+ assert.ok(entry.config.company);
+ assert.equal(entry.config.flow, "line-" + p.slot);
+ const submit = (fields: Record<string, string>) => local.accept(post("/api/line/invites/accept", { flow: entry.config.flow, ...fields }));
+ if (existing) {
+  assert.match(entry.panel, /plt59-line-send/);
+  const sent = await result(await submit({ emailAction: "send" }));
+  assert.match(sent.panel, /name="emailCode"/);
+  assert.ok(emailCode);
+ } else {
+  assert.match(entry.panel, /name="consent"/);
+  assert.match(entry.panel, /name="portalConsent"/);
+ }
+ const joined = await result(await submit({ consentTextKey: "line.binding.v1", portalConsent: "true", ...(existing ? { emailCode } : {}) }));
+ assert.equal(joined.next, "/t");
+ assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "accepted");
+});
+
+for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost browser", "lost binding", "nonce"]) test("PLT-75 AC3 " + reason, async () => {
+ const f = await invite(), p = await preparePhone(f.token);
+ let exchanges = 0;
+ const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => { exchanges++; return jwt(randomProof()); } });
+ if (reason === "expired") await db.query("UPDATE app.b033_line_flows SET expires_at=now()-interval '1 second' WHERE flow_hash=$1", [lineHash(p.handle)]);
+ if (reason === "lost verifier") p.jar.delete("condola_line_pkce_" + p.slot);
+ if (reason === "lost browser") p.jar.delete(LINE_BROWSER_COOKIE + "_" + p.slot);
+ if (reason === "lost binding") p.jar.clear();
+ const before = (await db.query("SELECT expires_at FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0];
+ const response = await local.callback(phoneReturn(p, { next: "/other", ...(reason === "cancel" ? { error: "access_denied" } : {}),
+  ...(reason === "mismatch" ? { state: randomProof() } : {}) }));
+ assert.equal(exchanges, reason === "nonce" ? 1 : 0);
+ assert.equal(response.status, 303);
+ const url = new URL(response.headers.get("location")!, origin);
+ assert.equal(url.origin, origin);
+ // Spec-Change: 20-build/specs/B-033.md:25 — an intact attempt returns to its own invitation. PLT-75-AC7: another
+ // journey's state never opens the invitation this browser happens to hold.
+ assert.equal(url.pathname, reason === "mismatch" ? "/accept/line-return" : "/accept/line-" + p.slot);
+ if (reason === "lost binding") assert.equal(url.search, "?line=again");
+ else if (reason === "mismatch") assert.equal(url.search, "");
+ else assert.equal(url.search, reason === "expired" ? "" : "?line=incomplete");
+ assert.ok(!url.href.includes(f.token));
+ assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+ await unbound(f.id);
+ const after = (await db.query("SELECT expires_at,attempts,consumed_at FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0];
+ assert.deepEqual(after.expires_at, before.expires_at);
+ assert.equal(Boolean(after.consumed_at), reason === "cancel");
+ assert.equal(after.attempts, ["cancel", "mismatch", "expired", "lost binding"].includes(reason) ? 0 : 1);
+ if (reason === "cancel") {
+  assert.equal((await db.query("SELECT return_seal IS NULL AS cleared FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].cleared, true);
+  const cancelled = await local.callback(phoneReturn({ ...p, jar: new Map() }));
+  assert.ok(cancelled.headers.get("location") === origin + "/accept/line-return" && !cancelled.headers.has("set-cookie"));
+  const replay = await local.callback(phoneReturn(p));
+  assert.equal(new URL(replay.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
+  assert.equal(exchanges, 0);
+  const spent = await db.query("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [lineHash("invite:" + lineHash(f.token))]);
+  assert.equal(spent.rows.length, 0);
+  const consumed = (await db.query("SELECT expires_at,verified_hash FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0];
+  assert.deepEqual(consumed, { expires_at: before.expires_at, verified_hash: null });
+ }
+ // Spec-Change: 20-build/specs/B-033.md:25 — only an unbound live return issues one recovery cookie.
+ if (reason === "lost binding") {
+  const cookies = response.headers.getSetCookie();
+  assert.equal(cookies.length, 1);
+  assert.ok(cookies[0].startsWith(phoneCookieNames(p.slot).recovery + "=") && /Max-Age=1800/i.test(cookies[0]));
+  await preparePhone(f.token);
+ } else {
+  assert.ok(!response.headers.getSetCookie().some(value => /Max-Age=[1-9]/i.test(value)));
+  await preparePhone(f.token, true);
+ }
+});
+
+test("PLT-75 AC2 preparing again clears all five older cookies only for this invitation", async () => {
+ const other = await preparePhone((await invite()).token);
+ const f = await invite(), older = await preparePhone(f.token), newest = await preparePhone(f.token);
+ const request = phoneRequest(f.token);
+ const jar = new Map([...newest.jar, ...other.jar, ...older.jar]);
+ jar.delete(LINE_BROWSER_COOKIE);
+ jar.delete(LINE_CSRF_COOKIE);
+ request.headers.set("cookie", phoneCookies(jar));
+ const response = await handlers.flows(request);
+ assert.equal(response.status, 201);
+ const removed = response.headers.getSetCookie().filter(value => /Max-Age=0\b/i.test(value)).map(value => value.split("=")[0]);
+ assert.deepEqual(removed.sort(), Object.values(phoneCookieNames(older.slot)).sort());
+});
+
+test("PLT-75 AC5 flag OFF, foreign origin, CSRF and mixed handoff rate limit", async () => {
+ const f = await invite();
+ await flag(false);
+ assert.equal((await handlers.flows(phoneRequest(f.token))).status, 404);
+ await flag(true);
+ const foreign = phoneRequest(f.token);
+ foreign.headers.set("origin", "https://example.invalid");
+ assert.equal((await handlers.flows(foreign)).status, 403);
+ const wrong = phoneRequest(f.token);
+ wrong.headers.set("cookie", LINE_BROWSER_COOKIE + "=" + browser + "; " + LINE_CSRF_COOKIE + "=" + csrf);
+ assert.equal((await handlers.flows(wrong)).status, 403);
+ await preparePhone(f.token);
+ for (let i = 0; i < 9; i++) assert.equal((await mint(f.token)).status, 201);
+ // PLT-75-AC7: LINE's own path stops at 10, a phone may go on to 16 in the same hour. Then both wait.
+ const stopped = await mint(f.token);
+ assert.equal(stopped.status, 429); assert.deepEqual(await stopped.json(), { error: "line_paused" });
+ for (let i = 10; i < 16; i++) assert.equal((await handlers.flows(phoneRequest(f.token))).status, 201);
+ const paused = await handlers.flows(phoneRequest(f.token));
+ assert.equal(paused.status, 429); assert.deepEqual(await paused.json(), { error: "line_paused" });
+ await unbound(f.id);
+});
+
+test("PLT-75 AC3/5 no client scope override, wrong browser or rollout change can verify this invitation", async () => {
+ const f = await invite();
+ const request = phoneRequest(f.token);
+ const body = await request.json();
+ const override = new Request(request.url, { method: "POST", headers: request.headers, body: JSON.stringify({ ...body, orgId: ORG2_ID }) });
+ assert.equal((await handlers.flows(override)).status, 400);
+ const p = await preparePhone(f.token);
+ let exchanges = 0;
+ const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => { exchanges++; return jwt(p.nonce); } });
+ const key = LINE_BROWSER_COOKIE + "_" + p.slot, original = p.jar.get(key)!;
+ p.jar.set(key, randomProof());
+ const wrong = await local.callback(phoneReturn(p));
+ assert.equal(new URL(wrong.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
+ assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].attempts, 1);
+ p.jar.set(key, original);
+ await flag(false);
+ const off = await local.callback(phoneReturn(p));
+ assert.equal(new URL(off.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
+ assert.equal(exchanges, 0);
+ assert.deepEqual((await db.query("SELECT attempts,verified_hash FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows,
+  [{ attempts: 1, verified_hash: null }]);
+ await unbound(f.id);
+});
+
+test("PLT-75 AC2 late phone verification cannot outlive the invitation", async () => {
+ const f = await invite(), p = await preparePhone(f.token);
+ await db.query("UPDATE invitations SET expires_at=clock_timestamp()+interval '2 minutes' WHERE id=$1", [f.id]);
+ const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => jwt(p.nonce) });
+ const response = await local.callback(phoneReturn(p));
+ assert.equal(new URL(response.headers.get("location")!, origin).search, "?join=" + p.slot);
+ const ttl = Number(response.headers.getSetCookie().find(value => value.startsWith("condola_line_flow_" + p.slot + "="))?.match(/Max-Age=(\d+)/i)?.[1]);
+ assert.ok(ttl > 100 && ttl <= 120);
+ const row = (await db.query(`SELECT f.expires_at=i.expires_at AS capped FROM app.b033_line_flows f
+  JOIN invitations i ON i.id=f.invitation_id WHERE flow_hash=$1`, [lineHash(p.handle)])).rows[0];
+ assert.equal(row.capped, true);
+});
+
+for (const wrong of ["browser", "pkce"]) test("PLT-75 AC3 cancelled with wrong " + wrong + " spends admission without consuming", async () => {
+ const f = await invite(), p = await preparePhone(f.token);
+ p.jar.set((wrong === "browser" ? LINE_BROWSER_COOKIE : "condola_line_pkce") + "_" + p.slot, randomProof());
+ const response = await handlers.callback(phoneReturn(p, { error: "access_denied" }));
+ assert.equal(new URL(response.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
+ assert.deepEqual((await db.query("SELECT attempts,consumed_at,verified_hash FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows,
+  [{ attempts: 1, consumed_at: null, verified_hash: null }]);
+ await unbound(f.id);
+});
+
+test("PLT-75 AC3 another website opening the callback cannot use up the invitation's attempts", async () => {
+ const f = await invite(), p = await preparePhone(f.token);
+ let exchanges = 0;
+ const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => { exchanges++; return jwt(p.nonce); } });
+ for (let i = 0; i < 6; i++) for (const state of ["x", randomProof(), "p75_" + randomProof()]) {
+  const forged = await local.callback(phoneReturn(p, { state, ...(i % 2 ? { error: "access_denied" } : {}) }));
+  // Spec-Change: 20-build/specs/B-033.md:26 — a guessed state cannot open any invitation.
+  assert.equal(new URL(forged.headers.get("location")!, origin).pathname, "/accept/line-return");
+  assert.deepEqual(forged.headers.getSetCookie(), []);
+ }
+ assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].attempts, 0);
+ assert.equal((await db.query("SELECT 1 FROM app.b033_line_limits WHERE key_hash=$1", [lineHash("invite:" + lineHash(f.token))])).rows.length, 0);
+ const genuine = await local.callback(phoneReturn(p));
+ assert.equal(new URL(genuine.headers.get("location")!, origin).search, "?join=" + p.slot);
+ assert.equal(exchanges, 1);
+ assert.equal((await db.query("SELECT return_seal IS NULL AS cleared FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].cleared, true);
+ assert.ok(genuine.headers.getSetCookie().some(value => value.startsWith(phoneCookieNames(p.slot).recovery + "=")), "the way back is renewed too");
 });

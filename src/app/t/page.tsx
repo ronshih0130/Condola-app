@@ -1,18 +1,19 @@
+import { joinedNoticeCookieName } from "@/lib/cookie-names";
 import { cookies } from "next/headers";
 import { LineJoinNotice } from "@/components/line-join-notice";
 import { NotificationCenterEntry } from "@/components/notification-center-entry";
 import { HandoverEntry } from "@/components/handover-entry";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { actionPickLease } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
-import { TenantHomeV3Route } from "@/components/v3/tenant/home-route";
+import { TenantHomeV3Route, UnsignedLease } from "@/components/v3/tenant/home-route";
 import { moneyLabel } from "@/server/format";
 import { loadLeaseIdCheck } from "@/server/id-docs";
 import { identityRequiredForSigningFor } from "@/server/id-sign-gate";
-import { tenantLeaseMoney, tenantLeases } from "@/server/queries";
+import { tenantLeaseMoney } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 import { tenantDuePreference } from "@/server/tenant-reminder-preferences";
@@ -20,7 +21,7 @@ import { reminderCopy } from "@/i18n/lanes/reminders";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { TenantBillSummary } from "@/components/tenant-payment-history";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
-import { tenantAccountEntryAllowed } from "@/server/tenant-account";
+import { tenantHomeLeases } from "@/server/tenant-account";
 import { tenantAccountCopy } from "@/i18n/tenant-account";
 import type { ReactNode } from "react";
 import type { Session } from "@/server/types";
@@ -36,16 +37,16 @@ export default async function TenantHome() {
   const t = makeT(session.locale);
   // B047 TEN-30/Q9. The account flag remains OFF until the queue ships.
   // Keep the exact prior tree when this separate account entry is unavailable.
-  const accountAllowed = await tenantAccountEntryAllowed(session);
-  const joinedOrg = (await cookies()).get("condola_line_joined")?.value;
+  const { leases, accountAllowed, cancellationMessage } = await tenantHomeLeases(session, v3);
+  const joinedCookie = joinedNoticeCookieName();
+  const joinedOrg = (await cookies()).get(joinedCookie)?.value;
   let joinedCompany: string | undefined;
   const withAccount = (body: ReactNode) => {
-   const content = joinedCompany ? <><LineJoinNotice company={joinedCompany} locale={session.locale} />{body}</> : body;
+   const content = joinedCompany ? <><LineJoinNotice cookieName={joinedCookie} company={joinedCompany} locale={session.locale} />{body}</> : body;
    return accountAllowed ? <>{content}
     <p><Link className="small" href="/t/account" data-testid="tenant-account-entry">{tenantAccountCopy(session.locale).homeLink}</Link></p>
   </> : content;
   };
-  const leases = await tenantLeases(session);
   if (joinedOrg === session.orgId) joinedCompany = leases[0]?.firm_name;
   if (leases.length > 1 && !session.leaseId) {
     return withAccount(
@@ -67,23 +68,24 @@ export default async function TenantHome() {
     );
   }
   const lease = leases.find((item) => item.lease_id === session.leaseId) ?? leases[0];
+  if (v3 && !lease && cancellationMessage) return withAccount(<p>{cancellationMessage}</p>);
   if (!lease) return withAccount(<p data-v2-page={v2 ? "t-home" : undefined}>{t("i_empty")}</p>);
   // B-090 slice 1, RT-HOME (TEN-54): under brand_v3 the 首頁 sentence and cards. While the tenant payment-history
   // gate is not live for the org the v3 reader answers "off" and the existing body below renders inside the v3 shell.
-  if (v3) return withAccount(<TenantHomeV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} legacy={() => legacyTenantHome(session, lease, v2, t)} />);
+  if (v3) return withAccount(<TenantHomeV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} legacy={signing => legacyTenantHome(session, lease, v2, t, signing)} />);
   return withAccount(await legacyTenantHome(session, lease, v2, t));
 }
 
-type TenantLease = Awaited<ReturnType<typeof tenantLeases>>[number];
+type TenantLease = Awaited<ReturnType<typeof tenantHomeLeases>>["leases"][number];
 
-/** The existing 首頁 body (brand_v3 OFF, and brand_v3 ON while the payment-history gate is off), unchanged. */
-async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolean, t: ReturnType<typeof makeT>) {
+/** The v3 payment-history fallback still uses the admitted signing task, including null for no signing. */
+async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolean, t: ReturnType<typeof makeT>, signing?: ReactNode) {
   const [history, idCheck, reminderPreference] = await Promise.all([
     tenantPaymentHistory(session, lease.lease_id, { view: 'current' }),
-    loadLeaseIdCheck(session, lease.lease_id),
+    signing === undefined ? loadLeaseIdCheck(session, lease.lease_id) : null,
     tenantDuePreference(session,lease.lease_id),
   ]);
-  const idRequired = await identityRequiredForSigningFor(session);
+  const idRequired = signing === undefined && await identityRequiredForSigningFor(session);
   const money = history.state === "off" ? await tenantLeaseMoney(session, lease.lease_id) : null;
   const rentMinor = money?.lease.rent ?? "0";
   const depositMinor = money?.lease.deposit ?? "0";
@@ -96,6 +98,7 @@ async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolea
       <p>
         {lease.firm_name} · {displaySampleName(`${lease.property_name} ${lease.room_label ?? ""}`)}
       </p>
+      {signing}
       {idCheck && !idCheck.ready && idRequired ? (
         <p>
           <Link className="btn block" href="/t/id" data-testid="idv-home-link">
@@ -105,6 +108,7 @@ async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolea
         </p>
       ) : null}
       {history.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : history.state === 'ready' ? <div data-testid="rent-due-notice"><TenantBillSummary data={history} locale={session.locale} /><Link className="fbtn" href="/t/pay">{t("i_rich_pay")}</Link></div> : pendingUnsigned ? (
+        signing !== undefined ? <UnsignedLease company={lease.firm_name} signing={signing} /> :
         <p className="small" data-testid="unsigned-rent-note">{t("i_pay_unsigned_bill")}</p>
       ) : (
         <div className="flex" data-testid="rent-due-notice">

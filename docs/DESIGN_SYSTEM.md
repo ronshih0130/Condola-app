@@ -54,6 +54,11 @@ Clear space above/below: at least half the symbol height; light background uses 
 ## Responsive behavior and copy
 390px is evidenced in tokens; TODO(owner): substantiate the requested 1280px viewport/breakpoint.
 Production manager tables become cards at content-container width ≤800px; document tables remain tables.
+MGT-05 / MGT-112 / MGT-166 / MGT-175 row navigation applies at every width. Safari may
+position a stretched link outside the table, intercepting the create action above it.
+Keep a single primary link in its cell and delegate unmodified primary clicks on
+noninteractive row content to it. Preserve separate actions, text selection and
+drawer scroll behavior. Never position a row relatively or stretch a link over table parts.
 Use short, factual, active sentences; empty states guide; errors explain the next step without blame.
 Use 屋主 and 租客/房客. No tenant-verification, money-handling, guaranteed-outcome or registered-company claims.
 TODO(owner): reconcile legacy slogans, English proposals and copy-guard false positives with Q6.

@@ -6,14 +6,16 @@
 import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
+import { checkSigningTerms, signingTermsOn } from "./lease-terms";
 import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
 import type { Session } from "../types";
 import { EsignDenied, esignEnabled, requireEsign, requireManagement } from "./access";
 import { validateSigningEligibility, validateForeignKeys } from "./send-preflight";
-import { joinedContactSql, readCreateSigningOn } from "./create-signing-state";
+import { signingJoinedSql, readCreateSigningOn } from "./create-signing-state";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
-import { esignFlowV3, type EsignFlowV3, type SendInput3 } from "./v3";
+import { requireListedSigners3 } from "./mail-v3";
+import { esignFlowV3, realEmail, type EsignFlowV3, type SendInput3 } from "./v3";
 
 type Invite = typeof issuePortalInvite;
 
@@ -30,6 +32,7 @@ export async function sendSigning3(
   if (input.pair !== "company_tenant" && input.pair !== "owner_tenant") throw new EsignDenied("Signing pair required");
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.leaseId)) throw new EsignDenied("Unavailable");
 
+  if (input.preparedTerms !== undefined && !/^[a-f0-9]{64}$/.test(input.preparedTerms)) throw new EsignDenied("Lease terms changed");
   validateForeignKeys(input.foreign);
 
   // Phase 0 (design r1 §4, code r1 SHOULD 4): every common refusal is checked read-only BEFORE any invitation is
@@ -46,7 +49,10 @@ export async function sendSigning3(
       if (receipt.version_id && receipt.case_id) return { replay: { leaseId: input.leaseId, caseId: receipt.case_id, versionId: receipt.version_id } };
       if (!receipt.started_at || receipt.outcome !== null) throw new EsignDenied("Signing receipt unavailable");
     }
+    let preparedTerms = "";
     await validateSigningEligibility(c, session, input, async () => {
+      preparedTerms = await signingTermsOn(c, session.orgId, input.leaseId);
+      if (input.preparedTerms !== undefined) checkSigningTerms(input.preparedTerms, preparedTerms);
       const lease = await c.query<{ open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
         `SELECT EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
                   AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open,
@@ -60,7 +66,7 @@ export async function sendSigning3(
                   WHERE po.property_id=l.property_id AND po.org_id=l.org_id AND c.archived_at IS NULL
                     AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
                     AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)) AS owners
-           FROM leases l WHERE l.id=$1 AND l.org_id=$2`, [input.leaseId, session.orgId]);
+           FROM leases l WHERE l.id=$1 AND l.org_id=$2 AND l.status<>'cancelled'`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
       if (facts.open) throw new EsignDenied("Online signing already open");
@@ -68,16 +74,16 @@ export async function sendSigning3(
       if (facts.paper) throw new EsignDenied("Paper contract recorded");
       return facts;
     });
-    const rows = await c.query<{ contact_id: string; role: "tenant" | "owner" }>(
-      `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role
+    const rows = await c.query<{ contact_id: string; role: "tenant" | "owner"; email: string | null }>(
+      `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role, c.email::text AS email
          FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
-        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL AND ${deps.createRequestId ? `NOT ${joinedContactSql("c")}` : "c.user_id IS NULL"}
+        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL AND NOT ${signingJoinedSql(!!deps.createRequestId)}
        UNION
-       SELECT DISTINCT c.id::text, 'owner'::text
+       SELECT DISTINCT c.id::text, 'owner'::text, c.email::text
          FROM leases l JOIN organizations o ON o.id=l.org_id
          JOIN property_owners po ON po.property_id=l.property_id AND po.org_id=l.org_id
          JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
-        WHERE $3 AND l.org_id=$1 AND l.id=$2 AND c.archived_at IS NULL AND ${deps.createRequestId ? `NOT ${joinedContactSql("c")}` : "c.user_id IS NULL"}
+        WHERE $3 AND l.org_id=$1 AND l.id=$2 AND c.archived_at IS NULL AND NOT ${signingJoinedSql(!!deps.createRequestId)}
           AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
           AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
         ORDER BY 2, 1`,
@@ -96,10 +102,13 @@ export async function sendSigning3(
         if (bound.rowCount) throw new EsignDenied("Unavailable");
       }
     }
-    return { unjoined: rows.rows };
+    return { unjoined: rows.rows, preparedTerms };
   });
 
   if (preflight.replay) return preflight.replay;
+
+  // A refused address stops everything, also the send from the new-lease form, before an invitation is created.
+  if (!deps.flow) await requireListedSigners3(session, preflight.unjoined.flatMap(p => realEmail(p.email) ?? []));
 
   // Phase 1: create or reuse each unjoined party's MGT-160 invitation (the signing entry, MGT-158-AC17 / AC19).
   const invite = deps.invite ?? issuePortalInvite;
@@ -107,7 +116,7 @@ export async function sendSigning3(
     try {
       await invite(session, party.role === "tenant"
         ? { kind: "tenant", contactId: party.contact_id, pageId: input.leaseId, leaseId: input.leaseId, signing: true }
-        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true }, requestOrigin);
+        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true, signingLeaseId: input.leaseId }, requestOrigin);
     } catch (error) {
       // MGT-160-AC9 (pending elsewhere), timeouts and other refusals stop the send before phase 2.
       if (error instanceof FlowError) throw new EsignDenied("Invitation unavailable: " + error.key);
@@ -116,7 +125,9 @@ export async function sendSigning3(
   }
 
   // Phase 2: the send itself.
+  // MGT-188-AC3: always pinned to what phase 0 read, and compared again under the lease lock.
+  const pinned = { ...input, preparedTerms: preflight.preparedTerms };
   return deps.createRequestId
-    ? (deps.flow ?? esignFlowV3).send(session,input,deps.createRequestId,deps.createInputDigest)
-    : (deps.flow ?? esignFlowV3).send(session, input);
+    ? (deps.flow ?? esignFlowV3).send(session,pinned,deps.createRequestId,deps.createInputDigest)
+    : (deps.flow ?? esignFlowV3).send(session, pinned);
 }

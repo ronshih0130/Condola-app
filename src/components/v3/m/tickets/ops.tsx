@@ -3,8 +3,10 @@ import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import { ResponsiveList } from "../responsive-list";
 import { WideRepairsTable } from "./wide-repairs";
-import Link from "next/link";
+import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { makeT, type Locale } from "../../../../i18n";
+import { ticketRelayCopy } from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";
 import type { RepairListResult, RepairPanel, RepairRow } from "../../../../server/b057-repairs";
 import type { ProgressTarget } from "../../../../server/b057-repair-rules";
@@ -101,16 +103,16 @@ export function RepairsView({ data, locale, params, panel, viewerRole = "manager
       wide={wide && <WideRepairsTable viewerRole={viewerRole} data={data} params={params} empty={emptyView(true)} />}>
       {!data.rows.length ? emptyView(false) : <table className={`v3-ops-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
-      </tr></thead><tbody>{data.rows.map(row => {
+      </tr></thead><LinkedRows>{data.rows.map(row => {
         const action = repairAction(row, data.canDispatch, locale);
         const href = repairsHref({ ...base, panel: action.panel, ticket: row.id });
         return <tr key={row.id} data-testid="repair-row" data-bucket={row.bucket}>
-          <td><Link data-focus-key={`${row.id}:${action.panel}:row`} className="v3-ops-row-link" href={href} scroll={false}>
-            <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), displaySampleName(row.handler ?? "") || "—"].filter(Boolean).join("・")}</span></Link></td>
+          <td><span className="v3-ops-row-link">
+            <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), row.jobDeclined ? ticketRelayCopy(locale).why.blocked_declined : displaySampleName(row.handler ?? "") || "—"].filter(Boolean).join("・")}</span></span></td>
           <td data-label={t("i_status")}><span className="v3-ops-badges"><ManagerStatusTag viewerRole={viewerRole} status={repairChip(row, "zh-TW")}>{repairChip(row, locale)}</ManagerStatusTag></span></td>
-          <td><Link data-focus-key={`${row.id}:${action.panel}`} className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
+          <td><Link data-row-link="" aria-label={`${action.label} #${row.number} ${row.title}`} data-focus-key={`${row.id}:${action.panel}`} className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
         </tr>;
-      })}</tbody></table>}
+      })}</LinkedRows></table>}
     </ResponsiveList>
     {panel}
   </section>;
@@ -139,23 +141,28 @@ export function DispatchDrawer({ panel, locale, params, closeHref, vendors, acti
   const c = repairsOpsCopy(locale);
   if (panel.state !== "ready") return <DrawerState panel={panel} locale={locale} params={params} closeHref={closeHref} title={c.dispatchTitle} />;
   const vendorAvailable = !!vendors && vendors.length > 0;
+  const vendorFields = <>
+    <label className="v3-ops-field"><span>{c.vendor}</span>
+      <select name="vendorId" required defaultValue="">{[<option key="" value="" disabled>{c.vendor}</option>,
+        ...(vendors ?? []).map(v => <option key={v.id} value={v.id}>{displaySampleName(v.name)}</option>)]}</select></label>
+    <label className="v3-ops-field"><span>{c.window}</span>
+      <input name="contactWindow" type="text" required minLength={1} maxLength={160} /></label>
+  </>;
   return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-dispatch">
     <DrawerHead id="ops-drawer-title" title={c.dispatchTitle} closeHref={closeHref} label={c.close} />
     <dl className="v3-ops-kv"><dt>{c.ticket}</dt><dd>#{panel.ticket.number} {panel.ticket.title}・{displaySampleName(panel.ticket.place)}</dd></dl>
-    {!panel.dispatchable ? <p className="v3-ops-note">{progressLabel(panel.value ?? "open", locale)}</p> :
+    {panel.jobDeclined && <p className="v3-ops-note">{ticketRelayCopy(locale).why.blocked_declined}</p>}
+    {panel.jobDeclined && (!panel.dispatchable || !vendorAvailable) ? <Link href={`/m/tickets/${panel.ticket.id}`}>{c.view}</Link> :
+    !panel.dispatchable ? <p className="v3-ops-note">{progressLabel(panel.value ?? "open", locale)}</p> :
     <form action={action} className="v3-ops-form">
       <input type="hidden" name="ticketId" value={panel.ticket.id} />
       <input type="hidden" name="filter" value={params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : ""} />
+      {panel.jobDeclined ? <><input type="hidden" name="handler" value="vendor" />{vendorFields}</> :
       <DispatchHandlerSwitch internalLabel={c.internal} vendorLabel={c.vendor} vendorAvailable={vendorAvailable}
         internal={<label className="v3-ops-field"><span>{c.assign}</span>
           <select name="memberId" required defaultValue="">{[<option key="" value="" disabled>{c.assign}</option>,
             ...panel.members.map(m => <option key={m.id} value={m.id}>{displaySampleName(m.name)}</option>)]}</select></label>}
-        vendor={<>
-          <label className="v3-ops-field"><span>{c.vendor}</span>
-            <select name="vendorId" required defaultValue="">{[<option key="" value="" disabled>{c.vendor}</option>,
-              ...(vendors ?? []).map(v => <option key={v.id} value={v.id}>{displaySampleName(v.name)}</option>)]}</select></label>
-          <label className="v3-ops-field"><span>{c.window}</span>
-            <input name="contactWindow" type="text" required minLength={1} maxLength={160} /></label></>} />
+        vendor={vendorFields} />}
       <label className="v3-ops-field"><span>{c.note}</span><input name="note" type="text" maxLength={1000} placeholder={c.optional} /></label>
       <p className="v3-ops-fail" role="alert">{params.failed ? c.saveFailed : null}</p>
       <div className="v3-ops-drawer-foot"><button type="submit" className="btn pri">{c.confirmDispatch}</button></div>

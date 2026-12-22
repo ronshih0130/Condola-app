@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import * as crypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+import * as names from "../lib/cookie-names";
+import * as auth from "./auth";
+import * as card from "./invite-accept-v3";
+import { phoneAlias } from "./line/phone-return";
+import * as origin from "./public-origin";
+import * as entry from "./sign-out";
+import * as totp from "./totp";
+
+// As in PLT-56, exercise the real actions with an in-memory request and cookie jar.
+function load<T>(file: string, mocks: Record<string, unknown>): T {
+  const { outputText } = ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  new Function("require", "exports", outputText)((name: string) => mocks[name] ?? {}, exports);
+  return exports as T;
+}
+
+test("PLT-34 an enabled factor takes precedence over company enrolment", async () => {
+  const user = crypto.randomUUID(), invitationId = crypto.randomUUID();
+  let enabled = true, required = true;
+  const challenges = new Map<string, { purpose: string; totp_secret: string | null }>();
+  const query = async (sql: string, args: string[]) => {
+    if (sql.includes("FROM user_mfa")) return { rows: [{ enabled, totp_secret: enabled ? totp.randomBase32() : null }] };
+    if (sql.includes("FROM org_members")) return { rows: [{ required }] };
+    if (sql.includes("SELECT email FROM auth.users")) return { rows: [] };
+    if (sql.includes("INSERT INTO auth_challenges")) {
+      assert.match(sql, /interval '10 minutes'/);
+      assert.match(sql, /'email'/);
+      challenges.set(args[0], { purpose: args[2], totp_secret: args[4] });
+      return { rows: [] };
+    }
+    if (sql.includes("FROM auth_challenges")) return { rows: [challenges.get(args[0])] };
+    assert.fail("unexpected sign-in operation");
+  };
+  const core = load<typeof auth>("./auth.ts", { "node:crypto": crypto, "./totp": totp, "./db": { query } });
+  const decide = () => core.signInChallenge(user, "", true, { invitationId });
+  const first = await decide();
+  assert.ok(first?.step === "2fa");
+  assert.equal((await core.peekChallenge(first.challengeId))?.purpose, "2fa");
+  assert.equal(await core.peekChallenge(first.challengeId.replace(invitationId, crypto.randomUUID())), null);
+  enabled = false;
+  const second = await decide();
+  assert.ok(second?.step === "enroll");
+  assert.ok((await core.peekChallenge(second.challengeId))?.secret);
+  required = false;
+  assert.equal(await decide(), null);
+  assert.equal(challenges.size, 2);
+});
+
+function request(kind: "tenant" | "owner" | "team_member" = "tenant", step = "2fa") {
+  const challengeId = crypto.randomUUID();
+  const pending = { ok: false, step, challengeId };
+  const current = names.cookieName(names.SESSION_COOKIE);
+  const challenge = names.cookieName(names.CHALLENGE_COOKIE);
+  const jar = new Map<string, string>();
+  const writes: string[] = [];
+  const mocks = {
+    "next/headers": { headers: async () => new Headers(), cookies: async () => ({
+      get: (key: string) => jar.has(key) ? { value: jar.get(key) } : undefined,
+      delete: (key: string) => jar.delete(key),
+      set: (key: string, value: string, options: { maxAge?: number; httpOnly?: boolean }) => {
+        if (!options.maxAge && !value) return jar.delete(key);
+        if (key === challenge) assert.ok(options.httpOnly && options.maxAge === 600);
+        writes.push(key);
+        jar.set(key, value);
+      },
+    }) },
+    "next/navigation": { redirect: (path: string) => { throw Object.assign(new Error(path), { digest: "NEXT_REDIRECT" }); } },
+    "@/lib/cookie-names": names, "./sign-out": entry, "./public-origin": origin, "./backup": names,
+    "./org-scope": { clearStoredEnvChoice: () => {} }, "./portal-role": names,
+    "./session": { readSession: async () => null },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
+    "./invite-accept-v3": card, "./line/phone-return": { phoneAlias },
+    "./auth": {
+      ...auth,
+      describeInvite: async () => ({ kind, state: "ready" }),
+      describeInviteForPage: async () => ({ view: { kind, state: "ready" }, page: { brandV3: true } }),
+      acceptInvite: async () => ({ ...pending, kind, destination: kind === "tenant" ? "/t" : "/o/statements" }),
+      signIn: async () => ({ ...pending, destination: "firm" }),
+      completeSecondFactor: async () => ({ ok: true, token: crypto.randomUUID(), remember: true,
+        inviteDestination: kind === "team_member" ? "/auth/continue" : kind === "tenant" ? "/t" : "/o/statements",
+        ...(step === "enroll" ? { backupCodes: [crypto.randomUUID()] } : {}) }),
+    },
+    "./signup": { startSignup: async () => pending, confirmSignupToken: async () => pending,
+      confirmSupabaseAccessToken: async () => pending, confirmSupabaseTokenHash: async () => pending },
+    "./signup-gotrue": { signupVerifyType: () => "email" },
+    "./signup-admission": { brandV3SignupEnabled: async () => false },
+  };
+  const actions = load<typeof import("./auth-actions")>("./auth-actions.ts", mocks);
+  const expectStep = async (run: Promise<unknown>, next = "") => {
+    await assert.rejects(run, { message: `/login?step=${step}${next ? "&next=" + encodeURIComponent(next) : ""}` });
+    assert.deepEqual(writes, [challenge]);
+    assert.ok(jar.get(challenge) === challengeId && !jar.has(current));
+    writes.length = 0;
+  };
+  return { actions, mocks, jar, current, expectStep };
+}
+
+test("PLT-56 owner and tenant actions set only a challenge before continuing", async () => {
+  const form = new FormData();
+  const legacy = request();
+  legacy.jar.set(legacy.current, crypto.randomUUID());
+  await legacy.expectStep(legacy.actions.actionAccept(form), "/t");
+  for (const mode of ["create", "signin"]) {
+    form.set("mode", mode);
+    form.set("consent", "on");
+    const v3 = request("owner");
+    await v3.expectStep(v3.actions.actionAcceptInviteV3(form), "/consent/portal?next=%2Fo%2Fstatements&v=3");
+  }
+});
+
+test("PLT-34 staff join opens enrolment before staff entry", async () => {
+  const { actions, expectStep } = request("team_member", "enroll");
+  await expectStep(actions.actionAcceptTeamJoin({ token: crypto.randomBytes(32).toString("base64url"),
+    name: "", password: "", confirm: "", consent: true }));
+});
+
+test("MGT-159 signup and confirmation actions return to firm setup after the second step", async () => {
+  const { mocks, actions, expectStep } = request();
+  const legacy = load<typeof import("./signup-actions")>("./signup-actions.ts", mocks);
+  const form = new FormData();
+  for (const action of [actions.actionSignIn, legacy.actionStartSignup, legacy.actionConfirmToken, legacy.actionConfirmSupabaseHash]) {
+    await expectStep(action(form), "/signup/firm");
+  }
+  await expectStep(legacy.actionConfirmSupabase(""), "/signup/firm");
+  mocks["./signup-admission"].brandV3SignupEnabled = async () => true;
+  const v3 = load<typeof import("./signup-v3")>("./signup-v3.ts", mocks);
+  await expectStep(v3.startSignupV3("", form), "/signup/firm");
+});
+
+test("PLT-56 the second step preserves the portal consent card through enrolment", async () => {
+  const next = "/consent/portal?next=%2Ft&v=3";
+  const form = new FormData();
+  form.set("next", next);
+  await assert.rejects(request().actions.actionSecondFactor(form), { message: next });
+  await assert.rejects(request("tenant", "enroll").actions.actionSecondFactor(form),
+    { message: "/login?step=backup&next=" + encodeURIComponent(next) });
+});
+
+test("PLT-34 completion follows the accepted invitation even with an earlier return path", async () => {
+  const form = new FormData();
+  form.set("next", "/signup/firm");
+  for (const [kind, message] of [["tenant", "/t"], ["owner", "/o/statements"], ["team_member", entry.sessionEntryPath("/auth/continue")]] as const) {
+    await assert.rejects(request(kind).actions.actionSecondFactor(form), { message });
+  }
+});

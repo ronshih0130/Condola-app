@@ -33,7 +33,7 @@ async function page(scenario: PageScenario) {
   const mod = compile(here("./page.tsx"), {
     "node:crypto": { randomUUID: () => "00000000-0000-4000-8000-000000000009" },
     "next/navigation": { notFound: () => { calls.push("notFound"); throw NOT_FOUND; } },
-    "next/link": { default: (props: React.ComponentProps<"a">) => <a {...props} /> },
+    "@/components/link": { default: (props: React.ComponentProps<"a">) => <a {...props} /> },
     "@/server/errors": { FlowError: class FlowError extends Error { key = "errors.forbidden"; } },
     "@/server/vendor-estimates": { vendorEstimateContext: async () => {
       calls.push("context"); if (scenario.context instanceof Error) throw scenario.context; return scenario.context === undefined ? context : scenario.context;

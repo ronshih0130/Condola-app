@@ -3,14 +3,13 @@ import test from "node:test";
 import { useEmailBinding as setEmailBinding } from "./mail";
 import { deliverSignupMail } from "./signup-mail";
 
-// Spec-Change: hub BUILD-ORDER B-133 / DECISIONS 2026-12-01 10:52 PT (Ron: 「以後 Staging 我覺得不需要加任何限制吧」).
-// The staging-only STAGING_MAIL_ALLOWLIST gate is removed: staging signup mail goes to any address, like production.
+// Spec-Change: docs/STAGING.md:94-98 — outside production, signup verification goes only to listed recipients (Ron 2026-12-22).
 
 const origin = "https://staging.condola.app";
 const probe = "probe@example.invalid";
 const owner = "owner@example.com";
 
-const ENV_KEYS = ["CONDOLA_ENV", "STAGING_MAIL_ALLOWLIST", "MAIL_PROVIDER"] as const;
+const ENV_KEYS = ["CONDOLA_ENV", "STAGING_MAIL_ALLOWLIST", "MAIL_ALLOWED_RECIPIENTS", "MAIL_ALLOWED_UNTIL", "MAIL_DAILY_LIMIT", "MAIL_PROVIDER"] as const;
 
 function snapshotEnv() {
   return ENV_KEYS.map((key) => [key, process.env[key]] as const);
@@ -26,15 +25,19 @@ function restoreEnv(saved: ReturnType<typeof snapshotEnv>) {
 function applyMailEnv(env: string, allowlist: string | undefined) {
   process.env.CONDOLA_ENV = env;
   process.env.MAIL_PROVIDER = "cloudflare";
+  process.env.MAIL_ALLOWED_UNTIL = new Date(Date.now() + 3_600_000).toISOString();
+  process.env.MAIL_DAILY_LIMIT = "10";
   if (allowlist === undefined) delete process.env.STAGING_MAIL_ALLOWLIST;
   else process.env.STAGING_MAIL_ALLOWLIST = allowlist;
 }
 
-async function sendsFor(env: string, allowlist: string | undefined, addresses: string[]) {
+async function sendsFor(env: string, allowlist: string | undefined, addresses: string[], permitted?: string) {
   const saved = snapshotEnv();
   let sends = 0;
   try {
     applyMailEnv(env, allowlist);
+    if (permitted === undefined) delete process.env.MAIL_ALLOWED_RECIPIENTS;
+    else process.env.MAIL_ALLOWED_RECIPIENTS = permitted;
     setEmailBinding({
       async send() {
         sends++;
@@ -50,15 +53,21 @@ async function sendsFor(env: string, allowlist: string | undefined, addresses: s
   }
 }
 
-test("B-133: staging sends signup mail to any address with no allowlist set", async () => {
-  const { sends, results } = await sendsFor("staging", undefined, [probe, owner]);
+test("staging signup mail goes only to listed addresses, production to any", async () => {
+  const denied = await sendsFor("staging", undefined, [probe, owner]);
+  assert.deepEqual(denied.results, [false, false]);
+  assert.equal(denied.sends, 0);
+  const { sends, results } = await sendsFor("production", undefined, [probe, owner]);
   assert.deepEqual(results, [true, true]);
   assert.equal(sends, 2);
 });
 
-test("B-133: a leftover STAGING_MAIL_ALLOWLIST value no longer restricts staging (empty or listing other addresses)", async () => {
+test("B-133: a leftover STAGING_MAIL_ALLOWLIST neither opens nor closes staging signup mail", async () => {
   for (const allowlist of ["", " other@example.com, someone@example.com "]) {
-    const { sends, results } = await sendsFor(" StAgInG ", allowlist, [owner]);
+    const denied = await sendsFor(" StAgInG ", allowlist, [owner], probe);
+    assert.deepEqual(denied.results, [false], allowlist);
+    assert.equal(denied.sends, 0, allowlist);
+    const { sends, results } = await sendsFor("production", allowlist, [owner]);
     assert.deepEqual(results, [true], allowlist);
     assert.equal(sends, 1, allowlist);
   }

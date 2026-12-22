@@ -1,3 +1,5 @@
+import { cookieName, LINE_EXTERNAL_COOKIE } from "@/lib/cookie-names";
+import { phoneCookieNames, phoneCsrfPrefix } from "./phone-return";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { lineJoinEnabledOn, type JoinView } from "./invite-join";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
@@ -12,7 +14,7 @@ import { readLineConfig } from "./config";
 import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn, type BrowserProof } from "./login-link";
 import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, privateHeaders } from "./login-routes";
 import { rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
-import { LIFF_ID, parseLiffSelectors, type LiffSelectors } from "./liff-url";
+import { unifiedChannelOn, parseLiffSelectors, type LiffSelectors } from "./liff-url";
 import { resolveLocalLineSecret } from "./secrets";
 import { vendorScopeOn } from "./vendor-scope";
 import { providerUserHash, type SecretResolver } from "./webhook";
@@ -30,10 +32,8 @@ export async function unifiedEntryAdmission(scope?: { orgId: string; persona: Li
     WHERE ($1::uuid IS NULL OR o.id=$1) AND ($2::text IS NULL OR p.persona=$2)
      AND app.b033_unified_enabled(o.id) AND app.b033_portal_enabled(o.id,p.persona)`, [scope?.orgId ?? null, scope?.persona ?? null])).rows;
    if (!scopes.length) return null;
-   const channels = (await c.query<EntryAdmission["channel"]>(`SELECT id,liff_id,login_channel_id,login_channel_secret_ref,line_provider_id
-    FROM line_channels WHERE mode='platform_default' AND is_active AND tenant_config_verified_at IS NOT NULL LIMIT 2`)).rows;
-   if (channels.length !== 1 || !LIFF_ID.test(channels[0].liff_id ?? "")) return null;
-   return { scopes, channel: channels[0] };
+   const channel = await unifiedChannelOn(c);
+   return channel ? { scopes, channel } : null;
   });
  } catch { return null; }
 }
@@ -156,7 +156,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
     try { proof = browserProof(request, true); recovered = true; } catch { /* Fresh proof waits until restored, non-flow POST. */ }
    }
    let externalStaff = false;
-   const externalMarker = cookie(request, "condola_line_external");
+   const externalMarker = cookie(request, LINE_EXTERNAL_COOKIE);
    if (externalMarker && proof && !recovered) {
     const { staffExternalProof } = await import("./switch");
     const token = cookie(request, SESSION_COOKIE) ?? "";
@@ -169,13 +169,14 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    const fallbackPanel = `<a href="/login">${escapeLineHtml(copy.fallback)}</a><p id="line-status" role="status">${escapeLineHtml(copy.unavailable)}</p>`;
    const loadCopy = brandV3TenantHomeCopy(locale);
    const loadFailedPanel = `<p role="status">${escapeLineHtml(loadCopy.readFailed)}</p><a id="line-load-retry" class="line-primary" href="/liff">${escapeLineHtml(loadCopy.retry)}</a>`;
-   const payload = JSON.stringify({ unified: true, externalStaff, fallbackPanel, loadFailedPanel, liffId, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "", ...(recovered ? { recoveredProof: true } : {}), reauthCopy: lineManageReauthCopy() }).replace(/</g, "\\u003c");
+   const joinCsrfPrefix = !deps.legacyPersona && request.headers.get("cookie")?.includes(phoneCsrfPrefix()) ? phoneCsrfPrefix() : undefined;
+   const payload = JSON.stringify({ unified: true, externalStaff, fallbackPanel, loadFailedPanel, liffId, joinCsrfPrefix, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "", ...(recovered ? { recoveredProof: true } : {}), reauthCopy: lineManageReauthCopy() }).replace(/</g, "\\u003c");
    const html = `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escapeLineHtml(makeT(locale)("i_login_title"))}</title></head><body><main class="auth-wrap"><div class="card pad" id="line-panel"><span class="line-entry-skeleton" aria-hidden="true"></span><span class="line-entry-skeleton short" aria-hidden="true"></span></div><noscript><div class="card pad">${fallbackPanel}</div></noscript></main><script type="application/json" id="line-bootstrap">${payload}</script><script src="/line-bootstrap.js" defer></script></body></html>`;
    const response = new NextResponse(html, { headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8",
     // LIFF SDK (Ron 2026-11-28): allow only the LINE paths the pinned SDK loads itself (its extension scripts and
     // LUI bundle) and its translation host. LINE's analytics endpoint (uts) stays blocked on purpose.
     "Content-Security-Policy": "default-src 'none'; script-src 'self' https://static.line-scdn.net/liff/edge/2/ https://static.line-scdn.net/lui/edge/versions/1.13.0/; style-src 'self'; img-src 'self'; connect-src 'self' https://api.line.me https://access.line.me https://liff.line.me https://liffsdk.line-scdn.net; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" } });
-   if (externalMarker) response.cookies.set("condola_line_external", "", { path: "/liff", maxAge: 0, secure: true, httpOnly: true, sameSite: "lax" });
+   if (externalMarker) response.cookies.set(cookieName(LINE_EXTERNAL_COOKIE), "", { path: "/liff", maxAge: 0, secure: true, httpOnly: true, sameSite: "lax" });
    if (proof && !recovered) { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false); }
    return response;
   }),
@@ -184,6 +185,21 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    const b = await body(request);
    if (Object.keys(b).some(key => !["query", "csrf", "idToken", "alias"].includes(key))) rejectLine(400, "invalid_request");
    if (b.alias !== undefined && !["tenant", "owner", "vendor"].includes(b.alias)) rejectLine(400, "invalid_request");
+   // Only this exact callback marker can resume without the SDK. Resolve the real
+   // handle from HttpOnly cookies and require the same browser and verified tenant invite.
+   const slot = /^\?join=([a-f0-9]{24})$/.exec(b.query)?.[1];
+   if (slot && !deps.legacyPersona && b.alias === undefined && b.idToken === undefined) {
+    const proof = browserProof(request, false, slot);
+    csrfCheck(request, proof, b.csrf);
+    const flow = cookie(request, phoneCookieNames(slot).flow);
+    if (!flow) rejectLine(403, "csrf");
+    const result = await resolve({ selectors: { kind: "flow", portal: "tenant", flow }, admission, proof });
+    if (result.kind !== "portal" || result.config.purpose !== "invite" || !result.config.lineJoin
+     || !result.config.verified || result.config.joinExpired || result.config.joinDead) rejectLine(404, "not_found");
+    const config = { ...result.config, flow: "line-" + slot };
+    const panel = lineEntryPanel(config, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW");
+    return NextResponse.json({ kind: "portal", config, panel }, { headers: privateHeaders });
+   }
    const selectors = parseLiffSelectors(b.query ?? "", b.alias as LinePersona | undefined);
    if (selectors.kind === "handoff") rejectLine(400, "invalid_request");
    let proof: BrowserProof, fresh = false, recovered = false;

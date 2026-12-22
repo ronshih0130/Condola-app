@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { phoneHistoryCopy } from "../../../../i18n/lanes/brand-v3-phone-history";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";

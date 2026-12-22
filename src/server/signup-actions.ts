@@ -1,4 +1,5 @@
 "use server";
+import { cookieName } from "@/lib/cookie-names";
 import { brandV3SignupEnabled, signupCohort, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -7,7 +8,7 @@ import { requireCurrentConsent } from "./consent-gate";
 
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { sessionCookie, type RequestMeta } from "./auth";
+import { sessionCookie, startSignInStep, type RequestMeta } from "./auth";
 import { FlowError } from "./errors";
 import { clearStoredEnvChoice, ENV_COOKIE_MAX_AGE, ORG_COOKIE } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
@@ -61,7 +62,7 @@ async function setSession(token: string) {
   const cookie = sessionCookie(token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
 }
 
 function bounce(path: string, error: unknown): never {
@@ -93,6 +94,7 @@ export async function actionStartSignup(formData: FormData) {
     meta: await meta(),
     consent: formData.get("consent") === "on",
   });
+  if ("step" in result) redirect(startSignInStep(await cookies(), result, "/signup/firm"));
   if (!result.ok) {
     redirect(`/signup?error=${result.error}`);
   }
@@ -132,15 +134,18 @@ export async function actionChangeSignupEmail(formData: FormData) {
 
 export async function actionConfirmToken(formData: FormData) {
   const result = await confirmSignupToken(text(formData.get("token")), await meta());
-  if (!result.ok) redirect("/signup/confirm?expired=1");
-  await setSession(result.token);
-  redirect(sessionEntryPath("/signup/firm"));
+  return finishConfirmation(result);
 }
 
 export async function actionConfirmSupabaseHash(formData: FormData) {
   const type = signupVerifyType(text(formData.get("type")));
   if (!type) redirect("/signup/confirm?expired=1");
   const result = await confirmSupabaseTokenHash(text(formData.get("token_hash")), type, await meta());
+  return finishConfirmation(result);
+}
+
+async function finishConfirmation(result: Awaited<ReturnType<typeof confirmSignupToken>>) {
+  if ("step" in result) redirect(startSignInStep(await cookies(), result, "/signup/firm"));
   if (!result.ok) redirect("/signup/confirm?expired=1");
   await setSession(result.token);
   redirect(sessionEntryPath("/signup/firm"));
@@ -149,9 +154,7 @@ export async function actionConfirmSupabaseHash(formData: FormData) {
 export async function actionConfirmSupabase(accessToken: string) {
   try {
     const result = await confirmSupabaseAccessToken(accessToken, await meta());
-    if (!result.ok) redirect("/signup/confirm?expired=1");
-    await setSession(result.token);
-    redirect(sessionEntryPath("/signup/firm"));
+    return await finishConfirmation(result);
   } catch (error) {
     if (isRedirect(error)) throw error;
     // Do not log error. A server-action failure can include the argument.
@@ -189,7 +192,7 @@ export async function actionCreateFirm(formData: FormData) {
     const jar = await cookies();
     const persisted = appCookieOptions({ httpOnly: false, maxAge: ENV_COOKIE_MAX_AGE });
     clearStoredEnvChoice(jar);
-    jar.set(ORG_COOKIE, created.orgId, persisted);
+    jar.set(cookieName(ORG_COOKIE), created.orgId, persisted);
     const params = new URLSearchParams();
     if (created.dupName) params.set("dupFirm", "1");
     if (created.codeIgnored) params.set("code", "list");

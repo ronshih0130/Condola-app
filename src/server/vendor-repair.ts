@@ -357,14 +357,14 @@ async function vendorContact(client: Client, orgId: string, name: string, phone:
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts
-      WHERE org_id = $1 AND is_vendor AND archived_at IS NULL AND display_name = $2
+      WHERE org_id = $1 AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name = $2
       ORDER BY created_at
-      LIMIT 1`,
+      LIMIT 1 FOR NO KEY UPDATE`,
     [orgId, name],
   );
   if (existing) {
     await client.query(
-      `UPDATE contacts SET phone_e164 = $2, vendor_trade = $3, updated_at = now() WHERE id = $1 AND org_id = $4`,
+      `UPDATE contacts SET phone_e164 = $2, vendor_trade = $3, updated_at = now() WHERE id = $1 AND org_id = $4 AND NOT is_tenant AND NOT is_owner`,
       [existing.id, phone, trade, orgId],
     );
     return existing.id;

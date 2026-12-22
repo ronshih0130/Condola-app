@@ -2,7 +2,8 @@ import { Mgt175List } from "../lists/list";
 import type { ListData } from "../../../../server/mgt175-lists";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import type { PropertyListInput, PropertyListResult, PropertyListRow3 } from "../../../../server/b3-properties-list";
@@ -89,14 +90,14 @@ export function PropertiesListView({ data, locale, params, actions }: {
       <table className="v3-ops-table"><thead><tr>
         <th scope="col">{t("s_e03a6ec")}</th><th scope="col">{c.status}</th><th scope="col"><span className="sr-only">{l.view}</span></th>
       </tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id} data-testid="property-row">
-          <td><Link className="v3-ops-row-link" href={`/m/properties/${row.id}`}>
+        <LinkedRows>{rows.map(row => <tr key={row.id} data-testid="property-row">
+          <td><span className="v3-ops-row-link">
             <strong>{displaySampleName(row.name)}</strong>
-            <span>{[row.address, fill(l.rowOccupancy, { occupied: row.occupied, rooms: row.rooms })].filter(Boolean).join("・")}</span></Link></td>
+            <span>{[row.address, fill(l.rowOccupancy, { occupied: row.occupied, rooms: row.rooms })].filter(Boolean).join("・")}</span></span></td>
           <td data-label={c.status}><span className="v3-ops-badges">
             {propertyStatusLabels(row, locale).map((label, index) => <ManagerStatusTag status={propertyStatusLabels(row, "zh-TW")[index]} key={label}>{label}</ManagerStatusTag>)}</span></td>
-          <td><Link className="btn v3-ops-action" href={`/m/properties/${row.id}`}>{l.view}</Link></td>
-        </tr>)}</tbody>
+          <td><Link data-row-link="" aria-label={`${l.view} ${displaySampleName(row.name)}`} className="btn v3-ops-action" href={`/m/properties/${row.id}`}>{l.view}</Link></td>
+        </tr>)}</LinkedRows>
       </table>}
     </div>
     {rows.length > 0 && (page > 1 || data.hasNext) && <nav className="v3-ops-pager" aria-label={t("s_e03a6ec")}>

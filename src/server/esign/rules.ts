@@ -111,6 +111,8 @@ export type Version = {
   signingPair?: SigningPair;
   /** B001-S3a: exclusive end-of-date expiry (MGT-158-AC22); server-derived ISO instant, mirrored in esign_versions.sign_by. */
   signBy?: string;
+  /** MGT-188-AC3: fingerprint of the lease terms the file was sent for (lease-terms.ts). Older versions have none. */
+  leaseTerms?: string;
   pendingSigners?: PendingSigner[];
   /** B001-S3a: the send notice, copied to a signer bound after the send. */
   sentNotice?: { sentAt: string; presumedConsentDeadline: string; termsVersion: string };

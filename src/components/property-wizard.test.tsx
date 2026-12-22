@@ -84,7 +84,7 @@ test("MGT-112: add-property entry shows the existing working text when its Link 
     const { PropertiesListView } = compile("./v3/m/properties/list.tsx", {
       "../../../property-entry-status": {
         get PropertyEntryStatus() {
-          return compile("./property-entry-status.tsx", { "next/link": { useLinkStatus: () => ({ pending }) } }).PropertyEntryStatus;
+          return compile("./property-entry-status.tsx", { "@/components/link": { useLinkStatus: () => ({ pending }) } }).PropertyEntryStatus;
         },
       },
     }) as { PropertiesListView: typeof import("./v3/m/properties/list").PropertiesListView };

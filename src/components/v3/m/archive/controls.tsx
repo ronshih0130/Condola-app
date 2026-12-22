@@ -1,6 +1,6 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
-import Link from 'next/link';
+import Link from '@/components/link';
 import {archiveCopy} from '../../../../i18n/record-archive';
 import {archiveV3Copy} from '../../../../i18n/lanes/brand-v3-archive';
 import type {ArchiveReady,ArchiveRef,ArchiveView,RenderedArchiveScope} from '../../../../lib/record-archive';

@@ -1,5 +1,6 @@
 /** MGT-172 AC1-AC5, AC7-AC10, AC12. Disposable DB only; provider is a local capture.
  * Claude runs this suite and the DB mutation proofs. No live transport is used. */
+import { allowTestMail, newTestMailbox } from "../../tests/mail-env";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -49,7 +50,7 @@ async function target(room=false,org=ORG_ID) {
 }
 async function contact(email=true) {
   return (await query<{id:string;email:string|null}>(`INSERT INTO contacts(org_id,is_tenant,display_name,email,phone_e164,locale)
-    VALUES($1,true,'MGT172',$2,'+886912000001','zh-TW') RETURNING id,email::text`,[ORG_ID,email?`${randomUUID()}@example.invalid`:null])).rows[0];
+    VALUES($1,true,'MGT172',$2,'+886912000001','zh-TW') RETURNING id,email::text`,[ORG_ID,email?newTestMailbox():null])).rows[0];
 }
 async function issue(targetId:string,contactId:string) {
   const issued=await issuePortalInvite(staff,{kind:"tenant",contactId,pageId:targetId,targetId},origin);
@@ -150,6 +151,7 @@ const sqlstate = (code:string) => (e:unknown)=>!!e && typeof e==="object" && "co
 // Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
 test("MGT-172 room invite, accept, create-signing and delivery receipts",async t=>{
   const cleanup=await setup();
+  allowTestMail(t);
   const prior={...process.env};
   const oldFlag=(await query("SELECT value FROM platform_settings WHERE key='room_invite_v1'")).rows[0].value;
   const oldArchiveFlag=(await query("SELECT value FROM platform_settings WHERE key='record_archive'")).rows[0];
@@ -230,7 +232,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const space=await target(), form=await wizardForm(space.id,"new");
       form.set("tenantName","Synthetic tenant");
       form.set("tenantPhone","+886912000001");
-      form.set("tenantEmail",randomUUID()+"@example.invalid");
+      form.set("tenantEmail",newTestMailbox());
       form.set("foreign","wizard:tenant");
       const before=attempts;
       const made=await createLeaseFromForm(staff,form);
@@ -881,7 +883,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const old=(await query("SELECT value FROM platform_settings WHERE key='plt59_line_join'")).rows[0].value;
       const oldOrg=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
       try {
-        await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2027-01-01T07:59:59Z"}]);
+        await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2099-12-31T00:00:00Z"}]);
         await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true,"esign":false}'::jsonb WHERE id=$1`,[ORG_ID]);
         const i=await issue(space.id,c.id),join=await line({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"});
         assert.equal(await join.callback(await join.start()),200);
@@ -910,7 +912,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const space=await target(),c=await contact(),i=await issue(space.id,c.id);
       assert.equal((await web({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"})).ok,true);
       const owner=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_owner,display_name,email,locale)
-        VALUES($1,true,'Synthetic owner',$2,'zh-TW') RETURNING id`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0];
+        VALUES($1,true,'Synthetic owner',$2,'zh-TW') RETURNING id`,[ORG_ID,newTestMailbox()])).rows[0];
       await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id) VALUES($1,$2,$3)",[ORG_ID,space.property,owner.id]);
       const before=attempts;
       reject=true;
@@ -943,9 +945,9 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
     await t.test("MGT-172 shared unjoined owner: preserve the existing signing refusal and later ordinary send",async t=>{
       const a=await target(),b=await target(),tenant1=await contact(),tenant2=await contact();
       const owner=(await query<{id:string;email:string}>(`INSERT INTO contacts(org_id,is_owner,display_name,email,locale)
-        VALUES($1,true,'Synthetic owner',$2,'zh-TW') RETURNING id,email::text`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0];
+        VALUES($1,true,'Synthetic owner',$2,'zh-TW') RETURNING id,email::text`,[ORG_ID,newTestMailbox()])).rows[0];
       const originalOwner=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_owner,display_name,email,locale)
-        VALUES($1,true,'Synthetic original owner',$2,'zh-TW') RETURNING id`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0];
+        VALUES($1,true,'Synthetic original owner',$2,'zh-TW') RETURNING id`,[ORG_ID,newTestMailbox()])).rows[0];
       await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id) VALUES($1,$2,$3),($1,$4,$5)",
         [ORG_ID,a.property,owner.id,b.property,originalOwner.id]);
       const firstBefore=recipients.length;

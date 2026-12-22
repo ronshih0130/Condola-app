@@ -97,8 +97,8 @@ test("OFF parity: /m/leases legacy branch is byte-identical once the v3 gate is 
   const stripped = stripImports(current, ['import { Suspense } from "react";', 'import { brandV3EnabledForOrg } from "@/server/brand-v3";',
     'import { LeasesV3Page } from "@/components/v3/m/leases/page";', 'import { LeasesLoading } from "@/components/v3/m/leases/leases";'])
     .replace(/  if \(await brandV3EnabledForOrg\(session\.orgId\)\) \{\n[\s\S]*?\n  \}\n/, "");
-  // origin/main 578cdfd, frozen independently of HEAD.
-  assert.equal(createHash("sha256").update(stripped).digest("hex"), "cd1d7e9a0c96e1d7aa6e9bc42496486b6414587774888350293ac0b824602006");
+  // Frozen legacy page with LinkedRows (docs/DESIGN_SYSTEM.md).
+  assert.equal(createHash("sha256").update(stripped).digest("hex"), "9255fe40d51a1803a9eda48497874c2a5c8cca8078fbe16092b3a6bad87de433");
 });
 test("/m/leases/[id] OFF parity after approved paper and invite UI deltas: byte-identical to origin/main", () => {
   // Spec-Change: copy audit Ruling 3, Z2, Z9
@@ -112,7 +112,7 @@ test("/m/leases/[id] OFF parity after approved paper and invite UI deltas: byte-
   // Spec-Change: Round 33 / MGT-110-AC1 (Ron 2026-11-26/28).
   // B-071 S2 (MGT-130, design r2 §6): minus exactly the lane-selected 續約 entry edits (withoutB071HostEdits).
   const reviewed = withoutB005S2aLeasePageEdits(withoutB124LeasePageEdits(withoutPaperLeaseUi(withoutEsignLeaseUi(withoutB011R3moEntryEdits(withoutB011DepositEntryEdits(withoutB071HostEdits("src/app/m/leases/[id]/page.tsx", current)))))));
-  assert.equal(createHash("sha256").update(reviewed).digest("hex"), "7e563b7c2dfc90f9e7d6c7b0e59e433aa25419c4252dae906249dbc86f7718ee");
+  assert.equal(createHash("sha256").update(reviewed).digest("hex"), "ff56e26d9462ef2142c5fb7e048d8c9995a6b3ba54055a402c882dcf1a1a6766");
   assert.doesNotMatch(reviewed, /brand-v3|brandV3|components\/v3/);
   assert.equal(existsSync("src/components/v3/m/leases/lease.tsx"), false);
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useActionState, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { usePathname, useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
@@ -101,7 +101,9 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     void link.catch(() => undefined);
     const copyPromise = clipboard ? startPortalCopy(link, navigator.clipboard ?? {}) : null;
     try {
-      const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate, ...(onTenant ? {targetId:current.targetId} : {}) });
+      const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate,
+        ...(!clipboard && data.state === "pending" ? { qrInviteId: data.inviteId } : {}),
+        ...(onTenant ? {targetId:current.targetId} : {}) });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
       if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
       if (result.activated) { setIssuedHere(false); rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }

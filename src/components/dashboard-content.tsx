@@ -1,5 +1,6 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { dictionary, makeT } from "@/i18n";
 import { OnboardingProgress } from "./onboarding-progress";
 import { EmptyState } from "./empty-state";
@@ -117,7 +118,7 @@ export function DashboardContent({ session, data, setup, cta, query, v2, notific
                   <th>{t("i_balance")}</th>
                 </tr>
               </thead>
-              <tbody>
+              <LinkedRows>
                 {data.owing.map((row) => (
                   <tr key={row.lease_id} className="click">
                     <Cell>
@@ -129,7 +130,7 @@ export function DashboardContent({ session, data, setup, cta, query, v2, notific
                     <Cell label={t("i_balance")}>{money(row.balance, row.currency)}</Cell>
                   </tr>
                 ))}
-              </tbody>
+              </LinkedRows>
             </RfTable>
           )}
         </div>
@@ -149,7 +150,7 @@ export function DashboardContent({ session, data, setup, cta, query, v2, notific
                 <th>{t("i_end_date")}</th>
               </tr>
             </thead>
-            <tbody>
+            <LinkedRows>
               {data.expiring.map((row) => (
                 <tr key={row.lease_id} className="click">
                   <Cell>
@@ -161,7 +162,7 @@ export function DashboardContent({ session, data, setup, cta, query, v2, notific
                   <Cell label={t("i_end_date")}>{formatDate(row.end_date, session.locale, session.calendar, dict)}</Cell>
                 </tr>
               ))}
-            </tbody>
+            </LinkedRows>
           </RfTable>
         )}
       </div>

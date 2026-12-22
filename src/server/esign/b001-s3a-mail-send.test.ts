@@ -45,6 +45,7 @@ test('phase 2 awaits every notice before commit, suppresses sender, and rolls ba
         if (sql.includes(' AS sign_by')) return { rows: [{ sign_by: new Date('2026-12-24T16:00:00Z') }] };
         if (sql === 'SELECT name FROM organizations WHERE id=$1') return { rows: [{ name: '安居物業' }] };
         if (sql.includes('AS case_id')) return { rows: [] };
+        if (sql.includes(' AS terms FROM leases')) return { rows: [{ terms: 'a'.repeat(64) }] };
         if (sql.includes('b001s3_bell_signer')) { writes++; return { rows: [] }; }
         if (sql.includes('o.name AS company')) return { rows: [{ company: '安居物業', property: '測試物件', deadline: '2026-12-24' }] };
         throw new Error('Unexpected fixture query: ' + sql);

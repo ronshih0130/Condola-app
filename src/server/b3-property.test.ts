@@ -81,7 +81,7 @@ test("OFF route bytes/reads preserved; required Next PageProps and registry/test
   const source=readFileSync("src/app/m/properties/[id]/page.tsx","utf8");
   const stripped=source.replace(/^import \{ Suspense \}[^\n]*\nimport \{ brandV3EnabledForOrg \}[^\n]*\nimport \{ PropertyV3Page \}[^\n]*\nimport \{ PropertyLoading \}[^\n]*\n/,"")
     .replace(/  if \(await brandV3EnabledForOrg\(session.orgId\)\) \{\n[\s\S]*?\n  \}\n/,"");
-  assert.equal(createHash("sha256").update(stripped).digest("hex"),"2e82d9f9ccf5332064f3e4345d840eadaf7f757f663b67cf3234ebb640927e65");
+  assert.equal(createHash("sha256").update(stripped).digest("hex"),"b95446021147b5bcd88a3e2434d0a63411b7379abf71fcc03da200901ad45763");
   assert.match(source,/params: Promise</);assert.match(source,/searchParams: Promise</);assert.doesNotMatch(source,/searchParams\??[^\n]*=\s*\{/);
   assert.ok(source.indexOf("if (await brandV3EnabledForOrg")<source.indexOf("const detail = await propertyDetail"));
   assert.equal(JSON.parse(readFileSync("src/server/b017-entry-permissions.json","utf8"))["src/server/b3-property.ts#brandProperty"],"props.view");

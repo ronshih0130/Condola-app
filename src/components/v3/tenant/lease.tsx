@@ -1,5 +1,5 @@
 import React, { type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, type Locale } from "../../../i18n";
 import { brandV3TenantLeaseRepairCopy } from "../../../i18n/lanes/brand-v3-tenant-lease-repair";
 import { formatDate, moneyLabel } from "../../../server/format";

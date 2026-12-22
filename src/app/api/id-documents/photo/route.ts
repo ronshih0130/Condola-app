@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { canReviewId } from "@/server/id-docs";
 import { ConsentRequiredError, consentRequiredResponse, requireCurrentConsent } from "@/server/consent-gate";
@@ -53,7 +54,7 @@ export async function GET(request: Request) {
   // the original is never the response. Viewer and Taiwan time stay on screen.
   if (!token) return new NextResponse(null, { status: 404 });
   const jar = await cookies();
-  const sessionCookie = jar.get(SESSION_COOKIE)?.value;
+  const sessionCookie = jar.get(cookieName(SESSION_COOKIE))?.value;
   if (!sessionCookie) return new NextResponse(null, { status: 404 });
   const parsed = readPhotoToken(token);
   if (!parsed) return new NextResponse(null, { status: 404 });

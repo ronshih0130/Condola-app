@@ -2,7 +2,7 @@
 import type { LineSwitchView } from "../../../server/line/switch";
 
 import React, { type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { usePathname } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { brandV3Copy, brandV3NavigationCopy, brandV3ShellCopy } from "../../../i18n/lanes/brand-v3";
@@ -56,6 +56,7 @@ export function TenantShellV3({ children, initialLineSwitch, lineSwitchEnabled, 
       menuContext={view.company ? brandV3ShellCopy(locale).menuContext.replace("{role}", party).replace("{company}", view.company) : party}
       menuExtra={view.canSwitchToOwner ? <Link className="shell-account" role="menuitem" data-testid="switch-role" href="/o/statements">{t("i_switch_role_owner")}</Link> : null}
       notification={view.notification ?? undefined}>
+      {path === "/t/lease" && view.cancelledSigning && <p role="status">{view.cancelledSigning}</p>}
       {children}
     </ShellV3>
   </>;

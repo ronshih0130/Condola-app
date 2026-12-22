@@ -48,7 +48,7 @@ test('MGT-159 AC1: legacy local confirmation audits once, never on replay',async
     './db':{withClient:async(fn:(c:unknown)=>unknown)=>fn(client)},
     './signup-admission':{lockSignupUser:async()=>{}},
     './funnel':{recordFunnel:async()=>{}}, './audit':{writeAudit:async(...args:unknown[])=>audits.push(args)},
-    './auth':{createSession:async()=> 'session'},
+    './auth':{signInChallenge:async()=>null,createSession:async()=> 'session'},
   });
   assert.equal((await confirmSignupToken('token',{})).ok,true);
   assert.deepEqual(audits,[[null,'u','email_confirmed',{email:'u@example.test'},client]]);
@@ -138,6 +138,7 @@ test('MGT-161 AC1 / Reads fix: waiting resolves access before admission, confirm
   for(const kind of ['staff','tenant','owner',null]) {
     let reads=0;
     const page=compile('src/app/signup/waiting/page.tsx',{
+      '@/lib/cookie-names':await import('../lib/cookie-names'),
       'next/navigation':{redirect:(to:string)=>{throw Error(to);},notFound:()=>{throw Error('404');}},
       'next/headers':{cookies:async()=>({get:()=>undefined})},
       '@/server/signup':{readSignupIdentity:async()=>({user_id:'u',confirmed:new Date()})},

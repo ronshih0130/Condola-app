@@ -33,8 +33,11 @@ async function login(send, email, password) {
   fields.set("password", password);
   fields.set("next", "");
   const { headers } = await send("/login", { method: "POST", body: fields }, 303);
-  const cookie = headers.getSetCookie().find(line => line.startsWith("condola_session="))?.split(";")[0];
-  if (!cookie || cookie === "condola_session=") throw new BenchError("Login failed. Check the synthetic accounts and MFA.");
+  // Also support a staging deployment from before the cookie namespace change.
+  const lines = headers.getSetCookie();
+  const cookie = (lines.find(line => line.startsWith("staging_condola_session=")) ??
+    lines.find(line => line.startsWith("condola_session=")))?.split(";")[0];
+  if (!cookie || !cookie.slice(cookie.indexOf("=") + 1)) throw new BenchError("Login failed. Check the synthetic accounts and MFA.");
   return cookie;
 }
 

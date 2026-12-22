@@ -1,6 +1,7 @@
+import { cookieName, RESET_FLASH_COOKIE } from "@/lib/cookie-names";
 import { appCookieOptions } from "./public-origin";
 
-export const RESET_FLASH_COOKIE = "condola_reset_flash";
+export { RESET_FLASH_COOKIE };
 
 /** Long enough to render the confirmation, then the page clears it. */
 const MAX_AGE_SECONDS = 60;
@@ -10,16 +11,16 @@ export function forgotSentLocation() {
   return "/forgot";
 }
 
-/** The confirmation does not include the address, so the cookie is only a flag. */
-export function resetFlashCookie() {
+/** The confirmation does not include the address, so the cookie is only a flag. `withheld`: a test environment sent nothing. */
+export function resetFlashCookie(withheld = false) {
   return {
-    name: RESET_FLASH_COOKIE,
-    value: "1",
+    name: cookieName(RESET_FLASH_COOKIE),
+    value: withheld ? "withheld" : "1",
     options: appCookieOptions({ path: "/forgot", maxAge: MAX_AGE_SECONDS }),
   };
 }
 
-/** Any non-empty value shows the same sentence. The cookie is cleared immediately after. */
+/** Any other non-empty value shows the same sentence. The cookie is cleared immediately after. */
 export function resetFlashDisplay(value: string | undefined) {
-  return { sent: (value ?? "").trim().length > 0, clearCookie: true as const };
+  return { sent: (value ?? "").trim().length > 0, withheld: value === "withheld", clearCookie: true as const };
 }

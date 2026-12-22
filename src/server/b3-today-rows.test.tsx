@@ -44,11 +44,11 @@ const NOW = new Date("2026-11-16T02:00:00Z");
 const session: Session = { kind: "staff", role: "manager", orgId: "org", liveOrgId: "org", userId: "user", sessionId: "session", name: "王怡君", email: "fixture@example.invalid", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null };
 const off = { state: "off" } as const;
 const avatar = compile(source("src/components/v3/role-avatar.tsx"), { "../../i18n/lanes/brand-v3": copy });
-const emptyState = compile(source("src/components/empty-state.tsx"), { "next/link": link, "@/i18n": i18n, "./empty-illustration": { EmptyIllustration: () => null } });
+const emptyState = compile(source("src/components/empty-state.tsx"), { "@/components/link": link, "@/i18n": i18n, "./empty-illustration": { EmptyIllustration: () => null } });
 const onboarding = compile(source("src/components/onboarding-progress.tsx"), { "@/i18n": i18n, "./empty-state": emptyState });
 const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
-  "next/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
+  "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": compile(source("src/components/v3/m/today/clear-drawing.tsx"), {}),
@@ -106,7 +106,7 @@ test("T-ROWS-2: the link follows Next pending, blocks repeat activation and rese
   let pending = false, busy = false;
   let activate!: React.MouseEventHandler<HTMLAnchorElement>;
   const { TodayRowLink } = compile(source("src/components/v3/m/today/row-link.tsx"), {
-    "next/link": { __esModule: true, useLinkStatus: () => ({ pending }),
+    "@/components/link": { __esModule: true, useLinkStatus: () => ({ pending }),
       default: ({ onClick, ...props }: React.ComponentProps<"a">) => { activate = onClick!; return <a {...props} />; } },
     react: { ...React, useState: () => [busy, (value: boolean) => { busy = value; }], useLayoutEffect: (effect: () => void) => effect() },
   }) as { TodayRowLink: React.ComponentType<{ href: string; children: React.ReactNode }> };

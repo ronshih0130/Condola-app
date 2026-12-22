@@ -24,6 +24,8 @@ function compile(source: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
     if (name === "./global-search") return { useGlobalSearch: () => undefined };
@@ -58,7 +60,7 @@ test("PLT-46-AC1 / MGT-47-AC1: SH-SANDBOX root OFF is byte-identical to 529b4fa,
     let on = false;
     const actor = { ...session, locale, kind, environment };
     const mocks = {
-      "next/headers": { headers: async () => ({ get: () => path }) }, "next/link": link,
+      "next/headers": { headers: async () => ({ get: () => path }) }, "@/components/link": link,
       "@/i18n": i18n,
       "@/components/auth-hash": { AuthHashForward: stub }, "@/components/chunk-reload": { ChunkReloadListener: stub },
       "@/components/chrome": { BrandLink: stub, LocaleLinks: stub, ResetButton: stub, SignOutButton: stub },
@@ -190,7 +192,7 @@ test("SH-ORG / PLT-44-AC13: layout uses existing env eligibility, including miss
 // browser tests below cover actual click, focus, keyboard, and dismiss behaviour.
 function chromeMocks(locale: i18n.Locale, path: string) {
   return {
-    "next/link": link, "next/navigation": { usePathname: () => path },
+    "@/components/link": link, "next/navigation": { usePathname: () => path },
     "@/server/perms": {}, "@/line-copy": {}, "./brand": {},
     "./locale": { useT: () => i18n.makeT(locale), useLocale: () => locale },
   };
@@ -199,7 +201,7 @@ function renderShell({ path = "/m", open = null, baseline = false, ...overrides 
   const locale = (overrides.locale || "zh-TW") as i18n.Locale;
   const chrome = compile(source("src/components/chrome.tsx"), chromeMocks(locale, path));
   const mocks = {
-    "next/link": link, "next/navigation": { usePathname: () => path }, "../../../i18n": i18n,
+    "@/components/link": link, "next/navigation": { usePathname: () => path }, "../../../i18n": i18n,
     "../../../i18n/lanes/brand-v3": copy, "../../../server/nav-v3": nav,
     "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
     ...(open ? { react: { ...React, useState: () => [{ kind: open, top: 64, left: 8 }, () => {}] } } : {}),
@@ -254,6 +256,22 @@ test("SH-ME: open avatar menu uses approved bilingual strings, current language,
     assert.equal(menu.includes('data-testid="reset-demo"'), role === "admin" && showReset);
     if (role === "admin" && showReset) assert.ok(menu.indexOf('data-testid="reset-demo"') > menu.indexOf('data-testid="sign-out"'));
   }
+});
+
+test("SH-ORG / PLT-44: desktop manager context retains its full title with or without the switch", () => {
+  for (const canSwitchCompany of [true, false]) {
+    const [phone, sidebar] = renderShell({ canSwitchCompany, firm: "示範住宅管理", name: "測試帳號" }).split('<aside class="sidebar">');
+    assert.doesNotMatch(phone, /shell-org-label/);
+    assert.match(sidebar, /<span class="shell-org-label" title="示範住宅管理｜測試帳號（管理員）">示範住宅管理｜測試帳號（管理員）<\/span>/);
+    assert.equal(sidebar.includes("▾"), canSwitchCompany);
+  }
+  const styles: Record<string, string> = {};
+  postcss.parse(source("public/brand/v3/shell.css")).walkRules('html[data-brand="v2"][data-brand-v3] .v3-shell .side-head .shell-org-label', rule => {
+    rule.walkDecls(d => { styles[d.prop] = d.value; });
+  });
+  assert.equal(styles["white-space"], "nowrap");
+  assert.equal(styles.overflow, "hidden");
+  assert.equal(styles["text-overflow"], "ellipsis");
 });
 
 test("SH-ORG / PLT-44-AC12/AC13: context is plain without switching; current checkmark, divider and sample company last", () => {
@@ -331,7 +349,7 @@ test("SH-ME/SH-TRIAL: shared controls and TrialBanner retain byte-identical defa
 test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom roles, and is absent when OFF", async () => {
   let on = false; let actor: Session = session; const calls: string[] = [];
   const mocks = {
-    "next/navigation": { notFound: () => { throw new Error("404"); } }, "next/link": link,
+    "next/navigation": { notFound: () => { throw new Error("404"); } }, "@/components/link": link,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
@@ -455,12 +473,17 @@ test("PLT-44-AC1 / MGT-54: on phones the fixed empty-state primary sits above th
 });
 
 
-test("PLT-44 / SH-PHONE/SH-DESK/SH-ME: shared owner extraction preserves manager HTML byte-for-byte except the mounted-shell marker", () => {
+// Spec-Change: Design 12/21 (b). Require the full desktop label and title in the historical v3 shell.
+function withSidebarTitle(baseline: string) {
+  return baseline.replace(/(<aside class="sidebar">[^]*?data-testid="org-switch"[^>]*>)([^<]+)/,
+    '$1<span class="shell-org-label" title="$2">$2</span>');
+}
+test("PLT-44 / SH-PHONE/SH-DESK/SH-ME: preserve manager HTML except the mounted-shell marker and titled sidebar label", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const open of [null, "avatar", "org"] as const) for (const path of ["/m", "/m/payments"]) for (const sandbox of [false, true]) {
     const props = { locale, open, path, sandbox, name: open === "avatar" ? "" : "陳小明" };
     const html = renderShell(props);
     assert.equal((html.match(/ data-v3-shell=""/g) ?? []).length, 1);
-    assert.equal(html.replace(' data-v3-shell=""', ''), renderShell({ ...props, baseline: true }));
+    assert.equal(html.replace(' data-v3-shell=""', ''), withSidebarTitle(renderShell({ ...props, baseline: true })));
   }
 });
 
@@ -470,7 +493,7 @@ test("SH-ME: both locales use the surname initial; all other manager bytes stay 
     const props = { locale, name };
     const html = renderShell(props);
     assert.equal((html.match(new RegExp(`party-name" aria-hidden="true">${initial}</span>`, "gu")) ?? []).length, 2);
-    const before = renderShell({ ...props, baseline: true });
+    const before = withSidebarTitle(renderShell({ ...props, baseline: true }));
     // The historical manager only truncated English names. Normalize that exact glyph delta.
     const oldInitial = locale === "en" ? Array.from(name.trim())[0].toUpperCase() : initial;
     assert.equal(html.replace(' data-v3-shell=""', ''), before.replaceAll(`party-name" aria-hidden="true">${oldInitial}</span>`, `party-name" aria-hidden="true">${initial}</span>`));

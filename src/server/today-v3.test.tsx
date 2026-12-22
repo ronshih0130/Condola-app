@@ -63,14 +63,14 @@ const turns: TodayTurns = { payments, rentals, overdue, roomUnits: { "room-vacan
 const emptyTurns: TodayTurns = { payments: noPayments, rentals: noRentals, overdue: noOverdue, roomUnits: {} };
 const monthly: TodayMonthly = { rows: [{ currency: "TWD", due: "112000000", received: "103000000" }], month: 11, defaultCurrency: "TWD" };
 
-const emptyState = compile(source("src/components/empty-state.tsx"), { "next/link": link, "@/i18n": i18n, "./empty-illustration": { EmptyIllustration: () => null } });
+const emptyState = compile(source("src/components/empty-state.tsx"), { "@/components/link": link, "@/i18n": i18n, "./empty-illustration": { EmptyIllustration: () => null } });
 const onboarding = compile(source("src/components/onboarding-progress.tsx"), { "@/i18n": i18n, "./empty-state": emptyState });
 const avatar = compile(source("src/components/v3/role-avatar.tsx"), { "../../i18n/lanes/brand-v3": copy });
 const drawing = compile(source("src/components/v3/m/today/clear-drawing.tsx"), {});
 const notice = compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n });
 const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
-  "next/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
+  "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": drawing, "./signup-notice": notice,
@@ -305,7 +305,9 @@ test("signup notices retain existing copy and consume only their two result para
 
 const baseline = (file: string) => execFileSync("git", ["show", `db64f31:${file}`], { encoding: "utf8" });
 test("flag OFF /m is byte-identical to the exact branch base, including reads and guards", async () => {
-  assert.equal(source("src/components/dashboard-content.tsx"), baseline("src/components/dashboard-content.tsx"));
+  assert.equal(source("src/components/dashboard-content.tsx"), baseline("src/components/dashboard-content.tsx")
+    .replace('import Link from "next/link";', 'import Link from "@/components/link";\nimport { LinkedRows } from "@/components/row-links";')
+    .replaceAll("<tbody>", "<LinkedRows>").replaceAll("</tbody>", "</LinkedRows>"));
   for (const query of [{}, { dupFirm: "1" }, { code: "list" }]) {
     const calls: string[] = [];
     const marker = ({ children, ...props }: Record<string, unknown> & { children?: React.ReactNode }) => <div data-props={JSON.stringify(props)}>{children}</div>;

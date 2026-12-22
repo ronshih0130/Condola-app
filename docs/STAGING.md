@@ -4,6 +4,12 @@ Staging is a Cloudflare Worker built with `@opennextjs/cloudflare` and a Supabas
 
 Nothing in this repository contains a database URL, a Supabase key, or a Cloudflare token. The names below are the only thing that is committed.
 
+## Session cookies (PLT-02, PLT-34)
+
+Only when `CONDOLA_ENV` is exactly `staging`, prefix identity, scope and LINE cookie names with `staging_` at request time. Ignore production cookies in either header order. Sign-in and sign-out can expire only staging names, host-only or on `staging.condola.app`. Other environments keep their existing names and attributes.
+
+After rollout, staging users must sign in again once. Reload any invitation or LINE page that was already open, and start an unfinished LINE sign-in again. Old staging cookies are ignored. Production sessions continue unchanged.
+
 ## What CI deploys
 
 `.depot/workflows/ci.yml` job `deploy-staging`:
@@ -60,6 +66,7 @@ Plain vars (not secrets):
 | `DEMO_MODE` | `false` |
 | `LINE_LOGIN_ENABLED` | `false` |
 | `MAIL_PROVIDER` | `cloudflare` |
+| `PAPER_CONTRACT_V3_ENABLED` | `true` (each company also needs `paper_contract_v3`) |
 
 `CONDOLA_ENV=staging` is a locked environment: demo mode and the demo LINE sign-in stay off, and the process refuses to start if either flag is `true`. The same lock applies to `production` and the older name `staging-real`.
 
@@ -84,7 +91,13 @@ Each ID key is 64 hex characters, or standard base64 that decodes to 32 bytes (4
 
 Optional Worker secrets. Deploy does not require them.
 
-- `BREVO_API_KEY` — used only when `MAIL_PROVIDER` is `brevo`. That is the fallback if Cloudflare Email Sending blocks reminders. The Worker posts to Brevo's SMTP API (`https://api.brevo.com/v3/smtp/email`) as `租多啦 Condola <no-reply@condola.app>`, the same sender Supabase already uses on `smtp-relay.brevo.com`. A missing key logs and skips the send.
+- `MAIL_ALLOWED_UNTIL` — ISO date-time with a UTC offset, in the future and at most 31 days ahead.
+- `MAIL_ALLOWED_RECIPIENTS` — comma-separated full ASCII addresses. Case and surrounding spaces are ignored. Plus tags must match exactly. Domains, wildcards and empty entries invalidate the list.
+- `MAIL_DAILY_LIMIT` — integer from 1 through 200 across the environment per Asia/Taipei calendar day. Reservations count even if delivery fails.
+
+Only the explicit production marker in `CONDOLA_ENV` exempts a Worker from these settings. Outside production, only signing notices (including the one that invites a signer who has not joined yet), signing codes, joining codes, sign-up confirmations and password resets are eligible. A send to several signers reserves every address and every slot before the first Email. For an unlisted address, sign-up creates no account, and the sign-up and reset pages say that nothing was sent, whether or not an account exists. Missing or unknown environments, missing or invalid settings and counter failures block delivery. Refusals count as unsent and do not trigger automatic retries.
+
+- `BREVO_API_KEY` — used only when `MAIL_PROVIDER` is `brevo`. The Worker uses the same authenticated sender as Supabase. A missing key logs and skips the send.
 - `RESEND_API_KEY` — used only when `MAIL_PROVIDER` is `resend`. The default provider is Cloudflare Email Sending (`MAIL_PROVIDER=cloudflare`), which needs no API token. The sender is `"租多啦 Condola" <noreply@send.condola.app>`. The staging and production envs bind `send_email` as `EMAIL`.
 
 Do not set `NEXT_PUBLIC_SUPABASE_URL` or `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Those would be inlined into the client bundle. The server reads the secret names above.

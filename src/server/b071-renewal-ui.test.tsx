@@ -25,6 +25,7 @@ function compile(source: string, mocks: Record<string, unknown>, dir = 'src') {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function('require', 'exports', code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (['react', 'react/jsx-runtime'].includes(name)) return requireHere(name);
     if (name.startsWith('@/')) return requireHere(path.resolve('src', name.slice(2)));
@@ -40,7 +41,7 @@ const notFound = (calls: string[]) => () => { calls.push('404'); throw Error('NE
 type Lane = 'off' | 'legacy' | 'v3';
 function hostMocks(lane: Lane, calls: string[], withLane: boolean) {
   return {
-    'next/link': { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
+    '@/components/link': { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
     'next/navigation': { notFound: notFound(calls) },
     '@/components/renewal-comparison': { RenewalComparison: (p: { leaseId: string; fingerprint: string }) => <div data-legacy={p.leaseId} data-fp={p.fingerprint} /> },
     '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); } },
@@ -123,7 +124,7 @@ test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout,
   for (const file of Object.keys(B071_HOST_EDITS)) {
     // Spec-Change: copy audit Ruling 3, Z2, Z9
     const current = withoutCopyC2Edits(file, withoutMgt172HostEdits(file,read(file)));
-    assert.equal(withoutB071HostEdits(file, current), base(file), file);
+    assert.equal(withoutB071HostEdits(file, current), base(file).replace('import Link from "next/link";', 'import Link from "@/components/link";'), file);
     for (const [, added] of B071_HOST_EDITS[file]) {
       assert.throws(() => withoutB071HostEdits(file, current.replace(added, '')), /exactly once/);
       assert.throws(() => withoutB071HostEdits(file, current + added), /exactly once/);
@@ -142,7 +143,7 @@ test('MGT-130-AC1/AC9 entry: off none; legacy = existing component; v3 only when
   const run = async (lane: Lane, role: string, mutable: boolean | 'throw', kind = 'staff') => {
     const calls: string[] = [];
     const mod = compile(read('src/components/v3/m/renewal/entry.tsx'), {
-      react: React, 'next/link': { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+      react: React, '@/components/link': { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
       '../../../renewal-comparison-entry': { RenewalComparisonEntry: () => { calls.push('legacy'); return <i>legacy</i>; } },
       '../../../../server/b071-renewal-lane': { renewalLane: async () => lane },
       '../../../../server/b071-renewal': { readRenewal: async (_s: unknown, input: () => unknown) => { calls.push('read'); assert.deepEqual(input(), { leaseId: LEASE }); if (mutable === 'throw') throw new FlowError('errors.forbidden'); return { mutable }; } },
@@ -303,7 +304,7 @@ test('hub #233: 「查看新租約」 links the read-only old lease and its 續�
   assert.match(out, new RegExp(`<a [^>]*href="/m/leases/${successor}"[^>]*>查看新租約</a>`));
   assert.doesNotMatch(render(state({ mutable: false, successorLeaseId: null }, { canWrite: false })), /查看新租約/);
   const entry = async (successorLeaseId: string | null, mutable = false) => html(await (compile(read('src/components/v3/m/renewal/entry.tsx'), {
-    react: React, 'next/link': { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+    react: React, '@/components/link': { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
     '../../../renewal-comparison-entry': { RenewalComparisonEntry: () => null }, '../../../../server/b071-renewal-lane': { renewalLane: async () => 'v3' },
     '../../../../server/b071-renewal': { readRenewal: async () => ({ mutable, successorLeaseId }) },
   }, 'src/components/v3/m/renewal').RenewalEntry as (p: unknown) => Promise<React.ReactNode>)({ session: { orgId: ORG, kind: 'staff', role: 'accountant', locale: 'zh-TW' }, leaseId: LEASE }));
@@ -536,7 +537,7 @@ test('MGT-130-AC6 adapter: write admission before params; forged/expired/stale h
 
 function wizardMocks(saves: string[]) {
   return {
-    'next/navigation': { useRouter: () => ({ push: () => {} }) }, 'next/link': { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
+    'next/navigation': { useRouter: () => ({ push: () => {} }) }, '@/components/link': { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
     '@/server/actions': { actionCreateLease: async () => { saves.push('ordinary'); return { error: '' }; } },
     '@/server/deposit-rules-actions': { actionDepositPolicy: async () => null },
   };
@@ -558,7 +559,7 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
     // The historical source uses the current catalog, so retired keys render as their key names.
     .replace('data-testid="term-months" inputMode="numeric" placeholder="i_ph_term"', 'data-testid="term-months" inputMode="numeric"')
     .replace('data-testid="rent" inputMode="decimal" placeholder="i_ph_rent"', 'data-testid="rent" inputMode="decimal"')
-    .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td>12</td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
+    .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td></td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
   assert.equal(ssr(read('src/components/lease-wizard.tsx')), ordinary, 'no renewal prop: only the specified UX changes');
   const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
     rent: '18500', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} } });

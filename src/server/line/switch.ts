@@ -1,3 +1,4 @@
+import { cookieName, LINE_EXTERNAL_COOKIE } from "@/lib/cookie-names";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
 export { sortSwitchContexts } from "./context-order";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -15,7 +16,7 @@ import { lineHash, rejectLine } from "./login-token";
 import { buildLiffFlowPath } from "./liff-url";
 import { brandV2Enabled } from "../brand-v2";
 
-export const LINE_EXTERNAL_COOKIE = "condola_line_external";
+export { LINE_EXTERNAL_COOKIE };
 export type SwitchRow = { ref: string; label: string; unit?: string; current: boolean; staff: boolean; sample?: boolean };
 type Scope = { org_id: string; persona: string; identity_id: string; user_id: string; company: string; unit?: string; staff: boolean; sample?: boolean };
 export function switchReference(scope: Pick<Scope, "org_id" | "persona" | "identity_id">, proof: BrowserProof, session: string, at = Date.now()) {
@@ -101,7 +102,7 @@ export function createLineSwitchHandlers(deps: { admission?: typeof unifiedEntry
    if (scope.staff) {
     // Return to the configured endpoint for SDK initialization; no staff portal is served inside LINE.
     const response = NextResponse.json({ next: "/liff" }, { headers: privateHeaders });
-    response.cookies.set(LINE_EXTERNAL_COOKIE, staffExternalProof(proof, token), { secure: true, httpOnly: true, sameSite: "lax", path: "/liff", maxAge: 60 });
+    response.cookies.set(cookieName(LINE_EXTERNAL_COOKIE), staffExternalProof(proof, token), { secure: true, httpOnly: true, sameSite: "lax", path: "/liff", maxAge: 60 });
     return response;
    }
    const persona = scope.persona as BoundContext["persona"];

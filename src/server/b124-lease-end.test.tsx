@@ -186,13 +186,13 @@ const stub = ({ line, bills }: { line: string; bills: { id: string; label: strin
   <button data-testid="money-stop" data-line={line} data-bills={bills.map(b => `${b.id}|${b.label}|${b.paid}`).join(",")}>不再收這筆</button>;
 const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
   "../status-tag": { ManagerStatusTag }, "../../../../i18n/lanes/brand-v3-money": moneyCopy,
-  "next/link": { __esModule: true, default: "a" }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
+  "@/components/link": { __esModule: true, default: "a" }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
   "../../../../server/b124-lease-end": b124, "../../../../server/format": format, "./stop-dialog": { StopBillButton: stub },
 }) as typeof import("../components/v3/m/money/lease-end");
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../../month-switch": { MonthSwitch },
   "../wide-status": { WideStatus }, "../../completion-check": { CompletionCheck },
-  "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
+  "@/components/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
   "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
@@ -221,7 +221,8 @@ function page(rows: MoneyMonthBill[], leaseEnd?: Partial<import("../components/v
 test("render (flag ON): lease-end badge + sub-line + 寄提醒/不再收這筆 for admin; accountant gets labels and 看紀錄 only", () => {
   need();
   const html = page([row("overdue", LEASE, ended())], {});
-  assert.match(html, /陳怡君・2026年11月5日 到期・11\/30 已搬出/);
+  // Spec-Change: Design 12/21 (c). The lease-end note wraps independently of the due date.
+  assert.ok(html.includes(`${row("overdue", LEASE).tenantName}・<span class="v3-money-due-date">2026年11月5日 到期</span>・11/30 已搬出`));
   assert.match(html, /data-testid="money-lease-end">[^]*?逾期未繳/);
   assert.doesNotMatch(html, /已退租・待收</);
   assert.match(html, /href="\/m\/rent\/remind\/30000000-0000-4000-8000-000000000001"[^>]*>寄提醒/);
@@ -322,6 +323,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261031100216_b001_invoices_index_concurrently.sql": [2, "move-in existence index"],
   "supabase/migrations/20261115170100_b3_staff_repair_turns.sql": [1, "expenses"],
   "supabase/migrations/20261231120000_b3_staff_proxy_decline.sql": [1, "expenses (unchanged M2 predicate)"],
+  "supabase/migrations/20261231234500_b3_vendor_direct_decline.sql": [1, "expenses (unchanged M2 predicate)"],
   "supabase/migrations/20261115170200_b3_vendor_repair_turn.sql": [1, "expenses"],
   "supabase/migrations/20261117110000_b092_owner_units.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],

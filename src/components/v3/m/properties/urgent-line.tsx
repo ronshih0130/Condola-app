@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import type { Locale } from "../../../../i18n";
 import { mgt173Copy } from "../../../../i18n/lanes/brand-v3-mgt173";
 import { displaySampleName } from "../../../../server/sandbox-data";

@@ -1,7 +1,7 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { redirect } from "next/navigation";
-import { makeT } from "@/i18n";
+import { makeT, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { PageHeader } from "@/components/ui";
 import { PreviewGenerateForm } from "@/components/dialogs";
@@ -14,6 +14,22 @@ import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-pre
 import { statementPreview } from "@/server/statement-preview";
 
 export const dynamic = "force-dynamic";
+
+// R1-STMT-ONE uses the same two columns and negative typography as StatementDocument.
+function PreviewTable({ rows, amountLabel }: {
+  amountLabel?: string;
+  rows: { key: string; label: React.ReactNode; amount: string; affectsBalance?: boolean }[];
+}) {
+  return <table className="t"><tbody>{rows.map(line => (
+    <tr key={line.key} className={line.affectsBalance === false ? "muted" : undefined}>
+      <td>{line.label}</td>
+      <td className="num">
+        {amountLabel && <div className="small muted">{amountLabel}</div>}
+        {line.amount.startsWith("−") ? <span className="amount-neg">{line.amount}</span> : line.amount}
+      </td>
+    </tr>
+  ))}</tbody></table>;
+}
 
 export default async function StatementPreviewPage({
   searchParams,
@@ -40,9 +56,7 @@ export default async function StatementPreviewPage({
   const preview = await statementPreview(session, owner, month).catch(() => undefined);
   if (preview === undefined) return failure;
   const v3 = await brandV3EnabledForOrg(session.orgId);
-  const sep = session.locale === "zh-TW" ? "：" : ": ";
   const copy = billingPreviewCopy(session.locale);
-  const exceptions = billingPreviewExceptions(session.locale);
   return (
     <>
       <PageHeader title={row.owner_name} crumb={<Link href="/m/statements">{t("i_nav_stmt")}</Link>} />
@@ -56,30 +70,61 @@ export default async function StatementPreviewPage({
             {t("i_fee_rule")}：{row.fee_rule || "—"}
           </p>
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
-          {preview ? <div data-testid="statement-amount-preview">
-            <p>{copy.period}{session.locale === "zh-TW" ? "：" : ": "}{preview.start} – {preview.end} · {preview.currency}</p>
-            <dl>{s3StatementRows({
-              ...preview, expenses: preview.expenseTotal, prepayDraws: preview.netInput.prepayDraws,
-            }, session.locale).map(line => (
-              <div key={line.key} className={line.affectsBalance ? undefined : "muted"}>
-                <dt>{line.label}</dt><dd>{line.amount}</dd>
-              </div>
-            ))}</dl>
-            <h3>{copy.property}</h3><ul>{preview.propertyAmounts.map((p) => <li key={p.propertyId}>{p.name}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(p.rent+p.utility+p.other,preview.currency,session.locale)}</li>)}</ul>
-            <p>{exceptions.deposit}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.allocations.reduce((subtotal,a) => subtotal+a.attributed.deposit,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>
-            <p>{exceptions.residual}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.unallocated+p.allocations.reduce((subtotal,a) => subtotal+a.residual,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>
-            <h3>{copy.partial}</h3>
-            <ul>{preview.payments.flatMap(p => p.allocations.flatMap(a => a.lines.map(line => {
-              const period = v3 ? statementServicePeriod(line.service_period) : line.service_period;
-              const unit = v3 ? statementUnitPrice(line.unit_amount_minor, preview.currency, session.locale) : line.unit_amount_minor;
-              return <li key={`${a.id}:${line.id}`}>
-                {line.description} · {copy.service}{sep}{period ?? copy.pending} · {copy.quantity}{sep}{line.quantity} · {copy.unit}{sep}{unit} · {copy.amount}{sep}{statementSignedMoney(line.amount_minor, preview.currency, session.locale)}
-              </li>;
-            })))}</ul>
-          </div> : <p className="small">{t("i_preview_pending")}</p>}
+          {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
+            : <p className="small">{t("i_preview_pending")}</p>}
           {can(session,"stmt.generate") ? <PreviewGenerateForm ownerId={row.owner_id} month={month} label={t("s_705a524")} fingerprint={preview?.fingerprint} /> : null}
         </div>
       </div>
     </>
   );
+}
+
+function StatementAmounts({ preview, locale, v3 }: {
+  preview: NonNullable<Awaited<ReturnType<typeof statementPreview>>>;
+  locale: Locale;
+  v3: boolean;
+}) {
+  const sep = locale === "zh-TW" ? "：" : ": ";
+  const copy = billingPreviewCopy(locale);
+  const exceptions = billingPreviewExceptions(locale);
+  const summary = s3StatementRows({
+    ...preview, expenses: preview.expenseTotal, prepayDraws: preview.netInput.prepayDraws,
+  }, locale);
+  const properties = preview.propertyAmounts.map(p => ({
+    key: p.propertyId, label: p.name,
+    amount: statementSignedMoney(p.rent+p.utility+p.other, preview.currency, locale),
+  }));
+  const excluded = [
+    { key: "deposit", label: exceptions.deposit, amount: statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.allocations.reduce((subtotal,a) => subtotal+a.attributed.deposit,BigInt(0)),BigInt(0)),preview.currency,locale) },
+    { key: "residual", label: exceptions.residual, amount: statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.unallocated+p.allocations.reduce((subtotal,a) => subtotal+a.residual,BigInt(0)),BigInt(0)),preview.currency,locale) },
+  ];
+  const charges = preview.payments.flatMap(p => p.allocations.flatMap(a => a.lines.map(line => ({
+    key: `${a.id}:${line.id}`, description: line.description, quantity: line.quantity,
+    period: (v3 ? statementServicePeriod(line.service_period) : line.service_period) ?? copy.pending,
+    unit: v3 ? statementUnitPrice(line.unit_amount_minor, preview.currency, locale) : line.unit_amount_minor,
+    amount: statementSignedMoney(line.amount_minor, preview.currency, locale),
+  }))));
+  return <div data-testid="statement-amount-preview" className={v3 ? "v3-statement-preview" : undefined}>
+    <p>{copy.period}{sep}{preview.start} – {preview.end} · {preview.currency}</p>
+    {v3 ? <PreviewTable rows={summary} /> : <dl>{summary.map(line => (
+      <div key={line.key} className={line.affectsBalance ? undefined : "muted"}>
+        <dt>{line.label}</dt><dd>{line.amount}</dd>
+      </div>
+    ))}</dl>}
+    <h3>{copy.property}</h3>
+    {v3 ? <PreviewTable rows={[...properties, ...excluded]} /> : <>
+      <ul>{properties.map(p => <li key={p.key}>{p.label}{sep}{p.amount}</li>)}</ul>
+      {excluded.map(p => <p key={p.key}>{p.label}{sep}{p.amount}</p>)}
+    </>}
+    <h3>{copy.partial}</h3>
+    {v3 ? <PreviewTable amountLabel={copy.amount} rows={charges.map(line => ({
+      key: line.key,
+      label: <>{line.description}
+        <div className="small muted">{copy.service}{sep}{line.period} · {copy.quantity}{sep}{line.quantity} · <span className="v3-finance-value">{copy.unit}{sep}{line.unit}</span></div>
+      </>,
+      amount: line.amount,
+    }))} /> : <ul>{charges.map(line => <li key={line.key}>
+      {line.description} · {copy.service}{sep}{line.period} · {copy.quantity}{sep}{line.quantity} · {copy.unit}{sep}{line.unit} · {copy.amount}{sep}{line.amount}
+    </li>)}</ul>}
+  </div>;
 }

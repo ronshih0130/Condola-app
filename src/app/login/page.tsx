@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { lineCardEnabled } from "@/server/line/card-gate";
 import { unifiedEntryAdmission } from "@/server/line/entry";
 import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";
@@ -18,6 +19,7 @@ import { CHALLENGE_COOKIE, peekChallenge } from "@/server/auth";
 import { appFooterText, footerHasProductLine } from "@/line-copy";
 import { demoModeEnabled, lineLoginEnabled, showDemoLineCopy } from "@/server/demo";
 import { roleHomeForSession } from "@/server/role-home-v3";
+import { sameAppPath } from "@/server/public-origin";
 import { readSession, requestPrefs } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -53,8 +55,8 @@ export default async function LoginPage({
   const loginFooter = appFooterText(t("i_login_footer"), demoLine);
   if (session && params.step !== "backup") redirect(await roleHomeForSession(session));
   const jar = await cookies();
-  const challenge = params.step === "2fa" || params.step === "enroll" ? await peekChallenge(jar.get(CHALLENGE_COOKIE)?.value ?? "") : null;
-  const backup = params.step === "backup" ? backupDisplay(jar.get(BACKUP_COOKIE)?.value) : null;
+  const challenge = params.step === "2fa" || params.step === "enroll" ? await peekChallenge(jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "") : null;
+  const backup = params.step === "backup" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
   // PLT-59 PR 3 (A1): the live LINE link replaces the demo-only LINE button, so one LINE entry shows at most.
   // Read only when the Email form renders (after the session redirect and the 2FA/backup steps).
   const emailForm = !(params.step === "backup" && backup?.clearCookie) && params.step !== "2fa" && params.step !== "enroll";
@@ -92,13 +94,14 @@ export default async function LoginPage({
         {params.reset === "1" ? <div className="alert ok">{t("i_password_updated")}</div> : null}
         {errorKey ? (
           <div className="alert bad" data-testid="login-error">
-            {t(errorKey)}
+            {params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :
+              params.error === "line-incomplete" ? lineTenantCopy(prefs.locale).incomplete : t(errorKey)}
           </div>
         ) : null}
         {params.step === "backup" && backup?.clearCookie ? (
           <>
             <BackupCodes codes={backup.codes} note={t("i_backup_once")} />
-            <a className="btn pri" href="/auth/continue">
+            <a className="btn pri" href={sameAppPath(next) || "/auth/continue"}>
               {t("i_continue")}
             </a>
           </>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef, useState, useTransition } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import { makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3BankCopy } from "../../../../i18n/lanes/brand-v3";

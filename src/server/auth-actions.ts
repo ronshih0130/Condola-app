@@ -1,5 +1,6 @@
 "use server";
 
+import { cookieName } from "@/lib/cookie-names";
 import { paymentReturnTo } from "./payment-return-to";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -35,6 +36,7 @@ import {
   normalizeEmail,
   signIn,
   signInWithLine,
+  startSignInStep,
   SESSION_COOKIE,
   type RequestMeta,
 } from "./auth";
@@ -43,11 +45,13 @@ import { saveMemberEmailPrefs, saveOrgMailSettings } from "./mail-settings";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { forgotSentLocation, resetFlashCookie } from "./reset-flash";
 import { demoModeEnabled } from "./demo";
+import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
 import { portalPageTarget, sameId, tenantInvitePageMatches } from "@/lib/portal-page";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
+import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneReturnSeconds, sealPhoneReturn } from "./line/phone-return";
 import { acceptInviteV3Core } from "./invite-accept-v3";
 import { clearStoredEnvChoice } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
@@ -95,7 +99,7 @@ function bounce(path: string, error: unknown): never {
 
 async function rememberBackup(codes: string[]) {
   const jar = await cookies();
-  jar.set(BACKUP_COOKIE, codes.join(" "), appCookieOptions({ maxAge: 300 }));
+  jar.set(cookieName(BACKUP_COOKIE), codes.join(" "), appCookieOptions({ maxAge: 300 }));
 }
 
 export async function actionSignIn(formData: FormData) {
@@ -109,15 +113,13 @@ export async function actionSignIn(formData: FormData) {
   if (result.ok) {
     const cookie = sessionCookie(result.token, result.remember);
     jar.set(cookie.name, cookie.value, cookie.options);
-    jar.delete(CHALLENGE_COOKIE);
+    jar.delete(cookieName(CHALLENGE_COOKIE));
     clearStoredEnvChoice(jar);
-    jar.delete(PORTAL_ROLE_COOKIE);
+    jar.delete(cookieName(PORTAL_ROLE_COOKIE));
     redirect(sessionEntryPath(result.destination === "firm" ? "/signup/firm" : accountNext || "/auth/continue"));
   }
   if ("step" in result) {
-    const cookie = challengeCookie(result.challengeId);
-    jar.set(cookie.name, cookie.value, cookie.options);
-    redirect(`/login?step=${result.step}${nextQuery}`);
+    redirect(startSignInStep(jar, result, result.destination === "firm" ? "/signup/firm" : accountNext));
   }
   if (result.error === "unconfirmed") {
     redirect(`/login?error=unconfirmed&email=${encodeURIComponent(email)}${nextQuery}`);
@@ -131,9 +133,9 @@ export async function actionLineLogin() {
   if (result.ok) {
     const cookie = sessionCookie(result.token, result.remember);
     jar.set(cookie.name, cookie.value, cookie.options);
-    jar.delete(CHALLENGE_COOKIE);
+    jar.delete(cookieName(CHALLENGE_COOKIE));
     clearStoredEnvChoice(jar);
-    jar.delete(PORTAL_ROLE_COOKIE);
+    jar.delete(cookieName(PORTAL_ROLE_COOKIE));
     redirect(sessionEntryPath("/auth/continue"));
   }
   if ("step" in result) {
@@ -146,7 +148,7 @@ export async function actionLineLogin() {
 
 export async function actionSecondFactor(formData: FormData) {
   const jar = await cookies();
-  const challengeId = jar.get(CHALLENGE_COOKIE)?.value ?? "";
+  const challengeId = jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "";
   const next = safeNext(text(formData.get("next")));
   const result = await completeSecondFactor(challengeId, text(formData.get("code")), await meta());
   if (!result.ok) {
@@ -155,11 +157,19 @@ export async function actionSecondFactor(formData: FormData) {
   }
   const cookie = sessionCookie(result.token, result.remember);
   jar.set(cookie.name, cookie.value, cookie.options);
-  jar.delete(CHALLENGE_COOKIE);
+  jar.delete(cookieName(CHALLENGE_COOKIE));
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
-  if (result.backupCodes?.length) await rememberBackup(result.backupCodes);
-  redirect(sessionEntryPath(result.backupCodes?.length ? "/login?step=backup" : next || "/auth/continue"));
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
+  // Match direct acceptance, including the 3.0 consent card for the accepted portal.
+  const home = result.inviteDestination;
+  const portal = home && home !== "/auth/continue";
+  const target = portal && next === `/consent/portal?next=${encodeURIComponent(home)}&v=3` ? next : home || next;
+  if (result.backupCodes?.length) {
+    await rememberBackup(result.backupCodes);
+    const backup = `/login?step=backup${target ? `&next=${encodeURIComponent(target)}` : ""}`;
+    redirect(portal ? backup : sessionEntryPath(backup));
+  }
+  redirect(portal ? target : sessionEntryPath(target || "/auth/continue"));
 }
 
 async function requestOrigin() {
@@ -174,7 +184,7 @@ export async function actionForgot(formData: FormData) {
   const info = await meta();
   await requestPasswordReset(email, await requestOrigin(), info);
   const jar = await cookies();
-  const cookie = resetFlashCookie();
+  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"));
   jar.set(cookie.name, cookie.value, cookie.options);
   redirect(forgotSentLocation());
 }
@@ -198,7 +208,7 @@ export async function actionReset(formData: FormData) {
     redirect(`/reset/${encodeURIComponent(token)}?error=${result.error}`);
   }
   const jar = await cookies();
-  jar.delete(SESSION_COOKIE);
+  jar.delete(cookieName(SESSION_COOKIE));
   redirect("/login?reset=1");
 }
 
@@ -256,6 +266,7 @@ export async function actionAccept(formData: FormData) {
     if (result.kind === "team_member") {
       return { ok: false as const, error: "errors.teamInviteUnavailable" };
     }
+    if ("step" in result) redirect(startSignInStep(await cookies(), result, result.destination));
     const portal = result.kind === "owner" || result.kind === "tenant" || result.kind === "unknown";
     const fieldError =
       result.error === "weak" ||
@@ -265,16 +276,16 @@ export async function actionAccept(formData: FormData) {
       result.error === "bound" ||
       result.error === "failed" ||
       result.error === "account";
-    if (portal && !fieldError) {
-      redirect(`/accept/${encodeURIComponent(token)}`);
-    }
-    redirect(`/accept/${encodeURIComponent(token)}?error=${result.error}`);
+    const alias = text(formData.get("lineReturn"));
+    const page = `/accept/${phoneAlias.test(alias) ? alias : encodeURIComponent(token)}`;
+    if (portal && !fieldError) redirect(page);
+    redirect(`${page}?error=${result.error}`);
   }
   const jar = await cookies();
   const cookie = sessionCookie(result.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
   if ("destination" in result && result.destination) redirect(result.destination);
   redirect(sessionEntryPath("/auth/continue"));
 }
@@ -302,12 +313,26 @@ export async function actionAcceptInviteV3(formData: FormData) {
     currentEmail: async () => (await guardEffectiveSession(await readSession(), null))?.email ?? "",
   });
   if (outcome.kind === "team") return { ok: false as const, error: "errors.teamInviteUnavailable" };
-  if (outcome.kind === "redirect") redirect(outcome.to);
+  if (outcome.kind === "challenge") {
+    redirect(startSignInStep(await cookies(), outcome, `/consent/portal?next=${encodeURIComponent(outcome.destination)}&v=3`));
+  }
+  if (outcome.kind === "redirect") {
+    const slot = phoneAlias.exec(text(formData.get("lineReturn")).trim())?.[1];
+    if (slot) {
+      const jar = await cookies();
+      const name = phoneCookieNames(slot).recovery;
+      const opened = openPhoneReturn(slot, jar.get(name)?.value);
+      if (opened && opened.token === text(formData.get("token")).trim()) {
+        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+      }
+    }
+    redirect(outcome.to);
+  }
   const jar = await cookies();
   const cookie = sessionCookie(outcome.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
   const next = outcome.destination || sessionEntryPath("/auth/continue");
   redirect(`/consent/portal?next=${encodeURIComponent(next)}&v=3`);
 }
@@ -365,6 +390,7 @@ export async function actionAcceptTeamJoin(input: {
   } catch {
     return { ok: false as const, error: "errors.generic" };
   }
+  if ("step" in result) redirect(startSignInStep(await cookies(), result));
   if (!result.ok) {
     const fields: Record<string, string> = {
       account: "account",
@@ -385,7 +411,7 @@ export async function actionAcceptTeamJoin(input: {
   const cookie = sessionCookie(result.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
   redirect(sessionEntryPath("/auth/continue"));
 }
 
@@ -443,6 +469,7 @@ export async function actionIssuePortalInvite(input: {
   pageId: string;
   leaseId?: string;
   targetId?: string;
+  qrInviteId?: string;
   rotate?: boolean;
 }) {
   await requireCurrentConsent();
@@ -454,10 +481,20 @@ export async function actionIssuePortalInvite(input: {
     const tenantPage = kind === "tenant" && tenantInvitePageMatches(path,input.contactId) && sameId(input.pageId,input.contactId);
     if (tenantPage) {
       if (session.locale !== "zh-TW") return {ok:false as const,error:"errors.portalMismatch"};
-      const { tenantOverview } = await import("./b3-tenant-one");
+      const { brandTenantOne, tenantOverview } = await import("./b3-tenant-one");
       // Read the same admitted R42 page projection; do not trust a posted lease or room.
       const overview = await tenantOverview(session,input.contactId,{page174:true});
-      const scope = overview.state==="ready" ? overview.invite : undefined;
+      let scope = overview.state==="ready" ? overview.invite : undefined;
+      // The plain 3.0 page only offers a fresh invitation after a correction.
+      if (overview.state==="off" && !input.rotate && input.qrInviteId===undefined) {
+        const plain = await brandTenantOne(session,input.contactId);
+        if (plain.state==="ready" && plain.canViewContact) {
+          const { directoryContactEditView } = await import("./tenant-directory-edit");
+          const { correctedTenantInvite } = await import("../components/v3/m/tenants/overview-data");
+          const view = await directoryContactEditView(session,input.contactId,"v3");
+          scope = await correctedTenantInvite(session,plain,view);
+        }
+      }
       if (!scope || scope.data.state === "elsewhere" || scope.data.state === "joined" ||
           !sameId(scope.leaseId ?? "",input.leaseId ?? "") ||
           !sameId(scope.targetId ?? "",input.targetId ?? "")) {
@@ -483,6 +520,7 @@ export async function actionIssuePortalInvite(input: {
         leaseId: input.leaseId || undefined,
         ...(tenantPage ? {tenantPage:true, targetId:input.leaseId ? undefined : input.targetId} : {}),
         rotate: input.rotate === true,
+        ...(input.qrInviteId !== undefined ? { qrInviteId: input.qrInviteId } : {}),
       },
       await requestOrigin(),
     );
@@ -598,8 +636,8 @@ export async function actionConfirmMfa(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), null);
     const jar = await cookies();
-    const codes = await confirmMfa(session, jar.get(CHALLENGE_COOKIE)?.value ?? "", text(formData.get("code")));
-    jar.delete(CHALLENGE_COOKIE);
+    const codes = await confirmMfa(session, jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "", text(formData.get("code")));
+    jar.delete(cookieName(CHALLENGE_COOKIE));
     await rememberBackup(codes);
     redirect("/m/account?backup=1");
   } catch (error) {
@@ -664,7 +702,7 @@ export async function actionRevokeOthers() {
 
 export async function actionClearBackup() {
   const jar = await cookies();
-  jar.delete(BACKUP_COOKIE);
+  jar.delete(cookieName(BACKUP_COOKIE));
 }
 
 export async function actionSignOut() {

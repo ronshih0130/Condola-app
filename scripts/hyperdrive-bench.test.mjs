@@ -35,9 +35,13 @@ test("benchmark measures 50 sequential samples per route using separate persona 
       if (!options.body) return new Response('<form><input name="$ACTION_ID_f01"/><input data-testid="login-email"/></form>');
       assert.ok(options.body.has("$ACTION_ID_f01"));
       assert.ok(options.body.get("password") === env.DEMO_PASSWORD);
-      const cookie = "condola_session=" + randomUUID();
+      const staging = options.body.get("email") === env.DEMO_MANAGER_EMAIL;
+      const cookie = (staging ? "staging_condola_session=" : "condola_session=") + randomUUID();
       sessions.set(options.body.get("email"), cookie);
-      return new Response(null, { status: 303, headers: { "set-cookie": cookie + "; HttpOnly" } });
+      const headers = new Headers();
+      if (staging) headers.append("set-cookie", "condola_session=foreign; HttpOnly");
+      headers.append("set-cookie", cookie + "; HttpOnly");
+      return new Response(null, { status: 303, headers });
     }
     assert.ok(options.headers.cookie === sessions.get(pathname === "/t" ? env.DEMO_TENANT_EMAIL : env.DEMO_MANAGER_EMAIL));
     requests.push(pathname);

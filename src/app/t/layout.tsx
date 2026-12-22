@@ -2,7 +2,7 @@ import { readLineSwitchForShell } from "@/server/line/shell-switch";
 import { tenantLineEntryEnabled } from "@/server/line/tenant-entry";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { headers } from "next/headers";
-import Link from "next/link";
+import Link from "@/components/link";
 import { redirect } from "next/navigation";
 import { makeT } from "@/i18n";
 import { tenantLeaseHistoryCopy } from "@/i18n/tenant-lease-history";
@@ -60,7 +60,7 @@ export default async function TenantLayout({ children }: { children: React.React
               </div>
             ) : null}
             <p><Link href="/t/history" data-testid="tenant-history-link">{tenantLeaseHistoryCopy(session.locale).link}</Link></p>
-            {lineEnabled ? <p><Link href={`/t/liff?org=${encodeURIComponent(session.orgId)}&mode=manage`}>{lineTenantCopy(session.locale).manage}</Link></p> : null}
+            {lineEnabled ? <p><a href={`/t/liff?org=${encodeURIComponent(session.orgId)}&mode=manage`}>{lineTenantCopy(session.locale).manage}</a></p> : null}
             {children}
           </div>
           {task ? null : (

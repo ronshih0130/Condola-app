@@ -1,6 +1,6 @@
 import { contactNotificationCopy } from "../../../../i18n/lanes/notification-center";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
 import { tenantOneCopy } from "../../../../i18n/lanes/brand-v3-tenant-one";
@@ -23,7 +23,8 @@ export function tenantOneLead(data: TenantOneReady, locale: Locale) {
   return tenantOneCopy(locale).lead.replace(/\{(name|unit|date)\}/g,(_,key:keyof typeof values) => values[key]);
 }
 
-export function TenantOneView({ data,locale,id,canAddLease=false }: {
+export function TenantOneView({ data,locale,id,editor,canAddLease=false }: {
+  editor?: { editable: boolean; render: () => React.ReactNode };
   data: TenantOneResult | { state: "forbidden" }; locale: Locale; id: string; canAddLease?: boolean;
 }) {
   const c = tenantsCopy(locale), d = tenantOneCopy(locale), t = makeT(locale);
@@ -45,12 +46,12 @@ export function TenantOneView({ data,locale,id,canAddLease=false }: {
         {data.canViewContact && <div><dt>{d.email}</dt><dd>{data.email || c.absent}</dd></div>}
       </dl>
       {data.canViewContact && data.notificationOff && contactNotificationCopy[locale].off && <p>{contactNotificationCopy[locale].off}</p>}
+      {data.canViewContact && editor?.render()}
       {data.phoneHistory && <Link className="v3-tenant-one-history" href={phoneHistoryHref(id)} data-testid="phone-history-link">{phoneHistoryCopy(locale).entry}</Link>}
     </section>
-    {data.canViewContact && data.mobileRequired && <aside className="v3-tenant-one-note"><p>{d.note}</p></aside>}
-    {/* MGT-76 change / pending controls intentionally absent: this checkout has no such action.
-        Never wire B-015's immediate name/email/phone editor into the OTP design or invent a send
-        path. The history link above is B-076a (B-015 direct edits only). */}
+    {data.canViewContact && !editor?.editable && data.mobileRequired && <aside className="v3-tenant-one-note"><p>{d.note}</p></aside>}
+    {/* MGT-177-AC9 edits company contact details only before joining. Joined tenants
+        stay with MGT-76 (OTP) and get no edit link. B-076a history is independent. */}
     {!data.leases.length ? <div className="v3-tenants-card v3-tenants-empty">
       <section className="empty-state" data-testid="empty-TENID">
         <EmptyIllustration name="doc" />

@@ -45,6 +45,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked: ${name}`);
@@ -60,7 +61,7 @@ const session: Session = { kind: "staff", role: "admin", orgId: "org", liveOrgId
 const confirm = async () => {};
 const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "../../month-switch": { MonthSwitch },
-  "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
+  "@/components/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
   "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: confirm }, "../../../../server/money-page": model,
@@ -92,6 +93,18 @@ function render(extra: Partial<React.ComponentProps<typeof View>> = {}) {
   return renderToStaticMarkup(React.createElement(view, { session, month: "2026-11", tab: "all", bills, reports, ...extra }));
 }
 const deps = { bills: async () => bills as MoneyMonthBills, reports: async () => reports as MoneyMonthReports, now: () => new Date("2026-11-14T00:00:00Z") };
+
+test("MGT-126: only the localized due date and label stay together, even without a tenant", () => {
+  const html = render({ bills: { ...bills, rows: [bill("paid"), { ...bill("future"), tenantName: null }] } });
+  const due = '<span class="v3-money-due-date">2026年11月10日 到期</span>';
+  assert.ok(html.includes(`Tenant paid・${due}`));
+  assert.ok(html.includes(`<span class="v3-money-sub">${due}</span>`));
+  let wrap: string | undefined;
+  postcss.parse(source("public/brand/v3/money.css")).walkRules('html[data-brand="v2"][data-brand-v3] .v3-money-due-date', rule => {
+    rule.walkDecls("white-space", d => { wrap = d.value; });
+  });
+  assert.equal(wrap, "nowrap");
+});
 
 test("approved headline, remaining amount, outstanding, and all five tabs (counts use reader totals)", () => {
   for (const [tab, expected] of [["all", 5], ["yours", 1], ["overdue", 1], ["future", 1], ["paid", 1]] as const) {
@@ -312,7 +325,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
     const read = <T,>(value: T) => async () => { reads++; if (v3 && !allowLegacy) assert.fail("v3 must not use old readers"); return value; };
     const node = ({ children, title }: { children?: React.ReactNode; title?: React.ReactNode }) => <div>{title}{children}</div>;
     const mocks = {
-      "react": React, "next/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
+      "react": React, "@/components/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
       "@/components/v3/m/money/page": { MoneyMonthPage: ({ params }: { params: Model.MoneyParams }) => <div data-month={params.month} data-tab={params.tab}>money</div> },
       "@/components/v3/completion-check": { CompletionCheck }, "@/components/management-empty-state": { ManagementEmptyState: () => <div>empty</div> },
@@ -350,6 +363,16 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
       v3 = flag;
       const list = compile(source("src/app/m/payments/list/page.tsx"), mocks).default as Page;
       const html = renderToStaticMarkup(await list({ searchParams: Promise.resolve({ error: "errors.generic" }) }));
+      // Design N6 / B-010: the list can include any status, even when empty today.
+      const title = i18n.makeT(locale)(flag ? "s_81c4aab" : "i_nav_inbox");
+      assert.ok(html.startsWith(`<div>${title}</div>`), title);
+      if (!flag) {
+        const before = (file: string) => execFileSync("git", ["show", `092dbc28:${file}`], { encoding: "utf8" });
+        const oldList = compile(before("src/app/m/payments/list/page.tsx"), {
+          ...mocks, "@/components/legacy-payments-list": compile(before("src/components/legacy-payments-list.tsx"), mocks),
+        }).default as Page;
+        assert.equal(html, renderToStaticMarkup(await oldList({ searchParams: Promise.resolve({ error: "errors.generic" }) })));
+      }
       assert.doesNotMatch(html, /money-v3/);
       if (!empty) {
         assert.match(html, /name="returnTo" value="\/m\/payments\/list"/);
@@ -608,11 +631,15 @@ test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px targe
 
 
 // Spec-Change: Ron PR-092 a / MGT-166-AC7 permits data-focus-key only; hub #135: preserve original tabs; SSR carries both projections until measurement.
-test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including tabs and corners", () => {
+// Spec-Change: Design 12/21 (c). Require the date wrapper in the v3 fixture, preserving every other byte.
+function withDueDateSpan(html: string) {
+  return html.replace(/(2026年11月10日 到期|Due Nov 10, 2026)<\/span>/g, '<span class="v3-money-due-date">$1</span></span>');
+}
+test("MGT-166-AC7: narrow MoneyPage retains the historical tabs and corners with an unbroken due date", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const panel of [null, <aside key="panel">panel</aside>]) {
     const props = { session: { ...session, locale }, month: "2026-11", tab: "yours" as const, bills, reports, panel, payConfirm: true, highlight: "reported" };
     const [current, baseline] = moneyViews.map(view => renderFixture(view, props));
-    assert.equal(normalizeStatusTags(current.replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(baseline));
+    assert.equal(normalizeStatusTags(current.replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(withDueDateSpan(baseline)));
     assert.doesNotMatch(current, /v3-wide-filters|money-wide/);
     assert.equal((current.match(/id="bill-reported"/g) ?? []).length, 1);
   }
@@ -631,7 +658,7 @@ test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including ta
   assert.match(ssr, /money-wide/);
   assert.match(ssr.match(/<table[^>]*data-testid="money-wide"[\s\S]*?<\/table>/)?.[0] ?? "", /paymentId" value="other"/);
   const narrow = renderToStaticMarkup(narrowOnly(node));
-  assert.equal(normalizeStatusTags(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "").replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(renderFixture(moneyViews[1], props)));
+  assert.equal(normalizeStatusTags(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "").replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(withDueDateSpan(renderFixture(moneyViews[1], props))));
   assert.match(html, /<table class="v3-money-table v3-narrow-only"/);
 });
 

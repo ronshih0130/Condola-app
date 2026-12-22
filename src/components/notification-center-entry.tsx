@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { centerCopy } from "@/i18n/lanes/notification-center";
 import type { Locale } from "@/i18n";
 import { centerSessionAdmission, centerVendorAdmission } from "@/server/notification-center";

@@ -1,5 +1,6 @@
+import { stagingCsrfCookieName } from "@/lib/cookie-names";
 import type { Metadata, Viewport } from "next";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { AuthHashForward } from "@/components/auth-hash";
 import { ChunkReloadListener } from "@/components/chunk-reload";
@@ -45,7 +46,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const root = brandRoot({ v2, v3 });
   const pageStylesheets = root.stylesheets.slice(1);
   const body = (
-    <body>
+    <body data-line-csrf-cookie={stagingCsrfCookieName()}>
       <LocaleProvider locale={prefs.locale}>
         <ReportDraftLifecycle userId={session?.kind === "tenant" ? session.userId : undefined} orgId={session?.kind === "tenant" ? session.orgId : undefined} />
         <RequiredValidity message={t("i_field_required")} />

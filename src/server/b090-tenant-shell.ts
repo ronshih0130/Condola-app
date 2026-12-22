@@ -4,6 +4,10 @@ import { centerCopy } from "../i18n/lanes/notification-center";
 import { reminderCopy } from "../i18n/lanes/reminders";
 import { lineTenantCopy } from "../i18n/line-tenant";
 import { tenantLeaseHistoryCopy } from "../i18n/tenant-lease-history";
+import { signerCopy3 } from "../i18n/lanes/brand-v3-signer";
+import { mgt190English } from "../i18n/lanes/brand-v3-mgt190";
+import { tenantCancellation } from "./tenant-lease-history";
+import { signerVoidedUI3 } from "./esign/signer-ui";
 import { readHandover } from "./handover";
 import { centerSessionAdmission } from "./notification-center";
 import { tenantLeases } from "./queries";
@@ -14,6 +18,7 @@ import type { Session } from "./types";
 /** One phone-tab / 更多 entry (same shape as the v3 ShellEntry). */
 export type TenantShellEntry = { id: string; href: string; label: string; icon: "doc" | "box" | "bell" | "chat" };
 export type TenantShellView = {
+  cancelledSigning?: string;
   name: string; place: string | null; company: string; canSwitchToOwner: boolean;
   more: TenantShellEntry[]; notification: { id: string; href: string; label: string; icon: "bell" } | null;
 };
@@ -39,7 +44,11 @@ export async function tenantShellView(session: Session, lineEnabled: boolean): P
   if (lease && reminder) more.push({ id: "reminders", href: `/t/reminders/${lease.lease_id}`, label: reminderCopy(session.locale).tenantTitle, icon: "bell" });
   if (lineEnabled) more.push({ id: "line", href: `/t/liff?org=${encodeURIComponent(session.orgId)}&mode=manage`, label: lineTenantCopy(session.locale).manage, icon: "chat" });
   const place = lease ? displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(" ")) : null;
+  // The picker no longer has a lease for the signer route to render.
+  const cancelled = !leases.length && await tenantCancellation(session).catch(() => null);
+  const voided = cancelled ? await signerVoidedUI3(session, cancelled.leaseId) : null;
   return {
+    ...(voided?.cancelled ? { cancelledSigning: (session.locale === "en" ? mgt190English : signerCopy3).voided(voided.company) } : {}),
     name: session.name, place, company: (lease ?? leases[0])?.firm_name ?? "",
     canSwitchToOwner: Boolean(session.portals?.owner && session.portals.tenant),
     more,

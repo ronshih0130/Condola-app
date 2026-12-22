@@ -33,20 +33,24 @@
         "region": "aws:ap-northeast-1"
       },
       // Staging Hyperdrive config (query caching disabled). Not a secret; origin details live only in Cloudflare.
+      // On since 2026-12-22. Its connection limit is 15, set in the Cloudflare dashboard; the database allows 60 in all.
       "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "574ba4a2c2ec4c8fa6a25e00535a79b0" }],
       "vars": {
         "CONDOLA_ENV": "staging",
-        "HYPERDRIVE_ENABLED": "false",
+        "HYPERDRIVE_ENABLED": "true",
         "BRAND_V2": "true",
         "CONDOLA_SITE_URL": "https://staging.condola.app",
         "DEMO_MODE": "false",
         "LINE_LOGIN_ENABLED": "false",
         "B137_LINE_PUSH_ENABLED": "false",
         "MAIL_PROVIDER": "cloudflare",
+        // Each company also needs its own paper_contract_v3 switch.
+        "PAPER_CONTRACT_V3_ENABLED": "true",
         "ESIGN_V3_MAIL_ENABLED": "false",
         "ESIGN_DISPOSAL_MODE": "off"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
+      // Optional Worker secrets MAIL_ALLOWED_UNTIL, MAIL_ALLOWED_RECIPIENTS and MAIL_DAILY_LIMIT.
       // Optional runtime secret LINE_RECIPIENT_ENCRYPTION_KEY: base64 32 bytes; missing/invalid closes B137.
       "secrets": {
         "required": [

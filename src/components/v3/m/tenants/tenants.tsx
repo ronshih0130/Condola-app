@@ -1,7 +1,8 @@
 import { Mgt175List } from "../lists/list";
 import type { ListData } from "../../../../server/mgt175-lists";
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import type { Locale } from "../../../../i18n";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
 import type { TenantsInput, TenantsResult } from "../../../../server/b3-tenants";
@@ -65,8 +66,8 @@ export function TenantsView({ data,locale,params,canInvite=false }: {
       </div> : <div className="v3-tenants-empty"><Link className="btn" href={tenantsHref(base)}>{c.first}</Link></div> :
       <table className="v3-tenants-table"><thead><tr><th scope="col">{c.title}</th><th scope="col">{c.unit}</th>
         {canViewPhone && <th scope="col">{c.phone}</th>}{!accountant && <th scope="col">{c.line}</th>}</tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id}>
-          <td><Link className="v3-tenants-row-link" href={`/m/tenants/${row.id}`}><RoleAvatar role="t" locale={locale} decorative />
+        <LinkedRows>{rows.map(row => <tr key={row.id}>
+          <td><Link data-row-link="" className="v3-tenants-row-link" href={`/m/tenants/${row.id}`}><RoleAvatar role="t" locale={locale} decorative />
             <strong>{displaySampleName(row.name)}</strong></Link></td>
           <td data-label={c.unit}>{row.place ? displaySampleName(row.place) : c.absent}</td>
           {canViewPhone && <td data-label={c.phone}>{row.phone ? <><span className="num">{row.phone}</span>
@@ -76,7 +77,7 @@ export function TenantsView({ data,locale,params,canInvite=false }: {
               {row.staffUpdated && <span className="v3-tenants-badge">{c.staff}</span>}</span>}
             {mobileRequired && row.duplicateName && <span className="v3-tenants-badges">{c.duplicate.replace("{name}",displaySampleName(row.duplicateName))}</span>}</> : c.absent}</td>}
           {!accountant && <td data-label={c.line}>{row.lineLinked ? c.joined : c.notJoined}</td>}
-        </tr>)}</tbody>
+        </tr>)}</LinkedRows>
       </table>}
     </div>
     {(params.cursor || data.nextCursor) && <nav className="v3-tenants-pager" aria-label={c.title}>

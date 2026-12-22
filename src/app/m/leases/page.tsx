@@ -4,7 +4,8 @@ import { LeasesV3Page } from "@/components/v3/m/leases/page";
 import { LeasesLoading } from "@/components/v3/m/leases/leases";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { dictionary, makeT } from "@/i18n";
 import { ListPager, ListSearch, listSummary } from "@/components/list-search";
 import { Cell, RfTable } from "@/components/rf";
@@ -55,7 +56,7 @@ export default async function LeasesPage({ searchParams }: { searchParams: Promi
               <th>{t("i_status")}</th>
             </tr>
           </thead>
-          <tbody>
+          <LinkedRows>
             {rows.map((row) => (
               <tr key={row.id} className="click">
                 <Cell>
@@ -89,7 +90,7 @@ export default async function LeasesPage({ searchParams }: { searchParams: Promi
                 </Cell>
               </tr>
             ))}
-          </tbody>
+          </LinkedRows>
         </RfTable>
         )}
       </div>

@@ -70,6 +70,10 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.equal(staging.placement?.region, "aws:ap-northeast-1");
   assert.equal(staging.observability?.enabled, true);
   assert.equal(staging.vars?.MAIL_PROVIDER, "cloudflare");
+  assert.equal(staging.vars?.PAPER_CONTRACT_V3_ENABLED, "true");
+  assert.equal(staging.vars?.MAIL_ALLOWED_RECIPIENTS, undefined);
+  assert.equal(staging.vars?.MAIL_ALLOWED_UNTIL, undefined);
+  assert.equal(staging.vars?.MAIL_DAILY_LIMIT, undefined);
   // Spec-Change: hub BUILD-ORDER B-133 / DECISIONS 2026-12-01 10:52 PT (Ron: no staging mail destination limits)
   assert.deepEqual(staging.send_email, [{ name: "EMAIL", remote: true }]);
   assert.equal(staging.secrets?.required?.includes("RESEND_API_KEY"), false);
