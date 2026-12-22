@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231234940_plt75_return_seal.sql": {
+    addOnly: false,
+    reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",
+  },
   "supabase/migrations/20261231234930_mgt188_voided_signing_first_period.sql": {
     addOnly: false,
     reason: "MGT-188-AC6: replaces the B-056 first-period capture function. Only signatures and images on voided versions stop blocking recapture. Existing ownership, grants, search path and locks are preserved.",

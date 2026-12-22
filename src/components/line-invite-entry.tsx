@@ -38,6 +38,7 @@ export async function mintLineInvite({ token, orgId }: { token: string; orgId: s
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf, handoff: "true" }) });
  const result = await response.json();
+ if (response.status === 429 && result.error === "line_paused") throw new LinePausedError();
  if (!response.ok || !validHandoffUrl(result.handoffUrl)) throw new Error("unavailable");
  return result.handoffUrl;
 }
@@ -64,13 +65,16 @@ export async function preparePhoneInvite(token: string, retry: boolean): Promise
   referrer: "", referrerPolicy: "origin", redirect: "error", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ purpose: "invite", inviteToken: token, handoff: "authorize", csrf, ...(retry ? { retry: "true" } : {}) }) });
  const result = await response.json();
+ if (response.status === 429 && result.error === "line_paused") throw new LinePausedError();
  if (!response.ok || !validPhoneUrl(result.url) || result.url.includes(token)
   || new URL(result.url).searchParams.has("disable_auto_login") !== retry
   || !Number.isSafeInteger(result.expiresIn) || result.expiresIn <= 0) throw new Error("unavailable");
  return { url: result.url, expiresIn: result.expiresIn };
 }
 
-export type HandoffAnchorState = { href: string | null; failed: boolean; needsRefresh?: true };
+/** Too many LINE attempts for this invitation within the hour. It opens again by itself. */
+class LinePausedError extends Error {}
+export type HandoffAnchorState = { href: string | null; failed: boolean; needsRefresh?: true; paused?: true };
 const refreshAge = 12 * 60 * 1000;
 const expiryAge = 15 * 60 * 1000;
 
@@ -107,7 +111,9 @@ export function createInviteHandoff(mint: () => Promise<string | PhoneInvite>, n
    used = false;
    mintedAt = requestedAt;
    update({ href, failed: false });
-  } catch { update({ href: null, failed: true, ...(wasRetryable ? { needsRefresh: true } : {}) }); }
+  } catch (error) {
+   update({ href: null, failed: true, ...(error instanceof LinePausedError ? { paused: true } : wasRetryable ? { needsRefresh: true } : {}) });
+  }
   finally { pending = false; reconcile?.(); }
  }
  return {
@@ -130,7 +136,7 @@ export function createInviteHandoff(mint: () => Promise<string | PhoneInvite>, n
    const clearTimer = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
    const visible = () => {
     clearTimer();
-    if (reconcile !== visible || doc.visibilityState !== "visible" || pending || state.needsRefresh || mintedAt === undefined) return;
+    if (reconcile !== visible || doc.visibilityState !== "visible" || pending || state.needsRefresh || state.paused || mintedAt === undefined) return;
     if (phone && state.href && (used || expired())) { drop(); void refresh(); return; }
     // A failed background refresh becomes retryable at the deadline.
     if (expired()) { drop(); return; }
@@ -139,14 +145,16 @@ export function createInviteHandoff(mint: () => Promise<string | PhoneInvite>, n
     else timer = setTimeout(visible, Math.min(refreshAge, Math.max(0, remaining)));
    };
    reconcile = visible;
-   doc.addEventListener("visibilitychange", visible);
+   // While paused only a person coming back asks again. A refused attempt does not count towards the limit.
+   const returned = () => { if (state.paused && doc.visibilityState === "visible") void refresh(); else visible(); };
+   doc.addEventListener("visibilitychange", returned);
    const restored = () => { if (phone) visible(); };
    page?.addEventListener?.("pageshow", restored);
    if (!started) { started = true; void refresh(); }
    else { visible(); listener(state); }
    return () => {
     clearTimer();
-    doc.removeEventListener("visibilitychange", visible);
+    doc.removeEventListener("visibilitychange", returned);
     page?.removeEventListener?.("pageshow", restored);
     if (reconcile === visible) { reconcile = undefined; publish = undefined; }
    };

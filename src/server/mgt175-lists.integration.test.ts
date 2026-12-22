@@ -1,6 +1,7 @@
 /** MGT-175 AC6/AC7: disposable seeded DB, read-only list readers.
  * The existing fixture refuses non-disposable DBs and blocks external HTTP.
  * Do not run this suite in the local no-DB build worktree. */
+import { allowTestMail, newTestMailbox } from "../../tests/mail-env";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {randomUUID} from "node:crypto";
@@ -259,7 +260,7 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
         else await query("DELETE FROM platform_settings WHERE key='lease_end_invoices'");
       }
     });
-    await t.test("AC1 rejected signing email marks the property inviteFailed/mine",async()=>{
+    await t.test("AC1 rejected signing email marks the property inviteFailed/mine",async t=>{
       const f=await fixture(a);
       const original=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
       const env={ESIGN_ENABLED:"true",ESIGN_V3_MAIL_ENABLED:"true",MAIL_PROVIDER:"cloudflare",CONDOLA_SITE_URL:"https://staging.condola.app"};
@@ -267,12 +268,13 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
       try{
         Object.assign(process.env,env);
         await query(`UPDATE organizations SET feature_flags=feature_flags||'{"esign":true,"esign_bell":true,"cotenant_portal_invite":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+        allowTestMail(t);
         useEmailBinding({send:async()=>({ok:false,rejected:true})});
         const before=(await ready(a,"properties")).rows.find(r=>r.id===f.property);
         assert.ok(before);assert.notEqual(before.status,"inviteFailed");
         // Same synthetic signing setup as mgt173-property-overview.integration.test.ts.
         const contact=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_tenant,display_name,email,phone_e164,locale)
-          VALUES($1,true,'Synthetic signing tenant',$2,'+886912000001','zh-TW') RETURNING id`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0].id;
+          VALUES($1,true,'Synthetic signing tenant',$2,'+886912000001','zh-TW') RETURNING id`,[ORG_ID,newTestMailbox()])).rows[0].id;
         const pdf=await PDFDocument.create();pdf.addPage();
         const made=await createLease(a,{roomId:f.vacant,tenantContactId:contact,tenantName:"",tenantPhone:"",tenantEmail:"",lineUserId:"",
           startDate:"2027-03-01",endDate:"2028-02-29",rentMajor:9000,depositMonths:2,depositReason:"",dueDay:5,

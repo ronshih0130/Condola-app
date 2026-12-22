@@ -3,10 +3,11 @@ import React, { useRef, useState } from "react";
 import { EsignCardV3, importedSigningShown, type EsignCardProps } from "../m/leases/esign-card";
 import { useRouter } from "next/navigation";
 import { actionEsignStep3 } from "../../../server/esign/actions-v3";
-import type { PaperContractView, PaperVoidHistory } from "../../../server/paper-contract-v3";
+import type { PaperContractView, PaperFailure, PaperVoidHistory } from "../../../server/paper-contract-v3";
 import { paperDay, type PaperDateContext } from "./dates";
+import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { paperCopy as c } from "./copy";
-import { PaperBlocked, PaperCardView, PaperHistory, VoidFields } from "./views";
+import { PaperBlocked, PaperCardView, PaperHistory, PaperUploadError, VoidFields } from "./views";
 import { paperPost, readHistory, recordPaper, stageFile, validFiles, validReason, voidPaper } from "./request";
 
 type Upload = { file: File; requestId: string; stagedId?: string };
@@ -21,15 +22,17 @@ export type PaperCardProps = {
 export function PaperCard(props: PaperCardProps) {
   const { leaseId, view, role, today, canUpload, canVoid, online } = props;
   const router = useRouter();
+  const signing = esignCopy(props.dates.locale);
   const uploadDialog = useRef<HTMLDialogElement>(null), voidDialog = useRef<HTMLDialogElement>(null), historyDialog = useRef<HTMLDialogElement>(null);
   const [uploads, setUploads] = useState<Upload[]>([]), [signedOn, setSignedOn] = useState("");
   const [busy, setBusy] = useState(false), lock = useRef(false);
-  const [error, setError] = useState<"" | "limits" | "save" | "read">("");
+  const [error, setError] = useState<"" | PaperFailure | "save" | "read">("");
   const [reason, setReason] = useState(""), [voidOnline, setVoidOnline] = useState(false);
   const [onlineVoided, setOnlineVoided] = useState(false);
   const [history, setHistory] = useState<PaperVoidHistory["items"]>([]);
   const recordId = useRef<string | null>(null), voidId = useRef<string | null>(null);
   const blocked = !!online && !onlineVoided;
+  const canSwitch = canUpload || (role === "admin" && online?.halted && online.canVoid);
   function begin() { if (lock.current) return false; lock.current = true; setBusy(true); setError(""); return true; }
   function end() { lock.current = false; setBusy(false); }
   function startVoid(isOnline: boolean) {
@@ -47,7 +50,7 @@ export function PaperCard(props: PaperCardProps) {
       for (const item of items) {
         if (item.stagedId) continue;
         const result = await stageFile(leaseId, item.file, item.requestId);
-        if (!result.ok) { setUploads(items.filter(x => x !== item)); setError(result.reason === "limit" ? "limits" : "save"); return; }
+        if (!result.ok) { setUploads(items.filter(x => x !== item)); setError(result.reason); return; }
         item.stagedId = result.stagedId;
         setUploads([...items]);
       }
@@ -56,7 +59,7 @@ export function PaperCard(props: PaperCardProps) {
   function choose(files: FileList | null) {
     if (!files || lock.current || recordId.current) return;
     const items = [...uploads, ...Array.from(files).map(file => ({ file, requestId: crypto.randomUUID() }))];
-    if (!validFiles(items.map(item => item.file))) { setError("limits"); return; }
+    if (!validFiles(items.map(item => item.file))) { setError("limit"); return; }
     setUploads(items); void stage(items);
   }
   async function remove(index: number) {
@@ -76,7 +79,7 @@ export function PaperCard(props: PaperCardProps) {
     recordId.current ??= crypto.randomUUID();
     try {
       const result = await recordPaper(leaseId, recordId.current, signedOn, uploads.map(x => x.stagedId!));
-      if (!result.ok) { recordId.current = null; setError("save"); return; }
+      if (!result.ok) { recordId.current = null; setError(result.reason); return; }
       // A replay may report a record already voided; refresh rather than painting success locally.
       uploadDialog.current?.close(); setUploads([]); setSignedOn(""); recordId.current = null; router.refresh();
     } catch { setError("save"); } finally { end(); }
@@ -106,11 +109,11 @@ export function PaperCard(props: PaperCardProps) {
   // R25-LEASE-IMPORTED: the imported card replaces the send form (no 送出簽署); an already-open online signing keeps its card.
   const imported = props.imported && !online && importedSigningShown(props.electronic?.view) ? props.imported : null;
   const electronic = props.electronic && !imported && !view.contract && !view.legacy.length ? <EsignCardV3 key={JSON.stringify(props.electronic.view)} {...props.electronic}
-    paperEntry={canUpload ? <button type="button" className="btn txt" onClick={openUpload}>{c.entry}</button> : undefined}
-    onPaper={canUpload ? () => { setOnlineVoided(true); setError(""); uploadDialog.current?.showModal(); } : undefined} /> : undefined;
+    paperEntry={canUpload ? <button type="button" className="btn txt" onClick={openUpload}>{signing.paper}</button> : undefined}
+    onPaper={canSwitch ? () => { setOnlineVoided(true); setError(""); uploadDialog.current?.showModal(); } : undefined} /> : undefined;
   return <PaperCardView {...props} imported={imported} electronic={electronic} halted={online?.halted && !onlineVoided} onUpload={openUpload} onVoid={() => startVoid(false)} onHistory={() => void openHistory()}>
-    {canUpload && <dialog ref={uploadDialog} className="v3-paper-dialog" aria-label={c.uploadTitle} onCancel={e => { if (busy) e.preventDefault(); }}>
-      <h2>{c.uploadTitle}</h2>{!blocked && <p>{props.subtitle}</p>}
+    {canSwitch && <dialog ref={uploadDialog} className="v3-paper-dialog" aria-label={signing.uploadPaper} onCancel={e => { if (busy) e.preventDefault(); }}>
+      <h2>{signing.uploadPaper}</h2>{!blocked && <p>{props.subtitle}</p>}
       {blocked ? <PaperBlocked admin={role === "admin"} canVoid={online!.canVoid} onVoid={() => startVoid(true)} onCancel={() => uploadDialog.current?.close()} /> : <form onSubmit={e => { e.preventDefault(); void record(); }} aria-busy={busy}>
         <label className="v3-paper-upload"><span>{c.choose}</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp"
           disabled={busy || !!recordId.current} onChange={e => { choose(e.target.files); e.target.value = ""; }} /></label>
@@ -119,7 +122,7 @@ export function PaperCard(props: PaperCardProps) {
           <button type="button" className="btn txt" disabled={busy || !!recordId.current} onClick={() => void remove(i)}>{c.remove}</button></div>)}
         <label className="v3-paper-field"><span>{c.date}</span><input type="date" required max={today} value={signedOn} disabled={busy || !!recordId.current} onChange={e => setSignedOn(e.target.value)} /><small>{c.dateHint}</small></label>
         <p>{c.visibility}</p>
-        {error && <p role="alert">{error === "limits" ? c.limits : c.failed}</p>}
+        {error && <PaperUploadError reason={error} locale={props.dates.locale} />}
         {uploads.some(x => !x.stagedId) && <button className="btn txt" type="button" disabled={busy} onClick={() => void stage(uploads)}>{c.retry}</button>}
         <div className="v3-paper-actions"><button type="button" className="btn txt" disabled={busy} onClick={() => uploadDialog.current?.close()}>{c.cancel}</button>
           <button type="submit" className="btn pri" disabled={busy || !signedOn || signedOn > today || !uploads.length || uploads.some(x => !x.stagedId)}>{c.upload}</button></div>

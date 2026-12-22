@@ -36,6 +36,7 @@ import {
   normalizeEmail,
   signIn,
   signInWithLine,
+  startSignInStep,
   SESSION_COOKIE,
   type RequestMeta,
 } from "./auth";
@@ -44,6 +45,7 @@ import { saveMemberEmailPrefs, saveOrgMailSettings } from "./mail-settings";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { forgotSentLocation, resetFlashCookie } from "./reset-flash";
 import { demoModeEnabled } from "./demo";
+import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
@@ -117,9 +119,7 @@ export async function actionSignIn(formData: FormData) {
     redirect(sessionEntryPath(result.destination === "firm" ? "/signup/firm" : accountNext || "/auth/continue"));
   }
   if ("step" in result) {
-    const cookie = challengeCookie(result.challengeId);
-    jar.set(cookie.name, cookie.value, cookie.options);
-    redirect(`/login?step=${result.step}${nextQuery}`);
+    redirect(startSignInStep(jar, result, result.destination === "firm" ? "/signup/firm" : accountNext));
   }
   if (result.error === "unconfirmed") {
     redirect(`/login?error=unconfirmed&email=${encodeURIComponent(email)}${nextQuery}`);
@@ -160,8 +160,16 @@ export async function actionSecondFactor(formData: FormData) {
   jar.delete(cookieName(CHALLENGE_COOKIE));
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
-  if (result.backupCodes?.length) await rememberBackup(result.backupCodes);
-  redirect(sessionEntryPath(result.backupCodes?.length ? "/login?step=backup" : next || "/auth/continue"));
+  // Match direct acceptance, including the 3.0 consent card for the accepted portal.
+  const home = result.inviteDestination;
+  const portal = home && home !== "/auth/continue";
+  const target = portal && next === `/consent/portal?next=${encodeURIComponent(home)}&v=3` ? next : home || next;
+  if (result.backupCodes?.length) {
+    await rememberBackup(result.backupCodes);
+    const backup = `/login?step=backup${target ? `&next=${encodeURIComponent(target)}` : ""}`;
+    redirect(portal ? backup : sessionEntryPath(backup));
+  }
+  redirect(portal ? target : sessionEntryPath(target || "/auth/continue"));
 }
 
 async function requestOrigin() {
@@ -176,7 +184,7 @@ export async function actionForgot(formData: FormData) {
   const info = await meta();
   await requestPasswordReset(email, await requestOrigin(), info);
   const jar = await cookies();
-  const cookie = resetFlashCookie();
+  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"));
   jar.set(cookie.name, cookie.value, cookie.options);
   redirect(forgotSentLocation());
 }
@@ -258,6 +266,7 @@ export async function actionAccept(formData: FormData) {
     if (result.kind === "team_member") {
       return { ok: false as const, error: "errors.teamInviteUnavailable" };
     }
+    if ("step" in result) redirect(startSignInStep(await cookies(), result, result.destination));
     const portal = result.kind === "owner" || result.kind === "tenant" || result.kind === "unknown";
     const fieldError =
       result.error === "weak" ||
@@ -304,6 +313,9 @@ export async function actionAcceptInviteV3(formData: FormData) {
     currentEmail: async () => (await guardEffectiveSession(await readSession(), null))?.email ?? "",
   });
   if (outcome.kind === "team") return { ok: false as const, error: "errors.teamInviteUnavailable" };
+  if (outcome.kind === "challenge") {
+    redirect(startSignInStep(await cookies(), outcome, `/consent/portal?next=${encodeURIComponent(outcome.destination)}&v=3`));
+  }
   if (outcome.kind === "redirect") {
     const slot = phoneAlias.exec(text(formData.get("lineReturn")).trim())?.[1];
     if (slot) {
@@ -378,6 +390,7 @@ export async function actionAcceptTeamJoin(input: {
   } catch {
     return { ok: false as const, error: "errors.generic" };
   }
+  if ("step" in result) redirect(startSignInStep(await cookies(), result));
   if (!result.ok) {
     const fields: Record<string, string> = {
       account: "account",

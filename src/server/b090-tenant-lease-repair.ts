@@ -3,8 +3,6 @@ import { logServerError } from "./errors";
 import { timeLeadApplies, visitWhen, type SlotKind, type TimeState, type TenantVisit, type VisitChoice } from "./b088-visit-rules";
 import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { homeRepairStep } from "./b090-tenant-home-rules";
-import { loadLeaseIdCheck } from "./id-docs";
-import { identityRequiredForSigningFor } from "./id-sign-gate";
 import { tenantLeaseMoney, tenantRepairs, tenantSignedLeasePdfs, ticketDetail } from "./queries";
 import { isUuid } from "./repair-rules";
 import { ticketPhotoRecovery } from "./upload-recovery";
@@ -13,8 +11,8 @@ import type { Session } from "./types";
 /**
  * Brand 3.0 B-090 slice 3 (re-land, PENDING-RON PR-043): the read parts of RT-REPAIR (TEN-56-AC4/AC5) and RT-LEASE
  * (TEN-57-AC1). v3-only: called only from the brand_v3 ON branch of /t/repair and /t/lease. It composes the readers
- * those pages already call (tenantRepairs, ticketDetail, ticketPhotoRecovery, tenantLeaseMoney, loadLeaseIdCheck,
- * tenantSignedLeasePdfs, identityRequiredForSigningFor) under the tenant's own RLS, unchanged and with the same
+ * those pages already call (tenantRepairs, ticketDetail, ticketPhotoRecovery, tenantLeaseMoney,
+ * tenantSignedLeasePdfs) under the tenant's own RLS, unchanged and with the same
  * arguments. B-088 (only with its tenant_visit item flag ON as well, PR-008) adds one read: the visit choice and the time
  * state (app.b088_tenant_visits, service-only gateway that repeats the admission and both flags). With tenant_visit OFF
  * the visit view is exactly the B-090 read part. RM-REOPEN reads a scoped pending signal for an own working ticket.
@@ -168,19 +166,17 @@ export function tenantLeaseTerms(money: TermsInput): TenantLeaseTerms {
 export type TenantLeaseView =
   | { state: "error" }
   | { state: "empty" }
-  | { state: "ready"; terms: TenantLeaseTerms; money: LeaseMoney; idGate: boolean; signedPdfs: Awaited<ReturnType<typeof tenantSignedLeasePdfs>> };
+  | { state: "ready"; terms: TenantLeaseTerms; money: LeaseMoney; signedPdfs: Awaited<ReturnType<typeof tenantSignedLeasePdfs>> };
 
-export type LeaseDeps = { money?: typeof tenantLeaseMoney; idCheck?: typeof loadLeaseIdCheck; signed?: typeof tenantSignedLeasePdfs; idRequired?: typeof identityRequiredForSigningFor };
+export type LeaseDeps = { money?: typeof tenantLeaseMoney; signed?: typeof tenantSignedLeasePdfs };
 
-/** `/t/lease` under brand_v3: the same four reads as the existing page, with the same arguments; a failed read is G-ERR. */
+/** TEN-62: ordinary lease details need no ID document read. */
 export async function tenantLeaseView(session: Session, leaseId: string, deps: LeaseDeps = {}): Promise<TenantLeaseView> {
-  const readMoney = deps.money ?? tenantLeaseMoney, readIdCheck = deps.idCheck ?? loadLeaseIdCheck;
-  const readSigned = deps.signed ?? tenantSignedLeasePdfs, readIdRequired = deps.idRequired ?? identityRequiredForSigningFor;
+  const readMoney = deps.money ?? tenantLeaseMoney, readSigned = deps.signed ?? tenantSignedLeasePdfs;
   try {
-    const [money, idCheck, signedPdfs] = await Promise.all([readMoney(session, leaseId), readIdCheck(session, leaseId), readSigned(session, leaseId)]);
-    const idRequired = await readIdRequired(session);
+    const [money, signedPdfs] = await Promise.all([readMoney(session, leaseId), readSigned(session, leaseId)]);
     if (!money) return { state: "empty" };
-    return { state: "ready", terms: tenantLeaseTerms(money), money, idGate: Boolean(idCheck && !idCheck.ready && idRequired), signedPdfs };
+    return { state: "ready", terms: tenantLeaseTerms(money), money, signedPdfs };
   } catch (error) {
     logServerError("b090_tenant_lease", error);
     return { state: "error" };

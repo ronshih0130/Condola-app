@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as views from "./views";
+import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { EsignCardV3 } from "../m/leases/esign-card";
 import * as dates from "./dates";
 import * as request from "./request";
@@ -31,6 +32,7 @@ function harness(overrides: Record<string, unknown> = {}, initial = props) {
   };
   const mocks: Record<string, unknown> = { "../m/leases/esign-card": { EsignCardV3 }, react: hooks, "./views": views, "./copy": { paperCopy }, "./dates": dates,
     "./request": { ...request, ...overrides }, "next/navigation": { useRouter: () => ({ refresh() { refreshed++; } }) },
+    "../../../i18n/lanes/brand-v3-esign": { esignCopy },
     "../../../server/esign/actions-v3": { actionEsignStep3: async () => { throw Error("unexpected online write"); } } };
   const code = ts.transpileModule(readFileSync("src/components/v3/paper-contract/card.tsx", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
@@ -83,7 +85,7 @@ test("AC5/AC13 choose stages; definite refusal drops file, uncertain retry retai
     if (fail === "uncertain") throw Error("uncertain");
     return { ok: true, stagedId: id };
   } });
-  h.fire(h.button(paperCopy.entry), "onClick"); assert.equal(h.dialogs[0].open, true);
+  h.fire(h.button(paperCopy.uploadTitle), "onClick"); assert.equal(h.dialogs[0].open, true);
   h.choose(); await flush();
   assert.match(h.html(), /role="alert"/); assert.doesNotMatch(h.html(), /租約.pdf/);
   assert.equal(h.nodes().filter(n => n.type === "button" && n.props.children === paperCopy.retry).length, 0);
@@ -145,4 +147,22 @@ test("AC25 history loading state, read alert and retry", async () => {
   assert.match(h.html(), /v3-paper-history-skeleton/); assert.match(h.html(), /aria-busy="true"/);
   pending.resolve(null); await flush(); assert.match(h.html(), /role="alert"/); assert.ok(h.html().includes(paperCopy.readFailed));
   h.fire(h.button(paperCopy.retry), "onClick"); await flush(); assert.equal(calls, 2); assert.doesNotMatch(h.html(), /role="alert"/);
+});
+
+test("MGT-158-AC5 upload refusals identify the requirement and preserve the signed date and staged file", async () => {
+  let reason = "open";
+  const h = harness({ stageFile: async () => ({ ok: true, stagedId: id }), recordPaper: async () => ({ ok: false, reason }) });
+  h.choose(); await flush(); h.date();
+  for (const [code, message] of [["open", paperCopy.blocked], ["signed", "此租約已簽署。"], ["failed", paperCopy.failed]]) {
+    reason = code;
+    h.submit(); await flush();
+    assert.ok(h.html().includes(`role="alert">${message}</p>`), code);
+    assert.equal(h.button(paperCopy.upload).props.disabled, false);
+    assert.equal(h.refreshed(), 0);
+  }
+  for (const [code, message] of [["open", paperCopy.blocked], ["signed", "此租約已簽署。"]]) {
+    const refused = harness({ stageFile: async () => ({ ok: false, reason: code }) });
+    refused.choose(); await flush();
+    assert.ok(refused.html().includes(`role="alert">${message}</p>`), code);
+  }
 });
