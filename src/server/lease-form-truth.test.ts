@@ -150,8 +150,10 @@ test("ordinary form rejects missing or invalid terms before create, with field k
     form.set("months", term);
     await assert.rejects(submit, required(fields["term-months"]));
   }
-  form.set("months", "1");
-  assert.equal((await submit()).endDate, "2028-03-28");
+  for (const term of ["1", " 1", "1 "]) {
+    form.set("months", term);
+    assert.equal((await submit()).endDate, "2028-03-28");
+  }
 });
 
 for (const locale of ["zh-TW", "en"] as const) {

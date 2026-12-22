@@ -127,8 +127,9 @@ export function leaseTermEnd(start: string, monthsRaw: string) {
 /** Match MGT-130 renewalTerms, including the four-digit calendar end date. */
 export function wizardLeaseTerm(start: string, months: string) {
   const startBad = !validRenewalDate(start);
-  const validMonths = /^[1-9][0-9]{0,3}$/.test(months);
-  const end = !startBad && validMonths ? leaseTermEnd(start, months) : "";
+  const term = months.trim();
+  const validMonths = /^[1-9][0-9]{0,3}$/.test(term);
+  const end = !startBad && validMonths ? leaseTermEnd(start, term) : "";
   const monthsBad = !validMonths || (!startBad && !validRenewalDate(end));
   return { startBad, monthsBad, termEnd: monthsBad ? "" : end };
 }

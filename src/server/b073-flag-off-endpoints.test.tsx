@@ -637,7 +637,9 @@ test("brand_v3 tenant 首頁, 繳款 and layout (B-090): OFF and a throwing look
     const label = `${path} ${at} ${fail ? "lookup failure" : "flag OFF"}`;
     const base = await runTenantEntry(execFileSync("git", ["show", `${TENANT_BASE}:${path}`], { encoding: "utf8" }), kind, at, fail, baseLib);
     const head = await runTenantEntry(read(path), kind, at, fail, read(TENANT_LEASE_LIB));
-    assert.equal(head.html, base.html, `${label}: the legacy markup`);
+    // TEN-56: without the repair number, 「已送出」 is one whole sentence of its own. Nothing else on the page changed.
+    const expected = path === "src/app/t/repair/page.tsx" ? base.html.replace("<p>i_repair_success_hint</p>", "<p>i_repair_success_alone</p>") : base.html;
+    assert.equal(head.html, expected, `${label}: the legacy markup`);
     // /t/pay already read the flag on origin/main (after its lease read); the 首頁 and the layout did not.
     // B047 Q9: precisely one additional account admission on /t home, independent from brand.
     assert.equal(head.calls.filter(call=>call==="account_gate").length,path==="src/app/t/page.tsx"?1:0,label);
