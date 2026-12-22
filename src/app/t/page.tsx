@@ -1,4 +1,4 @@
-import { cookieName, LINE_JOINED_COOKIE } from "@/lib/cookie-names";
+import { joinedNoticeCookieName } from "@/lib/cookie-names";
 import { cookies } from "next/headers";
 import { LineJoinNotice } from "@/components/line-join-notice";
 import { NotificationCenterEntry } from "@/components/notification-center-entry";
@@ -38,7 +38,7 @@ export default async function TenantHome() {
   // B047 TEN-30/Q9. The account flag remains OFF until the queue ships.
   // Keep the exact prior tree when this separate account entry is unavailable.
   const accountAllowed = await tenantAccountEntryAllowed(session);
-  const joinedCookie = cookieName(LINE_JOINED_COOKIE);
+  const joinedCookie = joinedNoticeCookieName();
   const joinedOrg = (await cookies()).get(joinedCookie)?.value;
   let joinedCompany: string | undefined;
   const withAccount = (body: ReactNode) => {

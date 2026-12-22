@@ -38,9 +38,9 @@ const all = [...cleared, "lease", "persona", "reset_flash", "notice", "unit_qr",
 // The exported constants are keys, not wire names. A key may only be handed to a function that resolves it at request time.
 const resolvers = new Set(["cookieName", "cookieFrom", "cookie", "lineCookie"]);
 const isKey = (name: string) => /^(?:[A-Z_]+_COOKIE(?:_NAME)?|ESIGN_LINE_COOKIES)$/.test(name);
-// Each of these passes its keys on to a resolver, or is a browser fallback for pages rendered before the name was sent.
+// Each of these passes its keys on to a resolver.
 const reviewedKeyUses: Record<string, number> = {
-  "server/sign-out.ts": 8, "server/esign/line-routes.ts": 3, "components/line-invite-entry.tsx": 1,
+  "server/sign-out.ts": 8, "server/esign/line-routes.ts": 3,
 };
 function bareKeys(source: string) {
   const found: string[] = [];

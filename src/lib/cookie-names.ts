@@ -46,3 +46,9 @@ export function cookieFrom(request: Request, key: string) {
   const name = cookieName(key);
   return request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
 }
+
+/** For page code: the names the browser needs, chosen on the server. */
+export const joinedNoticeCookieName = () => cookieName(LINE_JOINED_COOKIE);
+/** Undefined outside staging, so production markup stays as it was and the browser uses the default. */
+export const stagingCsrfCookieName = () => isStaging() ? cookieName(LINE_CSRF_COOKIE) : undefined;
+export const defaultCsrfCookieName = LINE_CSRF_COOKIE;

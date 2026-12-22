@@ -1,5 +1,5 @@
 "use client";
-import { LINE_CSRF_COOKIE } from "@/lib/cookie-names";
+import { defaultCsrfCookieName } from "@/lib/cookie-names";
 import { useState } from "react";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import type { Locale } from "@/i18n";
@@ -10,7 +10,7 @@ export async function bootstrapLineInvite({ orgId, persona = "tenant" }: { orgId
  const bootstrap = await fetch(`${liff}?org=${encodeURIComponent(orgId)}`, { credentials: "same-origin", cache: "no-store" });
  if (!bootstrap.ok) throw new Error("unavailable");
  // The Worker supplies the staging name. Browser bundles have no CONDOLA_ENV binding.
- const csrfCookie = document.body?.dataset.lineCsrfCookie ?? LINE_CSRF_COOKIE;
+ const csrfCookie = document.body?.dataset.lineCsrfCookie ?? defaultCsrfCookieName;
  const readCsrf = () => document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith(`${csrfCookie}=`))?.split("=")[1];
  let csrf = readCsrf();
  // The neutral GET never replaces lost flow proof. A fresh invite has no flow yet, so
