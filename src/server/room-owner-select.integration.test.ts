@@ -207,7 +207,7 @@ test("the owner page removes only a property it showed and the person unticked (
   for (const p of [shown, archived, later, let_]) await link(ORG_ID, p, me);
   await link(ORG_ID, taken, other);
   await db.query(`UPDATE properties SET archived_at=clock_timestamp() WHERE id=$1`, [archived]);
-  await db.query(`INSERT INTO expenses(org_id,property_id,category,description,amount_minor,currency,incurred_on) VALUES($1,$2,'other','Synthetic',100,'TWD',current_date)`, [ORG_ID, let_]);
+  await db.query(`INSERT INTO expenses(org_id,property_id,category,description,amount_minor,currency,incurred_on,paid_by,bill_to) VALUES($1,$2,'other','Synthetic',100,'TWD',current_date,'manager_firm','owner')`, [ORG_ID, let_]);
   const mine = async () => (await db.query<{ id: string }>(`SELECT property_id::text id FROM property_owners WHERE owner_contact_id=$1 ORDER BY 1`, [me])).rows.map(r => r.id);
   const save = (propertyIds: string[], shownPropertyIds?: string[]) =>
     updateOwner(session, me, { name: `Links ${tag}`, email, phone: "", propertyIds, ...(shownPropertyIds ? { shownPropertyIds } : {}) });
