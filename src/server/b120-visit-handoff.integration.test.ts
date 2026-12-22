@@ -420,10 +420,13 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     assert.deepEqual(deliveries,[{status:"sent",reservation_status:"settled",attempt_count:2}]);
     await retire(next);
   });
-  await t.test("past proposal cannot push", async () => {
+  await t.test("past proposal cannot push", async subtest => {
     const next=await prepare();
     assert.equal((await run()).length,1);
-    await propose(next,new Date(Date.now()-86400000).toISOString().slice(0,10)+"T14:00:00.000Z");
+    // Seed a previously valid proposal, then run delivery after its start.
+    const start = new Date(Date.now()-86400000).toISOString().slice(0,10)+"T14:00:00.000Z";
+    const clock = subtest.mock.method(Date, "now", () => Date.parse(start) - 60_000);
+    try { await propose(next, start); } finally { clock.mock.restore(); }
     assert.equal((await run()).length,0);
     await retire(next);
   });

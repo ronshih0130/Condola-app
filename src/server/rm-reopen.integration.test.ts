@@ -46,7 +46,8 @@ let currency = "", minorUnit = 0, tenantSession = "";
 let lease: { id: string; property: string; unit: string | null; room: string | null; contact: string; user: string; phone: string; name: string };
 const brandEnv = process.env.BRAND_V2;
 // Outside automatic slot hours, so the tenant must explicitly agree.
-const T1 = "2026-12-05T14:00:00.000Z", T2 = "2026-12-06T15:00:00.000Z";
+const T1 = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10) + "T14:00:00.000Z";
+const T2 = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10) + "T15:00:00.000Z";
 const staffCred = randomUUID();
 type Fixture = { ticket: string; job: string; token: string; contact: string; version: string | null };
 

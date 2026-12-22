@@ -1,3 +1,5 @@
+import { isFutureVisit } from "../../../lib/b095-visit-time";
+
 type Fetch = (input:string,init:RequestInit)=>Promise<Response>;
 type Fields = { start:string; reason:string|null };
 export type VisitOutcome = "recorded" | "conflict" | "invalid" | "unavailable" | "retry" | "busy";
@@ -11,6 +13,8 @@ export function createVisitController(deps:{fetch:Fetch; onRecorded:()=>void; on
       if (busy) return "busy";
       const payload=JSON.stringify({start:fields.start,reason:fields.reason?.trim()||null});
       if (pending&&pending.payload!==payload) return "retry";
+      // Recheck at send even if a background tab missed its minute timer.
+      if (!pending && !isFutureVisit(fields.start, Date.now())) return "invalid";
       pending??={requestId:(deps.newId??(()=>globalThis.crypto.randomUUID()))(),payload};
       busy=true;
       try {
