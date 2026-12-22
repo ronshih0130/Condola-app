@@ -12,6 +12,7 @@ import { buildStoredConsent } from "../consent";
 import { query, withClient } from "../db";
 import { ORG_ID, USERS } from "../ids";
 import { updateLease } from "../domain";
+import { leaseSigningOpenOn } from "../portal-invite";
 import * as mail from "../mail";
 import type { MailMessage } from "../mail";
 import { insertTestAuthSession } from "../test-auth-session";
@@ -506,6 +507,7 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await query(`INSERT INTO org_members (org_id, user_id, role, status) VALUES ($1, $2, 'admin', 'active')`, [ORG_ID, admin]);
   // Committed flag change: restored in the finally below, so later suites see the seeded (non-3.0) org.
   const flagsBefore = (await query<{ f: unknown }>("SELECT feature_flags AS f FROM organizations WHERE id=$1", [ORG_ID])).rows[0].f;
+  const billingBefore = (await query<{ v: unknown }>("SELECT value AS v FROM platform_settings WHERE key='billing_previews'")).rows[0].v;
   await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true,"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   try {
   const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
@@ -541,6 +543,8 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   const terms = async () => (await query<{ rent: string; deposit: string; at: string }>(
     "SELECT rent_amount_minor::text AS rent, deposit_amount_minor::text AS deposit, updated_at::text AS at FROM leases WHERE id=$1", [lease])).rows[0];
   const asSent = await terms();
+  const latest = async () => (await query<{ caseId: string; versionId: string }>(`SELECT ec.id::text AS "caseId", v.id::text AS "versionId"
+    FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=$1 AND v.status='sent'`, [lease])).rows[0];
   const change = { leaseId: lease, rentMajor: 20000, depositMonths: 1, depositReason: "" };
   const manager: Session = { ...session, userId: USERS.manager, role: "manager", sessionId: await withClient((c) => insertTestAuthSession(c, USERS.manager)) };
   await assert.rejects(updateLease(session, { ...change, updatedAt: asSent.at }), { key: "errors.leaseSigningOpen" });
@@ -557,25 +561,40 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true });
   assert.equal((await live()).length, 2);
   await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: corrected.at }), { key: "errors.leaseSigningOpen" });
-  // A signing sent before 3.0 has no deadline: it stays open until it is finished or voided.
-  const asOlder = (sql: string) => withClient(async (c) => {
-    await c.query("BEGIN"); await c.query("SET LOCAL session_replication_role = replica");
-    const done = await c.query(sql, [lease]); await c.query("COMMIT"); assert.equal(done.rowCount, 1);
-  });
-  await asOlder(`UPDATE esign_versions SET sign_by=NULL, state=state - 'v3' - 'signBy' - 'signingPair' - 'pendingSigners'
-    WHERE status='sent' AND case_id IN (SELECT id FROM esign_cases WHERE lease_id=$1)`);
-  await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: corrected.at }), { key: "errors.leaseSigningOpen" });
-  // Once someone has signed, voiding does not reopen amounts the first bill was set from: the refusal says so.
-  await asOlder("UPDATE esign_versions SET status='voided', void_reason='Wrong rent', voided_by=(SELECT user_id FROM org_members LIMIT 1), voided_at=clock_timestamp() WHERE status='sent' AND case_id IN (SELECT id FROM esign_cases WHERE lease_id=$1)");
-  await asOlder(`UPDATE esign_signers SET signed_at=clock_timestamp() WHERE ctid=(SELECT s.ctid FROM esign_signers s JOIN esign_versions v ON v.id=s.version_id
-    JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=$1 LIMIT 1)`);
-  await asOlder("UPDATE leases SET first_period_basis=jsonb_build_object('version','monthly-30-v1','prorateFirstPeriod',false), prorate_first_period=false WHERE id=$1");
-  await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: (await terms()).at }), { key: "errors.leaseLocked" });
-  assert.equal((await terms()).rent, "2000000", "nothing changed");
+  // The first bill's calculation is set from these amounts. Once someone has signed them, voiding does not reopen
+  // them (B-008), and the refusal says the terms are locked. A deleted signing record counts the same way.
+  await flow.step(session, { type: "void", ...(await latest()), reason: "Wrong rent again" });
+  await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('billing_previews',true) WHERE id=$1", [ORG_ID]);
+  await query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'", [ORG_ID]);
+  await updateLease(session, { ...change, rentMajor: 21000, firstPeriodProrate: false, updatedAt: corrected.at });
+  const billed = await terms();
+  await query("INSERT INTO esign_disposals(case_id,org_id,lease_id,effective_retention,final_digests) VALUES ($1,$2,$3,now(),'{}')", [randomUUID(), ORG_ID, lease]);
+  await assert.rejects(updateLease(session, { ...change, rentMajor: 22000, updatedAt: billed.at }), { key: "errors.leaseLocked" });
+  assert.deepEqual(await terms(), billed, "nothing changed");
   assert.equal(realMailCalls, 0);
   } finally {
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);
+    await query("UPDATE platform_settings SET value=$1::jsonb WHERE key='billing_previews'", [JSON.stringify(billingBefore)]);
   }
+});
+
+test("a signing sent before 3.0 has no deadline: it holds the lease terms until it is voided", async () => {
+  await rolledBack(async (f) => {
+    const admin = await f.member("admin");
+    const l = await f.lease(), t = await f.tenant(l.id), o = await f.owner(l.property);
+    await f.c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v3":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+    const open = async () => { const answer = await leaseSigningOpenOn(f.c, ORG_ID, l.id); await f.c.query("RESET ROLE"); return answer; };
+    assert.equal(await open(), false);
+    const older = new EsignFlow({ enabled: () => true, run: f.run, secret: SECRET, font: () => FONT, mail: async () => ({ ok: true }) as never });
+    await older.execute(admin.session, { type: "create", leaseId: l.id, pdf: await f.pdf(), ownerId: o.userId!, tenantId: t.userId!,
+      ownerDocument: false, tenantDocument: false, order: "parallel", deadline: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10) });
+    const v = (await f.c.query<{ caseId: string; versionId: string; sign_by: Date | null }>(`SELECT ec.id::text AS "caseId", v.id::text AS "versionId", v.sign_by
+      FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=$1`, [l.id])).rows[0];
+    assert.equal(v.sign_by, null);
+    assert.equal(await open(), true);
+    await older.execute(admin.session, { type: "void", caseId: v.caseId, versionId: v.versionId, reason: "Wrong rent" });
+    assert.equal(await open(), false);
+  });
 });
 
 test("contract B (code r1 BLOCKING 2): a revoked session neither acts nor reads; phase 0 refuses before any invitation", async () => {
