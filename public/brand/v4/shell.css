@@ -32,10 +32,19 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-dim { backg
   html[data-brand="v2"][data-brand-v3][data-brand-v4] body:has(.v3-shell) .site-foot { margin-left:230px !important; }
 }
 /* components.css draws a disabled button from aria-disabled; the app's forms use the native attribute */
-.b4.b4.b4.b4 .b4-btn:disabled { background:var(--c-surface-2); border-color:var(--c-border); color:var(--c-text-2); cursor:not-allowed; }
+.b4.b4.b4.b4 .b4-btn:disabled, .b4.b4.b4.b4 .b4-btn.pri:disabled:hover { background:var(--c-surface-2); border-color:var(--c-border); color:var(--c-text-2); cursor:not-allowed; }
 .b4.b4.b4.b4 .b4-btn[aria-busy=true]:disabled { cursor:progress; }
 /* an older sheet lets every label with a tick wrap, which drops the sentence under the box */
 .b4.b4.b4.b4 .b4-ck { flex-wrap:nowrap; }
+/* sign-in: on a phone LINE comes first and Email opens in place; on a computer Email comes first */
+.b4.b4.b4.b4 .b4-login { display:grid; gap:18px; }
+.b4.b4.b4.b4 .b4-login .b4-login-phone { display:none; }
+.b4.b4.b4.b4 .b4-login-wide { display:grid; gap:18px; }
+@media (max-width:760px) {
+  .b4.b4.b4.b4 .b4-login .b4-login-phone { display:inline-flex; }
+  .b4.b4.b4.b4 .b4-login .b4-login-wide { display:none; }
+  .b4.b4.b4.b4 .b4-login:not([data-open]) .b4-login-mail { display:none; }
+}
 /* link pages: the switch sits on the page's own shell element, which also carries the 4.0 values */
 body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:#FFFFFF; }
 [data-brand-v4] .v-token-sheet::backdrop { background:var(--c-scrim); opacity:1; }

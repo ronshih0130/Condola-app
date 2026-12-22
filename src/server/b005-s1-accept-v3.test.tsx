@@ -1015,6 +1015,16 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
   .replace('params.error === "wait" ? t("i_portal_invite_locked") :\n              ', "")
   // Spec-Change: PLT-75-AC3 — remove only the missing-invitation message before checking both original pins.
   .replace('params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :\n              ', "")
+  // Spec-Change: Brand 4.0 (CoS 2026-12-22) — remove only the 4.0 branch, which is off by default, before checking both original pins.
+  .replace(`import { pageBrandV4 } from "@/server/brand-v4";
+import { LoginV4 } from "@/components/v4/login";
+`, "")
+  .replace(`  if (emailForm && await pageBrandV4(session?.orgId)) {
+    return <LoginV4 locale={prefs.locale} line={liveLine?.props.href ?? null} demoLine={demoLine && lineLoginEnabled()} next={next}
+      footer={{ text: loginFooter, demo: footerHasProductLine(loginFooter) }} params={params} errorKey={errorKey}
+      signIn={actionSignIn} lineLogin={actionLineLogin} resend={actionResendSignup} />;
+  }
+`, "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
  // Spec-Change: PLT-75 AC3. Pin the new source and prove all other bytes still match the old pin.
@@ -1056,6 +1066,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/components/auth-hash": { AuthHashForward: noop },
       "@/components/brand": { AuthBrand: noop },
       "@/server/brand-v2": { brandV2Enabled: () => false },
+      "@/server/brand-v4": { pageBrandV4: async () => false },
       "@/line-copy": { appFooterText: (value: string) => value, footerHasProductLine: () => false },
       "@/server/demo": { showDemoLineCopy: () => demo, lineLoginEnabled: () => demoLogin, demoModeEnabled: () => demo },
       "@/server/session": { readSession: async () => (opts.session ? { userId: "u" } : null), requestPrefs: async () => ({ locale: "zh-TW" }) },
