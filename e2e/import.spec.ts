@@ -170,6 +170,7 @@ test("Big5 import maps columns, skips invalid rows, and is idempotent", async ({
   await expect(page.getByTestId("import-owner-question")).toContainText("是同一個人嗎？");
   await expect(page.getByTestId("import-ok-count")).toHaveText("1");
   await expect(page.getByTestId("import-run")).toBeDisabled();
+  await expect(page.getByTestId("import-owner-left")).toHaveText("請先回答上方的 1 個問題，再匯入。");
   await page.getByTestId("import-owner-same").click();
   await expect(page.getByTestId("import-owner-question")).toHaveCount(0);
   await expect(page.getByTestId("import-run")).toHaveText("匯入 3 筆");

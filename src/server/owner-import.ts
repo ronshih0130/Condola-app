@@ -278,7 +278,7 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_tenant: ["tenantPhone"],
     im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
     im_e_owner_email: ["ownerName", "ownerEmail"], im_e_owner_email_saved: ["ownerName", "ownerEmail"],
-    im_e_owner_ask: ["ownerName", "ownerEmail"], im_e_owner_saved: ["ownerName", "ownerEmail"], im_e_owner_which: ["ownerEmail"],
+    im_e_owner_ask: ["ownerName", "ownerEmail"], im_e_owner_saved: ["ownerName", "ownerEmail"], im_e_owner_which: ["ownerEmail"], im_e_owner_which_none: ["ownerName"],
   };
   return byKey[issue.key] ?? [];
 }
@@ -728,7 +728,7 @@ function matchOwner(row: ParsedImportRow, propertyId: string | null, index: Exis
   }
   if (byEmail) return byEmail.id;
   const ask = (owner: SavedOwner) => ({
-    key: "im_e_owner_saved", vars: { name: owner.name, id: owner.id, props: owner.properties.join("、"), email: row.ownerEmail ?? "" },
+    key: "im_e_owner_saved", vars: { name: owner.name, id: owner.id, props: owner.properties.slice(0, 3).join("、"), count: owner.properties.length, email: row.ownerEmail ?? "" },
   });
   if (row.ownerEmail) {
     // A saved owner with this name and no Email may be the same person, now with an Email.
@@ -737,7 +737,8 @@ function matchOwner(row: ParsedImportRow, propertyId: string | null, index: Exis
     const open = maybe.find((owner) => !answers?.other.includes(savedAnswer(owner.id, row.ownerEmail)));
     return same ? same.id : open ? ask(open) : null;
   }
-  if (sameName.length > 1) return { key: "im_e_owner_which", vars: { name: row.ownerName } };
+  // An Email in the file can only tell them apart when one of them has an Email.
+  if (sameName.length > 1) return { key: sameName.some((owner) => owner.email) ? "im_e_owner_which" : "im_e_owner_which_none", vars: { name: row.ownerName } };
   const [only] = sameName;
   // checkOwners has already asked about names repeated inside the file.
   if (!only || only.id.startsWith("new-") || answers?.saved.includes(savedAnswer(only.id, null))) return only?.id ?? null;

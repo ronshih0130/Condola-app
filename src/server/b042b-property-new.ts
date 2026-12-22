@@ -278,6 +278,28 @@ export async function createPropertyV3(session: Session, raw: B042bInput): Promi
   return created;
 }
 
+/** This org's owners for step 2, each with what tells two of the same name apart. */
+export async function listB042bOwners(session: Session) {
+  session = await guardEffectiveSession(session, "props.edit");
+  return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "props.edit", async () => many<{
+    id: string; name: string; phoneTail: string | null; properties: string[]; propertyCount: number;
+  }>(
+    client,
+    `SELECT c.id::text, c.display_name AS name, nullif(right(c.phone_e164, 3), '') AS "phoneTail",
+            coalesce(owned.names[1:2], '{}') AS properties, coalesce(cardinality(owned.names), 0) AS "propertyCount"
+       FROM contacts c
+       CROSS JOIN LATERAL (
+         SELECT array_agg(p.name ORDER BY p.name, p.id) AS names FROM properties p
+          WHERE p.org_id = c.org_id AND p.archived_at IS NULL
+            AND EXISTS (SELECT 1 FROM property_owners po WHERE po.org_id = p.org_id AND po.property_id = p.id AND po.owner_contact_id = c.id
+              AND po.effective_from <= current_date AND (po.effective_to IS NULL OR po.effective_to >= current_date))
+       ) owned
+      WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
+      ORDER BY c.display_name, c.id`,
+    [session.orgId],
+  ), true), requireOrgScope(session), effectiveReadOptions(session));
+}
+
 /** The 物件名稱 autocomplete: this org's active properties, with the owner a new 戶 would inherit. */
 export async function listB042bPropertyChoices(session: Session): Promise<B042bPropertyChoice[]> {
   session = await guardEffectiveSession(session, "props.edit");

@@ -435,7 +435,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
           {ownerQuestions.map((question) => (
             <div className="alert" key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
               <p>
-                {t(question.key, { name: question.name, props: question.props, email: question.email })}
+                {t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email })}
               </p>
               <p className="small">{t(question.email ? "im_owner_q_email_note" : "im_owner_q_no")}</p>
               <button
@@ -534,6 +534,9 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <button className="btn" type="button" data-testid="import-errors-csv" disabled={problemRows.length === 0 && (!detailsEnabled || serverErrors.length === 0)} onClick={downloadProblems}>
               {t("im_dl_problems")}
             </button>
+            {previewDone && ownerQuestions.length ? (
+              <p className="small" data-testid="import-owner-left" role="status">{t("im_owner_q_left", { n: ownerQuestions.length })}</p>
+            ) : null}
             <button className="btn pri" type="button" data-testid="import-run" disabled={busy || !canRun} onClick={() => void runCommit()}>
               {importableCount > 0 ? t("im_run", { n: importableCount }) : t("im_run_empty")}
             </button>
@@ -590,16 +593,16 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
 
 /** One question per name in the file, and one per owner already in Condola and Email in the file. */
 export function ownerQuestionsOf(rows: ParsedImportRow[]) {
-  const questions = new Map<string, { kind: "file" | "saved"; value: string; key: string; name: string; props: string; email: string }>();
+  const questions = new Map<string, { kind: "file" | "saved"; value: string; key: string; name: string; props: string; count: number; email: string }>();
   for (const issue of rows.flatMap((row) => row.issues)) {
     const name = String(issue.vars?.name ?? "");
-    if (issue.key === "im_e_owner_ask") questions.set(`file:${name}`, { kind: "file", value: name, key: "im_owner_q_file", name, props: "", email: "" });
+    if (issue.key === "im_e_owner_ask") questions.set(`file:${name}`, { kind: "file", value: name, key: "im_owner_q_file", name, props: "", count: 0, email: "" });
     if (issue.key === "im_e_owner_saved") {
       const props = String(issue.vars?.props ?? "");
       const email = String(issue.vars?.email ?? "");
       const value = savedAnswer(String(issue.vars?.id ?? ""), email);
       const key = `im_owner_q_saved${email ? "_email" : ""}${props ? "" : "_none"}`;
-      questions.set(`saved:${value}`, { kind: "saved", value, key, name, props, email });
+      questions.set(`saved:${value}`, { kind: "saved", value, key, name, props, count: Number(issue.vars?.count ?? 0), email });
     }
   }
   return [...questions.values()];

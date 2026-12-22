@@ -206,6 +206,20 @@ test("two property names at one address and unit still have one owner", () => {
   assert.deepEqual(rows.map((item) => errors(item).filter((key) => key.startsWith("im_e_owner"))), [["im_e_owner_property"], ["im_e_owner_property"]]);
 });
 
+test("without any saved Email, the row has to be added by hand", () => {
+  const index = saved([{ id: "own-1", name: "王大明", email: null }, { id: "own-2", name: "王大明", email: null }]);
+  const [plan] = planRows(validateImportRows([row(2, second)], TODAY), index);
+  assert.deepEqual([errors(plan), plan.blocked], [["im_e_owner_which_none"], true]);
+});
+
+test("the question names three properties at most, and says how many there are", () => {
+  const index = emptyIndex();
+  addOwner(index, { id: "own-1", name: "王大明", email: null, properties: ["甲", "乙", "丙", "丁"] });
+  const [plan] = planRows(validateImportRows([row(2, second)], TODAY), index);
+  const [question] = ownerQuestionsOf([{ ...plan.row, issues: plan.issues }]);
+  assert.deepEqual([question.props, question.count], ["甲、乙、丙", 4]);
+});
+
 test("the page asks once for each name and each saved owner, with the answer the server checks", () => {
   const file = validateImportRows([row(2, {}), row(3, second)], TODAY);
   assert.deepEqual(ownerQuestionsOf(file).map((item) => [item.kind, item.value, item.key]), [["file", "王大明", "im_owner_q_file"]]);

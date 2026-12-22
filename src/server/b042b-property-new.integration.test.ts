@@ -7,7 +7,7 @@ import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { createPropertyV3, type B042bInput } from "./b042b-property-new";
+import { createPropertyV3, listB042bOwners, type B042bInput } from "./b042b-property-new";
 import { updateSpace, type SpaceInput } from "./portfolio";
 import type { Session } from "./types";
 
@@ -67,6 +67,26 @@ test("B042B_NEW_OWNER_NAME_ONLY: 新增屋主 with only a name creates an owner 
   assert.equal(linked.length, 1, "B042B_NEW_OWNER_NAME_ONLY");
   const contact = (await db.query<{ display_name: string; is_owner: boolean; org_id: string }>(`SELECT display_name, is_owner, org_id::text FROM contacts WHERE id=$1`, [linked[0].id])).rows[0];
   assert.deepEqual(contact, { display_name: name, is_owner: true, org_id: ORG_ID }, "B042B_NEW_OWNER_NAME_ONLY");
+});
+
+test("a second owner with the same name can be added, and the list tells the two apart", async () => {
+  const name = `B042B same ${randomUUID().slice(0, 8)}`, stamp = randomUUID().slice(0, 8);
+  const add = (property: string, phone = "") => createPropertyV3(admin, input({ name: `${property} ${stamp}`, owner: { mode: "new", name, phone, email: "" } }));
+  const first = await add("A", "0912345678");
+  const [owner] = await owners(first.propertyId);
+  for (const property of ["B", "C"]) await createPropertyV3(admin, input({ name: `${property} ${stamp}`, owner: { mode: "existing", id: owner.id } }));
+  const second = await add("D");
+  const [other] = await owners(second.propertyId);
+  assert.notEqual(other.id, owner.id);
+  await db.query("UPDATE property_owners SET effective_from=current_date-9, effective_to=current_date-1 WHERE property_id=$1", [second.propertyId]);
+  await ownerContact(ORG2_ID);
+  const listed = await listB042bOwners(admin);
+  assert.deepEqual(listed.filter((item) => item.name === name).sort((a, b) => b.propertyCount - a.propertyCount), [
+    { id: owner.id, name, phoneTail: "678", properties: [`A ${stamp}`, `B ${stamp}`], propertyCount: 3 },
+    { id: other.id, name, phoneTail: null, properties: [], propertyCount: 0 },
+  ]);
+  const active = (await db.query<{ id: string }>("SELECT id::text FROM contacts WHERE org_id=$1 AND is_owner AND archived_at IS NULL", [ORG_ID])).rows;
+  assert.deepEqual(listed.map((item) => item.id).sort(), active.map((item) => item.id).sort());
 });
 
 test("B042B_FOREIGN_OWNER_REJECTED: another org's owner or an archived owner is refused and nothing is written", async () => {
