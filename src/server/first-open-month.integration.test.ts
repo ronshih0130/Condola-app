@@ -116,7 +116,7 @@ test("a report calculated on an older snapshot is refused instead of missing the
 test("two reports with a preview at the same time are both issued; a real change since the preview still stops one", async () => {
   const second = (await db.query<{ id: string }>("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic second','TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID])).rows[0].id;
   await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2090-01-01')", [ORG_ID, second, other]);
-  const preview = (ownerContactId: string, period: string) => as(USERS.admin, async (c) => (await calculateStatement(c, ORG_ID, ownerContactId, period)).fingerprint);
+  const preview = (ownerContactId: string, period: string) => calculateStatement(db, ORG_ID, ownerContactId, period).then((calculated) => calculated.fingerprint);
   const holder = await connect();
   try {
     const [first, last] = [await preview(owner, "2099-09"), await preview(other, "2099-09")];
