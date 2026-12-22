@@ -727,7 +727,7 @@ async function deliverResetLink(email: string, link: string, userId: string) {
     text: rendered.text,
     html: rendered.html,
     replyTo: SERVICE_EMAIL,
-  });
+  }, "password_reset");
   if (sent.ok) await logPasswordReset(email, userId, sent.messageId);
 }
 

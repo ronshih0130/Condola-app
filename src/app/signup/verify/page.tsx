@@ -7,6 +7,7 @@ import { AuthBrand } from "@/components/brand";
 import { brandV2Enabled } from "@/server/brand-v2";
 import { PendingSubmit } from "@/components/pending-submit";
 import { actionChangeSignupEmail, actionResendSignup } from "@/server/signup-actions";
+import { testMailWithheld } from "@/server/mail";
 import { requestPrefs } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +23,8 @@ export default async function VerifyPage({
   searchParams: Promise<{ lane?: string; changed?: string; email?: string; dev?: string; resent?: string; error?: string; mail?: string; ack?: string }>;
 }) {
   const params = await searchParams;
-  if (params.lane === "v3") return <VerifyV3 email={params.email || ""} changed={params.changed === "1"} error={Boolean(params.error)} />;
+  const withheld = testMailWithheld(params.email || "", "signup_verification");
+  if (params.lane === "v3") return <VerifyV3 withheld={withheld} email={params.email || ""} changed={params.changed === "1"} error={Boolean(params.error)} />;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
   const email = params.email || "";
@@ -38,14 +40,14 @@ export default async function VerifyPage({
         </ol>
         <p className="small muted" data-testid="signup-step-label">{t("i_signup_step", { n: 2 })}</p>
         <h1>{t("i_signup_verify_title")}</h1>
-        <p data-testid="verify-body">{params.ack === "1" ? signupResendAcknowledgementText(prefs.locale) : t("i_signup_verify_body", { email })}</p>
-        {params.ack !== "1" && params.mail === "failed" ? (
+        <p data-testid="verify-body">{withheld ? t("i_test_mail_withheld") : params.ack === "1" ? signupResendAcknowledgementText(prefs.locale) : t("i_signup_verify_body", { email })}</p>
+        {!withheld && params.ack !== "1" && params.mail === "failed" ? (
           <div className="alert bad" data-testid="signup-mail-failed">{t("i_signup_mail_failed")}</div>
         ) : null}
         {params.ack !== "1" && params.mail === "wait" ? (
           <div className="alert warn" data-testid="signup-mail-wait">{t("i_signup_mail_wait")}</div>
         ) : null}
-        {params.ack !== "1" && params.resent === "1" && !params.mail ? <div className="alert ok">{t("i_signup_resent")}</div> : null}
+        {!withheld && params.ack !== "1" && params.resent === "1" && !params.mail ? <div className="alert ok">{t("i_signup_resent")}</div> : null}
         {params.error === "duplicate" ? (
           <div className="alert bad" data-testid="signup-duplicate">
             <p>{t("i_signup_dup")}</p>

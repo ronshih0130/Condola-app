@@ -38,6 +38,8 @@ const zh = {
   deadlineFailure: "簽署期限最長為送出後 30 天，請重新選擇日期。",
   resendSoon: "{n} 秒後可重新寄送", resendLimit: "今天已重寄 5 次，請明天再試，或聯絡{company}。",
   saveFailure: "沒有存成功，請再試一次。",
+  // Test environments only: production never limits recipients. Wording adopted 2026-12-22.
+  recipientFailure: "測試環境只能寄信到指定的信箱，這次沒有送出，也沒有寄出任何通知。請確認每位簽署人的 Email 都在測試名單內。",
   tenantData: "租客資料", precheck: "送簽前檢查", incomplete: "還有項目未完成", missing: "待補", unconfirmed: "尚未確認",
   missingTenant: "還要先指定至少一位租客，才能送出簽署。", addTenant: "加租客",
   // Round 25 frame 「租約・既有租約（匯入）」 (MGT-158-AC26, B-126).

@@ -6,6 +6,7 @@ export const signupV3Copy = {
   valid: "已套用夥伴代碼。", invalid: "代碼無效，可先完成註冊，之後再聯絡我們",
   lost: "代碼在送出時已無法使用，已先完成註冊。之後可再聯絡我們。",
   unavailable: "目前無法確認代碼，可先完成註冊，之後再聯絡我們。",
+  withheldTitle: "這次沒有寄出確認信", withheld: "測試環境只能寄信到指定的信箱。",
   verify: "請到信箱確認電子郵件", verifyBody: (email: string) => `我們已寄出確認信到 ${email}。連結 60 分鐘內有效。`,
   resend: "重寄確認信", change: "更換電子郵件", nextEmail: "新的 Email", cancel: "取消",
   acknowledgement: "若此 Email 已註冊，系統已寄出新的確認信。", throttle: "重寄次數過多，請稍後再試。", changed: "已重寄。舊連結已失效。",

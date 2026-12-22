@@ -1,4 +1,6 @@
+import { allowTestMail } from "../../tests/mail-env";
 import assert from "node:assert/strict";
+import { Client } from "pg";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { describeRecoveryHash, normalizeEmail, recoverySentAtStatus, requestPasswordReset } from "./auth";
@@ -245,7 +247,16 @@ test("generate_link keeps the hashed token and ignores a body without one", () =
   assert.equal(parseGenerateLink({ id: "user-1" }), null);
 });
 
-test("password reset asks GoTrue for a link and sends it through the mail module", async () => {
+test("password reset asks GoTrue for a link and sends it through the mail module", async t => {
+  allowTestMail(t, "other@example.invalid");
+  process.env.CONDOLA_ENV = "production";
+  let receipts = 0;
+  t.mock.method(Client.prototype, "connect", async () => {});
+  t.mock.method(Client.prototype, "end", async () => {});
+  t.mock.method(Client.prototype, "query", async (sql: string) => {
+    if (sql.includes("INSERT INTO email_log")) receipts++;
+    return { rows: [] };
+  });
   const saved = {
     url: process.env.SUPABASE_URL,
     service: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -306,6 +317,12 @@ test("password reset asks GoTrue for a link and sends it through the mail module
     assert.equal(mailed.text.includes("收款"), false);
     assert.equal(calls[2].url.includes("/auth/v1/recover"), false);
     assert.equal(calls.some((call) => call.url.includes("/auth/v1/recover")), false);
+    assert.equal(receipts, 1);
+    process.env.CONDOLA_ENV = "test";
+    const refused = await requestPasswordReset("other@example.invalid", "https://staging.condola.app");
+    assert.deepEqual(refused, known);
+    assert.equal(calls.filter(call => call.url.includes("api.resend.com")).length, 1);
+    assert.equal(receipts, 1);
   } finally {
     global.fetch = saved.fetch;
     useEmailBinding(undefined);
