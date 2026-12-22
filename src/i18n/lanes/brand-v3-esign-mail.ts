@@ -26,8 +26,8 @@ export const esignMailCatalog: EsignMailCatalog = {
     ].join('\n'),
   },
   signing: {
-    approved: true, approval, version: 'r24-20261124-zh-TW',
-    subject: '租多啦｜{company}邀請你簽署租約',
+    approved: true, approval: approval + '; subject: signing walk 2026-12-22', version: 'walk-20261222-zh-TW',
+    subject: '租多啦｜{company}邀請你簽署租約（{place}）',
     body: '{company}邀請你簽署{property}的租約，簽署期限為 {deadline}。',
     pendingBody: '{company}邀請你加入租多啦並簽署{property}的租約，簽署期限為 {deadline}。\n加入後將直接進入簽署步驟。',
     legalNotice: [

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { renderMail3, mailCopy3, dispatchMail3, signingMailDeadline3 } from './mail-v3';
 import type { Session } from '../types';
 
-const values = { company: '安居物業', property: '信義路 2 樓', deadline: '12/24（四）', code: '012345', minutes: '10', url: 'https://example.invalid/accept/test' };
+const values = { company: '安居物業', property: '信義路 2 樓', place: '信義路 2 樓 A 房', deadline: '12/24（四）', code: '012345', minutes: '10', url: 'https://example.invalid/accept/test' };
 test('TEN-60-AC10 verbatim five lines, no code in subject, no link/button', () => {
   const mail = renderMail3('code', values);
   assert.equal(mail.subject, '租多啦｜簽署身分驗證碼');
@@ -14,7 +14,8 @@ test('TEN-60-AC10 verbatim five lines, no code in subject, no link/button', () =
 test('TEN-60-AC11 joined/pending copy and four-line consent block, one CTA, no attachment', () => {
   for (const pending of [false, true]) {
     const mail = renderMail3('signing', values, { pending });
-    assert.equal(mail.subject, '租多啦｜安居物業邀請你簽署租約');
+    // Spec-Change: TEN-60-AC11, signing walk 2026-12-22: the subject names the place, joined or not.
+    assert.equal(mail.subject, '租多啦｜安居物業邀請你簽署租約（信義路 2 樓 A 房）');
     assert.equal(mail.text, (pending ? '安居物業邀請你加入租多啦並簽署信義路 2 樓的租約，簽署期限為 12/24（四）。\n加入後將直接進入簽署步驟。' : '安居物業邀請你簽署信義路 2 樓的租約，簽署期限為 12/24（四）。') + '\n\n電子形式同意須知\n安居物業邀請你以電子方式簽署本租約，簽署期限為 12/24（四）。\n是否同意以電子方式簽署，請於簽署頁面第 1 步選擇；收到此信不代表你已同意。\n如不同意以電子方式簽署，可改為紙本簽約。\n簽署期限過後，尚未簽署的人即無法簽署。\n\n前往簽署\n' + values.url);
     assert.equal((mail.html.match(/<a /g) ?? []).length, 1);
     assert.deepEqual(Object.keys(mail).sort(), ['html', 'subject', 'text']);

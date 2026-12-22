@@ -265,10 +265,12 @@ export class EsignFlowV3 {
       }
       // PR-081 / amendment 1: validate all recipients, then dispatch synchronously inside phase 2.
       if (noticesAdmitted) {
-        const labels = (await c.query<{ company: string; property: string; deadline: string }>(
-          `SELECT o.name AS company, p.name AS property,
+        // TEN-60-AC11 subject: {place} is the property and, for a room lease, the room. A whole unit has no room part.
+        const labels = (await c.query<{ company: string; property: string; place: string; deadline: string }>(
+          `SELECT o.name AS company, p.name AS property, concat_ws(' ', p.name, r.label) AS place,
             (($3::timestamptz - interval '1 microsecond') AT TIME ZONE o.timezone)::date::text AS deadline FROM leases l JOIN organizations o ON o.id=l.org_id
-            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
+            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+            LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
           [leaseId, session.orgId, signBy])).rows[0];
         ensure(labels, "Email unavailable");
         const notice = async (to: string, url: string, locale: string, pending = false) => {

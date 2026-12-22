@@ -22,6 +22,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   const router = useRouter();
   const [busy, setBusy] = useState(false), [refreshing, startRefresh] = useTransition();
   const lock = useRef(false);
+  const [running, setRunning] = useState("");
   const heading = useRef<HTMLHeadingElement>(null), alert = useRef<HTMLParagraphElement>(null);
   const [resentChallenge, setResentChallenge] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -30,6 +31,8 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   const [cancelled, setCancelled] = useState(false);
   const [emailAttempt, setEmailAttempt] = useState<{ outcome: "sent" | "failed" | "unknown" | "paused"; at: number } | null>(null);
   const state = completion ?? signerState3(view), pending = busy || refreshing;
+  // The first step saves the consent and sends the code, so the pressed button itself says that it is working.
+  const consenting = pending && running === "consent";
   const previousState = useRef(state);
   const previousError = useRef("");
   const emailPaused = !view.identityAvailable.email || emailAttempt?.outcome === "paused";
@@ -77,7 +80,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   }
   async function send(command: string, form?: FormData) {
     if (lock.current) return;
-    lock.current = true; setBusy(true); setError("");
+    lock.current = true; setRunning(command); setBusy(true); setError("");
     const data = form ?? new FormData();
     data.set("caseId", view.caseId); data.set("versionId", view.versionId); data.set("step", command);
     try {
@@ -107,7 +110,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         </> : null}
         {state === "wait-for-id" ? <p role="status">{t("idv_sign_wait")}</p> : null}
         {state === "consent" ? <><p>{c.consent(view.company, date)}</p>
-          <button className="btn pri block" type="button" onClick={() => send("consent")}>{c.agree}</button>
+          <button className="btn pri block" type="button" aria-busy={consenting || undefined} onClick={() => send("consent")}>{consenting ? t("i_portal_working") : c.agree}</button>
           <button className="btn txt block" type="button" onClick={() => send("object")}>{c.object}</button></> : null}
         {state === "identity" && !emailPaused ? <>
           {emailAttempt?.outcome === "unknown" ? <p>{c.sendUnknown(seconds)}</p> :
@@ -123,13 +126,14 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         </> : null}
         {state === "identity" && emailPaused ? <p>{c.paused(view.company)}</p> : null}
         {state === "method-unavailable" ? <p>{c.lineUnavailable(view.company)}</p> : null}
-        {state === "done" ? <p>{c.waiting}</p> : null}
+        {/* The approved sentence names the tenant's 「我的租約」; an owner has no such page. */}
+        {state === "done" && party === "t" ? <p>{c.waiting}</p> : null}
         {state === "complete" ? <a className="btn pri block" href={`${url}?final=1`} download>{c.download}</a> : null}
         {state === "document" ? <p>{c.document(view.company)}</p> : null}
         {state === "review" ? <>
           <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
             presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: "btn pri block",
-              page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className="btn txt" href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} />
+              page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className="btn sec" href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} />
         </> : null}
         {state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,
           label: c.signature, error: c.saveFailed, submitError: c.saveFailed, clearClassName: "btn txt", submitClassName: "btn pri block" }} onSubmit={async ({ strokes }) => {

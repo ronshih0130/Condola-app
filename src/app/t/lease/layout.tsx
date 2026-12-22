@@ -15,6 +15,8 @@ export default async function TenantEsignLayout({ children }: { children: ReactN
   if (!(await esignAvailableFor(session))) return children;
   try {
     const view = await esignFlow.list(session, lease.lease_id);
+    // 3.0 signings are shown by the page itself; without a legacy one this section is only a heading.
+    if (!view.versions.length) return children;
     return <>{children}<EsignSection view={view} locale={session.locale} /></>;
   } catch (error) {
     if (error instanceof EsignDenied || error instanceof EsignUnavailable) return children;
