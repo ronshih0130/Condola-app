@@ -58,7 +58,7 @@ const buildBundle = () => bundle ??= (async () => {
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
       b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ contents: 'export const usePathname = () => "/m"; export const useRouter = () => ({ push() {}, refresh() {} });' }));
       b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({
-        contents: "import React from 'react'; export default function Link({href,prefetch,children,onClick,...rest}) { return <a href={href} {...rest} onClick={e=>{e.preventDefault();onClick?.(e)}}>{children}</a> }",
+        contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({href,prefetch,children,onClick,...rest}) { return <a href={href} {...rest} onClick={e=>{e.preventDefault();onClick?.(e)}}>{children}</a> }",
         loader: "jsx", resolveDir: process.cwd(),
       }));
       b.onLoad({ filter: /^chrome$/, namespace: "stub" }, () => ({ contents: "export const LocaleLinks=()=>null, SignOutButton=()=>null, ResetButton=()=>null;" }));
