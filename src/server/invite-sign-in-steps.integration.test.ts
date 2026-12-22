@@ -21,15 +21,20 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { randomBase32, totpCode } from "./totp";
 
 const env = { ...process.env };
+let flags: { id: string; feature_flags: unknown; settings: unknown }[] = [];
 test.before(async () => {
   disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
   process.env.TEAM_INVITES_ORG_ALLOWLIST = ORG_ID;
   await resetAndSeed();
+  flags = (await query("SELECT id, feature_flags, settings FROM organizations WHERE id IN ($1,$2)", [ORG_ID, ORG2_ID])).rows as typeof flags;
   staff.sessionId = await withClient(c => insertTestAuthSession(c, staff.userId));
   await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   await brand(true);
 });
-test.after(() => {
+test.after(async () => {
+  // The suites after this one share the database and expect the seeded switches.
+  for (const org of flags) await query("UPDATE organizations SET feature_flags=$2::jsonb, settings=$3::jsonb WHERE id=$1",
+    [org.id, JSON.stringify(org.feature_flags), JSON.stringify(org.settings)]);
   for (const key of ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "TEAM_INVITES_ORG_ALLOWLIST", "SUPABASE_ANON_KEY"]) {
     if (env[key] === undefined) delete process.env[key];
     else process.env[key] = env[key];
