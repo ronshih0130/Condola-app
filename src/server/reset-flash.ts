@@ -11,16 +11,16 @@ export function forgotSentLocation() {
   return "/forgot";
 }
 
-/** The confirmation does not include the address, so the cookie is only a flag. */
-export function resetFlashCookie() {
+/** The confirmation does not include the address, so the cookie is only a flag. `withheld`: a test environment sent nothing. */
+export function resetFlashCookie(withheld = false) {
   return {
     name: cookieName(RESET_FLASH_COOKIE),
-    value: "1",
+    value: withheld ? "withheld" : "1",
     options: appCookieOptions({ path: "/forgot", maxAge: MAX_AGE_SECONDS }),
   };
 }
 
-/** Any non-empty value shows the same sentence. The cookie is cleared immediately after. */
+/** Any other non-empty value shows the same sentence. The cookie is cleared immediately after. */
 export function resetFlashDisplay(value: string | undefined) {
-  return { sent: (value ?? "").trim().length > 0, clearCookie: true as const };
+  return { sent: (value ?? "").trim().length > 0, withheld: value === "withheld", clearCookie: true as const };
 }

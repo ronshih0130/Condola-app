@@ -3,6 +3,7 @@
  * The only signing transport is a synthetic in-process mail capture. The site URL is the
  * staging origin string only so the invite-link builder accepts it (as in the MGT-172 suite);
  * nothing is fetched. */
+import { allowTestMail, newTestMailbox } from "../../tests/mail-env";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -46,7 +47,7 @@ async function read(s:Session,id:string) {
 }
 async function signing(s:Session,space:Awaited<ReturnType<typeof target>>) {
   const contact=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_tenant,display_name,email,phone_e164,locale)
-    VALUES($1,true,'Synthetic tenant',$2,'+886912000001','zh-TW') RETURNING id`,[s.orgId,`${randomUUID()}@example.invalid`])).rows[0].id;
+    VALUES($1,true,'Synthetic tenant',$2,'+886912000001','zh-TW') RETURNING id`,[s.orgId,newTestMailbox()])).rows[0].id;
   const pdf=await PDFDocument.create();pdf.addPage();
   const made=await createLease(s,{roomId:space.id,tenantContactId:contact,tenantName:"",tenantPhone:"",tenantEmail:"",lineUserId:"",
     startDate:"2027-03-01",endDate:"2028-02-29",rentMajor:9000,depositMonths:2,depositReason:"",dueDay:5,
@@ -59,6 +60,7 @@ async function signing(s:Session,space:Awaited<ReturnType<typeof target>>) {
 }
 test("MGT-173 property facts, joined dates, scoped rejected deliveries and recorded renewal intent",async t=>{
   const cleanup=await setup();
+  allowTestMail(t);
   const env={ESIGN_ENABLED:"true",ESIGN_V3_MAIL_ENABLED:"true",MAIL_PROVIDER:"cloudflare",CONDOLA_SITE_URL:"https://staging.condola.app"};
   const previous=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
   try {
