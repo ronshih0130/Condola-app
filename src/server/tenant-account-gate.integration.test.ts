@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID } from "./ids";
 import { TENANT_ACCOUNT_GATE_SQL, tenantHomeLeases } from "./tenant-account";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -63,7 +64,7 @@ test("B-020 /t gate matches app.b020_admit through authenticated b020_my_session
       await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
         set_config('app.active_org_id',$2,true), set_config('app.env',$3,true)`,
         [session.userId, session.orgId, session.environment]);
-      await db.query("SET LOCAL ROLE authenticated");
+      await asApiRole(db, "authenticated");
       const gate = (await db.query<{ enabled: boolean }>(TENANT_ACCOUNT_GATE_SQL, [session.orgId])).rows[0].enabled;
       let admitted = false;
       try {
