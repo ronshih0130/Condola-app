@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
 import { FALLBACK_BYTES, FALLBACK_FONT_PATH, FALLBACK_SHA, readStaticFontBytes } from "../static-font-assets";
-import { sendMail, type MailMessage, type MailResult } from "../mail";
+import { reserveMailRecipients, sendMail } from "../mail";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { contractVersionDigest } from "./document";
@@ -46,7 +46,7 @@ export type Command =
 type Dependencies = {
   enabled?: () => boolean;
   run?: TransactionRunner;
-  mail?: (message: MailMessage) => Promise<MailResult>;
+  mail?: typeof sendMail;
   font?: () => Promise<Uint8Array>;
   secret?: string;
   now?: () => Date;
@@ -134,13 +134,17 @@ export class EsignFlow {
   }
   private async invite(c: Connection, versionId: string, leaseId: string) {
     const rows = await c.query<{ email: string; party_role: string }>("SELECT email,party_role FROM esign_signers WHERE version_id=$1", [versionId]);
-    for (const row of rows.rows) {
+    const messages = rows.rows.map(row => {
       const path = row.party_role === "owner" ? "/o/leases/" + leaseId + "/esign" : "/t/lease";
-      const result = await (this.deps.mail ?? sendMail)({
+      return {
         to: row.email, subject: "Condola｜電子簽約通知",
         text: "請登入 Condola 租約頁面閱讀電子形式同意須知及契約。您可向公司表示反對。 " + path,
         html: "<p>請登入 Condola 租約頁面閱讀電子形式同意須知及契約。您可向公司表示反對。</p><p>" + path + "</p>",
-      });
+      };
+    });
+    ensure(this.deps.mail || await reserveMailRecipients(messages, "signing_notice") === "ok", "Email delivery failed");
+    for (const message of messages) {
+      const result = await (this.deps.mail ?? sendMail)(message, "signing_notice");
       ensure(result.ok, "Email delivery failed");
     }
   }
@@ -255,7 +259,7 @@ export class EsignFlow {
             to: email, subject: "Condola｜Email 身分確認步驟",
             text: "請於 10 分鐘內在簽約頁面輸入：" + code,
             html: "<p>請於 10 分鐘內在簽約頁面輸入：</p><p>" + code + "</p>",
-          });
+          }, "signing_code");
           ensure(result.ok, "Email delivery failed");
           break;
         }

@@ -61,7 +61,7 @@
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity",
-    "sha256": "ba2ea78571ee374b8e1a07279a27f35229fab085c870e19099a259fce72c4c19"
+    "sha256": "de62e39bda9933e3edc6085fbb6fbac9f8c5cf897598a548083b19c97bdeb5d2"
   },
   "src/server/auth-actions.ts#actionReset": {
     "reason": "Recover identity",
@@ -709,7 +709,7 @@
   },
   "src/app/signup/verify/page.tsx#VerifyPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "a35e5c440bf57273dec3acb243cbb81c031b104bff641af475219676c42ef9e5"
+    "sha256": "cb9e34db68bfdf5b7fd48ad19ac9a573e00cc2c73a7da05cba69c7ce64354b9c"
   },
   "src/app/signup/waiting/page.tsx#WaitingPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",

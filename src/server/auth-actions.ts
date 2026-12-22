@@ -45,6 +45,7 @@ import { saveMemberEmailPrefs, saveOrgMailSettings } from "./mail-settings";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { forgotSentLocation, resetFlashCookie } from "./reset-flash";
 import { demoModeEnabled } from "./demo";
+import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
@@ -183,7 +184,7 @@ export async function actionForgot(formData: FormData) {
   const info = await meta();
   await requestPasswordReset(email, await requestOrigin(), info);
   const jar = await cookies();
-  const cookie = resetFlashCookie();
+  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"));
   jar.set(cookie.name, cookie.value, cookie.options);
   redirect(forgotSentLocation());
 }

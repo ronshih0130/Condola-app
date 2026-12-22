@@ -1,7 +1,7 @@
 import { EmailResendCooldownError } from "./rules";
 import { EsignDenied } from "./access";
 
-export type SigningFailureReason = "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "generic";
+export type SigningFailureReason = "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "recipient" | "generic";
 export type SigningFailure = { ok: false; reason: SigningFailureReason; retryAfterSeconds?: number };
 export type SigningResult = { ok: true; leaseId: string } | SigningFailure;
 const reasons: Readonly<Record<string, SigningFailureReason>> = {
