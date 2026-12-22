@@ -37,7 +37,7 @@ test("PLT-55 H3 pinned predecessor and evidence-only correction of an in-flight 
   assert.match(sent, /x.channel='line' AND x.status IN \('sent','delivered','read'\)/);
   assert.match(sent, /x.sent_at IS NOT NULL AND x.counts_toward_quota AND x.error IS NULL/);
   assert.equal(sent.split(";").length, 2, "single owner update");
-  assert.deepEqual([...sql().matchAll(/CREATE OR REPLACE FUNCTION app\.(\w+)/gi)].map(m => m[1]), ["b120_sent"]);
+  assert.deepEqual([...sql().matchAll(/CREATE OR REPLACE FUNCTION app\.(\w+)/gi)].map(m => m[1]), ["b120_sent", "b033_push_reserve"]);
 });
 
 test("G4 missed refusal mark and paid mid-dispatch have narrow settlement exits", () => {
@@ -111,4 +111,63 @@ test("PLT-55 H3 both worker paths fail closed on false or absent claim authority
     assert.deepEqual(calls, [["org"], ["org", row.recipient_id, row.claim_id, true, lineOnly ? ["line_rent_push"] : []]]);
     assert.deepEqual(outcomes, [{ claimId: row.claim_id, status: ok ? "ok" : "off" }]);
   }
+});
+
+// Spec-Change: docs/design/line-pending-drain.md#why-old-workers-matter
+test("PLT-55 / G4 reserve preserves every non-cancelled path and refusal verbatim", () => {
+  const original = readFileSync("supabase/migrations/20261107000000_b033_line_shared_foundation.sql", "utf8")
+    .match(/CREATE FUNCTION app\.b033_push_reserve\([\s\S]*?END \$\$;/)![0];
+  const pin = createHash("md5").update(original.split("$$")[1]).digest("hex");
+  const migration = readFileSync(path, "utf8");
+  const lock = " PERFORM pg_advisory_xact_lock(hashtextextended(p_claim::text,33));";
+  const guard = `
+ IF EXISTS(SELECT FROM public.notifications n WHERE n.id=p_notification AND n.org_id=p_org AND n.status='cancelled') THEN
+  RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='22023';
+ END IF;`;
+  const replacement = migration.match(/CREATE OR REPLACE FUNCTION app\.b033_push_reserve\([\s\S]*?END \$\$;/)?.[0];
+  assert.ok(replacement, "missing cancellation guard for old Workers");
+  assert.equal(replacement, original.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION").replace(lock, lock + guard));
+  assert.ok(migration.includes("to_regprocedure('app.b033_push_reserve(uuid,uuid,uuid,uuid,integer)')"));
+  assert.ok(migration.includes("IS DISTINCT FROM '" + pin + "'"));
+  assert.doesNotMatch(sql(), /(?:ALTER|DROP|GRANT|REVOKE)[^;]*\bb033_push_reserve\b/i);
+});
+
+test("PLT-55 / G4 manual blockers take precedence over terminal and repair paths", () => {
+  const classifier = sql().split("WHEN e.conflicting THEN 'conflict'")[1].split("WHEN NOT e.active")[0];
+  assert.match(classifier, /e.rs='settled' AND e.reason IN \('operator_drain','operator_settle'\) THEN 'operator_send_incident'/);
+  assert.match(classifier, /e.rs='settled' AND e.lane='v3Rent' AND e.st='suppressed' THEN 'accepted_rent_conflict'/);
+});
+
+test("PLT-55 old recipient hook passes but cancelled reserve rolls back and checks fallback once", async () => {
+  const { load } = await import("./line/test-first-release-events");
+  const { providerUserHash } = await import("./line/webhook");
+  const to = "U" + "a".repeat(32), events: string[] = [];
+  const query = async (statement: string, args: unknown[] = []) => {
+    if (statement.includes("AS eligible")) return { rows: [{ enabled: true, eligible: true, fallback_ready: true,
+      event_kind: "payment_confirmed", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", to, "fixture") }] };
+    if (/pg_advisory_xact_lock|b033_push_reservations|b033_push_fallbacks/.test(statement)) return { rows: [] };
+    if (statement.includes("b120_notification_allowed")) return { rows: [{ allowed: true }] };
+    if (statement.includes("b033_push_reserve(")) {
+      events.push("reserve");
+      throw Object.assign(new Error("Notification unavailable"), { code: "22023" });
+    }
+    if (statement.includes("b120_push_fallback(")) {
+      events.push(String(args[4]));
+      return { rows: [{ state: "disabled", email_claim: null }] };
+    }
+    events.push("unexpected SQL");
+    throw new Error("unexpected SQL");
+  };
+  const worker = load<typeof import("./line/quota")>("line/quota", {
+    "./handoff-policy": { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => Promise<unknown>) => {
+      try { return await fn({ query }); } catch (error) { events.push("rollback"); throw error; }
+    } },
+  });
+  const outcome = await worker.dispatchLinePush({ orgId: "org", notificationId: "notice", channelId: "channel",
+    claimId: "claim", to, identityPepper: "fixture", persona: "tenant", messages: [] },
+  { push: async () => { events.push("transport"); return { status: "accepted" }; } },
+  { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "50" },
+  { fallbackGateway: "b120", authorize: async () => { events.push("authorized"); return "ok"; } });
+  assert.deepEqual(events, ["authorized", "reserve", "rollback", "line_guard"]);
+  assert.deepEqual(outcome, { status: "disabled" });
 });

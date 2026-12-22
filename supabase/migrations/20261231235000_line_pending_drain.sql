@@ -12,6 +12,10 @@ BEGIN
   IS DISTINCT FROM '7863eec3ce4b7a39f38d4979b0b99fa3' THEN
   RAISE EXCEPTION 'LINE drain: unexpected b120_sent predecessor' USING ERRCODE='23514';
  END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid=pg_catalog.to_regprocedure('app.b033_push_reserve(uuid,uuid,uuid,uuid,integer)'))
+  IS DISTINCT FROM 'c69b9da4522592515cd1139637b9cfb9' THEN
+  RAISE EXCEPTION 'LINE drain: unexpected b033_push_reserve predecessor' USING ERRCODE='23514';
+ END IF;
 END $preflight$;
 
 -- Preserve the old Worker signature. Reconcile a sweep that raced an
@@ -34,6 +38,57 @@ BEGIN
     AND r.owner_token IS NULL AND isfinite(r.completed_at) AND r.fallback_claim_id IS NULL
     AND x.channel='line' AND x.status IN ('sent','delivered','read')
     AND x.sent_at IS NOT NULL AND x.counts_toward_quota AND x.error IS NULL);
+END $$;
+
+-- Preserve the 20261107000000 signature, settings, owner and ACL. Recheck
+-- under the drain's claim lock even if BEGIN predates the notice deadline.
+CREATE OR REPLACE FUNCTION app.b033_push_reserve(p_channel uuid,p_claim uuid,p_org uuid,p_notification uuid,p_limit int DEFAULT 180)
+RETURNS TABLE(period_month date,status text,pushed_count int,reserved_count int)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='2s' AS $$
+DECLARE v_month date:=date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date;
+ v_res app.b033_push_reservations%ROWTYPE; v_budget app.b033_org_push_budgets%ROWTYPE;
+ v_push int; v_reserved int; v_deadline timestamptz;
+BEGIN
+ IF p_claim IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 180 THEN
+  RAISE EXCEPTION 'Invalid reservation' USING ERRCODE='22023';
+ END IF;
+ IF app.b033_push_enabled(p_org) IS NOT TRUE OR app.b033_selected_channel(p_org) IS DISTINCT FROM p_channel THEN RETURN; END IF;
+ SELECT greatest(n.created_at,n.scheduled_for)+interval '5 minutes' INTO v_deadline
+ FROM public.notifications n WHERE n.id=p_notification AND n.org_id=p_org;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='22023'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(p_claim::text,33));
+ IF EXISTS(SELECT FROM public.notifications n WHERE n.id=p_notification AND n.org_id=p_org AND n.status='cancelled') THEN
+  RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='22023';
+ END IF;
+ IF EXISTS(SELECT 1 FROM app.b033_push_fallbacks WHERE claim_id=p_claim) THEN
+  RETURN QUERY SELECT v_month,'fallback'::text,0,0; RETURN;
+ END IF;
+ SELECT * INTO v_res FROM app.b033_push_reservations r WHERE r.claim_id=p_claim FOR UPDATE;
+ IF FOUND THEN
+  IF v_res.line_channel_id<>p_channel OR v_res.org_id<>p_org OR v_res.notification_id<>p_notification THEN
+   RAISE EXCEPTION 'Claim scope mismatch' USING ERRCODE='22023';
+  END IF;
+  RETURN QUERY SELECT u.period_month,v_res.status,u.pushed_count,u.reserved_count FROM public.line_push_usage u
+   WHERE u.line_channel_id=p_channel AND u.period_month=v_res.period_month;
+  RETURN;
+ END IF;
+ IF v_deadline<=now() THEN RETURN QUERY SELECT v_month,'expired'::text,0,0; RETURN; END IF;
+ -- Lock org budget before channel counter everywhere. Both reservations commit or roll back together.
+ SELECT * INTO v_budget FROM app.b033_org_push_budgets b
+  WHERE b.line_channel_id=p_channel AND b.org_id=p_org AND b.period_month=v_month FOR UPDATE;
+ IF NOT FOUND OR v_budget.used+v_budget.reserved>=v_budget.budget THEN
+  RETURN QUERY SELECT v_month,'line_budget'::text,0,0; RETURN;
+ END IF;
+ INSERT INTO public.line_push_usage(line_channel_id,period_month) VALUES(p_channel,v_month) ON CONFLICT DO NOTHING;
+ UPDATE public.line_push_usage u SET reserved_count=u.reserved_count+1,updated_at=now()
+  WHERE u.line_channel_id=p_channel AND u.period_month=v_month AND u.pushed_count+u.reserved_count<p_limit
+  RETURNING u.pushed_count,u.reserved_count INTO v_push,v_reserved;
+ IF NOT FOUND THEN RETURN; END IF;
+ UPDATE app.b033_org_push_budgets SET reserved=reserved+1
+  WHERE line_channel_id=p_channel AND org_id=p_org AND app.b033_org_push_budgets.period_month=v_month;
+ INSERT INTO app.b033_push_reservations(claim_id,line_channel_id,org_id,notification_id,period_month,notification_deadline)
+  VALUES(p_claim,p_channel,p_org,p_notification,v_month,v_deadline);
+ RETURN QUERY SELECT v_month,'reserved'::text,v_push,v_reserved;
 END $$;
 
 -- The dispatcher's two LINE hooks use this under advisory lock 33. Do not
@@ -189,6 +244,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    WHEN NOT e.valid THEN 'lineage'
    WHEN e.ns='running' THEN 'running'
    WHEN e.conflicting THEN 'conflict'
+   WHEN e.rs='settled' AND e.reason IN ('operator_drain','operator_settle') THEN 'operator_send_incident'
+   WHEN e.rs='settled' AND e.lane='v3Rent' AND e.st='suppressed' THEN 'accepted_rent_conflict'
    WHEN e.email_only AND (e.rs IS NOT NULL OR e.ds='queued') THEN 'conflict'
    WHEN e.email_only THEN CASE WHEN e.active THEN 'email_only' ELSE 'terminal' END
    WHEN e.active AND e.lane IN ('legacyRent','dispatch','repair') THEN 'deferred'

@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231235000_line_pending_drain.sql": {
     addOnly: false,
-    reason: "Gate b / PLT-55 / G4: service-only LINE census, scoped audited drain and settlement, pending-only LINE authorization and a pinned b120_sent guard. Function and privilege review required. No backfill or flag change.",
+    reason: "Gate b / PLT-55 / G4: service-only LINE census, scoped audited drain and settlement, pending-only LINE authorization and pinned b120_sent and b033_push_reserve guards against operator overrides and cancelled sends. Function and privilege review required. No backfill or flag change.",
   },
   "supabase/migrations/20261231233000_b074_can_record_money.sql": {
     addOnly: false,
