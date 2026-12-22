@@ -4,8 +4,10 @@ import { one } from "./db";
 
 /**
  * Taken by whoever places an item in an owner's month, issues a report or closes a month, so no item can fall between.
- * Take it FIRST in the transaction, before any row lock: issuing a report writes to invoices while it holds this one.
+ * Lock order: the owner-transfer lock (only closing a month and transfers take it), then this one, then rows. Issuing a
+ * report writes to invoices while it holds this one, so never take it after locking a payment, an invoice or an expense.
  * In a serializable or repeatable-read transaction a change since the snapshot fails with 40001; calculate again.
+ * Waiting stops after 5 seconds with 55P03.
  */
 export async function lockOwnerMonths(client: Client, orgId: string) {
   await client.query("SELECT app.lock_owner_months($1::uuid)", [orgId]);

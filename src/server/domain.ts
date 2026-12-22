@@ -2832,7 +2832,7 @@ export async function generateStatement(session: Session, input: { ownerContactI
   assertPerm(session, "stmt.generate");
   if (!/^\d{4}-\d{2}$/.test(input.month)) throw new FlowError("errors.required");
   const bounds = monthBounds(input.month);
-  const statementId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.generate", async () => {
+  const issue = () => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.generate", async () => {
     await assertCustomAuthorityOn(client, session, "stmt.generate");
     // Before anything is read: an item placed in this month meanwhile must be in the report (owner-open-month.ts).
     await lockOwnerMonths(client, session.orgId);
@@ -2909,12 +2909,17 @@ export async function generateStatement(session: Session, input: { ownerContactI
     await appendStatementDetail(client, statement.id, null, calculation, buildStatementDetail(statement.id, calculation));
     await linkStatementInvoices(client, session.orgId, propertyIds);
     return { id: statement.id, earned: rent + other > BigInt(0) };
-  }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined).catch((error: unknown) => {
-    if (input.previewFingerprint && error instanceof Error && (error.cause as { code?: string } | undefined)?.code === "40001") {
-      throw new FlowError("errors.statementPreviewChanged");
+  }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined);
+  // Another report or item of the same company went first. Calculate again: only a different amount means a changed preview.
+  let statementId: Awaited<ReturnType<typeof issue>>;
+  for (let attempt = 1; ; attempt++) {
+    try { statementId = await issue(); break; } catch (error) {
+      const code = error instanceof Error ? (error.cause as { code?: string } | undefined)?.code : undefined;
+      if (code === "55P03") throw new FlowError("errors.monthCloseRetry");
+      if (code !== "40001" || !input.previewFingerprint) throw error;
+      if (attempt === 3) throw new FlowError("errors.monthCloseRetry");
     }
-    throw error;
-  });
+  }
   if (statementId.earned) await markTryout(session.orgId, "statement");
   return { statementId: statementId.id };
 }

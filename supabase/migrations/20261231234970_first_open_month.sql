@@ -15,8 +15,9 @@ CREATE TABLE app.owner_month_guards (
 ALTER TABLE app.owner_month_guards ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE app.owner_month_guards FROM PUBLIC, anon, authenticated, service_role;
 
+-- A stalled holder must not hang every report and closing of the company: after 5 seconds the caller gets 55P03.
 CREATE FUNCTION app.lock_owner_months(p_org uuid) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '5s' AS $$
 BEGIN
   IF NOT (coalesce(app.has_role(p_org, ARRAY['admin','manager','accountant']::public.org_role[]), false)
       OR coalesce(auth.role(), '') = 'service_role') THEN
@@ -39,13 +40,15 @@ BEGIN
       OR coalesce(auth.role(), '') = 'service_role') THEN
     RAISE EXCEPTION 'Owner months unavailable' USING ERRCODE = '42501';
   END IF;
-  IF p_day IS NULL OR p_currency IS NULL OR NOT EXISTS (
+  -- An unknown currency would match no report and silently give a month that is already reported.
+  IF p_day IS NULL OR NOT EXISTS (SELECT 1 FROM public.currencies u WHERE u.code::text = p_currency) OR NOT EXISTS (
     SELECT 1 FROM public.contacts c WHERE c.org_id = p_org AND c.id = p_owner AND c.is_owner) THEN
     RAISE EXCEPTION 'Owner month input' USING ERRCODE = '22023';
   END IF;
   -- Closing a month closes every month before it (the same reading as fn_expense_locks).
   SELECT greatest(date_trunc('month', p_day)::date, (max(date_trunc('month', m.period_month)) + interval '1 month')::date)
     INTO v_month FROM public.month_closes m WHERE m.org_id = p_org;
+  -- Anything but a voided report keeps its month, exactly what stops generateStatement from issuing a second one.
   WHILE EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id = p_org AND s.owner_contact_id = p_owner
       AND s.currency = p_currency AND s.period_start = v_month AND s.status <> 'void') LOOP
     v_month := (v_month + interval '1 month')::date;

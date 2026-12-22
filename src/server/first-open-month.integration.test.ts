@@ -4,8 +4,10 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { closeMonth, generateStatement } from "./domain";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { firstOpenMonth, lockOwnerMonths, previewOpenMonth } from "./owner-open-month";
+import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -24,7 +26,7 @@ async function as<T>(user: string, work: (c: Client) => Promise<T>, begin = "BEG
   try {
     await c.query(begin);
     await c.query("SELECT set_config('request.jwt.claim.sub',$1,true), set_config('request.jwt.claim.role','authenticated',true)", [user]);
-    await c.query("SET LOCAL ROLE authenticated");
+    await asApiRole(c, "authenticated");
     const result = await work(c); await c.query("COMMIT"); return result;
   } finally { await c.end(); }
 }
@@ -34,7 +36,7 @@ const report = async (period: string, contact = owner, status = "issued", curren
   [ORG_ID, contact, currency, period, status])).rows[0].id;
 const waiting = async () => {
   for (let i = 0; i < 200; i++) {
-    if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%owner_months%' OR wait_event_type='Lock' AND query LIKE '%first_open_month%'")).rowCount) return;
+    if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE '%owner_months%' OR query LIKE '%first_open_month%')")).rowCount) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   assert.fail("nobody waited for the company's guard row");
@@ -84,7 +86,7 @@ test("an item placed while a report is being issued is in that report, or in the
     assert.equal(await firstOpenMonth(writer, { orgId: ORG_ID, ownerContactId: owner, currency: "TWD", day: "2099-03-10" }), "2099-03");
     const issuing = generateStatement(admin, { ownerContactId: owner, month: "2099-03" });
     await waiting();
-    await writer.query("INSERT INTO expenses(org_id,property_id,category,description,amount_minor,currency,incurred_on) VALUES($1,$2,'other','Synthetic item',700,'TWD','2099-03-10')", [ORG_ID, property]);
+    await writer.query("INSERT INTO expenses(org_id,property_id,category,description,amount_minor,currency,incurred_on,paid_by,bill_to,status) VALUES($1,$2,'other','Synthetic item',700,'TWD','2099-03-10','manager_firm','owner','approved')", [ORG_ID, property]);
     await writer.query("COMMIT");
     const { statementId } = await issuing;
     assert.equal((await db.query("SELECT 1 FROM owner_statement_lines l JOIN expenses e ON e.id=l.expense_id WHERE l.statement_id=$1 AND e.description='Synthetic item'", [statementId])).rowCount, 1);
@@ -111,17 +113,47 @@ test("a report calculated on an older snapshot is refused instead of missing the
   }, "BEGIN ISOLATION LEVEL SERIALIZABLE"), { code: "40001" });
 });
 
-test("closing a month takes the same lock", async () => {
-  const writer = await connect();
+test("two reports with a preview at the same time are both issued; a real change since the preview still stops one", async () => {
+  const second = (await db.query<{ id: string }>("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic second','TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID])).rows[0].id;
+  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2090-01-01')", [ORG_ID, second, other]);
+  const preview = (ownerContactId: string, period: string) => as(USERS.admin, async (c) => (await calculateStatement(c, ORG_ID, ownerContactId, period)).fingerprint);
+  const holder = await connect();
   try {
-    await writer.query("BEGIN");
-    await writer.query("SELECT set_config('request.jwt.claim.role','service_role',true)");
-    await lockOwnerMonths(writer, ORG_ID);
-    const closing = closeMonth(admin, "2097-07", "Synthetic").then(() => "closed", () => "refused");
+    const [first, last] = [await preview(owner, "2099-09"), await preview(other, "2099-09")];
+    await holder.query("BEGIN");
+    await holder.query("SELECT set_config('request.jwt.claim.role','service_role',true)");
+    await lockOwnerMonths(holder, ORG_ID);
+    // Both take their snapshot and wait, so at least one of them has to calculate again.
+    const both = Promise.all([generateStatement(admin, { ownerContactId: owner, month: "2099-09", previewFingerprint: first }),
+      generateStatement(admin, { ownerContactId: other, month: "2099-09", previewFingerprint: last })]);
     await waiting();
-    await writer.query("COMMIT");
-    await closing;
-  } finally { await writer.end(); }
+    await holder.query("COMMIT");
+    assert.equal(new Set((await both).map((row) => row.statementId)).size, 2);
+    const stale = await preview(other, "2099-10");
+    await holder.query("BEGIN");
+    await holder.query("SELECT set_config('request.jwt.claim.role','service_role',true)");
+    await lockOwnerMonths(holder, ORG_ID);
+    const refused = assert.rejects(generateStatement(admin, { ownerContactId: other, month: "2099-10", previewFingerprint: stale }), { key: "errors.statementPreviewChanged" });
+    await waiting();
+    await holder.query("INSERT INTO expenses(org_id,property_id,category,description,amount_minor,currency,incurred_on,paid_by,bill_to,status) VALUES($1,$2,'other','Late',500,'TWD','2099-10-10','manager_firm','owner','approved')", [ORG_ID, second]);
+    await holder.query("COMMIT");
+    await refused;
+  } finally { await holder.end(); }
+});
+
+test("closing a month takes the same lock, and a holder that never lets go ends the wait", async () => {
+  const holder = await connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT set_config('request.jwt.claim.role','service_role',true)");
+    await lockOwnerMonths(holder, ORG_ID);
+    const closing = closeMonth(admin, "2097-07", "Synthetic").then(() => "", (error: { cause?: { code?: string } }) => error.cause?.code ?? "other");
+    await waiting();
+    assert.equal(await closing, "55P03", "still held: the closing gives up after five seconds");
+    await assert.rejects(generateStatement(admin, { ownerContactId: owner, month: "2099-11" }), { key: "errors.monthCloseRetry" });
+    await holder.query("ROLLBACK");
+  } finally { await holder.end(); }
+  assert.equal((await db.query("SELECT 1 FROM month_closes WHERE org_id=$1 AND period_month='2097-07-01'", [ORG_ID])).rowCount, 0);
 });
 
 test("a page can ask without a lock and in a read-only transaction", async () => {
@@ -138,10 +170,11 @@ test("only the company's own staff, and only through the two functions", async (
   await assert.rejects(as(USERS.tenant, (c) => firstOpenMonth(c, input)), { code: "42501" });
   await assert.rejects(as(USERS.admin, (c) => firstOpenMonth(c, { ...input, orgId: ORG2_ID })), { code: "42501" });
   await assert.rejects(as(USERS.admin, (c) => firstOpenMonth(c, { ...input, ownerContactId: randomUUID() })), { code: "22023" });
+  for (const currency of ["twd", "TWD ", "XXX"]) await assert.rejects(as(USERS.admin, (c) => firstOpenMonth(c, { ...input, currency })), { code: "22023" });
   await assert.rejects(as(USERS.admin, (c) => c.query("SELECT 1 FROM app.owner_month_guards")), { code: "42501" });
   const rights = (await db.query(`SELECT p.proname, p.prosecdef, p.proconfig, pg_get_userbyid(p.proowner)=pg_get_userbyid(c.relowner) AS same_owner,
       has_function_privilege('anon',p.oid,'EXECUTE') AS anon, has_function_privilege('authenticated',p.oid,'EXECUTE') AS staff
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace CROSS JOIN pg_class c
    WHERE n.nspname='app' AND p.proname IN ('lock_owner_months','first_open_month','preview_open_month') AND c.oid='public.leases'::regclass ORDER BY 1`)).rows;
-  assert.deepEqual(rights, ["first_open_month", "lock_owner_months", "preview_open_month"].map((proname) => ({ proname, prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp"], same_owner: true, anon: false, staff: true })));
+  assert.deepEqual(rights, ["first_open_month", "lock_owner_months", "preview_open_month"].map((proname) => ({ proname, prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp", ...(proname === "lock_owner_months" ? ["lock_timeout=5s"] : [])], same_owner: true, anon: false, staff: true })));
 });
