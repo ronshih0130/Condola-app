@@ -32,9 +32,14 @@ export function OwnerInviteArea({ withdrawn, canInvite, name, phone, email, chil
   const [open, setOpen] = useState(false);
   const notice = useRef<HTMLElement>(null);
   // Saving returns to the same address, so the page keeps its scroll position and a phone would not show this.
-  useEffect(() => { if (withdrawn) notice.current?.scrollIntoView({ block: "center" }); }, [withdrawn]);
+  // Moving focus here also makes a screen reader read it out.
+  useEffect(() => {
+    if (!withdrawn) return;
+    notice.current?.focus({ preventScroll: true });
+    notice.current?.scrollIntoView({ block: "center" });
+  }, [withdrawn]);
   return <>
-    {withdrawn && <section ref={notice} className="card pad row wrap" data-testid="owner-invite-withdrawn" data-state="none">
+    {withdrawn && <section ref={notice} tabIndex={-1} style={{ outline: "none" }} className="card pad row wrap" data-testid="owner-invite-withdrawn" data-state="none">
       <p role="status" style={{ margin: 0 }}>{copy.correctionSaved}</p>
       <span className="sp" />
       {canInvite && <button type="button" className="btn pri" aria-expanded={open} aria-controls="owner-reinvite"
