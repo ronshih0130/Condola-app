@@ -8,7 +8,7 @@ Nothing in this repository contains a database URL, a Supabase key, or a Cloudfl
 
 Only when `CONDOLA_ENV` is exactly `staging`, prefix identity, scope and LINE cookie names with `staging_` at request time. Ignore production cookies in either header order. Sign-in and sign-out can expire only staging names, host-only or on `staging.condola.app`. Other environments keep their existing names and attributes.
 
-After rollout, staging users must sign in again once. Old staging cookies are ignored. Production sessions continue unchanged.
+After rollout, staging users must sign in again once. Reload any invitation or LINE page that was already open, and start an unfinished LINE sign-in again. Old staging cookies are ignored. Production sessions continue unchanged.
 
 ## What CI deploys
 

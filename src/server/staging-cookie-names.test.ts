@@ -35,14 +35,42 @@ const all = [...cleared, "lease", "persona", "reset_flash", "notice", "unit_qr",
   "line_flow", "line_pkce", "line_job", "line_external", "line_join_recovery", "line_joined",
   "esign_line_flow", "esign_line_browser", "esign_line_csrf", "esign_line_pkce"].map(key => "condola_" + key);
 
+// The exported constants are keys, not wire names. A key may only be handed to a function that resolves it at request time.
+const resolvers = new Set(["cookieName", "cookieFrom", "cookie", "lineCookie"]);
+const isKey = (name: string) => /^(?:[A-Z_]+_COOKIE(?:_NAME)?|ESIGN_LINE_COOKIES)$/.test(name);
+// Each of these passes its keys on to a resolver, or is a browser fallback for pages rendered before the name was sent.
+const reviewedKeyUses: Record<string, number> = {
+  "server/sign-out.ts": 8, "server/esign/line-routes.ts": 3, "components/line-invite-entry.tsx": 1,
+};
+function bareKeys(source: string) {
+  const found: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isTypeNode(node)) return;
+    if (ts.isIdentifier(node) && isKey(node.text)) {
+      const parent = node.parent;
+      const resolved = ts.isCallExpression(parent) && ts.isIdentifier(parent.expression) && resolvers.has(parent.expression.text);
+      if (!resolved) found.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("x.tsx", source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX));
+  return found;
+}
+
+test("PLT-02 the guard catches every way a key was once used as a wire name", () => {
+  for (const bad of ["jar.get(SESSION_COOKIE)", "jar.has(SESSION_COOKIE)", "cookieValue(request, SESSION_COOKIE)", "`${SESSION_COOKIE}=`",
+    "jar.set(ESIGN_LINE_COOKIES.handle, v)", "jar.set({ name: ORG_COOKIE, value })", "const wire = SESSION_COOKIE_NAME"]) {
+    assert.equal(bareKeys(bad).length, 1, bad);
+  }
+  assert.deepEqual(bareKeys('import { SESSION_COOKIE } from "x"; jar.get(cookieName(SESSION_COOKIE)); cookieFrom(request, ORG_COOKIE);'), []);
+});
+
 test("PLT-02 scoped cookie literals belong only in the name helper", () => {
   const literal = new RegExp("\\b(?:staging_)?(?:" + all.join("|") + ")\\b");
-  // The exported constants are keys. Passing one straight to a jar would bypass request-time selection.
-  const bareKey = /(?:\.(?:get|set|delete)\(\s*|name:\s*)[A-Z_]+_COOKIE(?:_NAME)?\b/;
   const offenders = readdirSync("src", { recursive: true, encoding: "utf8" }).filter(file => {
     if (!/\.(?:[cm]?[jt]sx?|jsonc?|sql|css)$/.test(file) || /\.(test|spec)\./.test(file) || file === "lib/cookie-names.ts") return false;
     const source = readFileSync("src/" + file, "utf8");
-    return literal.test(source) || bareKey.test(source);
+    return literal.test(source) || (/\.tsx?$/.test(file) && bareKeys(source).length > (reviewedKeyUses[file] ?? 0));
   });
   assert.deepEqual(offenders, []);
 });
