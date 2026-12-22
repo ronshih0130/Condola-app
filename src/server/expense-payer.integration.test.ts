@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { query, withClient } from "./db";
 import { FlowError } from "./errors";
-import { approveExpense, createExpense, voidExpense } from "./expenses";
+import { addExpense, approveExpense, createExpense, voidExpense } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
 import { saveRepairRecord } from "./repairs";
 import { insertTestAuthSession } from "./test-auth-session";
@@ -101,4 +101,12 @@ test("the same press records one expense, and a changed or voided one records ag
   const plain = { ...input, requestId: undefined, description: `連按${stamp}無編號` };
   assert.notEqual((await createExpense(admin, plain)).expenseId, (await createExpense(admin, plain)).expenseId);
   await assert.rejects(() => createExpense(admin, { ...input, requestId: "x" }), key("errors.required"));
+});
+
+test("the statements shortcut records one expense per press, with only a receipt and no unit or date", async () => {
+  const input = { propertyId: place.id, description: `捷徑${stamp}`, amountText: "800", receiptName: `收據${stamp}.jpg`, requestId: randomUUID() };
+  const [first, second] = [await addExpense(admin, input), await addExpense(admin, input)];
+  assert.equal(second.expenseId, first.expenseId);
+  assert.notEqual((await addExpense(admin, { ...input, receiptName: `另一張${stamp}.jpg` })).expenseId, first.expenseId);
+  assert.notEqual((await addExpense(admin, { ...input, requestId: randomUUID() })).expenseId, first.expenseId);
 });

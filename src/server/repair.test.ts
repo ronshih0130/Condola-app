@@ -381,7 +381,9 @@ test("the repair migration follows 20261023090000 and posts only a draft link", 
 
   const page = readFileSync(new URL("../app/m/tickets/[id]/page.tsx", import.meta.url), "utf8");
   assert.match(page, /expense_id && ticket\.expense_status !== "void"/);
-  assert.match(page, /data-testid="repair-post-expense"/);
+  // Spec-Change: CoS 2026-12-22 repair costs need a payer: the checkbox moved to its own component.
+  assert.match(page, /<RepairPostExpense /);
+  assert.match(readFileSync("src/components/repair-post-expense.tsx", "utf8"), /data-testid="repair-post-expense"/);
 });
 
 test("confirm returns an attached photo and deletes only an unattached upload issued to this caller", async () => {

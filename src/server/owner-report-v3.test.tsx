@@ -703,7 +703,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   const { default: Page } = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(
     source("src/app/m/statements/[id]/page.tsx"), {
       "@/components/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
-      "@/components/statement-changed-chip": { StatementChangedChip },
+      "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
       "@/components/ui": pageHeader,
       "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
       "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
@@ -777,7 +777,7 @@ const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", 
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
 const listMocks = {
   "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
-  "@/components/statement-changed-chip": { StatementChangedChip },
+  "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
   "@/server/session": { getSession: async () => actor },
   "@/server/brand-v2": { brandV2EnabledForOrg: async () => false },
