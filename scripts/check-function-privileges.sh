@@ -102,6 +102,14 @@ SQL
     if [[ "$migration" == "$is_member_file" ]]; then
       continue
     fi
+    # Exercise the drain's explicit ACL cleanup even when new app functions
+    # inherit direct API grants. Limit this simulation to this scratch migration.
+    if [[ "$migration" == "supabase/migrations/20261231235000_line_pending_drain.sql" ]]; then
+      echo "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA app GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;"
+      printf '\\i %s\n' "$migration"
+      echo "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA app REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role;"
+      continue
+    fi
     printf '\\i %s\n' "$migration"
   done
 } | psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q
@@ -666,10 +674,39 @@ BEGIN
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
   THEN RAISE EXCEPTION 'B120 function ACL/config %',f.proname; END IF;
   IF has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname=ANY(ARRAY[
-   'b120_notification_allowed','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_self_channels','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold','b120_pending_line']))
+   'b120_notification_allowed','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_self_channels','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_line_authorized','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold','b120_pending_line']))
   THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
  END LOOP;
 END $b120$;
+-- Gate b r5. Hosted defaults can grant service_role even on internal helpers.
+DO $line_pending$
+DECLARE sig text; fn record; exposed boolean;
+BEGIN
+ FOREACH sig IN ARRAY ARRAY[
+  'app.b120_sent(uuid,uuid)',
+  'app.b120_line_authorized(uuid,uuid,uuid,boolean)',
+  'app.line_pending_readout(uuid,timestamptz)',
+  'app.line_drain_v3_rent(uuid,uuid,timestamptz,text[],boolean,text)',
+  'app.line_drain_handoff(uuid,uuid,timestamptz,text[],boolean,text)',
+  'app.line_settle_uncertain(uuid,uuid,timestamptz,text[],boolean,text)',
+  'app.line_pending_scope(uuid,timestamptz)',
+  'app.line_pending_ref(uuid,text,uuid)',
+  'app.line_pending_items(uuid,timestamptz)',
+  'app.line_pending_audit(uuid,uuid,text,text,text,text,text,text[],boolean)',
+  'app.line_pending_apply(text,uuid,uuid,timestamptz,text[],boolean,text)'
+ ] LOOP
+  SELECT p.* INTO STRICT fn FROM pg_proc p WHERE p.oid=sig::regprocedure;
+  exposed:=fn.proname IN ('b120_sent','b120_line_authorized','line_pending_readout','line_drain_v3_rent','line_drain_handoff','line_settle_uncertain');
+  IF fn.proowner <> 'postgres'::regrole OR fn.prosecdef<>exposed
+   OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE')<>exposed
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee<>fn.proowner AND (a.grantee<>'service_role'::regrole OR NOT exposed OR a.is_grantable))
+  THEN RAISE EXCEPTION 'LINE pending owner, ACL or configuration %',sig; END IF;
+ END LOOP;
+END $line_pending$;
 -- B136: private admission rows; only the bounded worker/start/status gateways
 -- are callable by service_role. No access for anon/authenticated or PUBLIC.
 DO $b136$
