@@ -155,3 +155,4 @@ html[data-brand="v2"][data-brand-v3] .v3-owner-report :is(td, h3) { overflow-wra
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .btn,
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .btn:hover { background: var(--c-surface); color: var(--c-primary); border: 1px solid var(--c-border-strong); box-shadow: none; }
 html[data-brand="v2"][data-brand-v3] .v3-owner-report .report-skeleton { min-height: calc(4 * var(--sp-10, 40px)); border-radius: var(--r-lg); background: var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3] table.t td.num { white-space:nowrap; }

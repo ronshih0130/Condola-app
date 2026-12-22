@@ -94,6 +94,7 @@ export function statusKey(status: string) {
     rejected: "i_pay_rejected",
     withdrawn: "i_pay_withdrawn",
     replaced: "i_pay_replaced",
+    reversed: "i_pay_reversed",
     issued: "i_issued",
   };
   return map[status] ?? "i_status";
