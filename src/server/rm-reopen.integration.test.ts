@@ -339,6 +339,12 @@ test("MGT-146-AC5 / VEN-29-AC5: two repeat cycles preserve visits, reopen facts 
 test("VEN-29-AC2/AC5: the tenant sees only the current turn's agreed visit time", async () => {
   const f = await fixture();
   const tenant: Session = {...admin, kind:"tenant", role:null, userId:lease.user, sessionId:tenantSession, leaseId:lease.id};
+  // The fixture property is in Asia/Taipei (fixed +08:00). Built without the production formatter on purpose.
+  const agreedLine = (start: string, time: string) => {
+    const local = new Date(Date.parse(start) + 8 * 3600_000);
+    assert.equal(local.toISOString().slice(11, 16), time);
+    return `師傅將於 ${local.getUTCMonth() + 1}/${local.getUTCDate()}（${"日一二三四五六"[local.getUTCDay()]}） ${time} 到場。`;
+  };
   const renderProgress = async () => {
     const view = await tenantRepairView(tenant, lease.id, f.ticket);
     assert.ok(view.state === "progress");
@@ -349,7 +355,7 @@ test("VEN-29-AC2/AC5: the tenant sees only the current turn's agreed visit time"
   };
 
   assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1})).status,"recorded");
-  assert.match(await renderProgress(), /師傅將於 12\/5（六） 22:00 到場。/);
+  assert.ok((await renderProgress()).includes(agreedLine(T1, "22:00")));
   await close(f);
   assert.equal((await reopen(f)).status,"reopened");
   const pending = await renderProgress();
@@ -358,7 +364,8 @@ test("VEN-29-AC2/AC5: the tenant sees only the current turn's agreed visit time"
 
   assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T2})).status,"recorded");
   const rescheduled = await renderProgress();
-  assert.match(rescheduled, /data-stage="working".*師傅將於 12\/6（日） 23:00 到場。/);
+  assert.match(rescheduled, /data-stage="working"/);
+  assert.ok(rescheduled.indexOf(agreedLine(T2, "23:00")) > rescheduled.indexOf('data-stage="working"'));
   assert.doesNotMatch(rescheduled, /已重開本案|22:00|RM-REOPEN private vendor instruction|RM-REOPEN vendor/);
 });
 

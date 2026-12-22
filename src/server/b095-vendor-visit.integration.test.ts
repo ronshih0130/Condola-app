@@ -363,6 +363,29 @@ test("B118 inside current tenant slot agrees once without a fabricated tenant ac
  assert.deepEqual(await outbound(),before);
 });
 
+test("an expired proposal is refused and every row it wrote rolls back; an exact retry of a saved one still succeeds", async t => {
+  const f = await fixture();
+  const agreements = async () => (await db.query("SELECT count(*)::int n FROM app.b118_slot_agreements")).rows[0].n as number;
+  const before = await snapshot(), sent = await outbound(), agreed = await agreements();
+  assert.deepEqual(await propose(f, new Date(Date.now() - 3600_000).toISOString()), { status: "rejected_invalid" });
+  assert.deepEqual(await snapshot(), before);
+  // The database still sees a future in-slot start here, so it does write the automatic agreement before the app refuses.
+  const start = (await db.query(`SELECT ((((clock_timestamp() AT TIME ZONE pr.timezone)::date+1)+time '10:00') AT TIME ZONE pr.timezone) AS start
+    FROM public.maintenance_tickets t JOIN public.properties pr ON pr.org_id=t.org_id AND pr.id=t.property_id WHERE t.org_id=$1 AND t.id=$2`,
+    [ORG_ID, f.ticket])).rows[0].start.toISOString() as string;
+  const late = async <T,>(run: () => Promise<T>) => {
+    const clock = t.mock.method(Date, "now", () => Date.parse(start));
+    try { return await run(); } finally { clock.mock.restore(); }
+  };
+  assert.deepEqual(await late(() => propose(f, start)), { status: "rejected_invalid" });
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await agreements(), agreed);
+  assert.deepEqual(await outbound(), sent);
+  const request = randomUUID(), id = recorded(await propose(f, start, null, request));
+  assert.equal(await agreements(), agreed + 1);
+  assert.deepEqual(await late(() => propose(f, start, null, request)), { status: "recorded", appointmentId: id, replayed: true });
+});
+
 test("VEN-27-AC3 / MGT-146-AC2: a phone-recorded time (vendor or staff) is agreed at once; 可以 is refused, 換個時間 still works", async () => {
   const out = await outbound();
   for (const who of ["vendor", "staff"] as const) {

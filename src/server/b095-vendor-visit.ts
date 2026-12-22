@@ -120,7 +120,9 @@ export type StaffPhoneInput = PhoneInput & { ticketId: string };
 export type WriteResult = { status: "recorded"; appointmentId: string; replayed: boolean }
   | { status: "rejected_invalid" | "rejected_conflict" | "rejected_closed" | "rejected_state" | "busy" };
 
-const instant = (value: unknown) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) && /[zZ]|[+-]\d{2}:\d{2}$/.test(value)
+/** ISO only: JS and Postgres must read the same instant (a form like "10:00 UTC-08:00" flips its sign in one of them). */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/i;
+const instant = (value: unknown) => (typeof value === "string" && INSTANT.test(value) && !Number.isNaN(Date.parse(value))
   ? value : null);
 const keysWithin = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).every(key => keys.includes(key));
 

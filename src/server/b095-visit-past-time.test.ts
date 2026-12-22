@@ -9,6 +9,7 @@ import { createVisitController } from "../components/v3/vendor/vendor-visit-cont
 import { VendorVisitTimeForm } from "../components/v3/vendor/vendor-visit-time";
 import { vendorVisitCopy as copy } from "../i18n/lanes/brand-v3-vendor-visit";
 import { visitDays, visitInstant } from "../lib/b095-visit-time";
+import { parseProposeInput } from "./b095-vendor-visit";
 
 const zone = "Asia/Taipei";
 const day = "2026-12-07";
@@ -111,4 +112,12 @@ test("VEN-27-AC2/4: expired new writes roll back, exact replay still returns the
   now += 86400_000;
   assert.deepEqual(await (await send(requestId)).json(), { status: "recorded", appointmentId, replayed: true });
   assert.deepEqual(transactions, ["COMMIT", "ROLLBACK", "COMMIT"]);
+});
+
+test("only an ISO instant is accepted, so the app and the database compare the same moment", () => {
+  const requestId = "00000000-0000-4000-8000-000000000001";
+  for (const start of ["2026-12-22 10:00 UTC-08:00", "2026-12-22T10:00", "2026-12-22 10:00+08:00", "Dec 22 2026 10:00 +08:00"])
+    assert.equal(parseProposeInput({ requestId, start, reason: null }), null, start);
+  for (const start of ["2026-12-22T02:00:00.000Z", "2026-12-22T10:00:00+08:00"])
+    assert.equal(parseProposeInput({ requestId, start, reason: null })?.start, start);
 });
