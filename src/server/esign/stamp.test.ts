@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
-import { PDFArray, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { contractVersionDigest } from "./document";
 import { stampSignature, taipeiIso } from "./stamp";
 
@@ -105,4 +105,46 @@ test("CJK font embeds successfully and two stamps preserve both signatures and d
     signerDisplayName: "租客", signedAt: "2026-10-26T16:31:00Z",
     documentDigest: before, fontBytes,
   }), /digest mismatch/);
+});
+
+const streamText = (object: unknown) => {
+  assert.ok(object instanceof PDFRawStream);
+  return new TextDecoder().decode(decodePDFRawStream(object).decode());
+};
+
+/** Text of the last page in drawing order, decoded with each font's own map. */
+async function drawnText(bytes: Uint8Array) {
+  const pdf = await PDFDocument.load(bytes);
+  const page = pdf.getPage(pdf.getPageCount() - 1), contents = page.node.Contents();
+  assert.ok(contents instanceof PDFArray);
+  const code = Array.from({ length: contents.size() }, (_, i) => streamText(contents.lookup(i))).join("\n");
+  const fonts = page.node.Resources()!.lookup(PDFName.of("Font"), PDFDict);
+  const maps = new Map<string, Map<string, string>>();
+  let out = "", face = "";
+  for (const [, name, hex] of code.matchAll(/\/(\S+) [\d.]+ Tf|<([0-9A-Fa-f]+)> Tj/g)) {
+    if (name) { face = name; continue; }
+    const unicode = fonts.lookup(PDFName.of(face), PDFDict).lookup(PDFName.of("ToUnicode"));
+    if (!unicode) { out += Buffer.from(hex, "hex").toString("latin1"); continue; }
+    if (!maps.has(face)) maps.set(face, new Map(Array.from(streamText(unicode).matchAll(/<([0-9A-F]{4})> <([0-9A-F]+)>/gi),
+      ([, glyph, text]) => [glyph.toUpperCase(), Buffer.from(text, "hex").swap16().toString("utf16le")])));
+    for (const glyph of hex.toUpperCase().match(/.{4}/g)!) out += maps.get(face)!.get(glyph) ?? "?";
+  }
+  return out;
+}
+
+for (const [label, signerDisplayName, drawn] of [
+  ["a Latin name representing a company", "Ann Lee（代表測試公司）", "Ann Lee（代表測試公司）"],
+  ["a company with letters, digits and a space", "測試人（代表ABC 123租賃）", "測試人（代表ABC 123租賃）"],
+  ["accented Latin next to Chinese", "Zoë 測試", "Zoë 測試"],
+  ["letters neither font has", "Nguyễn Đức（代表測試公司）", "Nguyen Duc（代表測試公司）"],
+  ["an emoji", "測試🙂", "測試〓"],
+  ["a long company name, on more than one line", "Ann（代表" + "測".repeat(80) + "）", "Ann（代表" + "測".repeat(80) + "）"],
+] as const) test("MGT-158-AC15 signature page prints " + label, async () => {
+  const fontBytes = new Uint8Array(await readFile("public/fonts/DroidSansFallback-subset.ttf"));
+  const source = await fixture();
+  const { bytes } = await stampSignature(source, png, {
+    signerDisplayName, signedAt: "2026-10-26T16:30:00Z", documentDigest: await contractVersionDigest(source), fontBytes,
+  });
+  const text = (await drawnText(bytes)).replace(/\s/g, "");
+  assert.ok(text.includes("Signer:" + drawn.replace(/\s/g, "") + "Signedat:"), text);
 });
