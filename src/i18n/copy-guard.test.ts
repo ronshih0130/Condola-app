@@ -634,10 +634,17 @@ function brandV3CopyFiles() {
 
 test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the listed pre-r16 strings remain", () => {
   const hits = new Set<string>();
+  // Spec-Change: db6c17ba 07-brand/brand-3.0-1113/stories.md:5116 (TEN-62-AC1) adopts this exact sentence with 這裡.
+  let unsignedBillLines = 0;
   for (const file of brandV3CopyFiles()) for (const value of r16Values(file)) {
     if (r16ApprovedSwitchValue(relative(root, file), value)) continue;
+    if (relative(root, file) === "src/i18n/lanes/brand-v3-signer.ts" && value === "簽約完成後，帳單會顯示在這裡。") {
+      unsignedBillLines++;
+      continue;
+    }
     if (R16_RULES.some(([, rule]) => rule.test(value))) hits.add(`${relative(root, file)}: ${value}`);
   }
+  assert.equal(unsignedBillLines, 1, "TEN-62-AC1 permits one exact line in the signer lane");
   assert.deepEqual([...hits].sort(), [...R16_RULE_PENDING].sort(), "New Brand 3.0 copy follows tone-formal-r16; a fixed string leaves R16_RULE_PENDING.");
   assert.ok(brandV3CopyFiles().some(file => file.endsWith(join("lanes", "brand-v3-kit.ts"))), "the components lane is scanned");
 });

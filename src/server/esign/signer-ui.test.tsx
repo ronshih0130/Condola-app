@@ -759,3 +759,108 @@ test("OWN-37-AC3 merge: parity stripper removes only the two exact approved unit
   assert.throws(() => withoutPaperOwnerUi(source.replace('calendar={session.calendar} contracts={contracts}', 'calendar={session.calendar} unexpected contracts={contracts}')), /unexpected edit shape/);
   assert.throws(() => withoutPaperOwnerUi(source.replace('contracts={contracts}', 'contracts={other}')), /unexpected edit shape/);
 });
+
+test("TEN-62-AC1/2: unsigned home has either preparation copy or a single signing task", () => {
+  const { TenantHomeV3 } = compile("src/components/v3/tenant/home.tsx", {});
+  const home = (signing?: React.ReactNode) => renderToStaticMarkup(React.createElement(TenantHomeV3, {
+    view: { headline: { kind: "none", state: "unsigned" }, repairs: [], currency: "TWD" },
+    locale: "zh-TW", company: "測試公司", name: "", signing,
+  }));
+  assert.match(home(), /測試公司正在準備租約，會與你確認簽約方式。.*簽約完成後，帳單會顯示在這裡。/);
+  assert.doesNotMatch(home(), /<button|<a |合約尚未簽署|開始拍攝/);
+  for (const needsIdPhotos of [true, false]) {
+    const html = home(React.createElement(ui.SigningTaskV3, { party: "t", view: { ...base, needsIdPhotos } }));
+    assert.equal(html.match(/<a /g)?.length, 1);
+    assert.match(html, needsIdPhotos ? /簽署前，請先拍攝身分證件。.*href="\/t\/id"[^>]*>開始拍攝/ : /href="\/t\/lease"[^>]*>前往簽署/);
+    assert.doesNotMatch(html, /正在準備租約|合約尚未簽署/);
+    assert.doesNotMatch(html, needsIdPhotos ? /前往簽署/ : /開始拍攝/);
+  }
+});
+
+test("TEN-62-AC2: direct visits, stale steps and an earlier signature can all reach upload", async () => {
+  for (const status of ["pending_consent", "pending_identity", "pending_review", "pending_signature", "completed"] as const) {
+    const view = { ...base, status, needsIdPhotos: true, identityAvailable: { email: false, line: false } };
+    const d = deps([]);
+    d.flow.signerView = async () => view;
+    assert.equal((await signerTasksUI3(session, base.leaseId, d)).length, 1);
+    assert.ok(await signerLeaseUI3(session, base.leaseId, d));
+    const html = render(view);
+    assert.match(html, /簽署前，請先拍攝身分證件。.*href="\/t\/id"[^>]*>開始拍攝/);
+    assert.doesNotMatch(html, /同意並開始簽署|寄送驗證碼|已閱讀，下一步|手寫簽名/);
+    if (status === "pending_consent") assert.match(html, /不同意，改為紙本簽約/);
+    for (const closed of [{ expired: true }, { halted: "objection" }, { versionStatus: "completed" }, { versionStatus: "voided" }] as const)
+      assert.equal(render({ ...view, ...closed }), "");
+  }
+});
+
+test("TEN-62: final owner or co-tenant sees the reason without an upload link or signature pad", () => {
+  for (const party of ["t", "o"] as const) {
+    const view = { ...base, status: "pending_signature" as const, waitingForId: true };
+    assert.match(render(view, party), /租客尚未上傳身分證件與手持證件自拍，上傳後才能簽署。/);
+    assert.doesNotMatch(render(view, party), /開始拍攝|手寫簽名|完成簽署/);
+    assert.match(render({ ...view, status: "pending_consent" }, party), /同意並開始簽署/);
+    assert.match(render({ ...view, waitingForId: false }, party), /手寫簽名/);
+  }
+});
+
+test("TEN-62: a missing ID gives only the primary an upload task, and only the last other signer a wait", async () => {
+  let required = true, ready = false;
+  const { signingPhotoGate } = compile("src/server/esign/repo.ts", {
+    "../id-sign-gate": { identityRequiredForSigning: async () => required },
+    "../id-docs": { leaseIdentityReady: async () => ready },
+  });
+  const client = { query: async (_sql: string, [org, lease, user]: string[]) => {
+    assert.equal(org, session.orgId);
+    return { rows: lease === base.leaseId ? [{ is_primary: user === "primary" }] : [] };
+  } };
+  const gate = (userId: string, last = false, lease = base.leaseId) => signingPhotoGate(client,
+    { ...session, userId, kind: userId === "company" ? "staff" : userId === "owner" ? "owner" : "tenant" }, lease, last);
+  for (const user of ["co", "owner", "company"]) {
+    assert.deepEqual(await gate(user), {});
+    assert.deepEqual(await gate(user, true), { waitingForId: true });
+  }
+  assert.deepEqual(await gate("primary"), { needsIdPhotos: true });
+  assert.deepEqual(await gate("primary", true), { needsIdPhotos: true });
+  assert.deepEqual(await gate("primary", true, "replacement"), {});
+  required = false;
+  assert.deepEqual(await gate("primary"), {});
+  required = ready = true;
+  assert.deepEqual(await gate("primary"), {});
+  assert.deepEqual(await gate("company", true), {});
+});
+
+test("TEN-62: v3 primary writes reject missing photos before any state, evidence or challenge write", async () => {
+  const lock = { lockSigningCase: async () => base.leaseId };
+  const repository = compile("src/server/esign/repo.ts", {
+    "./lock": lock,
+    "../id-sign-gate": { identityRequiredForSigning: async () => true },
+    "../id-docs": { leaseIdentityReady: async () => false },
+  });
+  const actor = { ...session, userId: "primary" };
+  const c = { query: async (sql: string) => {
+    if (/^SELECT id FROM (esign_signers|auth_sessions)/.test(sql)) return { rows: [] };
+    if (sql.includes("FROM esign_versions")) return { rows: [{ state: {
+      id: base.versionId, v3: true, status: "sent", signBy: base.signBy,
+      signers: [{ id: actor.userId, role: "tenant", status: "pending_consent", notice: {} }],
+    } }] };
+    if (sql.includes("FROM esign_audit_events")) return { rows: [] };
+    if (sql.includes("lease_parties")) return { rows: [{ is_primary: true }] };
+    throw new Error("unexpected query");
+  } };
+  const run = async (_actor: unknown, work: (client: unknown) => Promise<unknown>) => work(c);
+  const repo = new repository.EsignRepo({ check: assert.fail }, run);
+  repo.save = async () => assert.fail("TEN-62: attempted a signer write without photos");
+  const input = { signerId: actor.userId, versionId: base.versionId, kind: "explicit", at: "2026-11-25T00:00:00Z" };
+  for (const write of [
+    ...["consent", "issue_identity", "review"].map(type => () => repo.apply(actor, base.caseId, { ...input, type })),
+    () => repo.recordEmailStep(actor, base.caseId, input),
+    () => repo.recordLineIdentity(actor, base.caseId, base.versionId, "", {}),
+    () => repo.recordSignature(actor, base.caseId, input),
+  ]) await assert.rejects(write(), { key: "errors.idDocRequired" });
+
+  // A LINE challenge must not even be created when an old page tries to start verification.
+  const { LineIdentity } = compile("src/server/esign/line-identity.ts", { "./lock": lock, "./repo": repository });
+  const line = new LineIdentity({ enabled: () => true, callbackOrigin: "https://example.invalid", run });
+  line.gate = line.currentConsent = async () => {};
+  await assert.rejects(line.start(actor, base), { key: "errors.idDocRequired" });
+});
