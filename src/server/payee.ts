@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireEffectivePerm } from "./b017-custom-role-governance";
 import { randomUUID } from "node:crypto";
@@ -18,7 +19,7 @@ type PayeeContext = Pick<Session, "sessionId" | "userId"> & { orgId: string | nu
 export async function readPayeeContext(): Promise<PayeeContext | null> {
   const session = await readSession();
   if (session) return session;
-  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const token = (await cookies()).get(cookieName(SESSION_COOKIE))?.value;
   if (!token) return null;
   const row = await withClient(async (client) => client.query<{ session_id: string; user_id: string }>(
     `SELECT id::text AS session_id,user_id::text FROM auth_sessions

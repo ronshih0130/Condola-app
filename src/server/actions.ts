@@ -1,5 +1,6 @@
 "use server";
 
+import { cookieName, LEASE_COOKIE, TENANT_FOCUS_COOKIE } from "@/lib/cookie-names";
 import { repairCategoryInput } from "./b128-repair-category";
 import { paymentReturnTo } from "./payment-return-to";
 
@@ -235,7 +236,7 @@ export async function actionCreateLease(prev: ActionState = EMPTY_ACTION, formDa
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
     const created = await createLeaseFromForm(session, formData);
     const jar = await cookies();
-    jar.set("condola_tenant_focus", created.tenantUserId, appCookieOptions({ httpOnly: false }));
+    jar.set(cookieName(TENANT_FOCUS_COOKIE), created.tenantUserId, appCookieOptions({ httpOnly: false }));
     const notice = new URLSearchParams();
     if (created.utilityKept) notice.set("utility", "kept");
     if (created.billKept) notice.set("bill", "kept");
@@ -785,7 +786,7 @@ export async function actionViewIdPhotos(documentId: string) {
   await requireCurrentConsent();
   try {
     const jar = await cookies();
-    const token = jar.get(SESSION_COOKIE)?.value;
+    const token = jar.get(cookieName(SESSION_COOKIE))?.value;
     if (!token) redirect("/login");
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
     return await issuePhotoUrlsForToken(
@@ -932,6 +933,6 @@ export async function actionPickLease(formData: FormData) {
   await guardEffectiveSession(await getSession(), null);
   const leaseId = text(formData.get("leaseId"));
   const jar = await cookies();
-  jar.set("condola_lease", leaseId, appCookieOptions({ httpOnly: false }));
+  jar.set(cookieName(LEASE_COOKIE), leaseId, appCookieOptions({ httpOnly: false }));
   redirect("/t");
 }

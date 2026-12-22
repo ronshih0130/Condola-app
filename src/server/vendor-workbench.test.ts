@@ -49,6 +49,7 @@ function load(fake: Fake) {
   const code = ts.transpileModule(readFileSync("src/server/vendor-workbench.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name in mocks) return mocks[name];
     if (name === "node:crypto") return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);

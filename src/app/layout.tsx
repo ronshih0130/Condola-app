@@ -1,3 +1,4 @@
+import { cookieName, isStaging, LINE_CSRF_COOKIE } from "@/lib/cookie-names";
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { makeT } from "@/i18n";
@@ -45,7 +46,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const root = brandRoot({ v2, v3 });
   const pageStylesheets = root.stylesheets.slice(1);
   const body = (
-    <body>
+    <body data-line-csrf-cookie={isStaging() ? cookieName(LINE_CSRF_COOKIE) : undefined}>
       <LocaleProvider locale={prefs.locale}>
         <ReportDraftLifecycle userId={session?.kind === "tenant" ? session.userId : undefined} orgId={session?.kind === "tenant" ? session.orgId : undefined} />
         <RequiredValidity message={t("i_field_required")} />

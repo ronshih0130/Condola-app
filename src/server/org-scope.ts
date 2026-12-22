@@ -1,9 +1,9 @@
+import { cookieName, ENV_COOKIE, ORG_COOKIE } from "@/lib/cookie-names";
 import { assertCustomRoleAdmission } from "./b017-admission";
 import { appCookieOptions } from "./public-origin";
 import type { OrgRole } from "./types";
 
-export const ENV_COOKIE = "condola_env";
-export const ORG_COOKIE = "condola_org";
+export { ENV_COOKIE, ORG_COOKIE };
 /** Lifetime for the org cookie. The environment cookie is a session cookie and does not use this age. */
 export const ENV_COOKIE_MAX_AGE = 60 * 60 * 24 * 30;
 
@@ -17,7 +17,7 @@ type EnvCookieJar = {
 
 /** Drop a leftover test-mode cookie. Sign-in must not keep sandbox selected. */
 export function clearStoredEnvChoice(jar: EnvCookieJar) {
-  jar.set(ENV_COOKIE, "", appCookieOptions({ httpOnly: false, maxAge: 0 }));
+  jar.set(cookieName(ENV_COOKIE), "", appCookieOptions({ httpOnly: false, maxAge: 0 }));
 }
 
 export type OrgEnvironment = "live" | "sandbox";
@@ -44,7 +44,7 @@ export type EnvChoice = {
  * firm and while the emergency pause is on. /api/env?set=live still refuses
  * when that pause is on. hasLiveData and liveEnabled stay on the signature so
  * existing callers compile; they do not choose the environment.
- * Sign-in clears condola_env. A host-only sandbox cookie from before
+ * Sign-in clears the environment cookie. A host-only sandbox cookie from before
  * Domain=.condola.app is not the cookie the jar expires, so sign-in also
  * redirects through /auth/enter, which expires every domain variant.
  */
@@ -71,9 +71,9 @@ export async function readEnvChoice(): Promise<EnvChoice | null> {
   try {
     const { cookies } = await import("next/headers");
     const jar = await cookies();
-    const raw = jar.get(ENV_COOKIE)?.value;
+    const raw = jar.get(cookieName(ENV_COOKIE))?.value;
     return {
-      preferred: jar.get(ORG_COOKIE)?.value ?? null,
+      preferred: jar.get(cookieName(ORG_COOKIE))?.value ?? null,
       environment: raw === "sandbox" ? "sandbox" : raw === "live" ? "live" : null,
     };
   } catch {

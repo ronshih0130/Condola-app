@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import VendorAccountPanel from "../panel";
 import { vendorWorkbenchRoute } from "@/components/v3/vendor/workbench-page";
 import { VendorShellV3 } from "@/components/v3/vendor/workbench-shell";
@@ -23,7 +24,7 @@ export default async function VendorWorkbenchAccountPage() {
   const route = await vendorWorkbenchRoute(locale);
   if ("page" in route) return route.page;
   // B-112 ven-addr-confirm: the vendor's own address, only when they already have a vendor profile in this org.
-  const credential = (await cookies()).get(SESSION_COOKIE)?.value;
+  const credential = (await cookies()).get(cookieName(SESSION_COOKIE))?.value;
   const address = credential ? await vendorAddressView(credential, route.scope.orgId).catch(() => null) : null;
   // B-065: the 開立類型 row, only while vendor_activation admits this account (undefined = off or not admitted).
   const issuer = credential ? await vendorIssuerType(credential, route.scope.orgId).catch(() => undefined) : undefined;

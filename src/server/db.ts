@@ -1,3 +1,4 @@
+import { cookieName, SESSION_COOKIE as SESSION_COOKIE_NAME } from "@/lib/cookie-names";
 import { createHash } from "node:crypto";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { Client, type QueryResultRow } from "pg";
@@ -198,8 +199,8 @@ export async function maybe<T extends QueryResultRow>(
 
 export type TxScope = { orgId: string; environment?: OrgEnvironment } | { pin: false };
 
-/** Same name as auth.ts SESSION_COOKIE (auth.ts imports this module; b041-sa2-4-session-context.test.ts pins equality). */
-export const SESSION_COOKIE_NAME = "condola_session";
+/** Same key as auth.ts SESSION_COOKIE (auth.ts imports this module; b041-sa2-4-session-context.test.ts pins equality). */
+export { SESSION_COOKIE_NAME };
 const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -210,7 +211,7 @@ const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 export async function requestSessionTokenHash(): Promise<string | null> {
   try {
     const { cookies } = await import("next/headers");
-    const raw = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
+    const raw = (await cookies()).get(cookieName(SESSION_COOKIE_NAME))?.value;
     return raw ? createHash("sha256").update(raw).digest("hex") : null;
   } catch (error) {
     if (error && typeof error === "object" && typeof (error as { digest?: unknown }).digest === "string") throw error;

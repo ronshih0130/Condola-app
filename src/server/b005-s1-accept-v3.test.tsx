@@ -1030,7 +1030,7 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
   .replace('            {liveLine}\n', "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
- assert.equal(digest(off), "d85b55ead244bc8243f61371c6261e7ee6fab026616f8f8f3a0fd6ed43249249");
+ assert.equal(digest(off), "585c5a3bf2fd892dd3aa8d785b7bae35b6d325d5c2e831bc1f9884eed12a135b");
 });
 
 test("PLT-59 /login renders approved LINE outline link only ON; email form unchanged", async () => {
@@ -1055,6 +1055,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       } },
       "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); } },
       "@/server/role-home-v3": { roleHomeForSession: async () => "/t" },
+      "@/lib/cookie-names": await import("../lib/cookie-names"),
       "@/server/auth": { CHALLENGE_COOKIE: "c", peekChallenge: async () => null },
       "@/server/backup": { BACKUP_COOKIE: "b", backupDisplay: () => (opts.backupCodes ? { codes: ["1111-2222"], clearCookie: true } : null) },
       "@/components/backup-codes": { BackupCodes: () => React.createElement("ol", { "data-testid": "backup-codes" }) },

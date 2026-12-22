@@ -1,3 +1,4 @@
+import { cookieName, LEASE_COOKIE } from "@/lib/cookie-names";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { Client } from "pg";
@@ -98,7 +99,7 @@ async function grantsOn(c: Sql, userId: string, allowed: string[], only?: Contex
  * Only the flag step can be closed by a lookup failure; it then logs and answers 404.
  */
 async function admit(c: Sql, request: Request, sameOrigin: boolean, deps: AccountContextDeps): Promise<Admitted> {
-  const token = cookieValue(request, SESSION_COOKIE);
+  const token = cookieValue(request, cookieName(SESSION_COOKIE));
   if (!token || token.length > 512) return { ok: false, response: empty(401) };
   const tokenHash = sha256(token);
   const session = (await c.query<{ session_id: string; user_id: string; consent: StoredConsent | null }>(
@@ -256,11 +257,11 @@ function switchedResponse(choice: ContextChoice, token: string, remember: boolea
   const session = sessionCookie(token, remember);
   response.cookies.set(session.name, session.value, session.options);
   // Persona-specific browser preferences follow the new context; they never grant anything.
-  response.cookies.set(ORG_COOKIE, choice.orgId, appCookieOptions({ httpOnly: false }));
-  response.cookies.set(ENV_COOKIE, "", appCookieOptions({ httpOnly: false, maxAge: 0 }));
-  if (choice.role === "tenant" || choice.role === "owner") response.cookies.set(PORTAL_ROLE_COOKIE, choice.role, appCookieOptions());
-  else response.cookies.set(PORTAL_ROLE_COOKIE, "", appCookieOptions({ maxAge: 0 }));
-  response.cookies.set("condola_lease", "", appCookieOptions({ maxAge: 0 }));
+  response.cookies.set(cookieName(ORG_COOKIE), choice.orgId, appCookieOptions({ httpOnly: false }));
+  response.cookies.set(cookieName(ENV_COOKIE), "", appCookieOptions({ httpOnly: false, maxAge: 0 }));
+  if (choice.role === "tenant" || choice.role === "owner") response.cookies.set(cookieName(PORTAL_ROLE_COOKIE), choice.role, appCookieOptions());
+  else response.cookies.set(cookieName(PORTAL_ROLE_COOKIE), "", appCookieOptions({ maxAge: 0 }));
+  response.cookies.set(cookieName(LEASE_COOKIE), "", appCookieOptions({ maxAge: 0 }));
   return response;
 }
 

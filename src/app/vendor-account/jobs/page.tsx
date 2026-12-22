@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { cookies } from "next/headers";
 import { VendorWorkbenchScreen, vendorWorkbenchRoute } from "@/components/v3/vendor/workbench-page";
 import { NotificationContextLine, NotificationDeniedV3, NotificationStyles } from "@/components/v3/notifications/notifications";
@@ -17,7 +18,7 @@ export default async function VendorJobsPage(props: { searchParams?: Promise<Rec
   const query = (await props.searchParams) ?? {};
   if (fromNotification(query)) {
     const job = typeof query.job === "string" ? query.job : "";
-    const credential = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
+    const credential = (await cookies()).get(cookieName(SESSION_COOKIE))?.value ?? "";
     const linked = Boolean(job && credential) && await vendorJobLinked(credential, route.scope.orgId, job).catch(() => false);
     const notice = <><NotificationStyles />{linked
       ? <NotificationContextLine context={readNotificationContext(query)} locale={locale} now={new Date()} />

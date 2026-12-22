@@ -33,7 +33,7 @@
   },
   "src/app/api/reset-flash/route.ts#POST": {
     "reason": "Recovery feedback cookie only",
-    "sha256": "6bcfaa78d6fb71dd8c59597249f72b60585a63123dbb26d591862f6f57aeb025"
+    "sha256": "4ebb92eda23e7773a2b283709bea1bdc10f40e541edc4ad6d07b7444572c6dd6"
   },
   "src/app/api/version/route.ts#GET": {
     "reason": "Public build version only",
@@ -49,15 +49,15 @@
   },
   "src/server/auth-actions.ts#actionSignIn": {
     "reason": "Establish identity through signIn; PLT-55-AC13 preserves only the exact vendor notifications destination after authenticated vendor login, with consent and account admission at the destination.",
-    "sha256": "0b6fabcf2aa454653ea0783270b08be0cef7cb412318fc114e23f93492357c6a"
+    "sha256": "b67a08793c942ce96139dfea51c617b8fc0ebf94534d73566e55931001189427"
   },
   "src/server/auth-actions.ts#actionLineLogin": {
     "reason": "Establish identity",
-    "sha256": "51a754ac7dd5b0f8ad04edeafdc4819cab48f1d7f97d497d095c84c655193a60"
+    "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
     "reason": "Establish identity",
-    "sha256": "58a941e1f8f440083480eee5b04ddcff391cbc0e972f145e41dad45f7e3a9e5b"
+    "sha256": "b7cd34b3ff5ccc6284e82a5faa3f9abac8fa90305ca04e139270856425feb6c4"
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity",
@@ -65,11 +65,11 @@
   },
   "src/server/auth-actions.ts#actionReset": {
     "reason": "Recover identity",
-    "sha256": "d1bf0ac91381155dd2bef28f7bfbe0d1c9a4ad495c20acbe92d5d1bf708682f6"
+    "sha256": "572cb5b6111ad79fcc2e23c81bcd15b9726211068462962e8410b582381162ee"
   },
   "src/server/auth-actions.ts#actionClearBackup": {
     "reason": "Recovery cookie only",
-    "sha256": "6b9911114b54f64aca043460e6c0885d2ef30c397969cd3c71869f1f1bf57abd"
+    "sha256": "a789b82303de5e19fe90decc8d268e0ae5abb04a775a69b0db00c375e000760c"
   },
   "src/server/audit-read.ts#loadAuditScreen": {
     "reason": "Reserved native Admin audit floor plus restrictive b017_company_audit_floor RLS",
@@ -209,15 +209,15 @@
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "f05c5de334e557d58949a1db256c70cac2b2f29d14406b69ea516fa90161515f"
+    "sha256": "63455ce21a19b28efe2c1a8b8326e48f2be175b21b21c0baa97850d26944ef71"
   },
   "src/server/auth-actions.ts#actionAccept": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "d5282e2b5e4d358ca66313fe4c6d2df293909d1490f34049e6696b432e77dcb2"
+    "sha256": "916c1e3f659f858f1327d7a55cac49ea2fb229f280538765b9459660bf73ca6c"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
     "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token",
-    "sha256": "c8b1e2e184df83b31ed765c0922828e5a78f082dcf0453b718fc2ba6aba134fc"
+    "sha256": "274afd736d243144189fa127fbd10be409a35be510848825c5282d6347267b9d"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -225,7 +225,7 @@
   },
   "src/server/auth-actions.ts#actionAcceptTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "fba9dda7ca40dbcb277861338bdabad89cb872749af7a8fe82c5a0924e6543cc"
+    "sha256": "36de6e6696ace5a9c47ef8b137cfd3b36cc3d62f0838a66a82cc5fbf7595030e"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady): no new authority, read or write",
@@ -245,11 +245,11 @@
   },
   "src/app/login/page.tsx#LoginPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders)",
-    "sha256": "25f08bb6c0eacd29f9827e2ad835ff41ca18eaec5843b6812a753729584a9012"
+    "sha256": "21f6fab977d71cd34779e36e3f83aee1079691cdfdf63a3e7339b9b84b57fbf7"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
-    "sha256": "b073b53ef6b0393aa80e10f89eb56bcf05b253ebd0478ddf7d47205d23170473"
+    "sha256": "6561aaa96f9c3f11beca5c38deef8fe38e8dfa28e03d16f944c691a05fffe04f"
   },
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -397,7 +397,7 @@
   },
   "src/app/api/id-documents/photo/route.ts#GET": {
     "reason": "Photo callback boundary: first business query follows awaited callback with session/consent/leases.edit; pinned by R4 callback-order test",
-    "sha256": "6c6f2e8d444c7b9c319d4dda21e56aa641fc4faea884e1f1841c4b911f6944ba"
+    "sha256": "816c16eceec3e17cb1cbb9548a628a7202b0582f758ef1551c54bda4bc9ba0e0"
   },
   "src/app/api/flows/[action]/route.ts#POST": {
     "reason": "Dynamic flow dispatcher: exhaustive literal key/handler contract pinned by R4 dispatcher test",
@@ -450,11 +450,11 @@
   },
   "src/server/vendor-accounts.ts#authorizeVendorAccountRequest": {
     "reason": "Establish identity: auth-cookie session lookup and current consent only; no business data",
-    "sha256": "1935891281b0d644cddd317f37e08fe0d8d44a8100d22dded99defdb82604960"
+    "sha256": "aa1a75550995d0f6e986a398495d4dd7bcb19f11414a06ffe515b30c497d232b"
   },
   "src/server/vendor-accounts.ts#authorizeVendorAccountStaffRequest": {
     "reason": "Establish identity: auth-cookie session and live admin/manager membership; every staff operation guards separately",
-    "sha256": "19dbff2d54251c65e26737ba8adbfaaedb941856d36dc52409b5f554071de136"
+    "sha256": "8445bc98b780db984efd5739915a1720afd75c5f45a6ca1b99a934f6f17e416e"
   },
   "src/server/vendor-workbench.ts#vendorWorkbenchJobOpen": {
     "reason": "Vendor account self-service by auth-cookie identity (B-063 row opener): same admission as the workbench pages (no account session or a job token alone, stale consent, non-vendor persona, OFF), then only a job both B-026 history and app.b063_vendor_workbench return for this account in the open workbench organization; reads that one job's stored link pinned by job and org; no member session, no staff role",
@@ -645,15 +645,15 @@
   },
   "src/app/vendor-account/account/page.tsx#VendorWorkbenchAccountPage": {
     "reason": "B-064 OV-SH-NOTI on a B-063 workbench page: vendor account self-service by auth-cookie identity (vendorWorkbenchRoute admits first); the only added read is the vendor-account notification center admission (app.b064_center_vendor_account_enabled, the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2) deciding whether the bell and 通知 tab show; no staff role or member session",
-    "sha256": "192291acb87b2dc6cad2bbfbcf6a179f9840d269f1a231bf10b1a3d0e9b9c392"
+    "sha256": "7fd2ab61dbd2734a3fb67c80e54e879c8311acbbbaf5a2140fc5a8afc451722a"
   },
   "src/app/vendor-account/account/issuer-type/page.tsx#VendorIssuerTypePage": {
     "reason": "B-064 OV-SH-NOTI on a B-063 workbench page: vendor account self-service by auth-cookie identity (vendorWorkbenchRoute admits first); the only added read is the vendor-account notification center admission (app.b064_center_vendor_account_enabled, the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2) deciding whether the bell and 通知 tab show; no staff role or member session",
-    "sha256": "a0dca7e4a791ba71825635425d4210765b90319555d7a031f09178078d35a6e9"
+    "sha256": "a860ccbc760aad685578e4dea95b0520f9357f59d3b0a2d5ca8a7e6f79a678c8"
   },
   "src/app/vendor-account/account/stamp/page.tsx#VendorStampPage": {
     "reason": "B-065 P2-A vendor account: workbench and exempt-business admission then read-only P1 vendorStampView, current generated art and actual consent history only; existing vendor-account notification center admission still chooses bell/tab through the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2; no staff member session, no write.",
-    "sha256": "714a7a857d4d7317797096576f9709917a12a4f7262f82c313b2491559a5c569"
+    "sha256": "a935ed5e2232c8d6210584edd59e9363cac83992890707200f96567cb5475d30"
   },
   "src/app/vendor-account/notifications/open/route.ts#POST": {
     "reason": "B-064 VEN-16-AC1 open route: vendor account self-service by auth-cookie identity; vendorNotificationAccess (B-026 actor, consent, organization, brand_v3, the vendor-account center gate) before the body; then app.b064_center_vendor_account (locks and re-checks the account, contact, link, ticket and job; deferred commit re-check); no staff role or member session",
@@ -713,7 +713,7 @@
   },
   "src/app/signup/waiting/page.tsx#WaitingPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "f15fd85ce58de0d19a5ac5c41f4d89d5e00b0985812442619c8c69a70c84144e"
+    "sha256": "429ba432fdb34104a66aa892d589d002c6cbbd002e064ecf6428248dc12ecec7"
   },
   "src/server/signup-v3.ts#previewSignupV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
@@ -733,7 +733,7 @@
   },
   "src/server/signup-v3.ts#createFirmV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "5160f585f227bd3de97fc6e55af73c254806481268dd4f4c9a2e96b83637d4d9"
+    "sha256": "bfaeb5823fd4b6e0385913de227aeff093563f5c081cb910cce2e4247376d415"
   },
   "src/server/signup-admission.ts#brandV3SignupEnabled": {
     "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",

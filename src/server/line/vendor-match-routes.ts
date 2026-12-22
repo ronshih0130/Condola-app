@@ -1,3 +1,4 @@
+import { cookieName, LEASE_COOKIE } from "@/lib/cookie-names";
 import { buildLiffFlowPath } from "./liff-url";
 import { NextResponse } from "next/server";
 import { SESSION_COOKIE, sessionCookie } from "../auth";
@@ -77,8 +78,8 @@ export const vendorMatchPOST = (request: Request) => lineResponse(async () => {
  if ("token" in result && result.token) {
   const co = sessionCookie(result.token, false); res.cookies.set(co.name, co.value, { ...co.options, secure: true });
   const opts = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
-  res.cookies.set(ORG_COOKIE, result.orgId!, opts); res.cookies.set(PORTAL_ROLE_COOKIE, "vendor", opts);
-  res.cookies.set("condola_lease", "", { ...opts, maxAge: 0 });
+  res.cookies.set(cookieName(ORG_COOKIE), result.orgId!, opts); res.cookies.set(cookieName(PORTAL_ROLE_COOKIE), "vendor", opts);
+  res.cookies.set(cookieName(LEASE_COOKIE), "", { ...opts, maxAge: 0 });
  }
  return res;
 });

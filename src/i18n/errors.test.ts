@@ -211,7 +211,7 @@ test("sign-out expires every auth cookie variant and the wizard keeps amount err
   const signIn = readFileSync(new URL("../server/auth-actions.ts", import.meta.url), "utf8");
   assert.match(signIn, /clearStoredEnvChoice\(jar\)/);
   assert.match(signIn, /sessionEntryPath\(/);
-  assert.doesNotMatch(signIn, /ENV_COOKIE,\s*"sandbox"/);
+  assert.doesNotMatch(signIn, /ENV_COOKIE\)?,\s*"sandbox"/);
   const firm = readFileSync(new URL("../components/firm-steps.tsx", import.meta.url), "utf8");
   assert.match(firm, /noValidate/);
   assert.match(firm, /data-testid="firm-contact-error"/);
@@ -228,7 +228,7 @@ test("sign-out expires every auth cookie variant and the wizard keeps amount err
   assert.match(envRoute, /set === "live"/);
   assert.doesNotMatch(envRoute, /ENV_COOKIE_MAX_AGE/);
   assert.match(envRoute, /appCookieOptions\(\{ httpOnly: false \}\)/);
-  assert.match(envRoute, /jar\.set\(ENV_COOKIE, set,/);
+  assert.match(envRoute, /jar\.set\(cookieName\(ENV_COOKIE\), set,/);
   const actions = readFileSync(new URL("../server/actions.ts", import.meta.url), "utf8");
   assert.match(actions, /redirect\(`\/m\/properties\/\$\{created\.propertyId\}\?created=1`\)/);
 });

@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { createHash } from "node:crypto";
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
@@ -46,7 +47,7 @@ async function workbenchOpen(orgId: string): Promise<{ open: boolean; company: s
 }
 /**
  * Whether the workbench routes exist for this request when no vendor account admits it (no session, a job token,
- * stale terms, a non-vendor): the request's organization (condola_org) when it names one, otherwise any
+ * stale terms, a non-vendor): the organization cookie when it names one, otherwise any
  * organization. Where it is not open anywhere they apply, the routes are OFF (404) rather than a sign-in or
  * B1-NOPERM page.
  */
@@ -61,7 +62,7 @@ async function workbenchLive(preferredOrg: string | undefined) {
 
 /**
  * Which organization the workbench shows and whether it is open there. The organization is the session's
- * current one (condola_org, set by the B-101 sign-in) when the vendor holds an account there; a vendor with
+ * current one (organization cookie, set by the B-101 sign-in) when the vendor holds an account there; a vendor with
  * accounts in exactly one organization needs no cookie. More than one and no current one: OFF (OV-SH-ORG gap).
  * anonymous / consent / other are returned only where the workbench is live (see workbenchLive); else OFF.
  */
@@ -95,7 +96,7 @@ export async function vendorWorkbenchAccess(credential: string | undefined, pref
 export const currentVendorWorkbench = cache(async (): Promise<VendorWorkbenchAccess> => {
   const jar = await cookies();
   try {
-    return await vendorWorkbenchAccess(jar.get(SESSION_COOKIE)?.value, jar.get(ORG_COOKIE)?.value);
+    return await vendorWorkbenchAccess(jar.get(cookieName(SESSION_COOKIE))?.value, jar.get(cookieName(ORG_COOKIE))?.value);
   } catch {
     // A failed lookup is never a silent ON: the B-026 page (or a 404) stays.
     return { state: "off" };
@@ -160,7 +161,7 @@ export async function vendorWorkbenchView(credential: string, orgId: string, loc
 
 /** The page's content reads the same cookie the access check used; the credential never reaches the browser. */
 export async function currentVendorWorkbenchView(orgId: string, locale: Locale) {
-  const credential = (await cookies()).get(SESSION_COOKIE)?.value;
+  const credential = (await cookies()).get(cookieName(SESSION_COOKIE))?.value;
   return credential ? vendorWorkbenchView(credential, orgId, locale) : { status: "error" as const };
 }
 
@@ -185,6 +186,4 @@ export async function vendorWorkbenchJobOpen(credential: string | undefined, pre
   return token && vendorTokenAcceptable(token.trim()) ? { state: "open", token: token.trim() } : { state: "missing" };
 }
 
-export function cookieFrom(request: Request, name: string) {
-  return request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
-}
+export { cookieFrom } from "@/lib/cookie-names";
