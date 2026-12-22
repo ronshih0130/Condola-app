@@ -532,6 +532,17 @@ test('the hosted Linux machines together run every check of the local PR gate, e
   }
 });
 
+// Browser tests skip themselves without a browser, so a machine without one must have none to run.
+test('machines without a browser have no test that uses one', () => {
+  const { steps } = parse(readFileSync(new URL('../' + linux, import.meta.url), 'utf8')).jobs.check;
+  assert.equal(steps.find(s => s.run?.includes('playwright install')).if, "runner.environment == 'github-hosted' && matrix.shard <= 2");
+  const root = new URL('../', import.meta.url), browser = /playwright|chromium|mounted-browser|browser-fixture/i;
+  const files = new Set(listSuite('rls').flatMap(({ files }) => files));
+  assert.ok(files.size > 300);
+  assert.deepEqual([...files].filter(file => browser.test(readFileSync(new URL(file, root), 'utf8'))), []);
+  assert.match(readFileSync(new URL('src/server/brand-v3-kit.test.tsx', root), 'utf8'), browser);
+});
+
 test('status writers run only trusted workflow definitions and never execute PR content', () => {
   const gate = parse(readFileSync(new URL('../.github/workflows/merge-gate.yml', import.meta.url), 'utf8'));
   assert.ok(!Object.hasOwn(gate.on, 'pull_request'));
