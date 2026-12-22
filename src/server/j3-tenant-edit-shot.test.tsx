@@ -176,7 +176,7 @@ test("MGT-156-AC6: keep posts no intent; replacing refuses while uploading and p
   const savedFetch = globalThis.fetch;
   const shotStub = () => null;
   const form = componentHarness("src/components/v3/tenant/pay-client.tsx", "TenantReportForm", {
-    "react-dom": { useFormStatus: () => ({ pending: false }) }, "next/link": { __esModule: true, default: () => null },
+    "react-dom": { useFormStatus: () => ({ pending: false }) }, "@/components/link": { __esModule: true, default: () => null },
     "./screenshot-field": { ScreenshotField: shotStub }, "../../../i18n/lanes/brand-v3-b086": { b086Copy: c },
     "../../../server/b090-tenant-pay-form": formRules,
   });
@@ -218,7 +218,7 @@ test("MGT-156-AC6: keep posts no intent; replacing refuses while uploading and p
     assert.equal(submit(), false);
   } finally { globalThis.fetch = savedFetch; }
   const keepForm = componentHarness("src/components/v3/tenant/pay-client.tsx", "TenantReportForm", {
-    "react-dom": { useFormStatus: () => ({ pending: false }) }, "next/link": { __esModule: true, default: () => null },
+    "react-dom": { useFormStatus: () => ({ pending: false }) }, "@/components/link": { __esModule: true, default: () => null },
     "./screenshot-field": { ScreenshotField: shotStub }, "../../../i18n/lanes/brand-v3-b086": { b086Copy: c },
     "../../../server/b090-tenant-pay-form": formRules,
   });

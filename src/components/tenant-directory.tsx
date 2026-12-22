@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
 import { directoryCopy } from "@/i18n/lanes/tenant-directory";
 import type { DirectoryHistory, DirectoryResult } from "@/server/tenant-directory";

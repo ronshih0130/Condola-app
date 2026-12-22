@@ -306,6 +306,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
@@ -323,7 +324,7 @@ function auditMocks(v3: boolean, trace: string[], session: Session) {
     "@/i18n/lanes/brand-v3-r5-audit": { brandV3AuditCopy },
     "@/components/management-empty-state": { ManagementEmptyState: box("empty") },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); return null; } },
-    "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+    "@/components/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
     "next/navigation": { redirect: (to: string) => { trace.push(`redirect:${to}`); throw Object.assign(new Error("NEXT_REDIRECT"), { to }); } },
     "@/i18n": { makeT: () => (key: string, values?: Record<string, unknown>) => values ? `${key}${JSON.stringify(values)}` : key },
     "@/components/audit-log": { AuditRows: box("rows") },
@@ -384,7 +385,7 @@ test("MGT-136 flag lookup failure: /m/audit renders the flag-OFF output with the
       "@/components/audit-log": { AuditRows: () => null },
       "@/components/ui": { PageHeader: ({ title }: { title: string }) => <h1>{title}</h1> },
       "@/i18n": { makeT: () => (key: string) => key },
-      "next/link": { default: ({ children }: { children: React.ReactNode }) => <a>{children}</a> },
+      "@/components/link": { default: ({ children }: { children: React.ReactNode }) => <a>{children}</a> },
       "next/navigation": { redirect: (to: string) => { throw new Error(to); } },
     }).default as (p: { searchParams: Promise<typeof query> }) => Promise<React.ReactElement>;
     const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve(query) }));

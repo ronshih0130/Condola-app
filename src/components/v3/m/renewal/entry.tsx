@@ -1,5 +1,5 @@
 import React from 'react';
-import Link from 'next/link';
+import Link from '@/components/link';
 import { RenewalComparisonEntry } from '../../../renewal-comparison-entry';
 import { renewalLane } from '../../../../server/b071-renewal-lane';
 import { readRenewal } from '../../../../server/b071-renewal';

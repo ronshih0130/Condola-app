@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { R3MO_COPY as copy } from "../../../i18n/lanes/brand-v3-r3mo";
 import { checkTopupAmount, topupDay, topupMoney } from "../../../lib/deposit-topup";
 import { blockImplicitEnter, ImplicitSubmitSink } from "../../form-enter";

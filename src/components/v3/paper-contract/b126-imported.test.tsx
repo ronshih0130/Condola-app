@@ -230,7 +230,7 @@ test("TEN-60-AC15 R25-TEN-LEASE-IMPORTED: the tenant's 我的租約 shows the te
   const copy = brandV3TenantLeaseRepairCopy("zh-TW").lease;
   for (const paper of [false, true]) {
     const mocks = {
-      "next/link": { default: (p: { href: string; children: React.ReactNode }) => <a href={p.href}>{p.children}</a> },
+      "@/components/link": { default: (p: { href: string; children: React.ReactNode }) => <a href={p.href}>{p.children}</a> },
       "../../../i18n/lanes/brand-v3-b089": { B089_COPY: { noLease: "no lease", loading: "loading" } },
       "../../../i18n": { makeT: () => (key: string) => key },
       "../../../i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "signed", notice: "", current: "", historical: "", uploaded: "", view: "", download: "" }) },
@@ -257,7 +257,7 @@ test("TEN-60-AC15 R25-TEN-LEASE-IMPORTED: the tenant's 我的租約 shows the te
 test("TEN-60-AC15 owner: an imported lease with no paper adds no contract entry; the contracts page shows the terms only", async () => {
   let fileReads = 0;
   const mod = compile("src/components/v3/paper-contract/owner-entry.tsx", {
-    "next/link": { default: () => <a>link</a> },
+    "@/components/link": { default: () => <a>link</a> },
     "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => true, paperContractView3: async () => empty },
     "../../../server/paper-contract-ui": { ownerPaperLease: async () => id },
     // No signing case on an imported lease: neither a completed online contract nor a 3.0 signing.

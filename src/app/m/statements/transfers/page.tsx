@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import Link from '@/components/link';
 import { notFound } from 'next/navigation';
 import { OwnerTransfers } from '@/components/owner-transfers';
 import { brandV3Copy } from '@/i18n/lanes/brand-v3';

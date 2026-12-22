@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { brandV3AssignCopy, fillAssign } from "../../../../i18n/lanes/brand-v3-assign";
 import type { AssignPerson } from "../../../../server/b059-maint-unit-assign";

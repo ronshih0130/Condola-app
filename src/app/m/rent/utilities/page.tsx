@@ -1,6 +1,6 @@
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { connection } from "next/server";
 import { j32Copy } from "@/i18n/lanes/brand-v3-j32";
 import { makeT } from "@/i18n";

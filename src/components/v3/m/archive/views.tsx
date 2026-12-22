@@ -1,5 +1,5 @@
 import React from 'react';
-import Link from 'next/link';
+import Link from '@/components/link';
 import {archiveCopy} from '../../../../i18n/record-archive';
 import {archiveV3Copy,archiveText} from '../../../../i18n/lanes/brand-v3-archive';
 import type {ArchiveItem,ArchiveList,ArchiveReady,ArchiveTab} from '../../../../lib/record-archive';

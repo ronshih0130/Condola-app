@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { brandV3TenantHandoverCopy } from "../../../i18n/lanes/brand-v3-tenant-handover";
 import { assertTenantHandoverAdmitted } from "../../../server/handover";
 import type { Session } from "../../../server/types";

@@ -22,7 +22,7 @@ export function baselineView(file: string, baseline: boolean) {
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name === "../../../../server/actions") return { actionConfirmPayment: async () => {} };
-    if (name === "next/link") return { __esModule: true, default: ({ scroll: _scroll, ...props }: Record<string, unknown>) => { void _scroll; return React.createElement("a", props); } };
+    if (name === (baseline ? "next/link" : "@/components/link")) return { __esModule: true, default: ({ scroll: _scroll, ...props }: Record<string, unknown>) => { void _scroll; return React.createElement("a", props); } };
     return localRequire(name);
   }, exports);
   return exports;

@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, makeT } from "@/i18n";
 import { OnboardingProgress } from "./onboarding-progress";
 import { EmptyState } from "./empty-state";

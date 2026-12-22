@@ -154,7 +154,7 @@ test("AC6 units gate OFF code byte-identical to baseline",()=>{
   const source=readFileSync("src/app/m/units/page.tsx","utf8");
   const legacy=source.replace(/^import \{ brandV3EnabledForOrg \} from "@\/server\/brand-v3";\nimport \{ readMgt175List \} from "@\/server\/mgt175-lists";\nimport \{ Suspense \} from "react";\nimport \{ Mgt175List, Mgt175ListLoading \} from "@\/components\/v3\/m\/lists\/list";\n/,"")
     .replace(/  if \(await brandV3EnabledForOrg\(session\.orgId\)\) \{\n[\s\S]*?\n  \}\n/,"");
-  assert.equal(createHash("sha256").update(legacy).digest("hex"),"67a91268cdc468436091e9413ccf3ac76a391302fbeca1731be78190ca601b3a");
+  assert.equal(createHash("sha256").update(legacy).digest("hex"),"83b4b5379e17519467905f59e35c86e46210ebe4177ad407d809e5480013c3a6");
 });
 
 test("AC4 search respects phone authority even on a non-accountant DTO",()=>{

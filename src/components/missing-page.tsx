@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 
 export const missingPageTitle = `${makeT("zh-TW")("i_page_missing_title")}｜租多啦`;
