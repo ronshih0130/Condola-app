@@ -308,7 +308,7 @@ test("MGT-177-AC9 the corrected room tenant has no waiting lead; the notice lead
     contact:{phone:view.phone,email:intent.email,lineLinked:false,phoneHistory:true as const},
     invite:{targetId:randomUUID(),place:"Unit",data:{state:"none" as const}}};
   {
-    const controls=load("../components/tenant-directory-edit.tsx",{"./owner-contact":load("../components/owner-contact.tsx")});
+    const controls=load("../components/tenant-directory-edit.tsx",{"./owner-contact":load("../components/owner-contact.tsx",{})});
     const overview=load("../components/v3/m/tenants/tenant-overview.tsx",{
       "../../../tenant-directory-edit":controls,
       "../../../../server/tenant-directory-edit":{directoryContactEditView:async()=>({...view,email:intent.email,withdrawn:true,inviteHref:`/m/rooms/${data.invite.targetId}`})},
