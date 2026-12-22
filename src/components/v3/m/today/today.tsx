@@ -8,7 +8,7 @@ import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta } from "../../../../
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import type { SetupProgress } from "../../../../server/onboarding-progress";
-import type { PermKey } from "../../../../server/perms";
+import { can, type PermKey } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
 import { OnboardingProgress } from "../../../onboarding-progress";
 import { EmptyPrimary, EmptyState } from "../../../empty-state";
@@ -107,7 +107,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
   }
   // One holder avatar, one sentence, the whole row is the link; nothing actionable inside it (T-ROWS-2).
   return <li data-turn-kind={kind} data-testid={item.type === "inviteFailure" ? "mgt172-today-invite-failure" : undefined}>
-    <TodayRowLink href={todayRowHref(item, roomUnits)}>
+    <TodayRowLink href={todayRowHref(item, roomUnits, can(session, "pay.record"))}>
       <span className="v3-today-row-main"><strong>{displaySampleName(main)}</strong>{subline && <span>{subline}</span>}</span>
       {badge ? <ManagerStatusTag status={item.type === "overdue" ? "逾期 N 天" : badge === copy.reported ? "已回報・待確認" : badge === copy.vacantBadge ? "待出租" : badge === copy.earlyBadge ? "即將空出" : "續租倒數"}>{badge}</ManagerStatusTag> : <span />}
       <span className="v3-today-turn"><RoleAvatar role={avatar} locale={session.locale} /><span>{turn}</span></span>

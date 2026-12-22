@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/today-payment-month.integration.test.ts

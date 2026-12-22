@@ -3,6 +3,7 @@ import type { StaffRentalTurns } from "../server/b3-rental-turns";
 import type { StaffOverdueTurns } from "../server/b3-overdue-turns";
 import type { TodayRepairRow, TodayRepairs } from "../server/b3-today-repairs";
 import type { TodayBank, TodayMonthClose, TodayReply } from "../server/b3-today-kinds";
+import { mgt180BillHref } from "../components/v3/m/leases/mgt180-rules";
 import { snoozable } from "./b077-today-snooze";
 export { snoozable, snoozeChoices, returnLabel, type ReturnLabel, type SnoozeChoice } from "./b077-today-snooze";
 
@@ -183,9 +184,15 @@ export function todayOverview(turns: TodayTurns) {
 export function bankHref(oldestMonth: string | null): string {
   return oldestMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(oldestMonth) ? `/m/bank?month=${oldestMonth}` : "/m/bank";
 }
-export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>): string {
+/** The bill's own month, as the lease page links it. The confirm panel opens only for one report on one bill month, and
+ * only with pay.record. No known bill month: the money page as it opens by itself, never a guessed month. */
+function paymentHref({ id, leaseId, step, bill }: Extract<TodayRow, { type: "payment" }>["row"], payRecord: boolean): string {
+  if (!bill) return "/m/payments";
+  return mgt180BillHref({ month: bill.month, status: "reported", leaseId, reportId: id }, payRecord && step === "confirm_payment" && bill.only);
+}
+export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>, payRecord = false): string {
   switch (item.type) {
-    case "payment": return "/m/payments";
+    case "payment": return paymentHref(item.row, payRecord);
     case "overdue": return "/m/rent";
     case "repair": return `/m/tickets/${encodeURIComponent(item.row.ticketId)}`;
     case "bank": return bankHref(item.row.oldestMonth);

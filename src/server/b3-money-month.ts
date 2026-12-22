@@ -1,3 +1,4 @@
+import type { Client } from "pg";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { leaseEndEnabledForOrg, type MoneyLeaseEnd, type MoneyStopBill, type MoneyStoppedBill, type StopKind } from "./b124-lease-end";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
@@ -662,6 +663,60 @@ SELECT i.id::text AS invoice_id
   JOIN eligible_invoices i ON i.lease_id = a.lease_id AND i.month = a.month
  WHERE a.report_id = $4::uuid
  ORDER BY b.due_date, b.month, i.due_date, i.id LIMIT 1`;
+}
+
+/** The bill month a report belongs to. `month` is the oldest one; `only` is false when the report covers several. */
+export type ReportBill = { month: string; only: boolean };
+/**
+ * The month THIS page lists each report's bill under, for links that open the report (今天, the bell). Reused, never a
+ * second rule: a pending report through the page's own `attachments`, a rejected one through the bill stored with the
+ * rejection (rejectedTargetsCte). A report that belongs to no bill returns no row. $1 org, $2 any first-of-month
+ * (unused by these parts), $3 the captured instant, $4 the report ids.
+ */
+export function reportBillsSql(leaseEnd: boolean): string {
+  return `${leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL}, ${rejectedTargetsCte(" AND p.id = ANY($4::uuid[])")}, report_months AS (
+  SELECT a.report_id AS id, a.month FROM attachments a
+    JOIN payments r ON r.org_id = $1 AND r.id = a.report_id AND r.lease_id = a.lease_id
+   WHERE a.report_id = ANY($4::uuid[])
+  UNION
+  SELECT t.id, t.month FROM rejected_targets t
+)
+SELECT id::text, to_char(min(month), 'YYYY-MM') AS month, count(*) = 1 AS only FROM report_months GROUP BY id`;
+}
+/** Runs inside the caller's pay.record snapshot; it opens no transaction and checks no permission of its own. */
+export async function reportBillsOn(client: Client, orgId: string, reportIds: string[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
+  if (!reportIds.length) return new Map();
+  const at = now.toISOString();
+  const rows = (await client.query<ReportBill & { id: string }>(reportBillsSql(leaseEnd), [orgId, `${at.slice(0, 7)}-01`, at, reportIds])).rows;
+  return new Map(rows.map(row => [row.id, { month: row.month, only: row.only }]));
+}
+/** The tenant may edit a report more than once; a notice names the version it replaced. $1 org, $2 any version. */
+const LIVE_REPORT_SQL = `WITH RECURSIVE versions AS (
+  SELECT p.id, p.lease_id, p.status FROM payments p WHERE p.org_id = $1 AND p.id = $2::uuid AND p.source = 'tenant_portal'
+  UNION
+  SELECT p.id, p.lease_id, p.status FROM payments p JOIN versions v ON p.replaces_payment_id = v.id WHERE p.org_id = $1
+)
+SELECT id::text, lease_id::text AS lease FROM versions WHERE status = 'submitted'`;
+/** The bell's 「租客已修改回報」: the lease and bill month of the report as it stands now, or null when it is no longer
+ * pending or belongs to no bill. Same admission as moneyMonthReports. */
+export async function moneyReportBill(session: Session, reportId: string, deps: Deps = {}): Promise<{ lease: string; month: string } | null> {
+  if (!uuid.test(reportId) || !(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return null;
+  const admitted = await guardEffectiveSession(session, "pay.record");
+  assertPerm(admitted, "pay.record");
+  const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
+  return (deps.transaction ?? tx)(admitted.userId, async client => {
+    await client.query("SET LOCAL statement_timeout = '2s'");
+    await client.query("SET LOCAL enable_seqscan = off");
+    return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
+      const staff = await client.query<{ ok: boolean | null }>(
+        "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
+      if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
+      const live = (await client.query<{ id: string; lease: string }>(LIVE_REPORT_SQL, [admitted.orgId, reportId])).rows[0];
+      if (!live) return null;
+      const bill = (await reportBillsOn(client, admitted.orgId, [live.id], leaseEnd, (deps.now ?? (() => new Date()))())).get(live.id);
+      return bill ? { lease: live.lease, month: bill.month } : null;
+    });
+  }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
 }
 
 /**

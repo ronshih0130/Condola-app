@@ -1,4 +1,7 @@
+import type { Client } from "pg";
 import { brandV3ReadForOrg } from "./brand-v3";
+import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { reportBillsOn, type ReportBill } from "./b3-money-month";
 import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
@@ -36,6 +39,8 @@ export type PaymentTurnMatter = {
   leaseId: string;
   place: string;
   tenantName: string | null;
+  /** The month the money page lists this report's bill under; null when it belongs to no bill or could not be read. */
+  bill?: ReportBill | null;
 };
 export type PaymentTurnCount = { holder: TurnHolder; step: TurnStep; count: number };
 export type StaffPaymentTurns =
@@ -118,7 +123,24 @@ function safeMinor(value: string): number {
   return n;
 }
 
-type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx };
+type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
+  /** The money page's own lease_end_invoices decision, so both read one bill population; a failed lookup is OFF. */
+  leaseEnd?: (orgId: string) => Promise<boolean> };
+
+/** The bill month only decides where a row's link opens. If this read fails, the rows and counts still stand. */
+async function billsOrNone(client: Client, orgId: string, ids: string[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
+  if (!ids.length) return new Map();
+  await client.query("SAVEPOINT b3_turn_bills");
+  try {
+    const bills = await reportBillsOn(client, orgId, ids, leaseEnd, now);
+    await client.query("RELEASE SAVEPOINT b3_turn_bills");
+    return bills;
+  } catch (error) {
+    await client.query("ROLLBACK TO SAVEPOINT b3_turn_bills");
+    logServerError("b3_staff_payment_turn_bills", error);
+    return new Map();
+  }
+}
 
 /**
  * Staff reader (MGT-125, MGT-126, PLT-53-AC6). A complete authorization boundary of its own:
@@ -136,6 +158,7 @@ export async function staffPaymentTurns(session: Session, deps: Deps = {}): Prom
     const admitted = await guardEffectiveSession(session, "pay.record");
     // Staff identity and the native (and, for a custom role, effective) permission.
     assertPerm(admitted, "pay.record");
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
     return await transaction(admitted.userId, async (client) => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       // Planner hint, this transaction only. Under row-level security the status filters below
@@ -152,10 +175,11 @@ export async function staffPaymentTurns(session: Session, deps: Deps = {}): Prom
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const counts = (await client.query<PaymentTurnCount>(COUNTS_SQL, [admitted.orgId])).rows;
         const rows = (await client.query<ListRow>(LISTS_SQL, [admitted.orgId, PAYMENT_TURN_LIST_LIMIT])).rows;
+        const bills = await billsOrNone(client, admitted.orgId, rows.map((r) => r.id), leaseEnd, (deps.now ?? (() => new Date()))());
         const matters = rows.map((r): PaymentTurnMatter => ({
           id: r.id, rule: r.rule, holder: r.holder, step: r.step, since: r.since, sinceExact: r.since_exact,
           timezone: r.timezone, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on,
-          leaseId: r.lease_id, place: r.place, tenantName: r.tenant,
+          leaseId: r.lease_id, place: r.place, tenantName: r.tenant, bill: bills.get(r.id) ?? null,
         }));
         return {
           state: "ready" as const,
