@@ -491,21 +491,45 @@ test('eight hosted Linux shards match the gate inventory and cover every real RL
   assert.equal(check.name, `check (shard ${fraction})`);
   const step = check.steps.find(s => s.run?.includes('scripts/ci-shard-rls.mjs'));
   assert.equal(step.name, `Run test:rls (shard ${fraction})`);
-  assert.ok(step.run.split('\n').includes(`node scripts/ci-shard-rls.mjs --shard "${fraction}" --run`));
+  const other = /^node scripts\/ci-shard-rls\.mjs --shard "(.+)" --other-seconds ([\d,]+) --run$/m.exec(step.run);
+  assert.equal(other?.[1], fraction);
   assert.deepEqual(MATRIX, matrix.map(i => check.name.replace(shard, String(i))));
 
   const expected = listSuite('rls').map(({ prefix, files }, i) => `${i + 1}: ${[...prefix, ...files].join(' ')}`);
   const actual = matrix.flatMap(i => {
     const slice = `${i}/${matrix.length}`;
     const { status, stdout, stderr } = spawnSync(process.execPath,
-      [fileURLToPath(new URL('ci-shard-rls.mjs', import.meta.url)), '--shard', slice, '--list'], { encoding: 'utf8' });
+      [fileURLToPath(new URL('ci-shard-rls.mjs', import.meta.url)), '--shard', slice, '--other-seconds', other[2], '--list'],
+      { encoding: 'utf8' });
     assert.equal(status, 0, stderr);
     const segments = stdout.trimEnd().split('\n');
     assert.ok(segments.pop().startsWith(`shard ${slice}: `));
-    assert.ok(segments.length > 0, `empty shard ${slice}`);
+    // One unbroken stretch per machine: many files share a database and depend on the order.
+    const first = segments.length && parseInt(segments[0]);
+    assert.deepEqual(segments.map(s => parseInt(s)), segments.map((_, j) => first + j));
+    // Only machine 1, which runs the unit tests, may have no database tests.
+    assert.ok(segments.length > 0 || i === 1, `empty shard ${slice}`);
     return segments;
   });
-  assert.deepEqual(actual, expected);
+  assert.deepEqual(actual.sort((a, b) => parseInt(a) - parseInt(b)), expected);
+});
+
+test('the hosted Linux machines together run every check of the local PR gate, each on one machine', () => {
+  const { steps } = parse(readFileSync(new URL('../' + linux, import.meta.url), 'utf8')).jobs.check;
+  const gate = readFileSync(new URL('gate-pr.sh', import.meta.url), 'utf8');
+  const local = [...gate.matchAll(/^step (\S+) (.*)$/gm)].map(([, name, command]) => [name, command]);
+  assert.deepEqual(local, [['typecheck', 'npm run -s typecheck'], ['lint', 'npm run -s lint'],
+    ['check-pr-rules', '"${rules[@]}"'], ['test:unit', 'npm run -s test:unit']]);
+  assert.match(gate, /^rules=\(node scripts\/check-pr-rules\.mjs --base "\$base" --head HEAD --no-r3\)$/m);
+  const where = command => steps.filter(s => s.run?.split('\n').some(line => line.trim().startsWith(command)))
+    .map(s => [s.if, s['continue-on-error']]);
+  for (const [command, machine] of [['npm run -s typecheck', 2], ['npm run -s lint', 2],
+    ['node scripts/check-pr-rules.mjs --base "$(cat "$ctx/base")" --head HEAD --no-r3 --pr-body-file "$ctx/body.md" --pr-title "$(cat "$ctx/title")"', 2],
+    ['npm run -s test:unit', 1], ['npm run copy:check', 1], ['bash scripts/check-function-privileges.sh', 2],
+    ['PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:proofs', 2],
+    ['npm run cf:build', 2], ['npm run test:worker', 2]]) {
+    assert.deepEqual(where(command), [[`matrix.shard == ${machine}`, undefined]], command);
+  }
 });
 
 test('status writers run only trusted workflow definitions and never execute PR content', () => {
