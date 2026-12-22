@@ -83,7 +83,7 @@ export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
  return `<h1>${esc(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${esc(copy.fallback)}</a>`
   + (confirm ? `<p>${esc(config.company ?? "")}</p><form id="line-confirm" method="post" action="/api/line/bind"><label>${esc(t("i_password"))}<input name="password" type="password" autocomplete="current-password" required></label><label>${esc(t("i_mfa_code"))}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code"></label><label><input type="checkbox" name="consent" required>${esc(copy.consent)}</label><button id="line-submit" type="submit" disabled>${esc(copy.bind)}</button></form>` : "")
   + (config.purpose === "manage" ? `<button id="line-unlink" type="button">${esc(copy.unlink)}</button><button id="line-revoke" type="button">${esc(copy.revoke)}</button>` : "")
-  + `<p id="line-status" role="status" data-contact-company="${esc(copy.contactCompany)}" data-unavailable="${esc(copy.unavailable)}" hidden>${esc(copy.unavailable)}</p>`;
+  + `<p id="line-status" role="status" data-contact-company="${esc(copy.contactCompany)}" data-unavailable="${esc(copy.unavailable)}" data-wait="${esc(t("i_portal_invite_locked"))}" hidden>${esc(copy.unavailable)}</p>`;
 }
 export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string; recovered?: boolean }) {
  if (input.recovered && input.selectors.kind !== "flow") rejectLine(403, "csrf");

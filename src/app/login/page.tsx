@@ -94,7 +94,8 @@ export default async function LoginPage({
         {params.reset === "1" ? <div className="alert ok">{t("i_password_updated")}</div> : null}
         {errorKey ? (
           <div className="alert bad" data-testid="login-error">
-            {params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :
+            {params.error === "wait" ? t("i_portal_invite_locked") :
+              params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :
               params.error === "line-incomplete" ? lineTenantCopy(prefs.locale).incomplete : t(errorKey)}
           </div>
         ) : null}
