@@ -207,7 +207,7 @@ test("direct review submission requires complete, signer/version/digest-bound de
       if (sql.startsWith("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 AND (NOT $3::boolean OR status<>'cancelled') FOR UPDATE")) {
         assert.equal(lockPhase, 1);
         assert.ok(ancestryPhase === 0 || ancestryPhase === 7, "physical lease lock follows active ancestry and session check");
-        assert.deepEqual(params, [id, signer.orgId, true]);
+        assert.deepEqual(params, [id, signer.orgId, ancestryPhase === 7]); // a cancelled lease is refused exactly when active ancestry is required
         lockPhase = 2;
         return { rows: [{ property_id: id, unit_id: id, target_room_id: null }], rowCount: 1 };
       }
