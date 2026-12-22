@@ -98,7 +98,7 @@ export function LeasesView({ data, locale, params, canCreate = false, ops = fals
             <strong>{displaySampleName(row.tenant)}</strong><span>{displaySampleName(row.place)}</span></span></td>
           <td data-label={t("i_status")}><span className="v3-leases-badges">
             {labels.map((label, index) => <ManagerStatusTag key={label} status={(gap ? [leasesCopy("zh-TW").gap, leaseStatusLabels(row, "zh-TW")[0]] : leaseStatusLabels(row, "zh-TW"))[index]}>{label}</ManagerStatusTag>)}</span></td>
-          <td><Link data-row-link="" aria-label={`${gap ? c.fill : c.view} ${displaySampleName(row.tenant)}`} className="btn v3-leases-action" href={href(row.id)} scroll={ops ? false : undefined}>{gap ? c.fill : c.view}</Link></td>
+          <td><Link data-row-link="" aria-label={`${gap ? c.fill : c.view} ${displaySampleName(row.tenant)} ${displaySampleName(row.place)}`} className="btn v3-leases-action" href={href(row.id)} scroll={ops ? false : undefined}>{gap ? c.fill : c.view}</Link></td>
         </tr>;
         })}</LinkedRows>
       </table>}

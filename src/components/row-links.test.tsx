@@ -21,6 +21,7 @@ function fixture(children: React.ReactNode) {
   const root = parse(html);
   const currentTarget = root.querySelector("tbody")!;
   const clicks: string[] = [];
+  const focused: string[] = [];
   let selected = false;
   function click(target: Element, overrides: Partial<Click> = {}) {
     body.props.onClick({ target, currentTarget, button: 0, ...overrides } as Click);
@@ -29,17 +30,18 @@ function fixture(children: React.ReactNode) {
     Object.defineProperty(row, "ownerDocument", { value: { getSelection: () => ({ isCollapsed: !selected }) } });
   }
   for (const a of root.querySelectorAll("a")) {
+    a.focus = () => { focused.push(a.getAttribute("href")!); };
     a.click = () => {
       clicks.push(a.getAttribute("href")!);
       click(a); // bubbles through the same handler
     };
   }
-  return { html, root, clicks, select: () => { selected = true; },
+  return { html, root, clicks, focused, select: () => { selected = true; },
     fire: (selector: string, event?: Partial<Click>) => click(root.querySelector(selector)!, event) };
 }
 
 test("MGT-05: one native primary link, no extra tab stop, only the clicked row forwards once", () => {
-  const { html, root, clicks, fire } = fixture(<>
+  const { html, root, clicks, focused, fire } = fixture(<>
     <tr><td><Link className="hit" href="/first">First</Link></td><td><b>Detail</b></td></tr>
     <tr><td><i>Other</i></td><td><Link data-row-link="" href="/second">Second</Link></td></tr>
     <tr><td><small>Empty</small></td></tr>
@@ -50,6 +52,7 @@ test("MGT-05: one native primary link, no extra tab stop, only the clicked row f
   assert.doesNotMatch(html, /<tr [^>]*(tabindex|role)=|<a[^>]*><(?:button|a)\b/i);
   fire("b"); fire("i"); fire("small"); fire("em"); fire("tbody");
   assert.deepEqual(clicks, ["/first", "/second"]);
+  assert.deepEqual(focused, clicks, "the link holds focus before a drawer opens, so closing returns to it");
 });
 
 test("MGT-05: interactive descendants, separate actions, tooltip triggers and nested tables stay independent", () => {
@@ -58,9 +61,9 @@ test("MGT-05: interactive descendants, separate actions, tooltip triggers and ne
     <Link href="/other"><i>Other</i></Link><button><strong>Button</strong></button>
     <input/><select/><textarea/><label><span>Label</span></label><details><summary><u>More</u></summary></details>
     <menu><li>Item</li></menu><span contentEditable suppressContentEditableWarning><em/></span><span role="menu"><small/></span>
-    <span tabIndex={0}><sup/></span><table><tbody><tr><td><s/></td></tr></tbody></table>
+    <span tabIndex={0}><sup/></span><dialog open><img alt=""/></dialog><div role="dialog"><q/></div><table><tbody><tr><td><s/></td></tr></tbody></table>
   </td></tr>);
-  for (const selector of ["b","i","strong","input","select","textarea","label span","u","li","em","small","sup","s"]) fire(selector);
+  for (const selector of ["b","i","strong","input","select","textarea","label span","u","li","em","small","sup","dialog","img","q","s"]) fire(selector);
   assert.deepEqual(clicks, []);
   root.querySelectorAll("a")[1].click();
   assert.deepEqual(clicks, ["/other"]);
