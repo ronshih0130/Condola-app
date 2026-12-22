@@ -1,0 +1,14 @@
+/* Step 0: pages that are still 3.0, seen with the 4.0 switch on. Load after tokens.css and after every 3.0 stylesheet.
+   Why it exists: in 3.0 the shell and the buttons share --c-primary. With 4.0 values alone the sidebar turns bright blue.
+   Inside the shell we swap that pair, so it becomes white with ink text. Nothing here changes layout.
+   Two places can carry the switch: <html data-brand-v4> on signed-in pages, and data-brand-v4 on the page's own shell
+   element (.inv-v3, .v-token-v3) on link pages, which have no organization at the root. Those shells also set their
+   tokens inline, so they must spread tokens.json last. Selectors read from app 344cdcc3, 2026-12-22. */
+[data-brand-v4] :is(.v3-shell .sidebar, .v3-shell .appbar.navy, .inv-v3-bar, .v-token-bar) { --c-primary:var(--c-surface); --c-on-primary:var(--c-text); --c-focus:var(--c-focus-bar); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .sidebar { border-right:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy, [data-brand-v4] :is(.inv-v3-bar, .v-token-bar) { border-bottom:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .tabbar :is(a,button).on { color:var(--c-text); }
+/* 3.0 draws the focus ring inside the control in the same blue as a 4.0 solid button: move it outside */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content :is(a,button,summary):focus-visible { outline-offset:2px; }
+/* blue text on the sand fill is 4.3:1, below 4.5 */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.decided-badge.decided-approved, .owner-outcomes [aria-pressed="true"]) { color:var(--c-text); }

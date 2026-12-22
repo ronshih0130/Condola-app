@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import postcss from "postcss";
+import tokens from "../brand/v4/tokens.json";
+import { attachBrandV4, BRAND_V4_STYLES, brandRoot } from "../lib/brand-root";
+import { brandV4EnabledForOrg, brandV4PublicEnabled, brandV4PublicPath } from "./brand-v4";
+
+// Brand 4.0 step 0 (hub 07-brand/brand-4.0/README.md 「怎麼逐步替換」 0): both switches default OFF.
+test("brand_v4 needs an organization, effective brand_v3 and the exact JSON boolean true", async () => {
+  for (const org of [undefined, null, "", "org-a"]) for (const v3 of [false, true]) {
+    for (const flag of [undefined, null, false, "true", "false", 0, 1, {}, [], true]) {
+      let reads = 0;
+      const on = await brandV4EnabledForOrg(org, async id => { assert.equal(id, "org-a"); reads++; return flag; }, async () => v3);
+      assert.equal(on, Boolean(org) && v3 && flag === true);
+      assert.equal(reads, org && v3 ? 1 : 0, "the flag is read only when 3.0 is on");
+    }
+  }
+  const fail = async () => { throw new Error("lookup failed"); };
+  assert.equal(await brandV4EnabledForOrg("org-a", fail, async () => true), false);
+  assert.equal(await brandV4EnabledForOrg("org-a", async () => true, fail), false);
+});
+
+test("BRAND_V4_PUBLIC is exactly true, covers only sign-in, sign-up and password pages, and is set nowhere", () => {
+  for (const value of [undefined, "", "false", "1", "TRUE", "true "]) assert.equal(brandV4PublicEnabled({ BRAND_V4_PUBLIC: value }), false);
+  assert.equal(brandV4PublicEnabled({ BRAND_V4_PUBLIC: "true" }), true);
+  for (const path of ["/login", "/signup", "/signup/firm", "/forgot", "/reset", "/reset/token"]) assert.equal(brandV4PublicPath(path), true, path);
+  for (const path of ["", "/", "/m", "/t", "/o", "/loginx", "/accept/token", "/v/token", "/s/token", "/join", "/terms", "/privacy", "/pricing"]) assert.equal(brandV4PublicPath(path), false, path);
+  assert.doesNotMatch(readFileSync("wrangler.jsonc", "utf8"), /BRAND_V4/);
+});
+
+test("OFF keeps the 3.0 and 2.0 document exactly; ON adds the three sheets last", () => {
+  for (const v2 of [false, true]) for (const v3 of [false, true]) {
+    const off = brandRoot({ v2, v3 }), on = attachBrandV4(brandRoot({ v2, v3 }));
+    assert.equal("data-brand-v4" in off.attributes, false);
+    assert.equal(off.stylesheets.some(sheet => sheet.includes("/v4/")), false);
+    if (!v2) assert.deepEqual(on, off, "4.0 never attaches without the 2.0 base");
+    else {
+      assert.deepEqual(on.stylesheets, [...off.stylesheets, ...BRAND_V4_STYLES]);
+      assert.deepEqual(on.attributes, { "data-brand": "v2", "data-brand-v3": "1", "data-brand-v4": "1" });
+    }
+  }
+});
+
+test("every 4.0 rule needs the switch, and the link-page values equal tokens.css", () => {
+  for (const sheet of BRAND_V4_STYLES) {
+    postcss.parse(readFileSync(`public${sheet}`, "utf8")).walkRules(rule => {
+      for (const selector of rule.selectors) assert.match(selector, /\[data-brand-v4\]|^\.b4\.b4\.b4\.b4/, `${sheet}: ${selector}`);
+    });
+  }
+  const values: Record<string, string> = {};
+  const block = postcss.parse(readFileSync("public/brand/v4/tokens.css", "utf8")).nodes.find(node => node.type === "rule");
+  assert.ok(block?.type === "rule");
+  block.walkDecls(decl => { values[decl.prop] = decl.value; });
+  assert.deepEqual(values, tokens);
+});
