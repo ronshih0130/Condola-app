@@ -31,9 +31,12 @@ test("unknown errors and missing interpolation evidence never expose internals o
     assert.equal(refusalSentence(result.reason), "沒有存成功，請再試一次。");
   }
   for (const code of ["company", "resend_limit", "resend_too_soon", "unknown"]) assert.equal(refusalSentence(code), esignCopy().saveFailure);
-  // Spec-Change: MGT-185, the refusal for a held lease now has an English sentence. Every other string stays zh-TW.
-  assert.deepEqual({ ...esignCopy("en"), held: esignCopy("zh-TW").held }, esignCopy("zh-TW"));
-  assert.match(esignCopy("en").held, /^This lease has already started, or the tenant may have an earlier lease/);
+  // Spec-Change: MGT-185, the refusal for a held lease also has an English sentence.
+  // MGT-191-AC5 adds English for the signing card. Untranslated messages still fall back to zh-TW.
+  assert.deepEqual(esignCopy("en"), { ...esignCopy("zh-TW"), title: "Signing", send: "Send for signing",
+    paper: "Switch to paper: Upload the signed lease", unsigned: "Not signed yet.", uploadPaper: "Upload the signed paper lease",
+    readFailure: "We couldn't load this. Please try again.", retry: "Try again",
+    held: "This lease has already started, or the tenant may have an earlier lease, so it can’t be signed online yet. Upload the signed paper lease." });
 });
 
 test("action results carry reason codes for send, step and signature failures, never raw messages", async () => {

@@ -37,7 +37,7 @@ test.before(async () => {
   c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
   await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true,"paper_contract_v3":true,"esign":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   await org2(`{"brand_v2":true,"brand_v3":true,"paper_contract_v3":true,"esign":true}`);
-  await idGate(false);
+  await setIdGateV2(true);
 });
 test.after(async () => { await c?.end(); await clone?.cleanup(); });
 
@@ -45,10 +45,10 @@ test.after(async () => { await c?.end(); await clone?.cleanup(); });
 async function org2(flags: string) {
   await c.query(`UPDATE organizations SET feature_flags=(feature_flags - 'paper_contract_v3' - 'brand_v2' - 'brand_v3' - 'esign') || $2::jsonb WHERE id=$1`, [ORG2_ID, flags]);
 }
-/** The legacy ID gate is on by default (flag OFF ⇒ ID required); `false` turns it off for ORG_ID through id_sign_gate_v2. */
-async function idGate(required: boolean) {
-  await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key='id_sign_gate_v2'`, [!required, ORG_ID]);
-  await c.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('id_sign_gate_v2',$1::boolean) WHERE id=$2`, [!required, ORG_ID]);
+/** The in-app signing policy uses both the platform allowlist and the organization switch. */
+async function setIdGateV2(enabled: boolean) {
+  await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key='id_sign_gate_v2'`, [enabled, ORG_ID]);
+  await c.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('id_sign_gate_v2',$1::boolean) WHERE id=$2`, [enabled, ORG_ID]);
 }
 
 // ---------- fixtures ----------
@@ -499,16 +499,31 @@ test("S3B-R05: replay only for the same request payload; stage replay by request
   assert.deepEqual(await recordPaperContract3(admin, { requestId: request, leaseId: l.lease, signedOn: "2026-01-02", stagedIds: [a, b] }), { ok: false, reason: "conflict" });
 });
 
-test("S3B-R03: the ID gate applies to every non-imported lease and rolls the record back; pending signatures become signed; imported leases unchanged", async () => {
+test("MGT-158-AC28: admin records paper without ID photos under every signing policy", async () => {
   const admin = await member("admin");
-  await idGate(true);
+  const settings = (await c.query("SELECT settings FROM organizations WHERE id=$1", [ORG_ID])).rows[0].settings;
   try {
-    const l = await makeLease("active");
-    const ids = await staged(admin, l, [["id.pdf", PDF("id")]]);
-    assert.deepEqual(await recordPaperContract3(admin, { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: ids }), { ok: false, reason: "id_required" });
-    assert.equal((await c.query(`SELECT count(*)::int n FROM app.lease_paper_contracts WHERE lease_id=$1`, [l.lease])).rows[0].n, 0, "nothing recorded");
-    assert.equal((await c.query(`SELECT count(*)::int n FROM app.lease_paper_staged_files WHERE lease_id=$1`, [l.lease])).rows[0].n, 1, "staged row kept");
-  } finally { await idGate(false); }
+    for (const v2 of [false, true]) {
+      await setIdGateV2(v2);
+      for (const collect of [false, true]) for (const required of [false, true]) {
+        await c.query(`UPDATE organizations SET settings=coalesce(settings,'{}') ||
+          jsonb_build_object('collect_id',$2::boolean,'require_id_before_sign',$3::boolean) WHERE id=$1`, [ORG_ID, collect, required]);
+        const l = await makeLease("active");
+        const ids = await staged(admin, l, [["id.pdf", PDF("id")]]);
+        const result = await recordPaperContract3(admin, { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: ids });
+        assert.ok(result.ok && !result.activated && result.invoiceId === null, JSON.stringify({ v2, collect, required, result }));
+        assert.equal((await c.query("SELECT id FROM app.lease_paper_contracts WHERE lease_id=$1", [l.lease])).rows[0].id, result.contractId);
+        assert.equal((await c.query("SELECT 1 FROM app.lease_paper_staged_files WHERE lease_id=$1", [l.lease])).rowCount, 0);
+      }
+    }
+  } finally {
+    await c.query("UPDATE organizations SET settings=$2 WHERE id=$1", [ORG_ID, settings]);
+    await setIdGateV2(true);
+  }
+});
+
+test("S3B-R03: pending signatures become signed; imported leases unchanged", async () => {
+  const admin = await member("admin");
   const l = await makeLease("active");
   await c.query(`INSERT INTO lease_signatures(org_id,lease_id,contact_id,signer_role,signing_order,status) VALUES($1,$2,$3,'tenant',1,'pending')`, [ORG_ID, l.lease, l.tenantContact]);
   const ids = await staged(admin, l, [["s.pdf", PDF("sig")]]);

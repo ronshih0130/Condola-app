@@ -128,6 +128,7 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
       invitations={invitations} signerInvitations={signerInvitations} signerHref={signerHref} paperReady={!!onPaper} onResend={() => { setError(""); setEditing(true); }}
       onVoid={paper => { setAfterVoidPaper(paper); setReason(paper && view.halted === "objection" ? c.objectionVoidReason : ""); open("void"); }}
       onLog={() => open("log")} onDocument={id => { setDocumentSigner(id); setDocumentType(""); open("document"); }} /> : null}
+    {!editing && view.mode === "online" && view.state === "expired" && paperEntry}
     {modal && view.mode === "online" ? <dialog ref={dialog} className="v3-esign-dialog" aria-label={modal === "void" ? c.voidTitle : modal === "log" ? c.log : esignText(c.documentTitle, { name: view.signers.find(s => s.userId === documentSigner)?.name ?? "" })}
       onCancel={event => { event.preventDefault(); close(); }}>
       {modal === "void" ? <SigningVoidForm locale={locale} reason={reason} busy={busy} error={error} onReason={setReason} onClose={close} onSubmit={submitStep} />
