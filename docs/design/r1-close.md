@@ -50,3 +50,35 @@ calculation, history gateways and insert under the authenticated role.
 Regression cases include a direct submission per failing category, new data
 after preview, concurrent inserts and closes, stale delivery, disabled features,
 failed reads, role and organization boundaries, and the legacy path.
+
+## MGT-182a · AC6, AC8, AC9 (supersedes the statement gate above)
+
+* For v3, check the selected month's statement roster (including issued
+  reports without a mandate). From the first issued company period, find
+  the earliest missing month per owner and currency with confirmed money,
+  owner expenses or transfers. Ownership must overlap the month, including
+  mid-month changes. No interpolation over empty months. A closed earlier
+  month can still get its report. Recheck the opening after backfill.
+* Compare with the latest version, including implicit v1. A reversal removes
+  an input even if another payment replaces the same amount. Compare assessed
+  expenses even when no rent was available to offset them. A generation replay
+  is not a correction. A new version replaces the comparison baseline.
+* One scoped, bounded read per snapshot. On read failure retry, never infer
+  a disabled flag. Delivery remains conditional on both ledger and delivery.
+  The gap and changed-input checks are independent of delivery. Ordinary
+  current-month generation with delivery disabled awaits the rest of AC1.
+* Block only with a working preview or detail action. Warn when generation
+  would replay a draft/partial period, the preview excludes the owner, the
+  calculator would reject the currency, predecessor or positive refund,
+  correction is unavailable, or no staff member has both view and write
+  permission. A viewer alone cannot bypass a repair another writer can
+  perform. Generation works independently of the ledger. Preserve the
+  existing close locks, authority checks and per-version delivery requirement.
+  No change to issuance, amounts, payment acceptance or outbound behavior.
+* The fixed private SELECT follows the statement-opening role boundary,
+  rechecks active session, environment and effective staff authority and
+  restores authenticated before returning. Only findings leave the reader.
+  New private details save payment and expense values by source ID. Legacy
+  details omit some inputs, so compare known source IDs and use confirmation,
+  reversal and expense timestamps against the current version as a fallback.
+  Transaction time can miss concurrent commits or flag unrelated edits.

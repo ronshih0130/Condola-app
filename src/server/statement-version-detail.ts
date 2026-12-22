@@ -13,6 +13,23 @@ type Line = {
   receipt_file_id?: string | null;
 };
 
+export function statementMoneyInputs(calc: Pick<StatementCalculation, "start" | "end" | "properties" | "payments" | "expenses">) {
+  // MGT-182-AC9. The private detail is append-only. Preserve source values
+  // even for unapplied expenses and payments without any allocation. The
+  // public snapshot, preview fingerprint and all amounts stay unchanged.
+  // The legacy calculator can also read future properties. Do not let
+  // pre-ownership money block a close or make a new version look stale.
+  const held = new Set(calc.properties.filter(p => p.effective_from <= calc.end
+    && (!p.effective_to || p.effective_to > calc.start)).map(p => p.property_id));
+  return {
+    payments: Object.fromEntries(calc.payments.filter(p => held.has(p.property_id)).map(p => [p.id,
+      [p.property_id, p.paid_on, p.amount_minor, p.is_deposit, p.collector]])),
+    expenses: Object.fromEntries(calc.expenses.filter(e => held.has(e.property_id)).map(e => [e.id,
+      [e.property_id, e.incurred_on, e.amount_minor, e.status, e.category, e.description,
+        e.receipt_file_id, e.ticket_id, e.utility_run_id]])),
+  };
+}
+
 // MGT-27 / MGT-60. The compatibility rows and immutable detail come from
 // the same calculation. Amounts stay decimal strings across the JSON boundary.
 export function buildStatementDetail(statementId: string, calc: StatementCalculation) {
@@ -55,7 +72,7 @@ export function buildStatementDetail(statementId: string, calc: StatementCalcula
     throw new FlowError("errors.statementPreviewChanged");
   }
   return {
-    snapshot, lines, receipts, deposits, deposit: String(deposit), transfers: calc.transfers,
+    money_inputs: statementMoneyInputs(calc), snapshot, lines, receipts, deposits, deposit: String(deposit), transfers: calc.transfers,
     previous: calc.previous, fee_rule: calc.rule, owner_contact_id: calc.ownerContactId,
     properties: [...new Set([...calc.propertyAmounts.map(p => p.propertyId),
       ...calc.transfers.flatMap(t => t.property_id ? [t.property_id] : [])])],

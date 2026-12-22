@@ -6,6 +6,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { makeT } from "@/i18n";
 import { StatementForm } from "@/components/dialogs";
+import { StatementIssues } from "@/components/v3/m/statement-issues";
 import { StatementChangedChip } from "@/components/statement-changed-chip";
 import { Cell, RfTable } from "@/components/rf";
 import { ErrorBanner, PageHeader } from "@/components/ui";
@@ -31,8 +32,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
   const data = await Promise.all([
     !session.customRole || can(session, "props.view") ? listOwners(session) : Promise.resolve([]),
-    listStatements(session),
-    statementRoster(session, month),
+    v3 ? Promise.resolve([]) : listStatements(session),
+    statementRoster(session, month, v3),
     !session.customRole || can(session, "props.view") ? listProperties(session) : Promise.resolve([]),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
@@ -140,13 +141,14 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             <tbody>
               {roster.map((row) => {
                 const period = row.period_start.slice(0, 7);
+                const issues = <StatementIssues issues={row.reportIssues} month={month} canGenerate={canGenerate} />;
                 if (row.unavailable) return (
                   <tr key={row.id}>
                     <Cell>
                       <b>{row.owner_name}</b>
                       <div className="small muted">{period} · {row.currency}</div>
                     </Cell>
-                    <td colSpan={5}><span role="alert">{brandV3OwnerStateCopy(session.locale).error}</span></td>
+                    <td colSpan={5}><span role="alert">{brandV3OwnerStateCopy(session.locale).error}</span>{issues}</td>
                     <Cell action>
                       <Link className="btn" href={`/m/statements/${row.id}`}>{t("i_preview")}</Link>
                     </Cell>
@@ -190,6 +192,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                     <Cell label={t("i_status")}>
                       <span className={`chip ${row.generated ? "ok" : ""}`}>{row.generated ? t("i_generated") : t("i_not_generated")}</span>
                       <StatementChangedChip row={row} t={t} />
+                      {issues}
                     </Cell>
                     <Cell action>
                       {/* R1-STMT (screens.md:151): list rows are outline 「預覽」; generation happens on the preview page. */}

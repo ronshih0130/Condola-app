@@ -80,14 +80,14 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
         </table>
       </>}
       {view.canRecord && (
-        <form onSubmit={record}>
+        <form id="correct" onSubmit={record}>
           <label>{t.reason}<input className="inp" value={reason} maxLength={500} disabled={pending || !!requestId} onChange={(e) => setReason(e.target.value)} required /></label>
           <button className="btn pri" disabled={pending}>{requestId ? t.retry : t.record}</button>
         </form>
       )}
       {ledger?.deliveries && (
         <>
-          <h3>{t.deliveries}</h3>
+          <h3 id="deliver">{t.deliveries}</h3>
           <p className="small muted">{t.deliveryNote}</p>
           {ledger.deliveries.length === 0 ? <p>{t.noDeliveries}</p> : (
             <ul>{ledger.deliveries.map((d) => <li key={d.id}>{d.versionNo === 1 ? t.original : t.version(d.versionNo)} · {t.result[d.result] ?? d.result} · {d.createdAt}</li>)}</ul>

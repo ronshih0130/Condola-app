@@ -145,7 +145,7 @@ test("MGT-26 R1-CLOSE: the v3 lock path reports contention even if no further re
 
 function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
   const reads: string[] = [];
-  const transaction: typeof tx = async (_, fn) => fn({ query: async (sql: string, args: string[]) => {
+  const transaction: typeof tx = async (_, fn) => fn({ query: async (sql: string) => {
     if (/^(SET LOCAL|SAVEPOINT|RELEASE|ROLLBACK TO)/.test(sql)) return { rows: [] };
     const flag = (key: string) => {
       if (key !== feature) return true;
@@ -153,11 +153,16 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
       return mode !== "off";
     };
     if (sql.includes("brand_v3")) return { rows: [{ v2: true, v3: flag("brand_v3") }] };
-    if (sql.includes("public.org_members")) return { rowCount: 1 };
     if (sql.includes("month_closes")) return { rows: [{ closedAt: null }] };
     if (sql === BANK_ADMISSION_SQL_FOR_TEST) return { rows: [{ valid_session: true, valid_scope: true, enabled: flag("bank_matching") }] };
-    if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [org] },
-      feature_flags: { [args[1]]: flag(args[1]) } }] };
+    if (sql.includes("current_user='authenticated'")) return { rowCount: 1 };
+    if (sql.includes("app.owner_statement_details")) {
+      reads.push("statements");
+      const ledger = flag("owner_net_ledger"), delivery = flag("monthly_report_delivery");
+      if (mode === "timeout" && feature !== "bank_matching") throw Object.assign(new Error("synthetic timeout"), { code: "57014" });
+      return { rows: [{ admitted: true, complete: true, writer: true, ledger, delivery, rows: [] }] };
+    }
+    if (sql.includes("public.org_members")) return { rowCount: 1 };
     if (sql.includes("public.expenses")) return { rows: [{ count: 0 }] };
     if (sql.includes("public.invoices")) return { rows: [] };
     const line = sql === BANK_SUMMARY_SQL_FOR_TEST ? "bank" : "statements";
@@ -175,12 +180,14 @@ test("MGT-26 R1-CLOSE: failed brand lookup renders the legacy page", async () =>
 });
 
 for (const feature of ["bank_matching", "owner_net_ledger", "monthly_report_delivery"]) {
-  test(`MGT-26 R1-CLOSE: ${feature} disabled passes without a source read, unavailable blocks only its line`, async () => {
+  // Spec-Change: 07-brand/brand-3.0-1113/stories.md:4439,4443
+  // Statement facts and both flags now share one query even with delivery off.
+  test(`MGT-26 R1-CLOSE: disabled ${feature} with no gaps passes, unavailable blocks only its line`, async () => {
     const line = feature === "bank_matching" ? "bank" : "statements";
     const off = preview(feature, "off");
     const checks = await off.result;
     assert.ok(checks);
-    assert.equal(off.reads.includes(line), false);
+    assert.deepEqual(off.reads.filter(read => read === line), line === "bank" ? [] : ["statements"]);
     assert.equal(closeStatus(checks).enabled, true);
     assert.match(render(checks), /未啟用/);
     assert.match(render(checks, "en"), /Not enabled/);
@@ -188,7 +195,7 @@ for (const feature of ["bank_matching", "owner_net_ledger", "monthly_report_deli
       const failed = preview(feature, mode);
       const result = await failed.result;
       assert.ok(result);
-      assert.equal(failed.reads.includes(line), mode === "timeout");
+      assert.equal(failed.reads.includes(line), line === "statements" || mode === "timeout");
       assert.equal(closeStatus(result).passed[line], false);
       assert.equal(closeStatus(result).pending, 1);
       assert.equal(closeStatus(result).enabled, false);

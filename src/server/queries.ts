@@ -1,3 +1,4 @@
+import { STATEMENT_MONTH_OVERLAP, statementMoneyOn, type ReportIssue } from "./statement-money";
 import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
 import { resolveStatements } from "./statement-current";
@@ -897,7 +898,7 @@ export async function listStatements(session: Session) {
     () => resolveStatements(client, session, "list")), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-export type RosterRow = import("./statement-current").UnavailableStatement | {
+export type RosterRow = { reportIssues?: ReportIssue[] } & (import("./statement-current").UnavailableStatement | {
   unavailable?: false;
   versionId?: string | null;
   versionNo?: number;
@@ -916,13 +917,14 @@ export type RosterRow = import("./statement-current").UnavailableStatement | {
   payouts: string | null;
   closing: string | null;
   generated: boolean;
-};
+});
 
-export async function statementRoster(session: Session, month: string): Promise<RosterRow[]> {
+export async function statementRoster(session: Session, month: string, checkMoney = false): Promise<RosterRow[]> {
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
   return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     if (session.kind !== "staff" || !can(session, "stmt.view")) throw new FlowError("errors.forbidden");
+    if (checkMoney) await client.query("SET LOCAL statement_timeout = '2s'");
     const issued = (await resolveStatements(client, session, "roster", null, month))
       .map(row => row.unavailable ? row : { ...row, fee_rule: row.feeRule, generated: true });
     const pending = await many<RosterRow>(
@@ -944,8 +946,7 @@ export async function statementRoster(session: Session, month: string): Promise<
            SELECT p.currency, string_agg(DISTINCT p.name, '、' ORDER BY p.name) AS properties
              FROM property_owners po JOIN properties p ON p.org_id=po.org_id AND p.id=po.property_id
             WHERE po.org_id=c.org_id AND po.owner_contact_id=c.id
-              AND po.effective_from < $2::date + interval '1 month'
-              AND (po.effective_to IS NULL OR po.effective_to > $2::date)
+              AND ${STATEMENT_MONTH_OVERLAP}
             GROUP BY p.currency
          ) scope ON true
         WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
@@ -957,7 +958,18 @@ export async function statementRoster(session: Session, month: string): Promise<
         ORDER BY c.display_name, scope.currency`,
       [session.orgId, `${month}-01`],
     );
-    return [...issued, ...pending];
+    const roster: RosterRow[] = [...issued, ...pending];
+    if (!checkMoney) return roster;
+    const { issues } = await statementMoneyOn(client, session, month);
+    const byOwner = new Map<string, ReportIssue[]>();
+    for (const issue of issues) {
+      if (issue.kind === "prepare" || issue.kind === "deliver") continue;
+      const key = issue.owner + issue.currency;
+      const group = byOwner.get(key) ?? [];
+      group.push(issue);
+      byOwner.set(key, group);
+    }
+    return roster.map(row => ({ ...row, reportIssues: byOwner.get(row.owner_id + row.currency) }));
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 

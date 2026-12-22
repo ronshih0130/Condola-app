@@ -25,3 +25,16 @@ const en: typeof zh = {
 };
 
 export const monthCloseCopy = (locale: Locale) => locale === "en" ? en : zh;
+
+// MGT-182-AC6/7/8/9, Round 55 strings 5, 6, 17, 20–22.
+export function statementIssueCopy(month: string, selected: string) {
+  const n = Number(month.slice(5));
+  const period = month.slice(0, 4) === selected.slice(0, 4) ? String(n) : `${month.slice(0, 4)} 年 ${n}`;
+  return {
+    gap: `${period} 月報表尚未製作，請先產生 ${period} 月的報表。`, go: `前往 ${period} 月`,
+    changed: "繳款或支出已變動，請更正報表。", correct: zh.correct,
+    currency: "物件幣別不同，目前無法產生報表。", unavailable: "目前無法載入，請再試一次。",
+    opening: zh.changed.replace("{month}", period), prepare: "尚未製作", make: zh.prepare,
+    deliver: "1 份屋主報表尚未交付", view: "查看",
+  };
+}

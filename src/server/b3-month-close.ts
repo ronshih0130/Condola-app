@@ -7,7 +7,7 @@ import { one, tx } from "./db";
 import { FlowError, logServerError, sqlStateForLog } from "./errors";
 import { APPROVABLE_EXPENSE_STATUSES } from "./expenses";
 import { requireOrgScope } from "./org-guard";
-import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
+import { statementMoneyOn, type ReportIssue } from "./statement-money";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { assertPerm, can, type PermKey } from "./perms";
 import type { Session } from "./types";
@@ -20,6 +20,8 @@ export type CloseChecks = {
   bank: FeatureCheck;
   statements: FeatureCheck;
   changed: number;
+  reportIssues?: ReportIssue[];
+  canGenerate?: boolean;
   expenses: number | null;
   totals: Total[] | null;
   closedAt: string | null;
@@ -34,54 +36,14 @@ export function reconciles(t: Total) {
 export function closeStatus(checks: CloseChecks) {
   const passed = {
     bank: checks.bank === "off" || checks.bank === 0,
-    statements: checks.statements === "off" || (checks.statements === 0 && checks.changed === 0),
+    statements: (checks.statements === "off" || checks.statements === 0) && checks.changed === 0
+      && !checks.reportIssues?.some(issue => issue.action !== null),
     expenses: checks.expenses === 0,
     totals: checks.totals !== null && checks.totals.every(reconciles),
   };
   const pending = Object.values(passed).filter(ok => !ok).length;
   return { passed, pending, enabled: pending === 0 && checks.closedAt === null && checks.future !== true };
 }
-
-// MGT-26. Use the same authenticated current document as the statement list.
-// An implicit first version has a NULL id. Pick its event only when still current.
-const STATEMENTS = `WITH roster AS (
-  SELECT DISTINCT a.owner_contact_id, p.currency
-    FROM public.management_agreements a
-    JOIN public.property_owners po ON po.org_id=a.org_id AND po.owner_contact_id=a.owner_contact_id
-      AND (a.property_id IS NULL OR a.property_id=po.property_id)
-    JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
-   WHERE a.org_id=$1
-     AND greatest(a.effective_from,po.effective_from,$2::date)
-       < least(a.effective_to,po.effective_to,($2::date + interval '1 month')::date)
-), documents AS MATERIALIZED (
-  SELECT s.id, prev.id AS prior_id, app.statement_document(s.id,'staff',$3,'list') AS doc,
-         app.statement_document(prev.id,'staff',$3,'list') AS prior
-    FROM roster r
-    LEFT JOIN public.owner_statements s ON s.org_id=$1 AND s.owner_contact_id=r.owner_contact_id
-      AND s.currency=r.currency AND s.period_start=$2::date AND s.status='issued'
-      AND s.period_end=($2::date + interval '1 month')::date-1
-    LEFT JOIN LATERAL (
-      SELECT id FROM public.owner_statements
-       WHERE org_id=$1 AND owner_contact_id=r.owner_contact_id AND currency=r.currency
-         AND status='issued' AND period_end<$2::date
-       ORDER BY period_end DESC,id DESC LIMIT 1
-    ) prev ON s.id IS NOT NULL
-), checked AS (
-  SELECT d.id, e.result,
-         d.doc->>'versionNo' IS NULL OR d.doc->>'opening' IS NULL
-           OR (d.prior_id IS NOT NULL AND d.prior->>'closing' IS NULL) AS unavailable,
-         d.prior_id IS NOT NULL AND d.doc->>'opening' <> d.prior->>'closing' AS changed
-    FROM documents d
-    LEFT JOIN LATERAL (
-      SELECT result FROM app.b014_delivery_events_for(d.id)
-       WHERE version_id IS NOT DISTINCT FROM (d.doc->>'versionId')::uuid
-       ORDER BY created_at DESC,id ASC LIMIT 1
-    ) e ON d.id IS NOT NULL
-)
-SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
-            ELSE count(*) FILTER (WHERE result IS NULL OR result NOT IN ('accepted','delivered'))::int
-       END AS statements, count(*) FILTER (WHERE changed)::int AS changed
-  FROM checked`;
 
 // Recompute from confirmed allocations independently of paid_minor, which
 // drives the generated balance_minor. Never net two broken invoices together.
@@ -150,7 +112,7 @@ async function featureCheck(client: Client, read: () => Promise<FeatureCheck>): 
   }
 }
 
-async function checksOn(client: Client, s: Session, month: string): Promise<CloseChecks> {
+async function checksOn(client: Client, s: Session, month: string, writing = false): Promise<CloseChecks> {
   const period = [s.orgId, month + "-01"];
   const allowed = async (key: PermKey) => can(s, key) && await customAuthorityAllowsOn(client, s, key);
   const { closedAt, future } = await one<{ closedAt: string | null; future: boolean }>(client,
@@ -178,11 +140,11 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
   }
   if (await allowed("stmt.view")) {
     checks.statements = await featureCheck(client, async () => {
-      if (!await ownerNetLedgerEnabled(client, s.orgId) ||
-          !await ownerNetLedgerEnabled(client, s.orgId, "monthly_report_delivery")) return "off";
-      const row = await one<{ statements: number | null; changed: number }>(client, STATEMENTS, [...period, s.sessionId]);
-      checks.changed = row.changed;
-      return row.statements ?? "retry";
+      const { delivery, issues } = await statementMoneyOn(client, s, month, writing);
+      checks.reportIssues = issues;
+      checks.canGenerate = can(s,"stmt.generate");
+      checks.changed = issues.filter(i => i.kind === "opening" && i.action).length;
+      return delivery ? issues.filter(i => (i.action === "generate" && i.kind === "prepare") || i.action === "deliver").length : "off";
     });
     checks.totals = (await client.query<Total>(TOTALS, period)).rows;
   }
@@ -229,6 +191,7 @@ const SOURCES = `SELECT
   (SELECT count(*) FROM (SELECT 1 FROM public.expenses WHERE org_id=$1 FOR SHARE NOWAIT) e),
   (SELECT count(*) FROM (SELECT 1 FROM public.owner_statements WHERE org_id=$1 FOR UPDATE NOWAIT) s),
   (SELECT count(*) FROM (SELECT 1 FROM public.invoices WHERE org_id=$1 FOR UPDATE NOWAIT) i),
+  (SELECT count(*) FROM (SELECT 1 FROM public.leases WHERE org_id=$1 FOR SHARE NOWAIT) l),
   (SELECT count(*) FROM (SELECT 1 FROM public.payments WHERE org_id=$1 FOR SHARE NOWAIT) p)`;
 
 /** Caller owns the close transaction and period advisory lock. Only lock
@@ -270,11 +233,14 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
       await client.query(PARENTS, org);
       await client.query(SOURCES, org);
       await client.query(`SELECT count(*) FROM (
+        SELECT 1 FROM public.invoice_lines WHERE org_id=$1 FOR SHARE NOWAIT
+      ) locked`, org);
+      await client.query(`SELECT count(*) FROM (
         SELECT 1 FROM public.payment_allocations WHERE org_id=$1 FOR SHARE NOWAIT
       ) locked`, org);
     });
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
-    const checks = await checksOn(client, session, month);
+    const checks = await checksOn(client, session, month, true);
     if (checks.bank === "retry" || checks.statements === "retry") throw new FlowError("errors.monthCloseRetry");
     if (!closeStatus(checks).enabled) throw new FlowError("errors.monthClosePending");
     return true;

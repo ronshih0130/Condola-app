@@ -34,6 +34,15 @@ export async function selectStatementOpening(client: Client, orgId: string, owne
   return (await selectStatementAccountingFacts(client,orgId,ownerContactId,currency,periodStart,[])).previous;
 }
 
+// Also used by the set-based MGT-182 comparison. Aliases a, c and lc
+// are the attribution, confirmation and lease collector respectively.
+export const STATEMENT_COLLECTOR_SQL = `CASE
+  WHEN a.payment_id IS NOT NULL THEN CASE WHEN a.collector='owner' THEN 'owner_direct' ELSE 'company' END
+  WHEN c.confirmed_via IN ('owner_direct','staff_proxy') THEN 'owner_direct'
+  WHEN c.confirmed_via='management' THEN 'company'
+  WHEN lc.collector='owner' THEN 'owner_direct'
+  ELSE 'company' END`;
+
 type Collector = "owner_direct" | "company";
 
 /** CALC-1: read the collector of only the selected confirmed receipts, in the
@@ -88,12 +97,7 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
             ORDER BY st.period_end DESC,st.id DESC LIMIT 1
          ) prior ON true
          LEFT JOIN LATERAL (
-           SELECT jsonb_object_agg(p.id::text, CASE
-                    WHEN a.payment_id IS NOT NULL THEN CASE WHEN a.collector='owner' THEN 'owner_direct' ELSE 'company' END
-                    WHEN c.confirmed_via IN ('owner_direct','staff_proxy') THEN 'owner_direct'
-                    WHEN c.confirmed_via='management' THEN 'company'
-                    WHEN lc.collector='owner' THEN 'owner_direct'
-                    ELSE 'company' END) AS collectors
+           SELECT jsonb_object_agg(p.id::text, ${STATEMENT_COLLECTOR_SQL}) AS collectors
              FROM public.payments p
              JOIN public.leases l ON l.org_id=p.org_id AND l.id=p.lease_id
              LEFT JOIN app.m176_payment_attributions a ON a.org_id=p.org_id AND a.payment_id=p.id

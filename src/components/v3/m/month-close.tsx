@@ -1,5 +1,6 @@
 import React from "react";
 import Link from "next/link";
+import { StatementIssues } from "./statement-issues";
 import { makeT, translate, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
@@ -38,6 +39,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
     const value = checks[key];
     const missing = value === null || value === "retry";
+    const reports = key === "statements" && !!checks.reportIssues?.length;
     return <li data-check={key} data-passed={passed[key]}>
       <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8"
         strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={passed[key] ? t("i_st_resolved") : money.yours}>
@@ -46,11 +48,14 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       </svg>
       <div>
         <strong>{label}</strong>
-        {value === "off" ? null : missing ?
-          <p role="alert">{value === "retry" ? copy.readFailed : unavailable}</p> : detail}
+        {missing ?
+          <p role="alert">{value === "retry" ? copy.readFailed : unavailable}</p> : reports ?
+            <StatementIssues issues={checks.reportIssues} month={month} canGenerate={checks.canGenerate} showView /> : value === "off" ? null : detail}
       </div>
       {/* Design 12/21: a feature that is off keeps its row title and shows 未啟用 where the 「去…」 button sits. */}
-      {value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
+      {key === "statements" && value === "retry" ?
+        <Link className="btn" href={`/m/close?month=${month}`}>{brandV3OwnerStateCopy(locale).retry}</Link> :
+        reports ? null : value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
         href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
     </li>;
   }
@@ -63,7 +68,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
     <ul className="card">
       {row("bank", checks.bank === 0 ? copy.bankDone : typeof checks.bank === "number" ? text("bank", checks.bank) : money.bank, copy.review, "/m/bank",
         !passed.bank && <p>{copy.bankNote}</p>)}
-      {row("statements", typeof checks.statements !== "number" || (checks.changed && !checks.statements) ? t("i_nav_stmt") : checks.statements === 0 ? copy.statementsDone : text("statements", checks.statements),
+      {row("statements", checks.reportIssues?.length || typeof checks.statements !== "number" || (checks.changed && !checks.statements) ? t("i_nav_stmt") : checks.statements === 0 ? copy.statementsDone : text("statements", checks.statements),
         checks.changed ? copy.correct : copy.prepare, "/m/statements", checks.changed > 0 && <p>{text("changed")}</p>)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
