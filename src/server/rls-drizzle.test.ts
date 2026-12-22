@@ -76,9 +76,7 @@ test("0C: both query forms use the original scoped pg client, without a name fie
   assert.deepEqual(prefix.slice(0, -1), [
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
     "SELECT set_config('request.jwt.claim.sub', $1, true)",
-    `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
-    "SELECT set_config('app.active_org_id', $1, true)",
-    "SELECT set_config('app.env', $1, true)",
+    `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true), set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)`,
   ]);
   assert.deepEqual(pg.statements(), [
     ...prefix,
@@ -87,7 +85,7 @@ test("0C: both query forms use the original scoped pg client, without a name fie
     "COMMIT",
   ]);
   assert.deepEqual(pg.calls.map(c => c.values), [
-    undefined, [session.userId], undefined, [orgId], ["live"], undefined, [orgId], [orgId], undefined,
+    undefined, [session.userId], [orgId, "live"], undefined, [orgId], [orgId], undefined,
   ]);
 });
 
@@ -225,7 +223,7 @@ test("0C: tenant and sandbox sessions use their own pins and independent clients
   assert.equal(pg.clients.length, 2);
   assert.notEqual(pg.clients[0], pg.clients[1]);
   assert.deepEqual(pg.calls.filter(c => /'app\.(active_org_id|env)'/.test(c.text)).map(c => c.values),
-    [[tenant.orgId], ["live"], [sandbox.orgId], ["sandbox"]]);
+    [[tenant.orgId, "live"], [sandbox.orgId, "sandbox"]]);
 });
 
 test("0C: control statements and session changes cannot reach pg through execute", async t => {
