@@ -45,6 +45,9 @@ export async function ensureThread(client: Client, leaseId: string) {
 }
 
 export async function issueMoveInInvoice(client: Client, leaseId: string, actualActor?: string) {
+  const { held } = await one<{ held: boolean }>(client,
+    "SELECT deposit_hold IS NOT NULL AS held FROM leases WHERE id=$1", [leaseId]);
+  if (held) return null;
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id FROM invoices WHERE lease_id = $1 AND source = 'move_in' AND status <> 'void' LIMIT 1`,

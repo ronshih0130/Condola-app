@@ -35,7 +35,8 @@ export async function lineFixture(c:Client, coTenant=false, expiredRetention=fal
   await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Synthetic LINE','TW','TWD','Asia/Taipei')`,[property,ORG_ID]);
   await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Synthetic LINE')`,[unit,ORG_ID,property]);
   await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
-    VALUES($1,$2,$3,$4,$4,$5,$6,'TWD',0,0)`,[lease,ORG_ID,property,unit,expiredRetention?'1990-01-01':'2026-01-01',expiredRetention?'1991-01-01':'2027-01-31']);
+    VALUES($1,$2,$3,$4,$4,$5,$6,'TWD',0,0)`,[lease,ORG_ID,property,unit,'2032-01-01','2033-01-31']);
+  if(expiredRetention)await c.query("UPDATE leases SET start_date='1990-01-01',end_date='1991-01-01' WHERE id=$1",[lease]);
   const session=async(userId:string,kind:Session['kind'],role:Session['role']=null):Promise<Session>=>{
     const consent=buildStoredConsent('reconsent');
     await c.query(`INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)`,[userId,consent.accepted_at,consent.terms_version,consent.privacy_version,consent.source]);

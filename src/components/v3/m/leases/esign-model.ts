@@ -41,6 +41,7 @@ export type Refusal = SigningFailureReason;
 export function refusalSentence(reason: string | undefined, name = "", company = "", seconds?: number, locale: Locale = "zh-TW"): string {
   const c = esignCopy(locale);
   switch (reason) {
+    case "held": return c.held;
     case "open": return c.openFailure;
     case "tenant": case "owner": return esignText(c.partyFailure, { role: reason === "tenant" ? c.tenant : c.owner });
     case "company": return name && company ? esignText(c.companyFailure, { name, company }) : c.saveFailure;

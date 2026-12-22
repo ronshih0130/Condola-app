@@ -3,7 +3,7 @@
 import { notFound, redirect } from "next/navigation";
 import { requireCurrentConsent } from "./consent-gate";
 import { brandV3EnabledForOrg } from "./brand-v3";
-import { billPostingEnabledForOrg } from "./b169-bills";
+import { billWarningsAvailable, billPostingEnabledForOrg } from "./b169-bills";
 import { fullBillEnabledForOrg, readFullBillPreview } from "./j32-full-bill-preview";
 import { generateFullBills } from "./j32-full-bill-generate";
 import { FlowError } from "./errors";
@@ -18,6 +18,7 @@ export async function generateFullBillsAction(input: FullBillRequest): Promise<F
     || !(await fullBillEnabledForOrg(session.orgId))) notFound();
   let result;
   try {
+    if (!await billWarningsAvailable(session)) return { unavailable: true, outcomes: [], totals: { generated: 0, failed: 0 } };
     result = await generateFullBills(session, input);
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") redirect("/m/noperm?need=stmt.generate");

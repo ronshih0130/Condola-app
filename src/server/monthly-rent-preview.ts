@@ -16,7 +16,7 @@ export async function monthlyRentPreview(session:Session,leaseId:string,month:st
   try { period=monthlyBounds(month); } catch (error) { if (error instanceof TypeError) return null; throw error; }
   return tx(session.userId,async client=>withEffectiveAuthority(client, session, "stmt.view", async () => {
     if (!(await billingPreviewAuthorityOn(client,session))) return null;
-    const lease=(await client.query<LeaseSource & {status:string;property_currency:string}>(`SELECT x.id::text,x.status::text,x.property_id::text,p.name AS property_name,p.currency::text AS property_currency,u.label AS unit_label,
+    const lease=(await client.query<LeaseSource & {deposit_hold:string|null;status:string;property_currency:string}>(`SELECT x.id::text,x.status::text,x.deposit_hold,x.property_id::text,p.name AS property_name,p.currency::text AS property_currency,u.label AS unit_label,
       x.start_date::text,x.end_date::text,x.terminated_on::text,x.moved_out_on::text,x.currency::text,
       CASE WHEN c.code IS NULL THEN NULL ELSE jsonb_build_object('minorUnit',c.minor_unit,'displayDecimals',c.display_decimals) END AS currency_config,
       x.rent_amount_minor::text AS rent,x.rent_frequency::text AS frequency,x.due_day
@@ -39,7 +39,7 @@ export async function monthlyRentPreview(session:Session,leaseId:string,month:st
     const asOf=(await client.query<{value:string}>(`SELECT transaction_timestamp()::text AS value`)).rows[0].value;
     const result=planMonthlyRentOperation({orgId:session.orgId,environment:session.environment,month,lease,parties,rent,capped:parties.length>CAP||rent.length>CAP});
     if (!(await billingPreviewAuthorityOn(client,session))) return null;
-    return {...result,month,asOf};
+    return {...result,month,asOf,...(lease.deposit_hold ? {hold:lease.deposit_hold} : {})};
   }),requireOrgScope(session),{isolation:'repeatable read',readOnly:true});
 }
 export type MonthlyRentPreview=NonNullable<Awaited<ReturnType<typeof monthlyRentPreview>>>;

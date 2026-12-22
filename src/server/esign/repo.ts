@@ -406,8 +406,29 @@ export class EsignRepo {
           input.ip, input.device, input.userAgent,
         ],
       );
-      await this.save(client, caseId, state, after, input.finalPdfBytes);
       const completed = after.versions.find((item) => item.id === input.versionId);
+      // Only a signing already underway can reach this branch. The version trigger
+      // verifies this exact audit and activates atomically with the final signature.
+      if (completed?.status === "completed" && v?.status !== "completed") {
+        const held = (await client.query<FirstPeriodLeaseSource & { id: string; creator: string }>(
+          `SELECT l.id, c.created_by AS creator, l.first_period_basis, l.rent_amount_minor::text, l.currency,
+                  l.start_date::text, l.end_date::text, l.rent_frequency::text, l.prorate_first_period
+             FROM esign_cases c JOIN leases l ON l.org_id=c.org_id AND l.id=c.lease_id
+            WHERE c.id=$1 AND c.org_id=$2 AND l.deposit_hold IS NOT NULL
+              AND l.status IN ('draft','pending_signature') AND l.esign_status!='imported'`, [caseId, actor.orgId])).rows[0];
+        if (held) {
+          validateFirstPeriodSource(held, true);
+          if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, held.id)))
+            throw new FlowError("errors.idDocRequired");
+          await ensureThread(client as Client, held.id);
+          await recordAudit(svcAuditScope({ orgId: actor.orgId, actorUserId: actor.userId, actorRole: actor.kind }), {
+            table: "leases", rowId: held.id, action: "update", eventType: "esign_lease_activated",
+            newRow: { case_id: caseId, version_id: input.versionId, case_creator_id: held.creator,
+              invoice_id: null, no_amount_due: true, deposit_held: true },
+          }, client);
+        }
+      }
+      await this.save(client, caseId, state, after, input.finalPdfBytes);
       if (v?.status !== "completed" && completed?.status === "completed") {
         await recordUsage(client, { orgId: actor.orgId, dimension: 'signatures', quantity: BigInt(1), occurredAt: completed.completedAt!,
           sourceTable: 'esign_versions', sourceId: input.versionId,

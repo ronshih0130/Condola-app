@@ -10,9 +10,9 @@ export async function moveInPreview(session: Session, leaseId: string) {
   session = await guardEffectiveSession(session, "leases.edit");
   return tx(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
     if (!(await billingPreviewAuthorityOn(client, session))) return null;
-    const lease = await maybe<{ status:string; esign_status:string }>(client,
-      `SELECT status::text, esign_status::text FROM leases WHERE id=$1 AND org_id=$2`, [leaseId, session.orgId]);
-    if (!lease) return null;
+    const lease = await maybe<{ status:string; esign_status:string; held:boolean }>(client,
+      `SELECT status::text, esign_status::text, deposit_hold IS NOT NULL AS held FROM leases WHERE id=$1 AND org_id=$2`, [leaseId, session.orgId]);
+    if (!lease || lease.held) return null;
     const existing = await maybe<{ id:string; currency:string; total_minor:string }>(client,
       `SELECT id::text, currency, total_minor::text FROM invoices
        WHERE lease_id=$1 AND org_id=$2 AND source='move_in' AND status<>'void' LIMIT 1`, [leaseId, session.orgId]);

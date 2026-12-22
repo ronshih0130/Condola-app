@@ -94,7 +94,7 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Mail property','TW','TWD','Asia/Taipei')`, [property, org]);
       await query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Mail unit')`, [unit, org, property]);
       await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor)
-        VALUES($1,$2,$3,$4,$4,'2026-01-01','2027-12-31','TWD',0)`, [id, org, property, unit]);
+        VALUES($1,$2,$3,$4,$4,'2032-01-01','2033-12-31','TWD',0)`, [id, org, property, unit]);
       await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`, [org, id, party]);
       return id;
     };

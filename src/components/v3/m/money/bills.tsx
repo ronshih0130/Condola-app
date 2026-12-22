@@ -1,5 +1,6 @@
 "use client";
 
+import { HeldLeases } from "./held-leases";
 import React, { useActionState } from "react";
 import Link from "@/components/link";
 import { unstable_rethrow } from "next/navigation";
@@ -69,6 +70,7 @@ export function BillsPage({ view: initialView, locale, posting, action, addLease
   // R1-BILL empty frame (no active lease): illustration, the sentence and 「補上租約」 for admins; never NT$0 or 0 份租約.
   if (view.mode === "empty") return <div className="v3-money v3-r169-bills" data-testid="bills-v3" data-mode="empty" data-month={view.month}>
     {title}
+    <HeldLeases held={view.held} locale={locale} />
     <section className="card v3-r169-empty" data-testid="bills-empty">
       <EmptyIllustration name="doc" />
       <h1>{fill(c.emptyTitle, { month })}</h1>
@@ -103,6 +105,7 @@ export function BillsPage({ view: initialView, locale, posting, action, addLease
         {view.mode === "preview" ? <p data-testid="bills-rent-only">{c.rentOnly}</p> : hasFailures ? <p data-testid="bills-part-hint">{c.partHint}</p> : null}</div>
       {primary}
     </header>
+    <HeldLeases held={view.held} locale={locale} />
     <section className="card v3-money-card">
       <table className="v3-money-table v3-r169-table" data-testid="bills-table">
         <thead><tr>{[c.property, c.rent, c.total].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>

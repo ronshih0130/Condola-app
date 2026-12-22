@@ -108,6 +108,21 @@ SQL
 
 # CALC-S1: history is private. Only the current-version reader is executable.
 psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $mgt185a$
+DECLARE fn record; signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY[
+    'app.mgt185a_renewal(public.leases)', 'app.mgt185a_coverage(public.leases)', 'app.mgt185a_stamp()',
+    'app.mgt185a_refresh()', 'app.mgt185a_guard_bill()', 'app.mgt185a_signing()'
+  ] LOOP
+    SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+    IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+      OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+      OR has_function_privilege('public',fn.oid,'EXECUTE') OR has_function_privilege('anon',fn.oid,'EXECUTE')
+      OR has_function_privilege('authenticated',fn.oid,'EXECUTE') OR has_function_privilege('service_role',fn.oid,'EXECUTE')
+    THEN RAISE EXCEPTION 'MGT-185a private function privileges: %',signature; END IF;
+  END LOOP;
+END $mgt185a$;
 DO $calc_s1$
 DECLARE
   t regclass := 'app.owner_statement_offsets'::regclass;

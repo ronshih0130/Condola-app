@@ -1778,7 +1778,7 @@ test("countersign leaves a pending room's electricity on the owner", async () =>
         tenantPhone: "0912345678",
         tenantEmail: `sign.util.${stamp}@example.com`,
         lineUserId: "",
-        startDate: period.start,
+        startDate: period.end,
         months: "12",
         rent: "10000",
         depositMonths: "2",

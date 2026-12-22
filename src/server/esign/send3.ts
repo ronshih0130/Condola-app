@@ -47,9 +47,9 @@ export async function sendSigning3(
       if (!receipt.started_at || receipt.outcome !== null) throw new EsignDenied("Signing receipt unavailable");
     }
     await validateSigningEligibility(c, session, input, async () => {
-      const lease = await c.query<{ open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
+      const lease = await c.query<{ held: boolean; open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
         `SELECT EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
-                  AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open,
+                  AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open, l.deposit_hold IS NOT NULL AS held,
                 EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
                   AND v.status IN ('fully_signed','superseded')) AS signed,
                 EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.lease_id=l.id AND p.org_id=l.org_id) AS paper,
@@ -63,6 +63,7 @@ export async function sendSigning3(
            FROM leases l WHERE l.id=$1 AND l.org_id=$2`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
+      if (facts.held) throw new EsignDenied("Held lease requires paper");
       if (facts.open) throw new EsignDenied("Online signing already open");
       if (facts.signed) throw new EsignDenied("Lease already signed");
       if (facts.paper) throw new EsignDenied("Paper contract recorded");

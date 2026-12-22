@@ -74,7 +74,7 @@ async function fixture(c: Client, options: { bell?: boolean } = {}) {
     const property = randomUUID(), unit = randomUUID(), id = randomUUID();
     await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a 物件','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
     await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a')`, [unit, ORG_ID, property]);
-    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`, [id, ORG_ID, property, unit]);
+    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`, [id, ORG_ID, property, unit]);
     return { id, property };
   };
   const contact = async (kind: "tenant" | "owner", joined: boolean, email: string | null = `c.${randomUUID()}@example.com`) => {
@@ -510,7 +510,7 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
   await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a p1','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
   await query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a p1')`, [unit, ORG_ID, property]);
-  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
   const tenantUser = randomUUID();
   await query(`INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at, role, aud) VALUES ($1, $2, '{}'::jsonb, now(), 'authenticated', 'authenticated')`, [tenantUser, `s3a.p1t.${tenantUser}@example.com`]);
   const mk = async (kind: "tenant" | "owner", userId: string | null) => (await query<{ id: string }>(
@@ -582,7 +582,7 @@ test("bind race (two connections): an archive that commits while the bind waits 
     const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
     await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a race','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
     await query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a race')`, [unit, ORG_ID, property]);
-    await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
+    await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
     const tenantUser = await mkUser("張租客");
     const contact = async (user: string | null) => (await query<{ id: string }>(`INSERT INTO contacts(org_id,display_name,email,user_id,is_tenant) VALUES ($1,'S3a race',$2,$3,true) RETURNING id::text`,
       [ORG_ID, user ? `race.${user}@example.com` : `race.${randomUUID()}@example.com`, user])).rows[0].id;

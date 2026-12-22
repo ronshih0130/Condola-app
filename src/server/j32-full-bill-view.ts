@@ -1,3 +1,4 @@
+import type { HeldLease } from "./held-leases";
 import type { BillsMode } from "./b169-bills";
 
 export const PART_KINDS = ["rent", "electricity", "deposit", "other"] as const;
@@ -15,7 +16,7 @@ export type FullBillRow = {
   endDate: string | null;
   digest: string | null;
 };
-export type FullBillPreview = { state: "forbidden" | "unavailable" } | { state: "ready"; month: string; rows: FullBillRow[] };
+export type FullBillPreview = { state: "forbidden" | "unavailable" } | { state: "ready"; month: string; rows: FullBillRow[]; held?: HeldLease[] };
 
 export type CellDisplay = "amount" | "next" | "pending" | "none" | "deducted";
 export type FullBillCell = { display: CellDisplay; amountMinor: string | null };
@@ -25,8 +26,9 @@ export type FullBillRequestRow = { leaseId: string; digest: string };
 export type FullBillRequest = { month: string; rows: FullBillRequestRow[] };
 export type FullBillOutcome = { leaseId: string; status: "issued" | "replayed" | "already_issued" | "failed"; code?: string };
 export type FullBillGenerateResult = { outcomes: FullBillOutcome[]; totals: { generated: number; failed: number } };
-export type FullBillActionResult = FullBillGenerateResult & { reconciled?: FullBillRow[] | null };
+export type FullBillActionResult = FullBillGenerateResult & { unavailable?: boolean; reconciled?: FullBillRow[] | null };
 export type FullBillView = {
+  held?: HeldLease[];
   entries: FullBillRequestRow[];
   /** Only failed attempts in this visit; a fresh preview never marks an unattempted ready row failed (#332). */
   failures: Record<string, string>;
@@ -81,9 +83,10 @@ export function fullBillView(preview: Extract<FullBillPreview, { state: "ready" 
     : generated.length > 0 ? ready.length > 0 ? "part" : "done" : "preview";
   const counted = totals(mode === "preview" ? ready : generated);
   // Q9: the 押金 column appears only when a row carries a deposit (an amount or 待確認).
-  const showDeposit = preview.rows.some(r => r.state !== "unsupported" && fullBillCell(r, "deposit").display !== "none");
-  const excluded = preview.rows.filter(r => r.state === "ready").map(r => ({ leaseId: r.leaseId, place: r.place, tenant: r.tenant, items: excludedItems(r) })).filter(e => e.items.length > 0);
-  return { mode, month: preview.month, rows: preview.rows, showDeposit, counted, excluded,
+  const held = new Map(preview.held?.map(h => [h.leaseId, h.pending]));
+  const showDeposit = preview.rows.some(r => held.get(r.leaseId) || (r.state !== "unsupported" && fullBillCell(r, "deposit").display !== "none"));
+  const excluded = preview.rows.filter(r => r.state === "ready" && !held.has(r.leaseId)).map(r => ({ leaseId: r.leaseId, place: r.place, tenant: r.tenant, items: excludedItems(r) })).filter(e => e.items.length > 0);
+  return { mode, held: preview.held, month: preview.month, rows: preview.rows, showDeposit, counted, excluded,
     entries: ready.map(r => ({ leaseId: r.leaseId, digest: r.digest! })), failures: {} };
 }
 
@@ -99,6 +102,8 @@ export function fullBillRequest(view: FullBillView): FullBillRequest {
 
 /** AC7: preserve the original digest on a failure; only successful rows enter generated totals. */
 export function applyFullBillResult(previous: FullBillView, result: FullBillActionResult): FullBillView | null {
+  if (result.unavailable) return null;
+  const warnings = new Set(previous.held?.map(h => h.leaseId));
   const outcomes = new Map(result.outcomes.map(o => [o.leaseId, o]));
   const actual = new Map(result.reconciled?.map(row => [row.leaseId, row]));
   const requested = new Map(previous.entries.map(row => [row.leaseId, row]));
@@ -120,9 +125,12 @@ export function applyFullBillResult(previous: FullBillView, result: FullBillActi
       return stored?.state === "generated" ? stored : null;
     }
     return { ...row, state: "generated" as const, digest: null,
-      parts: row.parts.map(p => p.state === "ready" ? { ...p, state: "already_issued" as const } : p) };
+      parts: row.parts.map(p => warnings.has(row.leaseId) && p.kind === "deposit" && p.state === "pending_confirmation" ? { ...p, state: "not_applicable" as const }
+        : p.state === "ready" ? { ...p, state: "already_issued" as const } : p) };
   });
   if (rows.some(row => row === null)) return null;
-  const next = fullBillView({ state: "ready", month: previous.month, rows: rows.filter((row): row is FullBillRow => row !== null) });
+  const issued = new Set(rows.filter(r => r?.state === "generated").map(r => r!.leaseId));
+  const held = previous.held?.filter(h => !issued.has(h.leaseId));
+  const next = fullBillView({ state: "ready", month: previous.month, held, rows: rows.filter((row): row is FullBillRow => row !== null) });
   return { ...next, mode: entries.length ? "part" : next.mode, counted: totals(next.rows.filter(r => r.state === "generated")), entries, failures };
 }
