@@ -33,6 +33,6 @@ export default withPageFlagGate({
   // The form stays mounted even with no choices left: after a save that pays off the last owing lease, router.refresh()
   // empties the list, and the form keeps its 「已記下此筆款項。」 view and 「返回」 (it renders the empty line itself).
   return <div className="v3-money" data-testid="record-money-v3" data-state={view.choices.length ? "ready" : "empty"}>{title}
-    <RecordMoneyForm choices={view.choices} today={await companyToday(session.orgId)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
+    <RecordMoneyForm choices={view.choices} today={await companyToday(session)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
   </div>;
 });
