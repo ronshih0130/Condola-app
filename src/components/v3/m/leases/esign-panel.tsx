@@ -14,11 +14,11 @@ import { EsignCardV3, type EsignCardProps } from "./esign-card";
 import { management } from "../../../../server/esign/access";
 
 /** Existing layout has already admitted consent, management, org e-sign and effective brand_v3. */
-export async function EsignPanelV3({ session, leaseId, paper }: { session: Session; leaseId: string; paper: { esign: string; status: string; archived: boolean; place: string; tenant: string }; tenantCheck?: React.ReactNode; tenantReady?: boolean }) {
+export async function EsignPanelV3({ session, leaseId, paper, preparedTerms }: { preparedTerms?: string; session: Session; leaseId: string; paper: { esign: string; status: string; archived: boolean; place: string; tenant: string }; tenantCheck?: React.ReactNode; tenantReady?: boolean }) {
   if (!management(session)) return null;
   let card: React.ReactNode;
   try {
-    card = await loadSigningCard(session, leaseId, paper);
+    card = await loadSigningCard(session, leaseId, paper, preparedTerms);
   } catch {
     const c = esignCopy(session.locale);
     card = <section id="esign" className="v3-esign" aria-label={c.title}>
@@ -35,8 +35,10 @@ export async function EsignPanelV3({ session, leaseId, paper }: { session: Sessi
   </>;
 }
 
-async function loadSigningCard(session: Session, leaseId: string, paper: Parameters<typeof EsignPanelV3>[0]["paper"]) {
+async function loadSigningCard(session: Session, leaseId: string, paper: Parameters<typeof EsignPanelV3>[0]["paper"], preparedTerms?: string) {
   const [view, data] = await Promise.all([esignFlowV3.view(session, leaseId), esignFlowV3.sendForm(session, leaseId)]);
+  // The summary and this panel load separately. Never pair old displayed amounts with a newer file revision.
+  if (preparedTerms) data.preparedTerms = preparedTerms;
   const records = view.mode === "online" ? await esignFlowV3.log(session, view.caseId, view.versionId) : [];
   // The reader prefers the recorded user agent. Defense in depth: never send a session identifier as device copy.
   const log = records.map(row => ({ ...row, device: row.device?.startsWith("session:") ? null : row.device }));

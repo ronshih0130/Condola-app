@@ -50,10 +50,13 @@ export async function actionEsignSend3(form: FormData): Promise<Result> {
   const session = await admitted();
   try {
     const leaseId = text(form, "leaseId");
+    // Missing or malformed pins must fail the same comparison as stale ones.
+    const pin = form.get("preparedTerms");
+    const preparedTerms = typeof pin === "string" ? pin : "";
     const signing = await parseSigningForm(form);
     const h = await headers();
     const origin = (h.get("x-forwarded-proto") ?? "https") + "://" + (h.get("host") ?? "");
-    const result = await sendSigning3(session, { leaseId, ...signing }, origin);
+    const result = await sendSigning3(session, { leaseId, ...signing, preparedTerms }, origin);
     refresh(result.leaseId);
     return { ok: true, leaseId: result.leaseId };
   } catch (error) { return failed(error); }

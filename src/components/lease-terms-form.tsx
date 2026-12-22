@@ -7,11 +7,12 @@ import { actionUpdateLease, type ActionState } from "@/server/actions";
 import { actionDepositPolicy } from "@/server/deposit-rules-actions";
 import { depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
 import { useLocale, useT } from "./locale";
+import { renewalV3Copy } from "@/i18n/lanes/brand-v3-renewal";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
 import { firstPeriodCopy } from "@/i18n/first-period";
 import { calculateFirstPeriod } from "@/server/first-period-calculation";
 import { formatMajor } from "@/lease-confirm";
-import { callSubmitAction, claimFormSubmit, releaseFormSubmit } from "./submit-once";
+import { callSubmitAction, claimFormSubmit, releaseFormSubmit, revealFormAlert } from "./submit-once";
 
 function monthsInput(value: string) {
   if (!value.trim()) return "";
@@ -19,7 +20,15 @@ function monthsInput(value: string) {
   return Number.isFinite(parsed) ? String(parsed) : value;
 }
 
+export function LeaseTermsSaved() {
+  const t = useT();
+  const saved = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (saved.current) revealFormAlert(saved.current); }, []);
+  return <div className="alert ok" data-testid="rent-updated" role="status" tabIndex={-1} ref={saved}>{t("i_rent_updated")}</div>;
+}
+
 export function LeaseTermsForm({
+  v3 = false,
   leaseId,
   rent,
   depositMonths,
@@ -30,6 +39,7 @@ export function LeaseTermsForm({
   endDate,
   currency,
 }: {
+  v3?: boolean;
   leaseId: string;
   rent: string;
   depositMonths: string;
@@ -45,6 +55,7 @@ export function LeaseTermsForm({
   const firstCopy = firstPeriodCopy(locale);
   const router = useRouter();
   const guard = useRef(false);
+  const [revision] = useState(updatedAt);
   const [state, formAction, pending] = useActionState(
     (prev: ActionState, formData: FormData) =>
       callSubmitAction(
@@ -65,6 +76,7 @@ export function LeaseTermsForm({
   const [policy, setPolicy] = useState<DepositPolicy | null>(null);
   const [policyLoading, setPolicyLoading] = useState(true);
   const wasPending = useRef(false);
+  const refusal = useRef<HTMLDivElement>(null);
   const policyState = policy ? depositPolicyState(policy, Number(months)) : "none";
   const cap = policy ? depositPolicyCap(policy, Number(months)) : null;
   const showReason = policyState === "reason" && (Number(months) !== Number(depositMonths) || Number(rentValue) !== Number(rent) || !depositReason.trim());
@@ -81,10 +93,13 @@ export function LeaseTermsForm({
   }, [leaseId]);
 
   useEffect(() => {
-    if (!pending && state.error) releaseFormSubmit(guard);
+    if (!pending && state.error) {
+      releaseFormSubmit(guard);
+      if (v3 && refusal.current) revealFormAlert(refusal.current);
+    }
     if (wasPending.current && !pending && !state.error) router.refresh();
     wasPending.current = pending;
-  }, [pending, state.error, router]);
+  }, [pending, state, router, v3]);
 
   return (
     <form
@@ -98,19 +113,20 @@ export function LeaseTermsForm({
     >
       <h3>{t("i_edit")}</h3>
       {state.error ? (
-        <div className="alert bad" data-testid="lease-error" style={{ marginBottom: 12 }}>
-          {state.field && (state.error === "errors.required" || state.error === "errors.amount")
+        <div className="alert bad" role="alert" ref={refusal} data-testid="lease-error" style={{ marginBottom: 12 }}>
+          {v3 && state.error === "errors.staleLease" ? renewalV3Copy(locale).stale : state.field && (state.error === "errors.required" || state.error === "errors.amount")
             ? t("i_field_incomplete", { field: t(state.field) })
             : errorText(t, state.error)}
         </div>
       ) : null}
       <input type="hidden" name="leaseId" value={leaseId} />
-      <input type="hidden" name="updatedAt" value={updatedAt} />
+      <input type="hidden" name="updatedAt" value={v3 ? revision : updatedAt} />
       <div className="grid2">
         <div className="fg">
-          <label className="f">{t("i_base_rent")}</label>
+          <label className="f" htmlFor="edit-rent">{t("i_base_rent")}</label>
           <input
             className="inp"
+            id="edit-rent"
             name="rent"
             data-testid="edit-rent"
             inputMode="decimal"
@@ -119,9 +135,10 @@ export function LeaseTermsForm({
           />
         </div>
         <div className="fg">
-          <label className="f">{t("s_8ed103e")}</label>
+          <label className="f" htmlFor="edit-deposit">{v3 ? <>{t("i_deposit_label")} <span className="hint">{t("s_098607c")}</span></> : t("s_8ed103e")}</label>
           <input
             className="inp"
+            id="edit-deposit"
             name="depositMonths"
             data-testid="deposit-months"
             inputMode="decimal"
@@ -143,9 +160,10 @@ export function LeaseTermsForm({
       {showReason ? (
         <div className="alert warn" data-testid="deposit-alert" style={{ display: "block" }}>
           <div>{t("lease_deposit_over", { months, cap: cap ?? 0 })}</div>
-          <label className="f" style={{ marginTop: 8 }}>{t("deposit_policy_reason")}</label>
+          <label className="f" htmlFor="edit-reason" style={{ marginTop: 8 }}>{t("deposit_policy_reason")}</label>
           <textarea
             className="inp"
+            id="edit-reason"
             name="depositReason"
             data-testid="deposit-reason"
             placeholder={t("lease_ph_deposit_reason")}
