@@ -1,5 +1,7 @@
-import { tx } from "./db";
-import { guardEffectiveSession } from "./b017-custom-role-governance";
+import type { Client } from "pg";
+import type { tenantLeases } from "./queries";
+import { many, tx } from "./db";
+import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { requireOrgScope } from "./org-guard";
 import type { Session } from "./types";
 
@@ -18,17 +20,58 @@ export async function tenantSessions(session: Session): Promise<TenantSessionRow
   } catch { return null; }
 }
 
-/** B047 Q9: one boolean admission read for the existing /t/account route.
- * Do not load the session list into the home view, or infer permission from
- * a client flag. The existing B020 gateway owns the flag and tenant checks. */
-export async function tenantAccountEntryAllowed(session: Session): Promise<boolean> {
+// Flag portion of app.b020_admit (20261106140000_b020_tenant_account.sql:47-50).
+// Keep JSONB containment in Postgres. A mixed array can still contain this exact UUID.
+export async function tenantAccountGateOn(client: Client, session: Session): Promise<boolean> {
   if (!tenant(session)) return false;
+  const { rows } = await client.query<{ enabled: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM public.platform_settings f
+       JOIN public.organizations o ON o.id = $1::uuid
+       WHERE f.key = 'tenant_account_settings'
+         AND f.value->'enabled' = 'true'::jsonb
+         AND jsonb_typeof(f.value->'allowed_org_ids') = 'array'
+         AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)
+         AND o.feature_flags->'tenant_account_settings' = 'true'::jsonb
+     ) AS enabled`, [session.orgId]);
+  if (typeof rows[0]?.enabled !== "boolean") throw new Error("Missing tenant account gate result");
+  return rows[0].enabled;
+}
+
+/** B047 Q9: only B020 can admit the tenant. Never load session details on /t. */
+async function tenantAccountEntryAllowed(client: Client, session: Session): Promise<boolean> {
+  if (!await tenantAccountGateOn(client, session)) return false;
+  return (await client.query<{ allowed: boolean }>(
+    "SELECT EXISTS(SELECT 1 FROM app.b020_my_sessions($1)) AS allowed", [session.orgId])).rows[0]?.allowed === true;
+}
+
+type TenantLeases = Awaited<ReturnType<typeof tenantLeases>>;
+
+/** /t only. Keep the shared picker projection and authority, including on an empty result. */
+export async function tenantHomeLeases(session: Session) {
+  session = await guardEffectiveSession(session, null);
+  let fallback: TenantLeases | undefined;
   try {
-    session = await guardEffectiveSession(session, null);
-    return await tx(session.userId, async client => (await client.query<{ allowed: boolean }>(
-      "SELECT EXISTS(SELECT 1 FROM app.b020_my_sessions($1)) AS allowed", [session.orgId])).rows[0]?.allowed === true,
-      requireOrgScope(session), {readOnly:true});
-  } catch { return false; }
+    return await tx(session.userId, async client => {
+      const leases = await withEffectiveReadAuthority(client, session, null, () => many<TenantLeases[number]>(
+        client,
+        `SELECT lease_id::text, org_id::text, firm_name, property_name, address_display, unit_label, room_label,
+              lease_status::text, start_date::text, end_date::text, thread_id::text
+         FROM tenant_lease_picker`,
+      ));
+      // resolveIdentity already pinned the owned selection. Never take the first picker's org.
+      try {
+        return { leases, accountAllowed: await tenantAccountEntryAllowed(client, session) };
+      } catch (error) {
+        // Let tx roll back and log the fault. Only the optional read may fall back.
+        fallback = leases;
+        throw error;
+      }
+    }, requireOrgScope(session), { ...effectiveReadOptions(session), readOnly: true });
+  } catch (error) {
+    if (!fallback) throw error;
+    return { leases: fallback, accountAllowed: false };
+  }
 }
 
 /** Revoke another of the caller's sessions; the current session cannot be revoked here. */
