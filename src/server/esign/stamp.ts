@@ -78,8 +78,9 @@ export async function stampSignature(
   signaturePng: Uint8Array,
   input: SignatureStamp,
 ): Promise<{ bytes: Uint8Array; postSigningDigest: string }> {
-  const name = input.signerDisplayName.trim();
-  if (!name || /[\r\n\u0000-\u001f]/.test(name)) throw new Error("Invalid signer name");
+  // A pasted tab, line break or invisible mark must not block the last signature.
+  const name = input.signerDisplayName.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
+  if (!name) throw new Error("Invalid signer name");
   if (await contractVersionDigest(pdfBytes) !== input.documentDigest) {
     throw new Error("Document digest mismatch");
   }
@@ -105,27 +106,39 @@ export async function stampSignature(
     // The CJK face has no Latin letters, digits or ASCII punctuation, so a mixed
     // name such as "Ann（代表公司）" needs both faces. A character in neither face
     // must not block the last signature: use its base letter, else a visible 〓.
-    glyphs = Array.from(name.replace(/[\u200d\ufe0e\ufe0f]/g, ""), (ch) => {
-      if (supported.has(ch.codePointAt(0)!)) return { text: ch, font: cjk };
-      if (inLatin(ch)) return { text: ch, font: latin };
-      const base = Array.from(ch === "đ" ? "d" : ch === "Đ" ? "D" : ch.normalize("NFD"))[0];
-      return inLatin(base) ? { text: base, font: latin } : { text: "〓", font: cjk };
+    // Marks are joined to their letter first; the rest of the name is not normalized,
+    // because that would swap some CJK compatibility characters for other forms.
+    const fontFor = (text: string) => {
+      const points = Array.from(text);
+      return points.length === 1 && supported.has(points[0].codePointAt(0)!) ? cjk : inLatin(text) ? latin : null;
+    };
+    glyphs = Array.from(name.matchAll(/\P{M}\p{M}*|\p{M}+/gu), ([cluster]) => {
+      const text = Array.from(cluster).length > 1 ? cluster.normalize("NFC") : cluster;
+      const base = Array.from(text === "đ" ? "d" : text === "Đ" ? "D" : text.normalize("NFD"))[0];
+      const use = [text, base].find(fontFor);
+      return use ? { text: use, font: fontFor(use)! } : { text: "〓", font: cjk };
     });
   }
   const image = await pdf.embedPng(signaturePng);
   const page = pdf.addPage([595.28, 841.89]);
   page.drawText("Signature record", { x: 48, y: 780, size: 18, font: latin });
   page.drawText("Signer:", { x: 48, y: 744, size: 11, font: latin });
-  const width = (size: number) => glyphs.reduce((sum, g) => sum + g.font.widthOfTextAtSize(g.text, size), 0);
-  const nameSize = Math.max(8, Math.min(14, 490 / Math.max(1, width(1))));
-  let x = 48, y = 722;
-  for (const { text, font } of glyphs) {
-    const advance = font.widthOfTextAtSize(text, nameSize);
-    if (x + advance > 539) { x = 48; y -= 11; }
-    if (y < 700) throw new Error("Signer name too long");
-    page.drawText(text, { x, y, size: nameSize, font });
-    x += advance;
-  }
+  const place = (size: number, top: number, leading: number) => {
+    let x = 48, y = top;
+    const spots = glyphs.map(({ text, font }) => {
+      const advance = font.widthOfTextAtSize(text, size);
+      if (x + advance > 538) { x = 48; y -= leading; }
+      const spot = { text, options: { x, y, size, font } };
+      x += advance;
+      return spot;
+    });
+    return y < 698 ? null : spots;
+  };
+  // One line at 8 to 14 pt, three lines at 8 pt, or five at 6 pt (two 200-character names).
+  const oneLine = 490 / glyphs.reduce((sum, g) => sum + g.font.widthOfTextAtSize(g.text, 1), 0);
+  const spots = place(Math.max(8, Math.min(14, oneLine)), 722, 11) ?? place(6, 730, 8);
+  if (!spots) throw new Error("Signer name too long");
+  for (const { text, options } of spots) page.drawText(text, options);
   page.drawText(`Signed at: ${signedAt}`, { x: 48, y: 685, size: 11, font: latin });
   page.drawText("Document SHA-256:", { x: 48, y: 651, size: 11, font: latin });
   page.drawText(input.documentDigest, { x: 48, y: 632, size: 9, font: latin });
