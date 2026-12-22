@@ -14,6 +14,8 @@ import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
 import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport } from "./line/transport";
+import { dispatchLinePush } from "./line/quota";
+import { SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { claimRentPushes, dispatchRentPush } from "./line/rent-pushes";
 import { confirmPayment } from "./domain";
 import { noRecipientResolver, runLinePushes, type LinePushRun } from "./line/push-runner";
@@ -674,7 +676,7 @@ test("B137_CRON_ACTIVATION: OFF leaves due rows untouched; explicit ON processes
 // Gate b r5. Use this suite's real producer, dispatcher and capture transport.
 // Only advance the clocks on already-created records in the disposable clone.
 type Operation = "line_drain_v3_rent" | "line_drain_handoff" | "line_settle_uncertain";
-type Plan = { item_ref: string; plan_digest: string; result: string; total: number; audit_id: string };
+type Plan = { item_kind: string; item_ref: string; plan_digest: string; result: string; code: string; total: number; audit_id: string };
 const settle: Operation = "line_settle_uncertain";
 const drain: Operation = "line_drain_handoff";
 const drainRent: Operation = "line_drain_v3_rent";
@@ -682,9 +684,10 @@ const hasDrain = async () => (await db.query("SELECT to_regprocedure('app.line_s
 
 async function quietGate() {
   // updated_at is reset on UPDATE. Seed an aged closed setting via INSERT.
-  await db.query("UPDATE public.platform_settings SET key='fixture-'||gen_random_uuid() WHERE key='line_push'");
+  await db.query("UPDATE public.platform_settings SET key='fixture-'||gen_random_uuid() WHERE key IN ('line_push','owner_payment_reminders')");
   await db.query(`INSERT INTO public.platform_settings(key,value,updated_at)
-    VALUES('line_push','{"enabled":false,"allowed_org_ids":[]}',now()-interval '10 minutes')`);
+    VALUES('line_push','{"enabled":false,"allowed_org_ids":[]}',now()-interval '10 minutes'),
+          ('owner_payment_reminders','{"enabled":false}',now()-interval '10 minutes')`);
   await db.query("UPDATE public.notifications SET created_at=now()-interval '20 minutes' WHERE org_id=$1", [ORG_ID]);
   await db.query("UPDATE app.b120_handoff_deliveries SET attempted_at=now()-interval '18 minutes' WHERE org_id=$1 AND attempted_at IS NOT NULL", [ORG_ID]);
   await db.query(`UPDATE app.b037_rent_push_claims SET created_at=now()-interval '20 minutes',updated_at=now()-interval '18 minutes',
@@ -693,12 +696,19 @@ async function quietGate() {
     completed_at=CASE WHEN completed_at IS NOT NULL THEN now()-interval '17 minutes' END,
     notification_deadline=now()-interval '15 minutes' WHERE org_id=$1`, [ORG_ID]);
   await db.query("UPDATE public.deliveries SET queued_at=now()-interval '18 minutes' WHERE org_id=$1", [ORG_ID]);
+  await db.query("UPDATE app.b033_push_fallbacks SET created_at=now()-interval '17 minutes' WHERE org_id=$1", [ORG_ID]);
   return (await db.query("SELECT now()-interval '7 minutes' q")).rows[0].q as Date;
+}
+
+async function verifyRun(client: Client, run: string) {
+  await client.query("SET LOCAL statement_timeout='30s'");
+  await client.query("SELECT set_config('app.line_drain_verified_run',$1,true)", [run]);
 }
 
 async function maintenance(op: Operation, run: string, quiet: Date, plan?: Plan, refs?: string[], org: string = ORG_ID) {
   return svc(null, async c => {
     await c.query("SELECT set_config('app.active_org_id',$1,true)", [org]);
+    if (plan) await verifyRun(c, run);
     return (await c.query<Plan>(`SELECT * FROM app.${op}($1,$2,$3,$4,$5,$6)`,
       [org, run, quiet, plan ? [plan.item_ref] : refs ?? null, !plan, plan?.plan_digest ?? null])).rows;
   });
@@ -723,7 +733,9 @@ async function unaffected() {
   }
   return data;
 }
-async function proveApply(op: Operation, quiet: Date, expected: string[]) {
+async function proveApply(op: Operation, quiet: Date, expected: string[],
+  { corrected, lane = op === drainRent || expected.includes("b037_rent_push_claims") ? "v3Rent" : "handoff" }:
+    { corrected?: "suppressed" | "withheld"; lane?: "v3Rent" | "handoff" } = {}) {
   const run = randomUUID(), before = await unaffected(), original = await snapshot();
   const plans = await maintenance(op, run, quiet);
   assert.deepEqual(plans.map(p => p.result), [op === settle ? "would_settle" : "would_drain"]);
@@ -731,8 +743,8 @@ async function proveApply(op: Operation, quiet: Date, expected: string[]) {
   assert.match(plan.item_ref, /^sha256\/[a-f0-9]{64}$/);
   assert.match(plan.plan_digest, /^[a-f0-9]{64}$/);
   assert.deepEqual(await snapshot(), original);
-  const owner = op === drainRent || expected.includes("b037_rent_push_claims") ? "b037_rent_push_claims" : "b120_handoff_deliveries";
-  const lane = owner === "b037_rent_push_claims" ? "v3Rent" : "handoff";
+  assert.equal(plan.item_kind, lane);
+  const owner = lane === "v3Rent" ? "b037_rent_push_claims" : "b120_handoff_deliveries";
   const ref = (table: string, id: string) => "sha256/" + createHash("sha256").update(ORG_ID + "/" + table + "/" + id).digest("hex");
   const evidence = (await db.query(`SELECT d.claim_id,d.notification_id,r.id reservation_id,r.status reservation,
       r.has_unknown,x.id delivery_id
@@ -742,8 +754,8 @@ async function proveApply(op: Operation, quiet: Date, expected: string[]) {
   assert.ok(evidence);
   const sent = evidence.reservation === "settled";
   const expectedRows: Record<string, [string, string, string, string[]]> = {
-    [owner]: [plan.item_ref, lane === "handoff" ? "pending" : "claimed", sent ? "sent" : "suppressed",
-      [...(lane === "handoff" ? ["status","attempted_at"] : ["state","updated_at"]), ...(!sent ? ["reason"] : [])]],
+    [owner]: [plan.item_ref, corrected ?? (lane === "handoff" ? "pending" : "claimed"), sent ? "sent" : "suppressed",
+      [...(lane === "handoff" ? ["status","attempted_at"] : ["state","updated_at"]), ...(!sent || corrected ? ["reason"] : [])]],
     notifications: [ref("public.notifications",evidence.notification_id),"queued","cancelled",["status"]],
     deliveries: [ref("public.deliveries",evidence.delivery_id),"queued","failed",["status","error"]],
     b033_push_reservations: [ref("app.b033_push_reservations",evidence.reservation_id),evidence.reservation,"expired",
@@ -906,6 +918,7 @@ test("PLT-55 H1/H2 losing a companion audit rolls back the reservation, owner an
        EXECUTE FUNCTION app.fixture_skip_receipt()`);
     await db.query("SET LOCAL ROLE service_role");
     await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    await verifyRun(db,run);
     await db.query("SAVEPOINT before_apply");
     await assert.rejects(db.query("SELECT * FROM app.line_settle_uncertain($1,$2,$3,$4,false,$5)",
       [ORG_ID,run,quiet,[plan.item_ref],plan.plan_digest]),{code:"P0002"});
@@ -1081,4 +1094,337 @@ test("PLT-55 every LINE flag OFF preserves the handover bell and the payment Ema
   assert.equal(email.captures.filter(e=>e.attemptId===owner.email_attempt_id).length,1);
   assert.deepEqual(await bells(),before);
   assert.equal(resolutions+transport.calls.length,0);
+});
+
+// Review regressions on a disposable clone. The actual dispatcher commits
+// reservation + queued delivery before entering the injected transport.
+async function preparedRent() {
+  const { admissions } = await v3Setup();
+  const claim = (await db.query("SELECT app.b136_claim_line($1,$2,$3) id",
+    [ORG_ID, admissions[0].admission_id, at(-3)])).rows[0].id;
+  const prepare = async () => (await db.query("SELECT * FROM app.b037_prepare($1,$2,$3)",
+    [ORG_ID, claim, at(-3)])).rows[0];
+  const first = await prepare();
+  assert.equal(first.state, "eligible");
+  return { claim, notice: first.notification_id, prepare };
+}
+
+for (const refusal of ["line_quota", "line_guard"]) test(`G4 missed rent mark after ${refusal} without a reservation`, async () => {
+  const { claim, notice } = await preparedRent();
+  const decision = await db.query("SELECT * FROM app.b037_push_fallback($1,$2,$3,$4,$5)",
+    [channel, claim, ORG_ID, notice, refusal]);
+  assert.deepEqual(decision.rows, [{ state: "skipped", reason: refusal, email_claim: null }]);
+  const quiet = await quietGate();
+  assert.equal((await db.query("SELECT app.b037_mark($1,$2) state", [ORG_ID, claim])).rows[0].state, "disabled");
+  assert.equal((await maintenance(drainRent, randomUUID(), quiet))[0].result, "blocked");
+  const run = randomUUID(), [plan] = await maintenance(settle, run, quiet);
+  assert.equal(plan?.result, "would_settle", "LINE_DRAIN_MISSED_REFUSAL");
+  await db.query("UPDATE public.deliveries SET error='different' WHERE b033_claim_id=$1", [claim]);
+  assert.equal((await maintenance(settle, run, quiet, plan))[0].code, "conflict");
+  await db.query("UPDATE public.deliveries SET error=$2 WHERE b033_claim_id=$1", [claim, refusal]);
+  await proveApply(settle, quiet, ["b037_rent_push_claims"]);
+  assert.deepEqual((await db.query(`SELECT c.state,c.reason,r.status reservation,x.status delivery,x.error
+    FROM app.b037_rent_push_claims c LEFT JOIN app.b033_push_reservations r USING(org_id,claim_id)
+    JOIN public.deliveries x ON x.b033_claim_id=c.claim_id AND x.channel='line' WHERE c.claim_id=$1`, [claim])).rows,
+  [{ state: "suppressed", reason: "operator_settle", reservation: null, delivery: "skipped", error: refusal }]);
+  assert.equal((await census(quiet)).lanes.v3Rent.gate_pending, 0);
+});
+
+test("G4 payment and second prepare cancel a dispatch whose owner dies", async () => {
+  const { claim, notice, prepare } = await preparedRent(), worker = randomUUID();
+  await svc(null, async c => {
+    assert.equal((await c.query("SELECT status FROM app.b033_push_reserve($1,$2,$3,$4,50)",
+      [channel, claim, ORG_ID, notice])).rows[0].status, "reserved");
+    assert.equal((await c.query("SELECT app.b033_push_start($1,$2) state", [claim, worker])).rows[0].state, "dispatching");
+    await c.query(`INSERT INTO public.deliveries(org_id,notification_id,recipient_contact_id,line_channel_id,
+      channel,provider,status,error,counts_toward_quota,b033_claim_id)
+      VALUES($1,$2,$3,$4,'line','line_captured','queued','line_dispatching',false,$5)`,
+    [ORG_ID, notice, rent.contact, channel, claim]);
+  });
+  await confirmedPayment(Number((await db.query("SELECT balance_minor FROM invoices WHERE id=$1", [rent.invoice])).rows[0].balance_minor));
+  assert.equal((await prepare()).reason, "paid");
+  const evidence = async () => (await db.query(`SELECT c.state,c.reason,n.status notice,r.status reservation,x.status delivery,x.error
+    FROM app.b037_rent_push_claims c JOIN public.notifications n ON n.id=c.notification_id
+    JOIN app.b033_push_reservations r ON r.claim_id=c.claim_id JOIN public.deliveries x ON x.b033_claim_id=c.claim_id
+    WHERE c.claim_id=$1 AND x.channel='line'`, [claim])).rows[0];
+  const before = await evidence();
+  assert.deepEqual(before, { state: "suppressed", reason: "paid", notice: "cancelled", reservation: "dispatching",
+    delivery: "failed", error: "line_unknown_suppressed" });
+  // Counterfactual: the worker returns accepted. quota.ts updates only
+  // queued deliveries. Do not erase the resulting conflicting records.
+  await db.query("BEGIN");
+  try {
+    assert.equal((await db.query("SELECT app.b033_push_settle($1,$2) ok", [claim, worker])).rows[0].ok, true);
+    assert.equal((await db.query(`UPDATE public.deliveries SET status='sent',sent_at=now(),error=NULL,counts_toward_quota=true
+      WHERE b033_claim_id=$1 AND channel='line' AND status='queued'`, [claim])).rowCount, 0);
+    await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    const preview = await db.query("SELECT result,code FROM app.line_settle_uncertain($1,$2,now())", [ORG_ID,randomUUID()]);
+    assert.deepEqual(preview.rows, [{ result: "blocked", code: "conflict" }]);
+  } finally { await db.query("ROLLBACK"); }
+  const quiet = await quietGate();
+  assert.equal((await maintenance(settle, randomUUID(), quiet))[0].result, "would_settle", "LINE_DRAIN_CANCELLED");
+  await proveApply(settle, quiet, ["b033_push_reservations"], { lane: "v3Rent" });
+  assert.deepEqual(await evidence(), { ...before, reservation: "expired" });
+  assert.equal((await db.query("SELECT app.b033_push_settle($1,$2) ok", [claim, worker])).rows[0].ok, false);
+  assert.equal((await census(quiet)).lanes.v3Rent.gate_pending, 0);
+});
+
+async function preparedHandoff() {
+  const target = await link();
+  await v3Org();
+  await confirmedPayment();
+  const [d] = await handoffRows("payment_confirmed");
+  const ctx = (await db.query("SELECT app.b120_context($1,$2,true) ctx", [ORG_ID, d.recipient_id])).rows[0].ctx;
+  const request = { orgId: ORG_ID, claimId: ctx.claimId, notificationId: ctx.notificationId, channelId: channel,
+    persona: "tenant" as const, ...target, messages: [{ type: "text" as const, text: "Fixture" }] };
+  const authorize = async (c: Client) => {
+    await c.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    return (await c.query("SELECT app.b120_line_authorized($1,$2,$3,true) ok",
+      [ORG_ID, d.recipient_id, d.claim_id])).rows[0].ok ? "ok" as const : "off" as const;
+  };
+  return { d, request, authorize };
+}
+
+for (const owner of ["suppressed", "withheld"] as const) for (const missed of [false, true]) {
+  test(`PLT-55 in-flight acceptance after ${owner}, ${missed ? "operator repair" : "old Worker mark"}`, async () => {
+    const { d, request, authorize } = await preparedHandoff();
+    const capture = createCapturedLineTransport({ mode: "accepted" });
+    let inFlight;
+    const result = await dispatchLinePush(request, { push: async req => {
+      if (owner === "suppressed") {
+        await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_result)
+          VALUES($1,'tenant',$2,$3,false)`, [ORG_ID, rent.contact, rent.user]);
+        await db.query("SELECT * FROM app.f14_suppress_handoff_queue($1,true,$2::jsonb)",
+          [ORG_ID, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
+      } else {
+        await db.query("SELECT app.b120_withhold($1,$2,true)", [ORG_ID, d.recipient_id]);
+      }
+      [inFlight] = await durableAttempt();
+      return capture.push(req);
+    } }, v3Env, { authorize, fallbackGateway: "b120" });
+    assert.deepEqual(inFlight, { owner, reservation: "dispatching", delivery: "queued", has_unknown: false, cleared: false });
+    assert.equal(result.status, "accepted");
+    assert.equal((await durableAttempt())[0].owner, owner);
+    if (owner === "suppressed") await db.query("UPDATE app.b120_handoff_preferences SET handoff_result=true WHERE org_id=$1", [ORG_ID]);
+    assert.equal(await svc(null, authorize), "off");
+    if (missed) {
+      const quiet = await quietGate();
+      assert.equal((await maintenance(settle, randomUUID(), quiet))[0].result, "would_settle", "LINE_DRAIN_MISSED_SUCCESS");
+      await proveApply(settle, quiet, ["b120_handoff_deliveries"], { corrected: owner });
+      assert.equal((await census(quiet)).lanes.handoff.gate_pending, 0);
+      await flag("line_push");
+      await allowContacts([rent.contact]);
+    } else {
+      // Old general and LINE-only queries, without a new org pin or rollout acknowledgment.
+      await svc(null, async c => {
+        await c.query("SELECT set_config('app.active_org_id',$1,true)", [ORG2_ID]);
+        await c.query("SELECT app.b120_sent($1,$2)", [ORG_ID, d.claim_id]);
+      });
+      assert.equal((await durableAttempt())[0].owner, owner);
+      await svc(null, async c => {
+        assert.equal((await c.query("SELECT app.b120_authorized($1,$2,$3) ok", [ORG_ID,d.recipient_id,true])).rows[0].ok, true);
+        assert.equal((await c.query(`SELECT app.b120_authorized($1,$2,$3) AND NOT EXISTS (
+          SELECT FROM unnest($4::text[]) AS required(key) WHERE NOT EXISTS (
+            SELECT FROM public.organizations o JOIN public.platform_settings f ON f.key=required.key
+            WHERE o.id=$1 AND o.feature_flags->required.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
+              AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))) ok`,
+        [ORG_ID,d.recipient_id,true,["line_rent_push"]])).rows[0].ok, true);
+        await c.query("SELECT app.b120_sent($1,$2)", [ORG_ID, d.claim_id]);
+      });
+    }
+    const [marked] = await handoffRows("payment_confirmed");
+    assert.deepEqual([marked.status, marked.reason], ["sent", null], "LINE_DRAIN_CORRECT_SUCCESS");
+    await runLinePushes({ env: v3Env, transport: capture, origin, resolver: async () => request });
+    assert.equal(capture.calls.length, 1);
+    assert.equal((await db.query("SELECT attempt_count FROM app.b033_push_reservations WHERE claim_id=$1", [d.claim_id])).rows[0].attempt_count, 1);
+  });
+}
+
+for (const mode of ["failed", "timeout"] as const) test(`PLT-55 H1 direct late Email after ${mode} without fallback pointers`, async () => {
+  const d = await capturedHandoff(mode, true);
+  if (mode === "timeout") await expireCapturedHandoff();
+  await db.query("UPDATE contacts SET email='later@example.invalid' WHERE id=$1", [rent.contact]);
+  const email = (await db.query("SELECT app.b120_email($1,$2,true,'line_unavailable') id", [ORG_ID, d.recipient_id])).rows[0].id;
+  assert.ok(email);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_push_fallbacks WHERE claim_id=$1", [d.claim_id])).rows[0].n, 0);
+  const quiet = await quietGate(), run = randomUUID();
+  const [plan] = await maintenance(settle, run, quiet);
+  assert.equal(plan.result, "would_settle", "LINE_DRAIN_LATE_EMAIL");
+  await db.query("UPDATE app.b120_handoff_deliveries SET reason='line_failed' WHERE claim_id=$1", [d.claim_id]);
+  assert.equal((await maintenance(settle, run, quiet, plan))[0].code, "conflict");
+  await db.query("UPDATE app.b120_handoff_deliveries SET reason='line_unavailable' WHERE claim_id=$1", [d.claim_id]);
+  await db.query("UPDATE app.b120_handoff_deliveries SET email_attempt_id=NULL WHERE claim_id=$1", [d.claim_id]);
+  assert.equal((await maintenance(settle, run, quiet, plan))[0].code, "conflict");
+  await db.query("UPDATE app.b120_handoff_deliveries SET email_attempt_id=$2 WHERE claim_id=$1", [d.claim_id, email]);
+  await proveApply(settle, quiet, ["deliveries"]);
+  const report = await census(quiet);
+  assert.equal(report.lanes.handoff.gate_pending, 0);
+  assert.equal(report.queued_fallback_email, 1);
+  assert.equal((await handoffRows("payment_confirmed"))[0].email_attempt_id, email);
+});
+
+test("PLT-55 H3 dispatcher owns lock 33 while a second session tries a real apply", async () => {
+  const { request, authorize } = await preparedHandoff();
+  const capture = createCapturedLineTransport({ mode: "accepted" }), run = randomUUID();
+  let workerPid, applyPid, preview, boundary;
+  let refusal: unknown;
+  // The dispatcher invokes authorize inside its decision transaction after
+  // acquiring lock 33. Hold that transaction open until the other backend returns.
+  const result = await dispatchLinePush(request, capture, v3Env, { fallbackGateway: "b120", authorize: async c => {
+    workerPid = (await c.query("SELECT pg_backend_pid() pid")).rows[0].pid;
+    const quiet = boundary = await quietGate();
+    const [plan] = await maintenance(drain, run, quiet);
+    preview = plan.result;
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL ROLE service_role");
+      await verifyRun(db, run);
+      applyPid = (await db.query("SELECT pg_backend_pid() pid,set_config('app.active_org_id',$1,true)", [ORG_ID])).rows[0].pid;
+      await db.query("SELECT * FROM app.line_drain_handoff($1,$2,$3,$4,false,$5)",
+        [ORG_ID,run,quiet,[plan.item_ref],plan.plan_digest]);
+    } catch (error) { refusal = error; }
+    finally { await db.query("ROLLBACK"); }
+    const allowed = await authorize(c);
+    return (await c.query("SELECT app.b033_push_enabled($1) ok", [ORG_ID])).rows[0].ok ? allowed : "off";
+  } });
+  assert.ok(workerPid && applyPid && workerPid !== applyPid && boundary);
+  assert.equal(preview, "would_drain");
+  assert.match(String(refusal), /LINE claim busy/);
+  assert.equal((refusal as { code: string }).code, "55P03");
+  assert.equal(result.status, "skipped");
+  assert.equal(capture.calls.length, 0);
+  assert.equal((await db.query("SELECT FROM public.audit_log WHERE request_id=$1", [run])).rowCount, 0);
+  await proveApply(drain, boundary, ["b120_handoff_deliveries", "notifications"]);
+});
+
+test("PLT-55 rollout proof is external even at clear=true and every apply requires the verified run", async () => {
+  const { d } = await preparedHandoff();
+  const quiet = await quietGate(), run = randomUUID();
+  const [plan] = await maintenance(drain, run, quiet);
+  assert.equal(plan.result, "would_drain");
+  assert.equal((await census(quiet)).clear, false);
+  for (const proof of [null, randomUUID(), run]) {
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL ROLE service_role");
+      await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+      if (proof) await verifyRun(db, proof);
+      if (proof === run) await db.query("SET LOCAL statement_timeout=0");
+      for (const op of [drain, drainRent, settle]) {
+        await db.query("SAVEPOINT rollout");
+        await assert.rejects(db.query(`SELECT * FROM app.${op}($1,$2,$3,$4,false,$5)`,
+          [ORG_ID,run,quiet,[plan.item_ref],plan.plan_digest]), { code: "55000" });
+        await db.query("ROLLBACK TO SAVEPOINT rollout");
+      }
+    } finally { await db.query("ROLLBACK"); }
+  }
+  for (const enabled of [true, "false", false, null]) {
+    await db.query("UPDATE public.platform_settings SET key='fixture-'||gen_random_uuid() WHERE key='owner_payment_reminders'");
+    if (enabled !== null) await db.query("INSERT INTO public.platform_settings(key,value) VALUES('owner_payment_reminders',$1)",
+      [JSON.stringify({ enabled })]);
+    await assert.rejects(maintenance(drain, run, quiet, plan), { code: "55000" });
+  }
+  assert.equal((await db.query("SELECT FROM public.audit_log WHERE request_id=$1", [run])).rowCount, 0);
+  const verified = await quietGate();
+  await proveApply(drain, verified, ["b120_handoff_deliveries", "notifications"]);
+  const report = await census(verified);
+  assert.equal(report.clear, true);
+  assert.equal(report.worker_verification, "external_required");
+  assert.equal(report.old_invocations_ended, null);
+  assert.equal(report.worker_version, null);
+  // After reopening, an obsolete worker's recipient-only predicate still
+  // passes. The new hook refuses and the old mark cannot manufacture success.
+  await flag("line_push");
+  await svc(null, async c => {
+    await c.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    assert.deepEqual((await c.query(`SELECT app.b120_authorized($1,$2,true) prior,
+      app.b120_line_authorized($1,$2,$3,true) current_hook`, [ORG_ID,d.recipient_id,d.claim_id])).rows,
+    [{ prior: true, current_hook: false }]);
+    await c.query("SELECT app.b120_sent($1,$2)", [ORG_ID,d.claim_id]);
+  });
+  assert.equal((await handoffRows("payment_confirmed"))[0].reason, "operator_drain");
+});
+
+test("PLT-55 reserved, running, lineage and expiry_evidence block preview and stale approved apply", async () => {
+  const d = await capturedHandoff("timeout", true);
+  const quiet = await quietGate(), run = randomUUID();
+  const [plan] = await maintenance(settle, run, quiet);
+  assert.equal(plan.result, "would_settle");
+  for (const [code, mutation] of [
+    ["reserved", "UPDATE app.b033_push_reservations SET status='reserved',attempt_count=0,started_at=NULL,has_unknown=false WHERE claim_id=$1"],
+    ["running", "UPDATE public.notifications SET status='running' WHERE id=$1"],
+    ["lineage", "UPDATE public.notifications SET dedupe_key='b120:'||gen_random_uuid() WHERE id=$1"],
+    ["expiry_evidence", `UPDATE app.b033_push_reservations SET status='expired' WHERE claim_id=$1`],
+  ]) {
+    await db.query("BEGIN");
+    try {
+      await db.query(mutation, [code === "running" || code === "lineage" ? d.notification_id : d.claim_id]);
+      if (code === "expiry_evidence") {
+        await db.query("UPDATE app.b120_handoff_deliveries SET status='withheld' WHERE claim_id=$1", [d.claim_id]);
+        await db.query("UPDATE public.deliveries SET status='failed',error='unproven' WHERE b033_claim_id=$1", [d.claim_id]);
+      }
+      const before = await snapshot();
+      await verifyRun(db, run);
+      await db.query("SET LOCAL ROLE service_role");
+      await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+      for (const dry of [true, false]) {
+        // Invalid lineage also orphans the notice and reservation, so the
+        // whole-org gate must reject apply before looking up a target.
+        if (!dry && code === "lineage") {
+          await db.query("SAVEPOINT orphan");
+          await assert.rejects(db.query("SELECT * FROM app.line_settle_uncertain($1,$2,$3,$4,false,$5)",
+            [ORG_ID,run,quiet,[plan.item_ref],plan.plan_digest]), { code: "55000", message: /unattributed/ });
+          await db.query("ROLLBACK TO SAVEPOINT orphan");
+          continue;
+        }
+        const r = (await db.query("SELECT * FROM app.line_settle_uncertain($1,$2,$3,$4,$5,$6)",
+          [ORG_ID,run,quiet,[plan.item_ref],dry,dry ? null : plan.plan_digest])).rows[0];
+        assert.deepEqual([r.result, r.code, r.plan_digest, r.audit_id], ["blocked", code, null, null]);
+      }
+      await db.query("RESET ROLE");
+      assert.deepEqual(await snapshot(), before);
+    } finally { await db.query("ROLLBACK"); }
+  }
+});
+
+test("PLT-55 suppression still fences a retryable unknown after preferences reopen", async () => {
+  const { request, authorize } = await preparedHandoff();
+  const capture = createCapturedLineTransport({ mode: "timeout" });
+  const dispatch = () => dispatchLinePush(request, capture, v3Env, { authorize, fallbackGateway: "b120" });
+  assert.equal((await dispatch()).status, "unknown");
+  await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_result)
+    VALUES($1,'tenant',$2,$3,false)`, [ORG_ID, rent.contact, rent.user]);
+  await db.query("SELECT * FROM app.f14_suppress_handoff_queue($1,true,$2::jsonb)",
+    [ORG_ID, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
+  await db.query("UPDATE app.b120_handoff_preferences SET handoff_result=true WHERE org_id=$1", [ORG_ID]);
+  const [row] = await durableAttempt();
+  assert.deepEqual([row.owner, row.reservation, row.delivery], ["suppressed", "unknown", "queued"]);
+  assert.equal((await dispatch()).status, "skipped");
+  assert.equal(capture.calls.length, 1);
+  assert.deepEqual(await durableAttempt(), [row]);
+});
+
+test("G4 a newly deferred B-028 LINE attempt prevents an otherwise approved drain", async () => {
+  await preparedRent();
+  const quiet = await quietGate(), run = randomUUID();
+  const [plan] = await maintenance(drainRent, run, quiet);
+  assert.equal(plan.result, "would_drain");
+  await db.query("SELECT app.b028_delivery_enqueue($1,'line_notification',gen_random_uuid(),'test','line')", [ORG_ID]);
+  const before = await snapshot();
+  await assert.rejects(maintenance(drainRent, run, quiet, plan), { code: "55000" });
+  assert.deepEqual(await snapshot(), before);
+});
+
+test("PLT-55 inconsistent success cannot override operator decisions or missing LINE evidence", async () => {
+  const d = await capturedHandoff("accepted");
+  const quiet = await quietGate();
+  for (const reason of ["operator_settle", "operator_drain", "repair_handoff_stale"]) {
+    await db.query("UPDATE app.b120_handoff_deliveries SET status='suppressed',reason=$2 WHERE claim_id=$1", [d.claim_id, reason]);
+    if (reason === "repair_handoff_stale") {
+      await db.query("UPDATE public.deliveries SET sent_at=NULL WHERE b033_claim_id=$1", [d.claim_id]);
+    }
+    await svc(null, c => c.query("SELECT app.b120_sent($1,$2)", [ORG_ID, d.claim_id]));
+    assert.equal((await handoffRows("payment_confirmed"))[0].reason, reason);
+    assert.equal((await maintenance(settle, randomUUID(), quiet))[0].code, "conflict");
+  }
 });

@@ -437,6 +437,8 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     try {
       await db.query("UPDATE public.platform_settings SET key='fixture-before-drain' WHERE key='line_push'");
       await db.query(`INSERT INTO public.platform_settings(key,value,updated_at) VALUES('line_push','{"enabled":false}',now()-interval '10 minutes')`);
+      await db.query("UPDATE public.platform_settings SET key='fixture-opr-before-drain' WHERE key='owner_payment_reminders'");
+      await db.query(`INSERT INTO public.platform_settings(key,value,updated_at) VALUES('owner_payment_reminders','{"enabled":false}',now()-interval '10 minutes')`);
       await db.query(`UPDATE app.b120_handoff_deliveries SET attempted_at=now()-interval '20 minutes' WHERE claim_id=$1`,[claim]);
       await db.query(`UPDATE public.notifications SET created_at=now()-interval '21 minutes' WHERE id IN
         (SELECT notification_id FROM app.b120_handoff_deliveries WHERE claim_id=$1)`,[claim]);
@@ -449,6 +451,8 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
         const args=[ORG_ID,randomUUID(),[ref]];
         const plan=(await db.query("SELECT * FROM app.line_settle_uncertain($1,$2,now()-interval '7 minutes',$3)",args)).rows[0];
         assert.equal(plan.result,"would_settle");
+        await db.query("SET LOCAL statement_timeout='30s'");
+        await db.query("SELECT set_config('app.line_drain_verified_run',$1,true)",[args[1]]);
         assert.equal((await db.query("SELECT result FROM app.line_settle_uncertain($1,$2,now()-interval '7 minutes',$3,false,$4)",
           [...args,plan.plan_digest])).rows[0].result,"settled");
       }

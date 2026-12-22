@@ -14,23 +14,40 @@ BEGIN
  END IF;
 END $preflight$;
 
--- 20261124160000: only the pending predicate changes in prosrc.
+-- Preserve the old Worker signature. Reconcile a sweep that raced an
+-- already-authorized push without ever making the claim pending again.
 CREATE OR REPLACE FUNCTION app.b120_sent(p_org uuid,p_claim uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
- UPDATE app.b120_handoff_deliveries d SET status='sent' WHERE d.org_id=p_org AND d.claim_id=p_claim AND d.status='pending'
- AND EXISTS(SELECT 1 FROM app.b033_push_reservations r WHERE r.org_id=p_org AND r.claim_id=p_claim AND r.status='settled');
+ UPDATE app.b120_handoff_deliveries d SET status='sent',reason=NULL
+ WHERE d.org_id=p_org AND d.claim_id=p_claim AND d.status IN ('pending','suppressed','withheld')
+  AND coalesce(nullif(current_setting('app.active_org_id',true),''),p_org::text)=p_org::text
+  AND coalesce(d.reason,'') NOT IN ('operator_drain','operator_settle')
+  AND d.email_attempt_id IS NULL
+  AND NOT EXISTS(SELECT FROM app.b033_push_fallbacks f WHERE f.claim_id=p_claim)
+  AND EXISTS(SELECT FROM app.b033_push_reservations r
+   JOIN public.deliveries x ON x.org_id=r.org_id AND x.b033_claim_id=r.claim_id
+    AND x.notification_id=r.notification_id AND x.line_channel_id=r.line_channel_id
+   JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
+    AND h.contact_id=x.recipient_contact_id
+   WHERE r.org_id=p_org AND r.claim_id=p_claim AND r.notification_id=d.notification_id AND r.status='settled'
+    AND r.owner_token IS NULL AND isfinite(r.completed_at) AND r.fallback_claim_id IS NULL
+    AND x.channel='line' AND x.status IN ('sent','delivered','read')
+    AND x.sent_at IS NOT NULL AND x.counts_toward_quota AND x.error IS NULL);
 END $$;
 
 -- The dispatcher's two LINE hooks use this under advisory lock 33. Do not
 -- narrow b120_authorized itself: b028_delivery_claim and b120_email_start
 -- still need it after a handoff becomes 'email'.
 CREATE FUNCTION app.b120_line_authorized(p_org uuid,p_recipient uuid,p_claim uuid,p_env_v2 boolean)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp SET lock_timeout='2s' AS $$
  SELECT (current_setting('app.active_org_id',true)=p_org::text
    AND EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org
-     AND d.recipient_id=p_recipient AND d.claim_id=p_claim AND d.status='pending')
+     AND d.recipient_id=p_recipient AND d.claim_id=p_claim AND d.status='pending'
+     -- A preference sweep can run without lock 33. Keep the owner pending
+     -- through reserve/start, never through transport.
+     FOR UPDATE NOWAIT)
    AND app.b120_authorized(p_org,p_recipient,p_env_v2)) IS TRUE
 $$;
 REVOKE ALL ON FUNCTION app.b120_line_authorized(uuid,uuid,uuid,boolean), app.b120_sent(uuid,uuid)
@@ -62,7 +79,7 @@ $$;
 CREATE FUNCTION app.line_pending_items(p_org uuid,p_quiet timestamptz)
 RETURNS TABLE(lane text,claim uuid,notice uuid,owner_state text,res_state text,delivery_state text,
  delivery_id uuid,item_ref text,fingerprint text,code text,held boolean,notice_valid boolean,
- reservation_id uuid,uncertain boolean,owner_reason text)
+ reservation_id uuid,uncertain boolean,owner_reason text,traced_email_id uuid)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS $$
  WITH owners AS (
   SELECT CASE WHEN a.id IS NULL THEN 'legacyRent' ELSE 'v3Rent' END lane,
@@ -115,7 +132,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
   SELECT o.*,n.status ns,n.created_at notice_at,r.id reservation_id,r.status rs,r.owner_token token,r.has_unknown uncertain,
    r.attempt_count attempts,r.started_at started,r.completed_at completed,r.notification_deadline deadline,r.retry_until retry,
    x.id xid_line,x.status::text ds,x.error err,x.queued_at queued,
-   f.claim_id IS NOT NULL has_fallback,f.rent_independent independent,f.reason fallback_reason,
+   f.claim_id IS NOT NULL has_fallback,f.rent_independent independent,f.reason fallback_reason,f.created_at fallback_at,
    (o.exclusive_owner AND o.lineage AND
     ((o.notice IS NULL AND o.lane='handoff' AND (NOT o.active OR o.attempted IS NULL)) OR
      (n.id IS NOT NULL AND n.template_key=o.template AND n.dedupe_key=o.dedupe AND n.event_type=o.event_type
@@ -126,7 +143,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    OR (f.claim_id IS NOT NULL AND (f.notification_id IS DISTINCT FROM o.notice
       OR (r.claim_id IS NOT NULL AND f.line_channel_id<>r.line_channel_id)))
    OR (x.id IS NOT NULL AND ((x.notification_id,x.recipient_contact_id) IS DISTINCT FROM (o.notice,o.contact)
-     OR (r.claim_id IS NOT NULL AND x.line_channel_id IS DISTINCT FROM r.line_channel_id)))
+     OR (r.claim_id IS NOT NULL AND x.line_channel_id IS DISTINCT FROM r.line_channel_id)
+     OR (o.lane='v3Rent' AND f.claim_id IS NOT NULL AND x.line_channel_id IS DISTINCT FROM f.line_channel_id)))
    -- Claim keys are globally unique. Detect collisions without reading foreign evidence.
    OR EXISTS(SELECT FROM app.b033_push_reservations z WHERE z.claim_id=o.claim AND z.org_id<>p_org)
    OR EXISTS(SELECT FROM app.b033_push_fallbacks z WHERE z.claim_id=o.claim AND z.org_id<>p_org)
@@ -137,8 +155,13 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    OR EXISTS(SELECT FROM app.b028_delivery_attempts z WHERE z.org_id=p_org AND z.channel='email'
      AND ((z.source_kind='line_notification' AND z.source_id=o.notice AND z.id IS DISTINCT FROM legacy.id)
       OR (z.source_kind='b120_handoff' AND z.source_id=o.recipient AND z.id IS DISTINCT FROM o.email_id))) AS conflicting,
-   (o.lane='handoff' AND o.st='email' AND a.id IS NOT NULL AND f.email_claim_id=a.id
-     AND NOT f.rent_independent AND r.fallback_claim_id=a.id AND f.reason=o.reason) IS TRUE traced_email,
+   -- b120_email may admit the exact attempt later without going through
+   -- b120_push_fallback. Never treat a partial fallback chain as that route.
+   (o.lane='handoff' AND o.st='email' AND a.id IS NOT NULL AND r.status IN ('released','expired') AND
+     ((f.email_claim_id=a.id AND NOT f.rent_independent AND r.fallback_claim_id=a.id AND f.reason=o.reason)
+      OR (o.reason='line_unavailable' AND f.claim_id IS NULL AND r.fallback_claim_id IS NULL))) IS TRUE traced_email,
+   (o.lane='handoff' AND o.st IN ('suppressed','withheld') AND r.status='settled'
+     AND coalesce(o.reason,'') NOT IN ('operator_drain','operator_settle')) IS TRUE correct_sent,
    (legacy.id IS NOT NULL AND (f.claim_id IS NULL OR f.email_claim_id=legacy.id)) IS TRUE legacy_email,
    (o.email_id IS NULL AND r.fallback_claim_id IS NULL AND
      (f.claim_id IS NULL OR (o.lane='v3Rent' AND f.rent_independent AND f.email_claim_id IS NULL))) clean_links,
@@ -172,7 +195,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    WHEN e.rs='reserved' THEN 'reserved'
    WHEN e.rs IN ('expired','released','settled') AND (e.token IS NOT NULL OR e.completed IS NULL
      OR NOT isfinite(e.completed) OR (e.rs='expired' AND NOT e.uncertain) OR (e.rs='released' AND e.uncertain)) THEN 'reservation'
-   WHEN NOT e.active AND e.rs IS DISTINCT FROM 'unknown' AND e.rs IS DISTINCT FROM 'dispatching'
+   WHEN NOT e.active AND NOT e.correct_sent AND e.rs IS DISTINCT FROM 'unknown' AND e.rs IS DISTINCT FROM 'dispatching'
      AND e.ds IS DISTINCT FROM 'queued' THEN
     CASE
      WHEN e.rs='settled' AND (e.st NOT IN ('sent','done') OR NOT e.success_evidence) THEN 'conflict'
@@ -191,17 +214,24 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
        ) IS NOT TRUE THEN 'expiry_evidence'
      ELSE 'terminal' END
    WHEN e.lane NOT IN ('handoff','v3Rent') THEN 'deferred'
-   WHEN e.notice IS NOT NULL AND e.ns<>'queued' THEN 'conflict'
+   WHEN e.notice IS NOT NULL AND e.ns<>'queued'
+     AND NOT (e.ns='cancelled' AND e.lane='v3Rent' AND e.st='suppressed') THEN 'conflict'
    WHEN (e.attempted IS NOT NULL AND (NOT isfinite(e.attempted) OR e.attempted>=p_quiet))
      OR (e.modified IS NOT NULL AND (NOT isfinite(e.modified) OR e.modified>=p_quiet))
      OR (e.notice_at IS NOT NULL AND (NOT isfinite(e.notice_at) OR e.notice_at>=p_quiet)) THEN 'recent'
-   WHEN e.rs IS NULL THEN CASE WHEN e.active AND e.clean_links AND NOT e.has_fallback AND e.ds IS NULL
-       THEN 'idle' ELSE 'conflict' END
+   WHEN e.rs IS NULL THEN CASE
+     WHEN e.active AND e.clean_links AND NOT e.has_fallback AND e.ds IS NULL THEN 'idle'
+     WHEN e.lane='v3Rent' AND e.st='claimed' AND e.ds='skipped' AND e.clean_links
+       AND e.independent AND e.fallback_reason=e.err AND e.failed_evidence
+       AND isfinite(e.queued) AND e.queued<p_quiet AND isfinite(e.fallback_at) AND e.fallback_at<p_quiet
+       THEN 'settle'
+     ELSE 'conflict' END
    WHEN e.attempts<1 OR e.started IS NULL OR NOT isfinite(e.started) OR e.started>=p_quiet
      OR e.queued IS NULL OR NOT isfinite(e.queued) OR e.queued>=p_quiet OR e.completed>=p_quiet
      OR NOT isfinite(e.deadline) OR NOT isfinite(e.retry) OR least(e.deadline,e.retry)>transaction_timestamp()
      THEN 'deadline'
-   WHEN e.rs='settled' THEN CASE WHEN e.active AND e.success_evidence
+   WHEN e.rs='settled' THEN CASE WHEN (e.active OR e.correct_sent) AND e.success_evidence
+     AND coalesce(e.reason,'') NOT IN ('operator_drain','operator_settle')
      AND e.clean_links AND NOT e.has_fallback THEN 'settle' ELSE 'conflict' END
    WHEN (e.rs='dispatching' AND e.token IS NULL) OR (e.rs<>'dispatching' AND e.token IS NOT NULL)
      OR (e.rs='unknown' AND NOT e.uncertain) THEN 'reservation'
@@ -213,7 +243,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
     AND (NOT e.has_fallback OR (e.rs IN ('released','expired') AND e.fallback_reason=e.err)) THEN 'settle'
    ELSE 'conflict'
   END,
-  coalesce(e.rs IN ('reserved','unknown','dispatching'),false),e.valid,e.reservation_id,e.uncertain,e.reason
+  coalesce(e.rs IN ('reserved','unknown','dispatching'),false),e.valid,e.reservation_id,e.uncertain,e.reason,
+  CASE WHEN e.traced_email THEN e.email_id END
  FROM evidence e
 $$;
 
@@ -322,12 +353,14 @@ BEGIN
   SELECT i.claim FROM items i WHERE NOT i.notice_valid AND i.notice IS NULL
  ), gate AS (
   SELECT (s.value->'enabled'='false'::jsonb AND isfinite(s.updated_at) AND s.updated_at<=p_quiet_since
-    AND p_quiet_since<=t-interval '5 minutes') IS TRUE closed FROM public.platform_settings s WHERE s.key='line_push'
+    AND p_quiet_since<=t-interval '5 minutes') IS TRUE closed,s.key FROM public.platform_settings s
+   WHERE s.key IN ('line_push','owner_payment_reminders')
  )
  SELECT jsonb_build_object('version',5,'as_of',t,
+   'worker_verification','external_required','worker_version',NULL,'old_invocations_ended',NULL,
    'brand',jsonb_build_object('effective_v3',v3,'legacy_allowed',legacy,'unreachable_by_brand',unreachable),
-   'gate_closed',EXISTS(SELECT FROM gate WHERE closed),
-   'opr_switch_off',EXISTS(SELECT FROM public.platform_settings WHERE key='owner_payment_reminders' AND value->'enabled'='false'::jsonb),
+   'gate_closed',EXISTS(SELECT FROM gate WHERE key='line_push' AND closed),
+   'opr_switch_off',EXISTS(SELECT FROM gate WHERE key='owner_payment_reminders' AND closed),
    'lanes',(SELECT jsonb_object_agg(name,jsonb_build_object('pending_total',pending,'idle',idle,'blocked',pending-idle,
      'held',held,'unreachable_by_brand',excluded,'gate_pending',pending-excluded)) FROM lanes),
    'blockers',coalesce((SELECT jsonb_object_agg(code,n) FROM (SELECT code,count(*) n FROM work
@@ -341,12 +374,11 @@ BEGIN
    'email_only',(SELECT count(*) FROM items WHERE code='email_only'),
    'queued_fallback_email',(SELECT count(*) FROM app.b028_delivery_attempts a WHERE a.org_id=p_org AND a.channel='email'
      AND a.status='queued' AND (a.source_kind='line_notification' OR EXISTS(SELECT FROM app.b033_push_fallbacks f
-       WHERE f.org_id=p_org AND f.email_claim_id=a.id))),
+       WHERE f.org_id=p_org AND f.email_claim_id=a.id) OR EXISTS(SELECT FROM items i WHERE i.traced_email_id=a.id))),
    'opr',jsonb_build_object('reported',(SELECT count(*) FROM work WHERE code='reported'),
       'day3',(SELECT count(*) FROM work WHERE code='day3'),'held',(SELECT count(*) FROM opr WHERE held)),
    'clear',NOT EXISTS(SELECT FROM work WHERE code<>'unreachable_by_brand') AND NOT EXISTS(SELECT FROM orphan)
-     AND EXISTS(SELECT FROM gate WHERE closed)
-     AND EXISTS(SELECT FROM public.platform_settings WHERE key='owner_payment_reminders' AND value->'enabled'='false'::jsonb))
+     AND (SELECT count(*) FROM gate WHERE closed)=2)
  INTO result;
  RETURN result;
 END $$;
@@ -373,7 +405,7 @@ RETURNS TABLE(item_kind text,item_ref text,result text,code text,plan_digest tex
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS $$
 DECLARE
  settling boolean:=p_op='settle'; target record; w record; gate record; parents record;
- new_state text; receipt bigint; new_reason text; changed text[]; approved text;
+ new_state text; receipt bigint; new_reason text; changed text[]; approved text; report jsonb;
 BEGIN
  PERFORM app.line_pending_scope(p_org,p_quiet);
  IF p_run IS NULL OR p_dry IS NULL OR (p_dry AND p_digest IS NOT NULL)
@@ -393,6 +425,21 @@ BEGIN
     OR gate.updated_at>p_quiet THEN RAISE EXCEPTION 'LINE gate' USING ERRCODE='55000'; END IF;
   PERFORM FROM public.organizations WHERE id=p_org FOR SHARE NOWAIT;
   IF app.org_brand_v3_effective(p_org) IS NOT TRUE THEN RAISE EXCEPTION 'LINE brand' USING ERRCODE='42501'; END IF;
+  -- Operator acknowledgment only. The DB cannot prove deployment or that
+  -- old invocations ended. Refuse an unverified run even with a valid digest.
+  IF current_setting('app.line_drain_verified_run',true) IS DISTINCT FROM p_run::text
+    OR current_setting('statement_timeout')='0' THEN
+   RAISE EXCEPTION 'LINE rollout confirmation or timeout missing' USING ERRCODE='55000';
+  END IF;
+  PERFORM FROM public.platform_settings WHERE key='owner_payment_reminders' FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'LINE OPR gate missing' USING ERRCODE='55000'; END IF;
+  report:=app.line_pending_readout(p_org,p_quiet);
+  IF report->'gate_closed' IS DISTINCT FROM 'true'::jsonb OR report->'opr_switch_off' IS DISTINCT FROM 'true'::jsonb
+    OR report->'unattributed' IS DISTINCT FROM '0'::jsonb
+    OR EXISTS(SELECT FROM unnest(ARRAY['legacyRent','repair','dispatch','ownerPaymentReminder','b028Line']) l(name)
+      WHERE report->'lanes'->l.name->'gate_pending' IS DISTINCT FROM '0'::jsonb) THEN
+   RAISE EXCEPTION 'LINE gate, deferred lane or unattributed evidence' USING ERRCODE='55000';
+  END IF;
 
   SELECT i.* INTO target FROM app.line_pending_items(p_org,p_quiet) i
    WHERE i.item_ref=p_refs[1] AND (i.lane=p_op OR (settling AND i.lane IN ('v3Rent','handoff')));
@@ -434,7 +481,8 @@ BEGIN
   WITH candidates AS (
    SELECT i.* FROM app.line_pending_items(p_org,p_quiet) i
     WHERE (i.lane=p_op OR (settling AND i.lane IN ('v3Rent','handoff')))
-     AND (p_refs IS NOT NULL OR (i.code NOT IN ('terminal','email_only') AND (NOT settling OR i.res_state IS NOT NULL)))
+     AND (p_refs IS NOT NULL OR (i.code NOT IN ('terminal','email_only')
+       AND (NOT settling OR i.code='settle' OR i.res_state IS NOT NULL)))
   ), selection AS (
    SELECT i.*,coalesce(i.item_ref,r.ref) selected FROM candidates i FULL JOIN unnest(p_refs) r(ref) ON r.ref=i.item_ref
     WHERE p_refs IS NULL OR r.ref IS NOT NULL
@@ -471,10 +519,12 @@ BEGIN
     END IF;
     new_state:=CASE WHEN w.res_state='settled' THEN 'sent' ELSE 'suppressed' END;
     new_reason:=CASE WHEN new_state='sent' THEN NULL WHEN settling THEN 'operator_settle' ELSE 'operator_drain' END;
-    IF w.owner_state IN ('claimed','pending') THEN
+    IF w.owner_state IN ('claimed','pending') OR (w.lane='handoff' AND new_state='sent') THEN
      IF w.lane='handoff' THEN
       UPDATE app.b120_handoff_deliveries d SET status=new_state,reason=new_reason,attempted_at=clock_timestamp()
-       WHERE d.org_id=p_org AND d.claim_id=w.claim AND d.status='pending' AND d.notification_id IS NOT DISTINCT FROM w.notice;
+       WHERE d.org_id=p_org AND d.claim_id=w.claim AND d.status=w.owner_state AND d.notification_id IS NOT DISTINCT FROM w.notice
+        AND (d.status='pending' OR (new_state='sent' AND d.status IN ('suppressed','withheld')
+          AND coalesce(d.reason,'') NOT IN ('operator_drain','operator_settle')));
       changed:=ARRAY['status','attempted_at'];
      ELSE
       UPDATE app.b037_rent_push_claims c SET state=new_state,reason=new_reason,updated_at=clock_timestamp()
