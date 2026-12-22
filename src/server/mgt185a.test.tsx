@@ -72,7 +72,7 @@ test("MGT-185a AC7 both previews name every lease, including those outside this 
     // Spec-Change: MGT-185, the title also fits a renewal or a room change, and a new line points to the earlier lease.
     assert.match(html, /27 份租約的押金或租金可能先前已收取，請先核對。<\/strong><\/p><p>如果租客先前已在此居住，請查看較早的租約，確認押金是否已收。<\/p><p>請確認本期租金/);
     assert.match(html, /請確認本期租金是否已在租多啦以外收取。已收取的，產生帳單後請記錄收到的錢。/);
-    assert.equal(html.match(/押金尚未確認，未列入。/g)?.length, 25);
+    assert.equal(html.match(/押金尚未確認，未列入。收到押金後，請到租約的「押金」記錄。/g)?.length, 25);
     for (const h of held) {
       assert.ok(html.includes(h.place + " 林：2026-01-01 起租。"));
       assert.ok(html.includes("/m/leases/" + h.leaseId + "?tab=deposit"));
