@@ -184,6 +184,17 @@ test("Cloudflare sends only the checked mailbox even if the caller reuses the me
   assert.deepEqual(calls, [listed]);
 });
 
+test("staging mail says in its subject that it is a test, and production mail is unchanged", async () => {
+  for (const [environment, subject] of [["staging", "[測試] Test"], ["staging-real", "[測試] Test"], ["production", "Test"]]) {
+    process.env.CONDOLA_ENV = environment;
+    const sent: string[] = [];
+    setBinding({ async send({ subject }) { sent.push(subject); return { messageId: "id" }; } });
+    assert.equal((await sendMail(message, "password_reset")).ok, true);
+    assert.deepEqual(sent, [subject], environment);
+  }
+  assert.equal(message.subject, "Test");
+});
+
 test("reminders are suppressed without retry even for a listed recipient", async () => {
   const events: string[] = [];
   setBinding({ async send({ to }) { events.push(to); return { messageId: "capture" }; } });
