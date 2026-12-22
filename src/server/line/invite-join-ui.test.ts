@@ -34,7 +34,12 @@ test("PLT-59 flag OFF invitation panel retains PR 3 bytes", () => {
  for (const [locale, hash] of [
   ["zh-TW", "6c97b1d8a0a68f4b4f4fd5d540a5cf15bc57a6fe5bc41cc9fc17091d4fe5587b"],
   ["en", "424451d8024aa8d27f0cef9c066bc979d91cf2fa4179b75aa97190b18ef575c0"],
- ] as const) assert.equal(createHash("sha256").update(lineEntryPanel(base, locale)).digest("hex"), hash);
+ ] as const) {
+  // Spec-Change: PLT-34, the status line also carries the text for a person who has to wait. Nothing else changes.
+  const panel = lineEntryPanel(base, locale), wait = ` data-wait="${locale === "en" ? "Too many attempts. Try again in 15 minutes." : "嘗試次數過多，請 15 分鐘後再試"}"`;
+  assert.equal(panel.split(wait).length, 2);
+  assert.equal(createHash("sha256").update(panel.replace(wait, "")).digest("hex"), hash);
+ }
 });
 test("PLT-59 AC7: verified OAuth joins without absent inputs, still requires explicit consent", async () => {
  const calls: { path: string; body: Record<string, unknown> }[] = [], next: string[] = [];
@@ -130,8 +135,9 @@ test("PLT-59 AC8 legacy invitation shows G3 via textContent, otherwise generic",
   [{ error: "contact_company", company: "<b>公司" }, "請聯絡<b>公司。"],
   [{ error: "contact_company" }, "請重新登入或開啟邀請。"],
   [{ error: "account_mismatch", company: "<b>" }, "請重新登入或開啟邀請。"],
+  [{ error: "rate_limited" }, "嘗試次數過多，請 15 分鐘後再試"],
  ] as const) {
-  const status = { hidden: true, textContent: "", dataset: lineTenantCopy("zh-TW") };
+  const status = { hidden: true, textContent: "", dataset: { ...lineTenantCopy("zh-TW"), wait: "嘗試次數過多，請 15 分鐘後再試" } };
   const form = { elements: { consent: { checked: true } }, onsubmit: undefined as undefined | ((event: { preventDefault(): void }) => Promise<void>) };
   const nodes: Record<string, unknown> = {
    "line-bootstrap": { textContent: JSON.stringify({ persona: "tenant", purpose: "invite", verified: true, flow: "opaque", csrf: "proof" }) },

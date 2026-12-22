@@ -1,4 +1,5 @@
 // Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
+import { secondStepKey } from "./second-step-limit";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -192,6 +193,13 @@ for(const source of ['own','org'] as const)test(`PLT-59 PR2 ${source} 2FA requir
  const f=await start();assert.match(await page(f.flow),/name="secondFactor"/);
  await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}),401);await unbound(f.id);
  if(source==='org') {await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}),401);await db.query("UPDATE user_mfa SET enabled=true WHERE user_id=$1",[USERS.tenant]);}
+ // PLT-34: while the person waits, a right code is not read and the emailed code is not used up.
+ const key=secondStepKey(USERS.tenant,"2fa");
+ await db.query("INSERT INTO app.b033_line_limits(key_hash,attempts,reset_at) VALUES($1,5,now()+interval '15 minutes') ON CONFLICT(key_hash) DO UPDATE SET attempts=5,reset_at=EXCLUDED.reset_at",[key]);
+ const used=(await row(f.flow)).wrong_attempts;
+ assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}),429),{error:"rate_limited"});
+ assert.equal((await row(f.flow)).wrong_attempts,used);await unbound(f.id);
+ await db.query("UPDATE app.b033_line_limits SET reset_at=now() WHERE key_hash=$1",[key]);
  await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}));
 });
 test("PLT-59 PR2 consent unticked and cross-org hints refuse without consumption",async()=>{

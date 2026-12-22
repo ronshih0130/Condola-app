@@ -82,6 +82,7 @@ export const ERRORS: Record<string, string> = {
   "errors.mismatch": "i_pw_mismatch",
   "errors.weakPassword": "i_pw_weak",
   "errors.authInvalid": "i_auth_invalid",
+  "errors.secondStepWait": "i_portal_invite_locked",
   "errors.mfaRequired": "i_mfa_required_err",
   "errors.confirm": "i_confirm_needed",
   "errors.planLimit": "i_plan_limit",
