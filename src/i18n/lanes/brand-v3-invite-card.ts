@@ -7,6 +7,8 @@ import type { Locale } from "../index";
 // MGT-160-AC7, AC9): 「租客邀請・{名字}」, 身分 主要租客／共同承租人, and the pending-elsewhere line with 「前往該邀請」.
 const copy = {
   "zh-TW": {
+    correctionWarning: "儲存後，原本的邀請會失效，需要重新邀請。",
+    correctionSaved: "已儲存，原本的邀請已失效。",
     ownerTitle: "邀請", tenantTitle: "租客邀請・{name}", sentAt: "邀請時間", sentTo: "寄到",
     identity: "身分", primary: "主要租客", coTenant: "共同承租人", roleOwner: "屋主", roleTenant: "租客",
     elsewhere: "{name}已有一份待接受的邀請（{role}{sep}{place}）。該邀請接受或失效後，即可在此邀請。", sep: "・", elsewhereLink: "前往該邀請",
@@ -18,6 +20,8 @@ const copy = {
     notJoined: "{name}尚未加入租多啦。", ownerCrumb: "物件與租客 › 屋主 › {name}", close: "關閉",
   },
   en: {
+    correctionWarning: "Saving will invalidate the original invitation. You’ll need to invite the owner again.",
+    correctionSaved: "Saved. The original invitation is no longer valid.",
     ownerTitle: "Invitation", tenantTitle: "Tenant invitation · {name}", sentAt: "Invited", sentTo: "Sent to",
     identity: "Role", primary: "Primary tenant", coTenant: "Co-tenant", roleOwner: "Owner", roleTenant: "Tenant",
     elsewhere: "{name} already has a pending invitation ({role}{sep}{place}). You can invite here once that invitation is accepted or expires.", sep: " · ", elsewhereLink: "Go to that invitation",

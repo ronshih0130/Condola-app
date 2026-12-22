@@ -170,8 +170,9 @@ export async function noteTokenInviteAttempt(token: string) {
 // reserve these namespaces. UUID casting makes casing irrelevant.
 export const INVITE_TOKEN_LOCK_NS = 50051;
 export const INVITE_CONTACT_LOCK_NS = 50052;
+const contactLockKey = "$1::integer, hashtext('portal-invite:' || $2::uuid::text)";
 export async function lockPortalContact(client: Client, contactId: string) {
-  await client.query(`SELECT pg_advisory_xact_lock($1::integer, hashtext('portal-invite:' || $2::uuid::text))`,
+  await client.query(`SELECT pg_advisory_xact_lock(${contactLockKey})`,
     [INVITE_CONTACT_LOCK_NS, contactId]);
 }
 
@@ -322,6 +323,77 @@ export async function deletePortalInviteSecret(client: Client, invitationId: str
   );
 }
 
+const OWNER_CORRECTION = "owner_contact_corrected";
+
+// One revocation path for rotation and MGT-160-AC10. A correction may only
+// withdraw the exact locked owner invitation. The DB trigger drops its secret.
+function revokePendingOn(client: Client, orgId: string, contactId: string, ownerInviteId: string | null) {
+  return client.query(
+    `UPDATE invitations SET status = 'revoked'
+      WHERE org_id = $1 AND contact_id = $2 AND status = 'pending'
+        AND ${ownerInviteId === null ? "kind IN ('owner', 'tenant')" : "kind = 'owner' AND id = $3"}`,
+    ownerInviteId === null ? [orgId, contactId] : [orgId, contactId, ownerInviteId],
+  );
+}
+
+/** Same prefix as issuePortalInvite, acceptPortalInvite and acceptLineLink.
+ * The advisory key also covers the no-row case. Never take it after locking
+ * the contact with a blocking wait. LINE locks its flow between the invitation and the contact. */
+export async function lockOwnerInviteOn(client: Client, orgId: string, contactId: string, mode: "wait" | "nowait" = "wait") {
+  if (mode === "nowait") {
+    // B-015 already holds the contact row. On contention abort the entire
+    // directory edit as busy, never wait in reverse order behind a join.
+    const { locked } = await one<{ locked: boolean }>(client,
+      `SELECT pg_try_advisory_xact_lock(${contactLockKey}) AS locked`,
+      [INVITE_CONTACT_LOCK_NS, contactId]);
+    if (!locked) throw Object.assign(new Error("Owner invitation busy"), { code: "55P03" });
+  } else await lockPortalContact(client, contactId);
+  return maybe<{ id: string }>(client,
+    `SELECT id::text FROM invitations
+      WHERE org_id = $1 AND contact_id = $2 AND kind = 'owner'
+        AND status = 'pending' AND expires_at > clock_timestamp() FOR UPDATE${mode === "nowait" ? " NOWAIT" : ""}`,
+    [orgId, contactId]);
+}
+
+/** Caller holds the invitation and owner locks. A provisioned login may
+ * still be unused. Use the same joined predicate as signing, including LINE. */
+export async function withdrawOwnerInviteOn(client: Client, orgId: string, contactId: string, inviteId: string, role: "authenticated" | "service_role",
+  canVoidSigning = false) {
+  const withdraw = async () => {
+    if ((await one<{ joined: boolean }>(client,
+      "SELECT app.mgt172_contact_joined($1,$2) AS joined", [orgId, contactId])).joined) return false;
+    const prior = await maybe<{ reason: string | null }>(client, "SELECT current_setting('app.change_reason', true) AS reason");
+    await client.query("SELECT set_config('app.change_reason',$1,true)", [OWNER_CORRECTION]);
+    const revoked = await revokePendingOn(client, orgId, contactId, inviteId);
+    if (revoked.rowCount !== 1) throw new FlowError("errors.portalRenew");
+    await client.query("SELECT set_config('app.change_reason',$1,true)", [prior?.reason ?? ""]);
+    return true;
+  };
+  try {
+    return await (role === "service_role" ? withdraw() : withServiceRole(client, withdraw, "authenticated"));
+  } catch (error) {
+    // The invitation guard (20261124170000) keeps a link that an open signing still needs.
+    // Only an admin can void a signing (MGT-158-AC3), so the next step differs by reader.
+    if ((error as { code?: string } | null)?.code === "23514" && error instanceof Error &&
+      error.message === "Signing invitation cannot rotate while signing is open") throw new FlowError(canVoidSigning ? "errors.ownerSigningOpen" : "errors.ownerSigningOpenAskAdmin");
+    throw error;
+  }
+}
+
+/** Only after the caller has read the active owner under RLS. Managers do
+ * not read the ledger. Project just the state of this owner's latest invite. */
+export async function ownerInviteStatusOn(client: Client, orgId: string, contactId: string) {
+  return withServiceRole(client, () => one<{ joined: boolean; withdrawn: boolean }>(client,
+    `SELECT app.mgt172_contact_joined($1,$2) AS joined,
+            EXISTS (SELECT 1 FROM (
+              SELECT id,status FROM invitations WHERE org_id=$1 AND contact_id=$2 AND kind='owner'
+                ORDER BY created_at DESC,id DESC LIMIT 1
+            ) latest JOIN audit_log a ON a.org_id=$1 AND a.table_name='invitations' AND a.row_id=latest.id::text
+              WHERE latest.status='revoked' AND a.action='update' AND a.reason=$3
+                AND a.old_row->>'status'='pending' AND a.new_row->>'status'='revoked') AS withdrawn`,
+    [orgId, contactId, OWNER_CORRECTION]), "authenticated");
+}
+
 type PendingInviteScope = { kind: string; lease_id: string | null; target_room_id?: string | null; target_unit_id?: string | null };
 
 /** MGT-160-AC9 / MGT-172 AC5: a live pending invite belongs to one role and scope.
@@ -462,17 +534,7 @@ export async function issuePortalInvite(
             };
           }
         }
-        await withServiceRole(
-          client,
-          () =>
-            client.query(
-              `UPDATE invitations
-                  SET status = 'revoked'
-                WHERE org_id = $1 AND contact_id = $2 AND status = 'pending' AND kind IN ('owner', 'tenant')`,
-              [session.orgId, contact.id],
-            ),
-          "authenticated",
-        );
+        await withServiceRole(client, () => revokePendingOn(client, session.orgId, contact.id, null), "authenticated");
         const token = newInviteToken();
         const row = await one<{ id: string }>(
           client,

@@ -12,6 +12,7 @@ import { buildStoredConsent } from "../consent";
 import { query, withClient } from "../db";
 import { ORG_ID, USERS } from "../ids";
 import * as mail from "../mail";
+import { updateOwner } from "../portfolio";
 import type { MailMessage } from "../mail";
 import { insertTestAuthSession } from "../test-auth-session";
 import type { Session } from "../types";
@@ -536,6 +537,22 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   // A second attempt reuses both invitations (and is then refused because the signing is open).
   await assert.rejects(sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true }));
   assert.equal((await query("SELECT 1 FROM invitations WHERE contact_id = ANY($1::uuid[])", [[co, owner]])).rowCount, 2, "reused, not rotated");
+  // MGT-160-AC10: this open signing still needs the owner's link, so a corrected address is refused with its own message.
+  const saved = (await query<{ name: string; email: string }>("SELECT display_name AS name, email::text FROM contacts WHERE id=$1", [owner])).rows[0];
+  const correction = { ...saved, email: `p1.${randomUUID()}@example.com`, phone: "", propertyIds: [property] };
+  const ownerNow = async () => (await query<{ status: string; email: string; name: string }>(
+    "SELECT i.status::text, c.email::text, c.display_name AS name FROM invitations i JOIN contacts c ON c.id=i.contact_id WHERE i.contact_id=$1", [owner])).rows;
+  const manager: Session = { ...session, userId: USERS.manager, role: "manager", sessionId: await withClient((c) => insertTestAuthSession(c, USERS.manager)) };
+  await assert.rejects(updateOwner(session, owner, correction), { key: "errors.ownerSigningOpen" });
+  await assert.rejects(updateOwner(manager, owner, correction), { key: "errors.ownerSigningOpenAskAdmin" });
+  assert.deepEqual(await ownerNow(), [{ status: "pending", email: saved.email, name: saved.name }]);
+  await updateOwner(session, owner, { ...correction, email: saved.email, name: "Renamed" });
+  assert.deepEqual(await ownerNow(), [{ status: "pending", email: saved.email, name: "Renamed" }], "a name change alone still saves");
+  // Voiding withdraws the link at once. The correction then saves.
+  await flow.step(session, { type: "void", caseId: sent.caseId, versionId: sent.versionId, reason: "Wrong owner address" });
+  assert.equal((await ownerNow())[0].status, "revoked");
+  await updateOwner(session, owner, correction);
+  assert.equal((await ownerNow())[0].email, correction.email);
   assert.equal(realMailCalls, 0);
   } finally {
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);

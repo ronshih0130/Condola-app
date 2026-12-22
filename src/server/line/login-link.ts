@@ -198,9 +198,20 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   }
   return { ...(handoffUrl ? { handoffUrl } : {}), joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
 }
+// MGT-160-AC10. OAuth start and attempt admission already hold the flow.
+// Never wait for the invitation in reverse order. Callback and acceptance
+// still take the invitation lock first and revalidate through inviteOn.
+async function checkOwnerFlowOn(c: Client, f: LineFlow) {
+ if (f.kind !== "invite" || f.persona !== "owner") return;
+ const invite = (await c.query<{status: string}>(
+  "SELECT status FROM invitations WHERE id=$1 AND code_hash=$2 AND org_id=$3 AND contact_id=$4 AND kind='owner'",
+  [f.invitation_id, f.invitation_hash, f.org_id, f.contact_id])).rows[0];
+ if (!invite || invite.status === "revoked") rejectLine(404, "not_found");
+}
 export async function admitFlow(handle: string, proof: BrowserProof) {
  return lineTransaction(async c => {
   const f = await flowOn(c, handle, proof, true);
+  await checkOwnerFlowOn(c, f);
   if (f.attempts >= 5) rejectLine(429, "rate_limited");
   // Read the pinned invite without taking its row lock after the flow lock.
   // Eligibility must hold before the durable attempt counters or accept work.
@@ -543,9 +554,19 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
 /** PLT-59 AC0: no branch or account/2FA reads before verified_hash exists on THIS flow. */
 export async function inviteJoinViewOn(c: Client, handle: string, proof: BrowserProof): Promise<JoinView> {
  const peek = await flowOn(c, handle, proof, false, true);
- if (peek.kind !== "invite" || peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id)) return {};
+ // MGT-160-AC10: a withdrawn owner flow gets the same context-free
+ // dead panel in both LIFF entries. Live owners keep the existing B-033 UI.
+ if (peek.kind !== "invite") return {};
+ if (peek.persona !== "owner" && (peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id))) return {};
  if (!peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
- try { await inviteOn(c, peek.invitation_id, peek.invitation_hash); }
+ try {
+  const invite = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
+  if (peek.persona === "owner") {
+   if (invite.org_id !== peek.org_id || invite.contact_id !== peek.contact_id || invite.kind !== "owner")
+    return { lineJoin: true, joinDead: true };
+   return {};
+  }
+ }
  catch (error) {
   if (error instanceof LineError && ["not_found", "already_consumed", "invite_expired"].includes(error.code))
    return { lineJoin: true, joinDead: true };
@@ -599,6 +620,7 @@ export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string 
 export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
  return lineTransaction(async c => {
   const f = await flowOn(c, handle, proof, true);
+  await checkOwnerFlowOn(c, f);
   if (f.oauth_started_at || f.verified_hash) rejectLine(409, "already_consumed");
   const channel = await channelOn(c, f.org_id, f.persona);
   const state = randomProof(), nonce = randomProof(), verifier = randomProof();
