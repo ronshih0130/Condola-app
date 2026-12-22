@@ -28,7 +28,8 @@ export type Mgt180Lease = {
   id: string; status: string; esign: string; currency: string; rentMinor: string; depositMinor: string; rentFrequency: string;
   dueDay: number | null; startDate: string | null; endDate: string | null; terminatedOn: string | null; movedOutOn: string | null;
   cancel?: CancelOffer; cancellation?: Cancellation;
-  editor?: { open: boolean; version: string; preparedTerms: string };
+  priorSignature?: boolean;
+  editor?: { open: boolean; version: string; preparedTerms: string; offer?: { signing: string; invited: boolean } };
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown;
   propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;
   roomId: string | null; roomLabel: string | null; unitCount: number;
@@ -110,7 +111,14 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
           const facts = await leaseTermsFactsOn(client, admitted.orgId, lease.id);
           const offer = await cancelOfferOn(client, admitted.orgId, lease.id, facts);
           if (offer) lease.cancel = offer;
-          if (money && !facts.locked && leaseTermsEditable(lease)) lease.editor = { open: facts.open, preparedTerms: facts.preparedTerms, version: `${lease.updatedAt}|${facts.signatures}` };
+          const eligible = money && !facts.locked && leaseTermsEditable(lease);
+          if (eligible && facts.signedOutsideOpen) {
+            lease.priorSignature = lease.firstPeriodBasis !== null;
+          } else if (eligible) {
+            const admin = role === "admin" && await customAuthorityAllowsOn(client, admitted, null);
+            lease.editor = { open: facts.open, preparedTerms: facts.preparedTerms, version: `${lease.updatedAt}|${facts.signatures}`,
+              ...(admin && facts.offer ? { offer: facts.offer } : {}) };
+          }
         }
         const contact = role !== "accountant" && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
         const tenants = (await client.query<Mgt180Tenant>(MGT180_TENANTS_SQL, [admitted.orgId, leaseId, contact])).rows

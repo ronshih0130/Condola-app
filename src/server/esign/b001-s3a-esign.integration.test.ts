@@ -560,8 +560,7 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true });
   assert.equal((await live()).length, 2);
   await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: corrected.at }), { key: "errors.leaseSigningOpen" });
-  // The first bill's calculation is set from these amounts. Once someone has signed them, voiding does not reopen
-  // them (B-008), and the refusal says the terms are locked. A deleted signing record counts the same way.
+  // MGT-188-AC6. A void allows recapture. A disposal tombstone still locks the source.
   await flow.step(session, { type: "void", ...(await latest()), reason: "Wrong rent again" });
   await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('billing_previews',true) WHERE id=$1", [ORG_ID]);
   await query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'", [ORG_ID]);

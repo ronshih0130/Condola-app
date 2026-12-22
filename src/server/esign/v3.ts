@@ -5,7 +5,7 @@
  * Only session evidence enters this boundary: no actor, org, role, clock or identity result comes from a payload.
  * B001-S3a-mail: approved copy + live-only env kill switch gate the synchronous production mail adapter.
  */
-import { joinedContactSql, readCreateSigningOn, persistCreateSigningOn, queueJoinedSigningNoticeOn } from "./create-signing-state";
+import { joinedContactSql, signingJoinedSql, readCreateSigningOn, persistCreateSigningOn, queueJoinedSigningNoticeOn } from "./create-signing-state";
 import { ownerPrivacy } from "../auth";
 import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
@@ -22,7 +22,7 @@ import type { MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { preserveSigningFailure } from "./failure-v3";
 import { requireSelfManagingSigner } from "./self-signer3";
-import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn } from "./lease-terms";
+import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn, TERMS_CORRECTED } from "./lease-terms";
 import { signingDeadline3 } from "./deadline3";
 import { contractVersionDigest } from "./document";
 import { emailCodeV3, matchesEmailCodeV3 } from "./email-v3";
@@ -136,7 +136,7 @@ export class EsignFlowV3 {
   }
   /** Current tenant contacts (MGT-158-AC18) or current owner contacts (S3-R17), as DB facts. */
   private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner", onCreate = false): Promise<Party[]> {
-    const user = onCreate ? `CASE WHEN ${joinedContactSql("c")} THEN c.user_id::text END` : "c.user_id::text";
+    const user = `CASE WHEN ${signingJoinedSql(onCreate)} THEN c.user_id::text END`;
     const sql = role === "tenant"
       ? `SELECT DISTINCT c.id::text AS contact_id, ${user} AS user_id, c.display_name AS name, c.email::text AS email
            FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
@@ -578,7 +578,7 @@ export class EsignFlowV3 {
           companySignerId: v.state.signers.find((s) => s.role === "company")?.id ?? null,
           previousVersionId: v.id,
           // AC3: its file may be reused only while the lease still says the same.
-          leaseTerms: v.state.leaseTerms ?? null,
+          leaseTerms: v.state.voidReason === TERMS_CORRECTED ? null : v.state.leaseTerms ?? null,
           foreign: [...v.state.signers.filter(s => s.documentCheckRequired).map(s => s.contactId ?? s.id),
             ...(v.state.pendingSigners ?? []).filter(p => p.documentCheckRequired).map(p => p.contactId)],
         } : null,
@@ -720,23 +720,25 @@ export class EsignFlowV3 {
   }
 
   /** Select the lease's latest version BEFORE party filtering, never an owner's stale version. */
-  async signerLeaseVersion(session: Session, leaseId: string) {
+  async signerLeaseVersion(session: Session, leaseId: string, link?: string | null) {
     requireEsign(session, this.enabled());
     return this.run(session.userId, async (c) => {
       await requireEsignOrganization(c, session, false, this.enabled());
       await this.liveSession(c, session);
       await this.v3Org(c, session);
       ensure(session.kind === "tenant" || session.kind === "owner");
-      // An accepted invite can still be awaiting first consent. After cancellation
-      // return just enough for the notice. Never broaden the document or command lock.
-      const rows = await c.query<{ case_id: string; id: string; v3: boolean; cancelled_company: string | null }>(
+      // Only an explicitly linked void can take precedence over latest. Return
+      // company-only notices, including for accepted parties awaiting consent.
+      // Never broaden the document or command lock.
+      const rows = await c.query<{ case_id: string; id: string; v3: boolean; cancelled_company: string | null; voided_company: string | null }>(
         `WITH latest AS (
            SELECT v.* FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
             WHERE ec.org_id=$1 AND ec.lease_id=$2
-            ORDER BY v.created_at DESC, v.id DESC LIMIT 1
+            ORDER BY ${link ? "(v.status='voided' AND v.case_id::text || '/' || v.id::text = $5) DESC, " : ""}v.created_at DESC, v.id DESC LIMIT 1
          )
          SELECT v.case_id::text, v.id::text, v.state->>'v3'='true' AS v3,
-                CASE WHEN l.status='cancelled' AND v.status='voided' THEN o.name END AS cancelled_company
+                CASE WHEN l.status='cancelled' AND v.status='voided' THEN o.name END AS cancelled_company,
+                CASE WHEN l.status<>'cancelled' AND v.status='voided' THEN o.name END AS voided_company
            FROM latest v
            JOIN organizations o ON o.id=$1
            JOIN leases l ON l.org_id=o.id AND l.id=$2
@@ -747,7 +749,7 @@ export class EsignFlowV3 {
                 WHERE p->>'role'=$4 AND ${currentSigningPartySql("p->>'contactId'", "lease")}
                   AND ((v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
                         AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb)
-                    OR (l.status='cancelled' AND v.status='voided' AND EXISTS (
+                    OR (v.status='voided' AND EXISTS (
                       SELECT 1 FROM invitations i WHERE i.org_id=o.id AND i.signing_version_id=v.id
                         AND i.id::text=p->>'invitationId' AND i.status='accepted' AND i.accepted_by=$3))
                   )
@@ -756,9 +758,10 @@ export class EsignFlowV3 {
             )
             AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=$1 AND m.user_id=$3
               AND m.status='active' AND m.role IN ('admin','manager'))`,
-        [session.orgId, uuid(leaseId), session.userId, session.kind]);
+        [session.orgId, uuid(leaseId), session.userId, session.kind, ...(link ? [link] : [])]);
       const row = rows.rows[0];
       return row?.v3 === true ? { caseId: row.case_id, versionId: row.id,
+        ...(row.voided_company ? { voidedCompany: row.voided_company } : {}),
         ...(row.cancelled_company ? { cancelledCompany: row.cancelled_company } : {}) } : null;
     });
   }

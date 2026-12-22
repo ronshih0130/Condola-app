@@ -22,7 +22,7 @@ const orgId = randomUUID(), id = randomUUID(), preparedTerms = "a".repeat(64);
 const pending = { id, status: "pending_signature", esign: "sent", signed: false, archiveState: "active", updatedAt: "2030-01-01",
   currency: "TWD", rentMinor: "1600000", depositMinor: "3200000" } as Mgt180Lease;
 
-async function summary(over: Partial<Mgt180Lease>, role: Session["role"] = "admin", locked = false, open = false) {
+async function summary(over: Partial<Mgt180Lease>, role: Session["role"] = "admin", locked = false, open = false, signedOutsideOpen = false) {
   const session = { userId: randomUUID(), sessionId: randomUUID(), orgId, liveOrgId: orgId, role, environment: "live", kind: "staff" } as Session;
   const query = async (sql: string, args: string[]) => {
     if (sql === MGT180_LEASE_SQL) return { rows: [{ ...pending, ...over }] };
@@ -30,12 +30,9 @@ async function summary(over: Partial<Mgt180Lease>, role: Session["role"] = "admi
     if (sql.includes("current_user")) return { rows: [{ role: "authenticated" }] };
     if (sql.includes("WITH versions")) {
       assert.deepEqual(args, [orgId, id]);
-      return { rows: [{ locked, signatures: 0, voidedSigned: false, preparedTerms }] };
-    }
-    if (sql.includes("FROM esign_cases")) {
-      assert.deepEqual(args, [id, orgId]);
       assert.match(sql, /halted.*sign_by IS NULL OR v.sign_by > clock_timestamp/);
-      return { rowCount: open ? 1 : 0 };
+      return { rows: [{ locked, signatures: 0, signedBefore: signedOutsideOpen, signedOutsideOpen, preparedTerms,
+        versions: open ? [{ id: "version", caseId: "case", signed: 0, image: false, status: "sent", invitations: [] }] : [] }] };
     }
     return { rows: [{ role }] };
   };
@@ -63,17 +60,23 @@ test("MGT-188-AC1/5 draft and pending corrections require an unsigned, active ta
   assert.ok(!(await summary({ archiveState: "inherited" })).link);
   assert.ok(!(await summary({}, "accountant")).link);
   assert.ok(!(await summary({}, "manager", true)).link);
+  for (const open of [false, true]) {
+    const prior = await summary({ firstPeriodBasis: {} }, "admin", false, open, true);
+    assert.equal(prior.editor, undefined, "a signature outside the signing being voided still locks the terms");
+  }
   const redacted = await summary({ rentMinor: "", depositMinor: "" }, "accountant");
   assert.doesNotMatch(redacted.html, /NT\$|修改/);
 });
 
-test("MGT-188-AC1 open keeps 修改, with only the role-specific refusal in place of the form", async () => {
-  for (const role of ["admin", "manager"] as const) {
-    const result = await summary({}, role, false, true);
-    assert.ok(result.link && result.editor?.open);
-  }
-  assert.match(page, /editing\.open\s*\? <p role="alert">\{errorText\(t, role === "admin" \? "errors.leaseSigningOpen" : "errors.leaseSigningOpenAskAdmin"\)\}<\/p>\s*: <LeaseTermsForm/);
-  assert.doesNotMatch(page, /作廢並修改/);
+// Spec-Change: docs/mgt188-lease-terms.md AC2 supersedes the interim admin refusal.
+test("MGT-188-AC2 only a native admin receives an open signing offer", async () => {
+  const admin = await summary({}, "admin", false, true), manager = await summary({}, "manager", false, true);
+  assert.ok(admin.editor?.open && admin.editor.offer);
+  assert.match(admin.editor.offer.signing, /^[0-9a-f]{64}$/);
+  assert.equal(admin.editor.offer.invited, false);
+  assert.ok(manager.editor?.open && !manager.editor.offer);
+  assert.doesNotMatch(page, /"errors.leaseSigningOpen"/);
+  assert.equal(errorText(makeT("zh-TW"), "errors.leaseSigningOpenAskAdmin"), "此租約已送出簽署，目前無法修改租金和押金。請由管理員作廢該份簽署後，再修改。");
   assert.equal(errorText(makeT("zh-TW"), "errors.leasePreviouslySigned"), "此租約先前有人簽署過，目前無法修改租金和押金。金額有誤時，請先不要重新送出簽署。");
 });
 

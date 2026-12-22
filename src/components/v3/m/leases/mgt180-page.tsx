@@ -191,7 +191,7 @@ async function handoverTab(viewer: Session, id: string): Promise<{ shown: false 
 async function signingLeadOf(viewer: Session, id: string): Promise<string | null> {
   try {
     const view = await esignFlowV3.view(viewer, id);
-    if (view.mode !== "online" || view.state === "completed") return null;
+    if (view.mode !== "online" || view.state === "completed" || view.state === "voided") return null;
     const data = await esignFlowV3.sendForm(viewer, id);
     return signingLead(view, data.organization.timezone, data.organization.firm_kind === "self", viewer.calendar, "zh-TW") || null;
   } catch { return null; }
@@ -293,11 +293,13 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
   const t = makeT("zh-TW");
   const idvToast = query.idv === "ok" ? t("idv_ok_toast") : query.idv === "returned" ? t("idv_return_toast") : undefined;
 
-  // MGT-188: a sent file keeps the link but replaces the inline editor with a single refusal.
+  // MGT-188-AC2. Only a native admin with live signing access can confirm a correction.
   const terms = mgt180TermsEdit(lease);
   const editor = terms.edit && leasesEdit && can(viewer, "stmt.view") ? lease.editor : undefined;
-  const editing = query.edit === "terms" && editor;
-  const billing = editing && !editing.open && lease.rentFrequency === "monthly"
+  const askAdmin = editor?.open && (role !== "admin" || !editor.offer);
+  const editable = editor && (!editor.open || (!askAdmin && signingV3));
+  const editing = query.edit === "terms" && editable && editor;
+  const billing = editing && lease.rentFrequency === "monthly"
     ? await tx(viewer.userId, client => billingPreviewsEnabled(client, viewer.orgId), { orgId: viewer.orgId, environment: viewer.environment }, { readOnly: true }).catch(() => false)
     : false;
   const lessor = lease.firmKind === "self" ? lease.companyName
@@ -317,10 +319,11 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
           partyRole={card.role} data={card.data} requestId={randomUUID()} locale="zh-TW" /></div>)}
     </section>}
     {idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />}
-    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editor} locked={terms.locked} depositTab={depositTab}
-      editing={editing ? editing.open
-        ? <p role="alert">{errorText(t, role === "admin" ? "errors.leaseSigningOpen" : "errors.leaseSigningOpenAskAdmin")}</p>
-        : <LeaseTermsForm key={id} v3 leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
+    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editable} locked={terms.locked} depositTab={depositTab}
+      editing={lease.priorSignature ? <p className="v3-lease-note">{errorText(t, "errors.leasePreviouslySigned")}</p>
+        : askAdmin ? <p className="v3-lease-note">{errorText(t, "errors.leaseSigningOpenAskAdmin")}</p>
+        : editing ? <LeaseTermsForm key={id} v3 leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
+            voidOffer={editing.offer && { ...editing.offer, idempotencyKey: randomUUID() }}
             depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined} />

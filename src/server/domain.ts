@@ -24,7 +24,7 @@ import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { validateWizardSigning, WIZARD_TENANT } from "./esign/send-preflight";
-import { signingTermsOn } from "./esign/lease-terms";
+import { signingTermsOn, TERMS_CORRECTED } from "./esign/lease-terms";
 import { runLeaseCreateSigning, validateLeaseCreateSigning, leaseCreateSigningDigest, type LeaseCreateSigningInput } from "./esign/create-signing";
 import { createSigningReceiptOn, type CreateSigningResult } from "./esign/create-signing-state";
 import { handOverRoomInviteOn, roomInviteEnabledForOrg } from "./room-invite";
@@ -67,6 +67,9 @@ import { recordInitialVisitOn } from "./b088-visit";
 import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, portalLoginEmail } from "./portal-login";
 import { leaseTermsFactsOn } from "./lease-terms";
+import { asService } from "./b109b-run-split";
+import { lockLeaseBrandOn, lockLeaseSigningOn, voidLeaseSigningOn } from "./lease-signing-void";
+import { requireEsign, requireEsignOrganization } from "./esign/access";
 import { hashInviteToken, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
 import { assertTeamInvitesAllowed } from "./team-invites";
@@ -1464,9 +1467,9 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
 }
 
 /**
- * Edit rent and deposit only before anyone signs. document_sha256 is the hash of
- * the space, rent, deposit, and dates that a signature binds to. Active leases
- * and any lease with a signed party stay as signed: there is no amendment document.
+ * MGT-188. Edit before signing or void the open signing in the same transaction.
+ * The document hash binds the target, rent, deposit and dates. Completed and
+ * legacy signatures are final. Voided versions retain their original evidence.
  * Over two months of rent still needs a typed reason. Dropping back to two months
  * or less keeps that reason, who, and when.
  */
@@ -1479,19 +1482,35 @@ export async function updateLease(
     depositReason: string;
     updatedAt: string;
     firstPeriodProrate?: boolean;
+    voidAndSave?: { reason: string; signing: string; idempotencyKey: string };
   },
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
+  const correction = input.voidAndSave;
+  const reason = typeof correction?.reason === "string" ? correction.reason.trim() : "";
+  if (correction !== undefined) {
+    if (session.role !== "admin" || (session.customRole && session.customRole.assigned !== false)) {
+      throw new FlowError("errors.leaseSigningOpenAskAdmin");
+    }
+    if (!reason || reason.length > 2000 || typeof correction.idempotencyKey !== "string" ||
+        !isUuid(correction.idempotencyKey)) throw new FlowError("errors.required");
+    if (typeof correction.signing !== "string" || !/^[0-9a-f]{64}$/.test(correction.signing)) throw new FlowError("errors.staleLease");
+    requireEsign(session);
+  }
   if (input.firstPeriodProrate !== undefined && typeof input.firstPeriodProrate !== "boolean") throw new FlowError("errors.required");
   if (!input.leaseId) throw new FlowError("errors.required");
   const rentMajor = coerceNumber(input.rentMajor);
   const depositMonths = coerceNumber(input.depositMonths);
   if (!finiteNumber(rentMajor) || rentMajor < 0) throw new FlowError("errors.amount", { field: "i_base_rent" });
   if (!finiteNumber(depositMonths) || depositMonths < 0) throw new FlowError("errors.amount", { field: "s_8ed103e" });
-  if (!input.updatedAt?.trim()) throw new FlowError("errors.required");
+  if (typeof input.updatedAt !== "string" || !input.updatedAt.trim()) throw new FlowError("errors.required");
   // AC7: 3.0 extends the form revision with signatures. Older callers send only the timestamp.
   const [updatedAt, signatures] = input.updatedAt.split("|");
+  if (correction && (!updatedAt || !signatures || input.updatedAt !== `${updatedAt}|${signatures}`)) throw new FlowError("errors.staleLease");
+  const key = correction && `mgt188:${correction.idempotencyKey}:`;
+  const request = correction && key + sha256(JSON.stringify([input.updatedAt, correction.signing,
+    rentMajor, depositMonths, input.depositReason, input.firstPeriodProrate]));
   // The 3.0 form shows amounts, so it also needs the money permission. The older page is unchanged.
   if (signatures !== undefined) assertPerm(session, "stmt.view");
   return leaseWrite(() => tx(
@@ -1500,6 +1519,10 @@ export async function updateLease(
       await assertCustomAuthorityOn(client, session, "leases.edit");
       if (signatures !== undefined) await assertCustomAuthorityOn(client, session, "stmt.view");
       await assertCurrentArchiveCaller(client, session);
+      if (correction) {
+        await lockLeaseBrandOn(client, session.orgId);
+        await asService(client, () => requireEsignOrganization(client, session, true));
+      }
       const archiveTarget = await admitLeaseArchiveAncestry(client, session.orgId, input.leaseId);
       await assertCurrentArchiveCaller(client, session);
       const existing = await maybe<{
@@ -1517,24 +1540,22 @@ export async function updateLease(
         unit_id: string;
         months: string | null;
         rent_minor: string;
+        deposit_minor: string;
         reason: string | null;
         by: string | null;
         at: string | null;
         same_version: boolean;
-        party_signed: boolean;
         first_period_basis: unknown;
         prorate_first_period: boolean;
       }>(
         client,
         `SELECT l.id::text, l.status::text, l.esign_status::text AS esign, l.signed_at::text,
                 l.target_room_id::text, l.target_unit_id::text, l.start_date::text, l.end_date::text, l.currency,
-                l.property_id::text, l.unit_id::text, l.deposit_months::text AS months, l.rent_amount_minor::text AS rent_minor, l.rent_frequency::text,
+                l.property_id::text, l.unit_id::text, l.deposit_months::text AS months, l.rent_amount_minor::text AS rent_minor,
+                l.deposit_amount_minor::text AS deposit_minor, l.rent_frequency::text,
                 l.first_period_basis, l.prorate_first_period,
                 l.deposit_override_reason AS reason, l.deposit_overridden_by::text AS by, l.deposit_overridden_at::text AS at,
-                (l.updated_at = $3::timestamptz) AS same_version,
-                EXISTS (
-                  SELECT 1 FROM lease_signatures s WHERE s.lease_id = l.id AND s.status = 'signed'
-                ) AS party_signed
+                (l.updated_at = $3::timestamptz) AS same_version
            FROM leases l
           WHERE l.id = $1 AND l.org_id = $2
           FOR UPDATE`,
@@ -1543,23 +1564,43 @@ export async function updateLease(
       if (!existing) throw new FlowError("errors.notFound");
       await assertCurrentArchiveCaller(client, session);
       if (existing.property_id !== archiveTarget.property_id || existing.unit_id !== archiveTarget.unit_id || existing.target_room_id !== archiveTarget.target_room_id) throw new FlowError("errors.notFound");
-      const facts = await leaseTermsFactsOn(client, session.orgId, input.leaseId);
+      if (correction) {
+        await lockLeaseSigningOn(client, session, input.leaseId);
+        await assertCustomAuthorityOn(client, session, null);
+        await assertCustomAuthorityOn(client, session, "stmt.view");
+        const replay = await asService(client, async () => (await client.query<{ request_id: string; reason: string }>(
+          `SELECT request_id, reason FROM audit_log
+           WHERE org_id=$1 AND table_name='leases' AND row_id=$2 AND actor_user_id=$3
+             AND request_id LIKE $4 AND action='update' ORDER BY id DESC LIMIT 1`,
+          [session.orgId, input.leaseId, session.userId, key + "%"])).rows[0]);
+        if (replay) {
+          if (replay.reason !== reason || (replay.request_id !== request && replay.request_id !== request + ":warn")) {
+            throw new FlowError("errors.staleLease");
+          }
+          return { leaseId: input.leaseId, depositWarn: replay.request_id.endsWith(":warn") };
+        }
+      }
+      // Legacy rows can be signed directly. Read them after the lease wait and
+      // fence updates even when there is no captured basis to lock them later.
+      const legacy = await client.query<{ status: string }>(`SELECT status FROM lease_signatures
+        WHERE org_id=$1 AND lease_id=$2 ORDER BY id FOR UPDATE`, [session.orgId, input.leaseId]);
+      const signed = Boolean(existing.signed_at) || legacy.rows.some(row => row.status === "signed");
+      let facts = await leaseTermsFactsOn(client, session.orgId, input.leaseId);
       if (signatures !== undefined && (!existing.same_version || signatures !== String(facts.signatures)
-        || existing.signed_at || existing.party_signed || existing.esign === "fully_signed")) {
+        || signed || existing.esign === "fully_signed" || (correction && facts.offer?.signing !== correction.signing))) {
         throw new FlowError("errors.staleLease");
       }
-      if (facts.locked || !leaseTermsEditable({ status: existing.status, esign: existing.esign, signed: Boolean(existing.signed_at) || existing.party_signed })) {
+      if (facts.locked || !leaseTermsEditable({ status: existing.status, esign: existing.esign, signed })) {
         throw new FlowError("errors.leaseLocked");
       }
-      // The sent file carries these amounts, and signing never marks the lease row until everyone has signed.
-      // Sending takes this same lease lock first, so a signing sent meanwhile is seen here.
-      // Only an admin can void a signing (MGT-158-AC3).
-      if (facts.open) throw new FlowError(session.role === "admin" ? "errors.leaseSigningOpen" : "errors.leaseSigningOpenAskAdmin");
+      if (facts.open && !correction) {
+        if (session.role !== "admin") throw new FlowError("errors.leaseSigningOpenAskAdmin");
+        throw new FlowError(signatures === undefined ? "errors.leaseSigningOpen" : "errors.staleLease");
+      }
       if (!existing.same_version) throw new FlowError("errors.staleLease");
       assertLeaseMoney(existing.currency, rentMajor, depositMonths);
       const depositPolicy = await resolveDepositPolicy(client, session.orgId, existing.property_id, existing.start_date);
       const override = leaseDepositOverride(depositPolicy, depositMonths, input.depositReason ?? "", session.userId, toMinor(rentMajor), existing);
-      await noteChange(client, override.reason);
       const rentMinor = toMinor(rentMajor);
       const depositMinor = depositMinorForFrequency(existing.currency, rentMinor, depositMonths, existing.rent_frequency);
       const documentHash = sha256(
@@ -1571,6 +1612,21 @@ export async function updateLease(
           end: existing.end_date,
         }),
       );
+      if (correction) {
+        // fn_audit skips timestamp-only writes. Never invalidate signatures
+        // without a real correction and its corresponding lease audit.
+        const changeBasis = input.firstPeriodProrate !== undefined && (existing.first_period_basis === null ||
+          input.firstPeriodProrate !== existing.prorate_first_period);
+        if (!changeBasis && rentMinor === Number(existing.rent_minor) && depositMinor === Number(existing.deposit_minor)
+          && depositMonths === Number(existing.months)) throw new FlowError("errors.required");
+        await voidLeaseSigningOn(client, session, facts.versions, TERMS_CORRECTED);
+        facts = await leaseTermsFactsOn(client, session.orgId, input.leaseId);
+        if (facts.locked || facts.open) throw new FlowError("errors.staleLease");
+        const warn = depositPolicyState(depositPolicy, depositMonths) === "warn";
+        await client.query("SELECT set_config('app.request_id',$1,true)", [warn ? request + ":warn" : request]);
+      }
+      if (facts.signedBefore) throw new FlowError(existing.first_period_basis !== null ? "errors.leasePreviouslySigned" : "errors.leaseLocked");
+      await noteChange(client, correction ? reason : override.reason);
       // A captured basis protects its source columns from ordinary SQL writes.
       // The trusted gateway rechecks all signature fences before commit below.
       if (existing.first_period_basis !== null) await client.query("RESET ROLE");
@@ -1605,7 +1661,7 @@ export async function updateLease(
         await captureFirstPeriod(client, input.leaseId, choice).catch((error: { code?: string; message?: string }) => {
           // B-008 can also refuse a disposal tombstone with no evidence of a signature.
           if (error.code === "23514" && error.message === "Billing source is locked") {
-            throw new FlowError(existing.first_period_basis !== null && facts.signedBefore ? "errors.leasePreviouslySigned" : "errors.leaseLocked");
+            throw new FlowError("errors.leaseLocked");
           }
           throw error;
         });
