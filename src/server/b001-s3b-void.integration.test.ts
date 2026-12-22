@@ -322,7 +322,8 @@ test("V4 ended, archived ancestry and wrong signing summary refuse without mutat
 test("AC25 imported: an admin voids a wrong file, the lease stays imported, and tenant and owner get nothing", async () => {
   const admin = await member("admin"), manager = await member("manager"), l = await makeLease();
   await c.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [l.lease]);
-  const sig = await signature(l), old = await recorded(admin, l), before = await leaseState(l), out = await outbound();
+  const row = async () => (await c.query("SELECT to_jsonb(l) AS row FROM leases l WHERE id=$1", [l.lease])).rows[0].row;
+  const sig = await signature(l), old = await recorded(admin, l), before = await leaseState(l), whole = await row(), out = await outbound();
   assert.equal(before.esign_status, "imported");
   const portals = [await session(l.tenant, "tenant", null), await session(l.owner, "owner", null)];
   for (const portal of portals) assert.ok(await paperContractFile3(portal, l.lease, old.fileId), "readable before the void");
@@ -330,7 +331,7 @@ test("AC25 imported: an admin voids a wrong file, the lease stays imported, and 
   assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId, " ")), { ok: false, reason: "invalid" });
   const form = voidForm(l, old.contractId), result = await voidPaperContract3(admin, form);
   assert.ok(result.ok, JSON.stringify(result));
-  assert.deepEqual(await leaseState(l), before, "still an imported, active lease");
+  assert.deepEqual(await row(), whole, "still an imported, active lease; rent, dates and deposit are as they were");
   for (const portal of portals) {
     assert.equal((await paperContractView3(portal, l.lease))?.contract, null, "the page shows no file");
     assert.equal(await paperContractFile3(portal, l.lease, old.fileId), null, "the old address gives nothing");
