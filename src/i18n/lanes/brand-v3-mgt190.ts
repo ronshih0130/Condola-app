@@ -4,6 +4,7 @@ import { renewalV3Copy } from "./brand-v3-renewal";
 export const mgt190 = {
   action: "取消租約", back: "返回", reason: "原因", title: "確定取消此份租約？",
   askAdmin: "此租約已送出簽署。請由管理員作廢該份簽署後，再取消租約。",
+  moneyRecorded: "此租約已有付款紀錄，目前無法取消。", // PROPOSED (Design 2026-12-22) until AC6 is decided
   warning: (room: string) => `取消後無法復原。${room}可以重新出租。`,
   signing: "目前的簽署會作廢，已完成的簽名亦不生效。",
   invitation: "尚未使用的邀請會失效。",
@@ -16,6 +17,7 @@ export const mgt190 = {
 export const mgt190English = {
   action: "Cancel lease", back: "Go back", reason: "Reason", title: "Cancel this lease?",
   askAdmin: "This lease is out for signing. Ask an admin to void the signing before canceling the lease.",
+  moneyRecorded: "A payment is recorded for this lease, so it can’t be canceled right now.",
   warning: (room: string) => `You can’t undo this. You can rent out ${room} again.`,
   signing: "This will void the current signing and any signatures already collected.",
   invitation: "Unused invitations will stop working.",

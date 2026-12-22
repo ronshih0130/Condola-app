@@ -15,6 +15,8 @@ import { assertStaff, type Session } from "./types";
 
 export type CancelInput = { leaseId: string; reason: string; version: string; idempotencyKey: string };
 export type CancelOffer = { version: string; open: boolean; invited: boolean };
+/** Nothing but recorded money is in the way, so staff are told why (AC6). */
+export type CancelBlocked = { blocked: "money" };
 export type Cancellation = { actor: string; at: string; reason: string | null };
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -29,13 +31,15 @@ async function contextOn(client: Client, orgId: string, leaseId: string, facts: 
   if (facts.locked) return;
   const args = [orgId, leaseId];
   return asService(client, async () => {
-    const lease = (await client.query<{ revision: string; enabled: boolean }>(
+    const lease = (await client.query<{ revision: string; enabled: boolean; state: "clear" | "money" | null }>(
       `SELECT jsonb_build_array(l.updated_at,l.status,l.esign_status,
                 (SELECT count(*) FROM lease_signatures WHERE org_id=l.org_id AND lease_id=l.id AND status='signed')
-              )::text AS revision, o.feature_flags->'esign'='true'::jsonb AS enabled
+              )::text AS revision, o.feature_flags->'esign'='true'::jsonb AS enabled,
+              app.mgt190_cancel_state($1,$2) AS state
        FROM leases l JOIN organizations o ON o.id=l.org_id
-       WHERE l.org_id=$1 AND l.id=$2 AND app.mgt190_clear_to_cancel($1,$2)`, args)).rows[0];
-    if (!lease?.revision) return;
+       WHERE l.org_id=$1 AND l.id=$2`, args)).rows[0];
+    if (!lease?.revision || !lease.state) return;
+    if (lease.state === "money") return { blocked: "money" as const };
     const versions = (await client.query<Version>(
       `SELECT v.id, c.id AS "caseId", v.status, (v.status IN ('draft','sent','partially_signed')
           AND (v.sign_by IS NULL OR v.sign_by>clock_timestamp())) AS open
@@ -51,8 +55,9 @@ async function contextOn(client: Client, orgId: string, leaseId: string, facts: 
   });
 }
 
-export async function cancelOfferOn(client: Client, orgId: string, leaseId: string, facts: Terms) {
-  return (await contextOn(client, orgId, leaseId, facts))?.offer;
+export async function cancelOfferOn(client: Client, orgId: string, leaseId: string, facts: Terms): Promise<CancelOffer | CancelBlocked | undefined> {
+  const ctx = await contextOn(client, orgId, leaseId, facts);
+  return ctx?.offer ?? (ctx?.blocked && { blocked: ctx.blocked });
 }
 
 // Only after MGT-180 staff admission. No reason on leases, signer state or portal DTOs.
@@ -91,7 +96,7 @@ export async function cancelLease(session: Session, input: CancelInput) {
       return { leaseId };
     }
     const ctx = await contextOn(client, orgId, leaseId, await leaseTermsFactsOn(client, orgId, leaseId));
-    if (!ctx || ctx.offer.version !== version) throw stale();
+    if (!ctx?.offer || ctx.offer.version !== version) throw stale();
     if (ctx.offer.open) {
       await voidLeaseSigningOn(client, session, ctx.open, "Lease cancelled");
     }

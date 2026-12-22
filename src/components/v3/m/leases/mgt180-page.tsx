@@ -136,8 +136,8 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   if (historyOn) menu.push(<Link key="history" href={`/m/leases/${encodeURIComponent(id)}?${route.tab === "summary" ? "" : `tab=${route.tab}&`}history=1#lease-history`} data-testid="mgt180-history">{mgt169Copy("zh-TW").history}</Link>);
 
   if (leasesEdit && lease.cancel) {
-    menu.push(lease.cancel.open && role !== "admin"
-      ? <p key="cancel" style={{ width: "min(18rem, 76vw)", padding: 12 }}>{mgt190.askAdmin}</p>
+    menu.push("blocked" in lease.cancel || (lease.cancel.open && role !== "admin")
+      ? <p key="cancel" style={{ width: "min(18rem, 76vw)", padding: 12 }}>{"blocked" in lease.cancel ? mgt190.moneyRecorded : mgt190.askAdmin}</p>
       : <CancelLease key={lease.cancel.version} leaseId={id} room={room.label} offer={lease.cancel}
           action={actionCancelLease} idempotencyKey={randomUUID()} />);
   }

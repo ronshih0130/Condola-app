@@ -3,11 +3,29 @@ SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 
 -- MGT-190-AC1/6. Private paper, deposit and renewal tables are gateway-only.
--- Project a single boolean, only to the service after staff admission.
-CREATE OR REPLACE FUNCTION app.mgt190_clear_to_cancel(p_org uuid, p_lease uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT EXISTS (
-    SELECT 1 FROM public.leases l
+-- Project one word, only to the service after staff admission: NULL (never offered),
+-- 'money' (the only thing in the way is money already received; AC6 waits for Ron) or 'clear'.
+CREATE OR REPLACE FUNCTION app.mgt190_cancel_state(p_org uuid, p_lease uuid)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN
+        l.deposit_settled_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM public.payments WHERE org_id=p_org AND lease_id=p_lease)
+        AND NOT EXISTS (SELECT 1 FROM public.ledger_transactions WHERE org_id=p_org AND lease_id=p_lease
+                        AND kind IN ('deposit_received','payment','invoice'))
+        AND NOT EXISTS (SELECT 1 FROM public.ledger_entries WHERE org_id=p_org AND lease_id=p_lease
+                        AND account IN ('deposits_held','cash_clearing','tenant_credit'))
+        -- A receipt voided as a mistake was never money received. Only the current revision counts.
+        AND NOT EXISTS (SELECT 1 FROM app.deposit_receipt_heads h
+                        JOIN app.deposit_receipts r ON r.org_id=h.org_id AND r.lease_id=h.lease_id AND r.id=h.current_revision_id
+                        WHERE h.org_id=p_org AND h.lease_id=p_lease AND r.event_type<>'void')
+        AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_records WHERE org_id=p_org AND lease_id=p_lease
+                        AND (deposit_held_minor>0 OR draft_deposit_minor>0))
+        AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_versions WHERE org_id=p_org AND lease_id=p_lease
+                        AND deposit_held_minor>0)
+        AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_topups WHERE org_id=p_org AND lease_id=p_lease)
+        AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_payments WHERE org_id=p_org AND lease_id=p_lease)
+    THEN 'clear' ELSE 'money' END
+    FROM public.leases l
     WHERE l.org_id=p_org AND l.id=p_lease AND l.status IN ('draft','pending_signature')
       AND l.signed_at IS NULL AND l.esign_status NOT IN ('fully_signed','imported')
       AND NOT EXISTS (SELECT 1 FROM public.lease_signatures WHERE org_id=p_org AND lease_id=p_lease
@@ -25,24 +43,9 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalo
       AND NOT EXISTS (SELECT 1 FROM public.sample_marks s WHERE s.org_id=p_org AND
         ((s.entity_table='leases' AND s.entity_id=l.id) OR (s.entity_table='properties' AND s.entity_id=l.property_id)
           OR (s.entity_table='units' AND s.entity_id=l.unit_id) OR (s.entity_table='rooms' AND s.entity_id=l.target_room_id)))
-      -- AC6 pending Ron. Refuse even historical receipts until the return rule is decided.
-      AND l.deposit_settled_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM public.payments WHERE org_id=p_org AND lease_id=p_lease)
-      AND NOT EXISTS (SELECT 1 FROM public.ledger_transactions WHERE org_id=p_org AND lease_id=p_lease
-                      AND kind IN ('deposit_received','payment','invoice'))
-      AND NOT EXISTS (SELECT 1 FROM public.ledger_entries WHERE org_id=p_org AND lease_id=p_lease
-                      AND account IN ('deposits_held','cash_clearing','tenant_credit'))
-      AND NOT EXISTS (SELECT 1 FROM app.deposit_receipts WHERE org_id=p_org AND lease_id=p_lease)
-      AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_records WHERE org_id=p_org AND lease_id=p_lease
-                      AND (deposit_held_minor>0 OR draft_deposit_minor>0))
-      AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_versions WHERE org_id=p_org AND lease_id=p_lease
-                      AND deposit_held_minor>0)
-      AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_topups WHERE org_id=p_org AND lease_id=p_lease)
-      AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_payments WHERE org_id=p_org AND lease_id=p_lease)
-  )
 $$;
-REVOKE ALL ON FUNCTION app.mgt190_clear_to_cancel(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION app.mgt190_clear_to_cancel(uuid,uuid) TO service_role;
+REVOKE ALL ON FUNCTION app.mgt190_cancel_state(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.mgt190_cancel_state(uuid,uuid) TO service_role;
 
 -- AC8. fn_audit and fn_set_updated_at use the same transaction timestamp.
 -- Untraced historical rows use their last write, never the contractual end.

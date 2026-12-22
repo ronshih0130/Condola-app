@@ -7,7 +7,7 @@ import { tenantLeaseView } from "./b090-tenant-lease-repair";
 import { buildStoredConsent } from "./consent";
 import { query, withClient } from "./db";
 import { readFile } from "node:fs/promises";
-import { cancelLease } from "./mgt190";
+import { cancelLease, type CancelBlocked, type CancelOffer } from "./mgt190";
 import { tenantCancellation, tenantCancelledThreads } from "./tenant-lease-history";
 import { tenantHomeLeases } from "./tenant-account";
 import { receiptAction } from "./b011-receipts";
@@ -95,7 +95,7 @@ async function fixture(joined = true, room = false) {
     return page.lease;
   };
   const input = async (s = admin) => {
-    const offer = (await read(s)).cancel;
+    const offer = offerOf(await read(s));
     assert.ok(offer);
     return { leaseId, version: offer.version, reason: privateReason, idempotencyKey: randomUUID() };
   };
@@ -103,6 +103,8 @@ async function fixture(joined = true, room = false) {
     preparedTerms: (await flow.sendForm(admin, leaseId)).preparedTerms });
   return { leaseId, property, tenant, contact, read, input, prepare };
 }
+
+const offerOf = ({ cancel }: { cancel?: CancelOffer | CancelBlocked }) => cancel && !("blocked" in cancel) ? cancel : undefined;
 
 async function effects() {
   const result = await query(`SELECT (SELECT count(*) FROM invitations) AS invitations,
@@ -225,7 +227,7 @@ test("MGT-190-AC1/3/4/5/8 only admin voids, both signers see a reason-free termi
   const { caseId, versionId } = await flow.send(admin, prepared);
   await assert.rejects(cancelLease(admin, old), stale);
   const before = await effects();
-  assert.ok((await f.read(manager)).cancel?.open);
+  assert.ok(offerOf(await f.read(manager))?.open);
   await assert.rejects(cancelLease(manager, await f.input(manager)), { key: "errors.forbidden" });
   const input = await f.input();
   await cancelLease(admin, input);
@@ -266,7 +268,7 @@ test("MGT-190-AC3/5 web and QR share the dead link, LINE refuses, no owner-signi
   const qrTarget = issued.url;
   assert.ok(inviteQrSvg(qrTarget).includes("<svg"));
   const sent = await sendSigning3(admin, { ...await f.prepare(), pair: "owner_tenant" }, "https://example.com", { flow });
-  assert.ok((await f.read()).cancel?.invited);
+  assert.ok(offerOf(await f.read())?.invited);
   const input = await f.input();
   await cancelLease(admin, input);
   const rows = (await query(`SELECT i.id,i.kind,i.code_hash,i.status,s.invitation_id FROM invitations i
@@ -290,7 +292,7 @@ test("MGT-190-AC3 a tenant link scoped to a different live lease remains usable"
   const f = await fixture(false), other = await fixture(false);
   await query("UPDATE lease_parties SET contact_id=$1 WHERE lease_id=$2", [f.contact, other.leaseId]);
   const issued = await invite({ ...other, contact: f.contact });
-  assert.equal((await f.read()).cancel?.invited, false);
+  assert.equal(offerOf(await f.read())?.invited, false);
   await cancelLease(manager, await f.input());
   assert.equal((await describeInviteForPage(issued.token)).view.state, "ready");
 });
@@ -320,7 +322,7 @@ test("MGT-190-AC3 forced final-write failure rolls back void, lease, secrets and
   await query(`ALTER TABLE leases ADD CONSTRAINT mgt190_fixture_failure CHECK (id <> '${f.leaseId}' OR status <> 'cancelled') NOT VALID`);
   try {
     await assert.rejects(cancelLease(admin, input));
-    assert.equal((await f.read()).cancel?.version, input.version);
+    assert.equal(offerOf(await f.read())?.version, input.version);
     assert.equal((await describeInviteForPage(issued.token)).view.state, "ready");
     assert.equal((await query(`SELECT 1 FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id
       JOIN invitations i ON i.signing_version_id=v.id JOIN portal_invite_secrets s ON s.invitation_id=i.id
@@ -382,11 +384,27 @@ for (const block of ["fully signed", "legacy signed", "active", "paper", "draft 
       }
     }
     const before = await f.read();
-    assert.equal(before.cancel, undefined);
+    assert.deepEqual(before.cancel, ["payment", "deposit payment", "MGT-110 receipt", "ledger deposit"].includes(block)
+      ? { blocked: "money" } : undefined);
     await assert.rejects(cancelLease(admin, input), stale);
     assert.deepEqual(await f.read(), before);
   });
 }
+
+test("MGT-190-AC1/6 a receipt voided as a mistake no longer blocks, a corrected one still does", async () => {
+  const f = await fixture();
+  const base = () => ({ leaseId: f.leaseId, requestId: randomUUID() });
+  const kept = { receivedOn: "2026-01-01", method: "cash" as const };
+  const saved = await receiptAction(admin, async () => ({ action: "record", form: { ...base(), ...kept, amountMinor: "100" } }));
+  assert.equal(saved.status, "saved");
+  const receiptId = String(saved.receiptId);
+  assert.equal((await receiptAction(admin, async () => ({ action: "correct", form: { ...base(), ...kept, amountMinor: "200", receiptId, expectedRevision: 1 } }))).status, "saved");
+  assert.deepEqual((await f.read()).cancel, { blocked: "money" });
+  assert.deepEqual((await f.read(manager)).cancel, { blocked: "money" });
+  assert.equal((await receiptAction(admin, async () => ({ action: "void", form: { ...base(), receiptId, expectedRevision: 2, reason: "Wrong lease" } }))).status, "saved");
+  await cancelLease(admin, await f.input());
+  assert.equal((await f.read()).status, "cancelled");
+});
 
 test("MGT-190-AC1/8 only B-071 can close its successor, including through esign_status alone", async () => {
   const leaseId = await harness.fixture("Asia/Taipei");
