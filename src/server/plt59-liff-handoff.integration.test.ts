@@ -6,6 +6,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
@@ -42,13 +43,7 @@ async function flag(on: boolean) {
  await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('plt59_line_join',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 }
-async function invite() {
- const token = randomProof(), id = randomUUID();
- await db.query("UPDATE invitations SET status='revoked' WHERE contact_id=$1 AND status='pending'", [contact]);
- await db.query(`INSERT INTO invitations(id,org_id,kind,contact_id,lease_id,email,code_hash,status,expires_at,invited_by)
-  SELECT $1,org_id,'tenant',id,$2,email,$3,'pending',now()+interval '1 day',$4 FROM contacts WHERE id=$5`, [id, lease, lineHash(token), USERS.admin, contact]);
- return { id, token };
-}
+const invite = () => phoneInvitation(db, contact, lease);
 async function mint(token: string) {
  return handlers.flows(req("/api/line/flows", { purpose: "invite", inviteToken: token, handoff: "true" }));
 }
@@ -75,21 +70,7 @@ test.beforeEach(async () => {
  process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
  await resetAndSeed(); process.env.DEMO_MODE = "false"; process.env.LINE_PLATFORM_ENABLED = "true";
  browser = randomProof(); csrf = randomProof(); sub = "U" + randomBytes(16).toString("hex");
- for (const key of ["line_platform", "line_tenant_portal", "line_unified_entry", "plt59_line_join"]) {
-  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
-   [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
-  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
- }
- await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
- const channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
- await db.query("SELECT app.b033_liff_configure($1,'plt59-tenant','plt59-vendor','plt59-owner')", [channel]);
- await db.query("SELECT app.b033_liff_configure_unified($1,'1234567890-plt59Local')", [channel]);
- await db.query("UPDATE line_channels SET login_channel_id='plt59-local',login_channel_secret_ref='PLT59_TEST_SECRET_REF' WHERE id=$1", [channel]);
- await db.query("SELECT app.b033_channel_verify($1)", [channel]);
- contact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.tenant])).rows[0].id;
- lease = (await db.query("SELECT lease_id FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND role='primary'", [ORG_ID, contact])).rows[0].lease_id;
- await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
- await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [contact, `plt59-${randomUUID()}@example.test`]);
+ ({ contact, lease } = await seedPhoneTenant(db));
 });
 test.after(async () => {
  await db?.end(); await clone?.cleanup();
@@ -129,7 +110,7 @@ test("JSON pre-mint: proof-only bootstrap, CSRF and origin admission, 10/hour bu
  assert.equal(await count(), 1);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1 AND used_at IS NULL AND voided_at IS NULL", [f.id])).rows[0].n, 1);
  for (let i = 1; i < 10; i++) await codeFrom(f.token);
- assert.equal((await mint(f.token)).status, 503);
+ assert.equal((await mint(f.token)).status, 429);
  assert.equal(await count(), 10);
 
 });
@@ -163,7 +144,7 @@ test("mint preserves used codes, supersedes unused codes and enforces DB-counted
  assert.ok(rows.find(r => r.code_hash === handoffHash(superseded))?.voided_at);
  assert.equal((await result(await open(superseded))).kind, "dead");
  assert.equal(JSON.stringify(rows).includes(first), false, "plaintext never stored");
- assert.equal((await mint(f.token)).status, 503);
+ assert.equal((await mint(f.token)).status, 429);
 });
 function assertDeadPanel(response: Response, value: { panel: string }, company: string, locale: "zh-TW" | "en" = "zh-TW") {
  for (const key of ["company", "orgId", "vendorMatch", "brandV3", "brandV2"]) assert.equal(Object.hasOwn(value, key), false, key);
@@ -547,7 +528,8 @@ function phoneCookies(jar: Map<string, string>) { return Array.from(jar, ([key, 
 function phoneReturn(p: Awaited<ReturnType<typeof preparePhone>>, params: Record<string, string> = {}) {
  const url = new URL("/api/line/login/callback", origin);
  url.search = new URLSearchParams({ state: p.state, code: "fixture", ...params }).toString();
- return new Request(url, { headers: { cookie: phoneCookies(p.jar) } });
+ // LINE returns a person by opening this address as a page.
+ return new Request(url, { headers: { cookie: phoneCookies(p.jar), accept: "text/html" } });
 }
 for (const existing of [false, true]) test("PLT-75 AC1/2 two simultaneous first loads, either order, verified browser join " + (existing ? "with Email" : "with consent"), async () => {
  if (existing) await db.query("UPDATE contacts SET user_id=$2,email=(SELECT email FROM auth.users WHERE id=$2) WHERE id=$1", [contact, USERS.tenant]);
@@ -638,8 +620,12 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
  assert.equal(response.status, 303);
  const url = new URL(response.headers.get("location")!, origin);
  assert.equal(url.origin, origin);
- assert.equal(url.pathname, reason === "lost binding" ? "/login" : "/accept/line-" + p.slot);
- if (reason !== "lost binding") assert.equal(url.search, reason === "expired" ? "" : "?line=incomplete");
+ // Spec-Change: 20-build/specs/B-033.md:25 — an intact attempt returns to its own invitation. PLT-75-AC7: another
+ // journey's state never opens the invitation this browser happens to hold.
+ assert.equal(url.pathname, reason === "mismatch" ? "/accept/line-return" : "/accept/line-" + p.slot);
+ if (reason === "lost binding") assert.equal(url.search, "?line=again");
+ else if (reason === "mismatch") assert.equal(url.search, "");
+ else assert.equal(url.search, reason === "expired" ? "" : "?line=incomplete");
  assert.ok(!url.href.includes(f.token));
  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
  await unbound(f.id);
@@ -648,6 +634,9 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
  assert.equal(Boolean(after.consumed_at), reason === "cancel");
  assert.equal(after.attempts, ["cancel", "mismatch", "expired", "lost binding"].includes(reason) ? 0 : 1);
  if (reason === "cancel") {
+  assert.equal((await db.query("SELECT return_seal IS NULL AS cleared FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].cleared, true);
+  const cancelled = await local.callback(phoneReturn({ ...p, jar: new Map() }));
+  assert.ok(cancelled.headers.get("location") === origin + "/accept/line-return" && !cancelled.headers.has("set-cookie"));
   const replay = await local.callback(phoneReturn(p));
   assert.equal(new URL(replay.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
   assert.equal(exchanges, 0);
@@ -656,8 +645,16 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
   const consumed = (await db.query("SELECT expires_at,verified_hash FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0];
   assert.deepEqual(consumed, { expires_at: before.expires_at, verified_hash: null });
  }
- assert.ok(!response.headers.getSetCookie().some(value => /Max-Age=[1-9]/i.test(value)));
- await preparePhone(f.token, true);
+ // Spec-Change: 20-build/specs/B-033.md:25 — only an unbound live return issues one recovery cookie.
+ if (reason === "lost binding") {
+  const cookies = response.headers.getSetCookie();
+  assert.equal(cookies.length, 1);
+  assert.ok(cookies[0].startsWith(phoneCookieNames(p.slot).recovery + "=") && /Max-Age=1800/i.test(cookies[0]));
+  await preparePhone(f.token);
+ } else {
+  assert.ok(!response.headers.getSetCookie().some(value => /Max-Age=[1-9]/i.test(value)));
+  await preparePhone(f.token, true);
+ }
 });
 
 test("PLT-75 AC2 preparing again clears all five older cookies only for this invitation", async () => {
@@ -687,7 +684,12 @@ test("PLT-75 AC5 flag OFF, foreign origin, CSRF and mixed handoff rate limit", a
  assert.equal((await handlers.flows(wrong)).status, 403);
  await preparePhone(f.token);
  for (let i = 0; i < 9; i++) assert.equal((await mint(f.token)).status, 201);
- assert.equal((await handlers.flows(phoneRequest(f.token))).status, 503);
+ // PLT-75-AC7: LINE's own path stops at 10, a phone may go on to 16 in the same hour. Then both wait.
+ const stopped = await mint(f.token);
+ assert.equal(stopped.status, 429); assert.deepEqual(await stopped.json(), { error: "line_paused" });
+ for (let i = 10; i < 16; i++) assert.equal((await handlers.flows(phoneRequest(f.token))).status, 201);
+ const paused = await handlers.flows(phoneRequest(f.token));
+ assert.equal(paused.status, 429); assert.deepEqual(await paused.json(), { error: "line_paused" });
  await unbound(f.id);
 });
 
@@ -744,7 +746,8 @@ test("PLT-75 AC3 another website opening the callback cannot use up the invitati
  const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => { exchanges++; return jwt(p.nonce); } });
  for (let i = 0; i < 6; i++) for (const state of ["x", randomProof(), "p75_" + randomProof()]) {
   const forged = await local.callback(phoneReturn(p, { state, ...(i % 2 ? { error: "access_denied" } : {}) }));
-  assert.equal(new URL(forged.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
+  // Spec-Change: 20-build/specs/B-033.md:26 — a guessed state cannot open any invitation.
+  assert.equal(new URL(forged.headers.get("location")!, origin).pathname, "/accept/line-return");
   assert.deepEqual(forged.headers.getSetCookie(), []);
  }
  assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].attempts, 0);
@@ -752,5 +755,6 @@ test("PLT-75 AC3 another website opening the callback cannot use up the invitati
  const genuine = await local.callback(phoneReturn(p));
  assert.equal(new URL(genuine.headers.get("location")!, origin).search, "?join=" + p.slot);
  assert.equal(exchanges, 1);
+ assert.equal((await db.query("SELECT return_seal IS NULL AS cleared FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].cleared, true);
  assert.ok(genuine.headers.getSetCookie().some(value => value.startsWith(phoneCookieNames(p.slot).recovery + "=")), "the way back is renewed too");
 });

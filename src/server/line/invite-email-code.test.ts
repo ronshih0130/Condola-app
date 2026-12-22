@@ -156,7 +156,7 @@ test("PLT-59 OFF or failed flag lookup reaches no account, code table, audit or 
    const calls:string[]=[];
    const db={query:async(sql:string)=>{
     calls.push(sql);
-    if(sql.includes("SELECT * FROM app.b033_line_flows"))return {rows:[{kind:"invite",persona:"tenant",org_id:"org",line_channel_id:"channel",browser_hash:lineHash(proof.browser),csrf_hash:lineHash(proof.csrf),expires_at:new Date(Date.now()+60000),attempts:0}]};
+    if(/^SELECT .* FROM app\.b033_line_flows/.test(sql))return {rows:[{kind:"invite",persona:"tenant",org_id:"org",line_channel_id:"channel",browser_hash:lineHash(proof.browser),csrf_hash:lineHash(proof.csrf),expires_at:new Date(Date.now()+60000),attempts:0}]};
     if(sql.includes("FROM line_channels ch"))return {rows:[{id:"channel",tenant_config_verified_at:new Date(),login_channel_id:"local",login_channel_secret_ref:"ref",mode:"legacy"}]};
     if(sql.includes("platform_settings")){if(failed)throw new Error("flag unavailable");return {rows:[]};}
     throw new Error("unexpected database access");
