@@ -63,11 +63,12 @@ export async function runLeaseCreateSigning(session: Session, leaseId: string, r
   const digest = leaseCreateSigningDigest(signing);
   if (replay) return deliverCreateSigning(session,leaseId,requestId,digest,true,mail);
   let result: CreateSigningResult = {state:"unavailable"};
+  const createMail = {...mail};
   try {
     session = await guardEffectiveSession(session, "leases.edit");
     requireManagement(session);
-    await sendSigning3(session,{...signing,foreign:mappedForeign ?? signing.foreign,leaseId},"",{createRequestId:requestId,createInputDigest:digest});
-    result = await deliverCreateSigning(session,leaseId,requestId,digest,false,mail);
+    await sendSigning3(session,{...signing,foreign:mappedForeign ?? signing.foreign,leaseId},"",{createRequestId:requestId,createInputDigest:digest,createMail});
+    result = await deliverCreateSigning(session,leaseId,requestId,digest,false,createMail);
   } catch {
     // Refusals and failures already map to unavailable in createLease.
     // Only settle the private receipt; never retry a business phase here.

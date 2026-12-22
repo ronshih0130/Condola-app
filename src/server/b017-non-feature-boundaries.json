@@ -60,8 +60,8 @@
     "sha256": "1b9e6fb29a169dc48d1ec4851690390408d49552f3c0928eaec09afdfaa5171c"
   },
   "src/server/auth-actions.ts#actionForgot": {
-    "reason": "Recover identity",
-    "sha256": "de62e39bda9933e3edc6085fbb6fbac9f8c5cf897598a548083b19c97bdeb5d2"
+    "reason": "Recover identity; re-reviewed 2026-12-22: only adds the used-up test-mail answer, which does not depend on an account, no new authority",
+    "sha256": "9949f4f87d4d1595a83f49cf5743f5dcbe601fedb6b1f8298af0b10bda996141"
   },
   "src/server/auth-actions.ts#actionReset": {
     "reason": "Recover identity",
@@ -708,8 +708,8 @@
     "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
   },
   "src/app/signup/verify/page.tsx#VerifyPage": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "cb9e34db68bfdf5b7fd48ad19ac9a573e00cc2c73a7da05cba69c7ce64354b9c"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only adds the sentence for a refused test mail, no new authority",
+    "sha256": "10f58c576ad0b3fdce2f1ea8a7a1095040f4faaa96a3dd7c78ed585603f16a5b"
   },
   "src/app/signup/waiting/page.tsx#WaitingPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
@@ -728,8 +728,8 @@
     "sha256": "d5dab17e28323de4a78733c814b2cee79a948a1dfce65acbbddae5694770dffa"
   },
   "src/server/signup-v3.ts#changeSignupEmailV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "79da983aa71e11b7cc48f768611280ae5f7c8078c13cf8d8ccd95302335dd55e"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only passes on the two test-mail refusals, no new authority",
+    "sha256": "0122a878862df81b007eae0514de1932d8a092a07ba1a96269912e095a253da4"
   },
   "src/server/signup-v3.ts#createFirmV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",

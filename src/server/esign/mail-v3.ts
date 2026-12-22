@@ -1,5 +1,5 @@
 import { esignMailLocales, type EsignMailCatalog } from '../../i18n/lanes/brand-v3-esign-mail';
-import { MAIL_RECIPIENT_REFUSED, mailReady, mailRecipientListed, reserveMailRecipients, sendMail, type MailKind, type MailMessage, type MailResult } from '../mail';
+import { holdMail, MAIL_RECIPIENT_REFUSED, mailLimited, mailReady, mailRecipientListed, reserveMailRecipients, sendMail, spendHeldSlot, type MailHold, type MailKind, type MailMessage, type MailResult } from '../mail';
 import type { Session } from '../types';
 import { EsignUnavailable } from './access';
 import { emailCodeKeyReady } from './email-v3';
@@ -12,6 +12,8 @@ export type MailOptions3 = {
   mail?: typeof sendMail;
   secret?: string;
   timeoutMs?: number;
+  /** Slots of a limited environment's day, taken before anything was created. */
+  held?: MailHold;
 };
 export function mailCopy3(kind: MailKind3, options: MailOptions3 = {}) {
   // Round 24 approves zh-TW for every signer, regardless of profile/session locale.
@@ -50,18 +52,26 @@ export function renderMail3(kind: MailKind3, values: Record<string, string>, opt
   return { subject, text, html };
 }
 export class MailDispatchError3 extends EsignUnavailable {
-  constructor(readonly outcome: 'paused' | 'rejected' | 'unknown', readonly recipient = false) { super('Email unavailable'); }
+  constructor(readonly outcome: 'paused' | 'rejected' | 'unknown', readonly recipient = false, readonly limit = false) { super('Email unavailable'); }
 }
 /** Outside production only listed addresses receive mail. Asked before invitations are created. Spends nothing. */
 export async function requireListedSigners3(session: Session, addresses: string[], options: MailOptions3 = {}) {
   if (options.mail || !(await mailAvailable3(session, 'signing', options))) return;
   if (addresses.some(to => !mailRecipientListed(to, 'signing_notice'))) throw new MailDispatchError3('rejected', true);
 }
+/** Outside production: one slot for every notice of this send or none, before an invitation or signing is created.
+ * Adds only what `options.held` lacks. */
+export async function holdNotices3(session: Session, addresses: string[], options: MailOptions3 = {}): Promise<MailHold | undefined> {
+  if (!mailLimited() || !addresses.length || options.mail || !(await mailAvailable3(session, 'signing', options))) return options.held;
+  const held = await holdMail(addresses, 'signing_notice', options.held);
+  if (typeof held === 'string') throw new MailDispatchError3('rejected', held === 'recipient', held === 'limit');
+  return held;
+}
 /** Every address and every slot of today's limit, before the first notice. Paused mail keeps its own answer from dispatchMail3. */
 export async function reserveNotices3(session: Session, messages: MailMessage[], options: MailOptions3 = {}) {
   if (!messages.length || options.mail || !(await mailAvailable3(session, 'signing', options))) return;
-  const result = await reserveMailRecipients(messages, 'signing_notice');
-  if (result !== 'ok') throw new MailDispatchError3('rejected', result === 'recipient');
+  const result = await reserveMailRecipients(messages, 'signing_notice', options.held);
+  if (result !== 'ok') throw new MailDispatchError3('rejected', result === 'recipient', result === 'limit');
 }
 
 /** A timeout is ambiguous and cannot cancel binding.send. Never retry or fall back to another provider. */
@@ -77,6 +87,7 @@ export async function dispatchMail3(session: Session, kind: MailKind3, message: 
           signing: 'signing_notice',
           code: 'signing_code',
         };
+        if (kind === 'signing') spendHeldSlot(message, options.held);
         return (options.mail ?? sendMail)(message, kinds[kind]);
       }),
       new Promise<MailResult>((resolve) => { timer = setTimeout(() => resolve({ ok: false, skipped: true, reason: 'timeout', outcome: 'unknown' }), options.timeoutMs ?? 5000); }),

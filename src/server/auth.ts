@@ -9,7 +9,7 @@ import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
 import { insertLineSessionOn, insertMintContextOn, pickMintContextOn, type MintContext, type MintPick } from "./b041-session-context";
 import { recordFunnel } from "./funnel";
-import { SERVICE_EMAIL, sendMail } from "./mail";
+import { holdMail, mailLimited, mailReady, SERVICE_EMAIL, sendMail, spendHeldSlot, type MailHold } from "./mail";
 import { accountMail } from "./b129-email-copy";
 import { accountBrandV3 } from "./b129-account-brand";
 import { consumePasswordReset } from "./reset-limit";
@@ -718,16 +718,18 @@ async function logPasswordReset(email: string, userId: string, messageId: string
   }
 }
 
-async function deliverResetLink(email: string, link: string, userId: string) {
+async function deliverResetLink(email: string, link: string, userId: string, held?: MailHold) {
   const rendered = accountMail("reset", link, await accountBrandV3(userId));
   if (!rendered) return;
-  const sent = await sendMail({
+  const message = {
     to: email,
     subject: rendered.subject,
     text: rendered.text,
     html: rendered.html,
     replyTo: SERVICE_EMAIL,
-  }, "password_reset");
+  };
+  spendHeldSlot(message, held);
+  const sent = await sendMail(message, "password_reset");
   if (sent.ok) await logPasswordReset(email, userId, sent.messageId);
 }
 
@@ -760,6 +762,14 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
     console.warn("password reset rate limited");
     return { token: null };
   }
+  // Where a daily limit applies, take the slot before any account is looked up. An address without an account costs
+  // one too: otherwise the answer after the last slot would tell whether the account exists.
+  let held: MailHold | undefined;
+  if (mailLimited() && (await mailReady()).ok) {
+    const slot = await holdMail([email], "password_reset");
+    if (slot === "limit") return { token: null, limited: true as const };
+    if (typeof slot === "object") held = slot;
+  }
   if (await sandboxOnlyAccount(email)) {
     console.warn("password reset skipped: sandbox org");
     return { token: null };
@@ -788,7 +798,7 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
         const landing = new URL(passwordResetUrl(requestOrigin));
         landing.searchParams.set("token_hash", link.hashedToken);
         landing.searchParams.set("type", "recovery");
-        await deliverResetLink(email, landing.toString(), link.userId);
+        await deliverResetLink(email, landing.toString(), link.userId, held);
       }
     } catch (error) {
       console.error("password reset", error instanceof Error ? error.message : "failed");
@@ -808,7 +818,7 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
   await writeAudit(await primaryOrg(user.rows[0].id), user.rows[0].id, "password_reset_requested", {});
   const link = `${passwordResetUrl(requestOrigin)}/${encodeURIComponent(token)}`;
   try {
-    await deliverResetLink(email, link, user.rows[0].id);
+    await deliverResetLink(email, link, user.rows[0].id, held);
   } catch (error) {
     console.error("password reset", error instanceof Error ? error.message : "failed");
   }

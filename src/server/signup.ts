@@ -22,7 +22,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail } from "./signup-mail";
-import { mailRecipientAllowed, testMailWithheld } from "./mail";
+import { holdMail, mailLimited, mailReady, mailRecipientAllowed, testMailWithheld, type MailHold } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
 import { bindUnitQrOn, readUnitQrContext } from "./unit-qr-signup";
@@ -56,7 +56,7 @@ export function gotrueAccessTokenLifetime(
   }
 }
 
-export type SignupError = "duplicate" | "weak" | "mismatch" | "email" | "required" | "consent";
+export type SignupError = "duplicate" | "weak" | "mismatch" | "email" | "required" | "consent" | "mail_limit";
 export type SignupMailFlag = "failed" | "wait";
 
 function sha256(value: string) {
@@ -181,11 +181,19 @@ async function finishUnconfirmed(client: Client, userId: string, email: string, 
   return token;
 }
 
-async function supabaseSignUp(email: string, password: string, requestOrigin: string, metadata: SignupConsentMetadata, v3 = false) {
+/** Where a daily limit applies, the confirmation's slot is taken before an account or an address changes.
+ * undefined: no limit, no slot needed yet, or a refusal that the send itself reports. */
+async function holdSignupMail(email: string, appMail: boolean): Promise<MailHold | "limit" | undefined> {
+  if (!mailLimited() || (appMail && !(await mailReady()).ok)) return undefined;
+  const slot = await holdMail([email], "signup_verification");
+  return typeof slot === "object" || slot === "limit" ? slot : undefined;
+}
+
+async function supabaseSignUp(email: string, password: string, requestOrigin: string, metadata: SignupConsentMetadata, v3 = false, held?: MailHold) {
   const { url, anon } = supabaseAuth();
   if (!url || !anon) return null;
   const redirectTo = signupConfirmUrl(requestOrigin, v3);
-  if (!await mailRecipientAllowed(email, "signup_verification")) return "unavailable";
+  if (!held && !await mailRecipientAllowed(email, "signup_verification")) return "unavailable";
   const response = await fetch(gotrueEndpoint(url, "/auth/v1/signup", redirectTo), {
     method: "POST",
     headers: { apikey: anon, "Content-Type": "application/json" },
@@ -197,12 +205,12 @@ async function supabaseSignUp(email: string, password: string, requestOrigin: st
   return parsed;
 }
 
-export async function supabaseResend(email: string, requestOrigin: string, send: typeof fetch = fetch, auth = supabaseAuth(), v3 = false): Promise<boolean> {
+export async function supabaseResend(email: string, requestOrigin: string, send: typeof fetch = fetch, auth = supabaseAuth(), v3 = false, held?: MailHold): Promise<boolean> {
   const { url, anon } = auth;
   if (!url || !anon) return false;
   const redirectTo = signupConfirmUrl(requestOrigin, v3);
   try {
-    if (!await mailRecipientAllowed(email, "signup_verification")) return false;
+    if (!held && !await mailRecipientAllowed(email, "signup_verification")) return false;
     const response = await send(gotrueEndpoint(url, "/auth/v1/resend", redirectTo), {
       method: "POST",
       headers: { apikey: anon, "Content-Type": "application/json" },
@@ -324,10 +332,16 @@ export async function startSignup(input: {
   let remote: { id: string; confirmed: boolean } | null = null;
   let hashedToken: string | null = null;
   let mail: SignupMailFlag | undefined;
+  let held: MailHold | undefined;
   if (!auth.url) {
     remote = null;
   } else if (!appMail) {
-    const legacy = input.v3 ? await supabaseSignUp(email, input.password, input.origin, metadata, true) : await supabaseSignUp(email, input.password, input.origin, metadata);
+    if (input.v3) {
+      const slot = await holdSignupMail(email, false);
+      if (slot === "limit") return { ok: false, error: "mail_limit" };
+      held = slot;
+    }
+    const legacy = input.v3 ? await supabaseSignUp(email, input.password, input.origin, metadata, true, held) : await supabaseSignUp(email, input.password, input.origin, metadata);
     if (legacy === "duplicate") return { ok: false, error: "duplicate" };
     if (legacy === "unavailable") return { ok: false, error: "required" };
     remote = legacy;
@@ -336,6 +350,11 @@ export async function startSignup(input: {
     const gate = await gateSignupMail(null, email, input.meta.ip);
     if (gate !== "ok") {
       return { ok: true, status: "verify", email, devToken: null, mail: gate === "wait" ? "wait" : "failed" };
+    }
+    if (input.v3) {
+      const slot = await holdSignupMail(email, true);
+      if (slot === "limit") return { ok: false, error: "mail_limit" };
+      held = slot;
     }
     const issued = await createSignupLink({
       email,
@@ -384,7 +403,7 @@ export async function startSignup(input: {
     return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
   if (hashedToken) {
-    const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId, input.v3);
+    const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId, input.v3, held);
     if (!delivered) mail = "failed";
   }
   return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? saved : null, ...(mail ? { mail } : {}), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
@@ -443,6 +462,9 @@ export async function changeSignupEmail(input: {
   const current = normalizeEmail(input.currentEmail);
   const next = normalizeEmail(input.nextEmail);
   if (!current || !next) return { ok: false as const, error: "email" as const };
+  // Read from settings alone, before any account is looked up: a test environment that will not mail the new address
+  // keeps the old one.
+  if (testMailWithheld(next, "signup_verification")) return { ok: false as const, error: "recipient" as const };
   const checked = await inTx(async (client) => {
     await client.query(`SELECT crypt($1, gen_salt('bf'))`, [input.password || "placeholder"]);
     const existing = await findUser(client, current);
@@ -467,6 +489,8 @@ export async function changeSignupEmail(input: {
       return { ok: true as const, email: current, devToken: null, mail: (gate === "wait" ? "wait" : "failed") as SignupMailFlag };
     }
   }
+  const held = url ? await holdSignupMail(next, appMail) : undefined;
+  if (held === "limit") return { ok: false as const, error: "mail_limit" as const };
   if (url && service) {
     const response = await fetch(`${url}/auth/v1/admin/users/${checked.id}`, {
       method: "PUT",
@@ -493,7 +517,7 @@ export async function changeSignupEmail(input: {
     return rotateVerification(client, checked.id, next, false);
   });
   if (appMail && hashedToken) {
-    const delivered = await deliverSignupMail(next, hashedToken, input.origin, checked.id);
+    const delivered = await deliverSignupMail(next, hashedToken, input.origin, checked.id, false, held);
     return {
       ok: true as const,
       email: next,
@@ -501,7 +525,7 @@ export async function changeSignupEmail(input: {
       ...(delivered ? {} : { mail: "failed" as const }),
     };
   }
-  if (url && !(await supabaseResend(next, input.origin))) {
+  if (url && !(await supabaseResend(next, input.origin, fetch, supabaseAuth(), false, held))) {
     return { ok: true as const, email: next, devToken: null, mail: "failed" as const };
   }
   return { ok: true as const, email: next, devToken: signupLinksExposed() ? token : null };
@@ -530,6 +554,8 @@ async function changeSignupEmailV3Core(input: {
       const gate = await gateSignupMail(existing.id,next,input.ip);
       if(gate!=="ok") return {ok:true as const,email:current,devToken:null,mail: gate==="wait" ? "wait" as const : "failed" as const};
     }
+    const held = url ? await holdSignupMail(next,appMail) : undefined;
+    if (held === "limit") return {ok:false as const,error:"mail_limit" as const};
     let actual = current;
     if(url) {
       // Read provider identity before retry, never infer remote success from the posted email.
@@ -569,10 +595,10 @@ async function changeSignupEmailV3Core(input: {
     }
     const token=await rotateVerification(client,existing.id,next,true);
     if(hashedToken) {
-      const delivered=await deliverSignupMail(next,hashedToken,input.origin,existing.id,true).catch(()=>false);
+      const delivered=await deliverSignupMail(next,hashedToken,input.origin,existing.id,true,held).catch(()=>false);
       return {ok:true as const,email:next,devToken:signupLinksExposed()?token:null,...(delivered?{}:{mail:"failed" as const})};
     }
-    if(url && !await supabaseResend(next,input.origin,fetch,supabaseAuth(),true)) return {ok:true as const,email:next,devToken:null,mail:"failed" as const};
+    if(url && !await supabaseResend(next,input.origin,fetch,supabaseAuth(),true,held)) return {ok:true as const,email:next,devToken:null,mail:"failed" as const};
     return {ok:true as const,email:next,devToken:signupLinksExposed()?token:null};
   });
 }

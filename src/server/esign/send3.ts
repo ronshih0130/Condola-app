@@ -14,7 +14,7 @@ import { EsignDenied, esignEnabled, requireEsign, requireManagement } from "./ac
 import { validateSigningEligibility, validateForeignKeys } from "./send-preflight";
 import { signingJoinedSql, readCreateSigningOn } from "./create-signing-state";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
-import { requireListedSigners3 } from "./mail-v3";
+import { holdNotices3, requireListedSigners3, type MailOptions3 } from "./mail-v3";
 import { esignFlowV3, realEmail, type EsignFlowV3, type SendInput3 } from "./v3";
 
 type Invite = typeof issuePortalInvite;
@@ -23,7 +23,7 @@ export async function sendSigning3(
   session: Session,
   input: SendInput3,
   requestOrigin: string,
-  deps: { flow?: EsignFlowV3; invite?: Invite; enabled?: () => boolean; run?: typeof svc; createRequestId?: string; createInputDigest?: string } = {},
+  deps: { flow?: EsignFlowV3; invite?: Invite; enabled?: () => boolean; run?: typeof svc; createRequestId?: string; createInputDigest?: string; createMail?: MailOptions3 } = {},
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   const enabled = deps.enabled?.() ?? esignEnabled();
@@ -108,7 +108,12 @@ export async function sendSigning3(
   if (preflight.replay) return preflight.replay;
 
   // A refused address stops everything, also the send from the new-lease form, before an invitation is created.
-  if (!deps.flow) await requireListedSigners3(session, preflight.unjoined.flatMap(p => realEmail(p.email) ?? []));
+  const unjoined = preflight.unjoined.flatMap(p => realEmail(p.email) ?? []);
+  if (!deps.flow) await requireListedSigners3(session, unjoined);
+  // So does a used-up daily limit: every Email of this send has its slot now, or none has.
+  // The new-lease form mails only the unjoined parties, after the signing has committed.
+  if (deps.createMail) deps.createMail.held = await holdNotices3(session, unjoined, deps.createMail);
+  const held = deps.flow || deps.createRequestId ? undefined : await esignFlowV3.holdNotices(session, input, unjoined);
 
   // Phase 1: create or reuse each unjoined party's MGT-160 invitation (the signing entry, MGT-158-AC17 / AC19).
   const invite = deps.invite ?? issuePortalInvite;
@@ -129,5 +134,6 @@ export async function sendSigning3(
   const pinned = { ...input, preparedTerms: preflight.preparedTerms };
   return deps.createRequestId
     ? (deps.flow ?? esignFlowV3).send(session,pinned,deps.createRequestId,deps.createInputDigest)
+    : held ? esignFlowV3.send(session, pinned, undefined, undefined, held)
     : (deps.flow ?? esignFlowV3).send(session, pinned);
 }

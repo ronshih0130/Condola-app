@@ -1,7 +1,7 @@
 import { EmailResendCooldownError } from "./rules";
 import { EsignDenied } from "./access";
 
-export type SigningFailureReason = "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "recipient" | "generic";
+export type SigningFailureReason = "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "recipient" | "mail_limit" | "generic";
 export type SigningFailure = { ok: false; reason: SigningFailureReason; retryAfterSeconds?: number };
 export type SigningResult = { ok: true; leaseId: string } | SigningFailure;
 const reasons: Readonly<Record<string, SigningFailureReason>> = {
@@ -9,6 +9,7 @@ const reasons: Readonly<Record<string, SigningFailureReason>> = {
   "Online signing already open": "open", "Tenant required": "tenant", "Owner required": "owner",
   "Signer not eligible: company": "company", "Signing deadline over 30 days": "deadline",
   "Resend too soon": "resend_too_soon", "Resend limit": "resend_limit",
+  "Daily mail limit": "mail_limit",
 };
 /** Only allowlisted refusal reasons cross the action boundary; never expose internal exception text. */
 export function signingFailure(error: unknown): SigningFailure {

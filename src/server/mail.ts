@@ -1,3 +1,5 @@
+import { formatTaipeiDate } from "./time";
+
 /** Workers-compatible mail. Cloudflare Email Sending is the default. Brevo and Resend are config-selected backups. */
 
 export type MailProvider = "cloudflare" | "brevo" | "resend";
@@ -78,20 +80,69 @@ export function testMailWithheld(to: string, kind: MailKind): boolean {
   return ["staging", "staging-real"].includes(process.env.CONDOLA_ENV?.trim().toLowerCase() ?? "") && !mailRecipientListed(to, kind);
 }
 
-// Messages whose slot is already spent by reserveMailRecipients. Each counts for one send.
-const reserved = new WeakSet<MailMessage>();
-/** One send to several people: every address and every slot, or nothing, before the first Email leaves. */
-export async function reserveMailRecipients(messages: MailMessage[], kind: MailKind): Promise<"ok" | "recipient" | "limit"> {
+/** Only the explicit production Worker sends without a list and a daily limit. */
+export function mailLimited(): boolean {
+  return process.env.CONDOLA_ENV !== "production";
+}
+
+/** "limit": today's slots are used up. "failed": the counter could not answer, which also sends nothing. */
+export type MailRefusal = "recipient" | "limit" | "failed";
+/** Slots spent before the Emails are written, one address each. */
+export type MailHold = { day: string; addresses: string[] };
+const today = () => formatTaipeiDate(new Date(Date.now()));
+
+/** Every address and every slot, or nothing. */
+async function takeSlots(addresses: string[], kind: MailKind): Promise<"ok" | MailRefusal> {
   const environment = process.env.CONDOLA_ENV;
-  if (environment === "production" || !messages.length) return "ok";
-  const ends = messages.map(message => listedUntil(message.to, kind, environment));
+  if (environment === "production" || !addresses.length) return "ok";
+  const ends = addresses.map(to => listedUntil(to, kind, environment));
   if (ends.some(until => !until)) { refuse(); return "recipient"; }
   try {
-    const { reserveMailSlot } = await import("./mail-limit");
-    if (!await reserveMailSlot(Math.min(...ends), messages.length)) { refuse(); return "limit"; }
-  } catch { refuse(); return "limit"; }
-  for (const message of messages) reserved.add(message);
-  return "ok";
+    const { takeMailSlots } = await import("./mail-limit");
+    const taken = await takeMailSlots(Math.min(...ends), addresses.length);
+    if (taken === "ok") return "ok";
+    refuse();
+    return taken === "full" ? "limit" : "failed";
+  } catch { refuse(); return "failed"; }
+}
+
+/** The addresses that `hold` does not cover today. Each held slot covers one Email. */
+function uncovered(addresses: string[], hold: MailHold | undefined): string[] {
+  const left = hold?.day === today() ? [...hold.addresses] : [];
+  return addresses.filter(to => {
+    const at = left.indexOf(mailbox(to) ?? "");
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  });
+}
+
+/** Take one slot for each address before anything is created: all or none. Adds only what `prior` does not cover. */
+export async function holdMail(addresses: string[], kind: MailKind, prior?: MailHold): Promise<MailHold | MailRefusal> {
+  const missing = uncovered(addresses, prior);
+  const taken = await takeSlots(missing, kind);
+  if (taken !== "ok") return taken;
+  const day = today();
+  return { day, addresses: [...(prior?.day === day ? prior.addresses : []), ...missing.flatMap(to => mailbox(to) ?? [])] };
+}
+
+// Messages whose slot is already spent. Each counts for one send.
+const reserved = new WeakSet<MailMessage>();
+/** Pay for this message with a held slot, if there is one for its address. */
+export function spendHeldSlot(message: MailMessage, hold: MailHold | undefined): boolean {
+  if (reserved.has(message)) return true;
+  if (!hold || uncovered([message.to], hold).length) return false;
+  hold.addresses.splice(hold.addresses.indexOf(mailbox(message.to)!), 1);
+  reserved.add(message);
+  return true;
+}
+
+/** One send to several people: every address and every slot, or nothing, before the first Email leaves. */
+export async function reserveMailRecipients(messages: MailMessage[], kind: MailKind, hold?: MailHold): Promise<"ok" | MailRefusal> {
+  if (!mailLimited()) return "ok";
+  const missing = messages.filter(message => !spendHeldSlot(message, hold));
+  const taken = await takeSlots(missing.map(message => message.to), kind);
+  if (taken === "ok") for (const message of missing) reserved.add(message);
+  return taken;
 }
 
 /** Final, consuming check. Only the explicit production Worker is exempt. Covers app mail and GoTrue. */

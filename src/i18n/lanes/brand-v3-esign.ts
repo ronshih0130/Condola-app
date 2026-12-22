@@ -40,6 +40,7 @@ const zh = {
   saveFailure: "沒有存成功，請再試一次。",
   // Test environments only: production never limits recipients. Wording adopted 2026-12-22.
   recipientFailure: "測試環境只能寄信到指定的信箱，這次沒有送出，也沒有寄出任何通知。請確認每位簽署人的 Email 都在測試名單內。",
+  mailLimitFailure: "今天的測試信已達上限，這次沒有寄出。請明天再試。",
   tenantData: "租客資料", precheck: "送簽前檢查", incomplete: "還有項目未完成", missing: "待補", unconfirmed: "尚未確認",
   missingTenant: "還要先指定至少一位租客，才能送出簽署。", addTenant: "加租客",
   // Round 25 frame 「租約・既有租約（匯入）」 (MGT-158-AC26, B-126).
@@ -50,6 +51,8 @@ const en = {
   title: "Signing", send: "Send for signing", paper: "Switch to paper: Upload the signed lease",
   unsigned: "Not signed yet.", uploadPaper: "Upload the signed paper lease",
   readFailure: "We couldn't load this. Please try again.", retry: "Try again",
+  // English drafted by the builder 2026-12-22, not yet reviewed.
+  mailLimitFailure: "Today's limit for test emails has been reached. Nothing was sent this time. Please try again tomorrow.",
 } as const;
 export function esignCopy(locale: Locale = "zh-TW") {
   return locale === "en" ? en : zh;

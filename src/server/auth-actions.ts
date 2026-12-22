@@ -182,9 +182,9 @@ async function requestOrigin() {
 export async function actionForgot(formData: FormData) {
   const email = text(formData.get("email"));
   const info = await meta();
-  await requestPasswordReset(email, await requestOrigin(), info);
+  const asked = await requestPasswordReset(email, await requestOrigin(), info);
   const jar = await cookies();
-  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"));
+  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"), "limited" in asked);
   jar.set(cookie.name, cookie.value, cookie.options);
   redirect(forgotSentLocation());
 }
