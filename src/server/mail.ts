@@ -11,9 +11,8 @@ export const BREVO_FROM_NAME = "租多啦 Condola";
 export const BREVO_FROM_EMAIL = "no-reply@condola.app";
 export const SERVICE_EMAIL = "service@condola.app";
 
-const permittedKinds = ["signing_notice", "signing_code", "joining_code"] as const;
-export type MailKind = typeof permittedKinds[number] | "password_reset" | "signup_verification"
-  | "team_invitation" | "reminder" | "report";
+const permittedKinds = ["signing_notice", "signing_code", "joining_code", "signup_verification", "password_reset"] as const;
+export type MailKind = typeof permittedKinds[number] | "team_invitation" | "reminder" | "report";
 
 export type MailMessage = {
   to: string;
@@ -68,13 +67,34 @@ function listedUntil(to: string, kind: MailKind, environment: string | undefined
   return recipient && list && !list.includes(null) && list.includes(recipient) ? until : 0;
 }
 
-/** For a send to several people: refuse before the first Email leaves. Spends nothing and is never the final check. */
+/** Settings only: spends nothing and is never the final check. */
 export function mailRecipientListed(to: string, kind: MailKind): boolean {
   const environment = process.env.CONDOLA_ENV;
   return environment === "production" || listedUntil(to, kind, environment) > 0;
 }
 
-/** Final, consuming check for both app mail and GoTrue. Only the explicit production Worker is exempt. */
+/** A deployed test environment will not send this. Read from settings alone, so it says nothing about whether an account exists. */
+export function testMailWithheld(to: string, kind: MailKind): boolean {
+  return ["staging", "staging-real"].includes(process.env.CONDOLA_ENV?.trim().toLowerCase() ?? "") && !mailRecipientListed(to, kind);
+}
+
+// Messages whose slot is already spent by reserveMailRecipients. Each counts for one send.
+const reserved = new WeakSet<MailMessage>();
+/** One send to several people: every address and every slot, or nothing, before the first Email leaves. */
+export async function reserveMailRecipients(messages: MailMessage[], kind: MailKind): Promise<"ok" | "recipient" | "limit"> {
+  const environment = process.env.CONDOLA_ENV;
+  if (environment === "production" || !messages.length) return "ok";
+  const ends = messages.map(message => listedUntil(message.to, kind, environment));
+  if (ends.some(until => !until)) { refuse(); return "recipient"; }
+  try {
+    const { reserveMailSlot } = await import("./mail-limit");
+    if (!await reserveMailSlot(Math.min(...ends), messages.length)) { refuse(); return "limit"; }
+  } catch { refuse(); return "limit"; }
+  for (const message of messages) reserved.add(message);
+  return "ok";
+}
+
+/** Final, consuming check. Only the explicit production Worker is exempt. Covers app mail and GoTrue. */
 export async function mailRecipientAllowed(to: string, kind: MailKind, configured = true): Promise<boolean> {
   const environment = process.env.CONDOLA_ENV;
   if (environment === "production") return true;
@@ -242,8 +262,9 @@ async function sendResend(message: MailMessage, apiKey: string, fetchImpl: typeo
 export async function sendMail(message: MailMessage, kind: MailKind, fetchImpl: typeof fetch = fetch): Promise<MailResult> {
   // Pin the recipient across binding resolution and the independent counter write.
   const checked = { ...message };
+  const held = reserved.delete(message);
   const transport = await resolveTransport();
-  if (!await mailRecipientAllowed(checked.to, kind, transport.ok)) {
+  if (!(held ? mailRecipientListed(checked.to, kind) : await mailRecipientAllowed(checked.to, kind, transport.ok))) {
     return { ok: false, skipped: true, reason: MAIL_RECIPIENT_REFUSED, outcome: "rejected" };
   }
   if (!transport.ok) {

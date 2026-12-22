@@ -3,7 +3,7 @@ import test from "node:test";
 import { useEmailBinding as setEmailBinding } from "./mail";
 import { deliverSignupMail } from "./signup-mail";
 
-// Spec-Change: docs/STAGING.md:94-98 — signup verification is production-only, even for listed recipients.
+// Spec-Change: docs/STAGING.md:94-98 — outside production, signup verification goes only to listed recipients (Ron 2026-12-22).
 
 const origin = "https://staging.condola.app";
 const probe = "probe@example.invalid";
@@ -53,21 +53,18 @@ async function sendsFor(env: string, allowlist: string | undefined, addresses: s
   }
 }
 
-test("staging signup is refused even when listed, production still sends", async () => {
+test("staging signup mail goes only to listed addresses, production to any", async () => {
   const denied = await sendsFor("staging", undefined, [probe, owner]);
   assert.deepEqual(denied.results, [false, false]);
   assert.equal(denied.sends, 0);
-  const listed = await sendsFor("staging", undefined, [probe, owner], [probe, owner].join(","));
-  assert.deepEqual(listed.results, [false, false]);
-  assert.equal(listed.sends, 0);
   const { sends, results } = await sendsFor("production", undefined, [probe, owner]);
   assert.deepEqual(results, [true, true]);
   assert.equal(sends, 2);
 });
 
-test("B-133: a leftover STAGING_MAIL_ALLOWLIST cannot affect the signup kind restriction", async () => {
+test("B-133: a leftover STAGING_MAIL_ALLOWLIST neither opens nor closes staging signup mail", async () => {
   for (const allowlist of ["", " other@example.com, someone@example.com "]) {
-    const denied = await sendsFor(" StAgInG ", allowlist, [owner], owner);
+    const denied = await sendsFor(" StAgInG ", allowlist, [owner], probe);
     assert.deepEqual(denied.results, [false], allowlist);
     assert.equal(denied.sends, 0, allowlist);
     const { sends, results } = await sendsFor("production", allowlist, [owner]);

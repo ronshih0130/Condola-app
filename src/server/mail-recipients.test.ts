@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
-import { dispatchMail3, MailDispatchError3, requireListedSigners3 } from "./esign/mail-v3";
+import { dispatchMail3, MailDispatchError3, requireListedSigners3, reserveNotices3 } from "./esign/mail-v3";
 import { refusalSentence } from "../components/v3/m/leases/esign-model";
 import { deliverJoinCode } from "./line/invite-email-code";
-import { mailReady, sendMail, useEmailBinding as setBinding, type MailKind } from "./mail";
+import { mailReady, reserveMailRecipients, sendMail, testMailWithheld, useEmailBinding as setBinding, type MailKind } from "./mail";
+import { resetFlashCookie, resetFlashDisplay } from "./reset-flash";
 import { deliverReminders, type ReminderPlan } from "./reminders";
 import { startSignup, supabaseResend } from "./signup";
 import { deliverSignupMail } from "./signup-mail";
@@ -119,7 +120,7 @@ test("policy settings are checked in order and a missing transport spends nothin
   assert.deepEqual(await sendMail(message, "joining_code"), refused);
   assert.deepEqual(reads.splice(0), ["CONDOLA_ENV", "MAIL_ALLOWED_UNTIL"]);
   settings.MAIL_ALLOWED_UNTIL = until;
-  assert.deepEqual(await sendMail(message, "password_reset"), refused);
+  assert.deepEqual(await sendMail(message, "report"), refused);
   assert.deepEqual(reads.splice(0), ["CONDOLA_ENV", "MAIL_ALLOWED_UNTIL"]);
   assert.deepEqual(await sendMail({ ...message, to: other }, "joining_code"), refused);
   assert.deepEqual(reads.splice(0), ["CONDOLA_ENV", "MAIL_ALLOWED_UNTIL", "MAIL_ALLOWED_RECIPIENTS"]);
@@ -219,7 +220,7 @@ test("signup, LINE join code and signing treat refusal as a definite failure and
   assert.deepEqual(logs, Array(3).fill(["mail skipped: recipient not allowed"]));
 });
 
-test("GoTrue signup and resend are refused for listed recipients too", async t => {
+test("GoTrue signup and resend follow the same list and count", async t => {
   process.env.SIGNUP_MAIL_VIA = "supabase";
   process.env.SUPABASE_URL = "https://auth.example.invalid";
   process.env.SUPABASE_ANON_KEY = "synthetic";
@@ -233,14 +234,21 @@ test("GoTrue signup and resend are refused for listed recipients too", async t =
   const origin = "https://staging.condola.app";
   const signup = (email: string) => startSignup({ email, origin, entryCheck: SIGNUP_ENTRY_CHECKED,
     consent: true, meta: { ip: null, ua: null }, password: "Synthetic123", confirm: "Synthetic123", partnerCode: "" });
-  assert.equal((await signup(other)).ok, false);
+  // Unlisted: no account is asked for, and the next page says that nothing was sent.
+  assert.deepEqual(await signup(other), { ok: true, status: "verify", email: other, devToken: null, mail: "failed" });
   assert.equal(await supabaseResend(other, origin), false);
-  assert.deepEqual(calls, []);
-  assert.equal((await signup(listed)).ok, false);
-  assert.equal(await supabaseResend(listed, origin), false);
-  assert.equal(await deliverSignupMail(listed, "synthetic", origin), false);
+  assert.equal(await deliverSignupMail(other, "synthetic", origin), false);
   assert.deepEqual(calls, []);
   assert.deepEqual(reservations, []);
+  // Listed: each GoTrue mail takes one slot; with none left, nothing is asked for.
+  await signup(listed);
+  assert.equal(await supabaseResend(listed, origin), true);
+  assert.deepEqual(calls.splice(0), ["/auth/v1/signup", "/auth/v1/resend"]);
+  assert.equal(reservations.length, 2);
+  reserve = () => [];
+  assert.equal((await signup(listed)).ok, false);
+  assert.equal(await supabaseResend(listed, origin), false);
+  assert.deepEqual(calls, []);
   process.env.CONDOLA_ENV = "production";
   for (const key of ["MAIL_ALLOWED_RECIPIENTS", "MAIL_DAILY_LIMIT", "MAIL_ALLOWED_UNTIL"]) delete process.env[key];
   await signup(listed);
@@ -269,7 +277,7 @@ test("provider bindings and APIs stay in mail.ts and GoTrue sends stay in the tw
   assert.deepEqual(endpoints.sort(), ["src/server/signup.ts/auth/v1/resend", "src/server/signup.ts/auth/v1/signup"]);
 });
 
-test("only the three explicit kinds may reserve, including through the V3 and join adapters", async t => {
+test("only the five explicit kinds may reserve, including through the V3 and join adapters", async t => {
   const calls: string[] = [];
   setBinding({ async send({ to }) { calls.push(to); return { messageId: "capture" }; } });
   t.mock.method(console, "warn", () => {});
@@ -277,14 +285,14 @@ test("only the three explicit kinds may reserve, including through the V3 and jo
   assert.deepEqual(await sendMail(message), refused);
   // @ts-expect-error Adding a new kind requires an explicit change to MailKind.
   assert.deepEqual(await sendMail(message, "future"), refused);
-  for (const kind of ["password_reset", "signup_verification", "team_invitation", "reminder", "report",
+  for (const kind of ["team_invitation", "reminder", "report",
     "SIGNING_CODE", "signing_notice ", null, undefined]) {
     assert.deepEqual(await sendMail(message, kind as MailKind), refused);
   }
   assert.deepEqual(reservations, []);
   assert.deepEqual(calls, []);
   process.env.MAIL_DAILY_LIMIT = "200";
-  for (const kind of ["signing_notice", "signing_code", "joining_code"] as const) {
+  for (const kind of ["signing_notice", "signing_code", "joining_code", "signup_verification", "password_reset"] as const) {
     assert.equal((await sendMail(message, kind)).ok, true);
   }
   process.env.ESIGN_V3_MAIL_ENABLED = "true";
@@ -296,8 +304,8 @@ test("only the three explicit kinds may reserve, including through the V3 and jo
   await dispatchMail3(session, "code", message, { mail, secret: "synthetic-only-mail-secret-32-bytes-long" });
   assert.equal(await deliverJoinCode(message, mail), "accepted");
   assert.deepEqual(kinds, ["signing_notice", "signing_notice", "signing_code", "joining_code"]);
-  assert.equal(calls.length, 7);
-  assert.equal(reservations.length, 7);
+  assert.equal(calls.length, 9);
+  assert.equal(reservations.length, 9);
 });
 
 test("end date requires a real ISO instant with offset in (now, now + 31 days]", async t => {
@@ -394,18 +402,73 @@ test("do not dispatch a stale reservation after a wait crosses expiry or Taipei 
   assert.equal(calls, 0);
 });
 
-test("a send to several signers is refused as a whole, spends nothing, and says why", () => {
-  process.env.CONDOLA_ENV = "staging";
-  process.env.MAIL_ALLOWED_UNTIL = until;
+test("a send to several signers is refused as a whole before anything is created or spent, and says why", async () => {
   process.env.MAIL_ALLOWED_RECIPIENTS = "kit+one@example.invalid,kit+two@example.invalid";
-  const to = (...list: string[]) => list.map(address => ({ ...message, to: address }));
-  requireListedSigners3(to("kit+one@example.invalid", "Kit+Two@example.invalid"));
-  for (const unlisted of ["kit@example.invalid", "kit+three@example.invalid", "kit+one@example.invalid, kit+two@example.invalid"])
-    assert.throws(() => requireListedSigners3(to("kit+one@example.invalid", unlisted)),
-      e => e instanceof MailDispatchError3 && e.outcome === "rejected" && e.recipient);
+  process.env.ESIGN_V3_MAIL_ENABLED = "true";
+  setBinding({ async send() { throw new Error("unexpected send"); } });
+  const session = { environment: "live", orgId: "org", liveOrgId: "org" } as Parameters<typeof dispatchMail3>[0];
+  await requireListedSigners3(session, ["kit+one@example.invalid", "Kit+Two@example.invalid"]);
+  for (const unlisted of ["kit@example.invalid", "kit+three@example.invalid", "kit+one@example.invalid, kit+two@example.invalid"]) {
+    const list = ["kit+one@example.invalid", unlisted];
+    const says = (e: unknown) => e instanceof MailDispatchError3 && e.outcome === "rejected" && e.recipient;
+    await assert.rejects(requireListedSigners3(session, list), says);
+    await assert.rejects(reserveNotices3(session, list.map(to => ({ ...message, to }))), says);
+  }
   assert.deepEqual(reservations, []);
+  process.env.ESIGN_V3_MAIL_ENABLED = "false"; // Paused mail keeps its own answer.
+  await requireListedSigners3(session, [other]);
   process.env.CONDOLA_ENV = "production";
-  for (const key of ["MAIL_ALLOWED_RECIPIENTS", "MAIL_ALLOWED_UNTIL"]) delete process.env[key];
-  requireListedSigners3(to("anyone@example.invalid"));
+  process.env.ESIGN_V3_MAIL_ENABLED = "true";
+  await requireListedSigners3(session, [other]);
+  assert.deepEqual(reservations, []);
   assert.match(refusalSentence("recipient"), /測試環境只能寄信到指定的信箱，這次沒有送出/);
+});
+
+test("a send to several signers takes all its slots at once, and each held slot sends one Email", async () => {
+  process.env.ESIGN_V3_MAIL_ENABLED = "true";
+  const sent: string[] = [];
+  setBinding({ async send({ to }) { sent.push(to); return { messageId: "capture" }; } });
+  const session = { environment: "live", orgId: "org", liveOrgId: "org" } as Parameters<typeof dispatchMail3>[0];
+  const notices = [{ ...message }, { ...message }];
+  reserve = values => [{ attempts: values[4] }];
+  await reserveNotices3(session, notices);
+  assert.deepEqual(reservations.map(values => values[4]), [2]);
+  for (const notice of notices) await dispatchMail3(session, "signing", notice);
+  assert.equal(reservations.length, 1);
+  await dispatchMail3(session, "signing", notices[0]);
+  assert.equal(reservations.length, 2, "a held slot is good for one Email");
+  assert.equal(sent.length, 3);
+  // The day has one slot left and two are needed: nothing leaves, and it is not called an address problem.
+  reserve = () => [];
+  await assert.rejects(reserveNotices3(session, [{ ...message }, { ...message }]),
+    e => e instanceof MailDispatchError3 && e.outcome === "rejected" && !e.recipient);
+  assert.equal(sent.length, 3);
+});
+
+test("a held slot still needs a listed address and a live period when the Email leaves", async () => {
+  setBinding({ async send() { throw new Error("unexpected send"); } });
+  const changes: Record<string, string>[] = [{ MAIL_ALLOWED_RECIPIENTS: other }, { MAIL_ALLOWED_UNTIL: new Date(now - 1).toISOString() }];
+  for (const change of changes) {
+    const held = { ...message };
+    process.env = { ...process.env, MAIL_ALLOWED_RECIPIENTS: listed, MAIL_ALLOWED_UNTIL: until };
+    assert.equal(await reserveMailRecipients([held], "signing_notice"), "ok");
+    Object.assign(process.env, change);
+    assert.deepEqual(await sendMail(held, "signing_notice"), refused);
+  }
+});
+
+test("a withheld address is told so from settings alone, and production can never be limited", () => {
+  for (const kind of ["signup_verification", "password_reset"] as const) {
+    assert.equal(testMailWithheld(listed, kind), false);
+    assert.equal(testMailWithheld(other, kind), true);
+  }
+  for (const value of ["invalid", listed, "1"]) {
+    process.env = { ...process.env, CONDOLA_ENV: "production", MAIL_ALLOWED_RECIPIENTS: value, MAIL_ALLOWED_UNTIL: value, MAIL_DAILY_LIMIT: value };
+    assert.equal(testMailWithheld(other, "password_reset"), false);
+    assert.equal(testMailWithheld(other, "signup_verification"), false);
+  }
+  delete process.env.CONDOLA_ENV;
+  assert.equal(testMailWithheld(other, "password_reset"), false);
+  assert.equal(resetFlashDisplay(resetFlashCookie(true).value).withheld, true);
+  assert.equal(resetFlashDisplay(resetFlashCookie().value).withheld, false);
 });
