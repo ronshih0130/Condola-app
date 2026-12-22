@@ -5,7 +5,9 @@ import { maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
 import { maybe, svc, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
-import { assertPerm } from "./perms";
+import { staffRepairDeclines } from "./b3-repair-turns";
+import { dispatchableTicket } from "./vendor-repair-rules";
+import { assertPerm, canTicketPhotos } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { isUuid } from "./repair-rules";
@@ -18,7 +20,8 @@ import type { Session } from "./types";
  * B-057 S2 (MGT-116-AC1…AC8, MGT-112-AC1…AC8; Round 10 batch 4 Q58–Q60, Q62; design note D4/D6/D7 = A).
  * Readers: the slim 3.0 維修 list and the 派工 / 維修進度 drawers. One RLS transaction each (authenticated), so the
  * B-059 RESTRICTIVE policy b059_maint_unit_scope still narrows maintenance callers. P-ACC is 403 (Round 10 Q17):
- * the admission asserts tickets.update (admin, manager, maintenance).
+ * the admission asserts tickets.update (admin, manager, maintenance). For managers only, M2 checks
+ * the current jobs on RLS-visible tickets for actionable declines in its own lock-compatible snapshot.
  * Writer: opsRepairWrite, the drawer path only (D4 = A). It locks the ticket row, re-reads the facts and applies the
  * guard (b057-repair-rules checkProgress) inside the same transaction, then writes the status / internal handler and
  * the comments. The legacy updateTicket and its callers are untouched. The database guards stay in force
@@ -29,6 +32,7 @@ export type OwnerApprovalState = "pending" | "approved" | "rejected" | "more_inf
 export type RepairRow = {
   id: string; number: string; title: string; place: string; status: TicketStatus; bucket: RepairBucket; handler: string | null;
   reportedDate?: string | null; today?: string; waitingDays?: number | null;
+  jobDeclined?: true;
   ownerApproval?: OwnerApprovalState | null;
 };
 export type RepairListInput = { filter?: string };
@@ -41,9 +45,10 @@ export type RepairMember = { id: string; name: string };
 export type RepairPanel = { state: "unavailable" | "not_found" | "forbidden" } | {
   state: "ready"; kind: "dispatch" | "progress"; ticket: { id: string; number: string; title: string; place: string; status: TicketStatus };
   handler: string | null; value: ProgressTarget | null; options: ProgressTarget[]; canReassign: boolean;
+  jobDeclined?: true;
   memberId: string | null; members: RepairMember[]; dispatchable: boolean;
 };
-type Deps = { approvalPolicy?: typeof repairApprovalPanelPolicy; approvals?: typeof managerApprovalList; transaction?: typeof tx; maintNotice?: (orgId: string) => Promise<boolean>; estimate?: (session: Session, ticketId: string) => Promise<boolean> };
+type Deps = { declines?: typeof staffRepairDeclines; approvalPolicy?: typeof repairApprovalPanelPolicy; approvals?: typeof managerApprovalList; transaction?: typeof tx; maintNotice?: (orgId: string) => Promise<boolean>; estimate?: (session: Session, ticketId: string) => Promise<boolean> };
 
 export const REPAIR_NOTE_MAX = 1000;
 
@@ -54,7 +59,7 @@ export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS numb
  CASE WHEN t.status IN ('closed','cancelled','resolved') THEN NULL
  ELSE greatest((current_timestamp AT TIME ZONE p.timezone)::date - (t.created_at AT TIME ZONE p.timezone)::date, 0) END AS "waitingDays",
  p.name || coalesce(' ' || r.label, '') AS place,
- coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler
+ j.id AS "jobId", coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler
  FROM maintenance_tickets t
  JOIN properties p ON p.id = t.property_id
  LEFT JOIN rooms r ON r.id = t.room_id
@@ -70,7 +75,7 @@ export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS numb
 /** $1 org, $2 ticket. The drawer's facts (no lock; the writer re-reads them under the row lock). */
 export const REPAIR_TICKET_SQL = `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text AS status,
  p.name || coalesce(' ' || r.label, '') AS place, t.assigned_member_id::text AS "memberId",
- coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler,
+ j.id AS "jobId", coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN vc.display_name END) AS handler,
  j.id IS NOT NULL AS "vendorJob"
  FROM maintenance_tickets t
  JOIN properties p ON p.id = t.property_id
@@ -116,6 +121,17 @@ async function admit(session: Session): Promise<Session> {
   return admitted;
 }
 
+/** The decline marker is an addition to the list. A lock race, timeout or failed flag read must never hide the
+ * repairs themselves: log it and show the rows as they were. The writer guards do not depend on this read. */
+async function readDeclines(session: Session, ticketIds: string[], deps: Deps): Promise<Map<string, string> | null> {
+  try {
+    return await (deps.declines ?? staffRepairDeclines)(session, ticketIds);
+  } catch (error) {
+    logServerError("b057_repair_declines", error);
+    return null;
+  }
+}
+
 export async function brandRepairList(session: Session, input: RepairListInput = {}, deps: Deps = {}): Promise<RepairListResult> {
   const admitted = await admit(session);
   try {
@@ -123,12 +139,19 @@ export async function brandRepairList(session: Session, input: RepairListInput =
     const rows = await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "tickets.update", async () =>
-        (await client.query<Omit<RepairRow, "bucket">>(REPAIR_LIST_SQL, [admitted.orgId])).rows);
+        (await client.query<Omit<RepairRow, "bucket"> & { jobId: string | null }>(REPAIR_LIST_SQL, [admitted.orgId])).rows);
     }, requireOrgScope(admitted), READ);
-    const all = rows.filter(row => isTicketStatus(row.status)).map((row): RepairRow => ({
-      id: row.id, number: row.number, title: row.title, place: row.place, status: row.status, handler: row.handler,
-      reportedDate: row.reportedDate, today: row.today, waitingDays: row.waitingDays, bucket: repairBucket(row.status),
-    }));
+    const candidates = manages(admitted) ? rows.filter(r => r.jobId && dispatchableTicket(r.status)) : [];
+    const declined = candidates.length ? await readDeclines(admitted, candidates.map(r => r.id), deps) : null;
+    const all = rows.filter(row => isTicketStatus(row.status)).map((row): RepairRow => {
+      const redispatch = row.jobId && declined?.get(row.id) === row.jobId;
+      return {
+        id: row.id, number: row.number, title: row.title, place: row.place, status: row.status,
+        reportedDate: row.reportedDate, today: row.today, waitingDays: row.waitingDays,
+        handler: redispatch ? null : row.handler, bucket: redispatch ? "dispatch" : repairBucket(row.status),
+        ...(redispatch ? { jobDeclined: true } : {}),
+      };
+    });
     const filteredRows = all.filter(row => filter === "default" ? row.bucket !== "cancelled" : row.bucket === filter);
     // MGT-166-AC5: maintenance never reads owner/estimate state, including custom native roles.
     if (admitted.locale === "zh-TW" && manages(admitted) && filteredRows.length) {
@@ -163,7 +186,7 @@ export async function brandRepairList(session: Session, input: RepairListInput =
   }
 }
 
-type TicketFacts = { id: string; number: string; title: string; place: string; status: string; memberId: string | null; handler: string | null; vendorJob: boolean };
+type TicketFacts = { jobId: string | null; id: string; number: string; title: string; place: string; status: string; memberId: string | null; handler: string | null; vendorJob: boolean };
 
 /** Throws errors.forbidden for a role without tickets.update (P-ACC); callers render that as the drawer's 403. */
 export async function brandRepairPanel(session: Session, ticketId: string, kind: "dispatch" | "progress", deps: Deps = {}): Promise<RepairPanel> {
@@ -176,6 +199,16 @@ export async function brandRepairPanel(session: Session, ticketId: string, kind:
       return withEffectiveReadAuthority(client, admitted, "tickets.update", async () => {
         const t = (await client.query<TicketFacts>(REPAIR_TICKET_SQL, [admitted.orgId, ticketId])).rows[0];
         if (!t || !isTicketStatus(t.status)) return { state: "not_found" as const };
+        // A bookmarked progress drawer can outlive the vendor's decision. Never offer
+        // internal assignment while the declined job is still active (writer guard G4).
+        if (manages(admitted) && t.jobId && dispatchableTicket(t.status) &&
+            (await readDeclines(admitted, [t.id], deps))?.get(t.id) === t.jobId) {
+          return {
+            state: "ready" as const, kind: "dispatch" as const, ticket: { id: t.id, number: t.number, title: t.title, place: t.place, status: t.status },
+            jobDeclined: true as const, handler: null, value: null, options: [], canReassign: false,
+            memberId: null, members: [], dispatchable: canTicketPhotos(admitted),
+          };
+        }
         const facts: ProgressFacts = { status: t.status, hasAssignee: t.memberId !== null, vendorJob: t.vendorJob === true,
           estimatePending: await (deps.estimate ?? estimatePending)(admitted, t.id) };
         const canReassign = kind === "progress" && manages(admitted) && progressOptions(facts).length > 0 && !facts.vendorJob;

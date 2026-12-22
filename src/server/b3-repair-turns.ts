@@ -95,6 +95,56 @@ export function compareRepairMine(a: RepairMatter, b: RepairMatter): number {
   return repairStepRank(a.step) - repairStepRank(b.step) || Number(b.sinceExact) - Number(a.sinceExact)
     || (time(a) === time(b) ? 0 : time(a) < time(b) ? -1 : 1) || (a.ticketId < b.ticketId ? -1 : a.ticketId > b.ticketId ? 1 : 0);
 }
+async function allMine(client: Client, admitted: Session, first: Extract<StaffRepairTurns, { state: "ready" }>, maxPages: number, deadline = Infinity) {
+  const mine = [...first.mine];
+  let after = first.next.mine, pages = 1;
+  while (after) {
+    if (++pages > maxPages) throw new Error("Repair turns exceed the page bound");
+    if (Date.now() > deadline) throw new Error("Repair turns exceed the time bound");
+    const page = await repairSnapshotPage(client, admitted, { group: "mine", after });
+    mine.push(...page.mine); after = page.next.mine;
+  }
+  if (mine.length !== first.yourTurn || new Set(mine.map(m => m.ticketId)).size !== mine.length) throw new Error("Repair snapshot pages disagree");
+  return mine;
+}
+
+/** The list falls back to its plain rows after this. */
+const REPAIR_DECLINES_MAX_MS = 1500;
+
+/** MGT-116 / MGT-112. Match the RLS-visible jobs to actionable declines, never the private decision table.
+ * Single-ticket reads already carry a job key. Bulk pages omit it, so bind the keys in the same snapshot. */
+export async function staffRepairDeclines(session: Session, ticketIds: string[], deps: Deps = {}): Promise<Map<string, string>> {
+  const declined = new Map<string, string>();
+  if (!ticketIds.length || !(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return declined;
+  const options: RepairOptions = ticketIds.length === 1 ? { ticketId: ticketIds[0] } : { group: "mine" };
+  const { admitted, scope } = await admitStaffRepairs(session, options);
+  if (!["admin", "manager"].includes(admitted.customRole?.nativeRole ?? admitted.role ?? "")) return declined;
+  const started = Date.now();
+  return (deps.transaction ?? svc)(admitted.userId, async client => {
+    await beginRepairSnapshot(client, scope);
+    const first = await repairSnapshotPage(client, admitted, options);
+    if (first.projection === "maintenance") return declined;
+    const actionable = (m: RepairMatter) => m.jobDeclined === true && m.holder === "manager" && m.step === "dispatch" && m.viewerCanAct;
+    if (options.ticketId) {
+      const d = first.detail;
+      if (d && "rule" in d && d.ticketId === options.ticketId && actionable(d) && d.declinedJobId)
+        declined.set(d.ticketId, d.declinedJobId);
+      return declined;
+    }
+    const visible = new Set(ticketIds);
+    // The statement timeout is per page and the session row stays share-locked, so bound the whole walk too.
+    const mine = await allMine(client, admitted, first, REPAIR_TODAY_MAX_PAGES, started + REPAIR_DECLINES_MAX_MS);
+    const ids = mine.filter(m => visible.has(m.ticketId) && actionable(m)).map(m => m.ticketId);
+    if (ids.length) {
+      const jobs = await client.query<{ ticket_id: string; id: string }>(
+        "SELECT ticket_id,id FROM public.repair_vendor_jobs WHERE org_id=$1 AND ticket_id=ANY($2::uuid[]) AND active AND revoked_at IS NULL",
+        [admitted.orgId, ids]);
+      for (const job of jobs.rows) declined.set(job.ticket_id, job.id);
+    }
+    return declined;
+  }, { isolation: "repeatable read" });
+}
+
 /**
  * 今天 repair source (MGT-149). The gateway pages 輪到你 by date; step-first order needs every 輪到你 matter,
  * so all pages are read on the same repeatable-read client (one snapshot, counts unchanged), then the first 50
@@ -108,14 +158,7 @@ export async function staffRepairTodayTurns(session: Session, deps: Deps = {}): 
       await beginRepairSnapshot(client, scope);
       const first = await repairSnapshotPage(client, admitted, {});
       if (first.projection === "maintenance") return { ...first, mine: [], others: [], next: { mine: null, others: null } };
-      const mine = [...first.mine];
-      let after = first.next.mine, pages = 1;
-      while (after) {
-        if (++pages > REPAIR_TODAY_MAX_PAGES) throw new Error("Repair turns exceed the Today page bound");
-        const page = await repairSnapshotPage(client, admitted, { group: "mine", after });
-        mine.push(...page.mine); after = page.next.mine;
-      }
-      if (mine.length !== first.yourTurn || new Set(mine.map(m => m.ticketId)).size !== mine.length) throw new Error("Repair snapshot pages disagree");
+      const mine = await allMine(client, admitted, first, REPAIR_TODAY_MAX_PAGES);
       return { ...first, mine: mine.sort(compareRepairMine).slice(0, 50), next: { mine: null, others: first.next.others } };
     }, { isolation: "repeatable read" });
   } catch (error) {
