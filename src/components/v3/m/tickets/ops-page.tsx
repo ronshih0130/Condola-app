@@ -34,20 +34,25 @@ export async function RepairsV3Page({ session, params }: { session: Session; par
   const closeHref = repairsHref({ filter: params.filter });
   const ticket = params.ticket && isUuid(params.ticket) ? params.ticket : "";
   let panel: React.ReactNode = null;
-  if (data.state === "ready" && params.panel === "dispatch" && ticket) {
-    const [p, dispatch] = await Promise.all([settle(brandRepairPanel(session, ticket, "dispatch")),
-      canManageRepairs(session) ? loadVendorDispatch(session, ticket, await origin()).catch(() => null) : Promise.resolve(null)]);
-    panel = <DispatchDrawer panel={p} locale={locale} params={params} closeHref={closeHref} action={actionOpsDispatch}
-      vendors={dispatch ? dispatch.vendors.map(v => ({ id: v.id, name: v.name })) : null} />;
+  const staleLink = params.panel === "dispatched" && data.state === "ready" &&
+    data.rows.some(row => row.id === ticket && row.jobDeclined);
+  if (data.state === "ready" && ticket && (params.panel === "dispatch" || params.panel === "progress" || staleLink)) {
+    const requested = params.panel === "progress" ? "progress" : "dispatch";
+    const p = await settle(brandRepairPanel(session, ticket, requested));
+    if ((p.state === "ready" ? p.kind : requested) === "dispatch") {
+      const dispatch = p.state === "ready" && p.dispatchable && canManageRepairs(session)
+        ? await loadVendorDispatch(session, ticket, await origin()).catch(() => null) : null;
+      panel = <DispatchDrawer panel={p} locale={locale} params={params} closeHref={closeHref} action={actionOpsDispatch}
+        vendors={dispatch ? dispatch.vendors.map(v => ({ id: v.id, name: v.name })) : null} />;
+    } else {
+      panel = <ProgressDrawer panel={p} locale={locale} params={params} closeHref={closeHref} action={actionOpsProgress} />;
+    }
   } else if (data.state === "ready" && params.panel === "dispatched" && ticket && canManageRepairs(session)) {
     const dispatch = await loadVendorDispatch(session, ticket, await origin()).catch(() => null);
     const job = dispatch?.job;
     panel = <DispatchedDrawer locale={locale} closeHref={closeHref}
       dispatched={job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link } : null}
       noteRetry={params.note === "failed" ? { ticketId: ticket, filter: params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : "", action: actionOpsDispatchNote } : null} />;
-  } else if (data.state === "ready" && params.panel === "progress" && ticket) {
-    panel = <ProgressDrawer panel={await settle(brandRepairPanel(session, ticket, "progress"))} locale={locale} params={params}
-      closeHref={closeHref} action={actionOpsProgress} />;
   }
   return <RepairsView viewerRole={session.role ?? "manager"} data={data} locale={locale} params={params} panel={panel} />;
 }

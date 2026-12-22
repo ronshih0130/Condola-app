@@ -8,7 +8,7 @@ import { FlowError } from "./errors";
 const read = (p: string) => readFileSync(p, "utf8");
 const m1 = read("supabase/migrations/20261115170000_b3_owner_pending_terminal.sql");
 const originalM2 = read("supabase/migrations/20261115170100_b3_staff_repair_turns.sql");
-const m2 = read("supabase/migrations/20261231120000_b3_staff_proxy_decline.sql");
+const m2 = read("supabase/migrations/20261231234500_b3_vendor_direct_decline.sql");
 const m3 = read("supabase/migrations/20261115170200_b3_vendor_repair_turn.sql");
 const session = { kind: "staff", role: "admin", orgId: "00000000-0000-4000-8000-000000000001", liveOrgId: "00000000-0000-4000-8000-000000000001",
   userId: "00000000-0000-4000-8000-000000000002", sessionId: "00000000-0000-4000-8000-000000000003", name: "Synthetic", email: "",
@@ -132,7 +132,7 @@ test("a SQL 42501 denial wrapped by svc/mapDbError is still forbidden, not unava
   assert.match(readFileSync(new URL("./b3-repair-turns.ts", import.meta.url), "utf8"), /if \(sqlDenied\(error\)\) throw new FlowError\("errors\.forbidden"\);/);
 });
 
-test("MGT-150 M2 replacement preserves admission and ACLs and reads only the current proxy supersession", () => {
+test("MGT-150 M2 replacement preserves admission and ACLs and reads only the current effective decline", () => {
   const prefix = (s: string) => s.slice(s.indexOf("CREATE "), s.indexOf(" approvals:="));
   assert.equal(prefix(m2).replace("CREATE OR REPLACE", "CREATE").replace(" case_enabled boolean;", ""), prefix(originalM2));
   assert.equal(m2.slice(m2.indexOf("REVOKE ALL")), originalM2.slice(originalM2.indexOf("REVOKE ALL")));
@@ -140,11 +140,15 @@ test("MGT-150 M2 replacement preserves admission and ACLs and reads only the cur
   assert.equal(m2.match(/app\.b105_enabled\(/g)?.length, 1);
   assert.match(m2, /app\.b105_enabled\(p_org,current_setting\('app\.b120_env_v2',true\)='true'\)/);
   assert.match(m2, /LEFT JOIN app\.b105_vendor_job_decisions q\s+ON case_enabled AND q\.org_id=j\.org_id AND q\.ticket_id=j\.ticket_id\s+AND q\.vendor_job_id=j\.id/);
-  assert.match(m2, /q\.acceptance_origin='staff_proxy'\s+AND q\.proxy_event_id IS NOT NULL AND q\.decision='declined'/);
+  // Spec-Change: docs/n2-vendor-decline.md
+  assert.match(m2, /q\.vendor_job_id=j\.id AND q\.decision='declined'/);
+  assert.match(m2, /q\.acceptance_origin='staff_proxy' AND q\.proxy_event_id IS NOT NULL/);
+  assert.match(m2, /q\.acceptance_origin='vendor_direct' AND q\.proxy_event_id IS NULL AND q\.superseded_at IS NULL/);
+  assert.match(m2, /CASE WHEN q\.acceptance_origin='vendor_direct' THEN q\.decided_at END AS direct_declined_at/);
   assert.match(m2, /q\.superseded_at IS NOT NULL AND q\.superseded_at > j\.created_at/);
-  assert.match(m2, /dispatch AND proxy_declined_at IS NOT NULL AND reported_at IS NULL AND confirmed_at IS NULL declined/);
+  assert.match(m2, /dispatch AND \(proxy_declined_at IS NOT NULL OR direct_declined_at IS NOT NULL\) AND reported_at IS NULL AND confirmed_at IS NULL declined/);
   assert.match(m2, /authorized AND closure_guard AND \(event='vendor_rejected' OR declined\) THEN 'R6'/);
-  assert.match(m2, /WHEN 'R8-blocked' THEN CASE WHEN declined THEN greatest\(fallback_at,proxy_declined_at\)/);
+  assert.match(m2, /WHEN 'R8-blocked' THEN CASE WHEN declined THEN coalesce\(direct_declined_at,greatest\(fallback_at,proxy_declined_at\)\)/);
   const detail = m2.indexOf("'detail',(SELECT dto");
   assert.ok(detail > 0);
   assert.doesNotMatch(m2.slice(0, detail), /declinedJobId/);
