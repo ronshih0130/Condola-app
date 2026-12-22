@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231234600_line_entry_expiry.sql": {
+    addOnly: false,
+    reason: "PLT-34-AC4 (CoS 12/22): replace app.b033_unified_enabled without its fixed 2027-01-01 end date; the setting's own expires_at still ends the shared LINE entry. Same signature, SECURITY DEFINER and search_path; no grant, table, policy, trigger, data or flag change.",
+  },
   "supabase/migrations/20261231233000_b074_can_record_money.sql": {
     addOnly: false,
     reason: "B-074 / MGT-143-AC4 (CoS 12/21): one new STABLE SECURITY DEFINER boolean app.b074_can_record_money for the staff record-money list, bound to the caller through app.has_role. REVOKE from PUBLIC/anon and EXECUTE for authenticated/service_role change privileges on the new function only. No trigger, table, policy, existing function, existing grant, backfill or flag change.",
