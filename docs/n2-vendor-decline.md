@@ -14,3 +14,5 @@ reason. An actionable decline belongs in 待派工, with the existing vendor dis
 Keep the stored status, internal assignment restrictions and maintenance projection unchanged.
 Ignore revoked or replaced jobs, including a replacement accepted by the same vendor.
 B105 rejects a conflicting accept on the same job. A rejected attempt leaves the notice in place.
+
+If the decline read fails or exceeds its time bound, the list and drawer log it and render as they did before; repairs are never hidden.

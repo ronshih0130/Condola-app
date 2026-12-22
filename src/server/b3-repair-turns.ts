@@ -95,17 +95,21 @@ export function compareRepairMine(a: RepairMatter, b: RepairMatter): number {
   return repairStepRank(a.step) - repairStepRank(b.step) || Number(b.sinceExact) - Number(a.sinceExact)
     || (time(a) === time(b) ? 0 : time(a) < time(b) ? -1 : 1) || (a.ticketId < b.ticketId ? -1 : a.ticketId > b.ticketId ? 1 : 0);
 }
-async function allMine(client: Client, admitted: Session, first: Extract<StaffRepairTurns, { state: "ready" }>, maxPages: number) {
+async function allMine(client: Client, admitted: Session, first: Extract<StaffRepairTurns, { state: "ready" }>, maxPages: number, deadline = Infinity) {
   const mine = [...first.mine];
   let after = first.next.mine, pages = 1;
   while (after) {
     if (++pages > maxPages) throw new Error("Repair turns exceed the page bound");
+    if (Date.now() > deadline) throw new Error("Repair turns exceed the time bound");
     const page = await repairSnapshotPage(client, admitted, { group: "mine", after });
     mine.push(...page.mine); after = page.next.mine;
   }
   if (mine.length !== first.yourTurn || new Set(mine.map(m => m.ticketId)).size !== mine.length) throw new Error("Repair snapshot pages disagree");
   return mine;
 }
+
+/** The list falls back to its plain rows after this. */
+const REPAIR_DECLINES_MAX_MS = 1500;
 
 /** MGT-116 / MGT-112. Match the RLS-visible jobs to actionable declines, never the private decision table.
  * Single-ticket reads already carry a job key. Bulk pages omit it, so bind the keys in the same snapshot. */
@@ -115,6 +119,7 @@ export async function staffRepairDeclines(session: Session, ticketIds: string[],
   const options: RepairOptions = ticketIds.length === 1 ? { ticketId: ticketIds[0] } : { group: "mine" };
   const { admitted, scope } = await admitStaffRepairs(session, options);
   if (!["admin", "manager"].includes(admitted.customRole?.nativeRole ?? admitted.role ?? "")) return declined;
+  const started = Date.now();
   return (deps.transaction ?? svc)(admitted.userId, async client => {
     await beginRepairSnapshot(client, scope);
     const first = await repairSnapshotPage(client, admitted, options);
@@ -127,8 +132,8 @@ export async function staffRepairDeclines(session: Session, ticketIds: string[],
       return declined;
     }
     const visible = new Set(ticketIds);
-    // The list is untruncated. Bound its walk by the gateway count, independently of Today's display limit.
-    const mine = await allMine(client, admitted, first, Math.ceil(first.yourTurn / 50));
+    // The statement timeout is per page and the session row stays share-locked, so bound the whole walk too.
+    const mine = await allMine(client, admitted, first, REPAIR_TODAY_MAX_PAGES, started + REPAIR_DECLINES_MAX_MS);
     const ids = mine.filter(m => visible.has(m.ticketId) && actionable(m)).map(m => m.ticketId);
     if (ids.length) {
       const jobs = await client.query<{ ticket_id: string; id: string }>(

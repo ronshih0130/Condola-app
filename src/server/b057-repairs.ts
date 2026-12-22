@@ -121,6 +121,17 @@ async function admit(session: Session): Promise<Session> {
   return admitted;
 }
 
+/** The decline marker is an addition to the list. A lock race, timeout or failed flag read must never hide the
+ * repairs themselves: log it and show the rows as they were. The writer guards do not depend on this read. */
+async function readDeclines(session: Session, ticketIds: string[], deps: Deps): Promise<Map<string, string> | null> {
+  try {
+    return await (deps.declines ?? staffRepairDeclines)(session, ticketIds);
+  } catch (error) {
+    logServerError("b057_repair_declines", error);
+    return null;
+  }
+}
+
 export async function brandRepairList(session: Session, input: RepairListInput = {}, deps: Deps = {}): Promise<RepairListResult> {
   const admitted = await admit(session);
   try {
@@ -131,7 +142,7 @@ export async function brandRepairList(session: Session, input: RepairListInput =
         (await client.query<Omit<RepairRow, "bucket"> & { jobId: string | null }>(REPAIR_LIST_SQL, [admitted.orgId])).rows);
     }, requireOrgScope(admitted), READ);
     const candidates = manages(admitted) ? rows.filter(r => r.jobId && dispatchableTicket(r.status)) : [];
-    const declined = candidates.length ? await (deps.declines ?? staffRepairDeclines)(admitted, candidates.map(r => r.id)) : null;
+    const declined = candidates.length ? await readDeclines(admitted, candidates.map(r => r.id), deps) : null;
     const all = rows.filter(row => isTicketStatus(row.status)).map((row): RepairRow => {
       const redispatch = row.jobId && declined?.get(row.id) === row.jobId;
       return {
@@ -191,7 +202,7 @@ export async function brandRepairPanel(session: Session, ticketId: string, kind:
         // A bookmarked progress drawer can outlive the vendor's decision. Never offer
         // internal assignment while the declined job is still active (writer guard G4).
         if (manages(admitted) && t.jobId && dispatchableTicket(t.status) &&
-            (await (deps.declines ?? staffRepairDeclines)(admitted, [t.id])).get(t.id) === t.jobId) {
+            (await readDeclines(admitted, [t.id], deps))?.get(t.id) === t.jobId) {
           return {
             state: "ready" as const, kind: "dispatch" as const, ticket: { id: t.id, number: t.number, title: t.title, place: t.place, status: t.status },
             jobDeclined: true as const, handler: null, value: null, options: [], canReassign: false,

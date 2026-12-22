@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { mock } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Client } from "pg";
@@ -111,4 +111,32 @@ test("N2 single-ticket reads require a current actionable decline and its job ke
   assert.deepEqual(await read({}), new Map([[ticket.id, ticket.jobId]]));
   for (const patch of [{ viewerCanAct: false }, { jobDeclined: false }, { declinedJobId: undefined }, { ticketId: randomUUID() }])
     assert.equal((await read(patch)).size, 0);
+});
+
+test("N2 a failed decline read keeps the list and drawer exactly as they were, and logs once each", async () => {
+  const errors = mock.method(console, "error", () => {});
+  try {
+    const plain = { ...deps, declines: async () => new Map<string, string>() };
+    const broken = { ...deps, declines: async () => { throw Object.assign(new Error("lock race"), { code: "40001" }); } };
+    assert.deepEqual(await brandRepairList(manager, {}, broken), await brandRepairList(manager, {}, plain));
+    assert.equal(errors.mock.callCount(), 1);
+    assert.deepEqual(await brandRepairPanel(manager, ticket.id, "progress", broken), await brandRepairPanel(manager, ticket.id, "progress", plain));
+    assert.equal(errors.mock.callCount(), 2);
+  } finally { errors.mock.restore(); }
+});
+
+test("N2 the bulk walk stops at its total time bound", async () => {
+  const started = Date.now();
+  let clock = started, pages = 0;
+  const now = mock.method(Date, "now", () => clock);
+  const gateway: typeof svc = async (_user, fn) => fn({ query: async (sql: string) => {
+    if (!sql.includes("b3_staff_repair_turns")) return { rows: [] };
+    pages++; clock += 1000;
+    const mine = Array.from({ length: 50 }, () => ({ ticketId: randomUUID() }));
+    return { rows: [{ result: { state: "ready", yourTurn: 900, mine, next: { mine: { since: null, ticketId: mine[49].ticketId } } } }] };
+  } } as unknown as Client);
+  try {
+    await assert.rejects(staffRepairDeclines(manager, [ticket.id, randomUUID()], { transaction: gateway, v3: async () => true }), /time bound/);
+    assert.equal(pages, 2);
+  } finally { now.mock.restore(); }
 });

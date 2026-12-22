@@ -166,3 +166,18 @@ test("N2 conflicting accept is not recorded, revocation and a subsequent accepte
   assert.deepEqual(await decide(next.token, null), { status: "recorded", decision: "accepted", replayed: false });
   assert.equal((await check(ticket, false, reason)).rule, "R7b");
 });
+
+test("N2 the drawer's dispatch replaces a directly declined job without a separate revoke", async () => {
+  const ticket = await newTicket(), first = await dispatch(ticket), reason = randomUUID();
+  assert.equal((await decide(first.token, reason)).status, "recorded");
+  const panel = await brandRepairPanel(manager, ticket, "dispatch");
+  assert.ok(panel.state === "ready" && panel.jobDeclined === true && panel.dispatchable === true);
+  const replacement = (await db.query(`INSERT INTO public.contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade)
+    VALUES($1,true,'Synthetic replacement','+886900000120','plumbing') RETURNING id`, [ORG_ID])).rows[0].id;
+  const next = await dispatchVendor(manager, ticket, { vendorId: replacement, vendorName: "", vendorPhone: "", contactWindow: "Mon" }, "http://127.0.0.1");
+  assert.deepEqual((await db.query("SELECT id,active,revoked_at IS NOT NULL AS revoked,vendor_contact_id FROM public.repair_vendor_jobs WHERE ticket_id=$1 ORDER BY active", [ticket])).rows, [
+    { id: first.jobId, active: false, revoked: true, vendor_contact_id: vendorId },
+    { id: next.jobId, active: true, revoked: false, vendor_contact_id: replacement },
+  ]);
+  await check(ticket, false, reason);
+});
