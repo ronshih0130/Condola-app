@@ -162,9 +162,10 @@ test("MGT-166-AC7: no estimate column, sorting, export, chooser or bulk selectio
 test("MGT-166-AC2/AC7: multiple unconfirmed reports still give one action and never inflate confirmed amount", () => {
   const report = { id:id(70), leaseId:bill.leaseId, place:bill.place, tenantName:bill.tenantName, amountMinor:"999999999", currency:"TWD", paidOn:"2026-11-25", submittedAt:"2026-11-25T00:00:00Z", source:"tenant_portal" as const, bankTransactionId:null, proofFileId:null, billRows:[{leaseId:bill.leaseId,month:bill.month}], attachment:"allocation" as const };
   const html=render(<WideMoneyTable {...moneyProps} linkConfirm forBill={()=>[report,{...report,id:id(71)}]} />);
-  assert.equal((html.match(/<button/g)??[]).length,1);
+  // The confirmation link is the single row action, including keyboard activation.
+  assert.equal((html.match(/<(?:button|a)\b/g)??[]).length,1);
   assert.match(html,/NT\$2,000/); assert.doesNotMatch(html,/999999/);
-  assert.match(html,/class="v3-wide-row-link"/); assert.match(html,/confirm=00000000-0000-4000-8000-000000000070/);
+  assert.match(html,/<a data-row-link=""[^>]*class="btn o"/); assert.match(html,/confirm=00000000-0000-4000-8000-000000000070/);
 });
 
 test("MGT-166-AC4/AC6, PLT-58-AC5: repair filters use whole-list counts, toggle to all, remain available at zero matches", async () => {

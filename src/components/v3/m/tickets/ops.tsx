@@ -4,6 +4,7 @@ import React from "react";
 import { ResponsiveList } from "../responsive-list";
 import { WideRepairsTable } from "./wide-repairs";
 import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { makeT, type Locale } from "../../../../i18n";
 import { ticketRelayCopy } from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";
@@ -102,16 +103,16 @@ export function RepairsView({ data, locale, params, panel, viewerRole = "manager
       wide={wide && <WideRepairsTable viewerRole={viewerRole} data={data} params={params} empty={emptyView(true)} />}>
       {!data.rows.length ? emptyView(false) : <table className={`v3-ops-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
-      </tr></thead><tbody>{data.rows.map(row => {
+      </tr></thead><LinkedRows>{data.rows.map(row => {
         const action = repairAction(row, data.canDispatch, locale);
         const href = repairsHref({ ...base, panel: action.panel, ticket: row.id });
         return <tr key={row.id} data-testid="repair-row" data-bucket={row.bucket}>
-          <td><Link data-focus-key={`${row.id}:${action.panel}:row`} className="v3-ops-row-link" href={href} scroll={false}>
-            <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), row.jobDeclined ? ticketRelayCopy(locale).why.blocked_declined : displaySampleName(row.handler ?? "") || "—"].filter(Boolean).join("・")}</span></Link></td>
+          <td><span className="v3-ops-row-link">
+            <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), row.jobDeclined ? ticketRelayCopy(locale).why.blocked_declined : displaySampleName(row.handler ?? "") || "—"].filter(Boolean).join("・")}</span></span></td>
           <td data-label={t("i_status")}><span className="v3-ops-badges"><ManagerStatusTag viewerRole={viewerRole} status={repairChip(row, "zh-TW")}>{repairChip(row, locale)}</ManagerStatusTag></span></td>
-          <td><Link data-focus-key={`${row.id}:${action.panel}`} className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
+          <td><Link data-row-link="" aria-label={`${action.label} #${row.number} ${row.title}`} data-focus-key={`${row.id}:${action.panel}`} className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
         </tr>;
-      })}</tbody></table>}
+      })}</LinkedRows></table>}
     </ResponsiveList>
     {panel}
   </section>;

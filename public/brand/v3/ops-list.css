@@ -11,14 +11,10 @@ html[data-brand="v2"][data-brand-v3] .v3-ops input[type="search"] { min-height:4
 html[data-brand="v2"][data-brand-v3] .v3-ops-table { border-collapse:collapse; width:100%; text-align:start; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-table :is(th,td) { padding:16px 24px; border-top:1px solid var(--c-divider); overflow-wrap:anywhere; vertical-align:middle; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-table th { color:var(--c-text-2); font-weight:500; text-align:start; }
-html[data-brand="v2"][data-brand-v3] .v3-ops-table tr { position:relative; }
-/* Safari 新增物件 bug (12/06): older WebKit may not make a tr the containing block, so a row's link overlay can cover the header. A transform gives each row its own box and clip-path confines its hit area. */
-html[data-brand="v2"][data-brand-v3] .v3-ops-table tbody tr { transform:translate(0); clip-path:inset(0); }
+html[data-brand="v2"][data-brand-v3] .v3-ops-table tbody tr { cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-table tbody tr:hover { background:var(--c-tint-soft); }
 html[data-brand="v2"][data-brand-v3] .v3-ops-row-link { display:grid; gap:4px; min-height:44px; align-content:center; color:var(--c-text); text-decoration:none; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-row-link span { color:var(--c-text-2); }
-html[data-brand="v2"][data-brand-v3] .v3-ops-row-link::after { content:""; position:absolute; inset:0; }
-html[data-brand="v2"][data-brand-v3] .v3-ops-action { position:relative; z-index:1; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-badges { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-empty { display:grid; justify-items:center; text-align:center; gap:16px; padding:32px 24px; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-skeleton { min-height:100px; border-radius:var(--r-lg); background:var(--c-surface-2); }
