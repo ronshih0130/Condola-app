@@ -16,8 +16,8 @@ import {
 import type { B042bActionResult } from "../../../../server/b042b-actions";
 import type { B042bPropertyChoice } from "../../../../server/b042b-property-new";
 
-/** `phoneTail` is the last three digits; `properties` holds at most two names of `propertyCount`. */
-export type B042bOwnerOption = { id: string; name: string; phoneTail: string | null; properties: readonly string[]; propertyCount: number };
+/** `phoneTail` is the last three digits, null without a phone, and absent when the reader may not see it; `properties` holds at most two names of `propertyCount`. */
+export type B042bOwnerOption = { id: string; name: string; phoneTail?: string | null; properties: readonly string[]; propertyCount: number };
 type OwnerMode = "existing" | "new";
 type Submit = (input: unknown) => Promise<B042bActionResult>;
 
@@ -26,9 +26,9 @@ const fill = (text: string, values: Record<string, string>) => text.replace(/\{(
 /** B-042b 新增物件 (R2-UNIT-NEW): step 1 物件 (u-new…u-new-err) → step 2 屋主 (u-owner, u-owner-new), then create
  * (u-saving, u-save-fail = GS-02). A 戶 added to a property that already has an owner inherits it: no step 2. */
 function ownerDetail(owner: B042bOwnerOption) {
-  const phone = owner.phoneTail ? fill(c.ownerPhoneTail, { digits: owner.phoneTail }) : c.ownerNoPhone;
+  const phone = owner.phoneTail === undefined ? "" : `${owner.phoneTail ? fill(c.ownerPhoneTail, { digits: owner.phoneTail }) : c.ownerNoPhone}，`;
   const names = owner.properties.join("、");
-  return `${phone}，${!names ? c.ownerNoProperty : owner.propertyCount > owner.properties.length ? fill(c.ownerPropertiesMore, { names, n: String(owner.propertyCount) }) : fill(c.ownerProperties, { names })}`;
+  return `${phone}${!names ? c.ownerNoProperty : owner.propertyCount > owner.properties.length ? fill(c.ownerPropertiesMore, { names, n: String(owner.propertyCount) }) : fill(c.ownerProperties, { names })}`;
 }
 type FlowProps = { owners: readonly B042bOwnerOption[]; properties: readonly B042bPropertyChoice[]; submit: Submit; newToken?: () => string };
 

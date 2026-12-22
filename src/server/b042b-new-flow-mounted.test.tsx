@@ -16,7 +16,8 @@ const source = `
   window.mount = () => {
     const owners = [{ id: "owner-1", name: "林美華", phoneTail: "678", properties: ["中山路 8 號"], propertyCount: 1 },
       { id: "owner-2", name: "王大同", phoneTail: null, properties: [], propertyCount: 0 },
-      { id: "owner-3", name: "王大同", phoneTail: "321", properties: ["和平東路 1 號", "復興南路 2 號"], propertyCount: 5 }];
+      { id: "owner-3", name: "王大同", phoneTail: "321", properties: ["和平東路 1 號", "復興南路 2 號"], propertyCount: 5 },
+      { id: "owner-4", name: "李小美", properties: [], propertyCount: 0 }];
     const properties = [{ id: "prop-1", name: "信義路二段 100 號", ownerName: "陳美玲" }, { id: "prop-2", name: "復興南路一段 88 號", ownerName: null }];
     createRoot(document.getElementById("root")).render(
       <PropertyNewFlow owners={owners} properties={properties} submit={input => window.submit(input)} newToken={() => "token-" + window.calls.length} />);
@@ -153,7 +154,7 @@ test("B-042b 新增物件 mounted: step 1 validation, rooms, owner step, saving,
   await pick.click('[data-testid="b042b-next"]');
   await pick.click('[data-kit-field="b042b-owner"] [data-value="existing"]');
   assert.deepEqual(await pick.locator(".v3-property-new-picks button small").allTextContents(),
-    ["電話末三碼 678，物件：中山路 8 號", "尚未填寫電話，尚無物件", "電話末三碼 321，物件：和平東路 1 號、復興南路 2 號 等 5 個"]);
+    ["電話末三碼 678，物件：中山路 8 號", "尚未填寫電話，尚無物件", "電話末三碼 321，物件：和平東路 1 號、復興南路 2 號 等 5 個", "尚無物件"]);
 
   // B042B_OWNER_SKIP_UI: a property without an owner still asks step 2; 先跳過 sends owner skip.
   const third = await open();

@@ -8,6 +8,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createPropertyV3, listB042bOwners, type B042bInput } from "./b042b-property-new";
+import { governCustomRole } from "./b017-custom-role-governance";
 import { updateSpace, type SpaceInput } from "./portfolio";
 import type { Session } from "./types";
 
@@ -78,8 +79,12 @@ test("a second owner with the same name can be added, and the list tells the two
   const second = await add("D");
   const [other] = await owners(second.propertyId);
   assert.notEqual(other.id, owner.id);
-  await db.query("UPDATE property_owners SET effective_from=current_date-9, effective_to=current_date-1 WHERE property_id=$1", [second.propertyId]);
+  // D's owner was replaced, and E is archived: neither counts any more.
+  await db.query("UPDATE property_owners SET is_primary=false WHERE property_id=$1", [second.propertyId]);
+  const archived = await createPropertyV3(admin, input({ name: `E ${stamp}`, owner: { mode: "existing", id: owner.id } }));
+  await db.query("UPDATE properties SET archived_at=now() WHERE id=$1", [archived.propertyId]);
   await ownerContact(ORG2_ID);
+  await ownerContact(ORG_ID, true);
   const listed = await listB042bOwners(admin);
   assert.deepEqual(listed.filter((item) => item.name === name).sort((a, b) => b.propertyCount - a.propertyCount), [
     { id: owner.id, name, phoneTail: "678", properties: [`A ${stamp}`, `B ${stamp}`], propertyCount: 3 },
@@ -227,4 +232,30 @@ test("B042B_REPICK_ENDED_OWNER_ONE_PRIMARY: re-picking the owner whose own link 
     `SELECT owner_contact_id::text AS id, (effective_from<=current_date AND (effective_to IS NULL OR effective_to>=current_date)) AS current
        FROM property_owners WHERE property_id=$1 AND is_primary`, [made.propertyId])).rows;
   assert.deepEqual(primaries, [{ id: ownerId, current: true }], "B042B_REPICK_ENDED_OWNER_ONE_PRIMARY");
+});
+
+test("a role without contact access gets the owner list without phone digits", async () => {
+  const name = `B042B contact ${randomUUID().slice(0, 8)}`;
+  await createPropertyV3(admin, input({ owner: { mode: "new", name, phone: "0912345678", email: "" } }));
+  const manager: Session = { ...admin, userId: USERS.manager, sessionId: randomUUID(), role: "manager" };
+  await db.query(`INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 day')`, [manager.sessionId, manager.userId, randomUUID()]);
+  const phone = async () => (await listB042bOwners(manager)).find((owner) => owner.name === name);
+  assert.equal((await phone())?.phoneTail, "678");
+  const saved = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+  process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([ORG_ID]);
+  try {
+    await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [ORG_ID]);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"custom_roles":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    const role = await governCustomRole(admin, { operation: "create", grants: ["props.view", "props.edit"], requestId: randomUUID() });
+    assert.ok(role.roleId);
+    const memberId = (await db.query<{ id: string }>("SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, manager.userId])).rows[0].id;
+    await governCustomRole(admin, { operation: "assign", roleId: role.roleId, memberId, requestId: randomUUID() });
+    const owner = await phone();
+    assert.ok(owner);
+    assert.equal("phoneTail" in owner, false);
+    assert.equal(owner.propertyCount, 1);
+  } finally {
+    if (saved === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = saved;
+  }
 });
