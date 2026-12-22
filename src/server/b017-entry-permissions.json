@@ -483,6 +483,8 @@
   "src/server/b3-income-report.ts#revalidateIncomeExport": "reports.export",
   "src/server/b3-money-month.ts#moneyMonthBills": "stmt.view",
   "src/server/b3-money-month.ts#moneyMonthReports": "pay.record",
+  "src/server/b3-month-close.ts#monthCloseReadiness": "month.close",
+  "src/server/b3-month-close.ts#assertMonthCloseReadyOn": "month.close",
   "src/server/b3-bank-month.ts#bankMonth": "bank.reconcile",
   "src/server/b3-tenants.ts#brandTenants": "props.view",
   "src/server/b116-invited-roster.ts#readInvitedRoster": "props.view",

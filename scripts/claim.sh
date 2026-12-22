@@ -16,6 +16,17 @@ CLAIM_RESOURCE selects renew/release/break (default: repo).
 status shows all resources unless CLAIM_RESOURCE is set.
 All mutations require CONDOLA_SESSION_ID: one UUID per ownership session.
 Keep that UUID in the supervising shell; subordinate jobs share ownership.
+Also set CLAIM_HOST_LABEL to a stable, public alias per host (^[a-z0-9-]{3,32}$).
+For example, use mac-a on the Mac and set the box's own label to box.
+status needs no label. A resource is held by a pre-label claim if active
+with a user@host/session actor or an invalid host label. Renew, release and
+acquire cannot take it over. The holder must release it with the previous
+claim.sh on the holding host before upgrading, or Ron must confirm a break.
+New tips clear only host and actor on released pre-label records.
+
+Treat who, CLAIM_EVIDENCE, break reason and CLAIM_FENCE_EVIDENCE as PUBLIC
+record and commit message data. Never include hostnames, usernames, emails
+or local paths. Checks reject @, /Users/, /home/ and the current hostname.
 
 First-time branch creation only:
   CLAIM_BOOTSTRAP=YES claim.sh acquire repo <A|B> <who>
@@ -44,6 +55,20 @@ stamp() { TZ=America/Los_Angeles date '+%Y-%m-%dT%H:%M:%S%z PT (America/Los_Ange
 single_line() {
   [ -n "$1" ] || die "Required value is empty."
   case "$1" in *$'\n'*|*$'\r'*|*$'\t'*) die "Values must be single-line text." ;; esac
+}
+valid_host_label() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[a-z0-9-]{3,32}$ ]]
+}
+private_host=
+public_text() {
+  single_line "$1"
+  if [ -z "$private_host" ]; then
+    private_host=$(hostname) && [ -n "$private_host" ] || die "Cannot check the local hostname."
+  fi
+  case "$1" in
+    *@*|*/Users/*|*/home/*|*"$private_host"*) die "Remove private details from PUBLIC claim text." ;;
+  esac
 }
 uuid() {
   if command -v uuidgen >/dev/null 2>&1; then
@@ -76,7 +101,6 @@ case "$command_name" in
     [ "$#" -eq 3 ] || { usage >&2; exit 2; }
     resource=$1; mode=$2; who=$3
     case "$mode" in A|B) ;; *) die "Mode must be A or B." ;; esac
-    single_line "$who"
     ;;
   renew|release|status)
     [ "$#" -eq 0 ] || { usage >&2; exit 2; }
@@ -84,11 +108,19 @@ case "$command_name" in
   break)
     [ "$#" -eq 1 ] || { usage >&2; exit 2; }
     reason=$1
-    single_line "$reason"
     ;;
   *) usage >&2; exit 2 ;;
 esac
 filename "$resource" >/dev/null
+host=${CLAIM_HOST_LABEL:-}
+if [ "$command_name" != status ]; then
+  valid_host_label "$host" || die "Set CLAIM_HOST_LABEL to a public alias matching ^[a-z0-9-]{3,32}$."
+  case "$command_name" in
+    acquire) public_text "$who" ;;
+    break) public_text "$reason"; public_text "${CLAIM_FENCE_EVIDENCE:-}" ;;
+  esac
+  if [ -n "${CLAIM_EVIDENCE:-}" ]; then public_text "$CLAIM_EVIDENCE"; fi
+fi
 
 root=$(git rev-parse --show-toplevel) || die "Run inside the canonical checkout."
 cd "$root"
@@ -117,7 +149,6 @@ if [ "${CLAIM_TEST_ANY_REMOTE:-}" != "YES" ]; then
 fi
 
 session=${CONDOLA_SESSION_ID:-}
-host=$(hostname)
 guard=
 tmp=
 snapshot_ref="refs/condola/claim-snapshot-$$"
@@ -141,7 +172,7 @@ if [ "$command_name" != status ]; then
 fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/condola-claim.XXXXXX")
 old=
-if advertised=$(git ls-remote --exit-code origin refs/heads/ops-lock); then
+if git ls-remote --exit-code origin refs/heads/ops-lock >/dev/null; then
   git fetch --quiet --no-tags origin "+refs/heads/ops-lock:$snapshot_ref" ||
     die "Cannot fetch ownership; stop new work."
   old=$(git rev-parse "$snapshot_ref^{commit}")
@@ -221,8 +252,17 @@ fresh() {
   age=$((now - $(field "$1" renewed_epoch_seconds)))
   [ "$age" -ge 0 ] && [ "$age" -le 21600 ]
 }
+pre_label() {
+  local stored_host stored_actor
+  stored_host=$(field "$1" host) || die "Invalid lock host field."
+  stored_actor=$(field "$1" actor) || die "Invalid lock actor field."
+  [[ "$stored_actor" == *@*/* ]] || ! valid_host_label "$stored_host"
+}
 is_owned() {
   [ "$(field "$1" state)" = ACTIVE ] || return 1
+  if pre_label "$1"; then
+    die "$1 is held by a pre-label claim. The holder must release with the previous claim.sh on the holding host before upgrading, or use break (Ron-confirmed)."
+  fi
   [ "$(field "$1" session_uuid)" = "$session" ] || return 1
   [ "$(field "$1" host)" = "$host" ] || return 1
   [ -f "$common/condola-claims/$session/$1" ] || return 1
@@ -353,7 +393,6 @@ case "$command_name" in
     ;;
   break)
     [ "$(field "$resource" state)" = ACTIVE ] || die "$resource is already released."
-    single_line "${CLAIM_FENCE_EVIDENCE:-}"
     [ "$resource" != repo ] || children_released
     holder="$(field "$resource" mode)/$(field "$resource" who)/$(field "$resource" session_uuid)/$(field "$resource" claim_uuid)"
     printf 'Ron: confirm prior executor shutdown/fencing and checked deployment/DB operations.\nEvidence: %s\nType STOPPED or FENCED: ' "$CLAIM_FENCE_EVIDENCE" >/dev/tty
@@ -378,7 +417,15 @@ generation=$(field "$resource" generation)
 put "$resource" generation "$((generation + 1))"
 put "$resource" updated_at "$written_at"
 put "$resource" event "$command_name"
-put "$resource" actor "$(id -un)@$host/$session"
+# Inspect the original actor before replacing it, including on a confirmed break.
+for item in repo prod staging; do
+  if [ "$(field "$item" state)" = RELEASED ] && pre_label "$item"; then
+    put "$item" host -
+    put "$item" actor -
+  elif [ "$item" = "$resource" ]; then
+    put "$item" actor "$host/$session"
+  fi
+done
 put "$resource" checkpoint "$(git rev-parse HEAD)"
 handoff=$(git log -1 --format=%H HEAD -- HANDOFF.md)
 put "$resource" handoff_commit "${handoff:-unknown}"
@@ -410,12 +457,17 @@ Model: $model
 Role: ownership
 Session: $session
 EOF
+commit_lock() {
+  GIT_AUTHOR_NAME=condola-ops GIT_COMMITTER_NAME=condola-ops \
+    GIT_AUTHOR_EMAIL=ops@users.noreply.github.com GIT_COMMITTER_EMAIL=ops@users.noreply.github.com \
+    TZ=America/Los_Angeles git commit-tree "$tree" "$@" <"$tmp/message"
+}
 if [ -n "$old" ]; then
-  new=$(TZ=America/Los_Angeles git commit-tree "$tree" -p "$old" <"$tmp/message")
+  new=$(commit_lock -p "$old")
   [ "$(git rev-parse "$new^")" = "$old" ] || die "New commit is not a direct child."
 else
   # Explicit initialization is the sole parentless case.
-  new=$(TZ=America/Los_Angeles git commit-tree "$tree" <"$tmp/message")
+  new=$(commit_lock)
 fi
 
 if ! git push origin "$new:refs/heads/ops-lock" \

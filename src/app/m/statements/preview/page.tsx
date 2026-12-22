@@ -7,8 +7,9 @@ import { PageHeader } from "@/components/ui";
 import { PreviewGenerateForm } from "@/components/dialogs";
 import { statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { can } from "@/server/perms";
-import { s3StatementRows, statementSignedMoney } from "@/server/statement-format";
+import { s3StatementRows, statementServicePeriod, statementSignedMoney, statementUnitPrice } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { statementPreview } from "@/server/statement-preview";
 
@@ -38,6 +39,8 @@ export default async function StatementPreviewPage({
   if (row.unavailable) return failure;
   const preview = await statementPreview(session, owner, month).catch(() => undefined);
   if (preview === undefined) return failure;
+  const v3 = await brandV3EnabledForOrg(session.orgId);
+  const sep = session.locale === "zh-TW" ? "：" : ": ";
   const copy = billingPreviewCopy(session.locale);
   const exceptions = billingPreviewExceptions(session.locale);
   return (
@@ -65,7 +68,14 @@ export default async function StatementPreviewPage({
             <h3>{copy.property}</h3><ul>{preview.propertyAmounts.map((p) => <li key={p.propertyId}>{p.name}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(p.rent+p.utility+p.other,preview.currency,session.locale)}</li>)}</ul>
             <p>{exceptions.deposit}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.allocations.reduce((subtotal,a) => subtotal+a.attributed.deposit,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>
             <p>{exceptions.residual}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.unallocated+p.allocations.reduce((subtotal,a) => subtotal+a.residual,BigInt(0)),BigInt(0)),preview.currency,session.locale)}</p>
-            <h3>{copy.partial}</h3><ul>{preview.payments.flatMap((p) => p.allocations.flatMap((a) => a.lines.map((line) => <li key={`${a.id}:${line.id}`}>{line.description} · {copy.service}{session.locale === "zh-TW" ? "：" : ": "}{line.service_period ?? copy.pending} · {copy.quantity}{session.locale === "zh-TW" ? "：" : ": "}{line.quantity} · {copy.unit}{session.locale === "zh-TW" ? "：" : ": "}{line.unit_amount_minor} · {copy.amount}{session.locale === "zh-TW" ? "：" : ": "}{statementSignedMoney(line.amount_minor,preview.currency,session.locale)}</li>)))}</ul>
+            <h3>{copy.partial}</h3>
+            <ul>{preview.payments.flatMap(p => p.allocations.flatMap(a => a.lines.map(line => {
+              const period = v3 ? statementServicePeriod(line.service_period) : line.service_period;
+              const unit = v3 ? statementUnitPrice(line.unit_amount_minor, preview.currency, session.locale) : line.unit_amount_minor;
+              return <li key={`${a.id}:${line.id}`}>
+                {line.description} · {copy.service}{sep}{period ?? copy.pending} · {copy.quantity}{sep}{line.quantity} · {copy.unit}{sep}{unit} · {copy.amount}{sep}{statementSignedMoney(line.amount_minor, preview.currency, session.locale)}
+              </li>;
+            })))}</ul>
           </div> : <p className="small">{t("i_preview_pending")}</p>}
           {can(session,"stmt.generate") ? <PreviewGenerateForm ownerId={row.owner_id} month={month} label={t("s_705a524")} fingerprint={preview?.fingerprint} /> : null}
         </div>

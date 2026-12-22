@@ -1,11 +1,11 @@
 import type { RepliesPanelView } from "@/components/owner-report-replies";
-import { formatLedgerMinor } from "./owner-net-ledger-presentation";
+import { formatLedgerMinor, statementHistoryTime } from "./owner-net-ledger-presentation";
 import type { ownerTransferHistory, reportRepliesView } from "./owner-finance-replies";
 
 type Transfers = Awaited<ReturnType<typeof ownerTransferHistory>>;
 type Replies = Awaited<ReturnType<typeof reportRepliesView>>;
 
-/** Transfers stay a separate list (never added into statement totals); amounts formatted from integer strings in BigInt. */
+/** Live transfer history can change after issue. Only a new version updates the statement's deduction. */
 export function repliesPanelView(input: {
   statementId: string; locale: string; transfers: Transfers; replies: Replies; versionNumbers?: Map<string, number>;
   /** The version whose contents the page actually shows: null = original statement only; undefined = B-014 contents not shown. */
@@ -29,7 +29,8 @@ export function repliesPanelView(input: {
       displayedVersionId: input.displayedVersionId ?? null,
       // A confirmation of an earlier version is history only; it never confirms the current one.
       hadEarlierConfirm: replies.replies.some((r) => r.kind === "confirm" && r.version_id !== replies.latestVersionId),
-      items: replies.replies.map((r) => ({ id: r.id, versionNo: versionNo(r.version_id), kind: r.kind, body: r.body, createdAt: r.created_at, byOwner: r.actor_is_owner })),
+      items: replies.replies.map((r) => ({ id: r.id, versionNo: versionNo(r.version_id), kind: r.kind, body: r.body,
+        createdAt: statementHistoryTime(r.created_at, r.timezone), byOwner: r.actor_is_owner })),
     } : null,
   };
 }

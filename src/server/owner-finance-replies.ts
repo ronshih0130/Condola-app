@@ -17,7 +17,7 @@ export async function ownerFinanceRepliesEnabled(client: Client, orgId: string, 
 
 export type ReceiptTitleView = { title: string | null; revisions: { title: string; created_at: string }[] };
 export type OwnerTransferView = { id: string; kind: "owner_payout" | "reversal"; effective_date: string; amount_minor: string; currency: string; reverses_transaction_id: string | null; created_at: string };
-export type ReportReplyView = { id: string; version_id: string | null; kind: "confirm" | "dispute"; body: string | null; created_at: string; actor_is_owner: boolean };
+export type ReportReplyView = { id: string; version_id: string | null; kind: "confirm" | "dispute"; body: string | null; created_at: string; actor_is_owner: boolean; timezone: string };
 export type SaveReceiptTitleInput = { requestId: string; title: string };
 export type RecordReportReplyInput = { statementId: string; versionId: string | null; requestId: string; kind: "confirm" | "dispute"; body: string | null };
 const unavailable = { state: "unavailable" as const };
@@ -74,7 +74,10 @@ export async function reportRepliesView(session: Session, statementId: string) {
       const context = (await client.query<{latest_version_id:string|null;latest_version_no:number;can_reply:boolean}>(
         `SELECT latest_version_id::text,latest_version_no,can_reply FROM app.b022_report_reply_context($1)`,[statementId])).rows[0];
       if (!context) return null;
-      const replies = (await client.query<ReportReplyView>(`SELECT id::text,version_id::text,kind,body,created_at::text,actor_is_owner FROM app.b022_report_replies_for($1)`,[statementId])).rows;
+      const replies = (await client.query<ReportReplyView>(`
+        SELECT id::text,version_id::text,kind,body,created_at::text,actor_is_owner,
+               (SELECT timezone FROM public.organizations WHERE id=$2) AS timezone
+          FROM app.b022_report_replies_for($1)`,[statementId,session.orgId])).rows;
       return { replies, latestVersionId:context.latest_version_id, latestVersionNo:context.latest_version_no,
         confirmedCurrent:replies.some(r=>r.kind === "confirm" && r.version_id === context.latest_version_id),
         canReply:ownerWriter(session) && context.can_reply && await currentSession(client,session) };

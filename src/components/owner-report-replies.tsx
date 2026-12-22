@@ -16,7 +16,8 @@ type RecordedReply = Extract<Awaited<ReturnType<typeof recordReportReplyAction>>
 type ReplyAcknowledgement = RecordedReply & { body: string | null; refreshDeadline: number };
 const REFRESH_TIMEOUT_MS = 10_000;
 
-export function OwnerReportReplies({ view, locale }: { view: RepliesPanelView; locale: string }) {
+/** staff: the manager page only; owners never see the version-generation instruction (CoS 12/21). */
+export function OwnerReportReplies({ view, locale, staff = false }: { view: RepliesPanelView; locale: string; staff?: boolean }) {
   const t = reportRepliesCopy(locale);
   const [body, setBody] = useState(''), [request, setRequest] = useState<ReplyRequest | null>(null);
   const [error, setError] = useState(''), [sending, setSending] = useState(false);
@@ -75,7 +76,7 @@ export function OwnerReportReplies({ view, locale }: { view: RepliesPanelView; l
       {view.transfers && (
         <section className="card pad" data-testid="owner-transfer-history">
           <h2>{t.transfersTitle}</h2>
-          <p className="small muted">{t.transfersNote}</p>
+          <p className="small muted">{t.transfersNote}{staff ? <> {t.transfersStaffNote}</> : null}</p>
           {view.transfers.length === 0 ? <p>{t.noTransfers}</p> : (
             <ul>{view.transfers.map((x) => <li key={x.id}>{x.effectiveDate} · {x.kind === 'reversal' ? t.reversal : t.payout} · {x.amount}</li>)}</ul>
           )}

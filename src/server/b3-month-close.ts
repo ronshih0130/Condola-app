@@ -1,0 +1,284 @@
+import type { Client } from "pg";
+import { BANK_ADMISSION_SQL_FOR_TEST, BANK_SUMMARY_SQL_FOR_TEST } from "./b3-bank-month";
+import { assertCustomAuthorityOn, customAuthorityAllowsOn, guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { asService } from "./b109b-run-split";
+import { brandV3ReadForOrg } from "./brand-v3";
+import { one, tx } from "./db";
+import { FlowError, logServerError, sqlStateForLog } from "./errors";
+import { APPROVABLE_EXPENSE_STATUSES } from "./expenses";
+import { requireOrgScope } from "./org-guard";
+import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
+import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
+import { assertPerm, can, type PermKey } from "./perms";
+import type { Session } from "./types";
+
+type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
+// null is missing authority. An optional source can pass only on a known
+// disabled flag or a successful read with no work outstanding.
+type FeatureCheck = number | "off" | "retry" | null;
+export type CloseChecks = {
+  bank: FeatureCheck;
+  statements: FeatureCheck;
+  changed: number;
+  expenses: number | null;
+  totals: Total[] | null;
+  closedAt: string | null;
+  // R1-CLOSE (CoS 12/21): the month has not started in the org timezone; the close refuses it server-side too.
+  future?: boolean;
+};
+
+export function reconciles(t: Total) {
+  return t.issues.length === 0 && BigInt(t.billed) - BigInt(t.confirmed) === BigInt(t.open);
+}
+
+export function closeStatus(checks: CloseChecks) {
+  const passed = {
+    bank: checks.bank === "off" || checks.bank === 0,
+    statements: checks.statements === "off" || (checks.statements === 0 && checks.changed === 0),
+    expenses: checks.expenses === 0,
+    totals: checks.totals !== null && checks.totals.every(reconciles),
+  };
+  const pending = Object.values(passed).filter(ok => !ok).length;
+  return { passed, pending, enabled: pending === 0 && checks.closedAt === null && checks.future !== true };
+}
+
+// MGT-26. Use the same authenticated current document as the statement list.
+// An implicit first version has a NULL id. Pick its event only when still current.
+const STATEMENTS = `WITH roster AS (
+  SELECT DISTINCT a.owner_contact_id, p.currency
+    FROM public.management_agreements a
+    JOIN public.property_owners po ON po.org_id=a.org_id AND po.owner_contact_id=a.owner_contact_id
+      AND (a.property_id IS NULL OR a.property_id=po.property_id)
+    JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
+   WHERE a.org_id=$1
+     AND greatest(a.effective_from,po.effective_from,$2::date)
+       < least(a.effective_to,po.effective_to,($2::date + interval '1 month')::date)
+), documents AS MATERIALIZED (
+  SELECT s.id, prev.id AS prior_id, app.statement_document(s.id,'staff',$3,'list') AS doc,
+         app.statement_document(prev.id,'staff',$3,'list') AS prior
+    FROM roster r
+    LEFT JOIN public.owner_statements s ON s.org_id=$1 AND s.owner_contact_id=r.owner_contact_id
+      AND s.currency=r.currency AND s.period_start=$2::date AND s.status='issued'
+      AND s.period_end=($2::date + interval '1 month')::date-1
+    LEFT JOIN LATERAL (
+      SELECT id FROM public.owner_statements
+       WHERE org_id=$1 AND owner_contact_id=r.owner_contact_id AND currency=r.currency
+         AND status='issued' AND period_end<$2::date
+       ORDER BY period_end DESC,id DESC LIMIT 1
+    ) prev ON s.id IS NOT NULL
+), checked AS (
+  SELECT d.id, e.result,
+         d.doc->>'versionNo' IS NULL OR d.doc->>'opening' IS NULL
+           OR (d.prior_id IS NOT NULL AND d.prior->>'closing' IS NULL) AS unavailable,
+         d.prior_id IS NOT NULL AND d.doc->>'opening' <> d.prior->>'closing' AS changed
+    FROM documents d
+    LEFT JOIN LATERAL (
+      SELECT result FROM app.b014_delivery_events_for(d.id)
+       WHERE version_id IS NOT DISTINCT FROM (d.doc->>'versionId')::uuid
+       ORDER BY created_at DESC,id ASC LIMIT 1
+    ) e ON d.id IS NOT NULL
+)
+SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
+            ELSE count(*) FILTER (WHERE result IS NULL OR result NOT IN ('accepted','delivered'))::int
+       END AS statements, count(*) FILTER (WHERE changed)::int AS changed
+  FROM checked`;
+
+// Recompute from confirmed allocations independently of paid_minor, which
+// drives the generated balance_minor. Never net two broken invoices together.
+const TOTALS = `WITH selected AS (
+  SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.balance_minor
+    FROM public.invoices i
+   WHERE i.org_id=$1 AND i.period_start >= $2::date AND i.period_start < $2::date + interval '1 month'
+), bills AS (
+  SELECT * FROM selected WHERE status IN ('open','partially_paid','paid')
+), allocated AS (
+  SELECT a.invoice_id,sum(a.amount_minor) AS confirmed,
+         bool_or(p.currency<>i.currency OR p.lease_id<>i.lease_id) AS invalid
+    FROM bills i JOIN public.payment_allocations a ON a.org_id=$1 AND a.invoice_id=i.id
+    JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status='confirmed'
+   GROUP BY a.invoice_id
+), reviewed AS (
+  SELECT i.currency, i.total_minor AS billed, coalesce(a.confirmed,0) AS confirmed,
+       CASE WHEN i.status IN ('open','partially_paid') THEN i.balance_minor ELSE 0 END AS outstanding,
+       CASE WHEN a.invalid
+         OR i.paid_minor<>coalesce(a.confirmed,0) OR i.balance_minor<0
+         OR (i.status='paid' AND (i.balance_minor<>0 OR i.total_minor<=0))
+         OR (i.status='open' AND i.paid_minor<>0)
+         OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0))
+         THEN i.invoice_number END AS issue
+  FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id
+  UNION ALL
+  -- Drafts require review. B-124 written_off and void are terminal.
+  SELECT currency,0,0,0,invoice_number FROM selected
+   WHERE status = 'draft'
+)
+SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS confirmed,
+       sum(outstanding)::text AS open,
+       coalesce(array_agg(issue ORDER BY issue) FILTER (WHERE issue IS NOT NULL), '{}'::text[]) AS issues
+  FROM reviewed GROUP BY currency ORDER BY currency`;
+
+async function effectiveBrand(client: Client, orgId: string) {
+  return brandV3ReadForOrg(orgId, process.env, id => one<{ v2: unknown; v3: unknown }>(client,
+    `SELECT feature_flags->'brand_v2' AS v2, feature_flags->'brand_v3' AS v3
+       FROM public.organizations WHERE id=$1`, [id]));
+}
+
+export function monthCloseError(error: unknown) {
+  if (error instanceof FlowError && error.key === "errors.monthCloseRetry") return error;
+  const code = sqlStateForLog(error);
+  if (code !== "55P03" && code !== "57014") return error;
+  const retry = new FlowError("errors.monthCloseRetry");
+  retry.cause = { code };
+  return retry;
+}
+
+// PostgreSQL aborts the transaction on a failed statement. Recover just this
+// read so the other lines still use the same snapshot and all prior locks.
+// An unreadable flag is never evidence that the feature is off.
+async function featureCheck(client: Client, read: () => Promise<FeatureCheck>): Promise<FeatureCheck> {
+  await client.query("SAVEPOINT close_feature");
+  try {
+    const result = await read();
+    await client.query("RELEASE SAVEPOINT close_feature");
+    return result;
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
+    await client.query("ROLLBACK TO SAVEPOINT close_feature");
+    await client.query("RELEASE SAVEPOINT close_feature");
+    logServerError("month_close_feature", error);
+    return "retry";
+  }
+}
+
+async function checksOn(client: Client, s: Session, month: string): Promise<CloseChecks> {
+  const period = [s.orgId, month + "-01"];
+  const allowed = async (key: PermKey) => can(s, key) && await customAuthorityAllowsOn(client, s, key);
+  const { closedAt, future } = await one<{ closedAt: string | null; future: boolean }>(client,
+    `SELECT to_char((SELECT min(created_at) FROM public.month_closes
+                       WHERE org_id=o.id AND period_month >= $2::date)
+                    AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt",
+            $2::date > (CURRENT_TIMESTAMP AT TIME ZONE o.timezone)::date AS future
+       FROM public.organizations o WHERE o.id=$1`, period);
+  const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, totals: null, closedAt, future };
+  if (closedAt !== null) return checks;
+  if (await allowed("bank.reconcile")) {
+    checks.bank = await featureCheck(client, async () => {
+      const admission = await one<{ valid_scope: boolean; valid_session: boolean; enabled: boolean }>(client, BANK_ADMISSION_SQL_FOR_TEST, [s.orgId,s.sessionId,s.userId,s.environment,s.liveOrgId]);
+      if (!admission.valid_scope || !admission.valid_session) throw new FlowError("errors.forbidden");
+      if (!admission.enabled) return "off";
+      const counts = await one<{ all: number; review: number; matched: number; ignored: number }>(client, BANK_SUMMARY_SQL_FOR_TEST, period);
+      return counts.all === counts.review + counts.matched + counts.ignored ? counts.review : "retry";
+    });
+  }
+  if (await allowed("exp.add")) {
+    checks.expenses = (await one<{ count: number }>(client,
+      `SELECT count(*)::int AS count FROM public.expenses
+        WHERE org_id=$1 AND incurred_on >= $2::date AND incurred_on < $2::date + interval '1 month'
+          AND status = ANY($3::expense_status[])`, [...period, APPROVABLE_EXPENSE_STATUSES])).count;
+  }
+  if (await allowed("stmt.view")) {
+    checks.statements = await featureCheck(client, async () => {
+      if (!await ownerNetLedgerEnabled(client, s.orgId) ||
+          !await ownerNetLedgerEnabled(client, s.orgId, "monthly_report_delivery")) return "off";
+      const row = await one<{ statements: number | null; changed: number }>(client, STATEMENTS, [...period, s.sessionId]);
+      checks.changed = row.changed;
+      return row.statements ?? "retry";
+    });
+    checks.totals = (await client.query<Total>(TOTALS, period)).rows;
+  }
+  return checks;
+}
+
+/** Only a confirmed v3 read can select the checklist. */
+export async function monthCloseReadiness(session: Session, month: string, transaction: typeof tx = tx): Promise<CloseChecks | null> {
+  const s = await guardEffectiveSession(session, "month.close");
+  assertPerm(s, "month.close");
+  let v3 = false;
+  try {
+    return await transaction(s.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, s, "month.close", async () => {
+        v3 = await effectiveBrand(client, s.orgId);
+        if (!v3) return null;
+        if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
+        if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
+        return checksOn(client, s, month);
+      });
+    }, requireOrgScope(s), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
+    logServerError("month_close_readiness", error);
+    if (!v3) return null;
+    return { bank: "retry", statements: "retry", changed: 0, expenses: null, totals: null, closedAt: null };
+  }
+}
+
+// Existing rows can be re-dated. Lock all dates within this org, then
+// recompute in a fresh READ COMMITTED statement. Parent FOR UPDATE conflicts
+// with the FK key-share taken by new children (including append-only versions,
+// delivery events and details on owner_statements). Separate statements per
+// level also pick up children committed just before their parent was locked.
+const PARENTS = `SELECT
+  (SELECT count(*) FROM (SELECT 1 FROM public.bank_accounts WHERE org_id=$1 FOR UPDATE NOWAIT) a),
+  (SELECT count(*) FROM (SELECT 1 FROM public.properties WHERE org_id=$1 FOR UPDATE NOWAIT) p),
+  (SELECT count(*) FROM (SELECT 1 FROM public.contacts WHERE org_id=$1 FOR UPDATE NOWAIT) c)`;
+const SOURCES = `SELECT
+  (SELECT count(*) FROM (SELECT 1 FROM public.bank_transactions WHERE org_id=$1 FOR SHARE NOWAIT) b),
+  (SELECT count(*) FROM (SELECT 1 FROM public.property_owners WHERE org_id=$1 FOR SHARE NOWAIT) po),
+  (SELECT count(*) FROM (SELECT 1 FROM public.management_agreements WHERE org_id=$1 FOR SHARE NOWAIT) ma),
+  (SELECT count(*) FROM (SELECT 1 FROM public.expenses WHERE org_id=$1 FOR SHARE NOWAIT) e),
+  (SELECT count(*) FROM (SELECT 1 FROM public.owner_statements WHERE org_id=$1 FOR UPDATE NOWAIT) s),
+  (SELECT count(*) FROM (SELECT 1 FROM public.invoices WHERE org_id=$1 FOR UPDATE NOWAIT) i),
+  (SELECT count(*) FROM (SELECT 1 FROM public.payments WHERE org_id=$1 FOR SHARE NOWAIT) p)`;
+
+/** Caller owns the close transaction and period advisory lock. Only lock
+ * acquisition needs the service role (accountants lack UPDATE on parents).
+ * A lock failure aborts the transaction. No business data leaves that role.
+ */
+export async function assertMonthCloseReadyOn(client: Client, session: Session, month: string) {
+  await assertCustomAuthorityOn(client, session, "month.close");
+  assertPerm(session, "month.close");
+  if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
+  const org = [session.orgId];
+  const scope = await asService(client, () => client.query(`SELECT 1 FROM public.organizations
+    WHERE id=$1 AND current_setting('app.active_org_id',true)=id::text
+      AND current_setting('transaction_isolation')='read committed'
+      AND NOT pg_catalog.row_security_active('public.organizations'::regclass)
+    FOR SHARE`, org));
+  if (scope.rowCount !== 1) throw new FlowError("errors.forbidden");
+  if (!await effectiveBrand(client, session.orgId)) return false;
+
+  // The org is locked and v3 is confirmed. Map contention here without a
+  // second brand lookup against the busy database.
+  try {
+    const { future } = await one<{ future: boolean }>(client,
+      `SELECT $2::date > (CURRENT_TIMESTAMP AT TIME ZONE timezone)::date AS future
+         FROM public.organizations WHERE id=$1`, [session.orgId, month + "-01"]);
+    if (future) throw new FlowError("errors.required");
+
+    await assertCustomAuthorityOn(client, session, "bank.reconcile");
+    await assertCustomAuthorityOn(client, session, "stmt.view");
+    await assertCustomAuthorityOn(client, session, "exp.add");
+    await client.query("SET LOCAL statement_timeout = '2s'");
+    await asService(client, async () => {
+      await client.query("SELECT 1 FROM public.organizations WHERE id=$1 FOR UPDATE NOWAIT", org);
+      await client.query(`SELECT 1 FROM public.org_members m JOIN public.auth_sessions a ON a.user_id=m.user_id
+        WHERE m.org_id=$1 AND m.user_id=$2 AND a.id=$3 FOR SHARE OF m,a NOWAIT`,
+        [session.liveOrgId, session.userId, session.sessionId]);
+      await client.query(`SELECT 1 FROM public.platform_settings
+        WHERE key IN ('bank_matching','owner_net_ledger','monthly_report_delivery') FOR SHARE NOWAIT`);
+      await client.query(PARENTS, org);
+      await client.query(SOURCES, org);
+      await client.query(`SELECT count(*) FROM (
+        SELECT 1 FROM public.payment_allocations WHERE org_id=$1 FOR SHARE NOWAIT
+      ) locked`, org);
+    });
+    if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
+    const checks = await checksOn(client, session, month);
+    if (checks.bank === "retry" || checks.statements === "retry") throw new FlowError("errors.monthCloseRetry");
+    if (!closeStatus(checks).enabled) throw new FlowError("errors.monthClosePending");
+    return true;
+  } catch (error) {
+    throw monthCloseError(error);
+  }
+}
