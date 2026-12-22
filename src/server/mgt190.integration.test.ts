@@ -355,7 +355,7 @@ for (const block of ["fully signed", "legacy signed", "active", "paper", "draft 
       }
       case "draft invoice": case "void invoice":
         await query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,void_reason)
-          VALUES($1,$2,$3,$4,'TWD',current_date,current_date,current_date+10,$5,CASE WHEN $5='void' THEN 'Fixture' END)`, [...args, randomUUID(), block.split(" ")[0]]);
+          VALUES($1,$2,$3,$4,'TWD',current_date,current_date,current_date+10,$5,$6)`, [...args, randomUUID(), block.split(" ")[0], block === "void invoice" ? "Fixture" : null]);
         break;
       case "payment": case "deposit payment":
         await query(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,source,status,confirmed_by,confirmed_at,is_deposit)

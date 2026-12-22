@@ -382,8 +382,9 @@ export async function issuePortalInvite(
         await client.query(`SET LOCAL statement_timeout = '2s'`);
         // MGT-190: serialize lease-scoped issuance before contact/invitation locks.
         const signingLease = input.kind === "tenant" ? input.leaseId : input.signingLeaseId;
-        if (signingLease && !await maybe(client,
-          "SELECT id FROM leases WHERE org_id=$1 AND id=$2 AND status<>'cancelled' FOR SHARE", [session.orgId, signingLease]))
+        // A missing or foreign lease keeps its own error below.
+        if (signingLease && (await maybe<{ cancelled: boolean }>(client,
+          "SELECT status='cancelled' AS cancelled FROM leases WHERE org_id=$1 AND id=$2 FOR SHARE", [session.orgId, signingLease]))?.cancelled)
           throw new FlowError("errors.portalMismatch");
         let target: Awaited<ReturnType<typeof lockFreshLeaseTarget>> | null = null;
         if (roomTarget) {
