@@ -112,6 +112,7 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
     finally { locked.current = false; setBusy(false); }
   }
   return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label={c.title}><h2>{c.title}</h2>
+    {view.mode === "online" && view.state === "voided" && <p className="v3-esign-note">{c.voided}</p>}
     {editing ? <>
       {resend && view.mode === "online" ? <a className="btn txt" href={`/api/esign/${view.caseId}/${resend.previousVersionId}`} target="_blank" rel="noreferrer">{c.download}</a> : null}
       <SigningSendForm locale={locale} data={data} leaseId={leaseId} pair={pair} companySigner={company} date={date} foreign={foreign}
