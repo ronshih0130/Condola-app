@@ -3,7 +3,8 @@ import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-cus
 import { typedAddressDisplay } from "@/property-address";
 import { maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
-import { normalizePhone } from "./lease-rules";
+import { normalizeContactPhone, contactEmailChanged, contactReplaced } from "../lib/owner-contact";
+import { correctWizardLoginOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
 import { toMinor } from "./money";
 import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
@@ -316,7 +317,7 @@ function cleanEmail(email: string) {
 
 function cleanPhone(phone: string) {
   if (!phone.trim()) return null;
-  const value = normalizePhone(phone);
+  const value = normalizeContactPhone(phone);
   if (!value) throw new FlowError("errors.phone");
   return value;
 }
@@ -438,15 +439,25 @@ export async function updateOwner(
   session = await guardEffectiveSession(session, "props.edit");
   assertPerm(session, "props.edit");
   const email = cleanEmail(input.email);
-  if (!input.name.trim() || !email) throw new FlowError("errors.required");
+  if (!input.name.trim()) throw new FlowError("errors.required");
   const phone = cleanPhone(input.phone);
-  await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
-    const owner = await maybe<{ id: string }>(
+  return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
+    await client.query(`SET LOCAL lock_timeout = '3s'`);
+    // Confirm scope before contending on the cross-transaction advisory key.
+    if (!await maybe(client, `SELECT id FROM contacts WHERE id=$1 AND org_id=$2 AND is_owner
+      AND archived_at IS NULL AND app.has_role(org_id,'{admin,manager}')`, [ownerId, session.orgId]))
+      throw new FlowError("errors.notFound");
+    const pending = await lockContactInvitesOn(client, session.orgId, ownerId);
+    const owner = await maybe<{ id: string; user_id: string | null; email: string | null; phone: string | null }>(
       client,
-      `SELECT id::text FROM contacts WHERE id = $1 AND org_id = $2 AND is_owner AND archived_at IS NULL`,
+      `SELECT id::text, user_id::text, email::text, phone_e164 AS phone FROM contacts
+        WHERE id = $1 AND org_id = $2 AND is_owner AND archived_at IS NULL
+          AND app.has_role(org_id,'{admin,manager}') FOR NO KEY UPDATE`,
       [ownerId, session.orgId],
     );
     if (!owner) throw new FlowError("errors.notFound");
+    // An imported owner may still have no email. Keep an existing address required.
+    if (!email && owner.email?.trim()) throw new FlowError("errors.required");
     const taken = await maybe<{ id: string }>(
       client,
       `SELECT id::text FROM contacts
@@ -454,13 +465,21 @@ export async function updateOwner(
       [session.orgId, email, ownerId],
     );
     if (taken) throw new FlowError("errors.emailTaken");
-    await client.query(
+    const changed = contactReplaced("phone", owner.phone, phone) || contactReplaced("email", owner.email, email);
+    const withdrawn = changed
+      ? await withdrawContactInvitesOn(client, session.orgId, owner.id, pending, "authenticated", session.role === "admin")
+      : false;
+    const saved = await client.query(
       `UPDATE contacts
           SET display_name = $3, email = $4, phone_e164 = $5, updated_at = now()
-        WHERE id = $1 AND org_id = $2`,
-      [ownerId, session.orgId, input.name.trim(), email, phone],
+        WHERE id = $1 AND org_id = $2 AND is_owner AND archived_at IS NULL`,
+      [owner.id, session.orgId, input.name.trim(), email, phone],
     );
-    await syncOwnerProperties(client, session.orgId, ownerId, input.propertyIds);
+    if (saved.rowCount !== 1) throw new FlowError("errors.notFound");
+    if (owner.user_id && contactEmailChanged(owner.email, email))
+      await correctWizardLoginOn(client, session.orgId, owner.id, owner.user_id, email, session.environment, "authenticated");
+    await syncOwnerProperties(client, session.orgId, owner.id, input.propertyIds);
+    return { withdrawn, ...(withdrawn && pending.some(i => i.kind === "tenant") ? { tenant: true } : {}) };
   }), requireOrgScope(session));
 }
 

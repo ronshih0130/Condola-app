@@ -419,7 +419,6 @@ html[data-brand="v2"] [data-v2-shell="m"] .side :focus-visible {
 
   html[data-brand="v2"] [data-v2-page="m-home"] tbody tr {
     display: block;
-    position: relative;
     width: 100%;
     padding: var(--sp-3) 0;
     border-bottom: 1px solid var(--c-divider);

@@ -4,8 +4,8 @@ import { chromium } from "playwright";
 
 const views = ["/m", "/m/properties", "/m/leases", "/m/tenants", "/m/tickets"];
 const rows = [
-  "a.v3-today-row", "a.v3-wide-row-link", "a.v3-ops-row-link",
-  "a.v3-leases-row-link", "a.v3-tenants-row-link", "tbody a.hit",
+  "a.v3-today-row", "a.v3-wide-row-link", "tbody a[data-row-link]",
+  "tbody a.hit",
   'tbody a[data-testid^="ticket-open-"]',
 ].join(", ");
 

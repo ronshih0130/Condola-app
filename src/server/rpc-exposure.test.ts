@@ -157,6 +157,7 @@ test("B3b exact signatures are inventoried without authenticated RPC permission"
     assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).includes(signature));
   }
   assert.doesNotMatch(read("supabase/migrations/20261115170100_b3_staff_repair_turns.sql"), /CREATE FUNCTION public\./);
+  assert.doesNotMatch(read("supabase/migrations/20261231234500_b3_vendor_direct_decline.sql"), /CREATE (?:OR REPLACE )?FUNCTION public\./i);
   assert.doesNotMatch(read("supabase/migrations/20261115170200_b3_vendor_repair_turn.sql"), /CREATE FUNCTION public\./);
 });
 
