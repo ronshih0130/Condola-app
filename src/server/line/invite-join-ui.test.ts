@@ -13,7 +13,7 @@ import { lineEntryPanel } from "./entry";
 const script = readFileSync("public/line-bootstrap.js", "utf8");
 test("PLT-59 AC7: approved R38 card has identity, consent and solid LINE join, no password/code", () => {
  const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true, company: "安居物業", joinIdentity: "信義路 2 樓" }, "zh-TW")!;
- for (const copy of ["LINE 已確認，最後一步", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "同意並加入"]) assert.ok(html.includes(copy), copy);
+ for (const copy of ["LINE 已確認，最後一步", "安居物業邀請你加入租多啦。", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "同意並加入"]) assert.ok(html.includes(copy), copy);
  assert.doesNotMatch(html, /用 LINE 加入/, "PLT-76-AC1: not the start again");
  assert.match(html, /id="line-consent-missing"[^>]*role="alert" hidden>請先勾選兩項，才能加入。</);
  assert.match(html, /type="checkbox" name="consent" required/);

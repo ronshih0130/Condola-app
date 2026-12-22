@@ -1480,8 +1480,8 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
   const accept = page.default as typeof import("../app/accept/[token]/page").default;
   const show = async (token: string) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ line: "again" }) }));
   for (const [lang, again, title, detail, guidance] of [
-    ["zh-TW", "還差一步，請在這裡再按一次「用 LINE 加入」。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
-    ["en", 'One more step: tap "Join with LINE" again here.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
+    ["zh-TW", "LINE 打開了另一個瀏覽器視窗。請在這裡再按一次「用 LINE 加入」，就會繼續。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
+    ["en", 'LINE opened a different browser window. Tap "Join with LINE" again here to continue.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
   ]) {
     locale = lang;
     const normalize = (html: string) => html.replaceAll("&quot;", '"').replaceAll("&#x27;", "'");
