@@ -9,16 +9,16 @@ import type { OwnerFeeKind } from "../../../../server/owner-fee-rules";
 import { CustodianStyles } from "../custodian/loading";
 
 type Input = { ownerId: string; kind: string; percent: string; amount: string; month: string };
-type Props = { locale: Locale; ownerId: string; view: OwnerFeeView; report?: string; save: (input: Input) => Promise<OwnerFeeResult>; onSaved?: () => void };
+type Props = { locale: Locale; ownerId: string; view: OwnerFeeView; report?: string; save: (input: Input) => Promise<OwnerFeeResult>; onSaved?: () => void; justSaved?: boolean };
 type Problem = Exclude<OwnerFeeResult, { ok: true }>["reason"];
 
 /** MGT-197-AC1…AC4: the owner's one fee setting. Nothing is chosen for them. */
-export function OwnerFeeCard({ locale, ownerId, view, report, save, onSaved }: Props) {
+export function OwnerFeeCard({ locale, ownerId, view, report, save, onSaved, justSaved = false }: Props) {
   const c = ownerFeeCopy(locale), id = useId(), busyRef = useRef(false);
   const [kind, setKind] = useState<OwnerFeeKind | "">(view.setting?.kind ?? "");
   const [percent, setPercent] = useState(view.setting?.percent ?? ""), [amount, setAmount] = useState(view.setting?.amount ?? "");
   const [month, setMonth] = useState(view.months ? view.months.find(value => value === report) ?? view.months.at(-1)! : "");
-  const [busy, setBusy] = useState(false), [problem, setProblem] = useState<Problem | null>(null), [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState<Problem | null>(null), [saved, setSaved] = useState(justSaved);
   const edit = (change: () => void) => { change(); setProblem(null); setSaved(false); };
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -36,7 +36,8 @@ export function OwnerFeeCard({ locale, ownerId, view, report, save, onSaved }: P
       aria-invalid={problem === name || undefined} aria-describedby={problem === name ? `${id}-error` : undefined}
       onChange={event => edit(() => set(event.target.value))} />
   </div>;
-  const later = view.startsLater && <p className="v3-custodian-note">{ownerFeeMonth(locale, c.appliesFrom, view.startsLater)}</p>;
+  // The note under the form says the same month already, unless another month is chosen there.
+  const later = view.startsLater && !(view.canEdit && month === view.startsLater) && <p className="v3-custodian-note">{ownerFeeMonth(locale, c.appliesFrom, view.startsLater)}</p>;
   // A rule from before this page (not one of the three choices) shows by name.
   const current = !view.setting ? <p>{c.unset}</p>
     : view.setting.kind === null || !view.canEdit ? <p>{view.setting.kind === "percent" ? `${c.percent} ${view.setting.percent}%` : view.setting.kind === "fixed" ? `${c.fixed} ${view.currency.trim()} ${view.setting.amount}`

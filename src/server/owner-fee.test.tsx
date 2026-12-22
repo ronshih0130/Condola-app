@@ -41,7 +41,8 @@ test("MGT-197-AC1/AC3/AC4: nothing chosen at first, staff without the right only
   assert.match(read, /租金百分比 8\.5%/); assert.match(read, /只有管理員能修改帳務設定，你可以查看。/); assert.doesNotMatch(read, /<input|<button/);
   const later = html({ setting: { kind: "fixed", percent: "", amount: "1,000", label: "" }, months: ["2026-12", "2027-01"], startsLater: "2027-01" });
   assert.match(later, /name="amount"[^>]*value="1,000"/); assert.match(later, /<option value="2027-01" selected="">2027 年 1 月<\/option>/);
-  assert.equal(later.match(/從 2027 年 1 月的報表開始套用，之前月份的報表不變。/g)?.length, 2);
+  assert.equal(later.match(/從 2027 年 1 月的報表開始套用，之前月份的報表不變。/g)?.length, 1);
+  assert.match(html({ canEdit: false, setting: { kind: "none", percent: "", amount: "", label: "" }, startsLater: "2027-01" }), /從 2027 年 1 月的報表開始套用/);
   assert.match(html({ months: ["2026-12", "2027-01"] }, "2026-12"), /<option value="2026-12" selected="">/, "opened from the refused December report");
   assert.match(html({ setting: { kind: null, percent: "", amount: "", label: "舊規則" } }), /舊規則/);
 });

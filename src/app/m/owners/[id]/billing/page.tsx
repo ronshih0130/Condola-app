@@ -42,7 +42,7 @@ async function Body({ session, id, custody, payee, report }: {session: Session; 
   if (!can(session, "stmt.view")) redirect("/m/noperm?need=stmt.view");
   const fee = await readOwnerFee(session, id).catch(() => null);
   if (fee?.state === "missing") notFound();
-  const section = fee ? <OwnerFeeSection key={JSON.stringify(fee.view)} locale={session.locale} ownerId={id} view={fee.view} report={report} />
+  const section = fee ? <OwnerFeeSection locale={session.locale} ownerId={id} view={fee.view} report={report} />
     : <CustodianLoadError locale={session.locale} retryHref={`/m/owners/${id}/billing`} />;
   if (payee) {
     const r = await m176Call(session, "read", "owner", id);
