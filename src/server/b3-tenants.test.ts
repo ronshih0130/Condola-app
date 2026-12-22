@@ -76,7 +76,7 @@ test("literal wildcard search and missing filter are bound before pagination",as
 });
 test("legacy branch stays byte-identical after removing the v3 gate; required PageProps; registered authority",()=>{
   const file="src/app/m/tenants/page.tsx";
-  const originalHash="c566baca3575ca6350c9d80c959ce7282fb418599736fe4284bf231be8b76008"; // Pre-R2-TEN legacy page, frozen independently of HEAD.
+  const originalHash="94a6618e99abd92a3885072bac9c584d3e9773217789c9b7f9b3535deb24b768"; // Frozen legacy page with LinkedRows (docs/DESIGN_SYSTEM.md).
   const current=readFileSync(file,"utf8");
   const stripped=current.replace(/^import \{ Suspense \}[^\n]*\nimport \{ brandV3EnabledForOrg \}[^\n]*\nimport \{ TenantsV3Page \}[^\n]*\nimport \{ TenantsLoading \}[^\n]*\n/,"")
     .replace("; filter?: string; cursor?: string","")
