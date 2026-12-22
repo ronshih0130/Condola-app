@@ -12,7 +12,8 @@ import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { assertPerm, can, type PermKey } from "./perms";
 import type { Session } from "./types";
 
-type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
+/** "credit": what electricity corrections owe back to tenants this month, a positive amount already netted in "open". */
+type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[]; credit?: string };
 // null is missing authority. An optional source can pass only on a known
 // disabled flag or a successful read with no work outstanding.
 type FeatureCheck = number | "off" | "retry" | null;
@@ -99,8 +100,11 @@ SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
 
 // Recompute from confirmed allocations independently of paid_minor, which
 // drives the generated balance_minor. Never net two broken invoices together.
+// MGT-193-AC2: "credits" are the bills the electricity correction writes when the original bill can't change any more
+// (reversePostedLines in utility-posting.ts): nothing paid, only electricity lines, written by a ledger reversal of
+// an electricity posting, and every amount matched by the ledger. Any other negative bill is an issue.
 const TOTALS = `WITH selected AS (
-  SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.balance_minor
+  SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.balance_minor,i.source,i.ledger_transaction_id
     FROM public.invoices i
    WHERE i.org_id=$1 AND i.period_start >= $2::date AND i.period_start < $2::date + interval '1 month'
 ), bills AS (
@@ -111,23 +115,35 @@ const TOTALS = `WITH selected AS (
     FROM bills i JOIN public.payment_allocations a ON a.org_id=$1 AND a.invoice_id=i.id
     JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status='confirmed'
    GROUP BY a.invoice_id
+), credits AS (
+  SELECT i.id
+    FROM bills i
+    JOIN public.ledger_transactions t ON t.org_id=$1 AND t.id=i.ledger_transaction_id AND t.lease_id=i.lease_id
+     AND t.kind='reversal' AND t.reverses_transaction_id IS NOT NULL AND t.source_table='utility_allocation_lines'
+   WHERE i.balance_minor<0 AND i.status='open' AND i.source='utility' AND i.paid_minor=0
+     AND NOT EXISTS (SELECT 1 FROM public.payment_allocations a WHERE a.org_id=$1 AND a.invoice_id=i.id)
+     AND (SELECT bool_and(l.charge_type IN ('credit','utility')) AND bool_or(l.charge_type='credit')
+            FROM public.invoice_lines l WHERE l.org_id=$1 AND l.invoice_id=i.id)
+     AND i.total_minor=(SELECT sum(e.amount_minor) FROM public.ledger_entries e
+           WHERE e.org_id=$1 AND e.lease_id=i.lease_id AND e.invoice_id=i.id AND e.account='tenant_receivable')
 ), reviewed AS (
   SELECT i.currency, i.total_minor AS billed, coalesce(a.confirmed,0) AS confirmed,
        CASE WHEN i.status IN ('open','partially_paid') THEN i.balance_minor ELSE 0 END AS outstanding,
+       CASE WHEN c.id IS NOT NULL THEN -i.balance_minor ELSE 0 END AS credit,
        CASE WHEN a.invalid
-         OR i.paid_minor<>coalesce(a.confirmed,0) OR i.balance_minor<0
+         OR i.paid_minor<>coalesce(a.confirmed,0) OR (i.balance_minor<0 AND c.id IS NULL)
          OR (i.status='paid' AND (i.balance_minor<>0 OR i.total_minor<=0))
          OR (i.status='open' AND i.paid_minor<>0)
          OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0))
          THEN i.invoice_number END AS issue
-  FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id
+  FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id LEFT JOIN credits c ON c.id=i.id
   UNION ALL
   -- Drafts require review. B-124 written_off and void are terminal.
-  SELECT currency,0,0,0,invoice_number FROM selected
+  SELECT currency,0,0,0,0,invoice_number FROM selected
    WHERE status = 'draft'
 )
 SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS confirmed,
-       sum(outstanding)::text AS open,
+       sum(outstanding)::text AS open, nullif(sum(credit),0)::text AS credit,
        coalesce(array_agg(issue ORDER BY issue) FILTER (WHERE issue IS NOT NULL), '{}'::text[]) AS issues
   FROM reviewed GROUP BY currency ORDER BY currency`;
 
@@ -200,7 +216,8 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
       checks.changed = row.changed;
       return row.statements ?? "retry";
     });
-    checks.totals = (await client.query<Total>(TOTALS, period)).rows;
+    checks.totals = (await client.query<Total & { credit: string | null }>(TOTALS, period)).rows
+      .map(({ credit, ...total }) => credit === null ? total : { ...total, credit });
   }
   return checks;
 }

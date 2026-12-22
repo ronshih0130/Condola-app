@@ -75,12 +75,15 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : copy.unbalanced, copy.review, "/m/bank",
         checks.totals?.map(total => {
           const format = (value: string) => amount(value, total.currency, locale);
-          if (reconciles(total)) return total.open === "0" ? null :
-            <p key={total.currency}>{translate(copy, "explained", { amount: format(total.open) })}</p>;
+          // MGT-193-AC2: money owed back after an electricity correction is said apart from what is still unpaid.
+          const credit = total.credit ? <p>{translate(copy, "credit", { amount: format(total.credit) })}</p> : null;
+          const unpaid = (BigInt(total.open) + BigInt(total.credit ?? "0")).toString();
+          if (reconciles(total)) return <React.Fragment key={total.currency}>
+            {unpaid === "0" ? null : <p>{translate(copy, "explained", { amount: format(unpaid) })}</p>}{credit}</React.Fragment>;
           const gap = BigInt(total.billed) - BigInt(total.confirmed) - BigInt(total.open);
           // Design 12/21: 「尚未解釋的差額 NT$X」; a mismatch flagged only by an invoice issue keeps the full breakdown.
-          return <p key={total.currency}>{gap !== BigInt(0) ? translate(copy, "unexplained", { amount: format(gap.toString()) }) :
-            <>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</>}</p>;
+          return <React.Fragment key={total.currency}><p>{gap !== BigInt(0) ? translate(copy, "unexplained", { amount: format(gap.toString()) }) :
+            <>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</>}</p>{credit}</React.Fragment>;
         }))}
     </ul>
     <div className="close-note"><label htmlFor="close-note">{t("i_note")}<span>{copy.optional}</span></label><input id="close-note" name="note" /></div>

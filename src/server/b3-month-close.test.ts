@@ -268,3 +268,20 @@ test("R1-CLOSE (Design 12/21): a non-zero difference fully covered by open bills
   const zero = render({ totals: [{ currency: "TWD", billed: "10000", confirmed: "10000", open: "0", issues: [] }] });
   assert.doesNotMatch(zero, /都有對應的未繳帳單|尚未解釋的差額/);
 });
+
+test("MGT-193-AC2: an electricity credit is shown apart from the unpaid bills, never netted out of sight", () => {
+  const total = (billed: string, confirmed: string, open: string) => ({ totals: [{ currency: "TWD", billed, confirmed, open, issues: [], credit: "20000" }] });
+  const only = render(total("1020000", "1040000", "-20000"));
+  assert.match(only, /應繳和已確認繳款對得起來/);
+  assert.match(only, /電費更正後，租客有 NT\$200 抵扣餘額。/);
+  assert.doesNotMatch(only, /都有對應的未繳帳單/, "nothing is unpaid");
+  // NT$5,400 is still unpaid: the credit doesn't make it read NT$5,200.
+  const both = render(total("1020000", "500000", "520000"));
+  assert.match(both, /差額 NT\$5,400 都有對應的未繳帳單/);
+  assert.match(both, /電費更正後，租客有 NT\$200 抵扣餘額。/);
+  // Another tenant owes exactly as much: the net is zero, both still show.
+  const net = render(total("1040000", "1040000", "0"));
+  assert.match(net, /差額 NT\$200 都有對應的未繳帳單/);
+  assert.match(net, /租客有 NT\$200 抵扣餘額/);
+  assert.match(render(total("1020000", "1040000", "-20000"), "en"), /After an electricity correction, tenants have a credit of NT\$200\./);
+});

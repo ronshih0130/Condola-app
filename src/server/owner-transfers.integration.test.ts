@@ -12,7 +12,12 @@ const scope=(s:Session)=>({userId:s.userId,orgId:s.orgId,liveOrgId:s.liveOrgId,e
 const recordOwnerTransfer=(s:Session,i:TransferInput)=>recordScoped(s,i,scope(s));
 const reverseOwnerTransfer=(s:Session,i:ReverseInput)=>reverseScoped(s,i,scope(s));
 import { governCustomRole } from "./b017-custom-role-governance";
-import { closeMonth } from './domain';
+import { closeMonth, generateStatement, recordPayment } from './domain';
+import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
+import { tenantHomeRead } from "./b090-tenant-home-reader";
+import { buildStoredConsent } from "./consent";
+import { leaseDetail } from "./queries";
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { closeStatus, monthCloseReadiness, type CloseChecks } from "./b3-month-close";
 import { FlowError, sqlStateForLog } from "./errors";
 import { insertTestStatementVersion } from "./test-statement-version";
@@ -312,6 +317,130 @@ test.describe("MGT-26 · month close", () => {
     assert.deepEqual(checks.totals, []);
     assert.equal(closeStatus(checks).enabled, true);
     assert.equal(await closeMonth(f.accountant, month, "written off"), true);
+  });
+
+  /** One tenant, a November bill of NT$10,000 rent plus NT$400 電費 (100 度 × 4) posted by the real 電費 commands. */
+  async function electricity(f: Fixture) {
+    const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
+    await db.query(`INSERT INTO auth.users (id,email,raw_user_meta_data,email_confirmed_at,role,aud)
+      VALUES ($1,$2,'{}'::jsonb,now(),'authenticated','authenticated')`, [userId, `${userId}@example.test`]);
+    await db.query(`INSERT INTO auth_sessions (id,user_id,token_hash,expires_at)
+      VALUES ($1,$2,$3,clock_timestamp()+interval '1 hour')`, [sessionId,userId,randomUUID()]);
+    await db.query("INSERT INTO consents (user_id,accepted_at,terms_version,privacy_version,source) VALUES ($1,$2,$3,$4,$5)",
+      [userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+    await db.query(`INSERT INTO platform_settings(key,value)
+      VALUES ('tenant_payment_history',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+      ON CONFLICT (key) DO UPDATE SET value=jsonb_build_object('enabled',true,'allowed_org_ids',
+        coalesce(platform_settings.value->'allowed_org_ids','[]'::jsonb) || jsonb_build_array($1::text))`, [f.org]);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"tenant_payment_history":true}'::jsonb WHERE id=$1`, [f.org]);
+    const contact = await insert("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES ($1,$2,true,'Synthetic tenant')", [f.org,userId]);
+    const owner = await insert("INSERT INTO contacts(org_id,is_owner,display_name) VALUES ($1,true,'Synthetic owner')", [f.org]);
+    await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from)
+      VALUES ($1,$2,$3,'2025-01-01')`, [f.org,f.property,owner]);
+    const unit = await insert(`INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method)
+      VALUES ($1,$2,'E','whole_unit','by_reading')`, [f.org,f.property]);
+    const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+      VALUES ($1,$2,$3,$3,'active','imported','2025-01-01','2090-01-01','TWD',1000000)`, [f.org,f.property,unit]);
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')", [f.org,lease,contact]);
+    const bill = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,period_end,status,source)
+      VALUES ($1,$2,$3,$4,'RENT-11','TWD','2025-11-05','2025-11-01','2025-11-30','open','recurring')`, [f.org,f.property,lease,contact]);
+    await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
+      VALUES ($1,$2,1,'rent','Synthetic',1,1000000,1000000)`, [f.org,bill]);
+    const read = (kwh: number) => prepareUtilityRun(f.admin, { unitId: unit, periodStart: "2025-11-01", periodEnd: "2025-11-30",
+      rateMajor: 4, totalKwh: null, billTotalMajor: null, overrideReason: "", readings: [{ spaceId: unit, kwh }] });
+    const { runId } = await read(100);
+    await confirmUtilityRun(f.admin, runId);
+    assert.equal((await db.query("SELECT total_minor::text AS total FROM invoices WHERE id=$1", [bill])).rows[0].total, "1040000");
+    const tenant: Session = { userId, sessionId, email: "", name: "Synthetic", kind: "tenant", role: null, orgId: f.org, liveOrgId: f.org,
+      environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: lease, consent };
+    return {
+      runId, bill, lease, owner, read,
+      correct: async (kwh: number) => { assert.equal((await read(kwh)).runId, runId); await confirmUtilityRun(f.admin, runId); },
+      pay: (amountMajor: number) => recordPayment(f.admin, { leaseId: lease, amountMajor, paidOn: "2025-11-20", last5: "13579", reference: randomUUID() }),
+      credits: async () => (await db.query<{ id: string; total: string; lines: string[] }>(`SELECT i.id::text, i.total_minor::text AS total,
+        (SELECT array_agg(l.charge_type::text ORDER BY l.line_no) FROM invoice_lines l WHERE l.invoice_id=i.id) AS lines
+        FROM invoices i WHERE i.org_id=$1 AND i.source='utility' AND i.status='open' ORDER BY i.created_at,i.id`, [f.org])).rows,
+      staffBalance: async () => (await leaseDetail(f.accountant, lease))?.invoices.reduce((sum, invoice) => sum + Number(invoice.balance), 0),
+      tenantBill: async () => {
+        const home = await tenantHomeRead(tenant, lease);
+        assert.equal(home.state, "ready");
+        return home.state === "ready" ? { state: home.bill.state, balanceMinor: home.bill.balanceMinor } : null;
+      },
+    };
+  }
+
+  // 電費 corrected from NT$400 to NT$200 after the bill went out. A paid, partly paid or reported bill stays as it is and
+  // the NT$200 goes on its own bill: it is settled for the close, and staff and the tenant still see it.
+  for (const c of [
+    { name: "unpaid", pay: 0, report: false, credit: null, tenant: { state: "due", balanceMinor: 1020000 }, confirmed: "0", open: "1020000" },
+    { name: "partly paid", pay: 5000, report: false, credit: "20000", tenant: { state: "partial", balanceMinor: 520000 }, confirmed: "500000", open: "520000" },
+    { name: "paid", pay: 10400, report: false, credit: "20000", tenant: { state: "credit", balanceMinor: -20000 }, confirmed: "1040000", open: "-20000" },
+    { name: "paid and on an issued owner report", pay: 10400, report: true, credit: "20000", tenant: { state: "credit", balanceMinor: -20000 }, confirmed: "1040000", open: "-20000" },
+  ]) {
+    test(`MGT-193-AC2: an electricity correction on a bill that is ${c.name} does not hold the month`, async () => {
+      const f = await fixture(), e = await electricity(f);
+      if (c.pay) await e.pay(c.pay);
+      if (c.report) await generateStatement(f.admin, { ownerContactId: e.owner, month });
+      await e.correct(50);
+      assert.deepEqual((await e.credits()).map(({ total, lines }) => ({ total, lines })), c.credit ? [{ total: "-20000", lines: ["credit", "utility"] }] : []);
+      assert.deepEqual(await e.tenantBill(), c.tenant);
+      const checks = await ready(f.accountant);
+      assert.deepEqual(checks.totals, [{ currency: "TWD", billed: "1020000", confirmed: c.confirmed, open: c.open, issues: [], ...(c.credit ? { credit: c.credit } : {}) }]);
+      assert.equal(closeStatus(checks).enabled, true);
+      assert.equal(await closeMonth(f.accountant, month, "credit"), true);
+      assert.deepEqual(await e.tenantBill(), c.tenant);
+      assert.equal(await e.staffBalance(), c.tenant.balanceMinor);
+    });
+  }
+
+  test("MGT-193-AC2: a credit bill stays settled when the corrected electricity is then voided", async () => {
+    const f = await fixture(), e = await electricity(f);
+    await e.pay(10400);
+    await e.correct(50);
+    await voidUtilityRun(f.admin, e.runId, "Synthetic");
+    assert.deepEqual((await e.credits()).map(({ total, lines }) => ({ total, lines })), [{ total: "-40000", lines: ["credit", "utility", "credit"] }]);
+    assert.equal((await ready(f.accountant)).totals?.[0].credit, "40000");
+    assert.equal(await closeMonth(f.accountant, month, "voided"), true);
+  });
+
+  test("MGT-193-AC2: any other negative bill still holds the month", async () => {
+    const f = await fixture(), e = await electricity(f);
+    await e.pay(10400);
+    await e.correct(50);
+    const [{ id }] = await e.credits();
+    const line = (type: string, amount: number) => db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
+      VALUES ($1,$2,9,$3::charge_type,'Synthetic',1,$4::bigint,$4::bigint)`, [f.org,id,type,amount]);
+    const unline = () => db.query("DELETE FROM invoice_lines WHERE invoice_id=$1 AND line_no=9", [id]);
+    const { rows: [{ ledger, rent }] } = await db.query(`SELECT c.ledger_transaction_id AS ledger, b.ledger_transaction_id AS rent
+      FROM invoices c, invoices b WHERE c.id=$1 AND b.id=$2`, [id,e.bill]);
+    const point = (value: string | null) => db.query("UPDATE invoices SET ledger_transaction_id=$2 WHERE id=$1", [id,value]);
+    const source = (value: string) => db.query("UPDATE invoices SET source=$2 WHERE id=$1", [id,value]);
+    for (const [name, change, undo] of [
+      ["another source", () => source("recurring"), () => source("utility")],
+      ["no ledger reversal", () => point(null), () => point(ledger)],
+      ["a posting that is not a reversal", () => point(rent), () => point(ledger)],
+      ["another kind of line", () => line("adjustment", -100), unline],
+      ["a credit line the ledger doesn't have", () => line("credit", -100), unline],
+    ] as const) {
+      await change();
+      await refuse(f, "totals", {});
+      assert.equal((await ready(f.accountant)).totals?.[0].credit, undefined, name);
+      await undo();
+      assert.equal(closeStatus(await ready(f.accountant)).enabled, true, name);
+    }
+  });
+
+  test("MGT-193-AC2: with the complete monthly bill on, voiding an older electricity posting still writes a credit bill, and the month closes", async () => {
+    const f = await fixture(), e = await electricity(f);
+    await e.pay(10400);
+    await enableFullBillForTest(db, f.org);
+    // A correction of the older posting can be prepared, not confirmed; the void the page then offers goes through.
+    await e.read(50);
+    await assert.rejects(confirmUtilityRun(f.admin, e.runId), { key: "errors.utilityState" });
+    await voidUtilityRun(f.admin, e.runId, "Synthetic");
+    assert.deepEqual((await e.credits()).map(({ total, lines }) => ({ total, lines })), [{ total: "-40000", lines: ["credit"] }]);
+    assert.equal((await ready(f.accountant)).totals?.[0].credit, "40000");
+    assert.equal(await closeMonth(f.accountant, month, "older posting voided"), true);
   });
 
   test("MGT-26: successful close once with an explained unpaid balance and current delivery", async () => {
