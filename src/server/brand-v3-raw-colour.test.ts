@@ -13,7 +13,7 @@ import baseline from "../../config/exemptions/raw-colour-baseline.json";
 // that ships today breaks and any NEW occurrence fails. The baseline is exact: a file that drops a colour lowers its
 // count in the same change (there is no write switch). Email/PDF builders in src/server are out of scope: mail
 // clients and PDF renderers cannot resolve CSS custom properties.
-const TOKEN_FILES = new Set(["src/app/tokens.css", "public/brand/v2/theme.css", "public/brand/v3/theme.css", "public/brand/v3/data-tokens.css"]);
+const TOKEN_FILES = new Set(["src/app/tokens.css", "public/brand/v2/theme.css", "public/brand/v3/theme.css", "public/brand/v3/data-tokens.css", "public/brand/v4/tokens.css"]);
 // Only explicit third-party paths are excluded (by path prefix, never by a directory name: first-party code such as
 // src/components/v3/vendor is scanned). The scanned roots hold no other vendored code; public/vendor and
 // public/third-party are outside them.

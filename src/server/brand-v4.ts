@@ -3,6 +3,9 @@ import { headers } from "next/headers";
 import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 
+/** The browser bar follows the white 4.0 header. */
+export const BRAND_V4_THEME_COLOR = "#FFFFFF";
+
 const readOrgBrandV4Flag = cache(async (orgId: string): Promise<unknown> => {
   const { query } = await import("./db");
   const { rows } = await query<{ flag: unknown }>(

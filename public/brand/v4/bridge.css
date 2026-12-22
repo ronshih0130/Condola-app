@@ -4,7 +4,7 @@
    Two places can carry the switch: <html data-brand-v4> on signed-in pages, and data-brand-v4 on the page's own shell
    element (.inv-v3, .v-token-v3) on link pages, which have no organization at the root. Those shells also set their
    tokens inline, so they must spread tokens.json last. Selectors read from app 344cdcc3, 2026-12-22. */
-[data-brand-v4] :is(.v3-shell .sidebar, .v3-shell .appbar.navy, .inv-v3-bar, .v-token-bar) { --c-primary:var(--c-surface); --c-on-primary:var(--c-text); --c-focus:#1F4FD1; }
+[data-brand-v4] :is(.v3-shell .sidebar, .v3-shell .appbar.navy, .inv-v3-bar, .v-token-bar) { --c-primary:var(--c-surface); --c-on-primary:var(--c-text); --c-focus:var(--c-focus-bar); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .sidebar { border-right:1px solid var(--c-border); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy, [data-brand-v4] :is(.inv-v3-bar, .v-token-bar) { border-bottom:1px solid var(--c-border); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .tabbar :is(a,button).on { color:var(--c-text); }
