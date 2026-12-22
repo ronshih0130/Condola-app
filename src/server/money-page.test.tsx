@@ -362,6 +362,16 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
       v3 = flag;
       const list = compile(source("src/app/m/payments/list/page.tsx"), mocks).default as Page;
       const html = renderToStaticMarkup(await list({ searchParams: Promise.resolve({ error: "errors.generic" }) }));
+      // Design N6 / B-010: the list can include any status, even when empty today.
+      const title = i18n.makeT(locale)(flag ? "s_81c4aab" : "i_nav_inbox");
+      assert.ok(html.startsWith(`<div>${title}</div>`), title);
+      if (!flag) {
+        const before = (file: string) => execFileSync("git", ["show", `092dbc28:${file}`], { encoding: "utf8" });
+        const oldList = compile(before("src/app/m/payments/list/page.tsx"), {
+          ...mocks, "@/components/legacy-payments-list": compile(before("src/components/legacy-payments-list.tsx"), mocks),
+        }).default as Page;
+        assert.equal(html, renderToStaticMarkup(await oldList({ searchParams: Promise.resolve({ error: "errors.generic" }) })));
+      }
       assert.doesNotMatch(html, /money-v3/);
       if (!empty) {
         assert.match(html, /name="returnTo" value="\/m\/payments\/list"/);

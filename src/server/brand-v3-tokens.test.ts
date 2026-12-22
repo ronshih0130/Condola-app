@@ -144,3 +144,20 @@ test("PLT-47-AC1…AC3 / PLT-50-AC4: buttons, row actions, focus, sand header an
     assert.match(rules.get(`${scope} .pill.${status}::before`)!, /mask: url/);
   }
 });
+
+test("Design N7 / MGT-169, MGT-136, MGT-125: each payment history control uses navy", () => {
+  for (const [sheet, selector] of [
+    ["mgt169", ".v3-r169-history-link"],
+    ["money", '.v3-money [data-testid="money-bill-history-link"]'],
+    ["lease-end", ".v3-money-lease-actions .btn.txt"],
+  ]) assert.equal(scopedValue(sheet, selector, "color"), "var(--c-primary)", selector);
+});
+
+test("Design N3–5: long money and currency stay intact with local overflow containment", () => {
+  for (const selector of [".v3-finance-value", ".v3-rent-preview .v3-currency", "table.t td.num"]) {
+    assert.equal(scopedValue("theme", selector, "white-space"), "nowrap", selector);
+  }
+  for (const selector of [".v3-finance-value", ".v3-rent-preview", ".v3-statement-preview"]) {
+    assert.equal(scopedValue("theme", selector, "overflow-x"), "auto", selector);
+  }
+});

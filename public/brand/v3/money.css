@@ -57,3 +57,4 @@ html[data-brand="v2"][data-brand-v3] .v3-wide-money :is(th,td):not(.v3-wide-numb
 @media (min-width: 50em) and (hover: hover) {
   html[data-brand="v2"][data-brand-v3] .v3-money-table tbody tr:hover { background: var(--c-surface-2); }
 }
+html[data-brand="v2"][data-brand-v3] .v3-money [data-testid="money-bill-history-link"] { color: var(--c-primary); }
