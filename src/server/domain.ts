@@ -1492,12 +1492,13 @@ export async function updateLease(
   if (!input.updatedAt?.trim()) throw new FlowError("errors.required");
   // AC7: 3.0 extends the form revision with signatures. Older callers send only the timestamp.
   const [updatedAt, signatures] = input.updatedAt.split("|");
-  assertPerm(session, "stmt.view");
+  // The 3.0 form shows amounts, so it also needs the money permission. The older page is unchanged.
+  if (signatures !== undefined) assertPerm(session, "stmt.view");
   return leaseWrite(() => tx(
     session.userId,
     async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
       await assertCustomAuthorityOn(client, session, "leases.edit");
-      await assertCustomAuthorityOn(client, session, "stmt.view");
+      if (signatures !== undefined) await assertCustomAuthorityOn(client, session, "stmt.view");
       await assertCurrentArchiveCaller(client, session);
       const archiveTarget = await admitLeaseArchiveAncestry(client, session.orgId, input.leaseId);
       await assertCurrentArchiveCaller(client, session);

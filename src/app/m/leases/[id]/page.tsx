@@ -282,7 +282,7 @@ export default async function LeasePage({
         </div>
       ) : null}
       {moveOut ? <ActualMoveOut leaseId={id} currentDate={moveOut.moved_out_on} locale={session.locale} /> : null}
-      {tab === "summary" && can(session, "stmt.view") && (session.role === "admin" || session.role === "manager") ? (
+      {tab === "summary" && (session.role === "admin" || session.role === "manager") ? (
         lease.archiveState === "active" && leaseTermsEditable({
           status: lease.status,
           esign: lease.esign,

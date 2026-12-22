@@ -291,7 +291,7 @@ for (const state of ["unpaid", "reported", "paid", "signed", "paper"]) {
 
 test("MGT-188-AC5 live custom role cannot edit or see excluded money", async () => {
   const f = await fixture();
-  const input = f.edit((await f.read()).updatedAt);
+  const input = f.edit((await f.read()).editor!.version);
   process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([ORG_ID]);
   await query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
     ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [ORG_ID]);
