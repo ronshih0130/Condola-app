@@ -10,8 +10,12 @@ import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const writes = ["line_drain_v3_rent","line_drain_handoff","line_settle_uncertain"];
-const exposed = [...writes,"line_pending_readout","b120_line_authorized","b120_sent"];
-const internal = ["line_pending_scope","line_pending_items","line_pending_ref","line_pending_apply","line_pending_audit"];
+const write = "(uuid,uuid,timestamptz,text[],boolean,text)";
+const exposed = [...writes.map(w=>w+write),"line_pending_readout(uuid,timestamptz)",
+  "b120_line_authorized(uuid,uuid,uuid,boolean)","b120_sent(uuid,uuid)"];
+const internal = ["line_pending_scope(uuid,timestamptz)","line_pending_ref(uuid,text,uuid)","line_pending_items(uuid,timestamptz)",
+  "line_pending_audit(uuid,uuid,text,text,text,text,text,text[],boolean)",
+  "line_pending_apply(text,uuid,uuid,timestamptz,text[],boolean,text)"];
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -23,23 +27,30 @@ test.after(async () => {
   await clone?.cleanup();
 });
 
-test("Gate b PLT-55 catalog, default ACL removal, service-only RPCs and inaccessible helpers", async()=>{
-  const rows=(await db.query(`SELECT p.proname,p.prosecdef,p.proconfig,
-    p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.organizations'::regclass) AS owned,
-    ARRAY(SELECT a.grantee::regrole::text FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-      WHERE a.grantee<>p.proowner) grants,
+/** Exact signatures, owner, configuration and grants. The local owner is not
+ * named postgres, so compare it with the owner of an existing table. */
+async function assertCatalog() {
+  const signatures=[...exposed,...internal];
+  const rows=(await db.query(`SELECT s.signature,p.prosecdef,
+    p.proowner=(SELECT relowner FROM pg_class WHERE oid='public.organizations'::regclass) owned,
+    coalesce(p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false) pinned,
+    ARRAY(SELECT a.grantee::regrole::text||CASE WHEN a.is_grantable THEN ' with grant option' ELSE '' END
+      FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner) grants,
     has_function_privilege('service_role',p.oid,'EXECUTE') service,
     has_function_privilege('anon',p.oid,'EXECUTE') anon,has_function_privilege('authenticated',p.oid,'EXECUTE') auth
-    FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname=ANY($1)`,[[...exposed,...internal]])).rows;
-  assert.deepEqual(rows.map(r=>r.proname).sort(),[...exposed,...internal].sort());
-  // scripts/check-function-privileges.sh also asserts the named postgres owner
-  // on its hosted-default scratch schema. Local RLS uses the local schema owner.
-  for (const r of rows) {
-    const service=exposed.includes(r.proname);
-    assert.ok(r.owned && r.proconfig.includes("search_path=pg_catalog, pg_temp"));
-    assert.equal(r.prosecdef,service);
-    assert.deepEqual([r.anon,r.auth,r.service,r.grants],[false,false,service,service?["service_role"]:[]]);
-  }
+    FROM unnest($1::text[]) WITH ORDINALITY s(signature,n) JOIN pg_proc p ON p.oid=('app.'||s.signature)::regprocedure
+    ORDER BY s.n`,[signatures])).rows;
+  assert.deepEqual(rows,signatures.map(signature=>{
+    const service=exposed.includes(signature);
+    return { signature,prosecdef:service,owned:true,pinned:true,grants:service?["service_role"]:[],service,anon:false,auth:false };
+  }));
+  const names=(await db.query(`SELECT proname FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=ANY($1)`,
+    [signatures.map(s=>s.split("(")[0])])).rows;
+  assert.equal(names.length,signatures.length,"no other overload");
+}
+
+test("Gate b PLT-55 catalog, service-only RPCs and inaccessible helpers", async()=>{
+  await assertCatalog();
   for(const role of ["anon","authenticated"] as const) {
     for(const fn of [...writes.map(w=>w+"(null,null,null)"),"line_pending_readout(null,null)",
       "b120_line_authorized(null,null,null,null)","b120_sent(null,null)"]) {
@@ -50,6 +61,32 @@ test("Gate b PLT-55 catalog, default ACL removal, service-only RPCs and inaccess
       } finally { await db.query("ROLLBACK"); }
     }
   }
+});
+
+// Hosted defaults can grant new app functions to the API roles, even internal
+// helpers. Reapply the migration under such defaults and check its own cleanup.
+test("Gate b PLT-55 the migration removes inherited API grants", async()=>{
+  const read=(name:string)=>readFileSync("supabase/migrations/"+name,"utf8");
+  const previous=(file:string,name:string)=>{
+    const body=read(file).match(new RegExp(`CREATE (?:OR REPLACE )?FUNCTION app\\.${name}\\([\\s\\S]+?\\nEND \\$\\$;`));
+    assert.ok(body,name);
+    return body[0].replace(/^CREATE (OR REPLACE )?/,"CREATE OR REPLACE ");
+  };
+  const migration=read("20261231235000_line_pending_drain.sql");
+  const body=migration.replace(/^BEGIN;$/m,"").replace(/^COMMIT;\s*$/m,"");
+  assert.doesNotMatch(body,/^(BEGIN|COMMIT);/m);
+  await db.query("BEGIN");
+  try {
+    await db.query(previous("20261124160000_b120_handoff_notifications.sql","b120_sent"));
+    await db.query(previous("20261107000000_b033_line_shared_foundation.sql","b033_push_reserve"));
+    const added=[...exposed,...internal].filter(s=>!s.startsWith("b120_sent("));
+    await db.query("DROP FUNCTION "+added.map(s=>"app."+s).join(","));
+    await db.query("ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role");
+    await db.query("CREATE FUNCTION app.fixture_default_grant() RETURNS int LANGUAGE sql AS 'SELECT 1'");
+    assert.equal((await db.query("SELECT has_function_privilege('anon','app.fixture_default_grant()','EXECUTE') ok")).rows[0].ok,true);
+    await db.query(body);
+    await assertCatalog();
+  } finally { await db.query("ROLLBACK"); }
 });
 
 test("Gate b no pin, wrong org, bad arrays and absent references fail closed",async()=>{
