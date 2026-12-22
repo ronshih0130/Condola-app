@@ -48,7 +48,7 @@ test('MGT-159 AC1: legacy local confirmation audits once, never on replay',async
     './db':{withClient:async(fn:(c:unknown)=>unknown)=>fn(client)},
     './signup-admission':{lockSignupUser:async()=>{}},
     './funnel':{recordFunnel:async()=>{}}, './audit':{writeAudit:async(...args:unknown[])=>audits.push(args)},
-    './auth':{createSession:async()=> 'session'},
+    './auth':{signInChallenge:async()=>null,createSession:async()=> 'session'},
   });
   assert.equal((await confirmSignupToken('token',{})).ok,true);
   assert.deepEqual(audits,[[null,'u','email_confirmed',{email:'u@example.test'},client]]);

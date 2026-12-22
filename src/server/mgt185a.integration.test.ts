@@ -423,7 +423,7 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   const rollback = readFileSync("scripts/rollback/20261231234960_mgt185a_deposit_hold.sql", "utf8");
   await h.db.query(rollback);
   await h.db.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [a]);
-  await h.db.query("UPDATE lease_parties SET role='co_tenant' WHERE lease_id=$1", [a]);
+  await h.db.query("UPDATE lease_parties SET lease_id=lease_id, role='co_tenant' WHERE lease_id=$1", [a]);
   const pins = await h.db.query(`SELECT proname,md5(prosrc) AS hash FROM pg_proc WHERE pronamespace='app'::regnamespace
     AND proname IN ('j32_full_bill_issue','j32_full_bill_plan','j32_full_bill_plans','j32_plan_row') ORDER BY proname`);
   assert.deepEqual(pins.rows.map(x => x.hash), ["0b27abfcf75a52a8cc88e7451a82ab02", "c2f3fe6088c9efd4929588c3e1af065b", "1819d4ea9fbbd5764584758d69c59799", "45af54890812eaec2edf80f532c5411f"]);
@@ -540,7 +540,7 @@ test("MGT-185a D party added or replaced, either tenant role, other tenant, 30/3
       await h.db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role)
         SELECT org_id,$1,contact_id,'occupant' FROM lease_parties WHERE lease_id=$2 AND role='primary'`, [to, from]);
       assert.equal(await stamp(b), null);
-      await h.db.query("UPDATE lease_parties SET role='co_tenant' WHERE lease_id=$1 AND role='occupant'", [to]);
+      await h.db.query("UPDATE lease_parties SET lease_id=lease_id, role='co_tenant' WHERE lease_id=$1 AND role='occupant'", [to]);
     }
     if (kind === "replaced") await h.db.query(`UPDATE lease_parties SET contact_id=
       (SELECT contact_id FROM lease_parties WHERE lease_id=$2 AND role='primary') WHERE lease_id=$1 AND role='primary'`, [a, b]);

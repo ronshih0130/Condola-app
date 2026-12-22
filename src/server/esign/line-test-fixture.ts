@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { PDFDocument } from "pdf-lib";
 import { buildStoredConsent } from "../consent";
+import { seedSampleCheck } from "../id-docs";
 import { ORG_ID, USERS } from "../ids";
 import { insertTestAuthSession } from "../test-auth-session";
 import type { Session } from "../types";
@@ -51,6 +52,7 @@ export async function lineFixture(c:Client, coTenant=false, expiredRetention=fal
     await c.query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_owner,is_tenant) VALUES($1,$2,'Synthetic',$3,$4,$5,$6)`,[contact,ORG_ID,`${user}@example.test`,user,kind==='owner',kind==='tenant']);
     if(kind==='owner')await c.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2026-01-01')`,[ORG_ID,property,contact]);
     else await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)`,[ORG_ID,lease,contact,index===1?'primary':'co_tenant']);
+    if (index === 1) await seedSampleCheck(c, { orgId: ORG_ID, leaseId: lease, contactId: contact, createdBy: user });
     const subject='U'+String(index+1).repeat(32);
     identities.push((await c.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona)
       VALUES($1,$2,$3,$4) RETURNING id`,[channel,providerUserHash('synthetic-provider',subject,LINE_TEST_PEPPER),user,kind])).rows[0].id);

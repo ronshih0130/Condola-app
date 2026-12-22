@@ -86,6 +86,27 @@ function requireValue(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
+/** TEN-62: after case admission, mirror the activation gate (never an active replacement or import).
+ * Only the primary can upload. A last counterparty can learn that signing must wait, never ID details. */
+export async function signingPhotoGate(client: Connection, actor: Pick<Actor, "orgId" | "userId" | "kind">,
+  leaseId: string, lastSigner = false): Promise<{ needsIdPhotos?: boolean; waitingForId?: boolean }> {
+  if (actor.kind !== "tenant" && !lastSigner) return {};
+  const lease = (await client.query<{ is_primary: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
+                     WHERE lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
+                       AND c.user_id=$3 AND c.archived_at IS NULL) AS is_primary
+       FROM leases l WHERE l.org_id=$1 AND l.id=$2 AND l.status IN ('draft','pending_signature')
+         AND l.esign_status IS DISTINCT FROM 'imported'`, [actor.orgId, leaseId, actor.userId])).rows[0];
+  const primary = actor.kind === "tenant" && lease?.is_primary;
+  if (!lease || (!primary && !lastSigner) || !await identityRequiredForSigning(client as Client, actor.orgId)
+      || await leaseIdentityReady(client as Client, leaseId)) return {};
+  return primary ? { needsIdPhotos: true } : { waitingForId: true };
+}
+
+export async function requireSigningPhotos(client: Connection, actor: Actor, leaseId: string) {
+  if ((await signingPhotoGate(client, actor, leaseId)).needsIdPhotos) throw new FlowError("errors.idDocRequired");
+}
+
 /** Each operation locks the case before reading domain state. The injected runner
  * must provide a service_role transaction and set the authenticated actor claim.
  * Exception: line-identity.ts injects its owner-login withClient transaction for
@@ -104,6 +125,15 @@ export class EsignRepo {
 
   private async lock(client: Connection, actor: Actor, caseId: string, versionId?: string, active = false) {
     return lockSigningCase(client, actor, caseId, versionId, this.enabled(), active);
+  }
+
+  private async signerState(client: Connection, actor: Actor, caseId: string, versionId: string, active = true) {
+    const leaseId = await this.lock(client, actor, caseId, versionId, active);
+    const { state } = await this.load(client, caseId);
+    const v = state.versions.find(x => x.id === versionId);
+    // Objections remain available without uploading, including before lazy binding.
+    if (active && v?.v3) await requireSigningPhotos(client, actor, leaseId);
+    return { state, v, leaseId };
   }
 
   private async role(
@@ -311,9 +341,7 @@ export class EsignRepo {
 
   async apply(actor: Actor, caseId: string, event: WorkflowEvent): Promise<SigningCase> {
     return this.run(actor.userId, async (client) => {
-      await this.lock(client, actor, caseId, event.versionId, event.type !== "void" && event.type !== "object");
-      const { state } = await this.load(client, caseId);
-      const v = state.versions.find((x) => x.id === event.versionId);
+      const { state, v } = await this.signerState(client, actor, caseId, event.versionId, event.type !== "void" && event.type !== "object");
       const role = await this.role(client, actor, v,
         ["consent", "object", "issue_identity", "review"].includes(event.type));
       // Runtime callers cannot bypass the trusted email/image adapters.
@@ -337,9 +365,7 @@ export class EsignRepo {
   async recordLineIdentity(actor: Actor, caseId: string, versionId: string, at: string, proof: { flowId: string; sessionId: string }) {
     return this.run(actor.userId, async (client) => {
       requireValue(actor.kind === "tenant" || actor.kind === "owner", "LINE signer unavailable");
-      await this.lock(client, actor, caseId, versionId, true);
-      const { state } = await this.load(client, caseId);
-      const v = state.versions.find(x => x.id === versionId);
+      const { state, v } = await this.signerState(client, actor, caseId, versionId);
       requireValue(v?.v3 && v.signers.some(s => s.id === actor.userId && s.role === actor.kind), "LINE signer unavailable");
       const after = transition(state, { type: "check_identity", versionId, signerId: actor.userId,
         actorId: actor.userId, role: actor.kind, method: "line", codeMatches: true, at });
@@ -354,9 +380,7 @@ export class EsignRepo {
     versionId: string; signerId: string; at: string; response: string;
   }): Promise<SigningCase> {
     return this.run(actor.userId, async (client) => {
-      await this.lock(client, actor, caseId, input.versionId, true);
-      const { state } = await this.load(client, caseId);
-      const v = state.versions.find((x) => x.id === input.versionId);
+      const { state, v } = await this.signerState(client, actor, caseId, input.versionId);
       const role = await this.role(client, actor, v, true);
       requireValue(input.signerId === actor.userId, "Signer may act only for self");
       const row = await client.query<{ email: string }>(
@@ -381,9 +405,7 @@ export class EsignRepo {
 
   async recordSignature(actor: Actor, caseId: string, input: SignatureInput) {
     return this.run(actor.userId, async (client) => {
-      const leaseId = await this.lock(client, actor, caseId, input.versionId, true);
-      const { state } = await this.load(client, caseId);
-      const v = state.versions.find((x) => x.id === input.versionId);
+      const { state, v, leaseId } = await this.signerState(client, actor, caseId, input.versionId);
       const role = await this.role(client, actor, v, true);
       requireValue(input.imageBytes.length >= 8, "Signature image required");
       const after = transition(state, {

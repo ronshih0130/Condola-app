@@ -173,10 +173,18 @@ test("MGT-158-AC1/AC6/AC15: company_tenant, the sender signs 代表{公司}; the
 
 test("MGT-158-AC28: in-app signing still refuses completion without required tenant ID photos", async () => {
   await rolledBack(async f => {
-    await f.c.query(`UPDATE organizations SET settings=settings || '{"collect_id":true,"require_id_before_sign":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    const require = (on: boolean) => f.c.query(`UPDATE organizations SET settings=settings
+      || jsonb_build_object('collect_id',$2::boolean,'require_id_before_sign',$2::boolean) WHERE id=$1`, [ORG_ID, on]);
     const admin = await f.member("admin"), lease = await f.lease(), tenant = await f.tenant(lease.id);
     const { caseId, versionId } = await f.send(admin.session, { leaseId: lease.id, pair: "company_tenant" });
+    // Spec-Change: TEN-62-AC2 — the tenant is stopped before signing. Completion still refuses when the rule is switched on after they signed.
+    await require(true);
+    const early = await f.savepoint(() => f.signAll(tenant.session!, caseId, versionId));
+    assert.equal(early.ok, false);
+    assert.equal(early.error.message, "errors.idDocRequired");
+    await require(false);
     await f.signAll(tenant.session!, caseId, versionId);
+    await require(true);
     const final = await f.savepoint(() => f.signAll(admin.session, caseId, versionId));
     assert.equal(final.ok, false);
     assert.equal(final.error.message, "errors.idDocRequired");
