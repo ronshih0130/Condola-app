@@ -17,7 +17,7 @@ import { globalSearchShellOptions } from "./b074-search-authority";
 /** "maintAssign": B-059 設定 › 單位分派 (GS-46), native admin or manager, and only while maint_unit_assign is on. */
 type Visibility = PermKey | "any" | "admin" | "maintAssign";
 /** Facts the layout reads for this request; this model itself never reads the database. */
-export type NavV3Extra = { maintAssign?: boolean };
+export type NavV3Extra = { maintAssign?: boolean; /** bank_matching is on: without it 銀行明細 is the old import page, so no menu lists it. */ bankMatching?: boolean };
 export type NavV3Link = { key: string; href: string; perm: Visibility };
 export type ManagerAreaV3 = NavV3Link & {
   id: string; icon: "today" | "chat" | "box" | "doc" | "coin" | "tool" | "gear" | "more";
@@ -58,6 +58,7 @@ function permitted(session: Session, item: NavV3Link, extra: NavV3Extra = {}) {
     const native = session.customRole?.nativeRole ?? session.role;
     return extra.maintAssign === true && (native === "admin" || native === "manager") && can(session, "props.edit");
   }
+  if (item.href === "/m/bank" && extra.bankMatching !== true) return false;
   // The existing archive reader additionally guards props.edit for custom authority.
   if (item.href === "/m/archive" && session.customRole && !can(session, "props.edit")) return false;
   // 角色權限: the approved design files it under team.manage; the page itself admits settings.edit.

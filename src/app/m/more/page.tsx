@@ -2,6 +2,7 @@ import Link from "@/components/link";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { areasFor, tabsFor, navLabel } from "@/server/nav-v3";
 import { maintUnitAssignEnabledForOrg } from "@/server/b059-maint-unit-assign";
+import { bankMatchingInMenu } from "@/server/b3-bank-menu";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { ShellIcon } from "@/components/v3/shell/icon";
 import { withPageFlagGate } from "@/server/page-flag-gate";
@@ -14,7 +15,7 @@ export default withPageFlagGate({
 }, async (_props: object, session) => {
   // B-059 (GS-46): the 設定 › 單位分派 row, as in the shell (brand_v3 is ON here: OFF was a 404 above).
   const nav = { maintAssign: ["admin", "manager"].includes(session.customRole?.nativeRole ?? session.role ?? "")
-    ? await maintUnitAssignEnabledForOrg(session.orgId) : false };
+    ? await maintUnitAssignEnabledForOrg(session.orgId) : false, bankMatching: await bankMatchingInMenu(session) };
   const tabs = tabsFor(session, nav);
   const remaining = areasFor(session, nav)
     .filter(area => !tabs.some(tab => tab.id === area.id))

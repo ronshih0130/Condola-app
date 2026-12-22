@@ -90,10 +90,12 @@ test("PLT-46-AC1 / PLT-44-AC8: SH-ME/SH-ORG/SH-TRIAL manager OFF preserves marku
     let calls: string[] = [];
     let on = false;
     let shellProps: Record<string, unknown> = {};
-    const itemReads: boolean[] = [];
+    const itemReads: boolean[] = [], bankReads: boolean[] = [];
     const mocks = {
       // B-059 (GS-46): the 單位分派 nav row's flag, read only inside the v3 branch and only for admin/manager.
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { itemReads.push(on); return false; } },
+      // MGT-26: likewise the 銀行明細 row's switch.
+      "@/server/b3-bank-menu": { bankMatchingInMenu: async () => { bankReads.push(on); return on; } },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => ({ value: hidden ? "1" : "0" }) }; } },
       "next/navigation": { redirect: (to: string) => { throw new Error(to); } }, "@/build-info": { BUILD_SHA: "fixture" },
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub },
@@ -109,10 +111,13 @@ test("PLT-46-AC1 / PLT-44-AC8: SH-ME/SH-ORG/SH-TRIAL manager OFF preserves marku
     calls = []; assert.equal(await renderLayout(source("src/app/m/layout.tsx"), mocks), baseline);
     assert.deepEqual(calls, baselineCalls);
     assert.deepEqual(itemReads, [], "brand_v3 OFF never reads maint_unit_assign");
+    assert.deepEqual(bankReads, [], "brand_v3 OFF never reads bank_matching");
     on = true; calls = [];
     const html = await renderLayout(source("src/app/m/layout.tsx"), mocks);
     assert.deepEqual(calls, baselineCalls);
     assert.deepEqual(itemReads, role === "admin" || role === "manager" ? [true] : []);
+    assert.deepEqual(bankReads, [true]);
+    assert.equal((shellProps.areas as nav.ManagerAreaV3[]).some(area => area.links.some(item => item.href === "/m/bank")), role === "admin" || role === "accountant");
     // Spec-Change: MGT-139 search options now travel in the properties area; expected authority and scope are unchanged.
     assert.deepEqual((shellProps.areas as nav.ManagerAreaV3[]).find(area => area.id === "properties")?.search, role === "maintenance" ? undefined : {
       phone: role === "admin" || role === "manager",
@@ -146,6 +151,7 @@ test("B-059 GS-46 nav row: 「單位分派」 needs brand_v3 AND maint_unit_assi
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { reads.push("brand"); return brand; } },
       // maint_unit_assign is ON for this organization in every case.
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { reads.push("item"); return true; } },
+      "@/server/b3-bank-menu": { bankMatchingInMenu: async () => false },
       "@/i18n/lanes/brand-v3": copy, "@/server/nav-v3": nav,
       "@/components/v3/shell/manager-shell": { ManagerShellV3: (value: Record<string, unknown>) => { props = value; return stub(value); } },
     };
@@ -178,6 +184,7 @@ test("SH-ORG / PLT-44-AC13: layout uses existing env eligibility, including miss
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
       "@/server/session": { getSession: async () => actor }, "@/server/b056-trial": { trialBannerFor: async () => null },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
+      "@/server/b3-bank-menu": { bankMatchingInMenu: async () => false },
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/i18n/lanes/brand-v3": copy, "@/server/nav-v3": nav,
       "@/components/v3/shell/manager-shell": { ManagerShellV3: (value: Record<string, unknown>) => { props = value; return stub(value); } },
@@ -347,7 +354,7 @@ test("SH-ME/SH-TRIAL: shared controls and TrialBanner retain byte-identical defa
 });
 
 test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom roles, and is absent when OFF", async () => {
-  let on = false; let actor: Session = session; const calls: string[] = [];
+  let on = false; let bankOn = false; let actor: Session = session; const calls: string[] = [];
   const mocks = {
     "next/navigation": { notFound: () => { throw new Error("404"); } }, "@/components/link": link,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
@@ -356,6 +363,7 @@ test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom r
     "@/server/nav-v3": nav, "@/i18n/lanes/brand-v3": copy, "@/components/v3/shell/icon": { ShellIcon },
     // B-059 (GS-46): read after the brand flag, admin/manager only; OFF here, so the links below are unchanged.
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { calls.push("item-flag"); return false; } },
+    "@/server/b3-bank-menu": { bankMatchingInMenu: async () => bankOn },
   };
   assert.doesNotMatch(source("src/app/m/more/page.tsx"), /guardEffectiveSession|query\(|tx\(|svc\(/);
   const Page = compile(source("src/app/m/more/page.tsx"), mocks).default as () => Promise<React.ReactNode>;
@@ -363,6 +371,9 @@ test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom r
   on = true; const html = renderToStaticMarkup(await Page());
   assert.match(html, /href="\/m\/rent"/); assert.match(html, /href="\/m\/tickets"/); assert.match(html, /href="\/m\/settings"/);
   assert.doesNotMatch(html, /href="\/m\/properties"|href="\/m\/messages"|href="\/m\/account"|我的帳號/);
+  // MGT-26: 銀行明細 is listed only while bank_matching is on.
+  assert.doesNotMatch(html, /href="\/m\/bank"/);
+  bankOn = true; assert.match(renderToStaticMarkup(await Page()), /href="\/m\/bank"/); bankOn = false;
   for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
     actor = { ...session, role };
     assert.doesNotMatch(renderToStaticMarkup(await Page()), /href="\/m\/account"|我的帳號/);

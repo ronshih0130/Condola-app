@@ -269,6 +269,15 @@ test("R1-CLOSE (Design 12/21): a non-zero difference fully covered by open bills
   assert.doesNotMatch(zero, /都有對應的未繳帳單|尚未解釋的差額/);
 });
 
+test("MGT-26: with bank_matching off, nothing on the page leads to the old bank import page", () => {
+  const totals = [{ currency: "TWD", billed: "10000", confirmed: "0", open: "0", issues: ["INV-1"] }];
+  const line = (html: string) => html.match(/<li data-check="totals"[^]*?<\/li>/)?.[0] ?? "";
+  const off = render({ bank: "off", totals });
+  assert.match(line(off), /應繳和已確認繳款對不起來/);
+  assert.doesNotMatch(off, /\/m\/bank|去對帳/);
+  for (const bank of [0, 4]) assert.match(line(render({ bank, totals })), /href="\/m\/bank\?month=2030-11">去對帳/);
+});
+
 test("MGT-193-AC2: an electricity credit is shown apart from the unpaid bills, never netted out of sight", () => {
   const total = (billed: string, confirmed: string, open: string) => ({ totals: [{ currency: "TWD", billed, confirmed, open, issues: [], credit: "20000" }] });
   const only = render(total("1020000", "1040000", "-20000"));

@@ -608,6 +608,27 @@ test.describe("MGT-26 · month close", () => {
     });
   }
 
+  test("MGT-26: turning bank_matching on later neither reopens nor blocks a month closed with unmatched lines", async () => {
+    const f = await fixture();
+    const set = (on: boolean) => db.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('bank_matching',$2::boolean) WHERE id=$1`, [f.org,on]);
+    await set(false);
+    await bank(f, "unmatched");
+    assert.equal(await closeMonth(f.accountant, month, "matching off"), true);
+    const closes = () => db.query("SELECT id,to_char(period_month,'YYYY-MM') AS period FROM month_closes WHERE org_id=$1 ORDER BY period_month", [f.org]);
+    const before = (await closes()).rows;
+    await set(true);
+    const closed = await ready(f.accountant);
+    assert.ok(closed.closedAt);
+    assert.equal(closed.bank, null, "a closed month isn't checked again");
+    assert.equal((await monthCloseReadiness(f.accountant, "2025-10"))?.closedAt, closed.closedAt, "earlier months stay closed too");
+    assert.deepEqual((await closes()).rows, before);
+    // The next month counts only its own lines, and isn't sent back to the closed one.
+    const next = await monthCloseReadiness(f.accountant, "2025-12");
+    assert.equal(next?.bank, 0);
+    assert.equal(next?.earlier, null);
+    assert.equal(await closeMonth(f.accountant, "2025-12", "matching on"), true);
+  });
+
   test("MGT-26: an enabled bank read timeout blocks preview and direct close until recovery", async () => {
     const f = await fixture();
     const before = await versions(f.org);

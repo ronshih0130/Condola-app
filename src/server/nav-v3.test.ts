@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { MANAGER_AREAS_V3, NO_AREA_PATHS_V3, areasFor, tabsFor, areaForPath, crumbFor, navLabel, pathWithin, roleHomeV3, landingV3 } from "./nav-v3";
+import { bankMatchingInMenu } from "./b3-bank-menu";
 import { can, noPermHref, type PermKey } from "./perms";
 import type { Session, OrgRole } from "./types";
 
@@ -18,7 +19,8 @@ const settingsLinks = ["/m/settings", "/m/team", "/m/roles", "/m/notify", "/m/au
 
 for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
   test(`MGT-47-AC1/AC3/AC4, MGT-48-AC5, MGT-49-AC5: ${role} exact areas, sub-links and tabs`, () => {
-    const areas = areasFor(staff(role));
+    // Spec-Change: MGT-26: 銀行明細 is listed only while bank_matching is on, so this full list passes it.
+    const areas = areasFor(staff(role), { bankMatching: true });
     const expectedAreas = role === "maintenance" ? ["maintenance", "settings"]
       : role === "accountant" ? ["today", "properties", "leases", "money", "maintenance", "settings"]
       : ["today", "messages", "properties", "leases", "money", "maintenance", "settings"];
@@ -36,6 +38,32 @@ for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
     for (const area of areas) if (area.links.length) assert.equal(area.href, area.links[0].href);
   });
 }
+
+test("MGT-26: the menu has no way to the old bank import page while bank_matching is off", () => {
+  for (const role of ["admin", "manager", "accountant", "maintenance"] as const) for (const extra of [undefined, {}, { bankMatching: false }]) {
+    const areas = areasFor(staff(role), extra), on = areasFor(staff(role), { bankMatching: true });
+    assert.ok(![...areas, ...tabsFor(staff(role), extra)].some(area => area.href === "/m/bank" || area.links.some(item => item.href === "/m/bank")), role);
+    // Only that link goes: every other area, link and tab stays.
+    assert.deepEqual(areas.map(area => area.links.map(item => item.href)), on.map(area => area.links.map(item => item.href).filter(href => href !== "/m/bank")));
+    assert.deepEqual(ids(tabsFor(staff(role), extra)), ids(tabsFor(staff(role), { bankMatching: true })));
+  }
+  assert.ok(!areasFor(staff("manager"), { bankMatching: true }).flatMap(area => area.links).some(item => item.href === "/m/bank"), "the switch never replaces the permission");
+  // The page itself still opens, under 收款.
+  assert.equal(noPermHref("/m/bank", staff("accountant")), null);
+  assert.equal(areaForPath("/m/bank")?.id, "money");
+});
+
+test("MGT-26: 銀行明細 is listed only for a viewer who may reconcile, with bank_matching on and readable", async () => {
+  let reads = 0;
+  const answer = (on: boolean) => async () => { reads += 1; return on; };
+  assert.equal(await bankMatchingInMenu(staff("accountant"), answer(true)), true);
+  assert.equal(await bankMatchingInMenu(staff("accountant"), answer(false)), false);
+  assert.equal(await bankMatchingInMenu(staff("admin"), async () => { throw new Error("down"); }), false);
+  reads = 0;
+  assert.equal(await bankMatchingInMenu(staff("manager"), answer(true)), false);
+  assert.equal(await bankMatchingInMenu({ ...staff("admin"), kind: "owner" }, answer(true)), false);
+  assert.equal(reads, 0, "no read without the permission");
+});
 
 test("MGT-47-AC5: every actual manager page maps exactly once, or is explicitly excluded", () => {
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);

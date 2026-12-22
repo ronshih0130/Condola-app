@@ -14,6 +14,7 @@ import ts from "typescript";
 import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
+import { withoutBankMenuEdit } from "./b3-bank-menu-reviewed-edits";
 import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { billPreviewEnabledForOrg } from "./b169-bills";
@@ -1234,7 +1235,9 @@ test("Lauren 2d withPageFlagGate pages: flag OFF and every other path behave exa
   for (const page of gatePages) {
     const base = execFileSync("git", ["show", `${PAGE_GATE_BASE}:${page.path}`], { encoding: "utf8" });
     // Spec-Change: OWN-37-AC3, hub 07-brand/brand-3.0-1113/stories.md. The new slot has separate paper admission tests.
-    const head = page.path === "src/app/o/units/[unitId]/page.tsx" ? withoutPaperOwnerUi(read(page.path)) : read(page.path);
+    // Spec-Change: MGT-26: 更多 also reads whether bank_matching is on, after the brand flag; shell-v3.test.tsx covers the row.
+    const head = page.path === "src/app/o/units/[unitId]/page.tsx" ? withoutPaperOwnerUi(read(page.path))
+      : page.path === "src/app/m/more/page.tsx" ? withoutBankMenuEdit(read(page.path)) : read(page.path);
     assert.notEqual(head, base, `${page.path} is migrated`);
     for (const sc of pageScenarios) {
       if (sc.itemOnly && !page.item) continue;
@@ -1436,6 +1439,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
       "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
+      "@/server/b3-bank-menu": { bankMatchingInMenu: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
       "@/build-info": { BUILD_SHA: "x" }, "@/components/chrome": { Sidebar: stub, TaskPanel: stub },
@@ -2285,6 +2289,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     ["@/server/queries", { loadManagerChrome: async () => { calls.push("BUSINESS:loadManagerChrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } }],
     ["@/server/b056-trial", { trialBannerFor: async () => { calls.push("BUSINESS:trialBannerFor"); return null; } }],
     ["@/server/b059-maint-unit-assign", { maintUnitAssignEnabledForOrg: async () => { calls.push("BUSINESS:maintUnitAssign"); return false; } }],
+    ["@/server/b3-bank-menu", { bankMatchingInMenu: async () => { calls.push("BUSINESS:bankMatching"); return false; } }],
     ["@/server/demo", { demoModeEnabled: () => false }],
     ["@/build-info", { BUILD_SHA: "fixture" }],
     ["@/i18n/lanes/brand-v3", { shellTodayTitle: () => "fixture" }],
