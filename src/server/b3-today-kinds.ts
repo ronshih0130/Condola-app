@@ -62,21 +62,23 @@ export async function todayBankTurn(session: Session, deps: Deps = {}): Promise<
 }
 
 /**
- * 月結 (P-ADM, P-ACC): after the 5th (organization calendar) last month has money and isn't closed. The row stays until
- * it is (MGT-193-AC2), and closed means what 月結 itself means by it. {k} is the owners
+ * 月結 (P-ADM, P-ACC): the earliest ended month with money that isn't closed, the one 月結 itself asks for first
+ * (MGT-193-AC2). Last month is asked for after the 5th (organization calendar); an older month at once, until it is
+ * closed. {k} is the owners
  * still without a non-void statement for that month, the same population as the statement roster's pending rows.
  */
 export const TODAY_MONTH_CLOSE_SQL_FOR_TEST = `WITH cal AS (
   SELECT (coalesce($2::timestamptz, clock_timestamp()) AT TIME ZONE o.timezone)::date AS today FROM organizations o WHERE o.id = $1
-), prev AS (SELECT today, (date_trunc('month', today) - interval '1 month')::date AS period FROM cal)
-SELECT to_char(prev.period, 'YYYY-MM') AS period, extract(day FROM prev.today)::int > 5 AS due,
-  ${monthClosedSql("$1", "prev.period")} AS closed,
-  EXISTS (SELECT 1 FROM (${moneyMonthsSql("$1")}) m WHERE m.period = prev.period) AS money,
+), prev AS (SELECT today, date_trunc('month', today)::date AS this_month,
+  (SELECT min(m.period) FROM (${moneyMonthsSql("$1")}) m
+    WHERE m.period < date_trunc('month', today)::date AND NOT ${monthClosedSql("$1", "m.period")}) AS period FROM cal)
+SELECT to_char(prev.period, 'YYYY-MM') AS period, to_char(prev.today, 'YYYY-MM') AS today,
+  (prev.period < (prev.this_month - interval '1 month')::date OR extract(day FROM prev.today)::int > 5) AS due,
   (SELECT count(*)::int FROM contacts c WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
      AND EXISTS (SELECT 1 FROM property_owners po WHERE po.org_id = $1 AND po.owner_contact_id = c.id)
      AND NOT EXISTS (SELECT 1 FROM owner_statements s WHERE s.org_id = $1 AND s.owner_contact_id = c.id
        AND s.period_start = prev.period AND s.status <> 'void')) AS owners,
-  to_char((date_trunc('month', prev.today))::date, 'YYYY-MM-DD') AS since
+  to_char((prev.period + interval '1 month')::date, 'YYYY-MM-DD') AS since
  FROM prev`;
 export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Promise<TodayMonthClose> {
   if (!(await v3On(session, deps))) return { state: "off" };
@@ -85,11 +87,11 @@ export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Pr
   viewer = await guardEffectiveSession(viewer, "stmt.view");
   assertPerm(viewer, "stmt.view");
   return readKind(viewer, ["month.close", "stmt.view"], ["admin", "accountant"], deps, async (client, admitted) => {
-    const row = (await client.query<{ period: string; due: boolean; closed: boolean; money: boolean; owners: number; since: string }>(
+    const row = (await client.query<{ today: string; period: string | null; due: boolean; owners: number; since: string }>(
       TODAY_MONTH_CLOSE_SQL_FOR_TEST, [admitted.orgId, deps.now ? deps.now().toISOString() : null])).rows[0];
-    if (!row || !/^\d{4}-\d{2}$/.test(row.period)) throw new Error("Missing month-close calendar");
+    if (!row || !/^\d{4}-\d{2}$/.test(row.today)) throw new Error("Missing month-close calendar");
     // When no owner is waiting, the line is the approved one without its second half.
-    return { state: "ready" as const, row: row.due && !row.closed && row.money
+    return { state: "ready" as const, row: row.due && row.period
       ? { period: row.period, month: Number(row.period.slice(5)), owners: row.owners, since: row.since } : null };
   });
 }

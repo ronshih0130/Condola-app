@@ -125,6 +125,15 @@ test("月結: after the 5th (org-local) last month not closed, counting owners s
   assert.deepEqual(await todayMonthCloseTurn(done.staff.admin, AFTER_5TH), { state: "ready", row: { ...row, owners: 0 } });
   await query(`INSERT INTO month_closes (org_id, period_month, closed_by) VALUES ($1, '2026-11-01'::date, $2)`, [done.orgId, done.staff.admin.userId]);
   assert.deepEqual(await todayMonthCloseTurn(done.staff.admin, AFTER_5TH), { state: "ready", row: null }, "a later close covers October");
+  // An older open month is the one 月結 asks for first, so it is the row's month, also before the 6th and with nothing in October.
+  const older = await makeOrg(); await spent(older, "2026-08-15"); await owner(older, null);
+  const august = { period: "2026-08", month: 8, owners: 1, since: "2026-09-01" };
+  for (const when of [ON_5TH, AFTER_5TH]) assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, when), { state: "ready", row: august });
+  await spent(older, "2026-10-15");
+  assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, AFTER_5TH), { state: "ready", row: august });
+  await query(`INSERT INTO month_closes (org_id, period_month, closed_by) VALUES ($1, '2026-08-01'::date, $2)`, [older.orgId, older.staff.admin.userId]);
+  assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, ON_5TH), { state: "ready", row: null });
+  assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, AFTER_5TH), { state: "ready", row: { ...row, owners: 1 } });
   assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, { v3: async () => false }), { state: "off" });
 });
 

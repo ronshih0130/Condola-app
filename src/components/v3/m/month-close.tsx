@@ -34,7 +34,9 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
     </section>;
   }
   const { passed, pending, enabled } = closeStatus(checks);
-  const earlier = checks.earlier ? { month: locale === "en" ? checks.earlier : Number(checks.earlier.slice(5)) } : null;
+  const earlier = checks.earlier ? { month: locale === "en" ? checks.earlier
+    // Another year is named: 「請先完成 2025 年 3 月月結。」
+    : (checks.earlier.slice(0, 4) === month.slice(0, 4) ? "" : `${checks.earlier.slice(0, 4)} 年 `) + Number(checks.earlier.slice(5)) } : null;
   const unavailable = brandV3OwnerStateCopy(locale).error;
   function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
     const value = checks[key];

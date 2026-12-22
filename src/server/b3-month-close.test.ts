@@ -220,6 +220,7 @@ test("MGT-193-AC2: an earlier open month comes first, alone, with its link", () 
     assert.equal(html.match(/role="note"/g)?.length, 1);
     assert.doesNotMatch(html, /尚未結束/);
   }
+  assert.match(render({ earlier: "2029-03" }), /請先完成 2029 年 3 月月結。.*前往 2029 年 3 月月結/);
   assert.equal(closeStatus({ ...clear, earlier: "2030-09" }).enabled, false);
   assert.match(render({ earlier: "2030-09" }, "en"), /Close 2030-09 first\..*Go to 2030-09/);
 });
