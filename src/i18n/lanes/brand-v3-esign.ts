@@ -22,6 +22,8 @@ const zh = {
   voidTitle: "確定作廢此份簽署？", voidBody: "作廢後，此份簽署即失效，已完成的簽名亦不生效。如需重新簽署，請重新送出。",
   voided: "已作廢",
   voidEdit: "作廢並修改",
+  voidEditHint: "此租約已送出簽署。儲存新的金額時，需要作廢目前的簽署，所有人都要重新簽署。",
+  voidEditTo: "改為",
   voidEditWarning: "此租約已送出簽署。修改後，目前的簽署會作廢，已完成的簽名亦不生效，改好後請重新送出。",
   voidEditInvitation: "尚未加入的人，原本的邀請也會失效，重新送出簽署時會建立新的邀請。",
   reason: "原因", cancel: "取消", void: "作廢", documentTitle: "核對{name}的證件", foreignPerson: "外籍人士",

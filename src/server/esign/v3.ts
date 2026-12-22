@@ -286,10 +286,10 @@ export class EsignFlowV3 {
           const recipient = (await c.query<{ contact_email: string | null; invitation_email: string | null; locale: string }>(
             `SELECT c.email::text AS contact_email, i.email::text AS invitation_email, c.locale
                FROM contacts c JOIN invitations i ON i.contact_id=c.id AND i.org_id=c.org_id
-              WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.user_id IS NULL
-                AND i.id=$3 AND i.kind::text=$4 AND i.status='pending' AND i.expires_at > clock_timestamp()
-                AND ($4='owner' OR i.lease_id=$5)`,
-            [session.orgId, p.contactId, p.invitationId, p.role, leaseId])).rows[0];
+              WHERE c.org_id=$1 AND c.id=$3 AND c.archived_at IS NULL AND NOT ${signingJoinedSql(false)}
+                AND i.id=$4 AND i.kind::text=$5 AND i.status='pending' AND i.expires_at > clock_timestamp()
+                AND ($5='owner' OR i.lease_id=$2)`,
+            [session.orgId, leaseId, p.contactId, p.invitationId, p.role])).rows[0];
           ensure(recipient, "Email unavailable");
           const email = realEmail(recipient.contact_email);
           if (!email) continue;

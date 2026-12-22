@@ -6,7 +6,10 @@ import { useRouter } from "next/navigation";
 import { errorText } from "@/i18n/errors";
 import { actionUpdateLease, type ActionState } from "@/server/actions";
 import { actionDepositPolicy } from "@/server/deposit-rules-actions";
-import { depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
+import { esignCopy } from "@/i18n/lanes/brand-v3-esign";
+import { moneyLabel } from "@/server/format";
+import { toMinor } from "@/server/money";
+import { depositMinorForFrequency, depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
 import { useLocale, useT } from "./locale";
 import { renewalV3Copy } from "@/i18n/lanes/brand-v3-renewal";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
@@ -86,7 +89,8 @@ export function LeaseTermsForm({
   const policyState = policy ? depositPolicyState(policy, Number(months)) : "none";
   const cap = policy ? depositPolicyCap(policy, Number(months)) : null;
   const showReason = policyState === "reason" && (Number(months) !== Number(depositMonths) || Number(rentValue) !== Number(rent) || !depositReason.trim());
-  const unchanged = offer && !firstChoice && Number(rentValue) === Number(rent) && Number(months) === Number(depositMonths);
+  const changeBasis = firstChoice !== "" && (firstChoice === "true") !== offer?.savedProrate;
+  const unchanged = offer && !changeBasis && Number(rentValue) === Number(rent) && Number(months) === Number(depositMonths);
   const blocked = !policy || policyState === "block" || (showReason && reason.trim() === "");
 
   useEffect(() => {
@@ -113,6 +117,20 @@ export function LeaseTermsForm({
       ? t("i_field_incomplete", { field: t(state.field) })
       : state.error ? errorText(t, state.error) : "";
 
+  const rentUnit = offer?.rentFrequency === "quarterly" ? renewalV3Copy(locale).perQuarter
+    : offer?.rentFrequency === "yearly" ? renewalV3Copy(locale).perYear : null;
+  const rentLabel = rentUnit ? t("i_charge_rent") : t("i_base_rent");
+  const changes = [];
+  if (offer && confirming) {
+    const rentMinor = toMinor(Number(rentValue));
+    const depositMinor = depositMinorForFrequency(currency, rentMinor, Number(months), offer.rentFrequency);
+    const money = (minor: number) => moneyLabel(minor, currency, locale);
+    const rentAmount = (minor: number) => rentUnit?.replace("{amount}", money(minor)) ?? money(minor);
+    const oldRent = toMinor(Number(rent)), oldDeposit = Number(offer.depositMinor);
+    if (oldRent !== rentMinor) changes.push({ label: rentLabel, before: rentAmount(oldRent), after: rentAmount(rentMinor) });
+    if (oldDeposit !== depositMinor) changes.push({ label: t("i_deposit_label"), before: money(oldDeposit), after: money(depositMinor) });
+  }
+
   return <>
     <form
       className="card pad"
@@ -128,6 +146,7 @@ export function LeaseTermsForm({
       }}
     >
       <h3>{t("i_edit")}</h3>
+      {offer && <p>{esignCopy(locale).voidEditHint}</p>}
       {message && !confirming && (
         <div className="alert bad" role="alert" ref={refusal} data-testid="lease-error" style={{ marginBottom: 12 }}>
           {message}
@@ -137,7 +156,7 @@ export function LeaseTermsForm({
       <input type="hidden" name="updatedAt" value={v3 ? revision : updatedAt} />
       <div className="grid2">
         <div className="fg">
-          <label className="f" htmlFor="edit-rent">{t("i_base_rent")}</label>
+          <label className="f" htmlFor="edit-rent">{rentLabel}</label>
           <input
             className="inp"
             {...(offer && { type: "number", required: true, min: 0, step: currency === "TWD" ? 1 : 0.01 })}
@@ -208,7 +227,7 @@ export function LeaseTermsForm({
         </button>
       )}
     </form>
-    {offer && confirming && <VoidEditDialog invited={offer.invited}
+    {offer && confirming && <VoidEditDialog invited={offer.invited} changes={changes}
       onClose={() => { setConfirming(false); save.current?.focus(); }}
       onConfirm={async voidReason => {
         const response = await fetch("/api/flows/updateLease", {

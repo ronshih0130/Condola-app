@@ -9,17 +9,19 @@ import { PDFDocument } from "pdf-lib";
 import { governCustomRole } from "./b017-custom-role-governance";
 import { tenantLeaseView } from "./b090-tenant-lease-repair";
 import { buildStoredConsent } from "./consent";
-import { query, withClient } from "./db";
+import { query, svc, tx, withClient } from "./db";
 import { updateLease } from "./domain";
 import { EsignFlow } from "./esign/flow";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
+import { EsignRepo } from "./esign/repo";
 import { sendSigning3 } from "./esign/send3";
 import { EsignFlowV3 } from "./esign/v3";
 import { ORG_ID, ORG2_ID } from "./ids";
 import { renewalHarness } from "./b071-renewal-fixtures";
+import { leaseTermsFactsOn, voidEditOffer } from "./lease-terms";
 import { readMgt180Lease } from "./mgt180-lease-page";
 import { recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
-import { issuePortalInvite } from "./portal-invite";
+import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
 import { insertTestAuthSession } from "./test-auth-session";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -122,19 +124,20 @@ async function signCommand(session: Session, caseId: string, versionId: string) 
     strokes: [[{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 5 }]] });
 }
 
+async function waitFor(blocking: number) {
+  for (let i = 0; i < 250; i++) {
+    const row = (await harness.db.query(`SELECT pid FROM pg_stat_activity
+      WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) LIMIT 1`, [blocking])).rows[0];
+    if (row) return row.pid as number;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail("lease writer did not reach its lock");
+}
+
 async function race(leaseId: string, first: () => Promise<unknown>, second: () => Promise<unknown>) {
   return withClient(async blocker => {
     await blocker.query("BEGIN");
     const { pid } = (await blocker.query("SELECT pg_backend_pid() AS pid FROM leases WHERE id=$1 FOR UPDATE", [leaseId])).rows[0];
-    const waitFor = async (blocking: number) => {
-      for (let i = 0; i < 250; i++) {
-        const row = (await harness.db.query(`SELECT pid FROM pg_stat_activity
-          WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) LIMIT 1`, [blocking])).rows[0];
-        if (row) return row.pid as number;
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
-      assert.fail("lease writer did not reach its lock");
-    };
     const results: Promise<PromiseSettledResult<unknown>[]>[] = [];
     try {
       results.push(Promise.allSettled([first()]));
@@ -191,23 +194,27 @@ test("MGT-188-AC2/7 nobody signed, invalid input and unauthorized callers leave 
   assert.ok(!JSON.stringify([saved, evidence, view, await tenantLeaseView(f.tenant, f.leaseId)]).includes(privateReason));
 });
 
+async function forceLeaseWriteFailure(f: Fixture, input: Awaited<ReturnType<Fixture["edit"]>>) {
+  // Disposable DB. This check can fail only at the lease write following voidUnsigned.
+  await query(`ALTER TABLE leases ADD CONSTRAINT mgt188_fixture_failure
+    CHECK (id <> '${f.leaseId}' OR rent_amount_minor <> 1500000) NOT VALID`);
+  try {
+    await assert.rejects(updateLease(admin, input), { cause: { code: "23514", constraint: "mgt188_fixture_failure" } });
+  } finally { await query("ALTER TABLE leases DROP CONSTRAINT mgt188_fixture_failure"); }
+}
+
 test("MGT-188-AC2/4 rollback after the void restores the invitation and its secret, one resend creates a new copyable link", async () => {
   const f = await fixture(false);
   const old = await invite(f);
   const { versionId } = await flow.send(admin, await f.prepare());
   const input = await f.edit(), before = await f.read();
   assert.equal(before.editor?.offer?.invited, true);
-  // Disposable DB. This check can fail only at the lease write following voidUnsigned.
-  await query(`ALTER TABLE leases ADD CONSTRAINT mgt188_fixture_failure
-    CHECK (id <> '${f.leaseId}' OR rent_amount_minor <> 1500000) NOT VALID`);
-  try {
-    await assert.rejects(updateLease(admin, input));
-    assert.deepEqual(await f.read(), before);
-    assert.equal((await describeInviteForPage(old.token)).view.state, "ready");
-    assert.equal((await query(`SELECT 1 FROM esign_versions v JOIN invitations i ON i.signing_version_id=v.id
-      JOIN portal_invite_secrets s ON s.invitation_id=i.id
-      WHERE v.id=$1 AND v.status='sent' AND i.status='pending'`, [versionId])).rowCount, 1);
-  } finally { await query("ALTER TABLE leases DROP CONSTRAINT mgt188_fixture_failure"); }
+  await forceLeaseWriteFailure(f, input);
+  assert.deepEqual(await f.read(), before);
+  assert.equal((await describeInviteForPage(old.token)).view.state, "ready");
+  assert.equal((await query(`SELECT 1 FROM esign_versions v JOIN invitations i ON i.signing_version_id=v.id
+    JOIN portal_invite_secrets s ON s.invitation_id=i.id
+    WHERE v.id=$1 AND v.status='sent' AND i.status='pending'`, [versionId])).rowCount, 1);
   await updateLease(admin, input);
   assert.equal((await describeInviteForPage(old.token)).view.state, "revoked");
   assert.equal((await leaseInviteCardsV3(admin, f.leaseId))?.[0].data.state, "none");
@@ -224,6 +231,38 @@ test("MGT-188-AC2/4 rollback after the void restores the invitation and its secr
     [card.inviteId, sent.versionId])).rowCount, 1);
   await updateLease(admin, input);
   assert.equal((await f.read()).editor?.open, true, "replay cannot void the replacement");
+});
+
+test("MGT-188-AC4 signing mail after void uses the fresh invitation for an unused wizard login", async () => {
+  const f = await fixture(false);
+  const old = await invite(f);
+  await flow.send(admin, await f.prepare());
+  await updateLease(admin, await f.edit());
+  await query("UPDATE contacts SET user_id=$1 WHERE id=$2", [f.tenant.userId, f.contact]);
+  assert.equal((await flow.sendForm(admin, f.leaseId)).tenants[0].joined, false);
+  const captured: { to: string; text: string }[] = [];
+  const mailFlow = new EsignFlowV3({ enabled: () => true, catalog: testMailCatalog, mail: async message => {
+    captured.push({ to: message.to, text: message.text ?? "" });
+    return { ok: true, provider: "cloudflare", messageId: randomUUID() };
+  } });
+  // Exercise the real HTTPS admission check. Dispatch is exclusively the capture above.
+  const previous = process.env.CONDOLA_ENV;
+  process.env.CONDOLA_ENV = "staging";
+  try {
+    const origin = portalInviteOrigin("");
+    assert.equal(new URL(origin).protocol, "https:");
+    const sent = await sendSigning3(admin, await f.prepare(), "https://example.com", { flow: mailFlow });
+    const fresh = await invite(f);
+    assert.ok(fresh.token !== old.token);
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].to, f.tenant.email);
+    assert.ok(captured[0].text.endsWith(origin + "/accept/" + encodeURIComponent(fresh.token)));
+    assert.equal((await query("SELECT 1 FROM invitations WHERE contact_id=$1 AND signing_version_id=$2 AND status='pending'",
+      [f.contact, sent.versionId])).rowCount, 1);
+  } finally {
+    if (previous === undefined) delete process.env.CONDOLA_ENV;
+    else process.env.CONDOLA_ENV = previous;
+  }
 });
 
 test("MGT-188-AC4 an untied owner invitation on this property remains valid", async () => {
@@ -319,6 +358,160 @@ for (const prorate of [true, false]) test("MGT-188-AC2/3/5/6/7 one of three sign
     FROM invoices i JOIN invoice_lines il ON il.invoice_id=i.id
     WHERE i.org_id=$1 AND i.lease_id=$2 AND i.source='move_in' ORDER BY il.line_no`, [ORG_ID, f.leaseId]);
   assert.deepEqual(lines.rows, [{ kind: "rent", amount: prorate ? "750000" : "1500000" }, { kind: "deposit", amount: "2250000" }]);
+});
+
+// Like MGT-158-AC8, use the repository's instant deadline. Never rewrite immutable
+// signing evidence or disable the DB expiry guard. Sign before waiting for expiry.
+async function expiredPartial(f: Fixture) {
+  const repo = new EsignRepo({ check: async () => false });
+  const caseId = randomUUID(), versionId = randomUUID(), signBy = new Date(Date.now() + 5000).toISOString();
+  await repo.createCase3(admin, { caseId, versionId, newCase: true, leaseId: f.leaseId, previousVersionId: null,
+    body: "Expiry fixture", pdfBytes: pdf, signingPair: "company_tenant", signBy, pending: [], signers: [
+      { id: admin.userId, role: "company", email: admin.email, identityMethods: ["email"], documentCheckRequired: false,
+        represents: { orgId: ORG_ID, name: "Fixture" } },
+      { id: f.tenant.userId, role: "tenant", email: f.tenant.email, identityMethods: ["email"], documentCheckRequired: false, contactId: f.contact },
+    ] });
+  await repo.apply(admin, caseId, { type: "send", versionId, at: new Date().toISOString(),
+    termsVersion: "esign-explicit-v1", presumedConsentDeadline: signBy });
+  await (await signCommand(f.tenant, caseId, versionId))();
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, Date.parse(signBy) - Date.now()) + 100));
+  assert.equal((await query(`SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
+    WHERE v.id=$1 AND v.status='partially_signed' AND v.sign_by<=clock_timestamp() AND s.signed_at IS NOT NULL`,
+    [versionId])).rowCount, 1);
+  return versionId;
+}
+
+for (const captured of [false, true]) test("MGT-188-AC2/7 expired partial, 3.0 roles and timestamp edits, captured " + captured, async () => {
+  const f = await fixture();
+  const change = { leaseId: f.leaseId, rentMajor: 13000, depositMonths: 2, depositReason: "" };
+  if (captured) await updateLease(admin, { ...change, rentMajor: 12000, updatedAt: (await f.read()).updatedAt, firstPeriodProrate: false });
+  const expired = await expiredPartial(f);
+  const before = await f.read(), input = await f.edit();
+  assert.equal(before.firstPeriodBasis !== null, captured);
+  assert.equal(before.savedProrate, captured ? false : null);
+  const editor = (await f.read(manager)).editor;
+  assert.ok(editor?.open && !editor.offer);
+  await assert.rejects(updateLease(manager, input), { key: "errors.leaseSigningOpenAskAdmin" });
+  await assert.rejects(updateLease(manager, { ...change, updatedAt: editor.version }), { key: "errors.leaseSigningOpenAskAdmin" });
+  await assert.rejects(updateLease(admin, { ...change, updatedAt: input.updatedAt }), stale);
+  assert.deepEqual(await f.read(), before);
+  for (const [i, person] of [manager, admin].entries()) {
+    const legacy = { ...change, rentMajor: 13000 + i, updatedAt: (await f.read()).updatedAt };
+    if (captured) {
+      await assert.rejects(updateLease(person, legacy), { key: "errors.leasePreviouslySigned" });
+      assert.deepEqual(await f.read(), before);
+    } else {
+      await updateLease(person, legacy);
+      assert.equal((await f.read()).rentMinor, String(legacy.rentMajor * 100));
+    }
+  }
+  assert.equal((await query("SELECT status FROM esign_versions WHERE id=$1", [expired])).rows[0].status, "partially_signed");
+  await updateLease(admin, await f.edit());
+  assert.equal((await query("SELECT status FROM esign_versions WHERE id=$1", [expired])).rows[0].status, "voided");
+  const saved = await f.read();
+  assert.deepEqual([saved.rentMinor, saved.depositMinor, saved.editor?.open], ["1500000", "2250000", false]);
+  await updateLease(manager, { ...change, updatedAt: saved.updatedAt });
+  assert.equal((await f.read()).rentMinor, "1300000");
+});
+
+test("MGT-188-AC2 halted partial still needs a void and MGT-190 retains its unexpired rule", async () => {
+  const f = await fixture();
+  const { caseId, versionId } = await flow.send(admin, await f.prepare());
+  await (await signCommand(f.tenant, caseId, versionId))();
+  await flow.step(admin, { type: "object", caseId, versionId });
+  const before = await f.read();
+  assert.ok(before.cancel && "open" in before.cancel && before.cancel.open);
+  assert.equal((await query(`SELECT 1 FROM esign_versions WHERE id=$1 AND status='partially_signed'
+    AND state->>'halted'='objection'`, [versionId])).rowCount, 1);
+  await updateLease(admin, await f.edit());
+  assert.equal((await query("SELECT status FROM esign_versions WHERE id=$1", [versionId])).rows[0].status, "voided");
+  assert.equal((await f.read()).rentMinor, "1500000");
+});
+
+test("MGT-188-AC2 a halted version with only an image still needs confirmation", async () => {
+  const f = await fixture();
+  const { caseId, versionId } = await flow.send(admin, await f.prepare());
+  await signCommand(f.tenant, caseId, versionId); // stop after review, before the signer update
+  const before = await f.edit();
+  await svc(f.tenant.userId, c => c.query(`INSERT INTO esign_signature_images
+    (version_id,signer_id,image_bytes,image_digest,document_digest,signed_at,ip_address,device_id,user_agent)
+    SELECT id,$2,$3::bytea,encode(sha256($3::bytea),'hex'),content_digest,now(),'127.0.0.1','fixture','fixture'
+    FROM esign_versions WHERE id=$1`, [versionId, f.tenant.userId, Buffer.from("fixture image")]));
+  await assert.rejects(updateLease(admin, before), stale);
+  await flow.step(admin, { type: "object", caseId, versionId });
+  assert.equal((await query(`SELECT 1 FROM esign_versions v WHERE v.id=$1 AND v.state->>'halted'='objection'
+    AND NOT EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.signed_at IS NOT NULL)`, [versionId])).rowCount, 1);
+  const input = await f.edit();
+  await updateLease(admin, input);
+  assert.equal((await query(`SELECT 1 FROM esign_versions v JOIN esign_signature_images i ON i.version_id=v.id
+    WHERE v.id=$1 AND v.status='voided'`, [versionId])).rowCount, 1);
+  assert.equal((await f.read()).depositMinor, "2250000");
+});
+
+test("MGT-188-AC2/6/7 expired partial and replacement require one confirmation, then a new signing bills corrected terms", async () => {
+  const f = await fixture();
+  await updateLease(admin, { leaseId: f.leaseId, rentMajor: 12000, depositMonths: 2, depositReason: "",
+    updatedAt: (await f.read()).updatedAt, firstPeriodProrate: false });
+  const expired = await expiredPartial(f);
+  const cancel = (await f.read()).cancel;
+  assert.ok(cancel && "open" in cancel && !cancel.open, "MGT-190 excludes expired versions");
+  const open = await sendSigning3(admin, await f.prepare(), "https://example.com", { flow });
+  const input = await f.edit();
+  const facts = await tx(admin.userId, c => leaseTermsFactsOn(c, ORG_ID, f.leaseId), { orgId: ORG_ID, environment: "live" });
+  const onlyOpen = voidEditOffer(facts.preparedTerms, facts.versions.filter(v => v.id === open.versionId))!;
+  await assert.rejects(updateLease(admin, { ...input, voidAndSave: { ...input.voidAndSave, signing: onlyOpen.signing } }), stale);
+  const statuses = async () => (await query("SELECT status FROM esign_versions WHERE id=ANY($1::uuid[]) ORDER BY status::text",
+    [[expired, open.versionId]])).rows.map(row => row.status);
+  assert.deepEqual(await statuses(), ["partially_signed", "sent"]);
+  const before = await f.read();
+  await forceLeaseWriteFailure(f, input);
+  assert.deepEqual(await statuses(), ["partially_signed", "sent"]);
+  assert.deepEqual(await f.read(), before);
+  await updateLease(admin, input);
+  assert.deepEqual(await statuses(), ["voided", "voided"]);
+  const corrected = await f.read();
+  assert.deepEqual([corrected.rentMinor, corrected.depositMinor], ["1500000", "2250000"]);
+  const doc = await PDFDocument.create();
+  doc.addPage().drawText("Rent 15000, deposit 22500");
+  const fresh = await sendSigning3(admin, { ...await f.prepare(), pdf: await doc.save() }, "https://example.com", { flow });
+  await (await signCommand(f.tenant, fresh.caseId, fresh.versionId))();
+  assert.equal((await query("SELECT 1 FROM invoices WHERE lease_id=$1", [f.leaseId])).rowCount, 0);
+  await (await signCommand(admin, fresh.caseId, fresh.versionId))();
+  assert.equal((await f.read()).status, "active");
+  const bill = await query(`SELECT il.charge_type::text AS kind,il.amount_minor::text AS amount
+    FROM invoices i JOIN invoice_lines il ON il.invoice_id=i.id
+    WHERE i.org_id=$1 AND i.lease_id=$2 AND i.source='move_in' ORDER BY il.line_no`, [ORG_ID, f.leaseId]);
+  assert.deepEqual(bill.rows, [{ kind: "rent", amount: "1500000" }, { kind: "deposit", amount: "2250000" }]);
+});
+
+for (const change of ["demoted", "suspended"]) test("MGT-188-AC7 admin " + change + " during the lease wait cannot void or edit", async () => {
+  const f = await fixture(), writer = await actor("admin");
+  const { versionId } = await flow.send(admin, await f.prepare());
+  const before = await f.read(), input = await f.edit();
+  assert.equal((await f.read(writer)).editor?.offer?.signing, input.voidAndSave.signing);
+  await withClient(async holder => {
+    await holder.query("BEGIN");
+    const { pid } = (await holder.query("SELECT pg_backend_pid() AS pid FROM leases WHERE id=$1 FOR UPDATE", [f.leaseId])).rows[0];
+    const result = Promise.allSettled([updateLease(writer, input)]);
+    try {
+      await waitFor(pid);
+      await holder.query("SET LOCAL lock_timeout='2s'");
+      const changed = await holder.query(change === "demoted"
+        ? "UPDATE org_members SET (role) = ROW('manager') WHERE org_id=$1 AND user_id=$2 AND role='admin'"
+        : "UPDATE org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2 AND status='active'", [ORG_ID, writer.userId]);
+      assert.equal(changed.rowCount, 1);
+      await holder.query("COMMIT");
+    } catch (error) {
+      await holder.query("ROLLBACK");
+      await result;
+      throw error;
+    }
+    const [saved] = await result;
+    assert.equal(saved.status, "rejected");
+    assert.ok(["errors.notFound", "errors.forbidden"].includes(saved.reason.key));
+  });
+  assert.deepEqual(await f.read(), before);
+  assert.equal((await query("SELECT status FROM esign_versions WHERE id=$1", [versionId])).rows[0].status, "sent");
 });
 
 for (const first of ["signature", "correction"]) test("MGT-188-AC7 last signature vs correction, first " + first, async () => {

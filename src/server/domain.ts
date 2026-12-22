@@ -1467,7 +1467,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
 }
 
 /**
- * MGT-188. Edit before signing or void the open signing in the same transaction.
+ * MGT-188. Void all affected unfinished signings in the edit transaction.
  * The document hash binds the target, rent, deposit and dates. Completed and
  * legacy signatures are final. Voided versions retain their original evidence.
  * Over two months of rent still needs a typed reason. Dropping back to two months
@@ -1593,7 +1593,7 @@ export async function updateLease(
       if (facts.locked || !leaseTermsEditable({ status: existing.status, esign: existing.esign, signed })) {
         throw new FlowError("errors.leaseLocked");
       }
-      if (facts.open && !correction) {
+      if (!correction && (signatures === undefined ? facts.open : facts.offer)) {
         if (session.role !== "admin") throw new FlowError("errors.leaseSigningOpenAskAdmin");
         throw new FlowError(signatures === undefined ? "errors.leaseSigningOpen" : "errors.staleLease");
       }
@@ -1621,11 +1621,13 @@ export async function updateLease(
           && depositMonths === Number(existing.months)) throw new FlowError("errors.required");
         await voidLeaseSigningOn(client, session, facts.versions, TERMS_CORRECTED);
         facts = await leaseTermsFactsOn(client, session.orgId, input.leaseId);
-        if (facts.locked || facts.open) throw new FlowError("errors.staleLease");
+        if (facts.locked || facts.offer || facts.signedBefore) throw new FlowError("errors.staleLease");
         const warn = depositPolicyState(depositPolicy, depositMonths) === "warn";
         await client.query("SELECT set_config('app.request_id',$1,true)", [warn ? request + ":warn" : request]);
       }
-      if (facts.signedBefore) throw new FlowError(existing.first_period_basis !== null ? "errors.leasePreviouslySigned" : "errors.leaseLocked");
+      // The older form can edit after expiry or a halt unless a captured
+      // calculation has to be replaced. A new capture still has its own DB guard.
+      if (facts.signedBefore && existing.first_period_basis !== null) throw new FlowError("errors.leasePreviouslySigned");
       await noteChange(client, correction ? reason : override.reason);
       // A captured basis protects its source columns from ordinary SQL writes.
       // The trusted gateway rechecks all signature fences before commit below.

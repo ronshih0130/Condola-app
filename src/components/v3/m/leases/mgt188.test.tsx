@@ -22,7 +22,7 @@ const orgId = randomUUID(), id = randomUUID(), preparedTerms = "a".repeat(64);
 const pending = { id, status: "pending_signature", esign: "sent", signed: false, archiveState: "active", updatedAt: "2030-01-01",
   currency: "TWD", rentMinor: "1600000", depositMinor: "3200000" } as Mgt180Lease;
 
-async function summary(over: Partial<Mgt180Lease>, role: Session["role"] = "admin", locked = false, open = false, signedOutsideOpen = false) {
+async function summary(over: Partial<Mgt180Lease>, role: Session["role"] = "admin", locked = false, open = false, expired?: "signed" | "image" | "empty") {
   const session = { userId: randomUUID(), sessionId: randomUUID(), orgId, liveOrgId: orgId, role, environment: "live", kind: "staff" } as Session;
   const query = async (sql: string, args: string[]) => {
     if (sql === MGT180_LEASE_SQL) return { rows: [{ ...pending, ...over }] };
@@ -31,8 +31,12 @@ async function summary(over: Partial<Mgt180Lease>, role: Session["role"] = "admi
     if (sql.includes("WITH versions")) {
       assert.deepEqual(args, [orgId, id]);
       assert.match(sql, /halted.*sign_by IS NULL OR v.sign_by > clock_timestamp/);
-      return { rows: [{ locked, signatures: 0, signedBefore: signedOutsideOpen, signedOutsideOpen, preparedTerms,
-        versions: open ? [{ id: "version", caseId: "case", signed: 0, image: false, status: "sent", invitations: [] }] : [] }] };
+      const version = { id: "version", caseId: "case", signed: 0, image: false, status: "sent", invitations: [], open: true };
+      const versions = open ? [version] : [];
+      const signatures = Number(expired === "signed");
+      if (expired) versions.push({ ...version, id: "expired", signed: signatures, image: expired === "image",
+        status: signatures ? "partially_signed" : "sent", open: false });
+      return { rows: [{ locked, signatures, signedBefore: !!signatures || expired === "image", preparedTerms, versions }] };
     }
     return { rows: [{ role }] };
   };
@@ -60,12 +64,25 @@ test("MGT-188-AC1/5 draft and pending corrections require an unsigned, active ta
   assert.ok(!(await summary({ archiveState: "inherited" })).link);
   assert.ok(!(await summary({}, "accountant")).link);
   assert.ok(!(await summary({}, "manager", true)).link);
-  for (const open of [false, true]) {
-    const prior = await summary({ firstPeriodBasis: {} }, "admin", false, open, true);
-    assert.equal(prior.editor, undefined, "a signature outside the signing being voided still locks the terms");
-  }
   const redacted = await summary({ rentMinor: "", depositMinor: "" }, "accountant");
   assert.doesNotMatch(redacted.html, /NT\$|修改/);
+});
+
+// Spec-Change: docs/mgt188-lease-terms.md AC2 includes unfinished evidence in the same correction.
+test("MGT-188-AC2 expired evidence requires admin confirmation even alongside a new signing", async () => {
+  for (const firstPeriodBasis of [null, { prorateFirstPeriod: false }]) {
+    for (const open of [false, true]) {
+      const without = (await summary({}, "admin", false, open)).editor;
+      assert.deepEqual((await summary({}, "admin", false, open, "empty")).editor, without);
+      for (const evidence of ["signed", "image"] as const) {
+        const admin = await summary({ firstPeriodBasis }, "admin", false, open, evidence);
+        assert.ok(admin.link && admin.editor?.open && admin.editor.offer);
+        assert.notEqual(admin.editor.offer.signing, without?.offer?.signing);
+        const manager = await summary({ firstPeriodBasis }, "manager", false, open, evidence);
+        assert.ok(manager.editor?.open && !manager.editor.offer);
+      }
+    }
+  }
 });
 
 // Spec-Change: docs/mgt188-lease-terms.md AC2 supersedes the interim admin refusal.

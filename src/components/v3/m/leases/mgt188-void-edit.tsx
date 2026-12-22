@@ -4,9 +4,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { claimFormSubmit, releaseFormSubmit, revealFormAlert } from "../../../submit-once";
 
-export type VoidEditOffer = { signing: string; invited: boolean; idempotencyKey: string };
+export type VoidEditOffer = {
+  signing: string; invited: boolean; idempotencyKey: string;
+  savedProrate: boolean | null; depositMinor: string; rentFrequency: "monthly" | "quarterly" | "yearly";
+};
 
-export function VoidEditDialog({ invited, onClose, onConfirm }: {
+export function VoidEditDialog({ invited, changes, onClose, onConfirm }: {
+  changes?: { label: string; before: string; after: string }[];
   invited: boolean; onClose: () => void; onConfirm: (reason: string) => Promise<string>;
 }) {
   const copy = esignCopy("zh-TW");
@@ -47,6 +51,9 @@ export function VoidEditDialog({ invited, onClose, onConfirm }: {
     <form aria-busy={busy} onSubmit={submit}>
       <h2>{copy.voidEdit}</h2>
       <p>{copy.voidEditWarning}</p>
+      {changes?.map(({ label, before, after }) => <p key={label}>
+        {label} {before} <span role="img" aria-label={copy.voidEditTo}>→</span> {after}
+      </p>)}
       {invited && <p>{copy.voidEditInvitation}</p>}
       <label className="v3-esign-field">{copy.reason}
         <textarea required maxLength={2000} disabled={busy} value={reason} onChange={event => setReason(event.target.value)} />

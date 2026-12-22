@@ -320,10 +320,10 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
     </section>}
     {idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />}
     <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editable} locked={terms.locked} depositTab={depositTab}
-      editing={lease.priorSignature ? <p className="v3-lease-note">{errorText(t, "errors.leasePreviouslySigned")}</p>
-        : askAdmin ? <p className="v3-lease-note">{errorText(t, "errors.leaseSigningOpenAskAdmin")}</p>
+      editing={askAdmin ? <p className="v3-lease-note">{errorText(t, "errors.leaseSigningOpenAskAdmin")}</p>
         : editing ? <LeaseTermsForm key={id} v3 leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
-            voidOffer={editing.offer && { ...editing.offer, idempotencyKey: randomUUID() }}
+            voidOffer={editing.offer && { ...editing.offer, idempotencyKey: randomUUID(), savedProrate: lease.savedProrate,
+              rentFrequency: lease.rentFrequency, depositMinor: lease.depositMinor }}
             depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined} />
