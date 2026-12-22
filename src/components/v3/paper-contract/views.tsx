@@ -1,7 +1,8 @@
 import React from "react";
-import type { PaperContractView, PaperFileSummary, PaperVoidHistory } from "../../../server/paper-contract-v3";
+import type { PaperContractView, PaperFailure, PaperFileSummary, PaperVoidHistory } from "../../../server/paper-contract-v3";
 import { paperDay, paperTime, paperSignedDay, type PaperDateContext } from "./dates";
 import { paperCopy as c } from "./copy";
+import { makeT, type Locale } from "../../../i18n";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 
 export function PaperStyles() {
@@ -47,18 +48,24 @@ export function PaperCardView({ leaseId, view, dates, role, canUpload, canVoid, 
 }) {
   if (role !== "admin" && role !== "manager") return null;
   const recorded = !!view.contract || view.legacy.length > 0;
+  const e = esignCopy(dates.locale);
+  const blocked = !recorded && view.upload === "open" && !halted
+    ? <><p>{c.blocked}</p>{role === "manager" && <p>{c.onlineManager}</p>}</> : null;
   return <section className="v3-paper" id="paper-contract" data-testid="paper-contract-card">
     {recorded && <div className="v3-paper-lead"><h2>{c.done}</h2></div>}
-    {electronic ?? <section className="v3-paper-card card"><h2>{c.title}</h2>
+    {electronic ?? <section className="v3-paper-card card"><h2>{e.title}</h2>
       <PaperRecorded leaseId={leaseId} view={view} dates={dates} staff />
       {view.contract && (role === "manager" ? <p>{c.manager}</p> : canVoid ? <button className="btn txt" onClick={onVoid}>{c.voidEntry}</button> : null)}
       {!recorded && imported ? <ImportedFacts day={imported} dates={dates}>
-        {canUpload && <button className="btn txt" onClick={onUpload}>{c.importedEntry}</button>}
-      </ImportedFacts> : !recorded && <>
-        {halted && <p>{c.halted}</p>}
-        {canUpload && !(halted && role === "manager") && <button className="btn txt" onClick={onUpload}>{halted && role === "admin" ? c.haltVoid : c.entry}</button>}
+        {canUpload && <button className="btn txt" onClick={onUpload}>{e.uploadPaper}</button>}
+      </ImportedFacts> : !recorded && !blocked && <>
+        {halted ? <p>{c.halted}</p> : view.upload === "signed" ? <p>{makeT(dates.locale)("s_ebfa1f3")}</p> : <p>{e.unsigned}</p>}
+        {canUpload && !halted && <button type="button" className="btn pri" onClick={onUpload}>{e.uploadPaper}</button>}
+        {canUpload && halted && role === "admin" && <button className="btn txt" onClick={onUpload}>{c.haltVoid}</button>}
       </>}
+      {blocked}
     </section>}
+    {electronic && blocked}
     {!!view.voidedCount && <section className="v3-paper-card card"><h2>{c.history}</h2><p>{`已作廢紙本租約 ${view.voidedCount} 份`}</p>
       <button className="btn txt" onClick={onHistory}>{c.historyEntry}</button></section>}
     {children}
@@ -73,6 +80,12 @@ function ImportedFacts({ day, dates, children }: { day: string; dates: PaperDate
     <p>{e.importedNote}</p>
     {children}
   </div>;
+}
+export function PaperUploadError({ reason, locale }: { reason: PaperFailure | "save" | "read"; locale: Locale }) {
+  const t = makeT(locale);
+  const message = reason === "signed" ? t("s_ebfa1f3")
+    : reason === "open" ? c.blocked : reason === "limit" ? c.limits : c.failed;
+  return <p role="alert">{message}</p>;
 }
 export function PaperBlocked({ admin, canVoid, onVoid, onCancel }: { admin: boolean; canVoid: boolean; onVoid?: () => void; onCancel: () => void }) {
   return <><p>{c.blocked}</p>{!admin && <p>{c.onlineManager}</p>}<div className="v3-paper-actions"><button className="btn txt" onClick={onCancel}>{c.cancel}</button>{admin && canVoid && <button className="btn pri" onClick={onVoid}>{c.onlineVoid}</button>}</div></>;
@@ -98,6 +111,14 @@ export function OwnerPaperView({ leaseId, view, tenant, period, dates }: { lease
     </section></section>;
 }
 
-export function PaperReadError({ retryHref }: { retryHref: string }) {
-  return <section className="v3-paper-card card"><PaperStyles /><p role="alert">{c.readFailed}</p><a className="btn txt" href={retryHref}>{c.retry}</a></section>;
+/** MGT-191-AC5: retry the lease read via GET, including before hydration. */
+export function SigningReadError({ leaseId, locale, electronic = false }: { leaseId: string; locale: Locale; electronic?: boolean }) {
+  const e = esignCopy(locale);
+  return <section id={electronic ? "esign" : "paper-contract"} className={electronic ? "v3-esign" : "v3-paper v3-paper-card card"} aria-label={e.title}>
+    {!electronic && <PaperStyles />}
+    <h2>{e.title}</h2><p role="alert">{e.readFailure}</p>
+    <form method="get" action={`/m/leases/${encodeURIComponent(leaseId)}`}>
+      <button type="submit" className="btn txt" name="tab" value="sign">{e.retry}</button>
+    </form>
+  </section>;
 }

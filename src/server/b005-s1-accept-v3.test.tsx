@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { InviteAcceptV3 } from "../components/v3/invite/invite-accept";
 import { InviteShellV3 } from "../components/v3/invite/invite-shell";
 import { InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
-import { bootstrapLineInvite, createInviteHandoff, mintLineInvite, runLineInvite, startLineInvite, type HandoffAnchorState } from "../components/line-invite-entry";
+import { bootstrapLineInvite, createInviteHandoff, mintLineInvite, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState } from "../components/line-invite-entry";
 import { acceptInviteV3Core, type InviteAcceptV3Deps } from "./invite-accept-v3";
 import { ConsentGateForm } from "../components/consent-check";
 import { inviteConsentNextOn } from "./line/login-link";
@@ -437,6 +437,57 @@ test("PLT-59 expired href is dropped on visible return; explicit refresh failure
   fail(); await Promise.resolve();
   assert.deepEqual(state, { href: null, failed: true, needsRefresh: true });
   disconnect();
+});
+
+test("PLT-75 AC7 only the hourly LINE limit shows the paused sentence", async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const saved = { fetch: g.fetch, document: g.document };
+  let error = "";
+  try {
+    g.document = { cookie: "condola_line_csrf=fixture" };
+    g.fetch = async (path: string) => path.startsWith("/t/liff") ? { ok: true }
+      : { ok: false, status: error === "line_unavailable" ? 503 : 429, json: async () => ({ error }) };
+    for (const mint of [() => mintLineInvite({ token: TOKEN, orgId: "org-1" }), () => preparePhoneInvite(TOKEN, false)]) {
+      for (error of ["line_paused", "rate_limited", "line_unavailable"]) {
+        let state: HandoffAnchorState = { href: null, failed: false };
+        const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+        const disconnect = createInviteHandoff(mint).connect(doc, value => { state = value; });
+        await new Promise(resolve => setTimeout(resolve, 5));
+        assert.deepEqual(state, { href: null, failed: true, ...(error === "line_paused" ? { paused: true } : {}) }, error);
+        disconnect();
+      }
+    }
+  } finally { g.fetch = saved.fetch; g.document = saved.document; }
+});
+
+test("PLT-75 AC7 the paused sentence stays past the old link's expiry and a returning person tries again", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const old = globalThis.document, oldFetch = globalThis.fetch;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+  const link = "https://liff.line.me/1234567890-Shared?handoff=" + "A".repeat(43);
+  let calls = 0, open = false, state: HandoffAnchorState = { href: null, failed: false };
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  try {
+    (globalThis as unknown as Record<string, unknown>).document = { cookie: "condola_line_csrf=fixture" };
+    (globalThis as unknown as Record<string, unknown>).fetch = async (path: string) => {
+      if (path.startsWith("/t/liff")) return { ok: true };
+      calls++;
+      return calls === 1 || open ? { ok: true, status: 201, json: async () => ({ handoffUrl: link }) }
+        : { ok: false, status: 429, json: async () => ({ error: "line_paused" }) };
+    };
+    const disconnect = createInviteHandoff(() => mintLineInvite({ token: TOKEN, orgId: "org-1" })).connect(doc, value => { state = value; });
+    await flush(); assert.equal(state.href, link);
+    t.mock.timers.tick(12 * 60 * 1000); await flush();
+    const paused = { href: null, failed: true, paused: true };
+    assert.deepEqual(state, paused); assert.equal(calls, 2);
+    t.mock.timers.tick(30 * 60 * 1000); await flush();
+    assert.deepEqual(state, paused); assert.equal(calls, 2, "no attempt without a person");
+    doc.dispatchEvent(new Event("visibilitychange")); await flush();
+    assert.deepEqual(state, paused); assert.equal(calls, 3);
+    open = true; doc.dispatchEvent(new Event("visibilitychange")); await flush();
+    assert.equal(state.href, link);
+    disconnect();
+  } finally { globalThis.document = old; globalThis.fetch = oldFetch; }
 });
 
 test("PLT-59 foreground refresh at 12 minutes disables the old href before mint and schedules the next refresh", async t => {
@@ -1404,4 +1455,53 @@ test("PLT-75 AC3 Email validation error renews only a matching unexpired private
   now += 1800000;
   await fail(TOKEN);
   assert.equal(writes, 1);
+});
+
+test("PLT-75 AC7 localized invitation, other account guard and neutral fallback with no credentials", async () => {
+  const real = createRequire(import.meta.url);
+  const alias = "line-" + "a".repeat(24);
+  let other = false, reads = 0, recovery = true;
+  let locale = "zh-TW";
+  const page = compileInviteReader("../app/accept/[token]/page.tsx", {
+    "next/headers": { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) },
+    "next/navigation": { redirect: (path: string) => { throw Error(path); } },
+    "@/server/line/phone-return": { ...await import("./line/phone-return"), openPhoneReturn: () => recovery && { token: TOKEN } },
+    "@/server/auth": { describeInviteForPage: async () => {
+      reads++;
+      return { view: { state: "ready", kind: "tenant", email: "fixture" }, page: { brandV3: true, firm: "Example" } };
+    } },
+    "@/server/session": { readSession: async () => other ? { email: "other" } : null, requestPrefs: async () => ({ locale }) },
+    "@/server/invite-identity": { describeInviteIdentity: async () => null },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => ({ persona: "tenant", orgId: "fixture" }) },
+    "@/server/line/card-gate": { lineCardEnabled: async () => true },
+    "@/server/line/invite-handoff": { handoffSecretReady: () => true },
+    "@/server/auth-actions": { actionAcceptInviteV3: noop },
+  }, name => real(name.startsWith("@/") ? fileURLToPath(new URL("../" + name.slice(2), import.meta.url)) : name));
+  const accept = page.default as typeof import("../app/accept/[token]/page").default;
+  const show = async (token: string) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ line: "again" }) }));
+  for (const [lang, again, title, detail, guidance] of [
+    ["zh-TW", "還差一步，請在這裡再按一次「用 LINE 加入」。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
+    ["en", 'One more step: tap "Join with LINE" again here.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
+  ]) {
+    locale = lang;
+    const normalize = (html: string) => html.replaceAll("&quot;", '"').replaceAll("&#x27;", "'");
+    for (let i = 0; i < 2; i++) {
+      const html = normalize(await show(alias));
+      assert.ok(html.includes('role="alert">' + again) && html.indexOf(again) < html.indexOf("invite-v3-line"));
+      assert.ok(html.includes("invite-v3-email") && (locale === "en" || html.includes("用 Email 加入")));
+    }
+    assert.ok(!normalize(await show(TOKEN)).includes(again));
+    other = true;
+    const blocked = await show(alias);
+    assert.ok(blocked.includes("/api/auth/sign-out") && !blocked.includes("invite-v3-line") && !blocked.includes(TOKEN));
+    other = false;
+    const before = reads;
+    const fallback = normalize(await show("line-return"));
+    assert.ok([title, detail, guidance].every(line => fallback.includes(line)));
+    assert.doesNotMatch(fallback, /<input|<form|<button|<a\b|Example|Email/);
+    assert.equal(reads, before);
+    recovery = false;
+    await assert.rejects(show(alias), /\/accept\/line-return$/);
+    recovery = true;
+  }
 });
