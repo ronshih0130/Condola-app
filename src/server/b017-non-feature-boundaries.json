@@ -273,7 +273,7 @@
   },
   "src/server/auth.ts#confirmMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged; re-reviewed 2026-12-22: the person's own wrong-code count is checked before the code, no new authority",
-    "sha256": "464d0fd268928913a481285333955a1e0dcecc5ef05d138aeeb6cf8a3c3f6185"
+    "sha256": "40e9f5b273d0cd1d0de3e03bd7eaa223e8e9617b4e340f80010539a7c7005624"
   },
   "src/server/auth.ts#disableMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
