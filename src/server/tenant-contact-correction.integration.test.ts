@@ -158,6 +158,32 @@ test("MGT-177-AC9 wizard correction invalidates old recovery links before reissu
   await checkLogin(f,intent.email);
 });
 
+test("MGT-177-AC9 a password set from the old mailbox while the correction saves refuses the whole correction",async()=>{
+  const f=await wizardTenant(), intent=await edit(f), token=await localReset(f.user), before=await state(f);
+  // Hold the save between its first joined check and its lock on the login.
+  await query(`CREATE FUNCTION public.fixture_slow_correction() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$`);
+  await query(`CREATE TRIGGER fixture_slow_correction BEFORE UPDATE ON contacts FOR EACH ROW
+    WHEN (OLD.id='${f.contact}'::uuid) EXECUTE FUNCTION public.fixture_slow_correction()`);
+  try {
+    const saving=editDirectoryContact(staff,intent,"v3");
+    for(let n=0;;n++) {
+      if((await query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='PgSleep'")).rowCount) break;
+      assert.ok(n<100,"the save never reached the contact");
+      await new Promise(done=>setTimeout(done,20));
+    }
+    assert.ok((await resetPassword(token,password,password)).ok);
+    assert.deepEqual(await saving,{status:"joined"});
+  } finally {
+    await query("DROP TRIGGER fixture_slow_correction ON contacts");
+    await query("DROP FUNCTION public.fixture_slow_correction()");
+  }
+  // Contact, invitation and login are all as before; no receipt says it was saved.
+  assert.deepEqual(await state(f),before);
+  assert.equal((await query("SELECT email FROM auth.users WHERE id=$1",[f.user])).rows[0].email,f.email);
+  assert.equal((await directoryEditStatus(staff,f.contact,intent.requestId)).status,"unknown");
+});
+
 test("MGT-177-AC9 clearing, first fill with no pending invitation, and a taken login",async()=>{
   const f=await wizardTenant(), taken=address();
   const other=(await query("SELECT app.provision_portal_user($1,'Other',NULL) AS id",[taken])).rows[0].id;

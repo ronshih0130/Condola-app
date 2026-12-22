@@ -75,8 +75,15 @@ async function run(session:Session,contactId:string,requestId:string,mode:Mode,i
          const withdrawn = withdraw && await withdrawContactInvitesOn(client,session.orgId,contactId,pending,"service_role",session.role==="admin");
          if (withdrawn && pending.some(i => i.kind === "owner"))
            await assertCustomAuthorityOn(client,session,"props.edit");
-         if (emailChanged && after.user_id)
+         if (emailChanged && after.user_id) {
            await correctWizardLoginOn(client,session.orgId,contactId,after.user_id,after.email,session.environment,"service_role");
+           // The person can set a password from an old reset link after the check above. The login is
+           // locked now, so look again: a login in use keeps its Email, and nothing here may be saved.
+           if (locked && await contactJoinedOn(client,session.orgId,contactId)) {
+             await client.query("ROLLBACK");
+             return {status:"joined"};
+           }
+         }
        }
      }
     } else if(mode==='close') {
