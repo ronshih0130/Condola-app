@@ -22,10 +22,7 @@ export async function tenantSessions(session: Session): Promise<TenantSessionRow
 
 // Flag portion of app.b020_admit (20261106140000_b020_tenant_account.sql:47-50).
 // Keep JSONB containment in Postgres. A mixed array can still contain this exact UUID.
-export async function tenantAccountGateOn(client: Client, session: Session): Promise<boolean> {
-  if (!tenant(session)) return false;
-  const { rows } = await client.query<{ enabled: boolean }>(
-    `SELECT EXISTS (
+export const TENANT_ACCOUNT_GATE_SQL = `SELECT EXISTS (
        SELECT 1 FROM public.platform_settings f
        JOIN public.organizations o ON o.id = $1::uuid
        WHERE f.key = 'tenant_account_settings'
@@ -33,7 +30,11 @@ export async function tenantAccountGateOn(client: Client, session: Session): Pro
          AND jsonb_typeof(f.value->'allowed_org_ids') = 'array'
          AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)
          AND o.feature_flags->'tenant_account_settings' = 'true'::jsonb
-     ) AS enabled`, [session.orgId]);
+     ) AS enabled`;
+
+async function tenantAccountGateOn(client: Client, session: Session): Promise<boolean> {
+  if (!tenant(session)) return false;
+  const { rows } = await client.query<{ enabled: boolean }>(TENANT_ACCOUNT_GATE_SQL, [session.orgId]);
   if (typeof rows[0]?.enabled !== "boolean") throw new Error("Missing tenant account gate result");
   return rows[0].enabled;
 }

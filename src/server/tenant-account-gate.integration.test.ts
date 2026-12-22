@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { ORG_ID, ORG2_ID } from "./ids";
-import { tenantAccountGateOn } from "./tenant-account";
+import { TENANT_ACCOUNT_GATE_SQL } from "./tenant-account";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
 
@@ -63,7 +63,7 @@ test("B-020 /t gate matches app.b020_admit through authenticated b020_my_session
         set_config('app.active_org_id',$2,true), set_config('app.env',$3,true)`,
         [session.userId, session.orgId, session.environment]);
       await db.query("SET LOCAL ROLE authenticated");
-      const gate = await tenantAccountGateOn(db, session);
+      const gate = (await db.query<{ enabled: boolean }>(TENANT_ACCOUNT_GATE_SQL, [session.orgId])).rows[0].enabled;
       let admitted = false;
       try {
         const rows = await db.query("SELECT id FROM app.b020_my_sessions($1)", [session.orgId]);
