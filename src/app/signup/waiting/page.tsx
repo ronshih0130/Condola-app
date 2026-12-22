@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { redirect, notFound } from "next/navigation";
 import { readSignupIdentity } from "@/server/signup";
 import { readOwnSignupAdmission } from "@/server/signup-admission";
@@ -17,7 +18,7 @@ export default async function WaitingPage() {
   const jar=await cookies();
   const resolved=await withClient(client=>resolveIdentity(client,identity.user_id,{
     preferredOrg:choice?.preferred ?? null, envCookie:choice?.environment ?? null,
-    path:"/signup/waiting", portalCookie:jar.get(PORTAL_ROLE_COOKIE)?.value ?? null, leaseId:prefs.leaseId,
+    path:"/signup/waiting", portalCookie:jar.get(cookieName(PORTAL_ROLE_COOKIE))?.value ?? null, leaseId:prefs.leaseId,
   }));
   if(resolved) redirect(resolved.kind === "staff" ? "/m" : resolved.kind === "owner" ? "/o" : "/t");
   const status=await readOwnSignupAdmission(identity.user_id,choice?.preferred);

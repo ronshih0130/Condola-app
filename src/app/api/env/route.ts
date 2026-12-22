@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { cookies } from "next/headers";
@@ -24,12 +25,12 @@ export async function GET(request: Request) {
   const sessionCookie = appCookieOptions({ httpOnly: false });
   if (set === "live" && !(await liveModeEnabled(session.liveOrgId))) {
     await ensureSandbox(session);
-    jar.set(ENV_COOKIE, "sandbox", sessionCookie);
-    jar.set(ORG_COOKIE, session.liveOrgId, sessionCookie);
+    jar.set(cookieName(ENV_COOKIE), "sandbox", sessionCookie);
+    jar.set(cookieName(ORG_COOKIE), session.liveOrgId, sessionCookie);
     redirect("/m");
   }
   if (set === "sandbox") await ensureSandbox(session);
-  jar.set(ENV_COOKIE, set, sessionCookie);
-  jar.set(ORG_COOKIE, session.liveOrgId, sessionCookie);
+  jar.set(cookieName(ENV_COOKIE), set, sessionCookie);
+  jar.set(cookieName(ORG_COOKIE), session.liveOrgId, sessionCookie);
   redirect(next);
 }

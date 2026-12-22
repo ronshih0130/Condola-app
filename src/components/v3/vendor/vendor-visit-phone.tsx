@@ -9,7 +9,7 @@ export function PhoneAgreementDialog({scope,timezone,slots,nowIso,prefill,subjec
  scope:PhoneAgreementScope;timezone:string;slots:readonly SlotKind[];nowIso:string;
  prefill?:{day:string;time:string}|null;subject?:string;disabled?:boolean;onOpenChange?:(opened:boolean)=>void;
 }){
- const id=useId(),days=visitDays(new Date(nowIso),timezone,slots);
+ const id=useId(),days=visitDays(new Date(nowIso),timezone,slots,"phone");
  const [opened,setOpened]=useState(false),[day,setDay]=useState(""),[time,setTime]=useState("");
  const [other,setOther]=useState(false),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
  const [failed,setFailed]=useState(false),[locked,setLocked]=useState(false);

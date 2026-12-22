@@ -3,7 +3,7 @@ import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import { ResponsiveList } from "../responsive-list";
 import { WideRepairsTable } from "./wide-repairs";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { ticketRelayCopy } from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";

@@ -3,7 +3,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { PropertyV3Page } from "@/components/v3/m/properties/page";
 import { PropertyLoading } from "@/components/v3/m/properties/property";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { ArchiveEntry } from "@/components/record-archive-entry";
 import { archiveCopy } from "@/i18n/record-archive";

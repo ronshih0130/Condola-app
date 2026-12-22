@@ -24,7 +24,8 @@ async function fetchJwks(fetcher: typeof fetch): Promise<JwksCache> {
   try {
     return await Promise.race([
       (async () => {
-        const response = await fetcher(jwksUrl, { signal: controller.signal, redirect: "error" });
+        // Workers refuse redirect "error" and throw. "manual" plus the exact 200 check still rejects every redirect.
+        const response = await fetcher(jwksUrl, { signal: controller.signal, redirect: "manual" });
         if (response.status !== 200) throw new Error();
         const body: unknown = await response.json();
         if (!body || typeof body !== "object" || !("keys" in body) || !Array.isArray(body.keys)) throw new Error();

@@ -1,4 +1,4 @@
-export const BACKUP_COOKIE = "condola_backup";
+export { BACKUP_COOKIE } from "@/lib/cookie-names";
 
 export function parseBackupCodes(value: string | undefined) {
   return (value ?? "")

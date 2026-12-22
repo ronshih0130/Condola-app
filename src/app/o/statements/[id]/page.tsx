@@ -1,7 +1,7 @@
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound, redirect } from "next/navigation";
 import { makeT } from "@/i18n";
 import { PdfDownloadButton } from "@/components/pdf-download-button";

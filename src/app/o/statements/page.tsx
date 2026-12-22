@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { OwnerReportPage, OwnerReportLoading } from "@/components/v3/o/report/page";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { isS3Statement, moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/statement-format";

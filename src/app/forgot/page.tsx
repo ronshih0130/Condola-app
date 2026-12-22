@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { cookies } from "next/headers";
 import { makeT } from "@/i18n";
 import { AuthBrand } from "@/components/brand";
@@ -13,7 +14,7 @@ export default async function ForgotPage() {
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
   const jar = await cookies();
-  const flash = resetFlashDisplay(jar.get(RESET_FLASH_COOKIE)?.value);
+  const flash = resetFlashDisplay(jar.get(cookieName(RESET_FLASH_COOKIE))?.value);
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />

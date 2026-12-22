@@ -12,7 +12,7 @@ import { displaySampleName } from "@/server/sandbox-data";
 
 import type { Session } from "@/server/types";
 
-export async function LegacyPaymentsList({ session, error, returnTo }: { session: Session; error?: string; returnTo?: "/m/payments/list" }) {
+export async function LegacyPaymentsList({ session, error, returnTo, v3 }: { session: Session; v3?: boolean; error?: string; returnTo?: "/m/payments/list" }) {
   const t = makeT(session.locale);
   const rows = await listPayments(session);
   const ownerCollected = await ownerCollectedPaymentIds(session, rows.filter((r) => r.status === "submitted").map((r) => r.id));
@@ -31,7 +31,7 @@ export async function LegacyPaymentsList({ session, error, returnTo }: { session
   });
   return (
     <>
-      <PageHeader title={t("i_nav_inbox")} />
+      <PageHeader title={t(v3 ? "s_81c4aab" : "i_nav_inbox")} />
       <ErrorBanner t={t} error={error} />
       <div className="card">
         {rows.length === 0 ? (

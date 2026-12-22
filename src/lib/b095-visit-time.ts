@@ -18,7 +18,7 @@ function parts(instant: Date, timezone: string) {
 }
 
 /** The approved seven property-local dates, with no browser-local date math. */
-export function visitDays(now: Date, timezone: string, slots: readonly SlotKind[]) {
+export function visitDays(now: Date, timezone: string, slots: readonly SlotKind[], mode: "propose" | "phone" = "propose") {
   try {
     const today = dateMillis(parts(now,timezone).day);
     if (today === null) return [];
@@ -26,11 +26,19 @@ export function visitDays(now: Date, timezone: string, slots: readonly SlotKind[
       const date = new Date(today + i*DAY);
       const day = date.toISOString().slice(0,10);
       const weekday = date.getUTCDay();
-      return { day, weekday, times: visitButtons(day,slots) };
+      const buttons = visitButtons(day, slots);
+      const times = mode === "phone" || i > 0 ? buttons : buttons.filter(time =>
+        isFutureVisit(visitInstant(day, time, timezone), now.getTime()));
+      return { day, weekday, times };
     });
   } catch { return []; }
 }
 
+export function isFutureVisit(start: string | null, now: number) {
+  return start !== null && Date.parse(start) > now;
+}
+
+/** Unfiltered slot template. Proposal controls use visitDays' filtered times. */
 export function visitButtons(day: string, slots: readonly SlotKind[]) {
   const ms=dateMillis(day);
   if(ms===null)return [];

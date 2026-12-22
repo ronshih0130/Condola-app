@@ -1,6 +1,6 @@
 import "server-only";
 import * as crypto from "node:crypto";
-import Link from "next/link";
+import Link from "@/components/link";
 import { repairApprovalCopy } from "@/i18n/repair-approval";
 import {
   approvalAmount, decisionLabel, reapprovalHint,

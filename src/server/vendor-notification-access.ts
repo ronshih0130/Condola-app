@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { SESSION_COOKIE } from "./auth";
@@ -14,7 +15,7 @@ import { isVendorNotificationPath } from "../lib/vendor-workbench-paths";
  * name before every flag passed. Read order:
  *   1. the account session (app.b026_account_actor) — nothing → off;
  *   2. consent — not current → off;
- *   3. the organization: the condola_org cookie when it is a UUID, otherwise the account's organization ids only
+ *   3. the organization: the organization cookie when it is a UUID, otherwise the account's organization ids only
  *      (app.b064_vendor_account_orgs) — none or several → off;
  *   4. that organization's flags: brand_v3, then app.b064_center_vendor_account_enabled (B-026 account gate,
  *      vendor_workbench, vendor dispatch, notification_center_v2) — any false or a throw → off;
@@ -84,7 +85,7 @@ export async function vendorNotificationAccess(credential: string | undefined, p
 /** One admission per request, shared by the root layout (brand, viewport), the page and its content. */
 export const currentVendorNotificationAccess = cache(async (): Promise<VendorNotificationAccess> => {
   const jar = await cookies();
-  return vendorNotificationAccess(jar.get(SESSION_COOKIE)?.value, jar.get(ORG_COOKIE)?.value);
+  return vendorNotificationAccess(jar.get(cookieName(SESSION_COOKIE))?.value, jar.get(cookieName(ORG_COOKIE))?.value);
 });
 
 /** Root layout brand on /vendor-account/notifications only: the open organization, else null. */
@@ -99,7 +100,7 @@ export async function vendorNotificationBrandOrg(): Promise<string | null | unde
 /** OV-SH-NOTI: whether the workbench shell shows the bell and the 通知 tab (only on pages whose workbench is open). */
 export async function vendorBellAdmitted(orgId: string): Promise<boolean> {
   try {
-    const credential = (await cookies()).get(SESSION_COOKIE)?.value;
+    const credential = (await cookies()).get(cookieName(SESSION_COOKIE))?.value;
     return credential ? (await centerVendorAccountAdmission(credential, orgId)) === "enabled" : false;
   } catch {
     return false;

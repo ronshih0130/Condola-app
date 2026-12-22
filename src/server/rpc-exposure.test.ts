@@ -99,7 +99,8 @@ test("the browser bundle has no Supabase client or RPC URL", () => {
 
 test("the session cookie is an app token and tx pins app.active_org_id before SET ROLE", () => {
   const auth = read("src/server/auth.ts");
-  assert.match(auth, /SESSION_COOKIE = "condola_session"/);
+  assert.match(read("src/lib/cookie-names.ts"), /SESSION_COOKIE = "condola_session"/);
+  assert.match(auth, /name: cookieName\(SESSION_COOKIE\)/);
   assert.match(auth, /randomBytes\(32\)/);
   const db = read("src/server/db.ts");
   const pin = db.indexOf("set_config('app.active_org_id'");

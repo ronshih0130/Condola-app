@@ -11,7 +11,7 @@
 //                「即將提供」 with no numbers; quota digits are never guessed (no_guess).
 //   MGT-53-AC4 — Contact (mailto:service@condola.app) + a link to /pricing for plan details.
 
-import Link from "next/link";
+import Link from "@/components/link";
 import { pricingInterimCopy } from "../i18n/pricing-interim";
 import { b056TrialCopy } from "../i18n/b056-trial";
 

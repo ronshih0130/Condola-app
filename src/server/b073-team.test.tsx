@@ -344,7 +344,7 @@ test("R5-TEAM row-action cell and invite flow: text actions, today's server acti
     "@/server/auth-actions": { actionMemberActive: "actionMemberActive", actionMemberRole: "actionMemberRole", actionResendInvite: "actionResendInvite", actionRevokeInvite: "actionRevokeInvite" },
     "@/server/perms": perms,
     "@/server/b073-offboarding": requireHere("./b073-offboarding"),
-    "@/i18n/lanes/brand-v3-assign": requireHere("../i18n/lanes/brand-v3-assign"), "next/link": { __esModule: true, default: "a" },
+    "@/i18n/lanes/brand-v3-assign": requireHere("../i18n/lanes/brand-v3-assign"), "@/components/link": { __esModule: true, default: "a" },
   }).TeamRowActionsCell as React.FC<{ locale: "zh-TW"; row: TeamRowV3; actions: ReturnType<typeof teamRowActions> }>;
   const by = (key: string) => ready.find(row => row.key === key)!;
   const link = renderToStaticMarkup(React.createElement(cell, { locale: "zh-TW", row: by("i1"), actions: { primary: "resend-link", more: ["revoke"] } }));
@@ -596,7 +596,7 @@ test("MGT-134 R5-OFF row: repair-only shows a single picker; billing blocks conf
     "@/components/team-invite-link-button": { TeamInviteLinkButton: box("link-button") },
     "@/server/auth-actions": { actionMemberActive: "actionMemberActive", actionMemberRole: "actionMemberRole", actionResendInvite: "actionResendInvite", actionRevokeInvite: "actionRevokeInvite" },
     "@/server/perms": perms, "@/server/b073-offboarding": requireHere("./b073-offboarding"),
-    "@/i18n/lanes/brand-v3-assign": requireHere("../i18n/lanes/brand-v3-assign"), "next/link": { __esModule: true, default: "a" },
+    "@/i18n/lanes/brand-v3-assign": requireHere("../i18n/lanes/brand-v3-assign"), "@/components/link": { __esModule: true, default: "a" },
   }).TeamRowActionsCell as typeof import("../components/v3/m/settings/team-actions").TeamRowActionsCell;
   const leaving = ready.find(row => row.key === "m2")!;
   const maintenance = ready.find(row => row.key === "m4")!;

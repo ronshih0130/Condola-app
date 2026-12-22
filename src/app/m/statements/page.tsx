@@ -3,7 +3,7 @@ import { ManagementEmptyState } from "@/components/management-empty-state";
 import { ownerTransferView } from "@/server/owner-transfers";
 import { ownerTransferCopy } from "@/i18n/owner-transfer";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { StatementForm } from "@/components/dialogs";
 import { StatementChangedChip } from "@/components/statement-changed-chip";

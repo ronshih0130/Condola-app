@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { NextResponse, type NextRequest } from "next/server";
 import { MAX_PHOTO_BYTES } from "@/lib/jpeg-size";
 import { idUploadTooLarge } from "@/server/id-upload-guard";
@@ -21,7 +22,7 @@ export function middleware(request: NextRequest) {
   }
   const role = path === "/o" || path.startsWith("/o/") ? "owner" : path === "/t" || path.startsWith("/t/") ? "tenant" : path === "/vendor-account/notifications" ? "vendor" : "";
   if (role) {
-    response.cookies.set(PORTAL_ROLE_COOKIE, role, { path: "/", sameSite: "lax", httpOnly: true });
+    response.cookies.set(cookieName(PORTAL_ROLE_COOKIE), role, { path: "/", sameSite: "lax", httpOnly: true });
   }
   return response;
 }

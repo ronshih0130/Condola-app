@@ -1,14 +1,13 @@
+import { cookieName, ESIGN_LINE_COOKIES } from "@/lib/cookie-names";
 import { NextResponse } from "next/server";
 import type { Session } from "../types";
 import { cookie, lineCookie, privateHeaders } from "../line/login-routes";
 import { canonicalCallback, LineIdentityError, lineIdentityFailure, lineIdentity } from "./line-identity";
 
-export const ESIGN_LINE_COOKIES = {
-  handle:"condola_esign_line_flow",browser:"condola_esign_line_browser",csrf:"condola_esign_line_csrf",verifier:"condola_esign_line_pkce",
-} as const;
+export { ESIGN_LINE_COOKIES };
 export function createEsignLineHandlers(flow = lineIdentity, origin = () => process.env.ESIGN_LINE_CALLBACK_ORIGIN) {
   const clear = (res: NextResponse) => {
-    for (const name of Object.values(ESIGN_LINE_COOKIES)) res.cookies.set(name,"",{secure:true,httpOnly:true,sameSite:"lax",path:"/",maxAge:0});
+    for (const name of Object.values(ESIGN_LINE_COOKIES)) res.cookies.set(cookieName(name),"",{secure:true,httpOnly:true,sameSite:"lax",path:"/",maxAge:0});
     return res;
   };
   const failure = (error: unknown) => {

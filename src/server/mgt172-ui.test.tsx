@@ -104,7 +104,7 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
       assert.equal(source.split(before).length, 2);
       source = source.replace(before, after);
     }
-    assert.equal(withoutMgt172HostEdits(file,source),execFileSync("git",["show",`${MGT172_HOST_BASE}:${file}`],{encoding:"utf8"}));
+    assert.equal(withoutMgt172HostEdits(file,source),execFileSync("git",["show",`${MGT172_HOST_BASE}:${file}`],{encoding:"utf8"}).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
   for(const roomId of [undefined,"room"]){
     const props={locale:"zh-TW" as const,leaseId:null,roomId};

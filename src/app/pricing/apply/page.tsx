@@ -1,6 +1,6 @@
 // FILE: src/app/pricing/apply/page.tsx
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { requestPrefs } from "@/server/session";
 import { pricingInterimCopy } from "@/i18n/pricing-interim";

@@ -4,7 +4,7 @@ import { upgradeGate } from "@/server/upgrade-gate";
 import { FREE_UNITS } from "@/server/billing";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { PricingCalculator } from "@/components/pricing-calculator";
 import { appFooterText, footerHasProductLine } from "@/line-copy";

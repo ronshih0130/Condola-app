@@ -138,6 +138,7 @@ test('MGT-161 AC1 / Reads fix: waiting resolves access before admission, confirm
   for(const kind of ['staff','tenant','owner',null]) {
     let reads=0;
     const page=compile('src/app/signup/waiting/page.tsx',{
+      '@/lib/cookie-names':await import('../lib/cookie-names'),
       'next/navigation':{redirect:(to:string)=>{throw Error(to);},notFound:()=>{throw Error('404');}},
       'next/headers':{cookies:async()=>({get:()=>undefined})},
       '@/server/signup':{readSignupIdentity:async()=>({user_id:'u',confirmed:new Date()})},

@@ -2,7 +2,7 @@ import React from "react";
 import { ResponsiveList } from "../responsive-list";
 import { WideMoneyTable } from "./wide-money";
 import { billActionCell } from "./action-cell";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { centerCopy } from "../../../../i18n/lanes/notification-center";
 import { moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3-money";
@@ -219,10 +219,14 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {tab === "yours" && reportReady && reports.other.map(report => reportRow(report, true))}
           {visible.map(bill => {
             const items = forBill(bill);
+            const tenant = displaySampleName(bill.tenantName ?? "");
+            const subline = leaseEnd?.ui.subline(bill, locale);
             const historyLink = billHistory?.links[bill.leaseId];
             const cell = billActionCell(bill, items.length > 0, reportReady, leaseEnd, !!historyLink);
             return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...(highlight === bill.leaseId ? { className: "noti-highlight", "aria-current": "true" as const } : {})} data-testid="money-bill" data-status={bill.status === "reported" && !reportReady ? undefined : bill.status}>
-              <td><strong>{displaySampleName(bill.place)}</strong><span className="v3-money-sub">{[displaySampleName(bill.tenantName ?? ""), text("dueDate", { date: date(bill.dueDate) }), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join("・")}</span></td>
+              <td><strong>{displaySampleName(bill.place)}</strong><span className="v3-money-sub">
+                {tenant && `${tenant}・`}<span className="v3-money-due-date">{text("dueDate", { date: date(bill.dueDate) })}</span>{subline && `・${subline}`}
+              </span></td>
               <td data-label={copy.due} className="v3-money-amount">{moneyLabel(leaseEnd?.ui.amount(bill) ?? (bill.status === "paid" ? bill.totalMinor : bill.remainingMinor), bill.currency, locale)}</td>
               <td data-label={copy.status}>{leaseEnd?.ui.status(bill, locale) ?? (bill.status === "stopped" ? null : bill.status === "reported" && !reportReady ? <span className="v3-money-status">—</span> : <WideStatus status={bill.status}>{bill.status === "paid" && <CompletionCheck />}{copy[bill.status]}</WideStatus>)}{leaseEnd && <leaseEnd.ui.Chip bill={bill} locale={locale} />}{BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.confirmedMinor) < BigInt(bill.totalMinor) &&
                 <span className="v3-money-sub" data-testid="money-partial-amounts">{text("partialAmounts", {
@@ -235,7 +239,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
                 {changes?.withdrawn[bill.leaseId] ? <span className={items.length ? "v3-money-sub" : undefined} data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : null}{rejectedLog(bill)}{proxySource(bill)}</td>
               <td data-label={copy.turn}>{items.map(reportDetails)}{cell.narrowWaiting &&
                 <span className="v3-money-turn"><RoleAvatar role="t" locale={locale} decorative /><span>{copy.waiting}</span></span>}
-                {leaseEnd && <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} tenant={displaySampleName(bill.tenantName ?? "")}
+                {leaseEnd && <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} tenant={tenant}
                   logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} />}{cell.history && historyLink}</td>
             </tr>;
           })}

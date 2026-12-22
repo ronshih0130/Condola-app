@@ -1,3 +1,4 @@
+import { cookieName, LINE_EXTERNAL_COOKIE } from "@/lib/cookie-names";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { lineJoinEnabledOn, type JoinView } from "./invite-join";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
@@ -156,7 +157,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
     try { proof = browserProof(request, true); recovered = true; } catch { /* Fresh proof waits until restored, non-flow POST. */ }
    }
    let externalStaff = false;
-   const externalMarker = cookie(request, "condola_line_external");
+   const externalMarker = cookie(request, LINE_EXTERNAL_COOKIE);
    if (externalMarker && proof && !recovered) {
     const { staffExternalProof } = await import("./switch");
     const token = cookie(request, SESSION_COOKIE) ?? "";
@@ -175,7 +176,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
     // LIFF SDK (Ron 2026-11-28): allow only the LINE paths the pinned SDK loads itself (its extension scripts and
     // LUI bundle) and its translation host. LINE's analytics endpoint (uts) stays blocked on purpose.
     "Content-Security-Policy": "default-src 'none'; script-src 'self' https://static.line-scdn.net/liff/edge/2/ https://static.line-scdn.net/lui/edge/versions/1.13.0/; style-src 'self'; img-src 'self'; connect-src 'self' https://api.line.me https://access.line.me https://liff.line.me https://liffsdk.line-scdn.net; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" } });
-   if (externalMarker) response.cookies.set("condola_line_external", "", { path: "/liff", maxAge: 0, secure: true, httpOnly: true, sameSite: "lax" });
+   if (externalMarker) response.cookies.set(cookieName(LINE_EXTERNAL_COOKIE), "", { path: "/liff", maxAge: 0, secure: true, httpOnly: true, sameSite: "lax" });
    if (proof && !recovered) { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false); }
    return response;
   }),

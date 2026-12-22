@@ -4,7 +4,6 @@ import { IncomeReportPageV3 } from "@/components/v3/m/reports/page";
 import { ReportSkeleton } from "@/components/v3/m/reports/report";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
 import { archiveCopy } from "@/i18n/record-archive";
 import { makeT } from "@/i18n";
 import { Cell, RfTable } from "@/components/rf";
@@ -72,9 +71,9 @@ export default async function IncomeExpenseReportPage({
       <PageHeader
         title={t("i_nav_reports")}
         actions={
-          <Link className="btn" href={exportHref} data-testid="report-export">
+          <a className="btn" href={exportHref} data-testid="report-export">
             {t("i_report_export")}
-          </Link>
+          </a>
         }
       />
       <p className="small muted">{t("i_report_hint")}</p>

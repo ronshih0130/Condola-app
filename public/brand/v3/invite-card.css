@@ -14,6 +14,7 @@ html[data-brand="v2"][data-brand-v3] .v3-invite-actions { display:flex; flex-wra
 html[data-brand="v2"][data-brand-v3] .v3-invite-resend { display:contents; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-invite,.v3-invite-inline) :is(button,.btn) { display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; padding:10px 12px; font:inherit; color:var(--c-brand-ink); border-radius:var(--r-btn); cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-invite,.v3-invite-inline) .v3-invite-text { border:0; background:transparent; text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-invite,.v3-invite-inline) button.v3-invite-text { color:var(--c-primary); }
 html[data-brand="v2"][data-brand-v3] :is(.v3-invite,.v3-invite-inline) .pri { color:var(--c-on-primary); background:var(--c-primary); border:1px solid var(--c-primary); text-decoration:none; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-invite,.v3-invite-inline) :is(button,input):focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-invite,.v3-invite-inline) button:disabled { opacity:.6; cursor:wait; }

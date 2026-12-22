@@ -8,7 +8,7 @@
 // personalized prices (Q-F). Does NOT import billing.ts or the old
 // PricingCalculator — display math + CTA routing live in b045-pricing-interim-rules.
 
-import Link from "next/link";
+import Link from "@/components/link";
 import { pricingInterimCopy } from "@/i18n/pricing-interim";
 import { trialCtaHref, paidApplyHref } from "@/server/b045-pricing-interim-rules";
 import { PricingInterimCalculator } from "./pricing-interim-calculator";

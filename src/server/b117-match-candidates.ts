@@ -101,7 +101,7 @@ export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]>
 export const withB117TenantHistoryEdits = once("tenant-payment-history.tsx", B117_TENANT_HISTORY_EDITS);
 export const B117_UI_EDITS: ReadonlyArray<readonly [string, string]> = [[
   '    rejected: "i_pay_rejected",\n',
-  '    rejected: "i_pay_rejected",\n    withdrawn: "i_pay_withdrawn",\n    replaced: "i_pay_replaced",\n',
+  '    rejected: "i_pay_rejected",\n    withdrawn: "i_pay_withdrawn",\n    replaced: "i_pay_replaced",\n    reversed: "i_pay_reversed",\n',
 ]];
 export const withB117UiEdits = once("ui.tsx", B117_UI_EDITS);
 // Spec-Change: STMT-V1b / screens.md R1-STMT-ONE. Keep the full-file

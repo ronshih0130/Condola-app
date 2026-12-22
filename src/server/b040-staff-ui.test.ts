@@ -68,7 +68,7 @@ test("MGT-51 / R-X-perm / FLAG-OFF: actual U0 rendering follows role × flag and
       "@/i18n/record-archive": { archiveCopy: () => ({ entry: "Archive" }) },
       "@/components/list-search": { ListPager: () => null, ListSearch: () => null, listSummary: () => "" },
       "@/components/ui": { PageHeader: () => null },
-      "next/link": { __esModule: true, default: ({ children, ...props }: Record<string, unknown>) => React.createElement("a", props, children as React.ReactNode) },
+      "@/components/link": { __esModule: true, default: ({ children, ...props }: Record<string, unknown>) => React.createElement("a", props, children as React.ReactNode) },
     });
     const render = page.default as (props: { searchParams: Promise<object> }) => Promise<React.ReactNode>;
     const rendered = renderToStaticMarkup(await render({ searchParams: Promise.resolve({}) }));

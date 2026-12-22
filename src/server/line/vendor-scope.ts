@@ -5,7 +5,7 @@ import { vendorLinkCapability, vendorLinkSafeView } from "../vendor-link-rules";
 import { lineHash, rejectLine } from "./login-token";
 import type { LineFlow } from "./login-link";
 
-export const LINE_JOB_COOKIE = "condola_line_job";
+export { LINE_JOB_COOKIE } from "@/lib/cookie-names";
 export type VendorScope = {
  job_id: string; org_id: string; ticket_id: string; vendor_name: string; contact_window: string;
  expires_at: string; reported_at: string | null; reported_cost_minor: string | null;

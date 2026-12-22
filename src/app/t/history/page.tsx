@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import Link from '@/components/link';
 import { redirect } from 'next/navigation';
 import { tenantLeaseHistoryCopy } from '@/i18n/tenant-lease-history';
 import { requireCurrentConsent } from '@/server/consent-gate';

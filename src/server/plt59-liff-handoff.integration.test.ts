@@ -38,7 +38,7 @@ function req(path: string, body: Record<string, string>, fresh = false, locale: 
 }
 async function result(r: Response, status = 200) { assert.equal(r.status, status); return r.json(); }
 async function flag(on: boolean) {
- await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2027-01-01T07:59:59Z" })]);
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('plt59_line_join',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 }
 async function invite() {
@@ -76,7 +76,7 @@ test.beforeEach(async () => {
  browser = randomProof(); csrf = randomProof(); sub = "U" + randomBytes(16).toString("hex");
  for (const key of ["line_platform", "line_tenant_portal", "line_unified_entry", "plt59_line_join"]) {
   await db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
-   [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2027-01-01T07:59:59Z" })]);
+   [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
  }
  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
@@ -452,7 +452,7 @@ test("handoff RLS and privileges; composite FK rejects unrelated org scope", asy
 test("mixed rollout: another enabled org cannot open an OFF org's handoff or touch its storage", async () => {
  const f = await invite(), code = await codeFrom(f.token);
  for (const key of ["line_platform","line_tenant_portal","line_unified_entry","plt59_line_join"]) {
-  await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({enabled:true,allowed_org_ids:[ORG_ID,ORG2_ID],expires_at:"2027-01-01T07:59:59Z"})]);
+  await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({enabled:true,allowed_org_ids:[ORG_ID,ORG2_ID],expires_at:"2099-12-31T00:00:00Z"})]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1",[ORG2_ID,key]);
  }
  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1",[ORG2_ID]);

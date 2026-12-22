@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { lineCardEnabled } from "@/server/line/card-gate";
 import { unifiedEntryAdmission } from "@/server/line/entry";
 import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";
@@ -53,8 +54,8 @@ export default async function LoginPage({
   const loginFooter = appFooterText(t("i_login_footer"), demoLine);
   if (session && params.step !== "backup") redirect(await roleHomeForSession(session));
   const jar = await cookies();
-  const challenge = params.step === "2fa" || params.step === "enroll" ? await peekChallenge(jar.get(CHALLENGE_COOKIE)?.value ?? "") : null;
-  const backup = params.step === "backup" ? backupDisplay(jar.get(BACKUP_COOKIE)?.value) : null;
+  const challenge = params.step === "2fa" || params.step === "enroll" ? await peekChallenge(jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "") : null;
+  const backup = params.step === "backup" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
   // PLT-59 PR 3 (A1): the live LINE link replaces the demo-only LINE button, so one LINE entry shows at most.
   // Read only when the Email form renders (after the session redirect and the 2FA/backup steps).
   const emailForm = !(params.step === "backup" && backup?.clearCookie) && params.step !== "2fa" && params.step !== "enroll";

@@ -1,4 +1,5 @@
 "use server";
+import { cookieName } from "@/lib/cookie-names";
 import { brandV3SignupEnabled, signupCohort, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -61,7 +62,7 @@ async function setSession(token: string) {
   const cookie = sessionCookie(token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
-  jar.delete(PORTAL_ROLE_COOKIE);
+  jar.delete(cookieName(PORTAL_ROLE_COOKIE));
 }
 
 function bounce(path: string, error: unknown): never {
@@ -189,7 +190,7 @@ export async function actionCreateFirm(formData: FormData) {
     const jar = await cookies();
     const persisted = appCookieOptions({ httpOnly: false, maxAge: ENV_COOKIE_MAX_AGE });
     clearStoredEnvChoice(jar);
-    jar.set(ORG_COOKIE, created.orgId, persisted);
+    jar.set(cookieName(ORG_COOKIE), created.orgId, persisted);
     const params = new URLSearchParams();
     if (created.dupName) params.set("dupFirm", "1");
     if (created.codeIgnored) params.set("code", "list");

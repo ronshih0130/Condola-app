@@ -1,3 +1,4 @@
+import { cookieName } from "@/lib/cookie-names";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { vendorWorkbenchRoute } from "@/components/v3/vendor/workbench-page";
@@ -22,7 +23,7 @@ export default async function VendorStampPage() {
   const { locale } = await requestPrefs();
   const route = await vendorWorkbenchRoute(locale);
   if ("page" in route) return route.page;
-  const credential = (await cookies()).get(SESSION_COOKIE)?.value;
+  const credential = (await cookies()).get(cookieName(SESSION_COOKIE))?.value;
   const current = credential ? await vendorIssuerType(credential, route.scope.orgId).catch(() => undefined) : undefined;
   if (current !== "exempt_business" || !credential) notFound();
   let view: AccountStampPresentation;
