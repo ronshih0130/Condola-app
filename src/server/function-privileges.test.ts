@@ -1413,3 +1413,16 @@ GRANT EXECUTE ON FUNCTION ${signature} TO service_role;
 COMMIT;`);
   for (const file of ["scripts/check-function-privileges.sh", "supabase/rpc-allowlist.txt"]) assert.ok(read(file).includes(signature));
 });
+
+test("MGT-185a AC12 private hold functions are pinned, revoked and checked in the database", () => {
+  const sql = read("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql");
+  const signatures = ["enabled(uuid)", "bill(public.leases)", "unanswered(public.leases,boolean)", "renewal(public.leases)", "due(public.leases)", "evidence()", "coverage(public.leases)", "stamp()", "refresh()", "guard_bill()", "signing()"];
+  assert.equal(sql.match(/CREATE FUNCTION app\.mgt185a_/g)?.length, signatures.length);
+  assert.equal(sql.match(/SECURITY DEFINER SET search_path = pg_catalog, pg_temp/g)?.length, signatures.length + 1);
+  for (const suffix of signatures) {
+    const signature = "app.mgt185a_" + suffix;
+    assert.ok(sql.includes(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC, anon, authenticated, service_role;`));
+    assert.ok(read("src/server/mgt185a.integration.test.ts").includes(`"mgt185a_${suffix}"`));
+  }
+  assert.doesNotMatch(sql, /\bGRANT\b/i);
+});
