@@ -807,7 +807,8 @@ test.describe("PLT-75 outside LINE", () => {
         if (retry) await expect(page.getByRole("alert")).toHaveText("LINE 登入沒有完成，請再試一次，或用 Email 登入。");
         await expect(page.getByTestId("invite-v3-email")).toBeVisible();
         const anchor = page.getByTestId("invite-v3-line");
-        await expect(anchor).toBeEnabled();
+        // A link without an address still counts as enabled, so wait for the address itself.
+        await expect(anchor).toHaveAttribute("href", /^https:\/\/access\.line\.me\//);
         const prepared = await anchor.getAttribute("href");
         expect(prepared?.startsWith("https://access.line.me/oauth2/v2.1/authorize?") && !prepared.includes(fixture.invite)).toBe(true);
         await anchor.click();

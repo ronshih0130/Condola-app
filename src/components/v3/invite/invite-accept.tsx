@@ -96,7 +96,6 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, line, em
       {line?.handoff ? <CardHandoff retry={!!lineReturn} key={line.orgId + ":" + token + (lineReturn ?? "")} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} /> : line ? <button className="inv-v3-btn pri" type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
       {!line?.handoff && failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
       <button className={`inv-v3-btn ${line && !lineDown ? "sec" : "pri"}`} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button>
-      <p className="inv-v3-note" data-testid="invite-v3-multi">{copy.multi}</p>
       <button className="inv-v3-btn txt" type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button>
     </div>;
   }

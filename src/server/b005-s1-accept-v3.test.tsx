@@ -54,7 +54,8 @@ test("PLT-56-AC1 T-S1-1 ready card: LINE solid, Email outline, multi-login line,
   const copy = inviteAcceptCopy("zh-TW");
   assert.match(html, /class="inv-v3-btn pri"[^>]*data-testid="invite-v3-line"[^>]*>用 LINE 加入</);
   assert.match(html, /class="inv-v3-btn sec"[^>]*data-testid="invite-v3-email"[^>]*>用 Email 加入</);
-  assert.ok(html.includes(copy.multi) && html.includes(copy.existing));
+  // Spec-Change: PLT-75 — there is no 「登入方式」 page yet, so the invitation no longer promises one.
+  assert.ok(html.includes(copy.existing) && !html.includes("登入方式") && !html.includes("Sign-in methods"));
   assert.ok(html.includes("身分") && html.includes("租客・信義路 2 樓") && html.includes("安居物業邀請你加入租多啦"));
   assert.equal(html.includes("用手機加入"), false, "Ron PR-070 OQ-2: hidden until phone login");
   assert.equal(count(html, 'class="inv-v3-btn pri"'), 1, "one solid button");
@@ -119,7 +120,6 @@ test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 
 test("Round 16 tone: S1's new strings use the approved formal versions and 你, never 您", () => {
   const zh = inviteAcceptCopy("zh-TW");
   // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
-  assert.equal(zh.multi, "之後可在「登入方式」新增其他方式，皆為同一個帳號。");
   assert.equal(zh.existing, "已有帳號？登入後加入");
   assert.equal(Object.values(zh).some((value) => value.includes("您")), false);
   const shell = renderToStaticMarkup(<InviteShellV3 brand="租多啦" context="安居物業邀請你" title="加入安居物業"><p>x</p></InviteShellV3>);
@@ -750,7 +750,10 @@ test("PLT-59 OFF invite ready card retains identical markup without handoff prep
   const off = render({ line: { orgId: "org-1", persona: "tenant", handoff: false } });
   assert.equal(off, old);
   // Spec-Change: PLT-59 PR 3 — fixed #483 SSR ready card digest, independently derived from faec5ec1.
-  assert.equal(createHash("sha256").update(off).digest("hex"), "bc537fc3c6bf186aab1f860ea94251960d1277f992d324cf4cd86e40e11e9b36");
+  // Spec-Change: PLT-75 — the only change since that digest is the removed 「登入方式」 sentence. Putting it back gives the same digest.
+  const promise = '<p class="inv-v3-note" data-testid="invite-v3-multi">之後可在「登入方式」新增其他方式，皆為同一個帳號。</p>';
+  const before = off.replace('<button class="inv-v3-btn txt"', promise + '<button class="inv-v3-btn txt"');
+  assert.equal(createHash("sha256").update(before).digest("hex"), "bc537fc3c6bf186aab1f860ea94251960d1277f992d324cf4cd86e40e11e9b36");
   assert.doesNotMatch(off, /liff\.line\.me|如果 LINE 沒有開啟|已複製連結/);
 });
 
