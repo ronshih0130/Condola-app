@@ -316,6 +316,26 @@ test('TEN-53/MGT-156 real DB adapter roundtrip and revocation after byte read',a
  }finally{await db.query('UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1',[sid.tenant]);}
 });
 
+test('a screenshot report with a refused date saves nothing, and a saved one still answers after its month closed',async()=>{
+ const {submitScreenshotReport}=await import('./b086-screenshots');
+ const f=await fixture(),i=await prepare(f.lease);await verify(i);
+ const session={userId:USERS.tenant,sessionId:sid.tenant,email:'',name:'Synthetic',kind:'tenant',role:null,orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'en',calendar:'gregorian',leaseId:f.lease} as const;
+ const send=(paidOn:string,intent=i)=>submitScreenshotReport(session,{leaseId:f.lease,screenshotIntentId:intent,amountMinor:100,paidOn,last5:'12345',reference:''});
+ const refused=(name:string)=>(error:unknown)=>(error as {key?:string}).key===name;
+ const closeMonth=(month:string)=>db.query('INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2,$3)',[ORG_ID,month,USERS.admin]);
+ try{
+  await closeMonth('2026-02-01');
+  await assert.rejects(send('2099-01-01'),refused('errors.paidFuture'));
+  await assert.rejects(send('2026-02-28'),refused('errors.paidMonthClosedTenant'));
+  assert.equal((await db.query('SELECT count(*)::int n FROM payments WHERE lease_id=$1',[f.lease])).rows[0].n,0);
+  assert.equal((await db.query('SELECT status FROM app.b086_upload_intents WHERE id=$1',[i])).rows[0].status,'verified');
+  assert.equal((await db.query('SELECT count(*)::int n FROM app.b086_report_screenshots WHERE intent_id=$1',[i])).rows[0].n,0);
+  const saved=await send('2026-03-31');
+  await closeMonth('2026-03-01');
+  assert.equal((await send('2026-03-31')).paymentId,saved.paymentId);
+ }finally{await db.query('DELETE FROM month_closes WHERE org_id=$1',[ORG_ID]);}
+});
+
 test('MGT-156-AC6 rejected evidence persists and is absent from accountant history',async()=>{
  const {rejectPayment}=await import('./domain');const f=await attached();
  const staff={userId:USERS.admin,sessionId:sid.admin,email:'',name:'Synthetic',kind:'staff',role:'admin',orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'en',calendar:'gregorian',leaseId:null} as const;

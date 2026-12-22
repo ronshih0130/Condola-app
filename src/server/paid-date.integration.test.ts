@@ -76,7 +76,7 @@ test("a date after today where the company is saves nothing, from staff or the t
 test("a tenant's correction follows the same rule, and other corrections stay possible after the month closes", async () => {
   const f = await lease();
   const { paymentId } = await pay(f.tenant, f.id, "2026-08-31");
-  const edit = (id: string, paidOn: string, last5 = "54321") => changeTenantReport(f.tenant, { kind: "edit", paymentId: id, requestId: randomUUID(), amountMajor: 100, paidOn, last5, reference: "" });
+  const edit = (id: string, paidOn: string, requestId: string = randomUUID()) => changeTenantReport(f.tenant, { kind: "edit", paymentId: id, requestId, amountMajor: 100, paidOn, last5: "54321", reference: "" });
   await assert.rejects(edit(paymentId, "2099-01-01"), key("errors.paidFuture"));
   await close("2026-08-01");
   await assert.rejects(edit(paymentId, "2026-08-30"), key("errors.paidMonthClosedTenant"));
@@ -84,6 +84,12 @@ test("a tenant's correction follows the same rule, and other corrections stay po
   const same = await edit(paymentId, "2026-08-31");
   assert.equal(same.state, "changed");
   assert.deepEqual(await paidDates(f.id), ["2026-08-31", "2026-08-31"]);
+  // A correction to September, saved before September closes, answers the same afterwards.
+  const next = (same as { newPaymentId: string }).newPaymentId, request = randomUUID();
+  const moved = await edit(next, "2026-09-01", request);
+  await close("2026-09-01");
+  assert.deepEqual(await edit(next, "2026-09-01", request), { ...moved, replayed: true });
+  await db.query("DELETE FROM month_closes WHERE org_id = $1 AND period_month = '2026-09-01'", [ORG_ID]);
 });
 
 test("a date in a closed month is refused, and a repeat of a saved payment still returns it", async () => {
@@ -99,6 +105,7 @@ test("a date in a closed month is refused, and a repeat of a saved payment still
 });
 
 test("a payment waits for a month close under way, then sees it", async () => {
+  // The tenant's report takes no other lock on the company, so only the date check can make it wait.
   const f = await lease();
   const closing = new Client({ connectionString: process.env.DATABASE_URL });
   await closing.connect();
@@ -106,10 +113,12 @@ test("a payment waits for a month close under way, then sees it", async () => {
     await closing.query("BEGIN");
     await closing.query("SELECT 1 FROM organizations WHERE id = $1 FOR UPDATE", [ORG_ID]);
     await closing.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,'2026-10-01',$2)", [ORG_ID, USERS.admin]);
-    const late = pay(admin, f.id, "2026-10-15").then(() => null, (error: unknown) => error);
-    await new Promise((done) => setTimeout(done, 300));
+    let settled = false;
+    const late = pay(f.tenant, f.id, "2026-10-15").then(() => null, (error: unknown) => error).finally(() => { settled = true; });
+    await new Promise((done) => setTimeout(done, 700));
+    assert.equal(settled, false, "it waits");
     await closing.query("COMMIT");
-    assert.ok(key("errors.paidMonthClosed")(await late));
+    assert.ok(key("errors.paidMonthClosedTenant")(await late));
   } finally {
     await closing.end();
   }

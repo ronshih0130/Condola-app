@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { actionApproveMatch, actionImportCsv, actionRecordPayment, actionStatement } from "@/server/actions";
+import { taipeiToday } from "@/server/money";
 import { useLocale, useT } from "./locale";
 import { partialPaymentCopy } from "@/i18n/copy-limits";
 
@@ -193,7 +194,7 @@ export function PayDialog({
           </div>
           <div className="fg">
             <label className="f">{t("i_paid_on")}</label>
-            <input className="inp" type="date" name="paidOn" defaultValue={new Intl.DateTimeFormat("en-CA").format(new Date())} />
+            <input className="inp" type="date" name="paidOn" defaultValue={taipeiToday()} />
           </div>
           <div className="fg">
             <label className="f">{t("i_last5")}</label>
