@@ -33,7 +33,7 @@ test("ES256 verifies claims and fresh identity; cache hit avoids refetch", async
     calls++;
     assert.equal(url, "https://api.line.me/oauth2/v2.1/certs");
     assert.ok(options?.signal);
-    assert.equal(options?.redirect, "error");
+    assert.equal(options?.redirect, "manual");
     assert.equal(options?.cache, undefined);
     return jwks([publicKey]);
   };

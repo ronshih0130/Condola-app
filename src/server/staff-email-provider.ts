@@ -1,7 +1,7 @@
 import { assessStaffEmail, canonicalStaffEmail, normalizeStaffEmail } from './staff-email-rules';
 
 type Reply = { status: number; json(): Promise<unknown> };
-export type MockTransport = (url: string, init: { method: 'GET' | 'POST' | 'PUT'; headers: Record<string,string>; body?: string; redirect: 'error'; signal: AbortSignal }) => Promise<Reply>;
+export type MockTransport = (url: string, init: { method: 'GET' | 'POST' | 'PUT'; headers: Record<string,string>; body?: string; redirect: 'manual'; signal: AbortSignal }) => Promise<Reply>;
 type Config = { projectOrigin: string; publicKey: string; deadlineMs: number; transport: MockTransport };
 type TrustedState = { userId: string; current: string; target: string; privileged: readonly string[]; pending: string | null; pendingUnexpired: boolean };
 type Result = 'invalid' | 'excluded' | 'unchanged' | 'pending' | 'rejected' | 'unavailable' | 'unknown' | 'partial' | 'final_candidate';
@@ -53,7 +53,7 @@ export function createStaffEmailMockAdapter(config: Config) {
         (async () => {
           const headers: Record<string,string> = { apikey: config.publicKey, 'content-type': 'application/json' };
           if (bearer) headers.authorization = `Bearer ${bearer}`;
-          const response = await config.transport(origin + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'error', signal: controller.signal });
+          const response = await config.transport(origin + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual', signal: controller.signal });
           return { status: response.status, data: await response.json() };
         })(),
         new Promise<null>((resolve) => { timer = setTimeout(() => { controller.abort(); resolve(null); }, config.deadlineMs); }),
