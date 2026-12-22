@@ -1,6 +1,6 @@
 import { CompletionCheck } from "./v3/completion-check";
 import { WaitMark } from "./v3/wait-mark";
-import Link from 'next/link';
+import Link from '@/components/link';
 import { tenantPaymentHistoryCopy } from '@/i18n/tenant-payment-history';
 import { makeT, type Locale } from '@/i18n';
 import { chargeKey } from '@/components/ui';

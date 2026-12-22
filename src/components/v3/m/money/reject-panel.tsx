@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useContext, useEffect, useId, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import type { Locale } from "../../../../i18n";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";

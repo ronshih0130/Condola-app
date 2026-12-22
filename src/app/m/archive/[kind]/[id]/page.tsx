@@ -1,6 +1,6 @@
 import {brandV3EnabledForOrg} from '@/server/brand-v3';
 import {ArchiveDetailV3} from '@/components/v3/m/archive/controls';
-import Link from 'next/link';
+import Link from '@/components/link';
 import {notFound} from 'next/navigation';
 import {ArchivePanel} from '@/components/record-archive';
 import {archiveCopy} from '@/i18n/record-archive';

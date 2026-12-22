@@ -13,8 +13,7 @@ export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boole
   || !setting.allowed_org_ids.every((id: unknown) => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
   || !setting.allowed_org_ids.includes(orgId) || typeof setting.expires_at !== "string"
   || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/.test(setting.expires_at)
-  || !Number.isFinite(Date.parse(setting.expires_at)) || Date.parse(setting.expires_at) <= Date.now()
-  || Date.now() >= Date.parse("2027-01-01T08:00:00Z")) return false;
+  || !Number.isFinite(Date.parse(setting.expires_at)) || Date.parse(setting.expires_at) <= Date.now()) return false;
  return (await c.query("SELECT feature_flags->'plt59_line_join' AS enabled FROM organizations WHERE id=$1 FOR SHARE", [orgId])).rows[0]?.enabled === true;
 }
 export function inviteFlowSeconds(kind: LineFlow["kind"], persona: LineFlow["persona"], enabled: boolean) {

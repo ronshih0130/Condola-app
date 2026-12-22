@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import Link from '@/components/link';
 import { monthlyRentCopy } from '@/i18n/monthly-rent-preview';
 import type { MonthlyRentPreview as MonthlyRentPreviewResult } from '@/server/monthly-rent-preview';
 import { formatConfiguredMinor } from '@/server/monthly-rent-operation-plan';

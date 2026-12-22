@@ -2,7 +2,7 @@ import { makeT } from '@/i18n';
 import { formatLedgerMinor, statementHistoryTime } from '@/server/owner-net-ledger-presentation';
 import { monthlyBillingCopy } from '@/i18n/monthly-billing-preview';
 import { Cell, RfTable } from '@/components/rf';
-import Link from 'next/link';
+import Link from '@/components/link';
 import { formatConfiguredMinor, type CurrencyConfig } from '@/server/monthly-rent-operation-plan';
 import type { MonthlyBillingPlan } from '@/server/monthly-billing-plan';
 import type { MonthlyBillPreviewDTO } from '@/server/monthly-bill-types';

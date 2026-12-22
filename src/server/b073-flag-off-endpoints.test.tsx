@@ -45,6 +45,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
     if (name === "@/server/page-flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/page-flag-gate.ts"), mocks);
     if (name === "@/components/v3/tenant/intent-model") return { asIntentView };
     if (name === "@/server/line/shell-switch" && typeof mocks === "function") return { readLineSwitchForShell: async () => null };
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (typeof mocks === "function") return mocks(name);
     if (name in mocks) return mocks[name];
     if (name === "@/server/line/shell-switch") return { readLineSwitchForShell: async () => null };
@@ -557,7 +558,10 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/line/tenant-entry": { tenantLineEntryEnabled: read("line", true) },
-    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", false) },
+    "@/server/tenant-account": { tenantHomeLeases: async () => ({
+      leases: await read("leases", [lease])(),
+      accountAllowed: await read("account_gate", false)(),
+    }) },
     "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/queries": { tenantLeases: read("leases", [lease]), tenantLeaseMoney: read("lease_money", { lease: { rent: "1", deposit: "2", currency: "TWD", status: "active", place: "P 2F" }, dueMinor: 1, paidMinor: 0, currency: "TWD",
       rentLines: [{ amount: "1" }], depositLines: [], utilityLines: [], otherLines: [] }),
@@ -604,7 +608,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/i18n/line-tenant": { lineTenantCopy: () => ({ manage: "x" }) },
     "@/i18n/tenant-lease-history": { tenantLeaseHistoryCopy: () => ({ link: "x" }) },
     "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => ({ get: () => undefined }) },
-    "next/link": { __esModule: true, default: link },
+    "@/components/link": { __esModule: true, default: link },
     "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); }, notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
   };
   mocks["@/lib/tenant-lease"] = compile(libSource, (name: string) => {
@@ -1736,7 +1740,7 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
   const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
   assert.ok(entry && gate, "only the conditional entry and its gate are added");
   // MGT-168 R3-MO: its entry component gates itself (OFF test below); strip exactly its lines.
-  assert.equal(withoutB011R3moEntryEdits(withoutB071HostEdits("src/app/m/leases/[id]/page.tsx", current)).replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous,
+  assert.equal(withoutB011R3moEntryEdits(withoutB071HostEdits("src/app/m/leases/[id]/page.tsx", current)).replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous.replace('import Link from "next/link";', 'import Link from "@/components/link";'),
     "the flag-OFF lease summary preserves the entire pre-UI source apart from the gated addition");
   const entrySource = `import React from "react"; export async function render(session: unknown, tab: string, brandV3EnabledForOrg: () => Promise<boolean>, receiptsEnabled: () => Promise<boolean>, can: () => boolean) {
     const id = "lease"; const Link = (props: React.ComponentProps<"a">) => <a {...props} />;
@@ -2198,7 +2202,7 @@ test("B-071 S2 pages, entry and inherited layout branch: OFF reads no params, no
     // Host page: one lane decision, notFound, no params and no legacy reader.
     const calls: string[] = [];
     const host = compile(read("src/app/m/leases/[id]/renewal/page.tsx"), {
-      "next/link": { default: () => null }, "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); } },
+      "@/components/link": { default: () => null }, "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); } },
       "@/components/renewal-comparison": { RenewalComparison: () => assert.fail("legacy UI while OFF") }, "@/i18n/renewal": { renewalCopy: () => ({}) },
       "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
       "@/server/renewal-comparison": { renewalComparisonView: () => assert.fail("legacy read while OFF") },
@@ -2241,7 +2245,7 @@ test("B-071 S2 pages, entry and inherited layout branch: OFF reads no params, no
     // Lease page entry: no entry, no renewal read, no legacy reader.
     calls.length = 0;
     const entry = compile(read("src/components/v3/m/renewal/entry.tsx"), {
-      react: React, "next/link": { default: () => assert.fail("entry while OFF") },
+      react: React, "@/components/link": { default: () => assert.fail("entry while OFF") },
       "../../../renewal-comparison-entry": { RenewalComparisonEntry: () => assert.fail("legacy entry while OFF") },
       "../../../../server/b071-renewal-lane": b071Lane(mode, calls),
       "../../../../server/b071-renewal": { readRenewal: () => assert.fail("renewal read while OFF") },
@@ -3128,7 +3132,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
   const mod=compile(read("src/app/m/rent/utilities/page.tsx"),{
    "@/components/management-empty-state":{ManagementEmptyState:noop}, "@/server/consent-gate":{requireCurrentConsent:async()=>null},
-   "next/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
+   "@/components/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
    "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
    "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
    "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},

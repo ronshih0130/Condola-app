@@ -2,7 +2,7 @@ import { readLineSwitchForShell } from "@/server/line/shell-switch";
 import { tenantLineEntryEnabled } from "@/server/line/tenant-entry";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { headers } from "next/headers";
-import Link from "next/link";
+import Link from "@/components/link";
 import { redirect } from "next/navigation";
 import { makeT } from "@/i18n";
 import { tenantLeaseHistoryCopy } from "@/i18n/tenant-lease-history";

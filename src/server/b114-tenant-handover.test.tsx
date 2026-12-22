@@ -36,7 +36,7 @@ const LEASE = "11111111-1111-4111-8111-111111111111";
 const zh = brandV3TenantHandoverCopy("zh-TW");
 let controlsProps: Record<string, unknown> | null = null;
 const view = compile(source("src/components/v3/tenant/handover.tsx"), {
-  "next/link": link,
+  "@/components/link": link,
   "../../../i18n/lanes/brand-v3-tenant-handover": lane,
   "./handover-card": card,
   "./handover-client": { HandoverControls: (p: Record<string, unknown>) => { controlsProps = p; return <i data-stub="controls" />; } },
@@ -137,7 +137,7 @@ test("TEN-58-AC7/AC10 page: consent → session → flag; ON admits before anyth
 
 test("TEN-58-AC1/AC10 我的租約 「點交」: shown only when the handover gate admits; no phase in the link", async () => {
   const entry = (admitted: boolean) => compile(source("src/components/v3/tenant/handover-entry.tsx"), {
-    "next/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": lane, "./handover-card": card,
+    "@/components/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": lane, "./handover-card": card,
     "../../../server/handover": { assertTenantHandoverAdmitted: async () => { if (!admitted) throw new Error("errors.notFound"); } },
   }) as typeof import("../components/v3/tenant/handover-entry");
   const session = { locale: "zh-TW" } as Session;

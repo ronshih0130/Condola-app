@@ -18,7 +18,7 @@ import * as perms from "./perms";
 const requireHere = createRequire(import.meta.url);
 const session = { kind: "staff", orgId: "org", userId: "self", name: "Alex", locale: "zh-TW" };
 const base = {
-  "next/link": { __esModule: true, default: "a" }, "next/navigation": { useRouter: () => ({}) },
+  "@/components/link": { __esModule: true, default: "a" }, "next/navigation": { useRouter: () => ({}) },
   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
   "@/i18n": i18n, "@/i18n/lanes/brand-v3": brand, "@/i18n/lanes/brand-v3-owner-payment": ownerPayment,
   "@/server/owner-net-ledger-presentation": ledger, "@/server/perms": perms,
@@ -31,6 +31,7 @@ function compile(path: string, mocks: Record<string, unknown>, baseline = false)
   } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", js)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     throw new Error(`Unexpected dependency ${name}`);
