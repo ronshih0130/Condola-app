@@ -2,6 +2,7 @@ import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-cus
 import type { Client } from 'pg';
 import { consentCoversCurrent } from './consent';
 import { tx } from './db';
+import { brandV3EnabledForOrg } from './brand-v3';
 import { logServerError } from './errors';
 import { isUuid } from './repair-rules';
 import { tenantSignedPdfGloballyEnabled } from './tenant-signed-pdf-rules';
@@ -94,4 +95,41 @@ export async function tenantEndedLeaseSignedPdf(s:Session,leaseId:string,pdfId:s
  return tx(s.userId,async c=>withEffectiveAuthority(c, s, null, async () => {
   const q=await c.query<TenantEndedSignedPdf>(`SELECT pdf.id::text,pdf.content,octet_length(pdf.content) AS size_bytes,'signed-lease-'||pdf.id::text||'.pdf' AS file_name FROM public.lease_signed_pdfs pdf JOIN public.leases l ON l.org_id=pdf.org_id AND l.id=pdf.lease_id JOIN public.organizations o ON o.id=l.org_id WHERE ${context} AND ${eligibleLease} AND l.id=$6::uuid AND pdf.id=$7::uuid AND app.tenant_signed_pdf_readable(pdf.org_id,pdf.lease_id) AND app.is_lease_tenant(pdf.lease_id)`,[...args(s),leaseId,pdfId]);return q.rows[0]??null;
  }),{orgId:s.orgId,environment:s.environment},{readOnly:true});
+}
+
+/** MGT-190-AC5. The live picker omits cancellations. No audit data crosses this boundary. */
+export async function tenantCancellation(s: Session, client?: Client) {
+  s = await guardEffectiveSession(s, null);
+  if (!valid(s)) return null;
+  const read = (c: Client) => withEffectiveAuthority(c, s, null, async () => {
+    const row = await c.query<{ leaseId: string; company: string }>(
+      `SELECT l.id AS "leaseId",o.name AS company FROM public.leases l JOIN public.organizations o ON o.id=l.org_id
+       WHERE ${context} AND l.status='cancelled' AND app.is_lease_tenant(l.id)
+         AND EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+           WHERE lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role IN ('primary','co_tenant')
+             AND c.user_id=$2 AND c.is_tenant AND c.archived_at IS NULL)
+       ORDER BY l.updated_at DESC,l.id DESC LIMIT 1`, args(s));
+    return row.rows[0] ?? null;
+  });
+  return client ? read(client) : tx(s.userId, read, { orgId: s.orgId, environment: s.environment }, { readOnly: true });
+}
+
+/** MGT-190-AC5. Read-only history outside the live picker, under the same
+ * participant and message RLS as the current thread. */
+export async function tenantCancelledThreads(s: Session) {
+  s = await guardEffectiveSession(s, "messages.send");
+  if (!valid(s) || !await brandV3EnabledForOrg(s.orgId)) return [];
+  return tx(s.userId, c => withEffectiveAuthority(c, s, "messages.send", async () => {
+    const result = await c.query<{ id: string; company: string; start: string;
+      messages: { id: string; body: string | null; mine: boolean }[] }>(
+      `SELECT t.id, o.name AS company, l.start_date::text AS start,
+              jsonb_agg(jsonb_build_object('id',m.id,'body',m.body,'mine',m.sender_user_id=$2)
+                        ORDER BY m.created_at,m.id) AS messages
+       FROM public.leases l JOIN public.organizations o ON o.id=l.org_id
+       JOIN public.message_threads t ON t.org_id=l.org_id AND t.lease_id=l.id AND t.kind='lease'
+       JOIN public.messages m ON m.org_id=t.org_id AND m.thread_id=t.id AND m.deleted_at IS NULL
+       WHERE ${context} AND l.status='cancelled' AND app.is_lease_tenant(l.id) AND app.in_thread(t.id)
+       GROUP BY t.id,o.name,l.start_date ORDER BY l.start_date DESC,t.id`, args(s));
+    return result.rows;
+  }), { orgId: s.orgId, environment: s.environment }, { readOnly: true });
 }

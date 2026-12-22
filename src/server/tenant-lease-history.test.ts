@@ -51,6 +51,7 @@ function harness(options: { rows?: Lease[]; contexts?: boolean[]; fail?: 'guard'
       if (options.fail === 'tx') throw new Error('tx'); return fn(client);
     } },
     './errors': { logServerError: (event: string, error: unknown) => { assert.equal(event, 'tenant_latest_closed_lease_for_handover'); errors.push(error); } },
+    './brand-v3': {}, // MGT-190 messages only; this reader never uses it.
     './repair-rules': { isUuid }, './tenant-signed-pdf-rules': { tenantSignedPdfGloballyEnabled: () => false },
   };
   const code = ts.transpileModule(readFileSync('src/server/tenant-lease-history.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;

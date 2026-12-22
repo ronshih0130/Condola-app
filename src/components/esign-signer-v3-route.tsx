@@ -8,9 +8,9 @@ import { SignerV3, SigningTaskV3 } from "./esign-signer-v3";
 import { signerCopy3 } from "../i18n/lanes/brand-v3-signer";
 
 /** TEN-60-AC14: notice above the normal lease, never a replacement signer page. */
-export function SignerVoidedNotice3({ view }: { view: SignerView3 }) {
+export function SignerVoidedNotice3({ view }: { view: Pick<SignerView3, "company" | "cancelled"> }) {
   return <section className="card pad" data-testid="signer-voided-v3">
-    <p>{signerCopy3.voided(view.company)}</p><p>{signerCopy3.voidedNext(view.company)}</p>
+    <p>{signerCopy3.voided(view.company)}</p>{!view.cancelled && <p>{signerCopy3.voidedNext(view.company)}</p>}
   </section>;
 }
 

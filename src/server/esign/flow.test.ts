@@ -204,7 +204,7 @@ test("direct review submission requires complete, signer/version/digest-bound de
         assert.ok((lockPhase === 1 && ancestryPhase === 6) || (lockPhase === 4 && ancestryPhase === 7), "session rechecked after ancestry and physical locks");
         ancestryPhase++; return { rows: [{}], rowCount: 1 };
       }
-      if (sql.startsWith("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE")) {
+      if (sql.startsWith("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 AND (NOT $3::boolean OR status<>'cancelled') FOR UPDATE")) {
         assert.equal(lockPhase, 1);
         assert.ok(ancestryPhase === 0 || ancestryPhase === 7, "physical lease lock follows active ancestry and session check");
         assert.deepEqual(params, [id, signer.orgId]);
@@ -341,7 +341,7 @@ test("1124b #326 pending objection takes archive ancestry before signing locks; 
     await lock.lockSigningConsentCase(c, actor, id, id, true, "if-unbound");
     const probe = statements.findIndex(s => s.startsWith("SELECT 1 FROM esign_signers s JOIN esign_versions v"));
     const ancestry = statements.findIndex(s => s.includes("pg_advisory_xact_lock_shared"));
-    const lease = statements.findIndex(s => s.includes("FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE"));
+    const lease = statements.findIndex(s => s.includes("FROM leases WHERE id=$1 AND org_id=$2 AND (NOT $3::boolean OR status<>'cancelled') FOR UPDATE"));
     assert.ok(probe >= 0 && lease > probe);
     if (alreadyBound) assert.equal(ancestry, -1);
     else assert.ok(ancestry > probe && lease > ancestry, "archive ancestry precedes first lease/case lock");

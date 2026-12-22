@@ -65,7 +65,7 @@ export async function sendSigning3(
                   WHERE po.property_id=l.property_id AND po.org_id=l.org_id AND c.archived_at IS NULL
                     AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
                     AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)) AS owners
-           FROM leases l WHERE l.id=$1 AND l.org_id=$2`, [input.leaseId, session.orgId]);
+           FROM leases l WHERE l.id=$1 AND l.org_id=$2 AND l.status<>'cancelled'`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
       if (facts.open) throw new EsignDenied("Online signing already open");
@@ -112,7 +112,7 @@ export async function sendSigning3(
     try {
       await invite(session, party.role === "tenant"
         ? { kind: "tenant", contactId: party.contact_id, pageId: input.leaseId, leaseId: input.leaseId, signing: true }
-        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true }, requestOrigin);
+        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true, signingLeaseId: input.leaseId }, requestOrigin);
     } catch (error) {
       // MGT-160-AC9 (pending elsewhere), timeouts and other refusals stop the send before phase 2.
       if (error instanceof FlowError) throw new EsignDenied("Invitation unavailable: " + error.key);

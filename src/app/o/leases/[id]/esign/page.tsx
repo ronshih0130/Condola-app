@@ -21,6 +21,7 @@ export default async function OwnerEsignPage({ params }: { params: Promise<{ id:
     const signing = await signerLeaseUI3(session, id);
     if (signing && !paper) return <SignerRoute3 view={signing} party="o" />;
     const voided = await signerVoidedUI3(session, id);
+    if (voided?.cancelled) return <SignerVoidedNotice3 view={voided} />;
     const files = await ownerLeaseFilesUI3(session, { leaseId: id });
     const lease = files && (files.v3 || paper || files.completed) ? <OwnerSignedFile3 lease={files} paper={paper} />
       : paper ? <section><h1>租約與合約</h1>{paper}</section>

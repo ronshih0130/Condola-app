@@ -103,7 +103,7 @@ async function lockCase(c: Connection, actor: SigningActor, caseId: string, vers
     : requireActiveAncestry;
   const target = needsActive ? await admitLeaseArchiveAncestry(c,actor.orgId,leaseId) : null;
   if (target) await assertCurrentArchiveCaller(c,actor);
-  const lease = await c.query<{property_id:string;unit_id:string;target_room_id:string|null}>("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE", [leaseId,actor.orgId]);
+  const lease = await c.query<{property_id:string;unit_id:string;target_room_id:string|null}>("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 AND (NOT $3::boolean OR status<>'cancelled') FOR UPDATE", [leaseId,actor.orgId,needsActive]);
   if (lease.rowCount !== 1) throw new Error("Signing context unavailable");
   if (target && JSON.stringify(lease.rows[0]) !== JSON.stringify(target)) throw new Error("Signing context unavailable");
   const found = await c.query("SELECT id FROM esign_cases WHERE id=$1 AND org_id=$2 AND lease_id=$3 FOR UPDATE", [caseId,actor.orgId,leaseId]);
@@ -134,7 +134,7 @@ export async function lockSigningLeaseForCreate(c: Connection, actor: SigningAct
   await authorized(c,actor);
   const target=await admitLeaseArchiveAncestry(c,actor.orgId,leaseId);
   await assertCurrentArchiveCaller(c,actor);
-  const lease = await c.query<{property_id:string;unit_id:string;target_room_id:string|null}>("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE",[leaseId,actor.orgId]);
+  const lease = await c.query<{property_id:string;unit_id:string;target_room_id:string|null}>("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 AND status<>'cancelled' FOR UPDATE",[leaseId,actor.orgId]);
   if (lease.rowCount !== 1) throw new Error("Signing context unavailable");
   if (JSON.stringify(lease.rows[0]) !== JSON.stringify(target)) throw new Error("Signing context unavailable");
   await assertCurrentArchiveCaller(c,actor);
