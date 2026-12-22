@@ -19,6 +19,7 @@ import {
   missingRequired,
   previewBadColumns,
   rowHasError,
+  savedAnswer,
   tableToRows,
   templateHeaders,
   validateImportRows,
@@ -34,7 +35,7 @@ import type { ImportRegion } from "@/server/import-region";
 
 const PREVIEW_ROWS = 5;
 
-const NO_ANSWERS: SameOwners = { file: [], saved: [] };
+const NO_ANSWERS: SameOwners = { file: [], saved: [], other: [] };
 
 const EMPTY: ImportResult = {
   dryRun: true,
@@ -102,7 +103,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const importableCount = importable.length;
   const preview = viewed.slice(0, PREVIEW_ROWS);
   const stepperAt = step >= 2 ? 3 : step + 1;
-  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0;
+  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
 
   useEffect(() => {
     if (step !== 2) return;
@@ -434,13 +435,9 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
           {ownerQuestions.map((question) => (
             <div className="alert" key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
               <p>
-                {question.kind === "file"
-                  ? t("im_owner_q_file", { name: question.name })
-                  : question.props
-                    ? t("im_owner_q_saved", { name: question.name, props: question.props })
-                    : t("im_owner_q_saved_none", { name: question.name })}
+                {t(question.key, { name: question.name, props: question.props, email: question.email })}
               </p>
-              <p className="small">{t("im_owner_q_no")}</p>
+              <p className="small">{t(question.email ? "im_owner_q_email_note" : "im_owner_q_no")}</p>
               <button
                 className="btn sm"
                 type="button"
@@ -450,6 +447,17 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
               >
                 {t("im_owner_q_yes")}
               </button>
+              {question.email ? (
+                <button
+                  className="btn sm"
+                  type="button"
+                  data-testid="import-owner-other"
+                  disabled={busy || previewing}
+                  onClick={() => setSameOwners((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                >
+                  {t("im_owner_q_other")}
+                </button>
+              ) : null}
             </div>
           ))}
           {previewDone && importableCount === 0 ? (
@@ -580,15 +588,18 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   );
 }
 
-/** One question per name in the file, and one per owner already in Condola. */
+/** One question per name in the file, and one per owner already in Condola and Email in the file. */
 export function ownerQuestionsOf(rows: ParsedImportRow[]) {
-  const questions = new Map<string, { kind: keyof SameOwners; value: string; name: string; props: string }>();
+  const questions = new Map<string, { kind: "file" | "saved"; value: string; key: string; name: string; props: string; email: string }>();
   for (const issue of rows.flatMap((row) => row.issues)) {
     const name = String(issue.vars?.name ?? "");
-    if (issue.key === "im_e_owner_ask") questions.set(`file:${name}`, { kind: "file", value: name, name, props: "" });
+    if (issue.key === "im_e_owner_ask") questions.set(`file:${name}`, { kind: "file", value: name, key: "im_owner_q_file", name, props: "", email: "" });
     if (issue.key === "im_e_owner_saved") {
-      const id = String(issue.vars?.id ?? "");
-      questions.set(`saved:${id}`, { kind: "saved", value: id, name, props: String(issue.vars?.props ?? "") });
+      const props = String(issue.vars?.props ?? "");
+      const email = String(issue.vars?.email ?? "");
+      const value = savedAnswer(String(issue.vars?.id ?? ""), email);
+      const key = `im_owner_q_saved${email ? "_email" : ""}${props ? "" : "_none"}`;
+      questions.set(`saved:${value}`, { kind: "saved", value, key, name, props, email });
     }
   }
   return [...questions.values()];

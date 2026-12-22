@@ -135,7 +135,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
   try {
     const blocked = await commitImportBatch(admin, {
       fileName: badFile,
-      rows: [row({ propertyName: name, address, ownerName: "測試屋主", ownerEmail, tenantEmail, tenantPhone: phone, deposit: "30000" })],
+      rows: [row({ propertyName: name, address, ownerName: `測試屋主${stamp}`, ownerEmail, tenantEmail, tenantPhone: phone, deposit: "30000" })],
     });
     assert.equal(blocked.created.leases, 0);
     assert.ok(blocked.errors.some((issue) => issue.key === "im_e_dep"));
@@ -148,7 +148,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
         row({
           propertyName: name,
           address,
-          ownerName: "測試屋主",
+          ownerName: `測試屋主${stamp}`,
           ownerEmail,
           tenantEmail,
           tenantPhone: phone,
@@ -250,7 +250,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
         row({
           propertyName: name,
           address,
-          ownerName: "測試屋主",
+          ownerName: `測試屋主${stamp}`,
           ownerEmail,
           tenantEmail,
           tenantPhone: phone,
@@ -277,7 +277,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
         row({
           propertyName: name,
           address,
-          ownerName: "測試屋主",
+          ownerName: `測試屋主${stamp}`,
           ownerEmail,
           tenantEmail,
           tenantPhone: phone,

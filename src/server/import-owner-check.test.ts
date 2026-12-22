@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ownerQuestionsOf } from "../components/import-wizard";
 import { readImportBody } from "./import-batch";
-import { addOwner, emptyIndex, planRows, rowHasError, validateImportRows, type ImportRequestRow, type ParsedImportRow, type RowPlan } from "./owner-import";
+import { addOwner, emptyIndex, planRows, rowHasError, savedAnswer, validateImportRows, type ImportRequestRow, type ParsedImportRow, type RowPlan } from "./owner-import";
 
 // A property belongs to one owner, or to co-owners who share all of it, and the import never merges two owners by itself.
 const TODAY = "2026-12-22";
@@ -58,7 +59,7 @@ test("one name on two properties without an Email is asked, and the answer lets 
   const input = [row(2, {}), row(3, second)];
   assert.deepEqual(validateImportRows(input, TODAY).map(errors), [["im_e_owner_ask"], ["im_e_owner_ask"]]);
   assert.equal(validateImportRows(input, TODAY)[0].issues[0].vars?.name, "王大明");
-  const answered = validateImportRows(input, TODAY, null, { file: ["王大明"], saved: [] });
+  const answered = validateImportRows(input, TODAY, null, { file: ["王大明"], saved: [], other: [] });
   assert.equal(answered.some(rowHasError), false);
   const plans = planRows(answered, emptyIndex());
   assert.equal(plans.filter((plan) => plan.createOwner).length, 1);
@@ -68,7 +69,7 @@ test("one name on two properties without an Email is asked, and the answer lets 
 test("a name with an Email on one property and none on another is asked, and yes means one person", () => {
   const input = [row(2, second), row(3, { ownerEmail: "wang@example.com" })];
   assert.deepEqual(validateImportRows(input, TODAY).map(errors), [["im_e_owner_ask"], ["im_e_owner_ask"]]);
-  const plans = planRows(validateImportRows(input, TODAY, null, { file: ["王大明"], saved: [] }), emptyIndex());
+  const plans = planRows(validateImportRows(input, TODAY, null, { file: ["王大明"], saved: [], other: [] }), emptyIndex());
   assert.equal(plans.filter((plan) => plan.createOwner).length, 1);
   assert.equal(plans[0].ownerId, plans[1].ownerId);
 });
@@ -78,7 +79,7 @@ test("two owners with one name and their own Emails: the row without an Email ca
     row(2, { ownerEmail: "one@example.com" }), row(3, { ...second, ownerEmail: "two@example.com" }),
     row(4, { propertyName: "海景大樓", address: "基隆市海景路3號" }),
   ];
-  const rows = validateImportRows(input, TODAY, null, { file: ["王大明"], saved: [] });
+  const rows = validateImportRows(input, TODAY, null, { file: ["王大明"], saved: [], other: [] });
   assert.deepEqual(rows.map(errors), [[], [], ["im_e_owner_which"]]);
 });
 
@@ -111,16 +112,16 @@ test("a saved owner with the same name is asked about, and only an answer for th
   const input = [row(2, second)];
   const [asked] = planRows(validateImportRows(input, TODAY), saved(owners));
   assert.deepEqual([errors(asked), asked.blocked, asked.issues[0].vars?.id], [["im_e_owner_saved"], true, "own-1"]);
-  const wrong = { file: ["王大明"], saved: ["own-9"] };
+  const wrong = { file: ["王大明"], saved: ["own-9"], other: [] };
   assert.deepEqual(errors(planRows(validateImportRows(input, TODAY, null, wrong), saved(owners), wrong)[0]), ["im_e_owner_saved"]);
-  const yes = { file: [], saved: ["own-1"] };
+  const yes = { file: [], saved: ["own-1"], other: [] };
   const [plan] = planRows(validateImportRows(input, TODAY, null, yes), saved(owners), yes);
   assert.deepEqual([errors(plan), plan.ownerId, plan.createOwner], [[], "own-1", false]);
 });
 
 test("two saved owners with one name need an Email", () => {
   const index = saved([{ id: "own-1", name: "王大明", email: null }, { id: "own-2", name: "王大明", email: "two@example.com" }]);
-  const yes = { file: [], saved: ["own-1"] };
+  const yes = { file: [], saved: ["own-1"], other: [] };
   assert.deepEqual(errors(planRows(validateImportRows([row(2, second)], TODAY, null, yes), index, yes)[0]), ["im_e_owner_which"]);
   const [plan] = planRows(validateImportRows([row(2, { ...second, ownerEmail: "two@example.com" })], TODAY), index);
   assert.deepEqual([errors(plan), plan.ownerId], [[], "own-2"]);
@@ -141,9 +142,78 @@ test("the request carries the answers, and a malformed one is refused", async ()
   const read = (sameOwners: unknown) => readImportBody(new Request("http://localhost/api/import", {
     method: "POST", body: JSON.stringify({ mode: "commit", fileName: "a.csv", rows: [], sameOwners }),
   }));
-  assert.deepEqual((await read({ file: ["王大明"], saved: ["own-1"] })).sameOwners, { file: ["王大明"], saved: ["own-1"] });
+  assert.deepEqual((await read({ file: ["王大明"], saved: ["own-1"], other: [] })).sameOwners, { file: ["王大明"], saved: ["own-1"], other: [] });
   assert.equal("sameOwners" in await read(undefined), false);
-  for (const bad of [[], "x", { file: "王大明", saved: [] }, { file: [1], saved: [] }, { file: [] }, { file: ["x".repeat(501)], saved: [] }]) {
+  for (const bad of [[], "x", { file: ["王大明"], saved: [] }, { file: "王大明", saved: [], other: [] }, { file: [1], saved: [], other: [] }, { file: [] }, { file: ["x".repeat(1001)], saved: [], other: [] }]) {
     await assert.rejects(() => read(bad), (error: { key?: string }) => error.key === "im_body");
   }
+});
+
+test("a yes for one name says nothing about another", () => {
+  const input = [row(2, {}), row(3, second), row(4, { propertyName: "海景大樓", address: "基隆市海景路3號", ownerName: "陳先生" }),
+    row(5, { propertyName: "湖景大樓", address: "台北市內湖區湖景路4號", ownerName: "陳先生" })];
+  const rows = validateImportRows(input, TODAY, null, { file: ["王大明"], saved: [], other: [] });
+  assert.deepEqual(rows.map(errors), [[], [], ["im_e_owner_ask"], ["im_e_owner_ask"]]);
+});
+
+test("the same letters in another case are the same name", () => {
+  assert.deepEqual(validateImportRows([row(2, { ownerName: "Ann Lee" }), row(3, { ownerName: "ANN LEE" })], TODAY).map(errors), [[], []]);
+});
+
+test("a saved property with the same owner name and another Email says it is the Email", () => {
+  const index = saved([{ id: "own-1", name: "王大明", email: "old@example.com", propertyId: "prop-1" }]);
+  const [plan] = planRows(validateImportRows([row(2, { ownerEmail: "new@example.com" })], TODAY), index);
+  assert.deepEqual([errors(plan), plan.issues[0].vars?.name], [["im_e_owner_current_email"], "王大明"]);
+});
+
+test("a saved owner without an Email is asked about when the file gives one, and either answer settles it", () => {
+  const owners = [{ id: "own-1", name: "王大明", email: null, propertyId: "prop-1" }];
+  const input = [row(2, {}), row(3, { ...second, ownerEmail: "w@example.com" })];
+  const yesFile = { file: ["王大明"], saved: [] as string[], other: [] as string[] };
+  const plan = (answers: typeof yesFile) => planRows(validateImportRows(input, TODAY, null, answers), saved(owners), answers);
+  const asked = plan(yesFile);
+  assert.deepEqual(asked.map(errors), [[], ["im_e_owner_saved"]]);
+  assert.deepEqual([asked[1].issues[0].vars?.id, asked[1].issues[0].vars?.email], ["own-1", "w@example.com"]);
+  assert.deepEqual(plan({ ...yesFile, saved: ["own-1"] }).map(errors)[1], ["im_e_owner_saved"], "an answer about the name alone does not cover the Email");
+  const answer = savedAnswer("own-1", "w@example.com");
+  assert.deepEqual(plan({ ...yesFile, saved: [answer] }).map((item) => [item.ownerId, item.createOwner]), [["own-1", false], ["own-1", false]]);
+  const [other] = planRows(validateImportRows([input[1]], TODAY), saved(owners), { ...yesFile, other: [answer] });
+  assert.deepEqual([errors(other), other.createOwner], [[], true]);
+});
+
+test("a second Email under one saved name is asked on its own", () => {
+  const owners = [{ id: "own-1", name: "王大明", email: null }];
+  const input = [row(2, { ...second, ownerEmail: "a@example.com" }),
+    row(3, { propertyName: "海景大樓", address: "基隆市海景路3號", ownerEmail: "b@example.com" })];
+  const yes = { file: [], saved: [savedAnswer("own-1", "a@example.com")], other: [] };
+  const plans = planRows(validateImportRows(input, TODAY, null, yes), saved(owners), yes);
+  assert.deepEqual(plans.map(errors), [[], ["im_e_owner_saved"]]);
+});
+
+test("an Email typed as a name does not join two owners", () => {
+  const plans = planRows(validateImportRows([
+    row(2, { ownerName: "wang@example.com" }), row(3, { ...second, ownerName: "李小美", ownerEmail: "wang@example.com" }),
+  ], TODAY), emptyIndex());
+  assert.deepEqual(plans.map(errors), [[], []]);
+  assert.notEqual(plans[0].ownerId, plans[1].ownerId);
+});
+
+test("two property names at one address and unit still have one owner", () => {
+  const rows = validateImportRows([
+    row(2, { rentalMode: "分租", unitLabel: "3F", roomLabel: "A" }),
+    row(3, { propertyName: "乙", rentalMode: "分租", unitLabel: "3F", roomLabel: "B", ownerName: "李小美" }),
+  ], TODAY);
+  assert.deepEqual(rows.map((item) => errors(item).filter((key) => key.startsWith("im_e_owner"))), [["im_e_owner_property"], ["im_e_owner_property"]]);
+});
+
+test("the page asks once for each name and each saved owner, with the answer the server checks", () => {
+  const file = validateImportRows([row(2, {}), row(3, second)], TODAY);
+  assert.deepEqual(ownerQuestionsOf(file).map((item) => [item.kind, item.value, item.key]), [["file", "王大明", "im_owner_q_file"]]);
+  const ask = (ownerEmail: string, propertyId?: string) => {
+    const [plan] = planRows(validateImportRows([row(2, { ...second, ownerEmail })], TODAY), saved([{ id: "own-1", name: "王大明", email: null, propertyId }]));
+    const [question] = ownerQuestionsOf([{ ...plan.row, issues: plan.issues }, { ...plan.row, issues: plan.issues }]);
+    return [question.kind, question.value, question.key];
+  };
+  assert.deepEqual(ask(""), ["saved", "own-1", "im_owner_q_saved_none"]);
+  assert.deepEqual(ask("w@example.com", "prop-1"), ["saved", savedAnswer("own-1", "w@example.com"), "im_owner_q_saved_email"]);
 });

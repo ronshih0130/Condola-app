@@ -3,7 +3,7 @@ import test from "node:test";
 import { query, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { commitImportBatch, previewImport } from "./import-batch";
-import type { ImportRequestRow } from "./owner-import";
+import type { ImportRequestRow, SameOwners } from "./owner-import";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
 
@@ -29,7 +29,7 @@ function row(line: number, property: string, overrides: Partial<ImportRequestRow
     opening: "", depositReason: "", rateReason: "", notes: "", ...overrides,
   };
 }
-function commit(name: string, rows: ImportRequestRow[], sameOwners?: { file: string[]; saved: string[] }) {
+function commit(name: string, rows: ImportRequestRow[], sameOwners?: SameOwners) {
   const fileName = `${name}-${stamp}.csv`;
   made.push(fileName);
   return commitImportBatch(admin, { fileName, rows, ...(sameOwners ? { sameOwners } : {}) });
@@ -82,8 +82,27 @@ test("a saved owner with the same name and no Email is used only after the perso
   assert.deepEqual([question.key, question.vars?.id, question.vars?.props], ["im_e_owner_saved", first.id, `詢問甲${stamp}`]);
   assert.deepEqual(keys((await commit("ask2", rows)).errors), ["im_e_owner_saved"]);
   assert.deepEqual(await owners("詢問乙"), []);
-  const sameOwners = { file: [], saved: [first.id] };
+  const sameOwners = { file: [], saved: [first.id], other: [] };
   assert.deepEqual(await previewImport(admin, { fileName: "q.csv", rows, sameOwners }), []);
   assert.deepEqual(keys((await commit("ask3", rows, sameOwners)).errors), []);
   assert.deepEqual((await owners("詢問乙")).map((owner) => owner.id), [first.id]);
+});
+
+test("a saved owner without an Email is not split in two when the file has one", async () => {
+  const name = `趙屋主${stamp}`;
+  await commit("mail1", [row(2, "補信箱甲", { ownerName: name })]);
+  const [first] = await owners("補信箱甲");
+  const email = `zhao.${stamp}@example.com`;
+  const rows = [row(2, "補信箱乙", { ownerName: name, ownerEmail: email })];
+  assert.deepEqual(keys((await commit("mail2", rows)).errors), ["im_e_owner_saved"]);
+  assert.deepEqual(keys((await commit("mail3", rows, { file: [], saved: [`${first.id} ${email}`], other: [] })).errors), []);
+  assert.deepEqual((await owners("補信箱乙")).map((owner) => owner.id), [first.id]);
+});
+
+test("an Email typed as one owner's name never joins that owner to another", async () => {
+  const mail = `typed.${stamp}@example.com`;
+  assert.deepEqual(keys((await commit("typed", [
+    row(2, "錯欄甲", { ownerName: mail }), row(3, "錯欄乙", { ownerName: `李小美${stamp}`, ownerEmail: mail }),
+  ])).errors), []);
+  assert.deepEqual((await owners("錯欄乙")).map((owner) => owner.name), [`李小美${stamp}`]);
 });

@@ -154,6 +154,29 @@ test("Big5 import maps columns, skips invalid rows, and is idempotent", async ({
   await expect(page.getByTestId("import-run")).toHaveText("匯入");
   await expect(page.getByTestId("import-run")).toBeDisabled();
 
+  // One owner name on two properties, without an Email: the import waits for an answer.
+  await page.getByTestId("import-restart").click();
+  await page.getByTestId("import-file").setInputFiles({
+    name: "同名屋主.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from([
+      "物件名稱,地址,屋主姓名,出租型態,戶別／樓層,月租",
+      "同名甲公寓,台北市大安區同名路1號,同名屋主,整層,1F,9500",
+      "同名乙公寓,台北市大安區同名路2號,同名屋主,整層,1F,9500",
+      "同名丙公寓,台北市大安區同名路3號,另一位屋主,整層,1F,9500",
+    ].join("\n"), "utf8"),
+  });
+  await expect(page.getByTestId("import-owner-question")).toHaveCount(1);
+  await expect(page.getByTestId("import-owner-question")).toContainText("是同一個人嗎？");
+  await expect(page.getByTestId("import-ok-count")).toHaveText("1");
+  await expect(page.getByTestId("import-run")).toBeDisabled();
+  await page.getByTestId("import-owner-same").click();
+  await expect(page.getByTestId("import-owner-question")).toHaveCount(0);
+  await expect(page.getByTestId("import-run")).toHaveText("匯入 3 筆");
+  await page.getByTestId("import-run").click();
+  await expect(page.getByTestId("import-result")).toBeVisible();
+  await expect(page.getByTestId("import-count-properties")).toHaveText("3");
+
   await signIn(page, ACCOUNTS.accountant);
   await page.goto("/api/demo/locale?set=zh-TW&next=/m/properties");
   await expect(page.getByTestId("import-link")).toHaveCount(0);

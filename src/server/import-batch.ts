@@ -95,11 +95,11 @@ export async function readImportBody(request: Request): Promise<{ mode: "dry" | 
 }
 
 function readSameOwners(value: unknown): SameOwners {
-  const { file, saved } = (value ?? {}) as Record<string, unknown>;
+  const { file, saved, other } = (value ?? {}) as Record<string, unknown>;
   const texts = (list: unknown): list is string[] => Array.isArray(list) && list.length <= IMPORT_MAX_ROWS
-    && list.every((item) => typeof item === "string" && item.length <= IMPORT_FIELD_MAX);
-  if (!texts(file) || !texts(saved)) throw new FlowError("im_body");
-  return { file, saved };
+    && list.every((item) => typeof item === "string" && item.length <= IMPORT_FIELD_MAX * 2);
+  if (!texts(file) || !texts(saved) || !texts(other)) throw new FlowError("im_body");
+  return { file, saved, other };
 }
 
 /** Validated JSON only. File bytes stay in the browser. */
