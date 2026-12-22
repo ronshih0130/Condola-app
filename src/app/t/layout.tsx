@@ -60,7 +60,7 @@ export default async function TenantLayout({ children }: { children: React.React
               </div>
             ) : null}
             <p><Link href="/t/history" data-testid="tenant-history-link">{tenantLeaseHistoryCopy(session.locale).link}</Link></p>
-            {lineEnabled ? <p><Link href={`/t/liff?org=${encodeURIComponent(session.orgId)}&mode=manage`}>{lineTenantCopy(session.locale).manage}</Link></p> : null}
+            {lineEnabled ? <p><a href={`/t/liff?org=${encodeURIComponent(session.orgId)}&mode=manage`}>{lineTenantCopy(session.locale).manage}</a></p> : null}
             {children}
           </div>
           {task ? null : (
