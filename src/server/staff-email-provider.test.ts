@@ -30,7 +30,7 @@ test('fresh bearer is bound to the actual /user before exactly one email-only PU
   assert.equal(h.calls[1].headers.authorization, 'Bearer synthetic-bearer');
   assert.equal(h.calls[2].headers.authorization, 'Bearer synthetic-bearer');
   assert.deepEqual(JSON.parse(h.calls[2].body!), { email: state.target });
-  assert.ok(h.calls.every((c) => c.redirect === 'error' && c.headers.apikey === 'synthetic-public-key'));
+  assert.ok(h.calls.every((c) => c.redirect === 'manual' && c.headers.apikey === 'synthetic-public-key'));
 });
 
 test('wrong grant, owned identity, target identity or unsupported account never writes', async () => {
