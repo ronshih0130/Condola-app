@@ -122,7 +122,7 @@ test("MGT-185a AC5 import, hand and renewal repros", async () => {
   await bothOn();
   const name = "Import " + randomUUID();
   const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
-    address: "台北市大安區測試路" + name, ownerName: "合成屋主", ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
+    address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
     rent: "10000", tenantName: "合成租客", tenantPhone: phone(), startDate: "2025-05-01", endDate: "2032-12-31",
     deposit: "20000", dueDay: "5", opening: "5000" }] });
   assert.deepEqual(result.errors, []);
@@ -524,7 +524,7 @@ test("MGT-185a D late paper and final e-signature protect the next lease before 
 test("MGT-185a D importing the earlier lease in a later file holds the existing lease", async () => {
   await bothOn();
   const name = "Import " + randomUUID(), tenantPhone = phone();
-  const row = { line: 2, propertyName: name, address: "台北市大安區測試路" + name, ownerName: "合成屋主",
+  const row = { line: 2, propertyName: name, address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name,
     ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000", tenantName: name, tenantPhone, deposit: "20000", dueDay: "5" };
   const load = async (year: number) => {
     const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [
@@ -853,7 +853,7 @@ async function lateRecord(kind: "paper" | "signature" | "import"): Promise<{ b: 
   const name = "Import " + randomUUID();
   const load = async (year: number, tenantName: string) => {
     const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
-      address: "台北市大安區測試路" + name, ownerName: "合成屋主", ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000",
+      address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000",
       tenantName, tenantPhone: phone(), startDate: year + "-01-01", endDate: year + "-12-31", deposit: "20000", dueDay: "5" }] });
     assert.deepEqual(result.errors, []);
   };
