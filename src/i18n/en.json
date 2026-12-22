@@ -64,7 +64,7 @@
  "im_e_owner_current_email": "The owner of this property, {name}, has a different Email in Condola. Enter the same Email, or leave it blank for now.",
  "im_e_owner_email": "One email has two owner names. For one person, use one name. For different people, give each their own email or leave it blank.",
  "im_e_owner_email_saved": "Owner \"{name}\" already uses this email. For the same person, use that name. For someone else, use another email or leave it blank.",
- "im_e_owner_property": "One property lists different owners. Put units with different owners in separate properties.",
+ "im_e_owner_property": "This property has different owners. Please put each owner's units in a separate property.",
  "im_e_owner_saved": "First confirm above whether \"{name}\" is the owner already in Condola.",
  "im_e_owner_which": "More than one owner is named \"{name}\". Add an email to tell them apart.",
  "im_e_owner_which_none": "More than one owner is named \"{name}\", so we can't tell which one this is. Remove this row from the file, import the rest, then add the property by hand and choose the owner.",
