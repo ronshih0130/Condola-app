@@ -19,6 +19,7 @@ import { CHALLENGE_COOKIE, peekChallenge } from "@/server/auth";
 import { appFooterText, footerHasProductLine } from "@/line-copy";
 import { demoModeEnabled, lineLoginEnabled, showDemoLineCopy } from "@/server/demo";
 import { roleHomeForSession } from "@/server/role-home-v3";
+import { sameAppPath } from "@/server/public-origin";
 import { readSession, requestPrefs } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -100,7 +101,7 @@ export default async function LoginPage({
         {params.step === "backup" && backup?.clearCookie ? (
           <>
             <BackupCodes codes={backup.codes} note={t("i_backup_once")} />
-            <a className="btn pri" href="/auth/continue">
+            <a className="btn pri" href={sameAppPath(next) || "/auth/continue"}>
               {t("i_continue")}
             </a>
           </>

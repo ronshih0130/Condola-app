@@ -366,7 +366,9 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
             // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): one read-only context probe (app.b041_account_grants) precedes the
             // session INSERT; with no grant it writes no context and opens no transaction.
             assert.equal(statements.filter(q => q.includes("app.b041_account_grants")).length,1);
-            assert.equal(statements.length,11,"legacy no-persona login uses ten queries plus the context probe");
+            // Spec-Change: an account without a company also gets the second-step check, two reads (its own setting, its
+            // company's rule) before the session INSERT.
+            assert.equal(statements.length,13,"legacy no-persona login uses twelve queries plus the context probe");
           } finally { spy.mock.restore(); }
         }
       } finally {

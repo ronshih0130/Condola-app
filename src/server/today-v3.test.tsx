@@ -18,6 +18,7 @@ import * as paths from "./b169-paths";
 import * as model from "../lib/b3-today";
 import * as emptyCta from "../lib/empty-cta";
 import * as format from "./format";
+import * as time from "./time";
 import * as perms from "./perms";
 import { FlowError } from "./errors";
 import { setupChecklist } from "./onboarding-progress-rules";
@@ -71,7 +72,7 @@ const notice = compile(source("src/components/v3/m/today/signup-notice.tsx"), { 
 const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
   "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
-  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
+  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": drawing, "./signup-notice": notice,
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.

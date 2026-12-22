@@ -374,20 +374,59 @@ test.describe("MGT-26 · month close", () => {
     assert.deepEqual(await versions(f.org), before);
   });
 
-  test("MGT-26: refuse next month but permit this month in the organization's calendar", async () => {
+  // Spec-Change: MGT-193-AC2, a month can be closed only after it has ended (it used to be: once it has started).
+  test("MGT-193-AC2: a month closes only after it ends in the organization's calendar", async () => {
     const f = await fixture();
     const { rows: [calendar] } = await db.query(`UPDATE organizations SET timezone='America/Los_Angeles' WHERE id=$1
-      RETURNING to_char(now() AT TIME ZONE timezone, 'YYYY-MM') AS current_month,
+      RETURNING to_char((now() AT TIME ZONE timezone) - interval '1 month', 'YYYY-MM') AS last_month,
+        to_char(now() AT TIME ZONE timezone, 'YYYY-MM') AS current_month,
         to_char((now() AT TIME ZONE timezone) + interval '1 month', 'YYYY-MM') AS next_month`, [f.org]);
     const before = await versions(f.org);
-    // CoS 12/21: the preview uses the same org-calendar rule, so the button is disabled before the server refuses.
-    const ahead = await monthCloseReadiness(f.admin, calendar.next_month);
-    assert.equal(ahead?.future, true);
-    assert.equal(ahead && closeStatus(ahead).enabled, false);
-    assert.equal((await monthCloseReadiness(f.admin, calendar.current_month))?.future, false);
-    await assert.rejects(closeMonth(f.admin, calendar.next_month, "future"), { key: "errors.required" });
+    for (const open of [calendar.current_month, calendar.next_month]) {
+      const checks = await monthCloseReadiness(f.admin, open);
+      assert.equal(checks?.notEnded, true);
+      assert.equal(checks && closeStatus(checks).enabled, false);
+      await assert.rejects(closeMonth(f.admin, open, "too early"), { key: "errors.monthClosePending" });
+    }
     assert.deepEqual(await versions(f.org), before);
-    assert.equal(await closeMonth(f.admin, calendar.current_month, "current"), true);
+    assert.equal((await monthCloseReadiness(f.admin, calendar.last_month))?.notEnded, false);
+    assert.equal(await closeMonth(f.admin, calendar.last_month, "last"), true);
+  });
+
+  test("MGT-193-AC2: an earlier month with money is closed first; empty, void and other companies' months never ask", async () => {
+    const f = await fixture(), other = await fixture();
+    // Nothing recorded before: a company that starts in November is not asked to close October.
+    await expense(f, "void", "2025-08-05"); await expense(f, "rejected", "2025-08-06");
+    await expense(other, "posted", "2025-07-05"); await expense(f, "posted", "2025-11-01");
+    assert.equal((await ready(f.accountant)).earlier, null);
+    await expense(f, "posted", "2025-10-31"); await expense(f, "posted", "2025-09-01");
+    const before = await versions(f.org);
+    const checks = await ready(f.accountant);
+    assert.equal(checks.earlier, "2025-09");
+    assert.equal(closeStatus(checks).pending, 0);
+    await assert.rejects(closeMonth(f.accountant, month, "skip"), { key: "errors.monthClosePending" });
+    await assert.rejects(closeMonth(f.accountant, "2025-10", "skip"), { key: "errors.monthClosePending" });
+    assert.deepEqual(await versions(f.org), before);
+    await closeMonth(f.accountant, "2025-09", "first");
+    assert.equal((await ready(f.accountant)).earlier, "2025-10");
+    await closeMonth(f.admin, "2025-10", "second");
+    assert.equal((await ready(f.accountant)).earlier, null);
+    assert.equal(await closeMonth(f.accountant, month, "third"), true);
+  });
+
+  test("MGT-193-AC2: two people closing different months at once can't leave a gap", async () => {
+    const early = await fixture();
+    await expense(early, "posted", "2025-10-15");
+    await ordered(db, early.org,
+      () => closeMonth(early.accountant, "2025-10", "earlier"),
+      () => closeMonth(early.admin, month, "later"));
+    assert.equal((await db.query("SELECT 1 FROM month_closes WHERE org_id=$1", [early.org])).rowCount, 2);
+    const late = await fixture();
+    await expense(late, "posted", "2025-10-15");
+    await ordered(db, late.org,
+      () => assert.rejects(closeMonth(late.accountant, month, "later"), { key: "errors.monthClosePending" }),
+      () => closeMonth(late.admin, "2025-10", "earlier"));
+    assert.deepEqual((await db.query("SELECT to_char(period_month,'YYYY-MM') AS m FROM month_closes WHERE org_id=$1", [late.org])).rows, [{ m: "2025-10" }]);
   });
 
   test("MGT-26: an assigned custom accountant with month.close but no bank.reconcile cannot close", async () => {

@@ -15,6 +15,7 @@ import * as paths from "./b169-paths";
 import * as model from "../lib/b3-today";
 import * as emptyCta from "../lib/empty-cta";
 import * as format from "./format";
+import * as time from "./time";
 import * as perms from "./perms";
 import { FlowError } from "./errors";
 import { compareRepairMine, staffRepairTodayTurns, REPAIR_TODAY_MAX_PAGES, type RepairMatter, type StaffRepairTurns } from "./b3-repair-turns";
@@ -49,7 +50,7 @@ const onboarding = compile(source("src/components/onboarding-progress.tsx"), { "
 const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
   "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
-  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
+  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": compile(source("src/components/v3/m/today/clear-drawing.tsx"), {}),
   "./signup-notice": compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n }),
@@ -157,7 +158,9 @@ test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per ro
   // 等別人: payment and rental rows first, then repairs by date only.
   assert.deepEqual(turnTexts(html, "others"), ["等租客陳先生重新回報", "等租客林小姐繳款", "等管理方核對費用", "等屋主核准估價", "等廠商到場維修"]);
   for (const text of ["浴室天花板滴水・廠商沒有接", "冷氣不冷・廠商的連結已失效", "1 筆銀行明細尚未對帳", "10 月尚未月結・2 位屋主待收報表", "3 則・最久 26 小時"]) assert.ok(html.includes(text), text);
-  for (const href of mineRepairs.map(r => `/m/tickets/${r.ticketId}`).concat(["/m/bank?month=2026-10", "/m/close", "/m/messages"])) assert.ok(html.includes(`href="${href}"`), href);
+  for (const href of mineRepairs.map(r => `/m/tickets/${r.ticketId}`).concat(["/m/bank?month=2026-10",
+    // Spec-Change: MGT-193-AC2 — the row opens the month it names.
+    "/m/close?month=2026-10", "/m/messages"])) assert.ok(html.includes(`href="${href}"`), href);
   assert.equal((html.match(/<li data-turn-kind=/g) ?? []).length, 16);
   assert.equal((html.match(/class="party party-/g) ?? []).length, 16, "one holder avatar per row");
   assert.equal((html.match(/class="party party-o"/g) ?? []).length, 1); assert.equal((html.match(/class="party party-v"/g) ?? []).length, 1);
@@ -344,6 +347,15 @@ test("T-MORE: more than 50 rows keeps the group's own order; 維修 links its li
   const waiting = Array.from({ length: 51 }, () => repair("vendor", "do_repair", { viewerCanAct: false }));
   assert.match(render({ ...empty, repairs: { ...(repairs([], waiting.slice(0, 50)) as Extract<TodayRepairs, { state: "ready" }>), counts: [{ holder: "vendor", step: "do_repair", canAct: false, count: 51 }] } }),
     /href="\/m\/tickets">看全部 51 件/);
+});
+
+test("MGT-193-AC2: the month-close row names the year only when it is a different one, and stays when no owner is waiting", () => {
+  const row = (period: string, owners: number, locale: "zh-TW" | "en" = "zh-TW") => render({ ...empty,
+    monthClose: { state: "ready", row: { period, month: Number(period.slice(5)), owners, since: "2026-01-01" } } }, { session: { ...session, locale } });
+  assert.match(row("2026-10", 2), />[^<]*10 月尚未月結・2 位屋主待收報表/); assert.doesNotMatch(row("2026-10", 2), /2026 年/);
+  assert.match(row("2025-03", 0), /2025 年 3 月尚未月結</); assert.doesNotMatch(row("2025-03", 0), /位屋主待收報表/);
+  assert.match(row("2025-03", 0, "en"), /Month 2025-03 not closed yet</);
+  assert.match(row("2025-03", 0), /href="\/m\/close\?month=2025-03"/);
 });
 
 test("待你回覆 wait label and bank link month; English copy has no raw placeholders", () => {

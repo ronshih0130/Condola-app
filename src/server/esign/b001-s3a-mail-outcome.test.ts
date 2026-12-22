@@ -32,6 +32,7 @@ test('AC12 definite failures roll back; timeout/disconnect keep challenge, resen
     let outcome: 'accepted' | 'rejected' | 'disconnect' | 'timeout' = 'rejected';
     let sends = 0;
     const c = { query: async (sql: string) => {
+      if (sql.includes('AS is_primary')) return { rows: [] }; // No activation gate in this mail fixture.
       if (sql.includes(' AS day FROM organizations')) return { rows: [{ day: '2026-11-24' }] };
       if (sql === 'SELECT name FROM organizations WHERE id=$1') return { rows: [{ name: '安居物業' }] };
       if (sql.includes('SELECT o.name AS company')) return { rows: [{ company: '安居物業', timezone: 'Asia/Taipei', place: 'Fixture', tenantName: null }] };

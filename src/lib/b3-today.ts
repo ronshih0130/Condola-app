@@ -196,7 +196,7 @@ export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>):
     case "overdue": return "/m/rent";
     case "repair": return `/m/tickets/${encodeURIComponent(item.row.ticketId)}`;
     case "bank": return bankHref(item.row.oldestMonth);
-    case "monthClose": return "/m/close";
+    case "monthClose": return `/m/close?month=${encodeURIComponent(item.row.period)}`;
     case "reply": return "/m/messages";
     case "inviteFailure": return `/m/leases/${encodeURIComponent(item.row.leaseId)}#tenant-invite`;
   }

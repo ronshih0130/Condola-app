@@ -3,7 +3,7 @@
 import { ManagerStatusTag } from "../status-tag";
 import React, { useId, useRef, type ReactNode } from "react";
 import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
-import type { Locale } from "../../../../i18n";
+import { makeT, type Locale } from "../../../../i18n";
 import type { CalendarMode } from "../../../../server/types";
 import type { OrgRole } from "../../../../server/types";
 import { signingDeviceLabel, signingLead, signingTime, staffSigningRole, type OnlineSigning, type SendForm, type SigningLog } from "./esign-model";
@@ -98,12 +98,12 @@ export function SigningStatus({ view, role, timezone, ownerSelf, onVoid, onLog, 
   locale?: Locale; calendar?: CalendarMode; onLog?: () => void; onResend?: () => void; onDocument?: (id: string) => void; signerHref?: string; invitations?: ReactNode; signerInvitations?: Record<string, ReactNode>; paperReady?: boolean }) {
   if (!staffSigningRole(role)) return null;
   const c = esignCopy(locale);
-  const lead = signingLead(view, timezone, ownerSelf, calendar, locale);
+  const lead = view.waitingForId ? makeT(locale)("idv_sign_wait") : signingLead(view, timezone, ownerSelf, calendar, locale);
   const open = view.state === "open", halted = view.state === "halted", completed = view.state === "completed";
   const pdf = `/api/esign/${view.caseId}/${view.versionId}`;
   return <>
     <div className="v3-esign-lead">{lead ? <h3>{lead}</h3> : null}
-      {open && view.selfSign && signerHref ? <a className="btn pri" href={signerHref}>{c.goSign}</a> : null}
+      {open && !view.waitingForId && view.selfSign && signerHref ? <a className="btn pri" href={signerHref}>{c.goSign}</a> : null}
       {view.state === "expired" ? <button className="btn pri" onClick={onResend}>{c.resend}</button> : null}
       {halted && role === "admin" && view.canVoid && paperReady ? <button className="btn pri" onClick={() => onVoid?.(true)}>{c.voidPaper}</button> : null}
     </div>

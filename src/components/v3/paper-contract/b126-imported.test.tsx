@@ -27,8 +27,8 @@ const e = esignCopy("zh-TW");
 const requireHere = createRequire(import.meta.url);
 const id = "00000000-0000-4000-8000-000000000001";
 const file = { id: "00000000-0000-4000-8000-000000000002", name: "租約.pdf", mime: "application/pdf", size: 123 };
-const empty: PaperContractView = { contract: null, legacy: [], voidedCount: 0 };
-const live: PaperContractView = { contract: { id, signedOn: "2026-11-23", uploadedAt: "2026-11-23T08:40:00+00:00", uploadedBy: { id, name: "王怡君" }, files: [file] }, legacy: [], voidedCount: 0 };
+const empty: PaperContractView = { contract: null, legacy: [], voidedCount: 0, upload: "allowed" };
+const live: PaperContractView = { contract: { id, signedOn: "2026-11-23", uploadedAt: "2026-11-23T08:40:00+00:00", uploadedBy: { id, name: "王怡君" }, files: [file] }, legacy: [], voidedCount: 0, upload: "signed" };
 const base: PaperCardProps = { dates: { timezone: "Asia/Taipei", calendar: "gregorian", locale: "zh-TW" }, subtitle: "信義路 2 樓・陳怡君",
   leaseId: id, view: empty, role: "admin", today: "2026-11-24", canUpload: true, canVoid: false, online: null };
 const data: EsignCardProps["data"] = { organization: { name: "安居物業", timezone: "Asia/Taipei", today: "2026-11-24", maximum: "2026-12-24", firm_kind: "firm", created_by: id },
@@ -52,7 +52,7 @@ function compile(path: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
-const cardMocks = (react: unknown = React, refresh = () => {}) => ({ "../m/leases/esign-card": esignCard, react, "./views": views, "./copy": { paperCopy: c },
+const cardMocks = (react: unknown = React, refresh = () => {}) => ({ "../../../i18n/lanes/brand-v3-esign": { esignCopy }, "../m/leases/esign-card": esignCard, react, "./views": views, "./copy": { paperCopy: c },
   "./dates": dates, "./request": requests, "next/navigation": { useRouter: () => ({ refresh }) },
   "../../../server/esign/actions-v3": { actionEsignStep3: async () => { throw Error("unexpected online write"); } } });
 const PaperCard = compile("src/components/v3/paper-contract/card.tsx", cardMocks()).PaperCard as React.FC<PaperCardProps>;
@@ -131,12 +131,18 @@ test("MGT-158-AC26 with paper upload OFF: the e-sign card shows the imported fac
   for (const role of ["accountant", "maintenance", null] as const) assert.equal(render(<esignCard.EsignCardV3 {...electronic(undefined, role)} imported="2026-11-24" />), "");
 });
 
-test("MGT-158-AC1/AC5 a lease that is not imported is unchanged: send form and the Round 15 paper entry", async () => {
+test("MGT-191-AC5: unsigned lease actions distinguish online signing from paper only", async () => {
   const card = await withRouter(<PaperCard {...base} electronic={electronic()} />);
   assert.match(card, /<form[^>]*class="v3-esign-send"[\s\S]*送出簽署[\s\S]*改用紙本：上傳已簽署的租約<\/button><\/form>/);
   assert.doesNotMatch(card, /既有租約（匯入）|匯入日|<button class="btn txt">上傳已簽署的紙本租約<\/button>/);
   const paperOnly = await withRouter(<PaperCard {...base} />);
-  assert.ok(paperOnly.includes(`>${c.entry}</button>`)); assert.doesNotMatch(paperOnly, /既有租約（匯入）|匯入日/);
+  assert.match(paperOnly, /<h2>簽約<\/h2><p>尚未簽約。<\/p><button[^>]*class="btn pri"[^>]*>上傳已簽署的紙本租約<\/button>/);
+  assert.doesNotMatch(paperOnly, /既有租約（匯入）|匯入日|改用紙本|送出簽署/);
+  const dates = { ...base.dates, locale: "en" as const };
+  const enOnly = await withRouter(<PaperCard {...base} dates={dates} />);
+  assert.match(enOnly, /<h2>Signing<\/h2><p>Not signed yet\.<\/p><button[^>]*class="btn pri"[^>]*>Upload the signed paper lease<\/button>/);
+  const enBoth = await withRouter(<PaperCard {...base} dates={dates} electronic={{ ...electronic(), locale: "en" }} />);
+  assert.match(enBoth, /Send for signing<\/button>[\s\S]*Switch to paper: Upload the signed lease<\/button>/);
   const esignOnly = await withRouter(<esignCard.EsignCardV3 {...electronic()} imported={null} />);
   assert.match(esignOnly, /送出簽署/); assert.doesNotMatch(esignOnly, /既有租約（匯入）|匯入日/);
 });
@@ -170,7 +176,7 @@ test("MGT-158-AC26 entry reads 匯入日 only for an imported lease with no pape
   });
   const html = await withRouter(await (mod.PaperContractEntry as (p: unknown) => Promise<React.ReactNode>)({ session: { kind: "staff", role: "admin" }, leaseId: id,
     esign: "imported", status: "active", archived: false, place: "", tenant: "", electronic: electronic() }));
-  assert.match(html, /role="alert">目前無法載入，請再試一次。/); assert.match(html, /\?tab=sign">再試一次/); assert.doesNotMatch(html, NO_SEND);
+  assert.match(html, /role="alert">目前無法載入，請再試一次。/); assert.match(html, /<button(?=[^>]*name="tab")(?=[^>]*value="sign")[^>]*>再試一次<\/button>/); assert.doesNotMatch(html, NO_SEND);
   }
 });
 
@@ -182,6 +188,7 @@ test("MGT-158-AC26 lease page panel with paper OFF reads 匯入日 for an import
       "../../../../server/esign/v3": { esignFlowV3: { view: async () => ({ mode: "none", canVoid: false }), sendForm: async () => data, log: async () => [] } },
       "../../../../server/esign/actions-v3": { actionEsignSend3: async () => { throw Error("no send"); }, actionEsignStep3: async () => { throw Error("no step"); } },
       "../../../../server/invite-card": {}, "../../../../i18n/lanes/brand-v3-invite-card": {}, "../invite-card": {},
+      "../../paper-contract/views": views,
       "../../paper-contract/entry": { PaperContractEntry: () => { throw Error("paper is OFF"); } },
       "../../../../server/paper-contract-v3": { paperContractAvailableFor: async () => false },
       "../../../../server/paper-contract-ui": { importedLeaseDay: async () => { reads++; return day; } },
@@ -269,4 +276,92 @@ test("TEN-60-AC15 owner: an imported lease with no paper adds no contract entry;
   const page = render(<views.OwnerPaperView leaseId={id} view={empty} tenant="陳怡君" period="2026/03/01–2027/02/28" dates={base.dates} />);
   for (const text of [c.ownerTitle, c.current, c.tenant, "陳怡君", c.period]) assert.ok(page.includes(text), text);
   assert.doesNotMatch(page, /簽署|簽約|既有租約（匯入）|匯入日|上傳/);
+});
+
+test("MGT-158-AC5/10/11/25/26 paper entry follows the staff read across signing switches and tenant join", async () => {
+  const { esignV3PresentationFor } = await import("../../../server/esign/ui-v3");
+  const { can } = await import("../../../server/perms");
+  type Staff = import("../../../server/types").Session;
+  let reads = 0, repeated = 0, enabled = true, signing = false;
+  let view: PaperContractView | null = empty;
+  const { PaperContractEntry } = compile("src/components/v3/paper-contract/entry.tsx", {
+    "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => enabled,
+      paperContractView3: async (s: Staff) => { reads++; return can(s, "leases.edit") ? view : null; } },
+    "../../../server/paper-contract-ui": {
+      paperDateContext: async (s: Staff, key: string) => s.customRole && key !== "leases.edit" ? null : { today: base.today, timezone: base.dates.timezone },
+      importedLeaseDay: async (s: Staff, _: string, key: string) => s.customRole && key !== "leases.edit" ? null : base.today },
+    "../../../server/esign/access": { esignAvailableFor: async () => signing },
+    "../../../server/esign/v3": { esignFlowV3: { view: async () => { repeated++; return { mode: "none" }; } } },
+    "../m/leases/esign-card": esignCard, "./card": { PaperCard }, "./views": views,
+  }) as { PaperContractEntry: (p: unknown) => Promise<React.ReactNode> };
+  const page = { leaseId: id, esign: "sent", status: "pending_signature", archived: false, place: "", tenant: "" };
+  for (const role of ["admin", "manager"] as const) {
+    const session: Staff = { kind: "staff", role, orgId: id, sessionId: id, userId: id, liveOrgId: id,
+      environment: "live", email: "staff@example.invalid", name: "Staff", leaseId: null, ...base.dates };
+    const card = async (props = {}) => withRouter(await PaperContractEntry({ session, ...page, ...props }));
+    for (const server of [false, true]) for (const company of [false, true]) for (const joined of [false, true]) {
+      for (const state of ["none", "voided", "expired", "open", "halted"] as const) {
+        const blocked = state === "open" || state === "halted";
+        view = { ...empty, upload: blocked ? "open" : "allowed" };
+        const panel = electronic(state === "none" ? undefined : { ...open, state, canVoid: blocked && role === "admin" }, role);
+        panel.data = { ...data, tenants: [{ ...data.tenants[0], joined }] };
+        reads = 0;
+        signing = await esignV3PresentationFor(session, { enabled: () => server, org: async () => company, brand: async () => true });
+        const html = await card({ electronic: signing ? panel : undefined });
+        const label = JSON.stringify({ role, server, company, joined, state });
+        assert.equal(reads, 1, label);
+        assert.equal(html.includes(`>${c.entry}</button>`), signing && !blocked, label);
+        assert.equal(html.includes("尚未簽約。"), !signing && !blocked, label);
+        assert.equal(/<button[^>]*class="btn pri"[^>]*>上傳已簽署的紙本租約<\/button>/.test(html), !signing && !blocked, label);
+        assert.doesNotMatch(html, /<h2>簽約<\/h2><\/section>/, label);
+        if (state === "none") assert.equal(html.includes("送出簽署"), signing, label);
+        assert.equal(html.includes(c.choose), !blocked, label);
+        if (blocked) {
+          assert.ok(html.includes(state === "halted" && server && company ? c.halted : c.blocked), label);
+          if (server && company && role === "admin") assert.ok(html.includes(state === "halted" ? c.haltVoid : e.voidEntry), label);
+        }
+      }
+    }
+    view = empty;
+    for (const props of [{ status: "draft" }, { esign: "declined" }, { esign: "partially_signed" },
+      { status: "active", esign: "imported" }, { status: "ended", esign: "imported" }]) {
+      assert.ok((await card(props)).includes(c.choose), JSON.stringify(props));
+    }
+    view = { ...empty, voidedCount: 1 };
+    assert.ok((await card({ status: "active", esign: "not_sent" })).includes(c.choose));
+    for (const props of [{ archived: true }, { status: "cancelled" }, { status: "active", esign: "fully_signed" }]) {
+      assert.ok(!(await card(props)).includes(c.choose));
+    }
+    for (view of [live, { ...empty, legacy: [{ ...file, uploadedAt: "2026-11-24T00:00:00Z" }] }, { ...empty, upload: "signed" as const }]) {
+      assert.ok(!(await card()).includes(c.choose));
+    }
+    // The panel only sees the latest version. An older open or completed version still controls the card.
+    for (const upload of ["open", "signed"] as const) {
+      view = { ...empty, upload };
+      const html = await card({ electronic: electronic({ ...open, state: "voided" }, role) });
+      assert.ok(html.includes(upload === "open" ? c.blocked : "此租約已簽署。"));
+      assert.doesNotMatch(html, /v3-esign-send|type="file"|尚未簽約。/);
+    }
+    view = null;
+    for (const online of [false, true]) for (const locale of ["zh-TW", "en"] as const) {
+      const html = await card({ session: { ...session, locale }, electronic: online ? electronic(undefined, role) : undefined });
+      assert.ok(html.includes(locale === "en" ? "Please try again." : "目前無法載入，請再試一次。"));
+      assert.ok(html.includes(`action="/m/leases/${id}"`));
+      assert.match(html, /<button(?=[^>]*name="tab")(?=[^>]*value="sign")[^>]*>/);
+      assert.ok(html.includes(`>${locale === "en" ? "Try again" : "再試一次"}</button>`));
+      assert.doesNotMatch(html, /v3-esign-send|type="file"|尚未簽約。|改用紙本/);
+    }
+    view = empty;
+    const custom = (keys: string[]) => ({ ...session, customRole: { orgId: id, sessionId: id, userId: id, nativeRole: role, keys } });
+    assert.ok(!(await card({ session: custom([]) })).includes(c.choose));
+    assert.ok((await card({ session: custom(["leases.edit"]) })).includes(c.choose));
+    assert.ok((await card({ session: custom(["leases.edit"]), status: "active", esign: "imported" })).includes(c.choose));
+    enabled = false;
+    reads = 0;
+    assert.equal(await card(), "");
+    enabled = true;
+    assert.equal(await card({ session: { ...session, role: "accountant" } }), "");
+    assert.equal(reads, 0);
+  }
+  assert.equal(repeated, 0, "reuse the panel instead of reading online signing again");
 });

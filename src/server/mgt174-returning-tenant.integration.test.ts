@@ -1,5 +1,6 @@
 /** MGT-174 AC2/AC3, MGT-175 AC4: returning tenant regression, disposable DB only.
  * All invitation delivery is local capture; no real sends. */
+import { allowTestMail } from "../../tests/mail-env";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -182,7 +183,7 @@ test("MGT-174 returning tenant end-to-end read and captured resend", async t => 
         await query("DELETE FROM leases WHERE org_id=$1 AND id=$2",[ORG_ID,pending]);
       }
     });
-    await t.test("old lease's real rejected signing delivery does not mark a newer room association failed",async()=>{
+    await t.test("old lease's real rejected signing delivery does not mark a newer room association failed",async t=>{
       // Separate rooms/contact avoid disturbing the original returning-tenant repro.
       const oldRoom=randomUUID(),newRoom=randomUUID(),person=randomUUID();
       for (const [id,label] of [[oldRoom,"Old signing room"],[newRoom,"New signing room"]]) {
@@ -197,6 +198,7 @@ test("MGT-174 returning tenant end-to-end read and captured resend", async t => 
       let captures=0;
       try {
         Object.assign(process.env,env);
+        allowTestMail(t,`${person}@example.invalid`);
         useEmailBinding({send:async()=>{captures++;return {ok:false,rejected:true};}});
         const pdf=await PDFDocument.create();pdf.addPage();
         const made=await createLease(session,{roomId:oldRoom,tenantContactId:person,tenantName:"",tenantPhone:"",tenantEmail:"",lineUserId:"",
