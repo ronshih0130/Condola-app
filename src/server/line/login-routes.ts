@@ -2,6 +2,8 @@ import {
  cookieName, LEASE_COOKIE, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE,
  LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_JOINED_COOKIE,
 } from "@/lib/cookie-names";
+import { phoneOutsideLine } from "@/lib/line-phone";
+import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, sealPhoneReturn } from "./phone-return";
 import { sendInviteEmailCode } from "./invite-email-code";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { buildLiffFlowPath } from "./liff-url";
@@ -18,7 +20,7 @@ import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
 import { LineError, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
- inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
+ inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, preparePhoneLogin, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
 export { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE };
 export const privateHeaders = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
@@ -29,14 +31,16 @@ export function cookie(request: Request, key: string) {
  if (values.length !== 1) return undefined;
  try { return decodeURIComponent(values[0].slice(name.length + 1)); } catch { return undefined; }
 }
-export function browserProof(request: Request, recoverJoin = false): BrowserProof {
- let browser = cookie(request, LINE_BROWSER_COOKIE), csrf = cookie(request, LINE_CSRF_COOKIE);
- if (!browser && !csrf && recoverJoin) {
+export function browserProof(request: Request, recoverJoin = false, slot?: string): BrowserProof {
+ const names = slot ? phoneCookieNames(slot) : null;
+ let browser = names ? cookie(request, names.browser) : cookie(request, LINE_BROWSER_COOKIE);
+ let csrf = names ? cookie(request, names.csrf) : cookie(request, LINE_CSRF_COOKIE);
+ if (!slot && !browser && !csrf && recoverJoin) {
   const saved = cookie(request, LINE_JOIN_RECOVERY_COOKIE);
   if (saved && /^[\w-]{43}\.[\w-]{43}$/.test(saved)) [browser, csrf] = saved.split(".");
  }
  if (!browser || !csrf || !/^[\w-]{43}$/.test(browser) || !/^[\w-]{43}$/.test(csrf)) rejectLine(403, "csrf");
- return { browser, csrf };
+ return slot ? { browser, csrf, phoneSlot: slot } : { browser, csrf };
 }
 export function lineCookie(response: NextResponse, key: string, value: string, httpOnly = true, maxAge = 300) {
  response.cookies.set(cookieName(key), value, { secure: true, httpOnly, sameSite: "lax", path: "/", maxAge });
@@ -95,6 +99,115 @@ function auth(request: Request, input: Record<string, string> = {}) {
 }
 function meta(request: Request) { return { ua: request.headers.get("user-agent"), ip: null }; }
 type LineHandlerDeps = { resolveSecret?: SecretResolver; exchangeCode?: LineCodeExchange; sendJoinMail?: typeof import("../mail").sendMail };
+function phoneSlots(request: Request) {
+ const prefix = phoneReturnPrefix();
+ return (request.headers.get("cookie") ?? "").split(";").map(pair => pair.trim().split("=")[0])
+  .filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length)).filter(slot => /^[a-f0-9]{24}$/.test(slot));
+}
+/** PLT-75. The stable pair preserves browser admission limits. Snapshot it per attempt
+ * so even two concurrent first visits (neither had cookies) can finish independently. */
+async function prepareInvite(request: Request, b: Record<string, string>) {
+ const origin = new URL(request.url).origin;
+ if (b.purpose !== "invite" || !phoneOutsideLine(request.headers.get("user-agent") ?? "")
+  || !/^[\w-]{43}$/.test(b.inviteToken) || (b.retry !== undefined && b.retry !== "true")
+  || Object.keys(b).some(k => !["purpose", "inviteToken", "handoff", "csrf", "retry"].includes(k))) rejectLine(400, "invalid_request");
+ const browser = cookie(request, LINE_BROWSER_COOKIE), csrf = cookie(request, LINE_CSRF_COOKIE);
+ let proof: BrowserProof;
+ if (browser && csrf) {
+  proof = browserProof(request);
+  csrfCheck(request, proof, b.csrf);
+ } else {
+  // Fresh same-origin JSON only, never restore a missing proof for an existing flow.
+  if (b.csrf !== (csrf ?? "") || request.headers.get("origin") !== origin
+   || (request.headers.get("sec-fetch-site") && !["same-origin", "none"].includes(request.headers.get("sec-fetch-site")!))) rejectLine(403, "csrf");
+  proof = { browser: randomProof(), csrf: randomProof() };
+ }
+ const prepared = await preparePhoneLogin(b.inviteToken, proof, origin, b.retry === "true");
+ const slot = phoneSlot(prepared.state), names = phoneCookieNames(slot);
+ const res = response({ url: prepared.url, expiresIn: prepared.cookieMaxAge }, 201);
+ // Keep the newest previous tab. Cookie header order and recovery renewals do not indicate mint order.
+ const previous = [];
+ for (const prior of phoneSlots(request)) {
+  const old = phoneCookieNames(prior);
+  const saved = openPhoneReturn(prior, cookie(request, old.recovery));
+  if (saved?.token === b.inviteToken) previous.push({ names: old, created: saved.created });
+ }
+ previous.sort((a, b) => b.created - a.created);
+ for (const old of previous.slice(1)) {
+  for (const key of Object.values(old.names)) lineCookie(res, key, "", key !== old.names.csrf, 0);
+ }
+ const ttl = prepared.cookieMaxAge;
+ lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, ttl);
+ lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, ttl);
+ lineCookie(res, names.browser, proof.browser, true, ttl);
+ lineCookie(res, names.csrf, proof.csrf, false, ttl);
+ lineCookie(res, names.flow, prepared.flow, true, ttl);
+ lineCookie(res, names.pkce, prepared.verifier, true, ttl);
+ lineCookie(res, names.recovery, prepared.recovery, true, phoneReturnSeconds);
+ return res;
+}
+
+async function phoneCallback(request: Request, url: URL, resolve: SecretResolver, exchange: LineCodeExchange) {
+ const state = url.searchParams.get("state") ?? "";
+ const tagged = phoneState.test(state);
+ // A missing/corrupt state has no authority. Only an unambiguous local return is safe.
+ // Leave untagged callbacks with a legacy flow cookie on their original route.
+ if (!tagged && cookie(request, LINE_FLOW_COOKIE)) return null;
+ const slots = phoneSlots(request);
+ if (!tagged && !slots.length) return null;
+ const matched = tagged ? phoneSlot(state) : "";
+ const redirect = (path: string) => new NextResponse(null, { status: 303, headers: {
+  ...privateHeaders, Location: new URL(path, url.origin).toString(),
+ } });
+ const invitation = (slot: string) => openPhoneReturn(slot, cookie(request, phoneCookieNames(slot).recovery));
+ const found = slots.includes(matched);
+ if (!found && matched && cookie(request, phoneCookieNames(matched).flow)) return redirect(phoneLoginFailure);
+ if (!found && slots.length !== 1) {
+  // Never charge an arbitrary tab. Multiple bindings may still agree on the return page.
+  const first = slots.length && invitation(slots[0]);
+  if (!first || !slots.every(slot => invitation(slot)?.token === first.token)) return redirect(phoneLoginFailure);
+ }
+ const slot = found ? matched : slots[0];
+ const invited = invitation(slot);
+ if (!invited) return redirect(phoneLoginFailure);
+ const back = "/accept/line-" + slot;
+ const failed = back + "?line=incomplete";
+ const names = phoneCookieNames(slot);
+ const flow = cookie(request, names.flow);
+ if (!flow) return redirect(back);
+ // Any website can open this address in the person's browser. Without this attempt's own state it is not
+ // LINE's answer: go back without charging, or that site could use up the invitation's attempts.
+ if (!found || url.searchParams.getAll("state").length !== 1) return redirect(failed);
+ const codes = url.searchParams.getAll("code");
+ const finish = (path: string) => {
+  const res = redirect(path);
+  lineCookie(res, names.pkce, "", true, 0);
+  return res;
+ };
+ try {
+  // Missing or malformed proof can count against this flow but cannot authenticate.
+  let proof: BrowserProof;
+  try { proof = browserProof(request, false, slot); }
+  catch { proof = { browser: "", csrf: "", phoneSlot: slot }; }
+  const verifier = cookie(request, names.pkce) ?? "";
+  const result = await callbackLineLogin({ flow, state: codes.length <= 1 ? state : "", verifier, origin: url.origin,
+   code: codes[0], error: url.searchParams.has("error") ? "cancelled" : undefined },
+   proof, resolve, exchange, meta(request), auth(request));
+  if (result.next === "/liff?join=" + slot) {
+   const res = finish(result.next);
+   if (!("cookieMaxAge" in result && result.cookieMaxAge)) return res;
+   lineCookie(res, names.browser, proof.browser, true, result.cookieMaxAge);
+   lineCookie(res, names.csrf, proof.csrf, false, result.cookieMaxAge);
+   lineCookie(res, names.flow, flow, true, result.cookieMaxAge);
+   lineCookie(res, names.recovery, sealPhoneReturn(slot, invited.token, invited.created), true, phoneReturnSeconds);
+   return res;
+  }
+ } catch (error) {
+  if (error instanceof LineError && ["flow_expired", "already_consumed", "invite_expired", "not_found"].includes(error.code)) return finish(back);
+ }
+ return finish(failed);
+}
+
 /** GET entrypoints cannot reach consent writers; keep the factory separate from POST binding. */
 export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
  const resolve = deps.resolveSecret ?? resolveLocalLineSecret;
@@ -110,7 +223,10 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
    return res;
   }),
   callback: (request: Request) => lineResponse(async () => {
-   envGate(); const url = new URL(request.url), proof = browserProof(request);
+   envGate(); const url = new URL(request.url);
+   const phone = await phoneCallback(request, url, resolve, exchange);
+   if (phone) return phone;
+   const proof = browserProof(request);
    const result = await (async (): Promise<Awaited<ReturnType<typeof callbackLineLogin>>> => {
     try {
      const result = await callbackLineLogin({ flow: cookie(request, LINE_FLOW_COOKIE) ?? "", state: url.searchParams.get("state") ?? "",
@@ -159,6 +275,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
   }),
   flows: (request: Request) => lineResponse(async () => {
    envGate(); const b = await body(request);
+   if (b.handoff === "authorize") return prepareInvite(request, b);
    const { result, proof } = await createFlowForRequest(request, b);
    if (result.handoffUrl) return response({ handoffUrl: result.handoffUrl }, 201);
    const res = response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
@@ -188,7 +305,13 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
  };
  function link(request: Request, purpose: "bind" | "invite") {
   return lineResponse(async () => {
-   envGate(); const b = await body(request), proof = browserProof(request, purpose === "invite" && b.emailAction === "restart");
+   envGate(); const b = await body(request);
+   const slot = purpose === "invite" ? phoneAlias.exec(b.flow)?.[1] : undefined;
+   const proof = browserProof(request, purpose === "invite" && b.emailAction === "restart", slot);
+   if (slot) {
+    if (b.emailAction === "restart" || b.idToken) rejectLine(400, "invalid_request");
+    b.flow = cookie(request, phoneCookieNames(slot).flow) ?? "";
+   }
    await lineTransaction(c => flowOn(c, b.flow ?? "", proof, false, purpose === "invite" && b.emailAction === "restart")); csrfCheck(request, proof, b.csrf);
    if (purpose === "invite" && b.emailAction) {
     if (b.emailAction === "restart") {
@@ -210,6 +333,10 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    }
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b) }, proof, resolve, meta(request), purpose);
    const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
+   if (slot) {
+    const names = phoneCookieNames(slot);
+    for (const key of Object.values(names)) lineCookie(res, key, "", key !== names.csrf, 0);
+   }
    if (result.joined) res.cookies.set(cookieName(LINE_JOINED_COOKIE), result.orgId, { secure: true, httpOnly: false, sameSite: "lax", path: "/", maxAge: 900 });
    return res;
   });
