@@ -105,7 +105,7 @@ test("OWN-38-AC4 AC5 AC9 mounted owner drawer decisions and scope", async t => {
       b.onResolve({filter:/b094-owner-renewal-actions$/},()=>({path:"renewal",namespace:"stub"}));
       b.onLoad({filter:/.*/,namespace:"stub"},args=>({loader:"js",resolveDir:process.cwd(),contents:
         args.path==="next/navigation" ? "export const useRouter=()=>({replace(){},refresh(){}});" :
-        args.path==="next/link" ? "import React from 'react'; export default function Link(p){return React.createElement('a',p);}" :
+        args.path==="next/link" ? "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link(p){return React.createElement('a',p);}" :
         args.path==="renewal" ? "export const answerOwnerRenewalAction=()=>{throw Error('unexpected renewal');};" :
         "export async function ownerConfirmPaymentAction(body){window.calls.push({kind:'confirm',body});return window.result;} export async function ownerRejectPaymentAction(body){window.calls.push({kind:'reject',body});return window.result;}"
       }));
