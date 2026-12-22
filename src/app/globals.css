@@ -585,3 +585,10 @@ ol.steps{list-style:none;padding:0;margin:0 0 12px;gap:8px;flex-wrap:nowrap}
 :is([data-testid="trial-confirm"],[data-testid="trial-banner"],[data-testid="trial-start-actions"]) .btn:hover{background:var(--pri-hover);color:#fff}
 
 @media(max-width:640px){[data-testid="trial-confirm"] .panel{padding:18px}}
+/* A clicked link dims at once; the bar follows when the next page takes longer than 100 ms. */
+.link-pending{display:none!important}
+a:has(> .link-pending){opacity:.6}
+html[data-nav-pending]::before{content:"";position:fixed;inset:0 0 auto;height:3px;background:var(--pri);z-index:2147483647;pointer-events:none;opacity:0;transform:scaleX(.05);transform-origin:0 50%;animation:nav-pending 8s cubic-bezier(.1,.7,.2,1) .1s forwards}
+@keyframes nav-pending{1%{opacity:1}to{opacity:1;transform:scaleX(.92)}}
+@media (prefers-reduced-motion:reduce){html[data-nav-pending]::before{transform:none;animation:nav-pending-still 1ms linear .1s forwards}}
+@keyframes nav-pending-still{to{opacity:1}}
