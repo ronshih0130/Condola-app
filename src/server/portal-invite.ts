@@ -258,6 +258,17 @@ async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore:
   }
 }
 
+/** Whether people can still sign a sent file for this lease. Caller has authorized the lease and holds its row lock.
+ * Signings from before 3.0 have no deadline: they stay open until finished or voided.
+ * Staff cannot read the signing tables themselves, so this projects one yes/no. */
+export async function leaseSigningOpenOn(client: Client, orgId: string, leaseId: string) {
+  return withServiceRole(client, async () => (await client.query(
+    `SELECT 1 FROM esign_cases ec JOIN esign_versions v ON v.case_id = ec.id
+      WHERE ec.lease_id = $1 AND ec.org_id = $2 AND v.status IN ('sent','partially_signed')
+        AND coalesce(v.state->>'halted','') = '' AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp()) LIMIT 1`,
+    [leaseId, orgId])).rowCount !== 0, "authenticated");
+}
+
 /** Round 24 AC8/AC11: override the generic seven-day expiry only from a matching persisted signing.
  * The additive DB guard validates org/contact/role/lease and fences terminal signing races. */
 export async function bindPortalInviteForSigning(client: Pick<Client, "query">, orgId: string, invitationId: string, versionId: string) {

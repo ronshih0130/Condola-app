@@ -1521,6 +1521,8 @@
  "lease_paper_signed": "已上傳紙本租約",
  "lease_deposit_cap": "押金超過兩個月租金。請填寫原因後再儲存。",
  "lease_terms_locked": "這份租約已簽署或已生效。租金與押金須與簽署文件一致，不能在這裡修改。",
+ "i_lease_signing_open": "此租約已送出簽署，目前無法修改租金和押金。請先作廢該份簽署，再修改。",
+ "i_lease_signing_open_ask_admin": "此租約已送出簽署，目前無法修改租金和押金。請由管理員作廢該份簽署後，再修改。",
  "lease_terms_stale": "這份租約剛被改過。請重新整理後再儲存。",
  "lease_deposit_reason_kept": "先前超過上限的原因仍保留：{reason}",
  "lease_line_invalid": "LINE ID 格式無法使用。請改為 64 字以內、不含換行。",
