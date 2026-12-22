@@ -5,7 +5,7 @@ import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
-import { cancellationOn, cancelOfferOn, type Cancellation, type CancelOffer } from "./mgt190";
+import { cancellationOn, cancelOfferOn, type CancelBlocked, type Cancellation, type CancelOffer } from "./mgt190";
 import { leaseTermsFactsOn } from "./lease-terms";
 import { leaseTermsEditable } from "./lease-rules";
 import { assertPerm, can } from "./perms";
@@ -27,7 +27,7 @@ export type Mgt180Tenant = { contactId: string; name: string; role: "primary" | 
 export type Mgt180Lease = {
   id: string; status: string; esign: string; currency: string; rentMinor: string; depositMinor: string; rentFrequency: string;
   dueDay: number | null; startDate: string | null; endDate: string | null; terminatedOn: string | null; movedOutOn: string | null;
-  cancel?: CancelOffer; cancellation?: Cancellation;
+  cancel?: CancelOffer | CancelBlocked; cancellation?: Cancellation;
   editor?: { open: boolean; version: string; preparedTerms: string };
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown;
   propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;

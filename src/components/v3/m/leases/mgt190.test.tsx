@@ -20,6 +20,8 @@ const page = read("src/components/v3/m/leases/mgt180-page.tsx");
 
 test("MGT-190-AC1/2 exact menu and confirmation copy with only affected items", () => {
   assert.match(page, /lease\.cancel\.open && role !== "admin"/);
+  assert.match(page, /"blocked" in lease\.cancel \? mgt190\.moneyRecorded : mgt190\.askAdmin/);
+  assert.equal(mgt190.moneyRecorded, "此租約已有付款紀錄，目前無法取消。");
   assert.equal(mgt190.askAdmin, "此租約已送出簽署。請由管理員作廢該份簽署後，再取消租約。");
   for (const open of [true, false]) for (const invited of [true, false]) {
     const html = renderToStaticMarkup(<CancelLease leaseId={leaseId} offer={{ version: "a".repeat(64), open, invited }}
@@ -73,17 +75,22 @@ test("MGT-190-AC1/6/7 hidden on locked or private blockers, version covers each 
   const facts = { locked: false, signedBefore: false, signatures: 0, preparedTerms: "terms", open: false };
   const version = { id: randomUUID(), caseId: randomUUID(), status: "sent", open: true };
   const invite = { id: randomUUID(), live: true };
-  let clear = true, revision = "before";
+  let state: "clear" | "money" | null = "clear", revision = "before";
   const client = { query: async (sql: string, args: string[]) => {
     if (sql.includes("current_user")) return { rows: [{ role: "authenticated" }] };
     if (/^SET /.test(sql)) return { rows: [] };
     assert.deepEqual(args, [orgId, leaseId]);
-    if (sql.includes("mgt190_clear_to_cancel")) return { rows: clear ? [{ revision, enabled: true }] : [] };
+    if (sql.includes("mgt190_cancel_state")) return { rows: [{ revision, enabled: true, state }] };
     if (sql.includes("FROM invitations")) return { rows: [invite] };
     assert.match(sql, /FROM esign_cases/);
     return { rows: [version] };
   } } as unknown as Client;
-  const show = () => cancelOfferOn(client, orgId, leaseId, facts);
+  const answer = () => cancelOfferOn(client, orgId, leaseId, facts);
+  const show = async () => {
+    const result = await answer();
+    assert.ok(!result || !("blocked" in result));
+    return result;
+  };
   const old = process.env.ESIGN_ENABLED;
   try {
     process.env.ESIGN_ENABLED = "true";
@@ -101,9 +108,14 @@ test("MGT-190-AC1/6/7 hidden on locked or private blockers, version covers each 
     version.open = false;
     invite.live = false;
     assert.equal((await show())?.invited, false);
-    clear = false;
+    state = null;
     assert.equal(await show(), undefined);
-    clear = true;
+    state = "money";
+    assert.deepEqual(await answer(), { blocked: "money" });
+    facts.locked = true;
+    assert.equal(await answer(), undefined, "a bill or a contract stays without a message");
+    facts.locked = false;
+    state = "clear";
     facts.locked = true;
     assert.equal(await show(), undefined);
   } finally {

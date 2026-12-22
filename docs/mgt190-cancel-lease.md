@@ -6,6 +6,6 @@ AC4–5. No outbound work. The normal picker prioritizes a live lease. With no l
 
 The messages page also uses the live picker. Keep previous messages readable by the same tenant participants, even with no current selection or after a replacement lease. Only the current thread has a reply action.
 
-AC6 is undecided. Even corrected or voided receipt history prevents cancellation for now. An agreed deposit alone is not a receipt. Exclude renewal links in either direction and private renewal work in progress.
+AC6 is undecided, so money received prevents cancellation and the menu says why. A receipt voided as a mistake does not count: only a receipt's current revision does. Payments and ledger entries belong to a bill, and any bill closes cancellation without a message, as in AC1. An agreed deposit alone is not a receipt. Exclude renewal links in either direction and private renewal work in progress.
 
 AC8. Use the cancellation instant for signing retention, including B-071 closures. Preserve longer finite extensions and existing disposal holds. The never-effective ID clock remains 90 days from upload.
