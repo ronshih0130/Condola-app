@@ -34,6 +34,10 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
+  "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": {
+    addOnly: false,
+    reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, indexes unit history, adds private triggers and updates the full-bill writer, both planners and their digest helper.",
+  },
   "supabase/migrations/20261231233000_b074_can_record_money.sql": {
     addOnly: false,
     reason: "B-074 / MGT-143-AC4 (CoS 12/21): one new STABLE SECURITY DEFINER boolean app.b074_can_record_money for the staff record-money list, bound to the caller through app.has_role. REVOKE from PUBLIC/anon and EXECUTE for authenticated/service_role change privileges on the new function only. No trigger, table, policy, existing function, existing grant, backfill or flag change.",

@@ -1,3 +1,4 @@
+import { BILL_LEASE_LIMIT as CAP, heldLeases, type BillWarnings } from "./held-leases";
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
@@ -74,12 +75,11 @@ export type BillLease = {
   state: "generated" | "ready" | "unsupported";
   amountMinor: string | null; digest: string | null; reason: MonthlyRentUnsupportedReason | null;
 };
-export type BillPreview = { state: "forbidden" | "unavailable" } | { state: "ready"; month: string; rows: BillLease[] };
+export type BillPreview = { state: "forbidden" | "unavailable" } | BillWarnings & { state: "ready"; month: string; rows: BillLease[] };
 
-const CAP = 2000;
 /** $1 org, $2 cap + 1. Active leases on non-archived properties (the writer bills only active
  * leases), named like the money month rows. */
-export const BILL_LEASES_SQL = `SELECT l.id::text AS "leaseId", pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, l.currency::text AS currency,
+export const BILL_LEASES_SQL = `SELECT l.id::text AS "leaseId", l.deposit_hold AS hold, pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, l.currency::text AS currency,
   (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = $1
     WHERE lp.org_id = $1 AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.id LIMIT 1) AS tenant
   FROM leases l
@@ -99,27 +99,47 @@ export const BILL_EXISTING_SQL = `SELECT l.id::text AS "leaseId",
 
 type PreviewDeps = { transaction?: typeof tx; preview?: typeof monthlyRentPreview };
 
+/** A page may have stayed open since a successful preview. Fail before the first write. */
+export async function billWarningsAvailable(input: Session, transaction = tx) {
+  return (await readBillWarnings(input, transaction)) !== null;
+}
+
+export async function readBillWarnings(input: Session, transaction = tx): Promise<BillWarnings | null> {
+  const session = await guardEffectiveSession(input, "stmt.generate");
+  if (session.kind !== "staff" || session.needsSandbox || !can(session, "stmt.generate")) throw new FlowError("errors.forbidden");
+  try {
+    return await transaction(session.userId, (client, holds) => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+      if (!(await billingPreviewAuthorityOn(client, session))) return null;
+      return holds ? heldLeases(client, session.orgId) : {};
+    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true, depositHold: true });
+  } catch (error) {
+    logServerError("bill_warnings", error);
+    return null;
+  }
+}
+
 /** P-ADM and P-ACC (stmt.generate); everyone else is forbidden. Read only. */
 export async function readBillPreview(input: Session, month: string | undefined, deps: PreviewDeps = {}): Promise<BillPreview> {
   try {
     const session = await guardEffectiveSession(input, "stmt.generate");
     if (session.kind !== "staff" || session.needsSandbox || !can(session, "stmt.generate")) return { state: "forbidden" };
-    const base = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+    const base = await (deps.transaction ?? tx)(session.userId, (client, holds) => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
       await client.query("SET LOCAL statement_timeout = '3s'");
       if (!(await billingPreviewAuthorityOn(client, session))) return null;
       const selected = validBillMonth(month) ? month : (await client.query<{ month: string }>(
         "SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM') AS month FROM organizations WHERE id = $1", [session.orgId])).rows[0]?.month;
       if (!validBillMonth(selected)) return null;
-      const rows = (await client.query<{ leaseId: string; place: string; currency: string; tenant: string | null }>(
+      const rows = (await client.query<{ leaseId: string; hold: string | null; place: string; currency: string; tenant: string | null }>(
         BILL_LEASES_SQL, [session.orgId, CAP + 1])).rows;
-      return { month: selected, rows };
-    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+      if (!holds) for (const row of rows) row.hold = null;
+      return { month: selected, rows, ...(holds ? await heldLeases(client, session.orgId) : {}) };
+    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true, depositHold: true });
     if (!base || base.rows.length > CAP) return { state: "unavailable" };
     const preview = deps.preview ?? monthlyRentPreview;
     const rows: BillLease[] = [];
     for (const row of base.rows) {
       const plan = await preview(session, row.leaseId, base.month);
-      if (!plan) return { state: "unavailable" };
+      if (!plan || (plan.hold ?? null) !== (row.hold ?? null)) return { state: "unavailable" };
       const common = { leaseId: row.leaseId, place: row.place, tenant: row.tenant, currency: row.currency.trim() };
       if (plan.kind === "supported") rows.push({ ...common, currency: plan.operation.currency, state: "ready", amountMinor: plan.operation.amountMinor, digest: plan.operation.digest, reason: null });
       else if (plan.reason === "existing_rent") rows.push({ ...common, state: "generated", amountMinor: null, digest: null, reason: null });
@@ -138,7 +158,7 @@ export async function readBillPreview(input: Session, month: string | undefined,
       for (const row of rows) if (row.state === "generated") row.amountMinor = amounts.get(row.leaseId) ?? null;
       if (rows.some(row => row.state === "generated" && (row.amountMinor === null || !/^[0-9]+$/.test(row.amountMinor)))) return { state: "unavailable" };
     }
-    return { state: "ready", month: base.month, rows };
+    return { state: "ready", ...base, rows };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
     logServerError("b169_bill_preview", error);
@@ -155,7 +175,7 @@ export async function readBillPreview(input: Session, month: string | undefined,
  */
 export type BillsMode = "empty" | "nothing" | "preview" | "done" | "part";
 export type BillTotals = { count: number; amounts: { currency: string; amountMinor: string }[] };
-export type BillsView = { mode: BillsMode; month: string; rows: BillLease[]; generated: BillTotals; ready: BillTotals;
+export type BillsView = BillWarnings & { mode: BillsMode; month: string; rows: BillLease[]; generated: BillTotals; ready: BillTotals;
   /** Leases that can still be generated (ready), the k of 「{k} 份未產生」. */
   missing: number;
   /** "leaseId:digest" for each lease the solid button may generate (never a generated or unsupported one). */
@@ -182,7 +202,7 @@ export function billsView(preview: Extract<BillPreview, { state: "ready" }>, tri
     : tried || generated.length > 0 ? ready.length > 0 ? "part" : "done" : "preview";
   const failedByLease = new Map(failedEntries.map(entry => [entry.split(":")[0], entry]));
   const readyConflicts = ready.filter(row => conflicts.includes(row.leaseId)).map(row => row.leaseId);
-  return { mode, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing: ready.length,
+  return { mode, held: preview.held, heldCount: preview.heldCount, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing: ready.length,
     entries: ready.map(row => failedByLease.get(row.leaseId) ?? `${row.leaseId}:${row.digest}`), conflicts: readyConflicts,
     failures: ready.filter(row => failedByLease.has(row.leaseId) || readyConflicts.includes(row.leaseId)).map(row => row.leaseId) };
 }
