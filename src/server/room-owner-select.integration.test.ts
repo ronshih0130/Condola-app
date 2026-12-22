@@ -10,7 +10,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { updateProperty, updateSpace, type SpaceInput } from "./portfolio";
+import { updateOwner, updateProperty, updateSpace, type SpaceInput } from "./portfolio";
 import { listOwners, propertyEditor, spaceEditor } from "./queries";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -125,7 +125,7 @@ test("R2 room/unit owner select keeps the property's archived current owner and 
   assert.deepEqual(await links(prop), before, "R2_PROPERTY_OWNER_FOREIGN_WRITE");
 });
 
-test("R2 choosing a new active owner still links it (space adds a link; property makes it primary)", async () => {
+test("R2 another owner is refused while the property has one, from the space and the property form (CoS 12/22)", async () => {
   const tag = randomUUID().slice(0, 8);
   const prop = await property(ORG_ID, `R2 positive ${tag}`);
   const first = await owner(ORG_ID, `R2 first owner ${tag}`);
@@ -136,14 +136,17 @@ test("R2 choosing a new active owner still links it (space adds a link; property
   const input: SpaceInput = { propertyId: prop, ownerContactId: second, kind: "whole_unit", floor: "W1", roomLabel: "", roomType: "",
     area: null, rentMajor: 100, electricityMethod: "shared", ratePerKwh: null, rateCapReason: "", taipowerKwh: null,
     taipowerAmountMajor: null, notes: "" };
-  await updateSpace(session, "whole_unit", whole, input);
-  const expectSpace = [{ owner: first, primary: true }, { owner: second, primary: false }].sort((a, b) => (a.owner < b.owner ? -1 : 1));
-  assert.deepEqual(await links(prop), expectSpace, "R2_NEW_OWNER_SPACE_LINK_MISSING");
-  await updateProperty(session, prop, { name: `R2 positive ${tag}`, city: "", district: "", street: "R2 street", ownerContactId: third,
-    electricity: { serial: "", split: "", bill: "", usage: "", rate: "" } });
-  const expectProperty = [{ owner: first, primary: false }, { owner: second, primary: false }, { owner: third, primary: true }]
-    .sort((a, b) => (a.owner < b.owner ? -1 : 1));
-  assert.deepEqual(await links(prop), expectProperty, "R2_NEW_OWNER_PROPERTY_PRIMARY_MISSING");
+  const refused = (error: unknown) => error instanceof FlowError && error.key === "errors.ownerReplace";
+  const toProperty = (ownerContactId: string) => updateProperty(session, prop, { name: `R2 positive ${tag}`, city: "", district: "", street: "R2 street",
+    ownerContactId, electricity: { serial: "", split: "", bill: "", usage: "", rate: "" } });
+  const before = await links(prop);
+  await assert.rejects(() => updateSpace(session, "whole_unit", whole, input), refused);
+  await assert.rejects(() => toProperty(third), refused);
+  assert.deepEqual(await links(prop), before, "a refusal leaves the owner and the primary mark as they were");
+  // An owner who was archived, or whose time ended, doesn't stop the next one.
+  await db.query(`UPDATE property_owners SET effective_from=current_date-30, effective_to=current_date-1 WHERE property_id=$1`, [prop]);
+  await toProperty(third);
+  assert.ok((await links(prop)).some((row) => row.owner === third && row.primary));
 });
 
 test("R2 the archived exemption covers only the current primary owner, never an archived co-owner", async () => {
@@ -193,4 +196,31 @@ test("R2 the archived exemption covers only the current primary owner, never an 
   await updateProperty(session, prop2, propertyInput(`R2 promote ${tag}`, activeCo));
   assert.deepEqual(await links(prop2), sorted([{ owner: first, primary: false }, { owner: activeCo, primary: true }]),
     "R2_ACTIVE_COOWNER_NOT_PROMOTED");
+});
+
+test("the owner page removes only a property it showed and the person unticked (CoS 12/22)", async () => {
+  const tag = randomUUID().slice(0, 8), email = `links-${tag}@example.test`;
+  const me = await owner(ORG_ID, `Links ${tag}`), other = await owner(ORG_ID, `Links other ${tag}`);
+  await db.query(`UPDATE contacts SET email=$2 WHERE id=$1`, [me, email]);
+  const [shown, archived, later, taken, let_] = [await property(ORG_ID, `L1 ${tag}`), await property(ORG_ID, `L2 ${tag}`),
+    await property(ORG_ID, `L3 ${tag}`), await property(ORG_ID, `L4 ${tag}`), await property(ORG_ID, `L5 ${tag}`)];
+  for (const p of [shown, archived, later, let_]) await link(ORG_ID, p, me);
+  await link(ORG_ID, taken, other);
+  await db.query(`UPDATE properties SET archived_at=clock_timestamp() WHERE id=$1`, [archived]);
+  await db.query(`INSERT INTO expenses(org_id,property_id,category,description,amount_minor,currency,incurred_on) VALUES($1,$2,'other','Synthetic',100,'TWD',current_date)`, [ORG_ID, let_]);
+  const mine = async () => (await db.query<{ id: string }>(`SELECT property_id::text id FROM property_owners WHERE owner_contact_id=$1 ORDER BY 1`, [me])).rows.map(r => r.id);
+  const save = (propertyIds: string[], shownPropertyIds?: string[]) =>
+    updateOwner(session, me, { name: `Links ${tag}`, email, phone: "", propertyIds, ...(shownPropertyIds ? { shownPropertyIds } : {}) });
+  const all = [shown, archived, later, let_].sort();
+  // The page showed two of them ticked; the archived one and one linked since were not on it.
+  await save([shown, let_], [shown, let_]);
+  assert.deepEqual(await mine(), all, "saving a phone number keeps every link");
+  await save([]);
+  assert.deepEqual(await mine(), all, "a form without the shown list removes nothing");
+  const refused = (error: unknown) => error instanceof FlowError && error.key === "errors.ownerReplace";
+  await assert.rejects(() => save([shown], [shown, let_]), refused, "a property with money keeps its owner");
+  await assert.rejects(() => save([shown, let_, taken], [shown, let_]), refused, "another owner's property can't be added");
+  assert.deepEqual(await mine(), all);
+  await save([let_], [shown, let_]);
+  assert.deepEqual(await mine(), all.filter(p => p !== shown), "an empty property ticked by mistake can still be unticked");
 });

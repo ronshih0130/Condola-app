@@ -33,6 +33,7 @@ export const ERRORS: Record<string, string> = {
   "errors.monthClosePending": "i_month_close_pending",
   "errors.expenseVoid": "i_expense_void_done",
   "errors.expenseLocked": "i_expense_locked",
+  "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
   "errors.reportRange": "i_report_range",
   "errors.last5": "s_da160ee",

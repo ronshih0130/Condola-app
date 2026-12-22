@@ -351,6 +351,16 @@ export async function ensureOwner(client: Client, orgId: string, propertyId: str
     [propertyId, ownerContactId],
   );
   if (linked) return;
+  // Until an owner can really be replaced (end date, reports, payouts), a second current owner is refused: the old
+  // one would keep full access and both would be paid the same rent. An archived or ended owner is not in the way.
+  const other = await maybe<{ id: string }>(
+    client,
+    `SELECT po.id::text FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
+      WHERE po.property_id = $1 AND c.archived_at IS NULL
+        AND (po.effective_to IS NULL OR po.effective_to >= current_date) LIMIT 1`,
+    [propertyId],
+  );
+  if (other) throw new FlowError("errors.ownerReplace");
   await client.query(
     `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
      VALUES ($1, $2, $3, NOT EXISTS (SELECT 1 FROM property_owners WHERE property_id = $2 AND is_primary))`,
@@ -385,7 +395,10 @@ async function ensureOwnerOrKeepEmpty(client: Client, orgId: string, propertyId:
   if (primary) throw new FlowError("errors.required");
 }
 
-async function syncOwnerProperties(client: Client, orgId: string, ownerId: string, propertyIds: string[]) {
+/** The owner page: `propertyIds` are the ticked boxes, `shownPropertyIds` the ones that were ticked when it opened.
+ * Only a link the person saw and unticked goes; a link the page didn't show (an archived property, or one added since)
+ * stays. A property that already has leases, expenses or statements keeps its owner. */
+async function syncOwnerProperties(client: Client, orgId: string, ownerId: string, propertyIds: string[], shownPropertyIds: string[] = []) {
   const unique = [...new Set(propertyIds.filter(Boolean))];
   for (const propertyId of unique) {
     const property = await maybe<{ id: string }>(
@@ -396,11 +409,24 @@ async function syncOwnerProperties(client: Client, orgId: string, ownerId: strin
     if (!property) throw new FlowError("errors.notFound");
     await ensureOwner(client, orgId, propertyId, ownerId);
   }
+  const removed = [...new Set(shownPropertyIds.filter(Boolean))].filter((id) => !unique.includes(id));
+  if (!removed.length) return;
+  const used = await maybe<{ id: string }>(
+    client,
+    `SELECT po.id::text FROM property_owners po
+      WHERE po.org_id = $1 AND po.owner_contact_id = $2 AND po.property_id = ANY($3::uuid[])
+        AND (EXISTS (SELECT 1 FROM leases l WHERE l.org_id = po.org_id AND l.property_id = po.property_id)
+          OR EXISTS (SELECT 1 FROM expenses e WHERE e.org_id = po.org_id AND e.property_id = po.property_id)
+          OR EXISTS (SELECT 1 FROM owner_statements s WHERE s.org_id = po.org_id AND s.owner_contact_id = po.owner_contact_id))
+      LIMIT 1`,
+    [orgId, ownerId, removed],
+  );
+  if (used) throw new FlowError("errors.ownerReplace");
   await client.query(
     `DELETE FROM property_owners
       WHERE org_id = $1 AND owner_contact_id = $2
-        AND NOT (property_id = ANY($3::uuid[]))`,
-    [orgId, ownerId, unique],
+        AND property_id = ANY($3::uuid[])`,
+    [orgId, ownerId, removed],
   );
 }
 
@@ -434,7 +460,7 @@ export async function createOwner(
 export async function updateOwner(
   session: Session,
   ownerId: string,
-  input: { name: string; email: string; phone: string; propertyIds: string[] },
+  input: { name: string; email: string; phone: string; propertyIds: string[]; shownPropertyIds?: string[] },
 ) {
   session = await guardEffectiveSession(session, "props.edit");
   assertPerm(session, "props.edit");
@@ -478,7 +504,7 @@ export async function updateOwner(
     if (saved.rowCount !== 1) throw new FlowError("errors.notFound");
     if (owner.user_id && contactEmailChanged(owner.email, email))
       await correctWizardLoginOn(client, session.orgId, owner.id, owner.user_id, email, session.environment, "authenticated");
-    await syncOwnerProperties(client, session.orgId, owner.id, input.propertyIds);
+    await syncOwnerProperties(client, session.orgId, owner.id, input.propertyIds, input.shownPropertyIds);
     return { withdrawn, ...(withdrawn && pending.some(i => i.kind === "tenant") ? { tenant: true } : {}) };
   }), requireOrgScope(session));
 }

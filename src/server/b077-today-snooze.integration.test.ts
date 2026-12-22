@@ -343,9 +343,12 @@ test("MGT-142-AC8 月結 link → unlink between renders (r2 BLOCKING 1, the Cod
   assert.ok((await view(s)).collapsed.includes(key));
   const extra = await ownerContact(o);
   const email = (await query<{ email: string }>("SELECT email FROM contacts WHERE id=$1", [extra])).rows[0].email;
+  // A property without an owner: a second current owner is refused (errors.ownerReplace).
+  const free = (await query<{ id: string }>(`INSERT INTO properties (org_id, name, country_code, currency, timezone, address)
+    VALUES ($1, 'Synthetic free', 'TW', 'TWD', 'Asia/Taipei', '{}'::jsonb) RETURNING id::text`, [o.orgId])).rows[0].id;
   // No render in between: link an existing active unlinked owner, then remove the link (counts 5 → 6 → 5).
-  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [o.property] });
-  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [] });
+  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [free] });
+  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [], shownPropertyIds: [free] });
   const after = await view(s);
   assert.ok(!after.collapsed.includes(key) && after.mine.includes(key), "the rise is not lost");
   assert.notEqual((await row(o, s, key)).invalidated_at, null);
