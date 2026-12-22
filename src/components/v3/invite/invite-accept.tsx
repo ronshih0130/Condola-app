@@ -67,8 +67,8 @@ export type InviteAcceptMode = "create" | "signin";
  *   actionAcceptInviteV3. Labels, hints and errors are today's approved portal-accept keys.
  * The token is rendered only in the form's hidden input and handed to the LINE helper in a POST body.
  */
-export function InviteAcceptV3({ locale, token, action, lead, identity, line, email, collectEmail, initialMode, error, lineReturn }: {
-  lineReturn?: string;
+export function InviteAcceptV3({ locale, token, action, lead, identity, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false }: {
+  lineReturn?: string; lineIncomplete?: boolean;
   locale: Locale; token: string; action: (formData: FormData) => unknown | Promise<unknown>;
   lead: string; identity: string | null;
   line: { orgId: string; persona: "tenant" | "owner"; handoff?: boolean } | null;
@@ -92,8 +92,8 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, line, em
   if (!mode) {
     return <div className="inv-v3-stack">
       {head}
-      {lineReturn ? <div className="inv-v3-alert" role="alert">{lineCopy.incomplete}</div> : null}
-      {line?.handoff ? <CardHandoff retry={!!lineReturn} key={line.orgId + ":" + token + (lineReturn ?? "")} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} /> : line ? <button className="inv-v3-btn pri" type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
+      {lineIncomplete ? <div className="inv-v3-alert" role="alert">{lineCopy.incomplete}</div> : null}
+      {line?.handoff ? <CardHandoff retry={lineIncomplete} key={line.orgId + ":" + token + (lineReturn ?? "") + lineIncomplete} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} /> : line ? <button className="inv-v3-btn pri" type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
       {!line?.handoff && failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
       <button className={`inv-v3-btn ${line && !lineDown ? "sec" : "pri"}`} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button>
       <button className="inv-v3-btn txt" type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button>

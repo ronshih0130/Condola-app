@@ -141,6 +141,26 @@ test("PLT-75 AC2 verified phone joins skip SDK startup for consent and Email cod
  }
 });
 
+test("PLT-75 AC2 resume retries transient failures in place and recovers gone attempts privately", async () => {
+ const script = readFileSync("public/line-bootstrap.js", "utf8");
+ const slot = "a".repeat(24), search = "?join=" + slot;
+ for (const status of [0, 503, 429, 403, 404, 409, 410]) {
+  const panel = { innerHTML: "" }, retry = { href: "" }, destinations: string[] = [];
+  await runInNewContext(script + "\nstartUnifiedEntry(initial, null)", {
+   URL, location: { search, href: origin + "/liff" + search, replace: (path: string) => destinations.push(path) },
+   initial: { joinCsrfPrefix: "csrf_", loadFailedPanel: "retry panel" },
+   document: { cookie: "csrf_" + slot + "=fixture", getElementById: (key: string) =>
+    key === "line-panel" ? panel : key === "line-load-retry" ? retry : null },
+   fetch: async () => { if (!status) throw Error(); return new Response(null, { status }); },
+  });
+  if (!status || status === 503 || status === 429) {
+   assert.deepEqual(destinations, []);
+   assert.equal(panel.innerHTML, "retry panel");
+   assert.equal(retry.href, "/liff" + search);
+  } else assert.deepEqual(destinations, ["/accept/line-" + slot]);
+ }
+});
+
 test("PLT-75 AC3 only the original slot opens a private return, even with lost OAuth cookies", async t => {
  const { phoneCookieNames, phoneSlot, openPhoneReturn, sealPhoneReturn, phoneLoginFailure } = await import("./phone-return");
  const env = { LINE_PLATFORM_ENABLED: process.env.LINE_PLATFORM_ENABLED, ESIGN_EMAIL_SECRET: process.env.ESIGN_EMAIL_SECRET };
@@ -154,7 +174,8 @@ test("PLT-75 AC3 only the original slot opens a private return, even with lost O
  const sealed = sealPhoneReturn(slot, token);
  const changed = (sealed.startsWith("x") ? "y" : "x") + sealed.slice(1);
  assert.ok(!sealed.includes(token));
- assert.ok(openPhoneReturn(slot, sealed) === token);
+ // Spec-Change: PLT-75-AC3 — retain mint time alongside the recovered invitation.
+ assert.ok(openPhoneReturn(slot, sealed)?.token === token);
  assert.equal(openPhoneReturn(other, sealed), null);
  assert.equal(openPhoneReturn(slot, changed), null);
  const first = phoneCookieNames(slot).recovery + "=" + sealed;
@@ -270,7 +291,7 @@ for (const skew of [-20, 20]) test("PLT-75 AC1 elapsed lifetime with phone clock
  assert.equal(controller.activate(value.url), false);
 });
 
-for (const email of [true, false]) for (const error of ["csrf", "flow_expired"]) {
+for (const email of [true, false]) for (const error of ["csrf", "flow_expired", "not_found", "already_consumed", "invite_expired", "rate_limited"]) {
  test("PLT-75 AC2/3 " + (email ? "Email code" : "consent") + " recovers on " + error, async () => {
   const script = readFileSync("public/line-bootstrap.js", "utf8");
   const flow = "line-" + "a".repeat(24);
@@ -278,14 +299,18 @@ for (const email of [true, false]) for (const error of ["csrf", "flow_expired"])
    ...(email ? { emailCode: { state: "enter" } } : { joinWithoutCredentials: true }) };
   const form = { elements: { consent: { checked: true }, portalConsent: { checked: true }, emailCode: { value: "123456" } },
    onsubmit: async (event: { preventDefault(): void }) => event.preventDefault() };
-  const submit = {}, destinations: string[] = [];
+  const submit = {}, destinations: string[] = [], status = { hidden: true, dataset: { unavailable: "retry" }, textContent: "" };
   await runInNewContext(script + "\nrunLinePortal(config, null)", {
    config, location: { replace: (path: string) => destinations.push(path) },
-   document: { getElementById: (id: string) => id === "line-confirm" ? form : id === "line-submit" ? submit : null },
-   fetch: async () => Response.json({ error }, { status: error === "csrf" ? 403 : 410 }),
+   document: { getElementById: (id: string) => id === "line-confirm" ? form : id === "line-submit" ? submit : id === "line-status" ? status : null },
+   fetch: async () => Response.json({ error }, { status: error === "rate_limited" ? 429 : error === "csrf" ? 403 : 410 }),
   });
   await form.onsubmit({ preventDefault() {} });
-  assert.deepEqual(destinations, ["/accept/" + flow]);
+  if (error === "rate_limited") {
+   assert.deepEqual(destinations, []);
+   assert.equal(status.hidden, false);
+   assert.equal(status.textContent, "retry");
+  } else assert.deepEqual(destinations, ["/accept/" + flow]);
  });
 }
 
@@ -327,4 +352,16 @@ test("PLT-75 AC3 a valid cancellation consumes the locked phone flow without adm
   assert.ok(!statements.some(sql => sql.includes("SET consumed_at=")), field);
   assert.equal(statements.at(-1), "COMMIT", field);
  }
+ // PLT-75-AC3: replay after verification only reopens the same unconsumed join.
+ Object.assign(row, { verified_hash: randomProof() });
+ statements.length = 0;
+ const replay = (returned: string, binding = proof) => link.callbackLineLogin(
+  { flow: randomProof(), state: returned, verifier: "", origin, code: "fixture" }, binding,
+  async () => assert.fail(), async () => assert.fail(), { ip: null, ua: null }, {});
+ assert.deepEqual(await replay(state), { next: "/liff?join=" + proof.phoneSlot });
+ await assert.rejects(replay(randomProof()), { code: "invalid_line_token" });
+ for (const key of ["browser", "csrf"]) await assert.rejects(replay(state, { ...proof, [key]: randomProof() }), { code: "invalid_line_token" });
+ Object.assign(row, { consumed_at: new Date() });
+ await assert.rejects(replay(state), { code: "already_consumed" });
+ assert.ok(!statements.some(sql => /INSERT|UPDATE app\.|DELETE/.test(sql)));
 });

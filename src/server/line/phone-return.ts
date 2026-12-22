@@ -26,19 +26,20 @@ function returnKey(slot: string) {
  if (Buffer.byteLength(secret) < 32) rejectLine(503, "line_unavailable");
  return createHmac("sha256", secret).update("plt75-invite-return-v1:" + phoneCookieNames(slot).recovery).digest();
 }
-export function sealPhoneReturn(slot: string, token: string) {
+export function sealPhoneReturn(slot: string, token: string, created = Date.now()) {
  const iv = randomBytes(12);
  const cipher = createCipheriv("aes-256-gcm", returnKey(slot), iv);
- const data = cipher.update(JSON.stringify([token, Date.now() + phoneReturnSeconds * 1000]), "utf8");
+ const data = cipher.update(JSON.stringify([token, Date.now() + phoneReturnSeconds * 1000, created]), "utf8");
  return Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()]).toString("base64url");
 }
-export function openPhoneReturn(slot: string, value?: string): string | null {
+export function openPhoneReturn(slot: string, value?: string): { token: string; created: number } | null {
  if (!value || !/^[\w-]{80,160}$/.test(value)) return null;
  try {
   const bytes = Buffer.from(value, "base64url");
   const cipher = createDecipheriv("aes-256-gcm", returnKey(slot), bytes.subarray(0, 12));
   cipher.setAuthTag(bytes.subarray(-16));
-  const [token, until] = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]).toString());
-  return typeof token === "string" && /^[\w-]{43}$/.test(token) && Number.isSafeInteger(until) && until > Date.now() ? token : null;
+  const [token, until, created = until - phoneReturnSeconds * 1000] = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]).toString());
+  return typeof token === "string" && /^[\w-]{43}$/.test(token) && Number.isSafeInteger(until) && until > Date.now()
+  && Number.isSafeInteger(created) ? { token, created } : null;
  } catch { return null; }
 }

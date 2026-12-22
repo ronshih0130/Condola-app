@@ -650,7 +650,11 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   const outcome = await lineTransaction(async c => {
    const f = await flowRowOn(c, input.flow, true);
    await checkFlowOn(c, f, proof);
-   if (f.verified_hash) rejectLine(401, "invalid_line_token");
+   // PKCE was spent at verification. A replay can only revisit this slot's confirm page.
+   if (f.verified_hash) {
+    if (!browserMatches(f, proof) || !equalHash(input.state, f.state_hash)) rejectLine(401, "invalid_line_token");
+    return "resume";
+   }
    const valid = browserMatches(f, proof) && validOAuth(f);
    if (valid && input.error) {
     await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
@@ -659,6 +663,7 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
    await admitFlowOn(c, f, proof);
    return valid ? "continue" : "invalid";
   });
+  if (outcome === "resume") return { next: `/liff?join=${proof.phoneSlot}` };
   if (outcome === "cancelled") return { next: "/login" };
   if (outcome === "invalid") rejectLine(401, "invalid_line_token");
  } else {
@@ -671,7 +676,10 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   const peek = await flowOn(c, input.flow, proof);
   if (peek.invitation_id && peek.invitation_hash) await inviteOn(c, peek.invitation_id, peek.invitation_hash);
   const f = await flowOn(c, input.flow, proof, true);
-  if ((proof.phoneSlot && f.verified_hash) || !validOAuth(f)) rejectLine(401, "invalid_line_token");
+  if (!validOAuth(f)) rejectLine(401, "invalid_line_token");
+  // Another callback may have completed between admission and this lock.
+  if (proof.phoneSlot && f.verified_hash) return { next: `/liff?join=${proof.phoneSlot}` };
+  if (proof.phoneSlot && !input.code) rejectLine(401, "invalid_line_token");
   if (input.error && f.return_path === "/v/link") rejectLine(401, "invalid_line_token");
   if (input.error) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }
   if (!input.code || f.verified_hash) rejectLine(409, "already_consumed");

@@ -220,7 +220,7 @@ async function startUnifiedEntry(config, loadSdk) {
      return { config: resumed, sdk: null };
     }
    }
-  } catch { /* The return page validates the separate recovery cookie. */ }
+  } catch { return failUnifiedLoad(config); }
   location.replace("/accept/line-" + slot);
   return null;
  }
@@ -255,7 +255,7 @@ function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + enco
 
 // On private pages use an empty Referer and retain Origin for CSRF validation.
 function recoverPhoneJoin(flow, error) {
- if (!/^line-[a-f0-9]{24}$/.test(flow) || !["csrf", "flow_expired"].includes(error?.message)) return false;
+ if (!/^line-[a-f0-9]{24}$/.test(flow) || !["csrf", "flow_expired", "not_found", "already_consumed", "invite_expired"].includes(error?.message)) return false;
  location.replace("/accept/" + flow);
  return true;
 }
@@ -550,6 +550,7 @@ async function resumeUnifiedFlow(config, slot) {
  } else if ([...url.searchParams.keys()].some(key => key.startsWith("liff.")) || !/^[\w-]{43}$/.test(url.searchParams.get("flow") || "")) return null;
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" },
   ...(slot ? phonePostOptions("line-" + slot) : {}), body: JSON.stringify({ query: url.search, csrf: config.csrf, ...(config.alias ? { alias: config.alias } : {}) }) });
+ if (slot && (response.status === 429 || response.status >= 500)) throw new Error("line_unavailable");
  if (!response.ok) return null;
  const result = await response.json(), panel = document.getElementById("line-panel");
  if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona) || !panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;

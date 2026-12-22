@@ -164,7 +164,10 @@ test("T-OFF-1 the v2 accept page JSX is byte-identical to base and the 3.0 branc
   assert.ok(start > 0 && end > start);
   // Spec-Change: CoS staging E2E 12/09 (tenant privacy, Ron 12/08): the v2 wrong-account card masks the invitee's
   // email (maskInviteEmail) in its read-only field and sentence; nothing else in the v2 markup changed.
-  assert.equal(createHash("sha256").update(page.slice(start, end)).digest("hex"),
+  // Spec-Change: PLT-75-AC3 — only sign-out and the hidden return address may differ on alias recovery.
+  const legacy = page.slice(start, end).replace('/accept/${address}', '/accept/${token}')
+    .replace('            {slot ? <input type="hidden" name="lineReturn" value={address} /> : null}\n', "");
+  assert.equal(createHash("sha256").update(legacy).digest("hex"),
     "a157132980aa76e8957d185c17a7a3777d7526308bf3793d8d37c900cb9bb1f0", "v2 markup changed");
   const branch = page.slice(page.indexOf("if (invitePage?.brandV3 === true) {"), start);
   assert.ok(branch.length > 0);
@@ -954,6 +957,8 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
   const liveLine = emailForm ? await loginLineEntry(prefs.locale) : null;
 `, "")
   .replace('            {liveLine}\n', "")
+  // Spec-Change: PLT-75-AC3 — remove only the missing-invitation message before checking both original pins.
+  .replace('params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :\n              ', "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
  // Spec-Change: PLT-75 AC3. Pin the new source and prove all other bytes still match the old pin.
@@ -1016,7 +1021,11 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
     const ordinary = await offOn(enabled, undefined, false, true, { params: { error: "wrong" } });
     assert.match(returned, /LINE 登入沒有完成，請再試一次，或用 Email 登入。/);
     assert.equal(returned.replace(lineTenantCopy("zh-TW").incomplete, "i_auth_invalid"), ordinary);
+    const lost = await offOn(enabled, undefined, false, true, { params: { error: "line-invite" } });
+    assert.equal(lost.replace("請打開管理公司傳給你的邀請連結。找不到時，請向管理公司索取。", "i_auth_invalid"), ordinary);
+    assert.match(lost, /請打開管理公司傳給你的邀請連結。找不到時，請向管理公司索取。/);
   }
+  await assert.rejects(offOn(true, undefined, false, true, { session: true, params: { error: "line-invite" } }), /REDIRECT \/t/);
   assert.equal(await offOn(true, null), off);
   assert.equal(await offOn(true, ""), off);
   assert.equal(await offOn(true, "invalid-id"), off);
@@ -1258,9 +1267,11 @@ test("#490 no dead-link state shows the organization name", async () => {
   }
 });
 
-test("PLT-75 AC3 recovered invitation shows the retry line and preserves Email joining on its private address", async () => {
+test("PLT-75 AC3 only a failed return shows the retry line and preserves Email joining on its private address", async () => {
   const lineReturn = "line-" + "a".repeat(24);
-  const html = render({ lineReturn, line: { orgId: "org-1", persona: "tenant", handoff: true } });
+  // Spec-Change: PLT-75-AC3 — an alias alone is ordinary recovery.
+  assert.doesNotMatch(render({ lineReturn }), /LINE 登入沒有完成/);
+  const html = render({ lineReturn, lineIncomplete: true, line: { orgId: "org-1", persona: "tenant", handoff: true } });
   assert.match(html, /LINE 登入沒有完成，請再試一次，或用 Email 登入。/);
   assert.match(html, /用 Email 加入/);
   const email = render({ lineReturn, initialMode: "create" });
@@ -1279,7 +1290,7 @@ test("PLT-75 AC3 a recovered invitation shows the same used, revoked or expired 
   const page = compileInviteReader("../app/accept/[token]/page.tsx", {
     "next/headers": { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) },
     "next/navigation": { redirect: (path: string) => { throw Error(path); } },
-    "@/server/line/phone-return": { ...await import("./line/phone-return"), openPhoneReturn: () => opened },
+    "@/server/line/phone-return": { ...await import("./line/phone-return"), openPhoneReturn: () => opened && { token: opened } },
     "@/server/auth": { describeInviteForPage: describe },
     "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) },
     "@/server/auth-actions": { actionAccept: noop },
@@ -1294,7 +1305,53 @@ test("PLT-75 AC3 a recovered invitation shows the same used, revoked or expired 
     assert.equal(await show(alias), await show(TOKEN));
   }
   opened = null;
-  await assert.rejects(show(alias), /login\?error=line-incomplete/);
+  // Spec-Change: PLT-75-AC3 — missing recovery needs invitation guidance.
+  await assert.rejects(show(alias), /login\?error=line-invite$/);
+});
+
+test("PLT-75 AC3 only a validated alias carries a failure reason, including after a brand change", async () => {
+  const real = createRequire(import.meta.url);
+  const alias = "line-" + "a".repeat(24);
+  let brandV3 = true, other = false;
+  const page = compileInviteReader("../app/accept/[token]/page.tsx", {
+    "next/headers": { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) },
+    "@/server/line/phone-return": { ...await import("./line/phone-return"), openPhoneReturn: () => ({ token: TOKEN }) },
+    "@/server/auth": { describeInviteForPage: async () => ({ view: { state: "ready", kind: "tenant", email: "fixture" }, page: { brandV3, firm: "" } }) },
+    "@/server/session": { readSession: async () => other ? { email: "other" } : null, requestPrefs: async () => ({ locale: "zh-TW" }) },
+    "@/server/invite-identity": { describeInviteIdentity: async () => null },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => null },
+    "@/server/auth-actions": { actionAccept: noop, actionAcceptInviteV3: noop },
+  }, name => real(name.startsWith("@/") ? fileURLToPath(new URL("../" + name.slice(2), import.meta.url)) : name));
+  const accept = page.default as typeof import("../app/accept/[token]/page").default;
+  const show = async (token: string, line?: string) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ line }) }));
+  assert.match(await show(alias, "incomplete"), /LINE 登入沒有完成/);
+  assert.doesNotMatch(await show(alias, "other"), /LINE 登入沒有完成/);
+  assert.doesNotMatch(await show(TOKEN, "incomplete"), /LINE 登入沒有完成/);
+  brandV3 = false;
+  assert.ok((await show(alias)).includes('name="lineReturn" value="' + alias + '"'));
+  other = true;
+  const html = await show(alias);
+  assert.ok(html.includes(encodeURIComponent("/accept/" + alias)) && !html.includes(TOKEN));
+});
+
+test("PLT-75 AC3 legacy refused submit keeps the private address for field and invitation errors", async () => {
+  let error = "auth";
+  const actions = compileInviteReader("./auth-actions.ts", {
+    "next/headers": { headers: async () => new Headers() },
+    "next/navigation": { redirect: (path: string) => { throw Error(path); } },
+    "./line/phone-return": await import("./line/phone-return"),
+    "./session": { readSession: async () => null },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
+    "./auth": { describeInvite: async () => ({ kind: "tenant" }), acceptInvite: async (token: string) => {
+      assert.ok(token === TOKEN);
+      return { ok: false, kind: "tenant", error };
+    } },
+  });
+  const submit = actions.actionAccept as typeof import("./auth-actions").actionAccept;
+  const lineReturn = "line-" + "a".repeat(24);
+  await assert.rejects(submit(form({ token: TOKEN, lineReturn })), { message: "/accept/" + lineReturn + "?error=auth" });
+  error = "expired";
+  await assert.rejects(submit(form({ token: TOKEN, lineReturn })), { message: "/accept/" + lineReturn });
 });
 
 test("PLT-75 AC3 Email validation error renews only a matching unexpired private return", async t => {
@@ -1326,7 +1383,9 @@ test("PLT-75 AC3 Email validation error renews only a matching unexpired private
   await fail(TOKEN);
   assert.equal(writes, 1);
   now += 110000;
-  assert.ok(phone.openPhoneReturn(slot, value) === TOKEN);
+  // Spec-Change: PLT-75-AC3 — renewal preserves mint order for cleanup.
+  const renewed = phone.openPhoneReturn(slot, value);
+  assert.ok(renewed?.token === TOKEN && renewed.created <= now - 1810000);
   now += 1800000;
   await fail(TOKEN);
   assert.equal(writes, 1);

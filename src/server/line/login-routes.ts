@@ -99,6 +99,11 @@ function auth(request: Request, input: Record<string, string> = {}) {
 }
 function meta(request: Request) { return { ua: request.headers.get("user-agent"), ip: null }; }
 type LineHandlerDeps = { resolveSecret?: SecretResolver; exchangeCode?: LineCodeExchange; sendJoinMail?: typeof import("../mail").sendMail };
+function phoneSlots(request: Request) {
+ const prefix = phoneReturnPrefix();
+ return (request.headers.get("cookie") ?? "").split(";").map(pair => pair.trim().split("=")[0])
+  .filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length)).filter(slot => /^[a-f0-9]{24}$/.test(slot));
+}
 /** PLT-75. The stable pair preserves browser admission limits. Snapshot it per attempt
  * so even two concurrent first visits (neither had cookies) can finish independently. */
 async function prepareInvite(request: Request, b: Record<string, string>) {
@@ -120,6 +125,17 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
  const prepared = await preparePhoneLogin(b.inviteToken, proof, origin, b.retry === "true");
  const slot = phoneSlot(prepared.state), names = phoneCookieNames(slot);
  const res = response({ url: prepared.url, expiresIn: prepared.cookieMaxAge }, 201);
+ // Keep the newest previous tab. Cookie header order and recovery renewals do not indicate mint order.
+ const previous = [];
+ for (const prior of phoneSlots(request)) {
+  const old = phoneCookieNames(prior);
+  const saved = openPhoneReturn(prior, cookie(request, old.recovery));
+  if (saved?.token === b.inviteToken) previous.push({ names: old, created: saved.created });
+ }
+ previous.sort((a, b) => b.created - a.created);
+ for (const old of previous.slice(1)) {
+  for (const key of Object.values(old.names)) lineCookie(res, key, "", key !== old.names.csrf, 0);
+ }
  const ttl = prepared.cookieMaxAge;
  lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, ttl);
  lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, ttl);
@@ -137,9 +153,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
  // A missing/corrupt state has no authority. Only an unambiguous local return is safe.
  // Leave untagged callbacks with a legacy flow cookie on their original route.
  if (!tagged && cookie(request, LINE_FLOW_COOKIE)) return null;
- const prefix = phoneReturnPrefix();
- const slots = (request.headers.get("cookie") ?? "").split(";").map(pair => pair.trim().split("=")[0])
-  .filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length)).filter(slot => /^[a-f0-9]{24}$/.test(slot));
+ const slots = phoneSlots(request);
  if (!tagged && !slots.length) return null;
  const matched = tagged ? phoneSlot(state) : "";
  const redirect = (path: string) => new NextResponse(null, { status: 303, headers: {
@@ -150,19 +164,20 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
  if (!found && matched && cookie(request, phoneCookieNames(matched).flow)) return redirect(phoneLoginFailure);
  if (!found && slots.length !== 1) {
   // Never charge an arbitrary tab. Multiple bindings may still agree on the return page.
-  const first = slots[0] && invitation(slots[0]);
-  return redirect(first && slots.every(slot => invitation(slot) === first) ? "/accept/line-" + slots[0] : phoneLoginFailure);
+  const first = slots.length && invitation(slots[0]);
+  if (!first || !slots.every(slot => invitation(slot)?.token === first.token)) return redirect(phoneLoginFailure);
  }
  const slot = found ? matched : slots[0];
  const invited = invitation(slot);
  if (!invited) return redirect(phoneLoginFailure);
  const back = "/accept/line-" + slot;
+ const failed = back + "?line=incomplete";
  const names = phoneCookieNames(slot);
  const flow = cookie(request, names.flow);
  if (!flow) return redirect(back);
  // Any website can open this address in the person's browser. Without this attempt's own state it is not
  // LINE's answer: go back without charging, or that site could use up the invitation's attempts.
- if (!found || url.searchParams.getAll("state").length !== 1) return redirect(back);
+ if (!found || url.searchParams.getAll("state").length !== 1) return redirect(failed);
  const codes = url.searchParams.getAll("code");
  const finish = (path: string) => {
   const res = redirect(path);
@@ -178,16 +193,19 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
   const result = await callbackLineLogin({ flow, state: codes.length <= 1 ? state : "", verifier, origin: url.origin,
    code: codes[0], error: url.searchParams.has("error") ? "cancelled" : undefined },
    proof, resolve, exchange, meta(request), auth(request));
-  if (result.next === "/liff?join=" + slot && "cookieMaxAge" in result && result.cookieMaxAge) {
+  if (result.next === "/liff?join=" + slot) {
    const res = finish(result.next);
+   if (!("cookieMaxAge" in result && result.cookieMaxAge)) return res;
    lineCookie(res, names.browser, proof.browser, true, result.cookieMaxAge);
    lineCookie(res, names.csrf, proof.csrf, false, result.cookieMaxAge);
    lineCookie(res, names.flow, flow, true, result.cookieMaxAge);
-   lineCookie(res, names.recovery, sealPhoneReturn(slot, invited), true, phoneReturnSeconds);
+   lineCookie(res, names.recovery, sealPhoneReturn(slot, invited.token, invited.created), true, phoneReturnSeconds);
    return res;
   }
- } catch { /* All provider and proof failures use the same private, local recovery. */ }
- return finish(back);
+ } catch (error) {
+  if (error instanceof LineError && ["flow_expired", "already_consumed", "invite_expired", "not_found"].includes(error.code)) return finish(back);
+ }
+ return finish(failed);
 }
 
 /** GET entrypoints cannot reach consent writers; keep the factory separate from POST binding. */

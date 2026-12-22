@@ -584,12 +584,21 @@ for (const existing of [false, true]) test("PLT-75 AC1/2 two simultaneous first 
   assert.equal(renewed.rows[0].live, true);
  }
  const p = pair[0];
- // Replay with the original PKCE cookie must fail even before the browser applies its deletion.
+ // Spec-Change: PLT-75-AC3 — verified replay resumes without re-exchange, admission or renewal, even after PKCE deletion.
  const expiry = async () => (await db.query("SELECT expires_at FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].expires_at;
  const original = await expiry();
- const replay = await local.callback(phoneReturn(p));
+ for (const cleared of [false, true]) {
+  if (cleared) jar.delete(phoneCookieNames(p.slot).pkce);
+  const replay = await local.callback(phoneReturn(p));
+  assert.equal(replay.headers.get("location"), origin + "/liff?join=" + p.slot);
+  assert.ok(!replay.headers.getSetCookie().some(value => /Max-Age=[1-9]/i.test(value)));
+ }
+ const wrong = new Map(jar);
+ wrong.set(phoneCookieNames(p.slot).browser, randomProof());
+ const mismatch = await local.callback(phoneReturn({ ...p, jar: wrong }));
+ assert.equal(new URL(mismatch.headers.get("location")!).pathname, "/accept/line-" + p.slot);
  assert.deepEqual(await expiry(), original);
- assert.equal(new URL(replay.headers.get("location")!, origin).pathname, "/accept/line-" + p.slot);
+ assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].attempts, 1);
  assert.equal(exchanges, 2);
  await unbound(f.id);
  const post = (path: string, fields: Record<string, string>) => new Request(origin + path, { method: "POST",
@@ -630,6 +639,7 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
  const url = new URL(response.headers.get("location")!, origin);
  assert.equal(url.origin, origin);
  assert.equal(url.pathname, reason === "lost binding" ? "/login" : "/accept/line-" + p.slot);
+ if (reason !== "lost binding") assert.equal(url.search, reason === "expired" ? "" : "?line=incomplete");
  assert.ok(!url.href.includes(f.token));
  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
  await unbound(f.id);
@@ -648,6 +658,20 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
  }
  assert.ok(!response.headers.getSetCookie().some(value => /Max-Age=[1-9]/i.test(value)));
  await preparePhone(f.token, true);
+});
+
+test("PLT-75 AC2 preparing again clears all five older cookies only for this invitation", async () => {
+ const other = await preparePhone((await invite()).token);
+ const f = await invite(), older = await preparePhone(f.token), newest = await preparePhone(f.token);
+ const request = phoneRequest(f.token);
+ const jar = new Map([...newest.jar, ...other.jar, ...older.jar]);
+ jar.delete(LINE_BROWSER_COOKIE);
+ jar.delete(LINE_CSRF_COOKIE);
+ request.headers.set("cookie", phoneCookies(jar));
+ const response = await handlers.flows(request);
+ assert.equal(response.status, 201);
+ const removed = response.headers.getSetCookie().filter(value => /Max-Age=0\b/i.test(value)).map(value => value.split("=")[0]);
+ assert.deepEqual(removed.sort(), Object.values(phoneCookieNames(older.slot)).sort());
 });
 
 test("PLT-75 AC5 flag OFF, foreign origin, CSRF and mixed handoff rate limit", async () => {

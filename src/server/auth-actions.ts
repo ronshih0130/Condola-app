@@ -267,10 +267,10 @@ export async function actionAccept(formData: FormData) {
       result.error === "bound" ||
       result.error === "failed" ||
       result.error === "account";
-    if (portal && !fieldError) {
-      redirect(`/accept/${encodeURIComponent(token)}`);
-    }
-    redirect(`/accept/${encodeURIComponent(token)}?error=${result.error}`);
+    const alias = text(formData.get("lineReturn"));
+    const page = `/accept/${phoneAlias.test(alias) ? alias : encodeURIComponent(token)}`;
+    if (portal && !fieldError) redirect(page);
+    redirect(`${page}?error=${result.error}`);
   }
   const jar = await cookies();
   const cookie = sessionCookie(result.token, true);
@@ -310,8 +310,8 @@ export async function actionAcceptInviteV3(formData: FormData) {
       const jar = await cookies();
       const name = phoneCookieNames(slot).recovery;
       const opened = openPhoneReturn(slot, jar.get(name)?.value);
-      if (opened && opened === text(formData.get("token")).trim()) {
-        jar.set(name, sealPhoneReturn(slot, opened), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+      if (opened && opened.token === text(formData.get("token")).trim()) {
+        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
       }
     }
     redirect(outcome.to);
