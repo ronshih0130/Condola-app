@@ -14,7 +14,15 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261231234800_mgt185a_deposit_hold.sql": {
+  "supabase/migrations/20261231234600_line_entry_expiry.sql": {
+    addOnly: false,
+    reason: "PLT-34-AC4 (CoS 12/22): replace app.b033_unified_enabled without its fixed 2027-01-01 end date; the setting's own expires_at still ends the shared LINE entry. Same signature, SECURITY DEFINER and search_path; no grant, table, policy, trigger, data or flag change.",
+  },
+  "supabase/migrations/20261231234500_b3_vendor_direct_decline.sql": {
+    addOnly: false,
+    reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
+  },
+  "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": {
     addOnly: false,
     reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, adds private triggers and replaces both full-bill planners and their digest helper.",
   },

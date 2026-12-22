@@ -93,7 +93,9 @@ export async function portalResendControl(session: Session, contactId: string, k
     const { rows } = await client.query<{ id: string; company: string }>(
       `SELECT i.id,o.name AS company FROM invitations i JOIN organizations o ON o.id=i.org_id
        WHERE i.org_id=$1 AND i.contact_id=$2 AND i.kind=$3
-         AND ($3='owner' OR i.lease_id=$4) ORDER BY i.created_at DESC,i.id LIMIT 1`,
+         AND ($3='owner' OR i.lease_id=$4)
+         AND i.status='pending' AND i.expires_at>clock_timestamp()
+       ORDER BY i.created_at DESC,i.id LIMIT 1`,
       [session.orgId, contactId, kind, leaseId ?? null]);
     return rows[0] ?? null;
   }), { orgId: session.orgId, environment: session.environment });

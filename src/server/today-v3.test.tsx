@@ -305,7 +305,9 @@ test("signup notices retain existing copy and consume only their two result para
 
 const baseline = (file: string) => execFileSync("git", ["show", `db64f31:${file}`], { encoding: "utf8" });
 test("flag OFF /m is byte-identical to the exact branch base, including reads and guards", async () => {
-  assert.equal(source("src/components/dashboard-content.tsx"), baseline("src/components/dashboard-content.tsx").replace('import Link from "next/link";', 'import Link from "@/components/link";'));
+  assert.equal(source("src/components/dashboard-content.tsx"), baseline("src/components/dashboard-content.tsx")
+    .replace('import Link from "next/link";', 'import Link from "@/components/link";\nimport { LinkedRows } from "@/components/row-links";')
+    .replaceAll("<tbody>", "<LinkedRows>").replaceAll("</tbody>", "</LinkedRows>"));
   for (const query of [{}, { dupFirm: "1" }, { code: "list" }]) {
     const calls: string[] = [];
     const marker = ({ children, ...props }: Record<string, unknown> & { children?: React.ReactNode }) => <div data-props={JSON.stringify(props)}>{children}</div>;

@@ -84,3 +84,14 @@ test("MGT-150 proxy decline uses the supersession clock without changing rule pr
     assert.deepEqual(repairTurn({ ...i, ...overrides }), repairTurn({ ...i, ...overrides, proxyDeclinedAt: null }));
   }
 });
+
+test("N2 MGT-150 direct decline uses its decision time even with a later fallback", () => {
+  const directDeclinedAt = "2026-11-03T10:00:00Z";
+  const i = { ...base, currentJob: true, capability: true, directDeclinedAt, fallbackAt: "2026-11-04T10:00:00Z" };
+  for (const approvals of [true, false]) {
+    assert.deepEqual(repairTurn({ ...i, approvals }), { rule: approvals ? "R8-blocked" : "R6",
+      step: "dispatch", holder: "manager", since: directDeclinedAt, sinceExact: false });
+    assert.equal(repairTurn({ ...i, approvals, dispatch: false }).step, "in_progress");
+    assert.equal(repairTurn({ ...i, approvals, currentJob: false }).since, i.fallbackAt);
+  }
+});

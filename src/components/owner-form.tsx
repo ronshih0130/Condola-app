@@ -1,5 +1,6 @@
 import type { T } from "@/i18n";
 import { displaySampleName } from "@/sample-name";
+import { OwnerContactField } from "./owner-contact";
 import { PhoneField } from "./phone-field";
 
 export function OwnerForm({
@@ -12,6 +13,7 @@ export function OwnerForm({
   properties,
   selected,
   notificationLabel,
+  ownerInviteOpen = false,
 }: {
   t: T;
   action: (formData: FormData) => void;
@@ -22,6 +24,7 @@ export function OwnerForm({
   properties: { id: string; name: string }[];
   selected: string[];
   notificationLabel?: string;
+  ownerInviteOpen?: boolean;
 }) {
   return (
     <form action={action}>
@@ -32,14 +35,14 @@ export function OwnerForm({
           <input className="inp" name="name" data-testid="owner-name" defaultValue={name ?? ""} placeholder={t("i_ph_owner")} required />
         </div>
         <div className="grid2">
-          <div className="fg">
+          <OwnerContactField field="email" saved={email ?? ""} open={ownerInviteOpen}>
             <label className="f">{t("i_owner_email")}</label>
-            <input className="inp" name="email" type="email" data-testid="owner-email" defaultValue={email ?? ""} placeholder={t("i_ph_email")} required />
-          </div>
-          <div className="fg">
+            <input className="inp" name="email" type="email" data-testid="owner-email" defaultValue={email ?? ""} placeholder={t("i_ph_email")} required={!ownerId || !!email} />
+          </OwnerContactField>
+          <OwnerContactField field="phone" saved={phone ?? ""} open={ownerInviteOpen}>
             <label className="f">{t("i_phone_label")}</label>
             <PhoneField name="phone" testId="owner-phone" callingCode="+886" defaultValue={phone ?? ""} />
-          </div>
+          </OwnerContactField>
         </div>
         {notificationLabel && <p className="small">{notificationLabel}</p>}
         <div className="fg">

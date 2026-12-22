@@ -5,6 +5,7 @@ import { TenantsLoading } from "@/components/v3/m/tenants/tenants";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
+import { LinkedRows } from "@/components/row-links";
 import { tenantDirectory } from "@/server/tenant-directory";
 import { TenantDirectoryList, DirectoryUnavailable } from "@/components/tenant-directory";
 import { makeT } from "@/i18n";
@@ -51,7 +52,7 @@ export default async function TenantsPage({ searchParams }: { searchParams: Prom
               <th>{t("i_status")}</th>
             </tr>
           </thead>
-          <tbody>
+          <LinkedRows>
             {rows.map((lease) => (
               <tr key={lease.id} className="click">
                 <td>
@@ -71,7 +72,7 @@ export default async function TenantsPage({ searchParams }: { searchParams: Prom
                 <td data-label={t("i_status")}>{t(lease.status === "active" ? "i_st_active" : "i_st_pending")}</td>
               </tr>
             ))}
-          </tbody>
+          </LinkedRows>
         </table>
         )}
       </div>

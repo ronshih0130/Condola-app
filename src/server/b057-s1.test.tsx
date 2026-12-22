@@ -212,6 +212,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
 function propertiesPageMocks(trace: string[], flag: boolean | "throw") {
   const legacy = { rows: [legacyRow(1, 1, 2)], q: "", page: 1, hasNext: false, total: 1, from: 1, to: 1 };
   return {
+    "@/components/row-links": requireHere("../components/row-links"),
     "@/components/property-entry-status": requireHere("../components/property-entry-status"),
     "@/components/management-empty-state": { ManagementEmptyState: ({ page }: { page: string }) => <div data-es={page} /> },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },

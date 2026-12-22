@@ -22,7 +22,7 @@ let admin: Session;
 const pdf = { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signed.pdf" };
 const phone = () => "09" + Math.floor(1e7 + Math.random() * 8e7);
 const month = "2032-02";
-const migration = readFileSync("supabase/migrations/20261231234800_mgt185a_deposit_hold.sql", "utf8");
+const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql", "utf8");
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);
@@ -356,7 +356,7 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   const rent = await active("2032-01-01");
   const ordinary = await active("2032-01-01");
   await bothOn();
-  const rollback = readFileSync("scripts/rollback/20261231234800_mgt185a_deposit_hold.sql", "utf8");
+  const rollback = readFileSync("scripts/rollback/20261231234960_mgt185a_deposit_hold.sql", "utf8");
   await h.db.query(rollback);
   const pins = await h.db.query(`SELECT proname,md5(prosrc) AS hash FROM pg_proc WHERE pronamespace='app'::regnamespace
     AND proname IN ('j32_full_bill_plan','j32_full_bill_plans','j32_plan_row') ORDER BY proname`);

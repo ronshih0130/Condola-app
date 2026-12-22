@@ -33,7 +33,7 @@ test.before(async () => {
  process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
  await resetAndSeed(); process.env.DEMO_MODE = "false"; process.env.LINE_PLATFORM_ENABLED = "true";
  for (const flag of ["line_platform", "line_tenant_portal", "line_owner_portal", "line_vendor_portal", "line_unified_entry"]) {
-  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [flag, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2026-12-31T23:59:59-08:00" })]);
+  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [flag, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, flag]);
  }
  channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
@@ -118,7 +118,7 @@ test("PLT-34-AC4 config preserves old IDs, verifies last, and never falls back t
 
 test("PLT-34-AC4 missing, malformed and expired rollout metadata fail closed without changing portal admission", async () => {
  for (const value of [{ enabled: false, allowed_org_ids: [ORG_ID] }, { enabled: "true", allowed_org_ids: [ORG_ID] }, { enabled: true, allowed_org_ids: "all" },
-  { enabled: true, allowed_org_ids: [ORG_ID], expires_at: "bad" }, { enabled: true, allowed_org_ids: [ORG_ID, 1], expires_at: "2026-12-31T23:59:59-08:00" },
+  { enabled: true, allowed_org_ids: [ORG_ID], expires_at: "bad" }, { enabled: true, allowed_org_ids: [ORG_ID, 1], expires_at: "2099-12-31T00:00:00Z" },
   { enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2020-01-01T00:00:00Z" }]) {
   await db.query("BEGIN");
   try {
@@ -128,6 +128,23 @@ test("PLT-34-AC4 missing, malformed and expired rollout metadata fail closed wit
    assert.equal((await db.query("SELECT liff_id,mode FROM app.b033_liff_entry_config($1,'tenant')", [ORG_ID])).rows[0].liff_id, "legacy-tenant");
   } finally { await db.query("ROLLBACK"); }
  }
+});
+
+// The setting's own expires_at is the only end date: no date in the function may end LINE entry earlier.
+test("PLT-34-AC4 only the setting's expires_at ends the shared LINE entry, also after 2027-01-01", async () => {
+ await db.query("BEGIN");
+ try {
+  await db.query("UPDATE platform_settings SET value=$1 WHERE key='line_unified_entry'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2027-01-31T08:00:00Z" })]);
+  const live = (await db.query("SELECT pg_get_functiondef('app.b033_unified_enabled(uuid)'::regprocedure) def")).rows[0].def as string;
+  assert.ok(live.includes("clock_timestamp()"));
+  // Run the installed function's own text at a chosen moment; the rollback restores the real one.
+  const at = async (moment: string) => {
+   await db.query(live.replaceAll("clock_timestamp()", `'${moment}'::timestamptz`));
+   return (await db.query("SELECT app.b033_unified_enabled($1) unified", [ORG_ID])).rows[0].unified;
+  };
+  assert.equal(await at("2027-01-15T00:00:00Z"), true, "before the setting's end");
+  assert.equal(await at("2027-01-31T08:00:00Z"), false, "at the setting's end");
+ } finally { await db.query("ROLLBACK"); }
 });
 
 test("PLT-34-AC4 two bound companies: first ordered identity opens sheet, dismissal stays, next login remembers last", async () => {
