@@ -46,7 +46,7 @@ export function IncomeReportView({ session, input, data }: { session: Session; i
   </table></div>;
   return <div className={styles.report} data-testid="report-v3">
     <header className={styles.heading}><h1>{c.title}</h1>
-      {ready && data.count > 0 && can(session, "reports.export") && <Link className="btn" href={reportHref(filters, undefined, true)} data-testid="report-export">{c.export}</Link>}
+      {ready && data.count > 0 && can(session, "reports.export") && <a className="btn" href={reportHref(filters, undefined, true)} data-testid="report-export">{c.export}</a>}
     </header>
     {ready && data.count > 0 && <div className={styles.lead}>{data.totals.map(total => <p key={total.currency} data-testid="report-v3-total">
       {translate(c, "lead", { period, income: money(total.incomeMinor, total.currency), expense: money(total.expenseMinor, total.currency), net: money(total.netMinor, total.currency) })}

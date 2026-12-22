@@ -95,3 +95,35 @@ for (const prefetch of [undefined, false, true]) {
     assert.equal(ref.current, null);
   });
 }
+
+for (const pending of [false, true]) {
+  test(`a clicked link shows its pending state at once (pending=${pending})`, () => {
+    const code = ts.transpileModule(readFileSync("src/components/link.tsx", "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} as { default: typeof Link } };
+    const mocks: Record<string, unknown> = {
+      react: React,
+      "next/link": { __esModule: true, default: ({ prefetch: _prefetch, ...props }: Record<string, unknown>) => { void _prefetch; return React.createElement("a", props); }, useLinkStatus: () => ({ pending }) },
+    };
+    new Function("require", "exports", "module", code)((name: string) => mocks[name], mod.exports, mod);
+    assert.equal(renderToStaticMarkup(React.createElement(mod.exports.default, { href: "/m/leases" }, "Open")),
+      `<a href="/m/leases">Open${pending ? '<span class="link-pending" aria-hidden="true"></span>' : ""}</a>`);
+  });
+}
+
+test("exports stay plain links: a file never finishes a page navigation", () => {
+  for (const file of ["src/app/m/reports/page.tsx", "src/components/v3/m/reports/report.tsx"])
+    assert.match(readFileSync(file, "utf8"), /<a className="btn" href=\{[^}]*\} data-testid="report-export">/, file);
+});
+
+test("the root layout has one screen-reader status line for page loads", () => {
+  assert.equal(readFileSync("src/app/layout.tsx", "utf8").match(/<NavStatus /g)?.length, 1);
+});
+
+test("the pending marker is styled: the link dims, the bar waits 100 ms and respects reduced motion", () => {
+  const css = readFileSync("src/app/globals.css", "utf8");
+  assert.match(css, /html\[data-nav-pending\] a:has\(> \.link-pending\)\{opacity:/);
+  assert.match(css, /html\[data-nav-pending\]::before\{[^}]*pointer-events:none[^}]*\.1s forwards\}/);
+  assert.match(css, /prefers-reduced-motion:reduce\)\{html\[data-nav-pending\]::before/);
+});
