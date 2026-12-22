@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { mock } from "node:test";
+import nextHeaders from "next/headers";
 import { Client } from "pg";
 import { ORG_ID, ORG2_ID } from "./ids";
-import { TENANT_ACCOUNT_GATE_SQL } from "./tenant-account";
+import { TENANT_ACCOUNT_GATE_SQL, tenantHomeLeases } from "./tenant-account";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
 
@@ -77,6 +78,27 @@ test("B-020 /t gate matches app.b020_admit through authenticated b020_my_session
       assert.equal(gate, admitted);
     } finally {
       await db.query("ROLLBACK");
+    }
+  });
+
+  // The real reader through the real tx(): READ ONLY, one transaction, rollback on refusal.
+  await t.test("tenantHomeLeases admits when ON and keeps the lease read when B020 refuses", async () => {
+    const cookies = mock.method(nextHeaders, "cookies", async () => ({ get: () => undefined }));
+    const errors = mock.method(console, "error", () => {});
+    try {
+      await db.query("UPDATE public.platform_settings SET value=$1::jsonb WHERE key='tenant_account_settings'", [JSON.stringify(on)]);
+      await db.query(`UPDATE public.organizations SET feature_flags = feature_flags || '{"tenant_account_settings":true}' WHERE id=$1`, [ORG_ID]);
+      assert.deepEqual(await tenantHomeLeases(session), { leases: [], accountAllowed: true });
+      assert.equal(errors.mock.callCount(), 0);
+      await db.query("UPDATE contacts SET archived_at=now() WHERE org_id=$1 AND user_id=$2", [ORG_ID, session.userId]);
+      assert.deepEqual(await tenantHomeLeases(session), { leases: [], accountAllowed: false });
+      assert.equal(errors.mock.callCount(), 1);
+      await db.query(`UPDATE public.organizations SET feature_flags = feature_flags - 'tenant_account_settings' WHERE id=$1`, [ORG_ID]);
+      assert.deepEqual(await tenantHomeLeases(session), { leases: [], accountAllowed: false });
+      assert.equal(errors.mock.callCount(), 1, "OFF must not reach B020 or log");
+    } finally {
+      cookies.mock.restore();
+      errors.mock.restore();
     }
   });
 });
