@@ -637,6 +637,7 @@ function showLineStatus(status, error) {
  const copy = status.dataset;
  if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
- } else if (copy?.unavailable) status.textContent = copy.unavailable;
+ } else if (error?.message === "rate_limited" && copy?.wait) status.textContent = copy.wait;
+ else if (copy?.unavailable) status.textContent = copy.unavailable;
  status.hidden = false;
 }
