@@ -150,7 +150,7 @@ test("B137 key unavailable skips verified capture and resolution", async () => {
 
 test("B137 verified unified LIFF entry refreshes only an existing binding", async () => {
   await db.query("INSERT INTO platform_settings(key,value) VALUES('line_unified_entry',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-    [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2026-12-31T23:59:59-08:00" })]);
+    [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-12-31T00:00:00Z" })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('line_unified_entry',true) WHERE id=$1", [ORG_ID]);
   await db.query("SELECT app.b033_liff_configure_unified($1,'1234567890-Shared')", [channel]);
   await db.query("SELECT app.b033_channel_verify($1)", [channel]);

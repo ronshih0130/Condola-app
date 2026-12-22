@@ -1,5 +1,5 @@
 import type { OverviewLease } from "../../../../server/b3-tenant-one";
-export function currentTenantLease(leases: OverviewLease[]) {
+export function currentTenantLease<T extends {status:string}>(leases: T[]) {
   const active = leases.filter(l => l.status === "active");
   if (active.length) return active.length === 1 ? active[0] : undefined;
   const pending = leases.filter(l => l.status === "pending_signature");

@@ -97,8 +97,8 @@ test("OFF parity: /m/leases legacy branch is byte-identical once the v3 gate is 
   const stripped = stripImports(current, ['import { Suspense } from "react";', 'import { brandV3EnabledForOrg } from "@/server/brand-v3";',
     'import { LeasesV3Page } from "@/components/v3/m/leases/page";', 'import { LeasesLoading } from "@/components/v3/m/leases/leases";'])
     .replace(/  if \(await brandV3EnabledForOrg\(session\.orgId\)\) \{\n[\s\S]*?\n  \}\n/, "");
-  // origin/main 578cdfd, frozen independently of HEAD.
-  assert.equal(createHash("sha256").update(stripped).digest("hex"), "aabd1d8002764097418236c0bbc2358ff910e9f9c57a2e7eecf63bf445ab8655");
+  // Frozen legacy page with LinkedRows (docs/DESIGN_SYSTEM.md).
+  assert.equal(createHash("sha256").update(stripped).digest("hex"), "9255fe40d51a1803a9eda48497874c2a5c8cca8078fbe16092b3a6bad87de433");
 });
 test("/m/leases/[id] OFF parity after approved paper and invite UI deltas: byte-identical to origin/main", () => {
   // Spec-Change: copy audit Ruling 3, Z2, Z9

@@ -11,12 +11,10 @@ html[data-brand="v2"][data-brand-v3] .v3-leases input[type="search"] { min-heigh
 html[data-brand="v2"][data-brand-v3] .v3-leases-table { border-collapse:collapse; width:100%; text-align:start; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-table :is(th,td) { padding:16px 24px; border-top:1px solid var(--c-divider); overflow-wrap:anywhere; vertical-align:middle; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-table th { color:var(--c-text-2); font-weight:500; text-align:start; }
-html[data-brand="v2"][data-brand-v3] .v3-leases-table tr { position:relative; }
+html[data-brand="v2"][data-brand-v3] .v3-leases-table tbody tr { cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-table tbody tr:hover { background:var(--c-tint-soft); }
 html[data-brand="v2"][data-brand-v3] .v3-leases-row-link { display:grid; gap:4px; min-height:44px; align-content:center; color:var(--c-text); text-decoration:none; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-row-link span { color:var(--c-text-2); }
-html[data-brand="v2"][data-brand-v3] .v3-leases-row-link::after { content:""; position:absolute; inset:0; }
-html[data-brand="v2"][data-brand-v3] .v3-leases-action { position:relative; z-index:1; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-badges { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-empty { display:grid; justify-items:center; text-align:center; gap:16px; padding:32px 24px; }
 html[data-brand="v2"][data-brand-v3] .v3-leases-skeleton { min-height:100px; border-radius:var(--r-lg); background:var(--c-surface-2); }

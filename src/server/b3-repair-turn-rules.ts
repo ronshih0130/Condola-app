@@ -13,6 +13,8 @@ export type RepairTurnInput = {
   reportedAt?: string | null; eventAt?: string | null; jobCreatedAt?: string | null;
   /** Already qualified by B105, current job identity and strict SQL timestamp comparison. */
   proxyDeclinedAt?: string | null;
+  /** Effective vendor_direct decline on that same active job. */
+  directDeclinedAt?: string | null;
   sharingApprovedAt?: string | null; sharingRequired?: boolean; resolvedAt?: string | null; fallbackAt?: string | null;
   /** Must be proven by the caller, not inferred from an immutable timestamp alone. */
   uninterrupted?: boolean;
@@ -28,7 +30,8 @@ export function repairTurn(i: RepairTurnInput): RepairTurn {
   const C = !i.retainedEstimate || (i.approvals && D && i.dispatchAllowed);
   const P = J && i.reported && !i.confirmed, U = J && !i.confirmed;
   const event = D && i.approvals ? i.event : "none";
-  const declined = D && J && i.proxyDeclinedAt != null && !i.reported && !i.confirmed;
+  const declinedAt = i.directDeclinedAt ?? i.proxyDeclinedAt;
+  const declined = D && J && declinedAt != null && !i.reported && !i.confirmed;
   const W = J && D && i.capability && A && C;
   const make = (rule: RepairRule, holder: RepairHolder, step: RepairStep, since?: string | null, exact = true): RepairTurn =>
     ({ rule, holder, step, since: since ?? null, sinceExact: !!since && exact && i.uninterrupted === true });
@@ -38,7 +41,7 @@ export function repairTurn(i: RepairTurnInput): RepairTurn {
   if (i.approvals && (i.decision === "rejected" || i.decision === "more_information") && !E)
     return make("R5", "manager", "re_estimate", i.decidedAt);
   if (J && D && A && C && (event === "vendor_rejected" || declined))
-    return make("R6", "manager", "dispatch", declined ? i.proxyDeclinedAt : i.eventAt, !declined);
+    return make("R6", "manager", "dispatch", declined ? declinedAt : i.eventAt, !declined);
   if (W && U && !i.reported && event === "vendor_completion_submitted") return make("R7a", "vendor", "report_cost", i.eventAt);
   if (W && U && !i.reported) return make("R7b", "vendor", "do_repair", extreme([
     i.jobCreatedAt, i.sharingRequired ? i.sharingApprovedAt : null, i.approvals ? extreme([E ? i.authorizedAt : null,
@@ -46,7 +49,7 @@ export function repairTurn(i: RepairTurnInput): RepairTurn {
   ], "max"), false);
   if (P || (U && !W) || (E && !J)) return make("R8-blocked", "manager",
     D && (!J || !i.capability || event === "vendor_rejected" || declined) ? "dispatch" : "in_progress",
-    declined ? extreme([i.fallbackAt, i.proxyDeclinedAt], "max") : i.fallbackAt, false);
+    declined ? i.directDeclinedAt ?? extreme([i.fallbackAt, i.proxyDeclinedAt], "max") : i.fallbackAt, false);
   if (i.status === "resolved") return make("R4", "none", "done", i.resolvedAt, false);
   return make("R8", "manager", i.status === "open" || i.status === "triaged" ? "dispatch" : "in_progress", i.fallbackAt, false);
 }
