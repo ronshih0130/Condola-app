@@ -11,7 +11,7 @@
   --c-text:#101C2E; --c-text-2:#5D6675; --c-text-3:#5D6675;
   /* action: buttons, links, focus. Never decoration. --c-brand is the 3.0 shell colour, so it is ink here, not action */
   --c-primary:#1F4FD1; --c-primary-hover:#173FAE; --c-primary-pressed:#12338F; --c-primary-soft:#F2F4F7; --c-on-primary:#FFFFFF;
-  --c-brand:#101C2E; --c-brand-ink:#101C2E; --c-brand-soft:#F2F4F7; --c-focus:#1F4FD1;
+  --c-brand:#101C2E; --c-brand-ink:#101C2E; --c-brand-soft:#F2F4F7; --c-focus:#1F4FD1; --c-focus-bar:#1F4FD1;
   /* older names still used by 3.0 pages (globals.css .btn, .card, tables) */
   --cd-primary:var(--c-primary); --cd-primary-hover:var(--c-primary-hover); --cd-primary-pressed:var(--c-primary-pressed); --cd-primary-soft:var(--c-primary-soft); --cd-accent:var(--c-primary); --cd-accent-soft:var(--c-surface-2);
   --cd-ink:var(--c-text); --cd-ink2:var(--c-text-2); --cd-ink3:var(--c-text-3); --cd-surface:var(--c-surface); --cd-surface2:var(--c-surface-2); --cd-border:var(--c-border); --cd-topbar-2:var(--c-surface-2); --cd-topbar-3:var(--c-surface-2); --cd-topbar-4:var(--c-divider);
@@ -34,7 +34,7 @@
   /* corners */
   --r-sm:4px; --r-md:6px; --r-lg:8px; --r-btn:6px; --r-pill:6px; --r-sheet:14px;
   /* a 3.0 card becomes a thin outline, not a floating block */
-  --shadow-1:0 0 0 1px #E6E8EB; --shadow-2:0 8px 24px #101C2E1F; --shadow-panel:-8px 0 32px #101C2E26; --c-scrim:#101C2E52;
+  --shadow-1:0 0 0 1px #E6E8EB; --shadow-2:0 8px 24px #101C2E1F; --shadow-panel:-8px 0 32px #101C2E26; --c-dim:#101C2E52;
   /* type */
   --font-sans:Inter,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif; --font-display:var(--font-sans);
   --fs-amount:2.75rem; --fs-h1:1.625rem; --fs-h2:1.0625rem; --fs-say:1.0625rem; --fs-text:.9375rem; --fs-note:.8125rem;  /* 3.0 sets the page root from --fs-body, so 4.0 must not touch --fs-body or --fs-small */

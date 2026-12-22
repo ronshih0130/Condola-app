@@ -2,6 +2,9 @@ import { cache } from "react";
 import { headers } from "next/headers";
 import { brandV3EnabledForOrg } from "./brand-v3";
 
+/** The browser bar follows the white 4.0 header. */
+export const BRAND_V4_THEME_COLOR = "#FFFFFF";
+
 const readOrgBrandV4Flag = cache(async (orgId: string): Promise<unknown> => {
   const { readBrandSwitches } = await import("./brand-switches");
   return (await readBrandSwitches(orgId))?.v4;

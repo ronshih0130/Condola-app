@@ -17,7 +17,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a { bord
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a.on { background:var(--c-surface-2); border-color:var(--c-surface-2); color:var(--c-text); font-weight:700; }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a.on:focus-visible { outline-color:var(--c-focus); outline-offset:-2px; }
 /* 3.0 tints the layer behind menus with the action colour */
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-dim { background:var(--c-scrim); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-dim { background:var(--c-dim); }
 @media (min-width:64em) {
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell { grid-template-columns:200px minmax(0,1fr); }
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .sidebar { padding:20px 12px; }
@@ -32,5 +32,5 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-dim { backg
   html[data-brand="v2"][data-brand-v3][data-brand-v4] body:has(.v3-shell) .site-foot { margin-left:230px !important; }
 }
 /* link pages: the switch sits on the page's own shell element, which also carries the 4.0 values */
-body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:#FFFFFF; }
-[data-brand-v4] .v-token-sheet::backdrop { background:var(--c-scrim); opacity:1; }
+body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-surface); }
+[data-brand-v4] .v-token-sheet::backdrop { background:var(--c-dim); opacity:1; }
