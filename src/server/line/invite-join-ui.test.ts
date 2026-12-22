@@ -111,8 +111,9 @@ test("PLT-59 AC7: tenant home renders the approved joined message only for its a
    "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
    "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
    "@/i18n": { makeT: () => (key: string) => key },
-   "@/server/tenant-account": { tenantAccountEntryAllowed: async () => false },
-   "@/server/queries": { tenantLeases: async () => [{ lease_id: "lease", firm_name: company }] },
+   "@/server/tenant-account": { tenantHomeLeases: async () => ({
+    leases: [{ lease_id: "lease", firm_name: company }], accountAllowed: false,
+   }) },
    "@/components/v3/tenant/home-route": { TenantHomeV3Route: () => React.createElement("main", null, "首頁") },
   };
   const exports: { default?: () => Promise<React.ReactNode> } = {};
