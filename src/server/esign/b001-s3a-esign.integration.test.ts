@@ -551,6 +551,12 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await updateLease(session, { ...change, updatedAt: asSent.at });
   const corrected = await terms();
   assert.deepEqual([corrected.rent, corrected.deposit], ["2000000", "2000000"]);
+  // Sending again invites the unjoined parties again by itself, and the corrected amounts are then held in turn.
+  const live = async () => (await query<{ id: string }>("SELECT id::text FROM invitations WHERE contact_id=ANY($1::uuid[]) AND status='pending'", [[co, owner]])).rows.map((r) => r.id);
+  assert.deepEqual(await live(), [], "voiding withdrew both links");
+  await sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true });
+  assert.equal((await live()).length, 2);
+  await assert.rejects(updateLease(session, { ...change, rentMajor: 21000, updatedAt: corrected.at }), { key: "errors.leaseSigningOpen" });
   assert.equal(realMailCalls, 0);
   } finally {
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);
