@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "../../../i18n";
 import { globalSearchCopy } from "../../../i18n/lanes/brand-v3-global-search";
 import { propertyCopy } from "../../../i18n/lanes/brand-v3-property";

@@ -1,5 +1,5 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { ExpenseForm } from "@/components/expense-form";
 import { ErrorBanner, PageHeader, expenseCategoryKey } from "@/components/ui";

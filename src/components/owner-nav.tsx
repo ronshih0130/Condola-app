@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/link";
 import { ownerRepairCopy } from "@/i18n/lanes/repair-owner-policy";
 import { usePathname } from "next/navigation";
 import { BrandImage } from "./brand";

@@ -300,7 +300,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
-      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
+      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';") : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, expected), `${file} is origin/main's`);
@@ -367,7 +367,7 @@ async function runS3Page(pageSource: string, libSource: string, c: S3Case, param
     "@/server/brand-v3": { brandV3EnabledForOrg: async (orgId: string) => { log.push(["flag", orgId]); return false; } },
     "@/server/consent-gate": { requireCurrentConsent: record("consent", undefined) },
     "@/i18n": { makeT: () => (key: string, vars?: unknown) => vars ? `${key}:${JSON.stringify(vars)}` : key, dictionary: () => ({ dict: true }) },
-    "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: unknown }) => React.createElement("a", { href, ...rest }, children as never) },
+    [pageSource.includes("@/components/link") ? "@/components/link" : "next/link"]: { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: unknown }) => React.createElement("a", { href, ...rest }, children as never) },
     "@/components/v3/illustrations": { Illustration: component("illustration") },
     "@/components/repair-thread": { RepairThread: component("repair-thread") },
     "@/components/ui": { ErrorBanner: component("error-banner"), statusClass: (s: string) => `st-${s}`, statusKey: (s: string) => `status_${s}` },
@@ -612,5 +612,5 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
 test('TEN-57 B-089 S2 lease page: exact-once reversal matches the fixed pre-S2 source', async () => {
   const {withoutB089TenantLeasePageEdits}=await import('./b089-tenant-reviewed-edits');
   const baseline = '0247ca58e8b5c92c7fe7ac0853e966e83f0ac1a6';
-  assert.equal(withoutB089TenantLeasePageEdits(readFileSync(S3_PAGES.lease,'utf8')),show(baseline,S3_PAGES.lease));
+  assert.equal(withoutB089TenantLeasePageEdits(readFileSync(S3_PAGES.lease,'utf8')),show(baseline,S3_PAGES.lease).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
 });

@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
 import type { EmptyAction, EmptyCta } from "@/lib/empty-cta";
 import { EmptyIllustration, type EmptyIllustrationName } from "./empty-illustration";

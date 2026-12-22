@@ -7,7 +7,7 @@ import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
 import { InviteCardV3 } from "../invite-card";
 import { UrgentLine } from "../properties/urgent-line";
 import { currentTenantLease, formerTenantLease, currentRoomAssociation } from "./overview-rules";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "../../../../i18n";
 import { tenantOverviewCopy as c } from "../../../../i18n/lanes/brand-v3-tenant-overview";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";

@@ -128,7 +128,7 @@ test("B042B_PAGE_TITLE: the 3.0 page title is 「新增物件」 with the lead s
   const Flow = () => null;
   const redirects: string[] = [];
   const mocks = {
-    "next/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
+    "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
     "next/navigation": { redirect: (href: string) => { redirects.push(href); throw new Error("NEXT_REDIRECT"); } },
     "../../../../i18n": { makeT: () => (key: string) => ({ s_aed91da: "新增物件", s_e03a6ec: "物件" } as Record<string, string>)[key] ?? key },
     "../../../../i18n/lanes/brand-v3-property-new": { propertyNewCopy },

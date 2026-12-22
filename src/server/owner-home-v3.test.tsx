@@ -29,6 +29,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
+    if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime", "node:crypto"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
@@ -44,7 +45,7 @@ const uiMocks = { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "./
   "../../../i18n/lanes/brand-v3-party-relay": partyRelayLane,
   "../o/renewal/renewal": renewalUI,
   "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
-  "next/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> } };
+  "@/components/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> } };
 const ui = compile(source("src/components/v3/owner/home.tsx"), uiMocks);
 const Home = ui.OwnerHomeV3 as React.ComponentType<{ name: string; locale: i18n.Locale; state: OwnerHomeState; estimate?: string; summary?: React.ReactNode; overviewHref?: string }>;
 const Panel = ui.EstimatePanel as React.ComponentType<{ row: EstimateRow; locale: i18n.Locale; onClose: () => void; firm?: string | null }>;

@@ -1,6 +1,6 @@
 import React from "react";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
-import Link from "next/link";
+import Link from "@/components/link";
 import { wideListCopy as c } from "../../../../i18n/lanes/brand-v3-wide-lists";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import type { MoneyFilteredTotal, MoneyMonthBill, MoneyMonthReport } from "../../../../server/b3-money-month";

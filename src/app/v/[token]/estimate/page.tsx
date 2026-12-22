@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { notFound } from "next/navigation";
-import Link from "next/link";
+import Link from "@/components/link";
 import { FlowError } from "@/server/errors";
 import { vendorEstimateContext } from "@/server/vendor-estimates";
 import { vendorEstimateCopy as copy } from "@/i18n/vendor-estimates";

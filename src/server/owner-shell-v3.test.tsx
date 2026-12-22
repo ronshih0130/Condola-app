@@ -48,7 +48,7 @@ const properties = [{ id: "allowed", name: "松山公寓" }, { id: "hidden", nam
 const link = { __esModule: true, default: "a" };
 function components(locale: i18n.Locale, path: string, open: "avatar" | "more" | null = null) {
   const base = {
-    "next/link": link, "next/navigation": { usePathname: () => path },
+    "@/components/link": link, "next/navigation": { usePathname: () => path },
     "./locale": { useT: () => i18n.makeT(locale), useLocale: () => locale },
     "@/server/perms": {}, "@/line-copy": {}, "./brand": { BrandImage: () => <span data-testid="brand-image" /> },
     "@/i18n/lanes/repair-owner-policy": repairCopy,
@@ -255,7 +255,7 @@ test("OV-SH-NOTI / PLT-44: every admission matches the shipped owner entry and n
   for (const admission of ["enabled", "busy", "disabled", "denied"] as const) {
     const model = nav.ownerNavigationV3(owner, [], [], admission);
     const oldEntry = compile(source("src/components/notification-center-entry.tsx"), {
-      "next/link": link, "@/i18n/lanes/notification-center": { centerCopy: () => ({ title: "Notifications", busy: "Busy", retry: "Retry" }) },
+      "@/components/link": link, "@/i18n/lanes/notification-center": { centerCopy: () => ({ title: "Notifications", busy: "Busy", retry: "Retry" }) },
       "@/server/notification-center": { centerSessionAdmission: async () => admission },
     }).NotificationCenterEntry as (p: { session: Session }) => Promise<React.ReactNode>;
     // Compare the real old entry's visibility, including busy, rather than inventing a stricter gate.
@@ -329,7 +329,7 @@ function ownerHome() {
     "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,
     "../../../i18n/lanes/brand-v3-party-relay": partyRelayLane,
     "../o/renewal/renewal": {}, // B-094 RO-RENEW is absent for these shell/heading tests.
-    "next/link": link }).OwnerHomeV3 as React.ComponentType<Record<string, unknown>>;
+    "@/components/link": link }).OwnerHomeV3 as React.ComponentType<Record<string, unknown>>;
 }
 test("OV-SH-DESK-HEAD: owner 首頁 exposes exactly one h1, the O-HOME sentence; headings step down; the title row is not a heading", () => {
   const Home = ownerHome();

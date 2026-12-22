@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/link";
 import { useLocale, useT } from "./locale";
 
 /** The confirmed retention sentence. The post-submit page links 告知事項; the admin card does not. */

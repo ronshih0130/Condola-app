@@ -1,5 +1,5 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { ID_NOTICE_PATH } from "@/lib/id-notice";
 import { FullNotice } from "@/lib/id-notice-view";

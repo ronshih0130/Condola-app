@@ -2,7 +2,7 @@ import {Suspense} from 'react';
 import {brandV3EnabledForOrg} from '@/server/brand-v3';
 import {ArchiveListPageV3} from '@/components/v3/m/archive/pages';
 import {ArchiveLoading} from '@/components/v3/m/archive/views';
-import Link from 'next/link';
+import Link from '@/components/link';
 import {notFound} from 'next/navigation';
 import {archiveCopy} from '@/i18n/record-archive';
 import {requireCurrentConsent} from '@/server/consent-gate';

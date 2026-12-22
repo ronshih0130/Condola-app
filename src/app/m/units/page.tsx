@@ -6,7 +6,7 @@ import { ManagementEmptyState } from "@/components/management-empty-state";
 import { staffInviteVisible, staffInviteEntries, staffInvitePath, staffRoomInviteEntries, staffRoomInvitePath } from "@/server/b040-staff-ui";
 import { staffInviteCopy } from "@/i18n/staff-invite";
 import { requireCurrentConsent } from "@/server/consent-gate";
-import Link from "next/link";
+import Link from "@/components/link";
 import { archiveCopy } from "@/i18n/record-archive";
 import { makeT } from "@/i18n";
 import { ListPager, ListSearch, listSummary } from "@/components/list-search";

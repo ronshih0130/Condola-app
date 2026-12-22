@@ -1,5 +1,5 @@
 import React from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { dictionary, makeT } from "../../../../i18n";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { brandV3AuditCopy, fillAudit } from "../../../../i18n/lanes/brand-v3-r5-audit";

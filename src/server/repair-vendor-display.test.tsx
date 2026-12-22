@@ -33,7 +33,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "next/headers": { headers: async () => new Headers() },
     "next/navigation": { notFound: () => assert.fail("ticket should exist") },
-    "next/link": { __esModule: true, default: omit },
+    "@/components/link": { __esModule: true, default: omit },
     "@/i18n": i18n,
     "@/i18n/lanes/brand-v3-repairs-ops": repairsOps,
     "@/lib/repair-labels": repairLabels,
@@ -207,7 +207,7 @@ test("room and whole-unit repair histories show the assigned contact or dash onl
   const link = { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => createElement("a", { href }, children) };
   const format = { moneyLabel: () => "NT$100" };
   const history = loadSource<typeof import("../components/space-repairs")>("src/components/space-repairs.tsx", {
-    "next/link": link, "@/server/format": format, "@/sample-name": sampleName,
+    "@/components/link": link, "@/server/format": format, "@/sample-name": sampleName,
   });
   for (const [kind, target] of [["room", { roomId: ticketId }], ["whole", { unitId: ticketId }]] as const) {
     for (const [v3, assigned] of [[false, "Assigned contact"], [true, "Assigned contact"], [true, null]] as const) {

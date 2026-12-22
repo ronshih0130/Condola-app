@@ -1,7 +1,7 @@
 import { signerLeaseUI3, signerCompletedUI3, signerVoidedUI3 } from "../../../server/esign/signer-ui";
 import { SignerRoute3, SignerPaper3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { B089_COPY } from "../../../i18n/lanes/brand-v3-b089";
 import { makeT } from "../../../i18n";
 import { tenantSignedPdfStrings } from "../../../i18n/tenant-signed-pdf";

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/link";
 import { useRef, useState, type FormEvent } from "react";
 import { IdKeepNotice } from "./id-keep";
 import { IdPhotoError, prepareIdPhoto } from "@/lib/id-photo";

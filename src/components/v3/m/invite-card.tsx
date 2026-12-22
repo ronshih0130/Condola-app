@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useActionState, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link";
 import { usePathname, useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
