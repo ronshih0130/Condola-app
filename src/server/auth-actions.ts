@@ -49,6 +49,7 @@ import { addExpense, approveExpense, createExpense, updateExpense, voidExpense }
 import { FlowError, isDbTimeout } from "./errors";
 import { portalPageTarget, sameId, tenantInvitePageMatches } from "@/lib/portal-page";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
+import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneReturnSeconds, sealPhoneReturn } from "./line/phone-return";
 import { acceptInviteV3Core } from "./invite-accept-v3";
 import { clearStoredEnvChoice } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
@@ -303,7 +304,18 @@ export async function actionAcceptInviteV3(formData: FormData) {
     currentEmail: async () => (await guardEffectiveSession(await readSession(), null))?.email ?? "",
   });
   if (outcome.kind === "team") return { ok: false as const, error: "errors.teamInviteUnavailable" };
-  if (outcome.kind === "redirect") redirect(outcome.to);
+  if (outcome.kind === "redirect") {
+    const slot = phoneAlias.exec(text(formData.get("lineReturn")).trim())?.[1];
+    if (slot) {
+      const jar = await cookies();
+      const name = phoneCookieNames(slot).recovery;
+      const token = openPhoneReturn(slot, jar.get(name)?.value);
+      if (token && token === text(formData.get("token")).trim()) {
+        jar.set(name, sealPhoneReturn(slot, token), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+      }
+    }
+    redirect(outcome.to);
+  }
   const jar = await cookies();
   const cookie = sessionCookie(outcome.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);

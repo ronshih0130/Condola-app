@@ -1,5 +1,5 @@
 // PLT-59 AC0/AC7/AC8: real WebKit UI, synthetic provider, local disposable clone only.
-import { expect, test, type Browser, type Page, type Response, type Route } from "@playwright/test";
+import { devices, expect, test, type Browser, type Page, type Response, type Route } from "@playwright/test";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -383,6 +383,9 @@ async function reentry(page: Page, dir: string, name: string, path: string,
   }
 }
 
+// PLT-75 AC5. The existing PLT-59 fixtures exercise the LIFF anchor and the legacy start adapter inside LINE.
+test.use({ userAgent: devices["iPhone 15"].userAgent + " Line/1.0" });
+
 for (const kind of ["oauth", "liff"] as const) {
   test(`PLT-59 ${kind}: invite, consent, tenant home and ordered re-entry probes`, async ({ page, baseURL, browser }) => withSafeErrors(async () => {
     expect(baseURL === origin).toBe(true);
@@ -727,21 +730,12 @@ test("PLT-59 invite handoff crosses isolated browser contexts and same-subject r
     expect(await lineButton.evaluate(node => node.tagName === "A" && node.hasAttribute("href"))).toBe(true);
     expect(mintRequests).toBe(1);
     expect((await fixture.db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [fixture.invitationId])).rows[0].n).toBe(1);
-    const fallbackLine = page.getByText("如果 LINE 沒有開啟，請複製連結，貼到 LINE 任一聊天室後點開。", { exact: true });
-    await expect(fallbackLine).toHaveCount(0);
-    // The first scenario simulates the OS declining navigation, then tests clipboard.
+    // Spec-Change: PLT-75 AC2. Even a declined navigation keeps Email available without exposing a copy action.
     await lineButton.evaluate(node => node.addEventListener("click", event => event.preventDefault(), { once: true }));
     await lineButton.click();
-    await expect(fallbackLine).toBeVisible();
-    const copyButton = page.getByRole("button", { name: "複製連結", exact: true });
-    await expect(copyButton).toBeVisible();
-    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
-      writeText: async (value: string) => {
-        if (value !== location.origin + location.pathname || value.includes("handoff=")) throw Error("Unexpected clipboard destination");
-      },
-    } }));
-    await copyButton.click();
-    await expect(page.getByRole("button", { name: "已複製連結", exact: true })).toBeVisible();
+    await expect(page.getByTestId("invite-v3-email")).toBeVisible();
+    await expect(page.getByRole("button", { name: "複製連結", exact: true })).toHaveCount(0);
+    await expect(page.getByText(/如果 LINE 沒有開啟/)).toHaveCount(0);
     expect(captured === undefined).toBe(true);
     // The second tap is a plain navigation of the already-minted anchor.
     await lineButton.click({ noWaitAfter: true });
@@ -791,3 +785,53 @@ test("PLT-59 invite handoff crosses isolated browser contexts and same-subject r
     finally { await Promise.all(contexts.map(context => context.close())); await fixture.db.end(); }
   }
 }));
+
+test.describe("PLT-75 outside LINE", () => {
+  test.use({ userAgent: devices["iPhone 15"].userAgent });
+  test("AC1–3 real prepared anchor, cancel, web retry and same-browser consent", async ({ page }) => withSafeErrors(async () => {
+    const fixture = await seedPlt59();
+    const sub = "U" + randomBytes(16).toString("hex");
+    const log: Evidence = { mode: "phone", completed: [], bugA: null, probes: [], joinHttp: [], oauthTrace: [], authorizeHits: 0, warmup: warmupReceipt() };
+    try {
+      await installFakes(page, sub, () => "oauth", log, async () => {}, false);
+      const navigations: URL[] = [];
+      await page.route("https://access.line.me/**", route => withSafeErrors(async () => {
+        const request = route.request(), target = new URL(request.url());
+        if (target.pathname !== "/oauth2/v2.1/authorize" || !request.isNavigationRequest() || request.redirectedFrom()
+          || request.headers().referer || target.searchParams.get("redirect_uri") !== origin + callbackPath) throw Error("Expected direct private LINE navigation");
+        navigations.push(target);
+        await route.fulfill({ status: 200, contentType: "text/html", headers: { "referrer-policy": "no-referrer" }, body: "<p>Provider fixture</p>" });
+      }));
+      await page.goto(origin + "/accept/" + fixture.invite);
+      for (const retry of [false, true]) {
+        if (retry) await expect(page.getByRole("alert")).toHaveText("LINE 登入沒有完成，請再試一次，或用 Email 登入。");
+        await expect(page.getByTestId("invite-v3-email")).toBeVisible();
+        const anchor = page.getByTestId("invite-v3-line");
+        await expect(anchor).toBeEnabled();
+        const prepared = await anchor.getAttribute("href");
+        expect(prepared?.startsWith("https://access.line.me/oauth2/v2.1/authorize?") && !prepared.includes(fixture.invite)).toBe(true);
+        await anchor.click();
+        await expect(page.getByText("Provider fixture")).toBeVisible();
+        const target = navigations.at(-1)!;
+        expect(target.href === prepared).toBe(true);
+        expect(target.searchParams.has("max_age")).toBe(false);
+        expect(target.searchParams.get("disable_auto_login")).toBe(retry ? "true" : null);
+        const callback = new URL(callbackPath, origin);
+        callback.searchParams.set("state", target.searchParams.get("state")!);
+        if (retry) callback.searchParams.set("code", Buffer.from(JSON.stringify({ sub, nonce: target.searchParams.get("nonce") })).toString("base64url"));
+        else callback.searchParams.set("error", "access_denied");
+        await page.goto(callback.href);
+        expect(page.url().includes(fixture.invite)).toBe(false);
+      }
+      const card = page.getByTestId("plt59-line-new");
+      await expect(card).toBeVisible();
+      expect(log.oauthTrace.some(line => line.startsWith("SDK:") || line.startsWith("login/start:"))).toBe(false);
+      await card.locator('input[name="consent"]').check();
+      await expect(card.locator("#line-submit")).toBeDisabled();
+      await card.locator('input[name="portalConsent"]').check();
+      await card.locator("#line-submit").click();
+      await page.waitForURL(url => url.pathname === "/t");
+      expect((await fixture.db.query("SELECT status FROM invitations WHERE id=$1", [fixture.invitationId])).rows[0].status).toBe("accepted");
+    } finally { await fixture.db.end(); }
+  }));
+});

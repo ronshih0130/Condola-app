@@ -3,7 +3,9 @@ import { lineCardEnabled } from "@/server/line/card-gate";
 import { handoffSecretReady } from "@/server/line/invite-handoff";
 import { LineInviteEntry } from "@/components/line-invite-entry";
 import { lineInviteEntry } from "@/server/line/tenant-entry";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { openPhoneReturn, phoneCookieNames, phoneLoginFailure } from "@/server/line/phone-return";
 import { makeT } from "@/i18n";
 import { AcceptForm, AcceptSubmit } from "@/components/accept-form";
 import { AuthBrand } from "@/components/brand";
@@ -27,7 +29,10 @@ export default async function AcceptPage({
   params: Promise<{ token: string }>;
   searchParams: Promise<{ error?: string; mode?: string }>;
 }) {
-  const { token } = await params;
+  const { token: address } = await params;
+  const slot = /^line-([a-f0-9]{24})$/.exec(address)?.[1];
+  const token = slot ? openPhoneReturn(slot, (await cookies()).get(phoneCookieNames(slot).recovery)?.value) : address;
+  if (token === null) redirect(phoneLoginFailure);
   const query = await searchParams;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
@@ -85,7 +90,7 @@ export default async function AcceptPage({
       const company = invitePage.firm;
       if (otherAccount) {
         return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={maskInviteEmail(invite.email)}
-          currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} />;
+          currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}`)}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
@@ -99,7 +104,7 @@ export default async function AcceptPage({
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={v3Copy.lead.replaceAll("{company}", company)} identity={identityLine}
-            line={line}
+            line={line} lineReturn={slot ? address : undefined}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
         </InviteShellV3>
       );
