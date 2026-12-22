@@ -104,7 +104,7 @@ test("MGT-177-AC9 signing refusal identifies the blocking role and the permitted
     assert.equal(r.sql.at(-1),"ROLLBACK");
     const who = kind==="owner"?"屋主":"租客";
     const next = role==="admin"?"請先作廢該份簽署，再更正。":"請由管理員作廢該份簽署後，再更正。";
-    assert.equal(errorText(makeT("zh-TW"),error),`此${who}有一份簽署正在進行，目前無法更改手機或 Email。${next}`);
+    assert.equal(errorText(makeT("zh-TW"),error),`此${who}有一份簽署正在進行，目前無法更改手機或 Email。${next}在那之前，原本的邀請仍然可以使用，請儘快處理。`);
     assert.ok(errorText(makeT("en"),error).includes(kind));
   }
 });
