@@ -665,7 +665,7 @@ export class EsignFlowV3 {
       }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        ...company, onlineSendBlocked, ...(recorded.held && await depositHoldEnabled(session.orgId) ? { depositHeld: true } : {}), preparedTerms: recorded.terms,
+        ...company, onlineSendBlocked, ...(recorded.held && await depositHoldEnabled(session.orgId, c) ? { depositHeld: true } : {}), preparedTerms: recorded.terms,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
       };
     });

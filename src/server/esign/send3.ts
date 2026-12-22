@@ -68,7 +68,7 @@ export async function sendSigning3(
            FROM leases l WHERE l.id=$1 AND l.org_id=$2 AND l.status<>'cancelled'`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
-      if (facts.held && await depositHoldEnabled(session.orgId)) throw new EsignDenied("Held lease requires paper");
+      if (facts.held && await depositHoldEnabled(session.orgId, c)) throw new EsignDenied("Held lease requires paper");
       if (facts.open) throw new EsignDenied("Online signing already open");
       if (facts.signed) throw new EsignDenied("Lease already signed");
       if (facts.paper) throw new EsignDenied("Paper contract recorded");

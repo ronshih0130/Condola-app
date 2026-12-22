@@ -1,0 +1,6 @@
+# MGT-185a part 1 deposit hold
+
+- MGT-169-AC6 Q6. Given a void or written-off invoice, restoring its historical lines leaves it stopped. The planner still shows an unresolved first deposit as pending. On a held lease, correcting an existing line without increasing its charge is allowed. Adding, moving or increasing a live deposit and promoting a draft that contains one remain blocked.
+- MGT-170 C1 and MGT-185a D. A linked renewal always qualifies. For the same space and matching primary tenant, an unlinked lease qualifies if it starts during the earlier signed or imported lease or within 30 days after it ends. With an unrelated tenant and no link, staff can preview a new draft's first invoice and issue it on activation. A previously deducted electricity period stays excluded.
+- MGT-185a A/E and MGT-157-AC8/11. Given a covered zero-deposit lease, an issued rent bill marks it billed. When an authorized user voids that unpaid bill through the lease-end writer, utility history alone leaves the stamp covered. Ended leases stay off the warning list.
+- MGT-185a B/F. Check both billing switches for the selected organization in the caller's transaction. A single disabled switch preserves ordinary signing and billing.

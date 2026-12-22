@@ -266,12 +266,15 @@ async function pinOrg(client: Client, orgId: string, environment: OrgEnvironment
   await client.query(`SELECT set_config('app.env', $1, true)`, [environment]);
 }
 
-// Only the trusted login can call this predicate. Project just the switch
-// result into billing snapshots before switching to the authenticated role.
-// Signing callers read it after locking the lease. SQL guards recheck on write.
-export async function depositHoldEnabled(orgId: string, client?: Client): Promise<boolean> {
-  const sql = "SELECT app.mgt185a_enabled($1) AS enabled";
-  const { rows } = client ? await client.query(sql, [orgId]) : await query(sql, [orgId]);
+// app.mgt185a_enabled is private. Read the same two unique settings in one
+// snapshot under the caller's current role. SQL guards recheck on write.
+export async function depositHoldEnabled(orgId: string, client: Pick<Client, "query">): Promise<boolean> {
+  const { rows } = await client.query<{ enabled: boolean }>(`
+    SELECT count(*) = 2 AS enabled
+    FROM public.organizations o JOIN public.platform_settings f ON f.key IN ('full_bill_v1','billing_previews')
+    WHERE o.id=$1 AND o.feature_flags->f.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
+      AND jsonb_typeof(f.value->'allowed_org_ids')='array'
+      AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)`, [orgId]);
   return rows[0].enabled;
 }
 

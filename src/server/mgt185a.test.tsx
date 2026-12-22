@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { Client } from "pg";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BillsPage } from "../components/v3/m/money/bills";
@@ -9,6 +10,7 @@ import { EsignCardV3, type EsignCardProps } from "../components/v3/m/leases/esig
 import { billWarningsAvailable, billsView, readBillPreview } from "./b169-bills";
 import { applyFullBillResult, fullBillView, parseFullBillRow, readFullBillPreview } from "./j32-full-bill-preview";
 import { planMonthlyRentOperation } from "./monthly-rent-operation-plan";
+import { issueMoveInInvoice } from "./move-in-invoice";
 import { buildStoredConsent } from "./consent";
 import type { Session } from "./types";
 
@@ -17,6 +19,22 @@ const orgId = randomUUID();
 const staff: Session = { orgId, liveOrgId: orgId, sessionId: randomUUID(), userId: randomUUID(), role: "admin", kind: "staff",
   environment: "live", needsSandbox: false, email: "staff@example.com", name: "Test", calendar: "gregorian", locale: "zh-TW",
   leaseId: null, consent: buildStoredConsent("signup") };
+
+test("MGT-185a B/F move-in checks both switches on the caller's connection", async t => {
+  t.mock.method(Client.prototype, "connect", () => assert.fail("second connection during move-in"));
+  const leaseId = randomUUID();
+  const client = { query: async (sql: string, params: string[]) => {
+    if (sql.includes("deposit_hold")) {
+      assert.deepEqual(params, [leaseId]);
+      return { rows: [{ org_id: orgId, held: true }] };
+    }
+    assert.deepEqual(params, [orgId]);
+    assert.match(sql, /full_bill_v1/);
+    assert.match(sql, /billing_previews/);
+    return { rows: [{ enabled: true }] };
+  } };
+  assert.equal(await issueMoveInInvoice(client as unknown as Client, leaseId), null);
+});
 
 test("MGT-185a AC1/11 rent continues, but the held digest cannot issue an ordinary lease or vice versa", () => {
   function plan(deposit_hold?: string | null) {

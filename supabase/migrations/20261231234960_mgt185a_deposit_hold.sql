@@ -155,15 +155,22 @@ CREATE CONSTRAINT TRIGGER mgt185a_lines AFTER INSERT OR UPDATE OF charge_type,in
 -- still booking the full receivable. Also cover a draft or a reassigned bill.
 CREATE FUNCTION app.mgt185a_guard_bill() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE target uuid; held boolean;
+DECLARE target uuid; stopped boolean; held boolean;
 BEGIN
   IF NOT app.mgt185a_enabled(NEW.org_id) THEN RETURN NEW; END IF;
   IF TG_TABLE_NAME='invoice_lines' THEN
-    SELECT i.lease_id INTO STRICT target FROM public.invoices i
+    -- Repairing an existing line in place cannot add a deposit. A transfer,
+    -- conversion or increase must pass the guard on the destination bill.
+    IF TG_OP='UPDATE' AND OLD.charge_type='deposit' AND NEW.amount_minor<=OLD.amount_minor
+      AND (OLD.org_id,OLD.invoice_id)=(NEW.org_id,NEW.invoice_id) THEN RETURN NEW; END IF;
+    -- B-124 locks both terminal states. Read status under the same parent
+    -- lock as the lease id so restoring historical lines cannot issue a bill.
+    SELECT i.lease_id, i.status IN ('void','written_off') INTO STRICT target, stopped FROM public.invoices i
       WHERE i.org_id=NEW.org_id AND i.id=NEW.invoice_id FOR UPDATE;
+    IF stopped THEN RETURN NEW; END IF;
   ELSE
     -- Payments and status recalculation of an already issued bill remain legal.
-    IF TG_OP='UPDATE' AND OLD.status NOT IN ('draft','void')
+    IF TG_OP='UPDATE' AND (OLD.status=NEW.status OR OLD.status NOT IN ('draft','void','written_off'))
       AND (OLD.org_id,OLD.lease_id,OLD.source)=(NEW.org_id,NEW.lease_id,NEW.source) THEN RETURN NEW; END IF;
     IF NEW.source!='move_in' AND NOT EXISTS (SELECT FROM public.invoice_lines il
       WHERE il.org_id=NEW.org_id AND il.invoice_id=NEW.id AND il.charge_type='deposit') THEN RETURN NEW; END IF;
@@ -178,7 +185,7 @@ REVOKE ALL ON FUNCTION app.mgt185a_guard_bill() FROM PUBLIC, anon, authenticated
 CREATE TRIGGER mgt185a_line BEFORE INSERT OR UPDATE ON public.invoice_lines
   FOR EACH ROW WHEN (NEW.charge_type='deposit') EXECUTE FUNCTION app.mgt185a_guard_bill();
 CREATE TRIGGER mgt185a_invoice BEFORE INSERT OR UPDATE OF status,lease_id,org_id,source ON public.invoices
-  FOR EACH ROW WHEN (NEW.status!='void') EXECUTE FUNCTION app.mgt185a_guard_bill();
+  FOR EACH ROW WHEN (NEW.status NOT IN ('void','written_off')) EXECUTE FUNCTION app.mgt185a_guard_bill();
 
 -- The existing parent lock runs first. No new version (including replacements)
 -- can start on a held lease. A sent version can still collect signatures.

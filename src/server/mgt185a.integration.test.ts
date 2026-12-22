@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { buildStoredConsent } from "./consent";
+import { depositHoldEnabled } from "./db";
 import { createLease, createProperty, signLease, uploadSignedLeasePdf } from "./domain";
 import { EsignRepo } from "./esign/repo";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
@@ -26,15 +27,16 @@ const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_depos
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);
+async function enableFlag(key: string) {
+  await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
+  await flags({ [key]: true });
+}
 test.before(async () => {
   h = await scheduleHarness();
   admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "staff@example.com", name: "Synthetic", kind: "staff",
     role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian",
     leaseId: null, consent: buildStoredConsent("signup") };
-  for (const key of ["billing_previews", "monthly_rent_posting", "id_sign_gate_v2"]) {
-    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
-    await flags({ [key]: true });
-  }
+  for (const key of ["billing_previews", "monthly_rent_posting", "id_sign_gate_v2"]) await enableFlag(key);
   await flags({ esign: true, paper_contract_v3: true });
 });
 test.after(async () => { await h?.cleanup(); });
@@ -205,6 +207,10 @@ test("MGT-185a AC1/6 local day, immutable ordinary stamp, zero and draft promoti
     VALUES($1,$2,1,'deposit','Test',1,1)`, [ORG_ID, draft]);
   const zero = await h.fixture();
   await h.db.query("UPDATE leases SET previous_lease_id=$2 WHERE id=$1", [leaseId, zero]);
+  const repair = await h.db.query("UPDATE invoice_lines SET description='Corrected' WHERE invoice_id=$1 RETURNING amount_minor", [draft]);
+  assert.deepEqual(repair.rows, [{ amount_minor: "1" }]);
+  await h.db.query("UPDATE invoices SET status='draft',due_date=due_date+1 WHERE id=$1", [draft]);
+  await assert.rejects(h.db.query("UPDATE invoice_lines SET amount_minor=2 WHERE invoice_id=$1", [draft]), /deposit hold/i);
   await assert.rejects(h.db.query("UPDATE invoices SET status='open' WHERE id=$1", [draft]), /deposit hold/i);
   const rent = await readBillPreview(admin, month);
   assert.ok(rent.state === "ready" && rent.held?.some(r => r.leaseId === zero && !r.pending));
@@ -242,11 +248,12 @@ async function active(start?: string) {
 }
 
 async function previousBill(id: string, kind: "utility" | "rent" | "deposit") {
-  const invoice = await h.db.query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,source)
-    SELECT org_id,property_id,id,$2,currency,'2032-01-05','open',$3 FROM leases WHERE id=$1 RETURNING id`,
+  const invoice = await h.db.query<{ id: string }>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
+    SELECT org_id,property_id,id,$2,currency,'2032-01-05','2032-01-01','2032-01-31','open',$3 FROM leases WHERE id=$1 RETURNING id`,
   [id, randomUUID(), kind === "utility" ? "utility" : "recurring"]);
   await h.db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor,service_period)
     VALUES($1,$2,1,$3,'Test',100,100,daterange('2032-01-01','2032-02-01','[)'))`, [ORG_ID, invoice.rows[0].id, kind]);
+  return invoice.rows[0].id;
 }
 
 test("MGT-185a B/F: old signing, move-in and B-008 behavior unless both switches admit this company", async () => {
@@ -296,6 +303,39 @@ test("MGT-185a B/F: old signing, move-in and B-008 behavior unless both switches
   await activeWithoutBill(id);
 });
 
+test("MGT-185a B/F: both application roles see the same flags as the private guard", async () => {
+  await bothOn();
+  for (const [full, previews] of [[true, false], [false, true], [true, true]]) {
+    await flags({ full_bill_v1: full, billing_previews: previews });
+    const expected = (await h.db.query("SELECT app.mgt185a_enabled($1) AS enabled", [ORG_ID])).rows[0].enabled;
+    assert.equal(expected, full && previews);
+    for (const readOnly of [true, false]) {
+      const c = await h.begin("admin", readOnly);
+      try {
+        assert.equal(await depositHoldEnabled(ORG_ID, c), expected);
+        assert.equal((await c.query("SELECT current_user AS role")).rows[0].role, readOnly ? "authenticated" : "service_role");
+      } finally { await h.close(c); }
+    }
+  }
+});
+
+test("MGT-185a AC6 / MGT-169 Q6: a stopped move-in can be restored on a held lease without admitting a live charge", async () => {
+  await bothOn();
+  for (const status of ["void", "written_off"]) {
+    const lease = await active();
+    assert.equal(await stamp(lease), "pending");
+    const bill = (await h.db.query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,source,void_reason)
+      SELECT org_id,property_id,id,$2,currency,'2032-01-05',$3,'move_in','Historical' FROM leases WHERE id=$1 RETURNING id`,
+    [lease, randomUUID(), status])).rows[0].id;
+    await h.db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+      VALUES($1,$2,1,'deposit','Historical',100,100)`, [ORG_ID, bill]);
+    assert.deepEqual((await h.db.query("SELECT status,total_minor FROM invoices WHERE id=$1", [bill])).rows, [{ status, total_minor: "100" }]);
+    const live = await previousBill(lease, "rent");
+    await assert.rejects(h.db.query("UPDATE invoice_lines SET invoice_id=$2,line_no=2 WHERE invoice_id=$1", [bill, live]), /deposit hold/i);
+    await assert.rejects(previousBill(lease, "deposit"), /deposit hold/i);
+  }
+});
+
 test("MGT-185a C: closed leases and archived ancestors leave the list but retain protection", async () => {
   await bothOn();
   for (const state of ["ended", "cancelled", "terminated", "property", "unit", "room"]) {
@@ -334,6 +374,7 @@ test("MGT-185a D: exact space, signed evidence, actual departure, holdover and i
     }
     await flags({ brand_v3: false });
     const next = await make(target, kind === "imported" ? "2032-02-15" : kind === "31" ? "2032-01-31" : "2032-01-30");
+    if (kind === "imported") assert.equal(await moveInPreview(admin, next.leaseId), null);
     const signed = await uploadSignedLeasePdf(admin, next.leaseId, pdf);
     const charge = ["unsigned", "31", "early", "moved"].includes(kind);
     assert.equal(!!signed.invoiceId, charge, kind);
@@ -374,9 +415,22 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   assert.deepEqual(await scalar(ordinary), before);
   assert.equal(await stamp(ordinary), null);
   assert.equal(await stamp(zero), "covered");
-  await previousBill(zero, "rent");
+  const rentBill = await previousBill(zero, "rent");
   assert.equal(await stamp(zero), "billed");
-  await h.db.query("UPDATE invoices SET status='void',void_reason='Test' WHERE lease_id=$1 AND source='recurring'", [zero]);
+  // MGT-157 AC8/11: only the lease-end writer can void an unpaid bill and record its stop in the same transaction.
+  await h.db.query("UPDATE leases SET status='ended',end_date='2032-01-31' WHERE id=$1", [zero]);
+  await enableFlag("lease_end_invoices");
+  await flags({ brand_v3: true });
+  await assert.rejects(h.db.query("UPDATE invoices SET status='void',void_reason='Test' WHERE id=$1", [rentBill]),
+    { code: "42501", message: "Bill stop unavailable" });
+  const writer = await h.begin();
+  try {
+    const result = await h.call(writer, "b124_stop_bill", [randomUUID(), zero, "2032-01-01", "void", "Test", [rentBill]]);
+    assert.equal(result.status, "stopped");
+    await writer.query("COMMIT");
+  } finally { await h.close(writer); }
+  await flags({ brand_v3: false, lease_end_invoices: false });
+  assert.equal((await h.db.query("SELECT status FROM invoices WHERE id=$1", [rentBill])).rows[0].status, "void");
   assert.equal(await stamp(zero), "covered");
   for (const id of [electricity, onTimeUtility, rent]) {
     const p = await preview(true, id);

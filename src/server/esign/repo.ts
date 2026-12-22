@@ -417,7 +417,7 @@ export class EsignRepo {
              FROM esign_cases c JOIN leases l ON l.org_id=c.org_id AND l.id=c.lease_id
             WHERE c.id=$1 AND c.org_id=$2 AND l.deposit_hold IS NOT NULL
               AND l.status IN ('draft','pending_signature') AND l.esign_status!='imported'`, [caseId, actor.orgId])).rows[0];
-        if (held && await depositHoldEnabled(actor.orgId)) {
+        if (held && await depositHoldEnabled(actor.orgId, client)) {
           activationHeld = true;
           validateFirstPeriodSource(held, true);
           if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, held.id)))

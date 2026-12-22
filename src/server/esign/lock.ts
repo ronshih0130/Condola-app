@@ -142,5 +142,5 @@ export async function lockSigningLeaseForCreate(c: Connection, actor: SigningAct
   await requireEsignOrganization(c, actor, true, enabled);
   await authorized(c,actor);
   const held = await c.query("SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 AND deposit_hold IS NOT NULL", [actor.orgId,leaseId]);
-  if (held.rowCount && await depositHoldEnabled(actor.orgId)) throw new EsignDenied("Held lease requires paper");
+  if (held.rowCount && await depositHoldEnabled(actor.orgId, c)) throw new EsignDenied("Held lease requires paper");
 }
