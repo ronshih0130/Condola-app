@@ -5,7 +5,7 @@
  */
 import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { PDFDocument } from "pdf-lib";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
 import type { Session } from "../types";
@@ -63,7 +63,7 @@ export async function sendSigning3(
            FROM leases l WHERE l.id=$1 AND l.org_id=$2`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
-      if (facts.held) throw new EsignDenied("Held lease requires paper");
+      if (facts.held && await depositHoldEnabled(session.orgId)) throw new EsignDenied("Held lease requires paper");
       if (facts.open) throw new EsignDenied("Online signing already open");
       if (facts.signed) throw new EsignDenied("Lease already signed");
       if (facts.paper) throw new EsignDenied("Paper contract recorded");

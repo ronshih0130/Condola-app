@@ -60,17 +60,22 @@ test("MGT-185a AC7 both previews name every lease, including those outside this 
   assert.match(complete, /待確認/);
   assert.doesNotMatch(simple, /<th[^>]*>押金/);
   const result = applyFullBillResult(full, { outcomes: [{ leaseId: raw.leaseId, status: "issued" }], totals: { generated: 1, failed: 0 } });
-  assert.equal(result?.held?.length, 26);
+  // A: rent was issued, but the deposit is still unanswered.
+  assert.deepEqual(result?.held, held);
+  assert.equal(result?.showDeposit, true);
+  const covered = { ...full, held: [{ ...held[2], pending: false }] };
+  assert.deepEqual(applyFullBillResult(covered, { outcomes: [{ leaseId: raw.leaseId, status: "issued" }],
+    totals: { generated: 1, failed: 0 } })?.held, []);
 });
 
 test("MGT-185a AC7/12 unreadable warnings fail closed, tenant and owner never read them", async () => {
   for (const read of [readFullBillPreview, readBillPreview]) {
     let failed = false;
-    const transaction = async (_id: string, run: (client: unknown) => Promise<unknown>) => run({ query: async (sql: string) => {
+    const transaction = async (_id: string, run: (client: unknown, holds: boolean) => Promise<unknown>) => run({ query: async (sql: string) => {
       if (sql.includes("deposit_hold")) { failed = true; throw Error("unavailable"); }
       if (sql.includes("j32_full_bill_preview")) return { rows: [{ r: { status: "ready", rows: [] } }] };
       return { rows: [{ pin: orgId, live_id: orgId, env: "live", consent: staff.consent, value: { enabled: true, allowed_org_ids: [orgId] }, feature_flags: { billing_previews: true } }], rowCount: 1 };
-    } });
+    } }, true);
     for (const kind of ["tenant", "owner"] as const)
       assert.equal((await read({ ...staff, kind, role: null }, month, { transaction: transaction as never })).state, "forbidden");
     assert.equal(failed, false);
@@ -78,6 +83,17 @@ test("MGT-185a AC7/12 unreadable warnings fail closed, tenant and owner never re
     assert.equal(failed, true);
     assert.equal(await billWarningsAvailable(staff, transaction as never), false);
   }
+});
+
+test("MGT-185a B/F rent-only posting ignores the hold list when full billing is off", async () => {
+  const transaction = async (_id: string, run: (client: unknown, holds: boolean) => Promise<unknown>) => run({
+    query: async (sql: string) => {
+      if (sql.includes("deposit_hold")) throw Error("unexpected hold lookup");
+      return { rows: [{ pin: orgId, live_id: orgId, env: "live", consent: staff.consent,
+        value: { enabled: true, allowed_org_ids: [orgId] }, feature_flags: { billing_previews: true } }], rowCount: 1 };
+    },
+  }, false);
+  assert.equal(await billWarningsAvailable(staff, transaction as never), true);
 });
 
 test("MGT-185a AC4 a held signing offers paper only", () => {

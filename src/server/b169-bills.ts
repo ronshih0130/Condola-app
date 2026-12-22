@@ -105,11 +105,11 @@ export async function billWarningsAvailable(input: Session, transaction = tx) {
   const session = await guardEffectiveSession(input, "stmt.generate");
   if (session.kind !== "staff" || session.needsSandbox || !can(session, "stmt.generate")) throw new FlowError("errors.forbidden");
   try {
-    return await transaction(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+    return await transaction(session.userId, (client, holds) => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
       if (!(await billingPreviewAuthorityOn(client, session))) return false;
-      await heldLeases(client, session.orgId);
+      if (holds) await heldLeases(client, session.orgId);
       return true;
-    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true, depositHold: true });
   } catch (error) {
     logServerError("bill_warnings", error);
     return false;
@@ -121,7 +121,7 @@ export async function readBillPreview(input: Session, month: string | undefined,
   try {
     const session = await guardEffectiveSession(input, "stmt.generate");
     if (session.kind !== "staff" || session.needsSandbox || !can(session, "stmt.generate")) return { state: "forbidden" };
-    const base = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+    const base = await (deps.transaction ?? tx)(session.userId, (client, holds) => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
       await client.query("SET LOCAL statement_timeout = '3s'");
       if (!(await billingPreviewAuthorityOn(client, session))) return null;
       const selected = validBillMonth(month) ? month : (await client.query<{ month: string }>(
@@ -129,8 +129,9 @@ export async function readBillPreview(input: Session, month: string | undefined,
       if (!validBillMonth(selected)) return null;
       const rows = (await client.query<{ leaseId: string; hold: string | null; place: string; currency: string; tenant: string | null }>(
         BILL_LEASES_SQL, [session.orgId, CAP + 1])).rows;
-      return { month: selected, rows, ...await heldLeases(client, session.orgId) };
-    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+      if (!holds) for (const row of rows) row.hold = null;
+      return { month: selected, rows, ...(holds ? await heldLeases(client, session.orgId) : {}) };
+    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true, depositHold: true });
     if (!base || base.rows.length > CAP) return { state: "unavailable" };
     const preview = deps.preview ?? monthlyRentPreview;
     const rows: BillLease[] = [];

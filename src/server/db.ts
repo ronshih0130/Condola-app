@@ -266,8 +266,17 @@ async function pinOrg(client: Client, orgId: string, environment: OrgEnvironment
   await client.query(`SELECT set_config('app.env', $1, true)`, [environment]);
 }
 
+// Only the trusted login can call this predicate. Project just the switch
+// result into billing snapshots before switching to the authenticated role.
+// Signing callers read it after locking the lease. SQL guards recheck on write.
+export async function depositHoldEnabled(orgId: string, client?: Client): Promise<boolean> {
+  const sql = "SELECT app.mgt185a_enabled($1) AS enabled";
+  const { rows } = client ? await client.query(sql, [orgId]) : await query(sql, [orgId]);
+  return rows[0].enabled;
+}
+
 /** Run as the signed-in persona so Postgres RLS applies. */
-export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean }): Promise<T> {
+export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean }): Promise<T> {
   return withClient(async (client) => {
     try {
       const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
@@ -298,8 +307,10 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
       }
       // PostgreSQL does not guarantee SELECT target evaluation order. Await
       // all projection and pin work before switching roles transaction-locally.
+      const holds = options?.depositHold && scope && "orgId" in scope
+        ? await depositHoldEnabled(scope.orgId, client) : undefined;
       await client.query("SET LOCAL ROLE authenticated");
-      const result = await withUsageTransaction(client, () => fn(client));
+      const result = await withUsageTransaction(client, () => fn(client, holds));
       await client.query("COMMIT");
       return result;
     } catch (error) {

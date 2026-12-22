@@ -11,7 +11,7 @@ import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { roomInviteEnabledOn } from "../portal-tenant-gate";
 import { admitFreshLeaseAncestry } from "../record-archive-admission";
 import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
@@ -658,7 +658,7 @@ export class EsignFlowV3 {
       }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        ...company, onlineSendBlocked, ...(recorded.held ? { depositHeld: true } : {}),
+        ...company, onlineSendBlocked, ...(recorded.held && await depositHoldEnabled(session.orgId) ? { depositHeld: true } : {}),
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
       };
     });

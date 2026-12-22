@@ -138,7 +138,7 @@ export async function writeMonthlyRent(session: Session, input: Input): Promise<
       occurrence(service, session.orgId, leaseId, period.start));
     if (existing) return receipts(client, session, service => command(service, existing, 'already_issued'));
     const lease = (await client.query<LeaseSource & { status: string; property_currency: string }>(
-      `SELECT x.id::text,x.status::text,x.deposit_hold,x.property_id::text,p.name AS property_name,
+      `SELECT x.id::text,x.status::text,x.property_id::text,p.name AS property_name,
         p.currency::text AS property_currency,u.label AS unit_label,x.start_date::text,x.end_date::text,
         x.terminated_on::text,x.moved_out_on::text,x.currency::text,
         CASE WHEN c.code IS NULL THEN NULL ELSE jsonb_build_object('minorUnit',c.minor_unit,

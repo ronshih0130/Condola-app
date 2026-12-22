@@ -103,7 +103,6 @@ export function fullBillRequest(view: FullBillView): FullBillRequest {
 /** AC7: preserve the original digest on a failure; only successful rows enter generated totals. */
 export function applyFullBillResult(previous: FullBillView, result: FullBillActionResult): FullBillView | null {
   if (result.unavailable) return null;
-  const warnings = new Set(previous.held?.map(h => h.leaseId));
   const outcomes = new Map(result.outcomes.map(o => [o.leaseId, o]));
   const actual = new Map(result.reconciled?.map(row => [row.leaseId, row]));
   const requested = new Map(previous.entries.map(row => [row.leaseId, row]));
@@ -125,12 +124,11 @@ export function applyFullBillResult(previous: FullBillView, result: FullBillActi
       return stored?.state === "generated" ? stored : null;
     }
     return { ...row, state: "generated" as const, digest: null,
-      parts: row.parts.map(p => warnings.has(row.leaseId) && p.kind === "deposit" && p.state === "pending_confirmation" ? { ...p, state: "not_applicable" as const }
-        : p.state === "ready" ? { ...p, state: "already_issued" as const } : p) };
+      parts: row.parts.map(p => p.state === "ready" ? { ...p, state: "already_issued" as const } : p) };
   });
   if (rows.some(row => row === null)) return null;
   const issued = new Set(rows.filter(r => r?.state === "generated").map(r => r!.leaseId));
-  const held = previous.held?.filter(h => !issued.has(h.leaseId));
+  const held = previous.held?.filter(h => h.pending || !issued.has(h.leaseId));
   const next = fullBillView({ state: "ready", month: previous.month, held, rows: rows.filter((row): row is FullBillRow => row !== null) });
   return { ...next, mode: entries.length ? "part" : next.mode, counted: totals(next.rows.filter(r => r.state === "generated")), entries, failures };
 }

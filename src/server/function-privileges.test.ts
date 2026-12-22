@@ -1395,7 +1395,7 @@ test("F14 inventories all eight functions and restricts their execution privileg
 
 test("MGT-185a AC12 private hold functions are pinned, revoked and checked in the database", () => {
   const sql = read("supabase/migrations/20261231234800_mgt185a_deposit_hold.sql");
-  const signatures = ["renewal(public.leases)", "coverage(public.leases)", "stamp()", "refresh()", "guard_bill()", "signing()"];
+  const signatures = ["enabled(uuid)", "bill(public.leases)", "unanswered(public.leases,boolean)", "renewal(public.leases)", "coverage(public.leases)", "stamp()", "refresh()", "guard_bill()", "signing()"];
   assert.equal(sql.match(/CREATE FUNCTION app\.mgt185a_/g)?.length, signatures.length);
   assert.equal(sql.match(/SECURITY DEFINER SET search_path = pg_catalog, pg_temp/g)?.length, signatures.length + 1);
   for (const suffix of signatures) {

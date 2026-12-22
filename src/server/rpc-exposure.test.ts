@@ -272,4 +272,6 @@ test("MGT-185a AC12 no hold function is exposed over RPC", () => {
   const sql = read("supabase/migrations/20261231234800_mgt185a_deposit_hold.sql");
   assert.doesNotMatch(sql, /FUNCTION public\./i);
   assert.doesNotMatch(read("supabase/rpc-allowlist.txt"), /mgt185a_/i);
+  assert.doesNotMatch(sql, /GRANT\s+EXECUTE/i);
+  for (const name of ["enabled", "bill", "unanswered"]) assert.ok(sql.includes("CREATE FUNCTION app.mgt185a_" + name + "("));
 });

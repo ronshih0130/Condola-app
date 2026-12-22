@@ -14,7 +14,7 @@ export async function monthlyRentPreview(session:Session,leaseId:string,month:st
   if (!isUuid(leaseId)) return null;
   let period:ReturnType<typeof monthlyBounds>;
   try { period=monthlyBounds(month); } catch (error) { if (error instanceof TypeError) return null; throw error; }
-  return tx(session.userId,async client=>withEffectiveAuthority(client, session, "stmt.view", async () => {
+  return tx(session.userId,async (client, holds)=>withEffectiveAuthority(client, session, "stmt.view", async () => {
     if (!(await billingPreviewAuthorityOn(client,session))) return null;
     const lease=(await client.query<LeaseSource & {deposit_hold:string|null;status:string;property_currency:string}>(`SELECT x.id::text,x.status::text,x.deposit_hold,x.property_id::text,p.name AS property_name,p.currency::text AS property_currency,u.label AS unit_label,
       x.start_date::text,x.end_date::text,x.terminated_on::text,x.moved_out_on::text,x.currency::text,
@@ -24,6 +24,7 @@ export async function monthlyRentPreview(session:Session,leaseId:string,month:st
       JOIN units u ON u.org_id=x.org_id AND u.id=x.unit_id LEFT JOIN currencies c ON c.code=x.currency
       WHERE x.org_id=$1 AND x.id=$2`,[session.orgId,leaseId])).rows[0];
     if (!lease) return null;
+    if (!holds) lease.deposit_hold = null;
     const parties=(await client.query<MonthlyRentParty>(`SELECT lp.id::text AS "partyId",lp.contact_id::text AS "contactId",c.org_id::text AS "contactOrgId",
       c.display_name AS "payerName",c.is_tenant AS "isTenant",c.archived_at::text AS "archivedAt",lp.rent_share_bp AS "rentShareBp"
       FROM lease_parties lp LEFT JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
@@ -40,6 +41,6 @@ export async function monthlyRentPreview(session:Session,leaseId:string,month:st
     const result=planMonthlyRentOperation({orgId:session.orgId,environment:session.environment,month,lease,parties,rent,capped:parties.length>CAP||rent.length>CAP});
     if (!(await billingPreviewAuthorityOn(client,session))) return null;
     return {...result,month,asOf,...(lease.deposit_hold ? {hold:lease.deposit_hold} : {})};
-  }),requireOrgScope(session),{isolation:'repeatable read',readOnly:true});
+  }),requireOrgScope(session),{isolation:'repeatable read',readOnly:true,depositHold:true});
 }
 export type MonthlyRentPreview=NonNullable<Awaited<ReturnType<typeof monthlyRentPreview>>>;

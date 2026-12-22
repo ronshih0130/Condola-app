@@ -1,3 +1,4 @@
+import { depositHoldEnabled } from "../db";
 import type { Connection } from "./repo";
 import type { OrgRole } from "../types";
 import { brandV2Enabled } from "../brand-v2";
@@ -141,5 +142,5 @@ export async function lockSigningLeaseForCreate(c: Connection, actor: SigningAct
   await requireEsignOrganization(c, actor, true, enabled);
   await authorized(c,actor);
   const held = await c.query("SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 AND deposit_hold IS NOT NULL", [actor.orgId,leaseId]);
-  if (held.rowCount) throw new EsignDenied("Held lease requires paper");
+  if (held.rowCount && await depositHoldEnabled(actor.orgId)) throw new EsignDenied("Held lease requires paper");
 }

@@ -1,6 +1,6 @@
 import { recordUsage, usageDedupeKey } from '../usage-events';
 import type { Client } from "pg";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { leaseIdentityReady } from "../id-docs";
 import { identityRequiredForSigning } from "../id-sign-gate";
 import { FlowError } from "../errors";
@@ -407,6 +407,7 @@ export class EsignRepo {
         ],
       );
       const completed = after.versions.find((item) => item.id === input.versionId);
+      let activationHeld = false;
       // Only a signing already underway can reach this branch. The version trigger
       // verifies this exact audit and activates atomically with the final signature.
       if (completed?.status === "completed" && v?.status !== "completed") {
@@ -416,7 +417,8 @@ export class EsignRepo {
              FROM esign_cases c JOIN leases l ON l.org_id=c.org_id AND l.id=c.lease_id
             WHERE c.id=$1 AND c.org_id=$2 AND l.deposit_hold IS NOT NULL
               AND l.status IN ('draft','pending_signature') AND l.esign_status!='imported'`, [caseId, actor.orgId])).rows[0];
-        if (held) {
+        if (held && await depositHoldEnabled(actor.orgId)) {
+          activationHeld = true;
           validateFirstPeriodSource(held, true);
           if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, held.id)))
             throw new FlowError("errors.idDocRequired");
@@ -441,6 +443,8 @@ export class EsignRepo {
             WHERE ec.id=$1 AND ec.org_id=$2`, [caseId, actor.orgId]);
         const lease = result.rows[0];
         requireValue(lease, "Signing lease unavailable");
+        // A switch change must roll back the no-charge audit with the signature.
+        if (activationHeld) requireValue(lease.status === "active", "Signing lease changed");
         if (["draft", "pending_signature"].includes(lease.status) && lease.esign_status !== "imported") {
           validateFirstPeriodSource(lease, true);
           if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, lease.id))) throw new FlowError("errors.idDocRequired");

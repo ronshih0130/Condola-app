@@ -10,10 +10,13 @@ export async function heldLeases(client: Client, orgId: string) {
       l.deposit_hold='pending' AS pending, pr.name || ' ' || u.label || coalesce(' ' || r.label,'') AS place,
       (SELECT c.display_name FROM lease_parties p JOIN contacts c ON c.org_id=p.org_id AND c.id=p.contact_id
        WHERE p.org_id=l.org_id AND p.lease_id=l.id AND p.role='primary' ORDER BY p.id LIMIT 1) AS tenant
-    FROM leases l JOIN properties pr ON pr.org_id=l.org_id AND pr.id=l.property_id
+    FROM leases l JOIN organizations o ON o.id=l.org_id
+    JOIN properties pr ON pr.org_id=l.org_id AND pr.id=l.property_id
     JOIN units u ON u.org_id=l.org_id AND u.id=l.unit_id
     LEFT JOIN rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
     WHERE l.org_id=$1 AND l.deposit_hold IN ('pending','covered')
+      AND pr.archived_at IS NULL AND u.archived_at IS NULL AND r.archived_at IS NULL
+      AND NOT app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,(now() AT TIME ZONE o.timezone)::date)
     ORDER BY place, l.id`, [orgId]).catch(() => { throw new Error("Held leases unavailable"); });
   for (const r of rows) {
     if (!isUuid(r.leaseId) || !r.place || !/^\d{4}-\d\d-\d\d$/.test(r.start) || typeof r.pending !== "boolean"

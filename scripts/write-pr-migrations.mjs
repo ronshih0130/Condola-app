@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231234800_mgt185a_deposit_hold.sql": {
     addOnly: false,
-    reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases, adds private triggers and replaces both full-bill planners and their digest helper.",
+    reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, adds private triggers and replaces both full-bill planners and their digest helper.",
   },
   "supabase/migrations/20261231233000_b074_can_record_money.sql": {
     addOnly: false,
