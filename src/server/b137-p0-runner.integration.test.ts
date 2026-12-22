@@ -189,9 +189,10 @@ async function handover() {
   const record = (await db.query("SELECT id FROM app.handover_records WHERE org_id=$1 AND lease_id=$2 AND phase='move_in'", [ORG_ID,lease])).rows[0].id;
   await db.query("INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by) SELECT $1,$2,$3,coalesce(max(revision),0)+1,'',$4 FROM app.handover_versions WHERE record_id=$3", [ORG_ID,lease,record,USERS.admin]);
 }
-async function v3Setup() {
+async function v3Setup(lineOnly = false) {
   const target = await link();
   await v3Org();
+  if (lineOnly) await db.query("UPDATE public.contacts SET email=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, rent.contact]);
   const event = await schedule(-3);
   const pending = async () => (await db.query("SELECT * FROM app.b136_pending_line($1,$2,100)", [ORG_ID,at(-3).toISOString()])).rows;
   const admissions = await pending();
@@ -846,7 +847,7 @@ for (const mode of ["failed","timeout","expired","accepted"] as const) test(`PLT
   }
   const [row]=await durableAttempt();
   if (row.owner==="pending") assert.fail("LINE_DRAIN_H2_STRANDED");
-  assert.deepEqual(row,{owner:mode==="accepted"?"sent":"suppressed",reservation:mode==="accepted"?"settled":mode==="timeout"?"expired":"released",
+  assert.deepEqual(row,{owner:mode==="accepted"?"sent":"suppressed",reservation:mode==="accepted"?"settled":mode==="failed"?"released":"expired",
     delivery:mode==="accepted"?"sent":"failed",cleared:true,has_unknown:mode==="timeout" || mode==="expired"});
 });
 
@@ -1100,8 +1101,8 @@ test("PLT-55 every LINE flag OFF preserves the handover bell and the payment Ema
 
 // Review regressions on a disposable clone. The actual dispatcher commits
 // reservation + queued delivery before entering the injected transport.
-async function preparedRent() {
-  const { admissions } = await v3Setup();
+async function preparedRent(lineOnly = false) {
+  const { admissions } = await v3Setup(lineOnly);
   const claim = (await db.query("SELECT app.b136_claim_line($1,$2,$3) id",
     [ORG_ID, admissions[0].admission_id, at(-3)])).rows[0].id;
   const prepare = async () => (await db.query("SELECT * FROM app.b037_prepare($1,$2,$3)",
@@ -1111,20 +1112,51 @@ async function preparedRent() {
   return { claim, notice: first.notification_id, prepare };
 }
 
+// The gateway points at the B-010 recipient claim. Independently find the
+// provider attempt via the admission, without consulting the gateway result.
+async function rentEmail(claim: string, planned = true) {
+  const { rows } = await db.query(`SELECT a.id admission,a.email_planned,rc.id recipient,d.id attempt
+    FROM app.b037_rent_push_claims c
+    JOIN app.b010_source_events e ON e.org_id=c.org_id AND e.id=c.event_id AND e.kind=c.kind AND e.lease_id=c.lease_id
+    JOIN app.b136_rent_admissions a ON a.org_id=e.org_id AND a.event_id=e.id AND a.invoice_id=e.invoice_id
+      AND a.kind=e.kind AND a.contact_id=c.recipient_contact_id AND a.line_planned
+    LEFT JOIN app.b028_recipient_claims rc ON rc.org_id=a.org_id AND rc.event_id=a.event_id
+      AND rc.contact_id=a.contact_id AND rc.channel='email'
+    LEFT JOIN app.b028_delivery_attempts d ON d.org_id=a.org_id AND d.source_kind='b136_rent'
+      AND d.source_id=a.id AND d.recipient_key='tenant:'||a.contact_id AND d.channel='email'
+    WHERE c.org_id=$1 AND c.claim_id=$2 AND a.invoice_id=$3 AND a.contact_id=$4`,
+  [ORG_ID, claim, rent.invoice, rent.contact]);
+  assert.equal(rows.length, 1);
+  const { admission, email_planned, recipient, attempt } = rows[0];
+  assert.deepEqual([email_planned, !!recipient, !!attempt], [planned, planned, planned]);
+  if (planned) assert.notEqual(recipient, attempt);
+  const bytes = async () => (await db.query(`SELECT pg_catalog.record_send(d) AS data, d.xmin::text AS version
+    FROM app.b028_delivery_attempts d WHERE d.org_id=$1 AND d.id=$2`, [ORG_ID, attempt])).rows;
+  const before = await bytes();
+  assert.equal(before.length, planned ? 1 : 0);
+  return { admission, recipient, attempt, unchanged: async () => assert.deepEqual(await bytes(), before) };
+}
+
 for (const refusal of ["line_quota", "line_guard"]) test(`G4 missed rent mark after ${refusal} without a reservation`, async () => {
   const { claim, notice } = await preparedRent();
+  const email = await rentEmail(claim);
   const decision = await db.query("SELECT * FROM app.b037_push_fallback($1,$2,$3,$4,$5)",
     [channel, claim, ORG_ID, notice, refusal]);
-  assert.deepEqual(decision.rows, [{ state: "skipped", reason: refusal, email_claim: null }]);
+  assert.deepEqual(decision.rows, [{ state: "skipped", reason: refusal, email_claim: email.recipient }]);
+  assert.deepEqual((await db.query("SELECT rent_independent,email_claim_id FROM app.b033_push_fallbacks WHERE claim_id=$1",
+    [claim])).rows, [{ rent_independent: true, email_claim_id: email.recipient }]);
   const quiet = await quietGate();
   assert.equal((await db.query("SELECT app.b037_mark($1,$2) state", [ORG_ID, claim])).rows[0].state, "disabled");
   assert.equal((await maintenance(drainRent, randomUUID(), quiet))[0].result, "blocked");
   const run = randomUUID(), [plan] = await maintenance(settle, run, quiet);
   assert.equal(plan?.result, "would_settle", "LINE_DRAIN_MISSED_REFUSAL");
+  assert.equal((await census(quiet)).queued_fallback_email, 0);
+  await email.unchanged();
   await db.query("UPDATE public.deliveries SET error='different' WHERE b033_claim_id=$1", [claim]);
   assert.equal((await maintenance(settle, run, quiet, plan))[0].code, "conflict");
   await db.query("UPDATE public.deliveries SET error=$2 WHERE b033_claim_id=$1", [claim, refusal]);
   await proveApply(settle, quiet, ["b037_rent_push_claims"]);
+  await email.unchanged();
   assert.deepEqual((await db.query(`SELECT c.state,c.reason,r.status reservation,x.status delivery,x.error
     FROM app.b037_rent_push_claims c LEFT JOIN app.b033_push_reservations r USING(org_id,claim_id)
     JOIN public.deliveries x ON x.b033_claim_id=c.claim_id AND x.channel='line' WHERE c.claim_id=$1`, [claim])).rows,
@@ -1132,7 +1164,19 @@ for (const refusal of ["line_quota", "line_guard"]) test(`G4 missed rent mark af
   assert.equal((await census(quiet)).lanes.v3Rent.gate_pending, 0);
 });
 
-test("G4 payment and second prepare cancel a dispatch whose owner dies", async () => {
+test("G4 LINE-only admission settles a missed refusal with no Email claim or attempt", async () => {
+  const { claim, notice } = await preparedRent(true);
+  await rentEmail(claim, false);
+  const decision = await db.query("SELECT * FROM app.b037_push_fallback($1,$2,$3,$4,'line_quota')",
+    [channel, claim, ORG_ID, notice]);
+  assert.deepEqual(decision.rows, [{ state: "skipped", reason: "line_quota", email_claim: null }]);
+  const quiet = await quietGate();
+  await proveApply(settle, quiet, ["b037_rent_push_claims"]);
+  await rentEmail(claim, false);
+  assert.equal((await census(quiet)).queued_fallback_email, 0);
+});
+
+async function startedRent() {
   const { claim, notice, prepare } = await preparedRent(), worker = randomUUID();
   await svc(null, async c => {
     assert.equal((await c.query("SELECT status FROM app.b033_push_reserve($1,$2,$3,$4,50)",
@@ -1143,6 +1187,126 @@ test("G4 payment and second prepare cancel a dispatch whose owner dies", async (
       VALUES($1,$2,$3,$4,'line','line_captured','queued','line_dispatching',false,$5)`,
     [ORG_ID, notice, rent.contact, channel, claim]);
   });
+  return { claim, notice, prepare, worker };
+}
+
+// Exercise preview and stale approval in the fixture transaction. Use an
+// explicit reference since the default page omits unreserved conflicts.
+async function refuseRentLink(run: string, quiet: Date, plan: Plan, corrupt: () => Promise<void>, queuedFallbacks = 0) {
+  await db.query("BEGIN");
+  try {
+    await corrupt();
+    const before = await snapshot(), other = await unaffected();
+    await verifyRun(db, run);
+    await asApiRole(db, "service_role");
+    await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    const report = (await db.query("SELECT app.line_pending_readout($1,$2) report", [ORG_ID, quiet])).rows[0].report;
+    assert.equal(report.blockers.conflict, 1);
+    assert.equal(report.clear, false);
+    assert.equal(report.queued_fallback_email, queuedFallbacks);
+    for (const dry of [true, false]) {
+      const result = await db.query(`SELECT result,code,plan_digest,audit_id
+        FROM app.line_settle_uncertain($1,$2,$3,$4,$5,$6)`,
+      [ORG_ID, run, quiet, [plan.item_ref], dry, dry ? null : plan.plan_digest]);
+      assert.deepEqual(result.rows, [{ result: "blocked", code: "conflict", plan_digest: null, audit_id: null }]);
+    }
+    await db.query("RESET ROLE");
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual(await unaffected(), other);
+  } finally { await db.query("ROLLBACK"); }
+}
+
+test("G4 missed mark refuses wrong recipient, attempt, channel or admission evidence without writes", async () => {
+  const { claim, notice } = await preparedRent(), email = await rentEmail(claim);
+  await db.query("SELECT * FROM app.b037_push_fallback($1,$2,$3,$4,'line_guard')", [channel, claim, ORG_ID, notice]);
+  const quiet = await quietGate(), run = randomUUID(), [plan] = await maintenance(settle, run, quiet);
+  assert.equal(plan?.result, "would_settle");
+  const replace = async (id: string | null) => {
+    await db.query("UPDATE app.b033_push_fallbacks SET email_claim_id=$2 WHERE claim_id=$1", [claim, id]);
+  };
+  await refuseRentLink(run, quiet, plan, () => replace(null));
+  await refuseRentLink(run, quiet, plan, () => replace(email.attempt));
+  await refuseRentLink(run, quiet, plan, async () => {
+    const wrong = await db.query(`INSERT INTO app.b028_recipient_claims(org_id,event_id,contact_id,channel)
+      SELECT c.org_id,c.event_id,t.id,'email' FROM app.b037_rent_push_claims c JOIN public.contacts t ON t.org_id=c.org_id
+      WHERE c.claim_id=$1 AND t.id<>c.recipient_contact_id AND NOT EXISTS
+        (SELECT FROM app.b028_recipient_claims rc WHERE rc.event_id=c.event_id AND rc.contact_id=t.id)
+      LIMIT 1 RETURNING id`, [claim]);
+    await replace(wrong.rows[0].id);
+  });
+  for (const org of [ORG2_ID, ORG_ID]) await refuseRentLink(run, quiet, plan, async () => {
+    const wrong = await db.query(`INSERT INTO app.b028_delivery_attempts(org_id,source_kind,source_id,recipient_key,channel)
+      VALUES($1,$2,$3,$4,'email') RETURNING id`, org === ORG_ID
+      ? [org, "line_notification", notice, "contact:" + rent.contact]
+      : [org, "b136_rent", randomUUID(), "tenant:" + rent.contact]);
+    await replace(wrong.rows[0].id);
+  }, org === ORG_ID ? 1 : 0);
+  // A valid recipient claim alone cannot stand in for the independent plan.
+  for (const [mutation, id] of [
+    ["UPDATE app.b033_push_fallbacks SET rent_independent=false WHERE claim_id=$1", claim],
+    ["UPDATE app.b136_rent_admissions SET email_planned=false WHERE id=$1", email.admission],
+    ["UPDATE app.b028_recipient_claims SET principal_user_id=NULL WHERE id=$1", email.recipient],
+    ["UPDATE app.b028_delivery_attempts SET recipient_key='tenant:'||gen_random_uuid() WHERE id=$1", email.attempt],
+    ["UPDATE app.b028_delivery_attempts SET source_id=gen_random_uuid() WHERE id=$1", email.attempt],
+    ["UPDATE app.b028_delivery_attempts SET source_kind='b028_event' WHERE id=$1", email.attempt],
+  ]) await refuseRentLink(run, quiet, plan, async () => {
+    assert.equal((await db.query(mutation, [id])).rowCount, 1);
+  });
+});
+
+for (const status of ["released", "expired"]) test(`G4 missed rent mark after real ${status} preserves independent Email`, async () => {
+  const { claim, notice, worker } = await startedRent(), email = await rentEmail(claim);
+  const released = status === "released";
+  if (released) {
+    const decision = await db.query("SELECT * FROM app.b037_push_fallback($1,$2,$3,$4,'line_failed',$5)",
+      [channel, claim, ORG_ID, notice, worker]);
+    assert.deepEqual(decision.rows, [{ state: "skipped", reason: "line_failed", email_claim: email.recipient }]);
+  } else {
+    await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '1 second' WHERE claim_id=$1", [claim]);
+    const { bindFirstReleaseLinePolicy } = await import("./line/first-release-events");
+    await svc(null, async c => {
+      await bindFirstReleaseLinePolicy(c);
+      assert.equal((await c.query("SELECT app.b033_push_expire($1) n", [ORG_ID])).rows[0].n, 1);
+    });
+  }
+  const expected = released ? email.recipient : null;
+  assert.deepEqual((await db.query(`SELECT r.status,r.fallback_claim_id,f.email_claim_id,f.rent_independent
+    FROM app.b033_push_reservations r JOIN app.b033_push_fallbacks f USING(org_id,claim_id) WHERE r.claim_id=$1`,
+  [claim])).rows, [{ status, fallback_claim_id: expected, email_claim_id: expected, rent_independent: true }]);
+  const quiet = await quietGate(), run = randomUUID(), [plan] = await maintenance(settle, run, quiet);
+  assert.equal(plan?.result, "would_settle");
+  await email.unchanged();
+  await refuseRentLink(run, quiet, plan, async () => {
+    await db.query("UPDATE app.b033_push_reservations SET fallback_claim_id=$2 WHERE claim_id=$1",
+      [claim, released ? null : email.recipient]);
+    if (!released) await db.query("UPDATE app.b033_push_fallbacks SET email_claim_id=$2 WHERE claim_id=$1", [claim, email.recipient]);
+  });
+  await proveApply(settle, quiet, ["b037_rent_push_claims"]);
+  await email.unchanged();
+  const report = await census(quiet);
+  assert.equal(report.queued_fallback_email, 0);
+  assert.equal(report.lanes.v3Rent.gate_pending, 0);
+});
+
+test("G4 a completed refusal mark stays terminal when local capture failed and independent Email succeeded", async () => {
+  const { claim, notice } = await preparedRent(), ids = await rentEmail(claim);
+  await db.query("UPDATE app.b028_recipient_claims SET state='failed',failure_code='capture_failed' WHERE id=$1", [ids.recipient]);
+  await db.query("UPDATE app.b028_delivery_attempts SET status='accepted',attempt=1 WHERE id=$1", [ids.attempt]);
+  const email = await rentEmail(claim);
+  await db.query("SELECT * FROM app.b037_push_fallback($1,$2,$3,$4,'line_guard')", [channel, claim, ORG_ID, notice]);
+  assert.equal((await db.query("SELECT app.b037_mark($1,$2) state", [ORG_ID, claim])).rows[0].state, "fallback");
+  assert.deepEqual((await db.query("SELECT email_owner,email_claim_id FROM app.b037_rent_push_claims WHERE claim_id=$1",
+    [claim])).rows, [{ email_owner: "b010_claim", email_claim_id: email.recipient }]);
+  const quiet = await quietGate(), report = await census(quiet);
+  assert.equal(report.queued_fallback_email, 0);
+  assert.equal(report.lanes.v3Rent.gate_pending, 0);
+  await email.unchanged();
+  await db.query("UPDATE app.b037_rent_push_claims SET email_claim_id=$2 WHERE claim_id=$1", [claim, email.attempt]);
+  assert.equal((await census(quiet)).blockers.conflict, 1, "a terminal mark cannot hide a wrong link");
+});
+
+test("G4 payment and second prepare cancel a dispatch whose owner dies", async () => {
+  const { claim, prepare, worker } = await startedRent();
   await confirmedPayment(Number((await db.query("SELECT balance_minor FROM invoices WHERE id=$1", [rent.invoice])).rows[0].balance_minor));
   assert.equal((await prepare()).reason, "paid");
   const evidence = async () => (await db.query(`SELECT c.state,c.reason,n.status notice,r.status reservation,x.status delivery,x.error

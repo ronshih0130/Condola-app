@@ -5,6 +5,13 @@ import test from "node:test";
 
 const path = "supabase/migrations/20261231235000_line_pending_drain.sql";
 const sql = () => readFileSync(path, "utf8").replace(/--.*$/gm, "");
+
+test("G4 / PLT-55 the operator pin covers the exact drain migration", () => {
+  const doc = readFileSync("docs/design/line-pending-drain.md", "utf8");
+  const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+  assert.ok(doc.includes("raw SHA-256 of `" + path.split("/").at(-1) + "` against `" + digest + "`"));
+});
+
 test("PLT-55 H3 both LINE rechecks bind the pending claim before dispatch", () => {
   const worker = readFileSync("src/server/line/handoff-pushes.ts", "utf8");
   const hooks = worker.split("authorize: async c => {").slice(1);
@@ -46,6 +53,21 @@ test("G4 missed refusal mark and paid mid-dispatch have narrow settlement exits"
   assert.match(source, /e.independent AND e.fallback_reason=e.err AND e.failed_evidence/);
   assert.match(source, /e.ns='cancelled' AND e.lane='v3Rent' AND e.st='suppressed'/);
   assert.match(source, /i.code='settle' OR i.res_state IS NOT NULL/);
+});
+
+test("G4 independent links verify the recipient claim and separate B-136 attempt before terminal classification", () => {
+  const source = sql();
+  const items = source.split("CREATE FUNCTION app.line_pending_items")[1].split("CREATE FUNCTION app.line_pending_readout")[0];
+  assert.match(items, /app\.b028_recipient_claims rc ON rc\.org_id=a\.org_id AND rc\.event_id=a\.event_id/);
+  assert.match(items, /rc\.contact_id=a\.contact_id AND rc\.channel='email'/);
+  assert.match(items, /a\.email_planned[\s\S]*?mail\.id IS NOT NULL/);
+  assert.match(items, /mail\.source_kind='b136_rent' AND mail\.source_id=a\.id/);
+  assert.match(items, /mail\.recipient_key='tenant:'\|\|a\.contact_id AND mail\.channel='email'/);
+  assert.match(items, /f\.email_claim_id IS NOT DISTINCT FROM o\.rent_recipient/);
+  assert.match(items, /r\.fallback_claim_id IS NOT DISTINCT FROM f\.email_claim_id/);
+  assert.match(items, /e\.lane='v3Rent' AND NOT e\.clean_links THEN 'conflict'[\s\S]*?WHEN NOT e\.active/);
+  assert.match(source, /FOR SHARE OF rc,mail NOWAIT/);
+  assert.match(source, /'queued_fallback_email'[^;]*?a\.source_kind<>'b136_rent'/);
 });
 
 test("PLT-55 H1 late Email needs the exact attempt and absent fallback pointers", () => {

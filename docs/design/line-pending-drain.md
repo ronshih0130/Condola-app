@@ -6,11 +6,11 @@ For one independently approved Brand 3 test org, retire idle B-136 claims and B-
 
 - **PLT-55 H3 stale dispatch.** A cancelled notice must fail reservation even with a live transaction deadline and a successful old recipient check. The dispatcher must leave both quota counters, the suppressed owner and Email unchanged. Neither pending scan may rediscover the claim.
 - **PLT-55 / G4 manual exits.** Readout blockers and blocked settle rows use `operator_send_incident` for settlement despite operator suppression, otherwise `accepted_rent_conflict` for suppressed v3 rent with settled LINE quota, including a failed delivery. Preserve all evidence.
-- **G4 missed mark.** Given a claimed rent with no reservation, when the separate `b037_mark` transaction loses its gate, settle only if the same org, claim, notice, contact and channel have a skipped, uncounted LINE delivery and a matching independent decision with no Email links. Preserve the refusal and close the owner as `suppressed / operator_settle`. Idle drain must refuse.
+- **G4 missed mark.** Given a claimed rent with no reservation, when the separate `b037_mark` transaction loses its gate, settle only if the same org, claim, notice, contact and channel have a skipped, uncounted LINE delivery and a matching independent decision with the Email evidence below. Preserve the refusal and close the owner as `suppressed / operator_settle`. Idle drain must refuse.
 - **PLT-55 in-flight success.** Given a pending handoff, a concurrent sweep can suppress or withhold it after dispatch. On confirmed settlement and corresponding sent LINE evidence, `b120_sent` records sent and clears the stale reason. Settle can repair a missed mark after the deadline. Neither path restores pending. Both LINE hooks require the exact pending owner under dispatcher lock 33. Shared authorization still serves admitted Email. Never correct an operator suppression.
 - **G4 second prepare.** Payment can make `b037_prepare` cancel the notice, suppress the owner and fail the delivery before the original dispatcher exits. Accept cancellation only for already suppressed v3 rent. Expire a stranded hold after the deadline, preserving owner, failure, notice and counters.
 - **PLT-55 H1 late Email.** A rejection or expiry with no address can later take `b120_email(...,'line_unavailable')` directly. Require a released or expired reservation, no fallback row or reservation Email pointer and the exact owner-linked B-028 Email attempt for this org, recipient and recipient key. Fail only the leftover queued LINE delivery. Retain the Email and count it separately. Partial links or mismatches block.
-- **H2 uncertainty.** After the earlier B-033 deadline, expire dispatching/unknown with `has_unknown`, clear the token, retain both counters, suppress an open owner and fail the queued delivery. A terminal reservation needs no expiry. Do not re-evaluate current send eligibility or invent success from age.
+- **PLT-55 H2 uncertainty.** After the earlier B-033 deadline, expire dispatching/unknown with `has_unknown`, clear the token, retain both counters, suppress an open owner and fail the queued delivery. Preserve a prior expiry with `has_unknown=true`. Only a definitive rejection releases the hold and requires `has_unknown=false`. Do not re-evaluate current send eligibility or invent success from age.
 
 ## Operator contract
 
@@ -43,6 +43,11 @@ Read each tuple as **(owner status, B-033 reservation status, LINE delivery stat
 
 Sources are `b136_claim_line`, `b037_prepare` and `b037_push_fallback` (20261231188000), `b037_resolve/mark` (20261203120000), `quota.ts`, F14 expiry (20261231213000) and this migration.
 
+**Independent Email evidence.** `b037_email_owner` (20261107090000) returns the unique B-010 `b028_recipient_claims.id` for the org, event, contact and Email channel, or NULL. It ignores claim state (`queued`, `claimed`, `captured`, `failed`, `skipped`). The provider attempt has a separate ID. Verify the same event, invoice, kind, contact and principal against the LINE-planned B-136 admission. For a linked decision require `email_planned` and its unique `b028_delivery_attempts` row keyed by org, `b136_rent`, admission ID, `tenant:<contact>` and `email`. Attempt status is independent of LINE. Never run Email eligibility, change either row or include that attempt in LINE or fallback counts.
+
+- A refusal before reserve records `rent_independent=true` and the recipient claim ID. A released rejection also requires that exact ID on the reservation. LINE-only admission with no recipient claim or attempt uses NULL. A completed `b037_mark` copies the decision to the fallback owner as `b010_claim` when linked. A missed mark leaves the owner pointers empty.
+- B-136 expiry in `b033_push_expire` writes a NULL decision link and clears the reservation pointer even with planned Email. Suppression or operator expiry can leave no decision at all. Never accept a linked expiry, a partial chain, an attempt ID in a claim slot or a LINE-created Email. Block conflicts even on replay.
+
 | Combination | How it arises | Exit |
 |---|---|---|
 | `(-, -, -, -)` | Admission before LINE claim | Wait through the local day for unsuppressed LINE work. Email-only and suppressed admissions need no LINE action. |
@@ -54,7 +59,7 @@ Sources are `b136_claim_line`, `b037_prepare` and `b037_push_fallback` (20261231
 | `(claimed, expired, failed, queued)` | B-033 expiry before mark | Settle, retain duplicate-risk evidence |
 | `(claimed, settled, sent, queued)` | Provider accepted before mark | Settle to sent |
 | `(sent, settled, sent, queued)` | Successful mark or repair | Terminal |
-| `(fallback, -, skipped, queued)` | No channel at prepare or refusal resolved by mark | Terminal |
+| `(fallback, -, skipped, queued)` | No channel at prepare or refusal resolved by mark | Terminal if unlinked or verified above. An owner-only Email pointer without an independent decision needs review. |
 | `(fallback, released, failed, queued)` | Rejection resolved by mark | Terminal |
 | `(fallback, expired, failed, queued)` | Expiry resolved by mark | Terminal |
 | `(suppressed, -, -, cancelled)` | Ineligible prepare or idle drain | Terminal |
@@ -147,9 +152,11 @@ These rows use braces for alternatives in one position. Each alternative has the
 | OPR `({pending,claimed,completed,suppressed}, -, -, -)` | Reported and day-three stages have private holds | Defer pending/claimed or any hold, even on terminal owners. Keep OPR off including report-time kicks. |
 | B-028 `({queued,claimed,captured,accepted,failed,unknown,skipped}, -, -, -)` | Generic LINE attempt, no B-033 envelope | Investigate queued/claimed attempts. Other attempt outcomes are terminal for this census. |
 
-**Stop conditions.** A running notice, invalid zone, shared or mismatched lineage, orphan, unproven expiry, conflicting acceptance, unexpected channel or partial Email chain blocks automatic repair. Preserve evidence, reconcile the source and obtain a new preview. Do not infer closure from a deadline. Investigate any dispatch evidence after an operator drain or overlap between an Email owner and a LINE attempt. These are incidents without an automatic exit. Preserve both channels, stop dispatch and request an audited correction. No allowance or carry applies.
+**Stop conditions.** A running notice, invalid zone, shared or mismatched lineage, orphan, unproven expiry, conflicting acceptance, unexpected channel or partial Email chain blocks automatic repair. Preserve evidence, reconcile the source and obtain a new preview. Do not infer closure from a deadline. Investigate any dispatch evidence after an operator drain or overlap between a handoff Email owner and a live or successful LINE attempt. These are incidents without an automatic exit. Preserve both channels, stop dispatch and request an audited correction. No allowance or carry applies.
 
 ## Baseline and verification
+
+Verify the raw SHA-256 of `20261231235000_line_pending_drain.sql` against `825ec97d70c4a9a8f7a28e817b488a96475045591825f0b5b260072343b4e696`. The G4 fix changes classification, readout and apply locks. Function signatures, privileges and predecessor pins are unchanged.
 
 Base `5b2d6ccf`, review base `a21a7e3d`. Expect hosted owner `postgres`, search path `pg_catalog, pg_temp`, service_role only and owner-only helpers. The two replacements are `b120_sent(uuid,uuid)` and `b033_push_reserve(uuid,uuid,uuid,uuid,integer)`. The latter retains its original `pg_catalog, public, app` search path, two-second lock timeout, owner and grants from 20261107000000. LINE uses a dedicated pending check because 20261231225000 b028_delivery_claim and b120_email_start need shared authorization after Email admission. That migration also owns completion, repair token checks and Email start/cancel. The OPR kick uses 20261231230000 owner_payment_reminder_reported_due.
 

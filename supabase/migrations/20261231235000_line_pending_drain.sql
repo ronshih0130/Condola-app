@@ -146,14 +146,25 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    c.kind event_type,coalesce(e.invoice_id,e.payment_id) source,
    CASE WHEN e.invoice_id IS NULL THEN 'payments' ELSE 'invoices' END source_table,
    c.lease_id lease,a.principal_id principal,
-   (e.kind=c.kind AND e.lease_id=c.lease_id AND (c.email_owner IS NULL OR a.id IS NULL)
+   (e.kind=c.kind AND e.lease_id=c.lease_id
      AND ((a.id IS NULL AND v.event_id IS NULL) OR (a.line_planned AND v.event_id IS NOT NULL AND a.invoice_id=e.invoice_id))) lineage,
-   false email_only, jsonb_build_array(c.xmin,e.xmin,a.xmin,c.event_id,c.recipient_contact_id,c.attempted_at,c.updated_at,c.reason) version
+   false email_only, jsonb_build_array(c.xmin,e.xmin,a.xmin,c.event_id,c.recipient_contact_id,c.attempted_at,c.updated_at,c.reason,
+     rc.id,mail.id) version,
+   -- b037_email_owner returns the B-010 recipient claim, never the provider
+   -- attempt ID. Both keys are unique. Neither Email state governs LINE.
+   rc.id rent_recipient,
+   ((c.email_owner IS NULL OR c.email_owner='b010_claim') AND
+    CASE WHEN a.email_planned THEN rc.id IS NOT NULL AND rc.principal_user_id IS NOT DISTINCT FROM a.principal_id
+      AND mail.id IS NOT NULL ELSE rc.id IS NULL AND mail.id IS NULL END) rent_plan
   FROM app.b037_rent_push_claims c
   JOIN app.b010_source_events e ON e.org_id=c.org_id AND e.id=c.event_id
   LEFT JOIN app.b136_rent_event_owners v ON v.org_id=c.org_id AND v.event_id=c.event_id
   LEFT JOIN app.b136_rent_admissions a ON a.org_id=c.org_id AND a.event_id=c.event_id AND a.kind=c.kind
    AND a.contact_id=c.recipient_contact_id AND a.invoice_id=e.invoice_id
+  LEFT JOIN app.b028_recipient_claims rc ON rc.org_id=a.org_id AND rc.event_id=a.event_id
+   AND rc.contact_id=a.contact_id AND rc.channel='email'
+  LEFT JOIN app.b028_delivery_attempts mail ON mail.org_id=a.org_id AND mail.source_kind='b136_rent' AND mail.source_id=a.id
+   AND mail.recipient_key='tenant:'||a.contact_id AND mail.channel='email'
   WHERE c.org_id=p_org
   UNION ALL
   SELECT 'handoff','app.b120_handoff_deliveries',d.claim_id,d.notification_id,d.status,d.status='pending',
@@ -164,7 +175,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
     WHEN 'vendor' THEN e.kind IN ('dispatch_assigned','vendor_time_confirmed','vendor_acceptance_recorded','vendor_case_reopened')
     WHEN 'owner' THEN e.kind='repair_approval_requested' ELSE false END,
    h.persona='staff' OR (h.persona='tenant' AND e.kind='handover_published'),
-   jsonb_build_array(d.xmin,h.xmin,e.xmin,h.id,e.id,d.attempted_at,d.reason,d.email_attempt_id)
+   jsonb_build_array(d.xmin,h.xmin,e.xmin,h.id,e.id,d.attempted_at,d.reason,d.email_attempt_id),NULL,false
   FROM app.b120_handoff_deliveries d
   JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id WHERE d.org_id=p_org
@@ -172,13 +183,13 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
   SELECT 'repair','app.b038_repair_pushes',b.claim_id,b.notification_id,b.state,b.state IN ('queued','claimed'),
    b.recipient_contact_id,NULL,NULL,NULL,NULL,b.reason,NULL,'line_repair.'||b.source_kind,
    'b038:'||b.source_kind||':'||b.source_id||':'||b.recipient_contact_id,'b038_repair',b.ticket_id,
-   'maintenance_tickets',NULL,NULL,b.state<>'done' OR b.completed_at IS NOT NULL,false,jsonb_build_array(b.xmin,b.outcome)
+   'maintenance_tickets',NULL,NULL,b.state<>'done' OR b.completed_at IS NOT NULL,false,jsonb_build_array(b.xmin,b.outcome),NULL,false
   FROM app.b038_repair_pushes b WHERE b.org_id=p_org
   UNION ALL
   SELECT 'dispatch','app.b039_dispatch_events',b.claim_id,b.notification_id,b.status,b.status='pending',
    b.vendor_contact_id,NULL,NULL,NULL,NULL,b.reason,NULL,'line_dispatch_'||b.kind,
    'b039:'||b.kind||':'||b.job_id,'dispatch_'||b.kind,b.job_id,'repair_vendor_jobs',NULL,NULL,
-   true,false,jsonb_build_array(b.xmin)
+   true,false,jsonb_build_array(b.xmin),NULL,false
   FROM app.b039_dispatch_events b WHERE b.org_id=p_org
  ), unique_owner AS (
   SELECT o.*,count(*) OVER(PARTITION BY o.claim)=1 AND
@@ -218,8 +229,21 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    (o.lane='handoff' AND o.st IN ('suppressed','withheld') AND r.status='settled'
      AND coalesce(o.reason,'') NOT IN ('operator_drain','operator_settle')) IS TRUE correct_sent,
    (legacy.id IS NOT NULL AND (f.claim_id IS NULL OR f.email_claim_id=legacy.id)) IS TRUE legacy_email,
-   (o.email_id IS NULL AND r.fallback_claim_id IS NULL AND
-     (f.claim_id IS NULL OR (o.lane='v3Rent' AND f.rent_independent AND f.email_claim_id IS NULL))) clean_links,
+   (CASE WHEN f.claim_id IS NULL THEN o.email_id IS NULL AND r.fallback_claim_id IS NULL
+    WHEN o.lane='v3Rent' AND f.rent_independent AND f.reason=x.error AND
+     -- Only b037_resolve copies the decision onto a marked owner.
+     CASE WHEN o.st='fallback' THEN o.email_id IS NOT DISTINCT FROM f.email_claim_id AND o.reason=f.reason
+          ELSE o.st IN ('claimed','suppressed') AND o.email_id IS NULL END
+    THEN CASE
+     -- F14 B-136 expiry always leaves both pointers empty.
+     WHEN r.status='expired' THEN f.email_claim_id IS NULL AND r.fallback_claim_id IS NULL
+       AND x.status='failed' AND x.error='line_unknown_possible_duplicate'
+     WHEN o.rent_plan AND f.email_claim_id IS NOT DISTINCT FROM o.rent_recipient THEN
+       (r.claim_id IS NULL AND x.status='skipped') OR
+       (r.status='released' AND x.status='failed' AND x.error='line_failed'
+        AND r.fallback_claim_id IS NOT DISTINCT FROM f.email_claim_id)
+    END
+   END) IS TRUE clean_links,
    (x.provider='line_captured' AND x.sent_at IS NULL AND x.delivered_at IS NULL AND x.read_at IS NULL
       AND x.provider_message_id IS NULL AND x.counts_toward_quota IS FALSE) IS TRUE failed_evidence,
    (x.status IN ('sent','delivered','read') AND x.sent_at IS NOT NULL AND x.counts_toward_quota
@@ -246,6 +270,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    WHEN e.conflicting THEN 'conflict'
    WHEN e.rs='settled' AND e.reason IN ('operator_drain','operator_settle') THEN 'operator_send_incident'
    WHEN e.rs='settled' AND e.lane='v3Rent' AND e.st='suppressed' THEN 'accepted_rent_conflict'
+   WHEN e.lane='v3Rent' AND NOT e.clean_links THEN 'conflict'
+   WHEN e.lane='v3Rent' AND e.has_fallback AND NOT e.failed_evidence THEN 'conflict'
    WHEN e.email_only AND (e.rs IS NOT NULL OR e.ds='queued') THEN 'conflict'
    WHEN e.email_only THEN CASE WHEN e.active THEN 'email_only' ELSE 'terminal' END
    WHEN e.active AND e.lane IN ('legacyRent','dispatch','repair') THEN 'deferred'
@@ -430,8 +456,9 @@ BEGIN
    'aged_out',(SELECT count(*) FROM admissions WHERE local_date<today),
    'email_only',(SELECT count(*) FROM items WHERE code='email_only'),
    'queued_fallback_email',(SELECT count(*) FROM app.b028_delivery_attempts a WHERE a.org_id=p_org AND a.channel='email'
-     AND a.status='queued' AND (a.source_kind='line_notification' OR EXISTS(SELECT FROM app.b033_push_fallbacks f
-       WHERE f.org_id=p_org AND f.email_claim_id=a.id) OR EXISTS(SELECT FROM items i WHERE i.traced_email_id=a.id))),
+     AND a.status='queued' AND a.source_kind<>'b136_rent'
+     AND (a.source_kind='line_notification' OR EXISTS(SELECT FROM app.b033_push_fallbacks f
+       WHERE f.org_id=p_org AND NOT f.rent_independent AND f.email_claim_id=a.id) OR EXISTS(SELECT FROM items i WHERE i.traced_email_id=a.id))),
    'opr',jsonb_build_object('reported',(SELECT count(*) FROM work WHERE code='reported'),
       'day3',(SELECT count(*) FROM work WHERE code='day3'),'held',(SELECT count(*) FROM opr WHERE held)),
    'clear',NOT EXISTS(SELECT FROM work WHERE code<>'unreachable_by_brand') AND NOT EXISTS(SELECT FROM orphan)
@@ -505,7 +532,7 @@ BEGIN
    RETURN;
   END IF;
   IF target.lane='v3Rent' THEN
-   SELECT e.lease_id,e.invoice_id,e.payment_id,e.id INTO STRICT parents FROM app.b037_rent_push_claims c
+   SELECT e.lease_id,e.invoice_id,e.payment_id,e.id,c.recipient_contact_id INTO STRICT parents FROM app.b037_rent_push_claims c
     JOIN app.b010_source_events e ON e.org_id=c.org_id AND e.id=c.event_id
     WHERE c.org_id=p_org AND c.claim_id=target.claim;
    PERFORM FROM public.leases WHERE org_id=p_org AND id=parents.lease_id FOR SHARE NOWAIT;
@@ -529,6 +556,17 @@ BEGIN
   PERFORM FROM public.notifications WHERE org_id=p_org AND id=target.notice FOR UPDATE NOWAIT;
   PERFORM FROM public.deliveries WHERE org_id=p_org AND (b033_claim_id=target.claim OR notification_id=target.notice) FOR UPDATE NOWAIT;
   PERFORM FROM app.b033_push_fallbacks WHERE org_id=p_org AND (claim_id=target.claim OR notification_id=target.notice) FOR SHARE NOWAIT;
+  IF target.lane='v3Rent' THEN
+   -- Keep the recipient claim and independent attempt stable during reclassification.
+   PERFORM FROM app.b033_push_fallbacks f
+    JOIN app.b028_recipient_claims rc ON rc.org_id=f.org_id AND rc.id=f.email_claim_id AND rc.event_id=parents.id
+     AND rc.contact_id=parents.recipient_contact_id
+    JOIN app.b136_rent_admissions a ON a.org_id=rc.org_id AND a.event_id=rc.event_id AND a.contact_id=rc.contact_id
+    JOIN app.b028_delivery_attempts mail ON mail.org_id=a.org_id AND mail.source_kind='b136_rent' AND mail.source_id=a.id
+     AND mail.recipient_key='tenant:'||a.contact_id AND mail.channel='email'
+    WHERE f.org_id=p_org AND f.claim_id=target.claim AND f.rent_independent
+    FOR SHARE OF rc,mail NOWAIT;
+  END IF;
   PERFORM FROM app.b028_delivery_attempts a JOIN app.b120_handoff_deliveries d ON d.org_id=a.org_id AND d.email_attempt_id=a.id
     WHERE d.org_id=p_org AND d.claim_id=target.claim FOR SHARE OF a NOWAIT;
  END IF;
