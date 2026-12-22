@@ -183,6 +183,21 @@ for (const room of [false, true]) test("MGT-190-AC3 immediate same-date rebookin
   assert.equal(await occupied(), 1);
 });
 
+test("MGT-190-AC5 a tenancy that ended later replaces the cancelled notice; an earlier one does not", async () => {
+  const f = await fixture();
+  await cancelLease(admin, await f.input());
+  assert.ok(await tenantCancellation(f.tenant));
+  const past = randomUUID();
+  const { rows: [place] } = await query("SELECT unit_id,target_unit_id FROM leases WHERE id=$1", [f.leaseId]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,$5,'ended',current_date-400,current_date-30,'TWD',1200000)`,
+    [past, ORG_ID, f.property, place.unit_id, place.target_unit_id]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, past, f.contact]);
+  assert.ok(await tenantCancellation(f.tenant), "a returning tenant still hears about the new lease");
+  await query("UPDATE leases SET end_date=current_date+30 WHERE id=$1", [past]);
+  assert.equal(await tenantCancellation(f.tenant), null);
+});
+
 test("MGT-190-AC5 earlier messages remain readable to the joined participant only", async () => {
   const f = await fixture(), thread = randomUUID();
   await query("INSERT INTO message_threads(id,org_id,kind,lease_id,property_id) VALUES($1,$2,'lease',$3,$4)",

@@ -104,7 +104,11 @@ export async function tenantCancellation(s: Session, client?: Client) {
   const read = (c: Client) => withEffectiveAuthority(c, s, null, async () => {
     const row = await c.query<{ leaseId: string; company: string }>(
       `SELECT l.id AS "leaseId",o.name AS company FROM public.leases l JOIN public.organizations o ON o.id=l.org_id
-       WHERE ${context} AND l.status='cancelled' AND app.is_lease_tenant(l.id)
+       WHERE ${context} AND l.status='cancelled' AND l.previous_lease_id IS NULL AND app.is_lease_tenant(l.id)
+         -- A tenancy that ended later is the newer news. A closed renewal is not a cancelled move-in.
+         AND NOT EXISTS (SELECT 1 FROM public.leases past WHERE past.org_id=l.org_id
+           AND past.status IN ('ended','terminated') AND app.is_lease_tenant(past.id)
+           AND coalesce(greatest(past.moved_out_on,past.terminated_on),past.end_date)>=l.updated_at::date)
          AND EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
            WHERE lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role IN ('primary','co_tenant')
              AND c.user_id=$2 AND c.is_tenant AND c.archived_at IS NULL)

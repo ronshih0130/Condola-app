@@ -101,11 +101,11 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
     stmtView ? mgt180RenewalFacts(viewer, id, lease.status) : { tab: false, urgent: false, successor: null },
     signingVisible ? esignV3PresentationFor(viewer).catch(() => false) : Promise.resolve(false),
     signingVisible ? paperContractAvailableFor(viewer).catch(() => false) : Promise.resolve(false),
-    !cancelled && stmtView ? feesApply(viewer, id, lease, leasesEdit) : false,
-    !cancelled && viewer.kind === "staff" && payRecord ? receiptsEnabled(viewer).catch(() => false) : Promise.resolve(false),
-    cancelled || role === "accountant" ? Promise.resolve({ shown: false as const })
+    stmtView ? feesApply(viewer, id, lease, leasesEdit) : false,
+    viewer.kind === "staff" && payRecord ? receiptsEnabled(viewer).catch(() => false) : Promise.resolve(false),
+    role === "accountant" ? Promise.resolve({ shown: false as const })
       : query.tab === "handover" ? handoverTab(viewer, id) : readHandover(viewer, id).then(() => ({ shown: true as const }), () => ({ shown: false as const })),
-    !cancelled && payRecord ? r3moEnabled(viewer).catch(() => false) : Promise.resolve(false),
+    payRecord ? r3moEnabled(viewer).catch(() => false) : Promise.resolve(false),
   ]);
   const signingCard = signingVisible && (signingV3 || paperV3);
   const gates = {
