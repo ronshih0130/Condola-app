@@ -84,16 +84,61 @@ test("a stay without a recorded departure stops when the next lease starts; nobo
   assert.deepEqual((await bill(alone, "dec", false, [roomB])).sort(), [[stays, 31, 50000], [neighbour, 31, 10000]].sort());
 });
 
+async function plan(leaseId: string, day: string, status = "active") {
+  await withClient(async (c) => { await c.query("BEGIN"); try {
+    await c.query("INSERT INTO app.lease_move_out_notices(org_id,lease_id,current_revision) VALUES($1,$2,1)", [ORG_ID, leaseId]);
+    await c.query(`INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id)
+      VALUES($1,$2,1,$3,$4,'staff','2026-11-20',$5)`, [ORG_ID, leaseId, status, day, USERS.admin]);
+    await c.query("COMMIT");
+  } catch (error) { await c.query("ROLLBACK"); throw error; } });
+}
+
 test("a planned move-out ends the stay as in the rent bill, unless it was withdrawn", async () => {
   for (const [status, days] of [["active", 20], ["withdrawn", 31]] as const) {
     const h = await home(), leaving = await lease(h, { start: "2025-12-01", end: "2026-11-30" });
-    await withClient(async (c) => { await c.query("BEGIN"); try {
-      await c.query("INSERT INTO app.lease_move_out_notices(org_id,lease_id,current_revision) VALUES($1,$2,1)", [ORG_ID, leaving]);
-      await c.query(`INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id)
-        VALUES($1,$2,1,$3,'2026-12-20','staff','2026-11-20',$4)`, [ORG_ID, leaving, status, USERS.admin]);
-      await c.query("COMMIT");
-    } catch (error) { await c.query("ROLLBACK"); throw error; } });
+    await plan(leaving, "2026-12-20", status);
     assert.deepEqual(await bill(h, "dec"), [[leaving, days, 50000]], status);
+  }
+});
+
+test("a planned move-out that passed unconfirmed asks staff, as the rent bill does, until someone else moves in", async () => {
+  const h = await home(), leaving = await lease(h, { start: "2025-12-01", end: "2027-06-30" });
+  await plan(leaving, "2026-12-20");
+  await assert.rejects(bill(h, "jan"), { key: "errors.moveOutUnconfirmed" });
+  assert.equal((await query("SELECT 1 FROM utility_allocation_runs WHERE unit_id=$1", [h.unit])).rowCount, 0);
+  await query("UPDATE leases SET moved_out_on='2026-12-20' WHERE id=$1", [leaving]);
+  assert.deepEqual(await bill(h, "jan"), [["owner", 0, 50000]], "confirmed: the empty room is the owner's");
+});
+
+test("a recorded or planned day after the next lease began doesn't charge the same days twice", async () => {
+  const h = await home(), old = await lease(h, { start: "2025-12-01", end: "2026-11-30", status: "ended", moved: "2027-01-31" }), next = await lease(h, { start: "2026-12-01", end: "2027-11-30" });
+  assert.deepEqual(await bill(h, "nov"), [[old, 30, 50000]]);
+  assert.deepEqual(await bill(h, "dec"), [[next, 31, 50000]]);
+  const p = await home(), staying = await lease(p, { start: "2025-12-01", end: "2026-11-30" }), after = await lease(p, { start: "2026-12-11", end: "2027-12-10" });
+  await plan(staying, "2026-12-20");
+  assert.deepEqual((await bill(p, "dec")).map(([who, days]) => [who, days]), [[after, 21], [staying, 10]]);
+  assert.deepEqual(await bill(p, "jan"), [[after, 31, 50000]], "someone else moved in: nothing left to ask");
+});
+
+test("a next lease that never began doesn't end the stay, and an old lease without a day stops asking once someone moved in", async () => {
+  const h = await home(), stays = await lease(h, { start: "2025-12-01", end: "2026-11-30" });
+  await lease(h, { start: "2026-12-05", end: "2027-12-04", status: "terminated", terminated: "2026-12-01" });
+  assert.deepEqual(await bill(h, "dec"), [[stays, 31, 50000]]);
+  const o = await home(); await lease(o, { start: "2025-01-01", end: null, status: "ended" });
+  const now = await lease(o, { start: "2026-10-01", end: "2027-09-30" });
+  assert.deepEqual(await bill(o, "dec"), [[now, 31, 50000]]);
+});
+
+test("an even split bills the person the page names, whoever left that month", async () => {
+  for (let i = 0; i < 6; i++) {
+    const h = await home("whole_unit"); await query("UPDATE units SET electricity_method='even' WHERE id=$1", [h.unit]);
+    await lease(h, { start: "2025-12-01", end: "2026-11-30", status: "ended", moved: "2026-12-01" });
+    const next = await lease(h, { start: "2026-12-02", end: "2027-12-01" });
+    const { runId } = await prepareUtilityRun(admin, { unitId: h.unit, periodStart: MONTHS.dec[0], periodEnd: MONTHS.dec[1], rateMajor: 0, totalKwh: null, billTotalMajor: 3000, overrideReason: "", readings: [] });
+    const { rows } = await query("SELECT lease_id::text, amount_minor::text AS amount FROM utility_allocation_lines WHERE run_id=$1", [runId]);
+    assert.deepEqual(rows, [{ lease_id: next, amount: "300000" }]);
+    const board = await listUtilityBoard(admin, ...MONTHS.dec, 1, 200);
+    assert.equal(board.spaces.find((space) => space.unit_id === h.unit)?.lease_id, next);
   }
 });
 

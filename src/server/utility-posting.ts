@@ -135,42 +135,40 @@ export async function listUtilityBoard(
       tenant: string | null;
     }>(
       client,
-      `WITH stays AS MATERIALIZED (
-         SELECT s.unit_id, s.room_id, s.lease_id, s.first_day FROM app.electricity_stays($1,
-           ARRAY(SELECT id FROM units WHERE org_id = $1 AND archived_at IS NULL), $2::date, $3::date) s
-       ),
-       occupied AS (
-         SELECT u.id AS unit_id, p.id::text AS property_id, p.name AS property_name, u.label AS unit_label, p.currency,
+      `WITH places AS MATERIALIZED (
+         SELECT u.id AS unit_id, p.id::text AS property_id, p.name AS property_name, u.label AS unit_label, p.currency, r.id AS room_id,
                 coalesce(r.id, u.id)::text AS space_id,
                 CASE WHEN r.id IS NULL THEN u.label ELSE r.label END AS space_label,
                 coalesce(r.electricity_method, u.electricity_method) AS method,
-                coalesce(r.rate_per_kwh, u.rate_per_kwh)::text AS rate,
-                lease.id::text AS lease_id, lease.tenant
+                coalesce(r.rate_per_kwh, u.rate_per_kwh)::text AS rate
            FROM units u
            JOIN properties p ON p.id = u.property_id
            LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'
-           LEFT JOIN LATERAL (
-             SELECT s.lease_id AS id, c.display_name AS tenant
-               FROM stays s
-               JOIN lease_parties lp ON lp.lease_id = s.lease_id AND lp.role = 'primary'
-               JOIN contacts c ON c.id = lp.contact_id
-              WHERE s.unit_id = u.id AND s.room_id IS NOT DISTINCT FROM r.id
-              ORDER BY s.first_day DESC, s.lease_id
-              LIMIT 1
-           ) lease ON true
           WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
             AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)
             AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading', 'even')
        ),
-       ranked_units AS (
-         SELECT unit_id, row_number() OVER (ORDER BY property_name, unit_label, unit_id) AS rn
-           FROM (SELECT DISTINCT unit_id, property_name, unit_label FROM occupied) units
+       shown AS MATERIALIZED (
+         SELECT * FROM places WHERE unit_id IN (
+           SELECT unit_id FROM (SELECT DISTINCT unit_id, property_name, unit_label FROM places) units
+            ORDER BY property_name, unit_label, unit_id LIMIT $4 OFFSET $5)
+       ),
+       stays AS MATERIALIZED (
+         SELECT s.unit_id, s.room_id, s.lease_id, s.first_day
+           FROM app.electricity_stays($1, ARRAY(SELECT DISTINCT unit_id FROM shown), $2::date, $3::date) s
        )
        SELECT o.unit_id::text, o.property_id, o.property_name, o.unit_label, o.currency,
-              o.space_id, o.space_label, o.method, o.rate, o.lease_id, o.tenant
-         FROM occupied o
-         JOIN ranked_units ru ON ru.unit_id = o.unit_id
-        WHERE ru.rn > $5 AND ru.rn <= $5 + $4
+              o.space_id, o.space_label, o.method, o.rate, lease.id::text AS lease_id, lease.tenant
+         FROM shown o
+         LEFT JOIN LATERAL (
+           SELECT s.lease_id AS id, c.display_name AS tenant
+             FROM stays s
+             JOIN lease_parties lp ON lp.lease_id = s.lease_id AND lp.role = 'primary'
+             JOIN contacts c ON c.id = lp.contact_id
+            WHERE s.unit_id = o.unit_id AND s.room_id IS NOT DISTINCT FROM o.room_id
+            ORDER BY s.first_day DESC, s.lease_id
+            LIMIT 1
+         ) lease ON true
         ORDER BY o.property_name, o.unit_label, o.space_label`,
       [session.orgId, periodStart, periodEnd, safeSize + 1, (safePage - 1) * safeSize],
     );
@@ -1332,19 +1330,21 @@ async function loadOccupants(client: Client, orgId: string, unitId: string, peri
     tenant: string;
     start_date: string;
     end_date: string;
-    end_unknown: boolean;
+    ask: string | null;
   }>(
     client,
     `SELECT coalesce(s.room_id, s.unit_id)::text AS space_id,
             s.lease_id::text, c.id::text AS contact_id, c.display_name AS tenant,
-            s.first_day::text AS start_date, coalesce(s.last_day, DATE '9999-12-31')::text AS end_date, s.end_unknown
+            s.first_day::text AS start_date, coalesce(s.last_day, DATE '9999-12-31')::text AS end_date, s.ask
        FROM app.electricity_stays($1, ARRAY[$2::uuid], $3::date, $4::date) s
        JOIN lease_parties lp ON lp.lease_id = s.lease_id AND lp.role = 'primary'
-       JOIN contacts c ON c.id = lp.contact_id`,
+       JOIN contacts c ON c.id = lp.contact_id
+      ORDER BY s.first_day DESC, s.lease_id`, // The same person first as on the page: an even split bills only the first.
     [orgId, unitId, periodStart, periodEnd],
   );
-  // Over, but nobody recorded when: ask, never charge the owner silently.
-  if (rows.some((row) => row.end_unknown)) throw new FlowError("errors.leaseEndUnknown");
+  // Over but nobody recorded when, or a planned move-out nobody confirmed: ask, never charge the owner silently.
+  if (rows.some((row) => row.ask === "end_unknown")) throw new FlowError("errors.leaseEndUnknown");
+  if (rows.some((row) => row.ask)) throw new FlowError("errors.moveOutUnconfirmed");
   const occupants = new Map<string, Occupant[]>();
   for (const row of rows) {
     const days = inclusiveDays(row.start_date, row.end_date, periodStart, periodEnd);

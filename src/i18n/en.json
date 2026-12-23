@@ -2217,6 +2217,7 @@
  "i_utility_owner_vacant": "Electricity (vacant / unsigned)",
  "i_utility_void_reason": "Reason for voiding",
  "i_lease_end_unknown": "The lease has ended but has no end date. Add it on the lease first.",
+ "i_move_out_unconfirmed": "The planned move-out date has passed and the move-out isn't confirmed. Confirm it on the lease first.",
  "i_utility_method_skip": "This space uses a shared meter or the tenant pays the utility, so it is not added to the rent bill. Choose submeter or per kWh.",
  "i_utility_state": "This run is void and cannot be registered again. Start a new review for the period.",
  "i_utility_runs": "Recent runs",
