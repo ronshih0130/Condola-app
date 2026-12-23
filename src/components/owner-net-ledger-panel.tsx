@@ -11,6 +11,8 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
   const t = ownerNetLedgerCopy(locale), router = useRouter();
   const [reason, setReason] = useState(''), [requestId, setRequestId] = useState<string | null>(null);
   const [deliveryId, setDeliveryId] = useState<string | null>(null);
+  // MGT-198-AC8k: what this version would deduct too much. The same button then issues it.
+  const [tooMuch, setTooMuch] = useState<{ seen: string; notes: string[] } | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [pending, start] = useTransition();
   const ledger = "recoveryOnly" in view ? null : view;
   const latest = ledger?.latest;
@@ -20,8 +22,9 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
     const id = requestId ?? crypto.randomUUID(); setRequestId(id); setError(''); setNotice('');
     start(async () => {
       try {
-        const r = await recordStatementVersionAction({ statementId: view.statementId, requestId: id, reason });
-        if (r.state === 'recorded') { setRequestId(null); setReason(''); setNotice(t.recorded); router.refresh(); }
+        const r = await recordStatementVersionAction({ statementId: view.statementId, requestId: id, reason, ...tooMuch && { seen: tooMuch.seen } });
+        if (r.state === 'too_much') { setRequestId(null); setTooMuch({ seen: r.seen, notes: r.notes }); }
+        else if (r.state === 'recorded') { setRequestId(null); setTooMuch(null); setReason(''); setNotice(t.recorded); router.refresh(); }
         else { if (r.state === 'invalid') setRequestId(null); setError(r.state === 'invalid' ? t.invalid : t.unavailable); }
       } catch { setError(t.unavailable); }
     });
@@ -82,6 +85,7 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
       {view.canRecord && (
         <form onSubmit={record} id="correct">
           <label>{t.reason}<input className="inp" value={reason} maxLength={500} disabled={pending || !!requestId} onChange={(e) => setReason(e.target.value)} required /></label>
+          {tooMuch && <div role="alert" data-testid="version-too-much">{tooMuch.notes.map((note) => <p key={note}>{note}</p>)}</div>}
           <button className="btn pri" disabled={pending}>{requestId ? t.retry : t.record}</button>
         </form>
       )}

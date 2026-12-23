@@ -3,6 +3,7 @@ import type { PdfBlock, PdfDocument, PdfRow } from "@/lib/pdf-document";
 import { formatDate } from "@/server/format";
 import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import { CALC_S1_POLICY } from "./statement-offsets";
+import { withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { statementGroups, sumName } from "./statement-groups";
 import { renderOfficialLease } from "@/server/official-lease";
 import { can } from "@/server/perms";
@@ -46,7 +47,7 @@ export type LeasePdfSource = {
   bankName: string | null;
 };
 
-export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T; date?: string | null };
+export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T; date?: string | null; due?: string; correction?: CorrectionNote };
 
 export type StatementPdfSource<T = number> = {
   id: string;
@@ -173,7 +174,8 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
     blocks.push({ kind: "text", heading: "", lines: [t("i_deposit_separate", { amount: signed(BigInt(source.deposit)) })] });
   }
   // MGT-213-AC1: Brand 3.0 has the headings and rows of the report on screen; 2.0 keeps its one list.
-  const visibleLines = source.lines.filter(line => line.lineType !== "expense" || BigInt(line.amount) !== BigInt(0));
+  const visibleLines = withCorrectionRow(source.lines.filter(line => line.correction || line.lineType !== "expense" || BigInt(line.amount) !== BigInt(0))
+    .map(line => ({ ...line, amount: String(line.amount) })), source.currency, locale);
   if (headings) for (const group of statementGroups(source.lines.map(line => ({ ...line, line_type: line.lineType, amount: String(line.amount) })), source, locale)) {
     blocks.push({
       kind: "rows",
@@ -181,7 +183,7 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
       rows: group.rows.map(row => ({
         label: row.date ? `${row.label} · ${formatDate(row.date, locale, calendar, dict)}` : row.label,
         value: group.key === "expense" ? expenseMoney(BigInt(row.amount)) : money(BigInt(row.amount)),
-        ...(row.under ? { note: row.under } : {}),
+        ...(row.under || row.notes?.length ? { note: [row.under, ...row.notes ?? []].filter(Boolean).join(locale === "en" ? " " : "") } : {}),
       })),
     });
   } else if (visibleLines.length) {
@@ -191,6 +193,7 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
       rows: visibleLines.map((line) => ({
         label: line.description || t("i_expenses"),
         value: line.lineType === "expense" ? expenseMoney(BigInt(line.amount)) : money(BigInt(line.amount)),
+        ...(line.notes?.length ? { note: line.notes.join(locale === "en" ? " " : "") } : {}),
       })),
     });
   }
