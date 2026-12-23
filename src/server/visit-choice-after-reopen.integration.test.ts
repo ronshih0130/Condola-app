@@ -272,6 +272,29 @@ test("a repair that didn't end keeps its answer and time through other status ch
   assert.equal((await answer(f)).status, "rejected_conflict", "no second answer without a reopen");
 });
 
+test("a cancelled repair that is opened again asks again only when it had an answer", async () => {
+  const reopens = async (f: Fixture) => (await db.query("SELECT count(*)::int n FROM app.b088_visit_reopens WHERE ticket_id=$1", [f.ticket])).rows[0].n as number;
+  const answered = await fixture();
+  await save(answered, "cancelled"); await save(answered, "open");
+  assert.equal(await reopens(answered), 1);
+  assert.deepEqual((await all(answered, "none", null)).blockers, ["no_choice", "no_choice"]);
+  assert.deepEqual(await loadStaffVisitAgain(admin, answered.ticket).then(r => r?.leaseId), lease.id);
+
+  const none = await fixture({ choice: null });
+  const before = await sides(none);
+  await save(none, "cancelled"); await save(none, "open");
+  assert.equal(await reopens(none), 0, "nothing is noted");
+  assert.deepEqual(await sides(none), before, "the vendor, the company and the tenant read the same as before");
+  assert.equal(await loadStaffVisitAgain(admin, none.ticket), null);
+  assert.equal((await answer(none)).status, "rejected_conflict");
+  // A reopen that still waits for its answer keeps waiting when the repair is cancelled and opened again.
+  const waiting = await fixture();
+  await save(waiting, "closed"); await save(waiting, "in_progress");
+  await save(waiting, "cancelled"); await save(waiting, "open");
+  assert.equal(await reopens(waiting), 1);
+  assert.equal((await answer(waiting)).status, "recorded");
+});
+
 test("授權進入 from before a reopen no longer lets anybody in, and can't be given again here", async () => {
   const f = await fixture({ choice: "authorised_entry" });
   assert.equal((await sides(f)).tenant.choice, "authorised_entry");

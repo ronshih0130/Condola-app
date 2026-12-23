@@ -2,6 +2,7 @@
 -- there is no answer and no visit time, for the vendor, the company and the tenant.
 -- * One place knows a reopen: a trigger on the repair's status writes app.b088_visit_reopens whenever an ended repair
 --   (resolved, closed, cancelled) becomes open again, whichever page or function did it.
+--   A cancelled repair counts only when it has an answer that would otherwise still count.
 -- * The earlier answer, 授權進入 and time stay as history. app.b088_current_visit is the one rule for which answer counts.
 -- * The new answer (reason 'reopened') is 在家 with at least one slot, one for each reopen, by a tenant who can open the
 --   full repair (app.tenant_owns_ticket). Nothing is written for a tenant who has not answered.
@@ -31,6 +32,9 @@ REVOKE ALL ON app.b088_visit_reopens FROM PUBLIC,anon,authenticated,service_role
 CREATE FUNCTION app.b088_note_reopen() RETURNS trigger
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
+ -- A cancelled repair is no visit that has to be repeated: opening it again only voids an answer that still counts.
+ IF OLD.status::text='cancelled' AND NOT EXISTS(SELECT 1 FROM app.b088_current_visit(NEW.org_id,NEW.id) e WHERE e.id IS NOT NULL) THEN
+  RETURN NULL; END IF;
  INSERT INTO app.b088_visit_reopens(org_id,ticket_id) VALUES (NEW.org_id,NEW.id);
  RETURN NULL;
 END $$;
