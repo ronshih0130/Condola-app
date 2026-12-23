@@ -80,6 +80,10 @@ test("B-042b 新增物件 mounted: step 1 validation, rooms, owner step, saving,
     ["房間 A", "房間 B", "房間 C", "房間 D", "房間 E"], "B042B_NEW_FLOW_V3 chips");
   await page.fill('[data-testid="b042b-room-chips"] input >> nth=0', "主臥");
   assert.match(await summary() ?? "", /民生東路三段 25 號.*3F.*分房出租.*5 間/, "B042B_NEW_FLOW_V3 將建立");
+  // MGT-79-AC7 (walk finding W13): left blank, the summary says 「整戶」 as the field's help does, in both modes.
+  await page.fill("#b042b-unit", " ");
+  assert.match(await summary() ?? "", /單位號碼整戶出租方式分房出租/, "W13 分房");
+  await page.fill("#b042b-unit", "3F");
   assert.doesNotMatch((await page.textContent("body") ?? "").replace("這只是用來辨認各單位的代號，不是地址，也不是樓層。", ""), /電|月租|地址|還有必填/, "B042B_NEW_FLOW_V3 MGT-90-AC1, errors cleared");
 
   // u-owner: three options and the skip link; no 我自己就是屋主.

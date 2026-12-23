@@ -24,12 +24,12 @@ test("brand_v4 needs an organization, effective brand_v3 and the exact JSON bool
 test("BRAND_V4_PUBLIC is exactly true, covers only sign-in, sign-up and password pages, and is set nowhere", () => {
   for (const value of [undefined, "", "false", "1", "TRUE", "true "]) assert.equal(brandV4PublicEnabled({ BRAND_V4_PUBLIC: value }), false);
   assert.equal(brandV4PublicEnabled({ BRAND_V4_PUBLIC: "true" }), true);
-  for (const path of ["/login", "/signup", "/signup/firm", "/forgot", "/reset", "/reset/token"]) assert.equal(brandV4PublicPath(path), true, path);
-  for (const path of ["", "/", "/m", "/t", "/o", "/loginx", "/accept/token", "/v/token", "/s/token", "/join", "/terms", "/privacy", "/pricing"]) assert.equal(brandV4PublicPath(path), false, path);
+  for (const path of ["/login", "/signup", "/signup/firm", "/forgot", "/reset", "/reset/token", "/consent"]) assert.equal(brandV4PublicPath(path), true, path);
+  for (const path of ["", "/", "/m", "/t", "/o", "/loginx", "/accept/token", "/v/token", "/s/token", "/join", "/consent/portal", "/consents", "/terms", "/privacy", "/pricing"]) assert.equal(brandV4PublicPath(path), false, path);
   assert.doesNotMatch(readFileSync("wrangler.jsonc", "utf8"), /BRAND_V4/);
 });
 
-test("OFF keeps the 3.0 and 2.0 document exactly; ON adds the three sheets last", () => {
+test("OFF keeps the 3.0 and 2.0 document exactly; ON adds the 4.0 sheets last", () => {
   for (const v2 of [false, true]) for (const v3 of [false, true]) {
     const off = brandRoot({ v2, v3 }), on = attachBrandV4(brandRoot({ v2, v3 }));
     assert.equal("data-brand-v4" in off.attributes, false);
@@ -45,6 +45,7 @@ test("OFF keeps the 3.0 and 2.0 document exactly; ON adds the three sheets last"
 test("every 4.0 rule needs the switch, and the link-page values equal tokens.css", () => {
   for (const sheet of BRAND_V4_STYLES) {
     postcss.parse(readFileSync(`public${sheet}`, "utf8")).walkRules(rule => {
+      if (rule.parent?.type === "atrule" && /keyframes$/.test((rule.parent as postcss.AtRule).name)) return;
       for (const selector of rule.selectors) assert.match(selector, /\[data-brand-v4\]|^\.b4\.b4\.b4\.b4/, `${sheet}: ${selector}`);
     });
   }

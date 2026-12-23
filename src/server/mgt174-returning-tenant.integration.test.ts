@@ -280,7 +280,9 @@ test("MGT-174 returning tenant end-to-end read and captured resend", async t => 
       const resend = data.invite.data.resend;
       assert.equal(resend?.sourceId,source,"returning tenant: pre-lease card must expose room-B resend");
       assert.equal(resend?.used,false);
-      assert.ok(render(data,contact).includes('data-testid="v3-invite-resend-button"'));
+      // Spec-Change: MGT-160-AC11 — no sender exists, so the reader offers no resend; with one (`sendLive`) the button is back.
+      assert.ok(!render(data,contact).includes('data-testid="v3-invite-resend-button"'));
+      assert.ok(render({...data,invite:{...data.invite,data:{...data.invite.data,sendLive:true}}},contact).includes('data-testid="v3-invite-resend-button"'));
       let captures = 0;
       const {actionResendPortalInvite} = compile("src/server/portal-resend-actions.ts", {
         "./consent-gate":{requireCurrentConsent:async()=>{}},

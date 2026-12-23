@@ -35,7 +35,8 @@ const card=compile("src/components/v3/m/invite-card.tsx",{
 const {TenantOverviewView}=compile("src/components/v3/m/tenants/tenant-overview.tsx",{"../invite-card":card}) as typeof import("./tenant-overview");
 const render=(data:TenantOverview)=>renderToStaticMarkup(<TenantOverviewView id="contact-id" data={data}/>);
 const session:Session={kind:"staff",role:"manager",locale:"zh-TW",orgId:"org",liveOrgId:"org",userId:"user",sessionId:"session",name:"Synthetic",email:"",environment:"live",leaseId:null,calendar:"gregorian"};
-const pending= {state:"pending" as const,inviteId:"invite-id",sentAt:"12/07 14:20",to:"t***@example.invalid",channel:"email" as const,resend:{sourceId:"invite-id",company:"Synthetic",used:false}};
+// Spec-Change: MGT-160-AC11 — the resend controls below exist only once an invitation can really be sent (`sendLive`).
+const pending= {sendLive:true as const,state:"pending" as const,inviteId:"invite-id",sentAt:"12/07 14:20",to:"t***@example.invalid",channel:"email" as const,resend:{sourceId:"invite-id",company:"Synthetic",used:false}};
 const room={targetId:"room-id",place:"測試單位"};
 const blank={...overviewFixture,lease:{state:"ready" as const,leases:[]},payments:{state:"ready" as const,currentMonth:"2026-12",months:[]}};
 const lease=overviewFixture.lease?.state==="ready" ? overviewFixture.lease.leases[0] : assert.fail("fixture");
@@ -289,4 +290,22 @@ test("MGT-174-AC2 pre-lease resend follows the existing card gates", () => {
     assert.doesNotMatch(show(data),control,"pre-lease invite: preserve existing resend gates");
   }
   assert.match(show({...pending,resend:{...pending.resend,used:true}}),/此邀請已重寄過/,"pre-lease invite: used state must be shown");
+  for (const used of [false,true]) {
+    const today=show({...pending,sendLive:undefined,resend:{...pending.resend,used}});
+    assert.match(today,/邀請對象/);assert.doesNotMatch(today,/寄到|再寄一次|已重寄過|v3-invite-resend-button/,"MGT-160-AC11 tenant page");
+  }
+});
+
+test("MGT-160-AC11: 3.0 issuance response omits the recipient address; 2.0 still receives its legacy notice fields", async () => {
+  const { actionIssuePortalInvite } = compile("src/server/auth-actions.ts", {
+    "next/headers": { headers: async () => new Headers({ "x-pathname": "/m/owners/contact-id", host: "example.invalid" }) },
+    "./consent-gate": { requireCurrentConsent: async () => {} },
+    "./session": { getSession: async () => session },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
+    "./portal-invite": { issuePortalInvite: async () => ({ activated: false, contactId: "contact-id", name: "Synthetic", email: "fixture@example.invalid", url: "https://example.invalid/link" }) },
+  }) as typeof import("../../../../server/auth-actions");
+  const input = { kind: "owner", contactId: "contact-id", pageId: "contact-id" };
+  const result = await actionIssuePortalInvite(input);
+  assert.deepEqual(result, { ok: true, activated: false, contactId: "contact-id", name: "Synthetic", url: "https://example.invalid/link" });
+  assert.deepEqual(await actionIssuePortalInvite({ ...input, legacyCopyNotice: true }), { ...result, email: "fixture@example.invalid" });
 });
