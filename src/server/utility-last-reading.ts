@@ -13,7 +13,8 @@ import type { Session } from "./types";
 import { rateMajorFromStored } from "./utility-post";
 
 /** The last registered 本期度數 of a room (or whole unit): its month, and whether the same tenant is there in the month being registered.
- *  blank: a review nobody confirmed yet may start from it too, so it is shown and compared but not filled in. */
+ *  blank: a review nobody confirmed yet may start from it too, or an earlier month was registered beyond it, so it is shown and
+ *  compared but not filled in. */
 export type LastReading = { kwh: number; month: string; sameTenant: boolean; blank?: true };
 /** A billed registration can't change. next: keeping its 本期度數 as the next 上期度數 makes up the difference. contact: it wouldn't. */
 export type BilledHelp = { kind: "next"; month: string; runId: string | null } | { kind: "contact" };
@@ -22,7 +23,7 @@ export type BilledHelp = { kind: "next"; month: string; runId: string | null } |
  *  months, or null when that isn't certain. earlier: an earlier month, registered after `month` was reviewed. restart: whichever of
  *  the two is later ends below the other, so its sub-meter was replaced and no figure of one month continues in the other. */
 export type OrderHelp = { month: string; other: string; runId: string; spaces: string[] } & ({ kind: "later" | "earlier"; restart?: true } | { kind: "billed"; tenant: "same" | "other" | null });
-/** below: a later month is registered, and the month reviewed here starts below the last registered 本期度數 in these spaces. */
+/** below: in these spaces the month reviewed here has kWh of an earlier registered month, whichever one: not only the last. */
 export type ReadingView = { last: Record<string, LastReading>; below?: string[]; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
 type Request = { unitId: string; spaceIds: string[]; month: string; error?: string; typed?: string | string[]; rate?: string };
 
@@ -150,6 +151,7 @@ export async function readingView(session: Session, request: Request): Promise<R
     // Out of order: a later registered month already starts from a figure. Continuing from the same one would charge the same kWh twice.
     const later = runs.some(run => run.month > request.month), run = all.find(run => run.month === request.month);
     const before = (id: string) => runs.find(run => run.month < request.month && readings(run.inputs).some(row => row.spaceId === id));
+    const registered = (id: string) => runs.flatMap(run => run.month < request.month && run.status === "posted" ? spans(run.inputs).get(id) ?? [] : []);
     for (const id of later ? [] : request.spaceIds) {
       const run = before(id);
       const kwh = run && readings(run.inputs).find(row => row.spaceId === id)!.currentKwh;
@@ -157,10 +159,12 @@ export async function readingView(session: Session, request: Request): Promise<R
       if (run?.status !== "posted" || kwh == null) continue;
       // A later or in-between month that was only reviewed: leave the field to the person, and still say what the last figure was.
       const reviewed = all.some(other => other.status === "draft" && other.month > run.month && other.month !== request.month);
-      last[id] = { kwh, month: run.month, sameTenant: same(were(run, id), now.who(id)), ...(reviewed && { blank: true as const }) };
+      // Registered late: an earlier month went on from this figure, so it was charged from here already.
+      const passed = registered(id).some(span => span.from <= kwh * 1000 && kwh * 1000 < span.to);
+      last[id] = { kwh, month: run.month, sameTenant: same(were(run, id), now.who(id)), ...((reviewed || passed) && { blank: true as const }) };
     }
-    // The review still says when its figures don't continue from the last registered one, or both would be charged unnoticed.
-    const below = later && run ? [...spans(run.inputs)].flatMap(([id, span]) => { const last = before(id), other = last && spans(last.inputs).get(id); return last?.status === "posted" && overlap(span, other) ? [id] : []; }) : [];
+    // 確認登記電費 counts every earlier registered month as shown to the person, so the review warns for every one that has some of these kWh.
+    const below = run ? [...spans(run.inputs)].flatMap(([id, span]) => registered(id).some(other => overlap(span, other)) ? [id] : []) : [];
 
     const help = async (): Promise<BilledHelp> => {
       const contactUs = { kind: "contact" } as const, run = runs.find(run => run.month === request.month && run.status === "posted");
