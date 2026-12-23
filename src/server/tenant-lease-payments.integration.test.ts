@@ -140,7 +140,7 @@ test("a stopped bill: its payments stay, and a refusal stays under the month it 
   for (const [id, due, start, amount, status] of [[march, "2027-03-05", "2027-03-01", 10000, "written_off"], [april, "2027-04-05", "2027-04-01", 5000, "void"]] as const) {
     await db.query("INSERT INTO invoices(id,org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,void_reason) VALUES($1,$2,$3,$4,$5,'TWD',$6,$7,$8::invoice_status,'fixture')",
       [id, org, property, lease, randomUUID(), due, start, status]);
-    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','fixture',$3,$3)", [org, id, amount]);
+    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','fixture',$3::bigint,$3::bigint)", [org, id, amount]);
   }
   await pay({ amount: 4000, status: "confirmed", source: "manager_entry", by: staff, payer: first.contact, paidOn: "2027-02-27", parts: [[march, 4000]] });
   await pay({ amount: 2000, status: "confirmed", source: "tenant_portal", by: first.user, payer: first.contact, paidOn: "2027-02-28", parts: [[march, 2000]] });
