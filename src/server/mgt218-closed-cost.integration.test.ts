@@ -39,7 +39,8 @@ async function reported() {
   const job = await insert(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,scope,sharing_approved_at,shared_description,vendor_contact_id)
     VALUES($1,$2,'Synthetic vendor','+886900000218','daytime',$3,now()+interval '1 day','case_collaboration',now(),'Synthetic repair',$4)`, [ORG_ID, ticket, hashVendorToken(token), vendor]);
   await query("INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id) VALUES($1,$2,$3,'accepted',$4)", [job, ORG_ID, ticket, randomUUID()]);
-  const file = await insert(`INSERT INTO files(org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,'ticket-photos-private',$2,'after.jpg','image/jpeg',100)`, [ORG_ID, `org/${ORG_ID}/tickets/${ticket}/${randomUUID()}.jpg`]);
+  const file = randomUUID();
+  await query("INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,$2,'ticket-photos-private',$3,'after.jpg','image/jpeg',100)", [file, ORG_ID, `org/${ORG_ID}/tickets/${ticket}/${file}.jpg`]);
   await query("INSERT INTO ticket_attachments(org_id,ticket_id,file_id,is_internal,vendor_job_id,phase) VALUES($1,$2,$3,false,$4,'after')", [ORG_ID, ticket, file, job]);
   await submitVendorReport(token, { done: true, cost: "1800" });
   return { ticket, job, token };

@@ -55,6 +55,11 @@ export function reportableTicket(status: string) {
   return DISPATCHABLE.has(status) || status === "resolved";
 }
 
+/** The vendor's 回報完工 closes the repair before staff have checked the cost. */
+export function confirmableTicket(status: string) {
+  return reportableTicket(status) || status === "closed";
+}
+
 export function vendorPhone(raw: string, callingCode: string) {
   const phone = normalizePhone(raw, callingCode);
   if (!phone) throw new FlowError("errors.phone");

@@ -50,6 +50,7 @@ import {
   displayVendorPhone,
   hashVendorToken,
   newVendorToken,
+  confirmableTicket,
   reportableTicket,
   vendorCompletedOn,
   vendorCostMinor,
@@ -986,7 +987,8 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
     );
     if (!job || !job.reported || job.confirmed || !job.reported_cost) throw new FlowError("errors.notFound");
     const ticket = await loadTicket(client, ticketId, session.orgId);
-    if (!ticket || !reportableTicket(ticket.status)) throw new FlowError("errors.notFound");
+    // MGT-218-AC4: a reported cost can be confirmed until it is booked, also after the repair was closed. Never on a cancelled one.
+    if (!ticket || !confirmableTicket(ticket.status)) throw new FlowError("errors.notFound");
     const existing = await maybe<{ id: string }>(
       client,
       `SELECT id::text FROM expenses
