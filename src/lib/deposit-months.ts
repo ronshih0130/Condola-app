@@ -7,7 +7,8 @@ export function exactDepositMonths(depositMinor: number, rentMinor: number, curr
   if (rentMinor <= 0) return depositMinor > 0 ? null : 0;
   const hundredths = Math.round((depositMinor / rentMinor) * 100);
   const amount = currency === "TWD" ? Math.round((rentMinor * hundredths) / 10000) * 100 : Math.round((rentMinor * hundredths) / 100);
-  return amount === depositMinor ? hundredths / 100 : null;
+  // The column holds at most 99.99.
+  return amount === depositMinor && hundredths < 10000 ? hundredths / 100 : null;
 }
 
 /** Months to show and to check against the two-month limit. A deposit just above it never rounds down to exactly 2. */

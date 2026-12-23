@@ -175,6 +175,7 @@ test("a deposit that is not a clean number of months keeps its amount and stores
   ];
   for (const [rent, deposit, months] of cases) assert.equal(exactDepositMonths(deposit, rent, "TWD"), months, `${rent}/${deposit}`);
   assert.equal(exactDepositMonths(208, 100, "USD"), 2.08);
+  assert.equal(exactDepositMonths(1000000, 10000, "TWD"), null, "the months column ends at 99.99");
   assert.equal(exactDepositMonths(100001, 120000, "USD"), null);
 });
 
@@ -197,6 +198,7 @@ test("row checks cover deposit cap, ended leases, duplicates, due day, and phone
   assert.deepEqual(bound(lease({ deposit: "15000.4" })), ["押金"]);
   assert.deepEqual(bound(lease({ rent: "10000.25", deposit: "20000" })), ["月租"]);
   assert.deepEqual(bound(lease({ rent: "0", deposit: "1000", depositReason: "屋主同意" })), ["押金"]);
+  assert.deepEqual(bound(lease({ rent: "0.004", deposit: "5000", depositReason: "屋主同意" })), ["押金"]);
   assert.deepEqual(bound(lease({ rent: "0", deposit: "0" })), []);
   assert.deepEqual(bound(lease({ rent: "13500", deposit: "20000" })), []);
 

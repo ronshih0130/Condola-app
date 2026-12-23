@@ -494,7 +494,7 @@ export function validateImportRows(
       // The database refuses a deposit without rent, and Taiwan dollars have no cents. Say so here, or the whole file fails.
       const cents = (minor: number) => (region?.currency ?? "TWD") === "TWD" && minor % 100 !== 0;
       if (cents(rentMinor)) issues.push({ line: raw.line, severity: "error", key: "im_e_bound", vars: { f: ZH_HEADERS.rent } });
-      if (depositMonths > DEPOSIT_MONTHS_MAX || cents(depositMinor) || (rent === 0 && depositMinor > 0)) {
+      if (depositMonths > DEPOSIT_MONTHS_MAX || cents(depositMinor) || (rent !== null && rentMinor === 0 && depositMinor > 0)) {
         issues.push({ line: raw.line, severity: "error", key: "im_e_bound", vars: { f: ZH_HEADERS.deposit } });
       }
       const reason = raw.depositReason.trim();
