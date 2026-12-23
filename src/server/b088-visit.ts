@@ -131,7 +131,8 @@ async function gateway(session: Session, sql: string, params: unknown[]): Promis
   }
 }
 
-/** TEN-56-AC2 / AC9: 「確定取消授權」 — 授權進入 becomes 在家 with any non-empty set of the three kinds. */
+/** TEN-56-AC2 / AC9: 「確定取消授權」 — 授權進入 becomes 在家 with any non-empty set of the three kinds. Somebody who has moved out
+ * takes it back without times; the database refuses an empty set from anybody else. */
 export function withdrawEntry(session: Session, input: { ticketId: string; requestId: string; slots: SlotKind[] }) {
   if (!isUuid(input.ticketId) || !isUuid(input.requestId)) throw new FlowError("errors.notFound");
   return gateway(session,
@@ -139,23 +140,31 @@ export function withdrawEntry(session: Session, input: { ticketId: string; reque
     [...context(session), input.ticketId, input.requestId, input.slots]);
 }
 
-/** TEN-56-AC12: after a reopen, 在家 with any non-empty set of the three kinds; one answer for each reopen, and only for the
- * reopen the form was opened for (rejected_conflict when the repair was reopened again). */
+/** TEN-56-AC12, MGT-205-AC10: the answer a repair waits for, 在家 with any non-empty set of the three kinds. Only for the reopen
+ * the form was opened for, empty when it was never reopened (rejected_conflict when the repair was reopened since). */
 export function chooseVisitAgain(session: Session, input: { ticketId: string; requestId: string; reopenId: string; slots: SlotKind[] }) {
-  if (!isUuid(input.ticketId) || !isUuid(input.requestId) || !isUuid(input.reopenId)) throw new FlowError("errors.notFound");
+  if (!isUuid(input.ticketId) || !isUuid(input.requestId) || (input.reopenId && !isUuid(input.reopenId))) throw new FlowError("errors.notFound");
   return gateway(session,
     "SELECT app.b088_choose_again($1::uuid,$2::uuid,$3::text,$4::uuid,$5::boolean,$6::uuid,$7::uuid,$8::uuid,$9::text[]) AS r",
-    [...context(session), input.ticketId, input.requestId, input.reopenId, input.slots]);
+    [...context(session), input.ticketId, input.requestId, input.reopenId || null, input.slots]);
 }
 
-/** TEN-56-AC12: the id of the reopen that waits for this tenant's new answer, or null. It needs tenant_visit only. */
-export async function tenantVisitReopen(session: Session, leaseId: string, ticketId: string): Promise<string | null> {
+/** What the repair page asks this tenant. chooseAgain: the reopen that waits for an answer, "" when the repair was never reopened,
+ * null when nothing waits. mayWithdraw: 授權進入 can be taken back, without new times by somebody who no longer livesThere. */
+export type VisitAsk = { chooseAgain: string | null; mayWithdraw: boolean; livesThere: boolean; byStaff: boolean };
+/** null: OFF, or not this tenant's repair. It needs tenant_visit only. */
+export async function tenantVisitAsk(session: Session, leaseId: string, ticketId: string): Promise<VisitAsk | null> {
   if (!isUuid(leaseId) || !isUuid(ticketId)) return null;
   tenantOnly(session);
   session = await guardEffectiveSession(session, "tickets.update");
-  return svc(session.userId, async client => (await client.query<{ r: string | null }>(
-    "SELECT app.b088_tenant_reopen($1::uuid,$2::uuid,$3::text,$4::uuid,$5::boolean,$6::uuid,$7::uuid)::text AS r",
+  const value = await svc(session.userId, async client => (await client.query<{ r: Record<string, unknown> | null }>(
+    "SELECT app.b088_tenant_ask($1::uuid,$2::uuid,$3::text,$4::uuid,$5::boolean,$6::uuid,$7::uuid) AS r",
     [...context(session), leaseId, ticketId])).rows[0]?.r ?? null, { readOnly: true });
+  if (value === null) return null;
+  const { waits, reopenId, mayWithdraw, livesThere, byStaff } = value;
+  if (typeof waits !== "boolean" || typeof mayWithdraw !== "boolean" || typeof livesThere !== "boolean" || typeof byStaff !== "boolean"
+    || (reopenId !== null && !(typeof reopenId === "string" && isUuid(reopenId)))) throw new Error("Invalid visit read");
+  return { chooseAgain: waits ? reopenId ?? "" : null, mayWithdraw, livesThere, byStaff };
 }
 
 /** MGT-205-AC4: 「修改時段」, the tenant's own times instead of the ones the company wrote down. reopenId: the reopen those

@@ -35,7 +35,7 @@ const page = async (status: string, reopened: boolean, visit: Partial<TenantVisi
   const view = await tenantRepairView(tenant, "lease", T1, {
     repairs: (async () => [{ id: T1, number: "1", title: "廚房水龍頭漏水", category: "plumbing", status }]) as never,
     detail: (async () => ({ ticket: { id: T1, number: "1", title: "廚房水龍頭漏水", description: null, category: "plumbing", status, completed_on: null }, comments: [], photos: [] })) as never,
-    recovery: (async () => null) as never, visitFlag: async () => true, recorded: async () => null, reopenPending: async () => jobV3 && reopened ? true : null, visitReopen: async () => reopened ? RO : null,
+    recovery: (async () => null) as never, visitFlag: async () => true, recorded: async () => null, reopenPending: async () => jobV3 && reopened ? true : null, visitAsk: async () => ({ chooseAgain: reopened && !visit.choice ? RO : null, mayWithdraw: visit.choice === "authorised_entry", livesThere: true, byStaff: false }),
     visits: async () => [{ ticketId: T1, choice: null, slots: null, chosenAt: null, currentSlots: [], state: "none", appointmentId: null, start: null, end: null,
       timezone: "Asia/Taipei", ...visit }] });
   assert.ok(view.state === "progress");
@@ -155,7 +155,7 @@ async function card(answer: Partial<StaffAnswer> | null | Error, cards: TenantIn
   const { VisitAgainCard } = compile("src/components/v3/m/tickets/visit-again.tsx", {
     "@/components/link": { default: (p: object) => <a {...p} />, __esModule: true },
     "../../../../server/b095-vendor-visit": { loadStaffVisitAgain: async () => answer === null ? null : { ...both, tenants: !(answer instanceof Error) && answer.tenants?.length === 0 ? [] : both.tenants } },
-    "../../../../server/staff-visit-answer": { loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return { ...both, canRecord: true, reopened: true, reopenId: RO, recorded: null, ...answer }; } },
+    "../../../../server/staff-visit-answer": { loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return { ...both, canRecord: true, reopened: true, reopenId: RO, recorded: null, joined: [], tenantLeft: false, waits: true, withdrawn: null, agreedByLeft: null, ...answer }; } },
     "../../../../server/staff-visit-actions": { actionRecordStaffAnswer: "/record" },
     "../../../../server/invite-card": { leaseInviteCardsV3: async (_s: unknown, lease: string) => { asked++; assert.equal(lease, LEASE); return cards; } },
     "../invite-card": { InviteCardV3: (p: Record<string, unknown>) => { hosted.push([p.contactId, p.leaseId, p.hostTicketId, p.inline]); return <i>invite</i>; } },

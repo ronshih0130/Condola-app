@@ -103,7 +103,9 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
   const answerable = controls && visit?.appointmentId && (visit.state === "question" || visit.state === "agreed");
   const recorded = visit?.recorded, recordedCopy = staffVisitAnswerCopy(locale);
   const changeable = controls && visit?.recorded?.canChange && !ended;
-  const authorised = controls && visit?.choice === "authorised_entry" && !ended;
+  // Somebody who has moved out takes 授權進入 back without new times.
+  const withdraw = visit?.withdraw ?? (visit?.choice === "authorised_entry" ? "with_times" : undefined);
+  const authorised = controls && withdraw && !ended;
   const hidden = (response: string) => <>
     <input type="hidden" name="ticketId" value={repair.id} />
     <input type="hidden" name="appointmentId" value={visit?.appointmentId ?? ""} />
@@ -133,9 +135,10 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
       </> : null}
       {authorised ? <Link className="t-rp-text" href={`${back}&withdraw=1${controls.keep ?? ""}`} data-testid="tenant-visit-withdraw">{v.withdraw}</Link> : null}
     </div> : null}
-    {/* MGT-205-AC3, AC4: what the company wrote down, said as that; the tenant has the last word. */}
+    {/* MGT-205-AC3, AC4: what the company wrote down, said as that; the tenant has the last word. The sentence names
+        only what this page offers: 修改時段, 換個時間, or neither. */}
     {recorded ? <div className="t-rp-card" data-testid="tenant-visit-recorded">
-      <p>{fill(recordedCopy.tenantRecorded, { company, slots: recorded.slots.map(k => v.slots[k]).join(v.slotJoin) })}</p>
+      <p>{fill(changeable ? recordedCopy.tenantRecorded : answerable ? recordedCopy.tenantRecordedAgreed : recordedCopy.tenantRecordedOnly, { company, slots: recorded.slots.map(k => v.slots[k]).join(v.slotJoin) })}</p>
       {changeable && controls.sheet !== "change" ? <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change-answer">{recordedCopy.tenantChange}</Link> : null}
     </div> : null}
     {changeable && controls.sheet === "change" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-answer-title" data-testid="tenant-visit-answer-sheet">
@@ -148,10 +151,10 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
         <div className="t-rp-actions"><button className="btn pri" type="submit">{v.send}</button><Link className="t-rp-text" href={`${back}${controls.keep ?? ""}`}>{v.notNow}</Link></div>
       </form>
     </div> : null}
-    {/* TEN-56-AC12: the earlier answer ended with the reopen. 授權進入 is not offered (MGT-205-AC9). */}
-    {controls && visit?.chooseAgain && !ended ? <form className="t-rp-card" action={controls.chooseAgain} data-testid="tenant-visit-again">
+    {/* TEN-56-AC12: the earlier answer ended with the reopen. MGT-205-AC10: or nobody has answered yet. 授權進入 is not offered (AC9). */}
+    {controls && visit?.chooseAgain !== undefined && !ended ? <form className="t-rp-card" action={controls.chooseAgain} data-testid="tenant-visit-again">
       <h2>{v.visitLabel}</h2>
-      <p>{v.home}</p>
+      <p>{visit.byStaff && !visit.chooseAgain ? fill(recordedCopy.tenantAsked, { company }) : v.home}</p>
       <input type="hidden" name="ticketId" value={repair.id} />
       <input type="hidden" name="requestId" value={controls.requestId} />
       <input type="hidden" name="reopenId" value={visit.chooseAgain} />
@@ -169,11 +172,11 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
     </div> : null}
     {authorised && controls.sheet === "withdraw" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-withdraw-title" data-testid="tenant-visit-withdraw-sheet">
       <h2 id="tenant-visit-withdraw-title">{v.withdrawTitle}</h2>
-      <p>{v.withdrawLine}</p>
+      {withdraw === "with_times" ? <p>{v.withdrawLine}</p> : null}
       <form action={controls.withdraw}>
         <input type="hidden" name="ticketId" value={repair.id} />
         <input type="hidden" name="requestId" value={controls.requestId} />
-        <SlotPills locale={locale} checked={visit.currentSlots} />
+        {withdraw === "with_times" ? <SlotPills locale={locale} checked={visit?.currentSlots ?? []} /> : <input type="hidden" name="withoutTimes" value="1" />}
         <div className="t-rp-actions"><button className="btn pri" type="submit">{v.withdrawConfirm}</button><Link className="t-rp-text" href={`${back}${controls.keep ?? ""}`}>{v.notNow}</Link></div>
       </form>
     </div> : null}

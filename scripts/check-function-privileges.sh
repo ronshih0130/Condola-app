@@ -1334,19 +1334,25 @@ BEGIN
   'app.b088_tenant_visits(uuid,uuid,text,uuid,boolean,uuid,uuid[])',
   'app.b088_enabled(uuid,boolean)',
   'app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean)',
+  'app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean,boolean)',
   'app.b088_current_slots(uuid,uuid)',
   'app.b088_time_state(uuid,uuid)',
   'app.b088_slots_ok(text[])',
   'app.b088_reopened(uuid,uuid)',
-  'app.b088_current_visit(uuid,uuid)',
+  'app.b088_answer(uuid,uuid)',
+  'app.b088_entry_open(uuid,uuid)',
+  'app.b088_entered_by_staff(uuid,uuid)',
+  'app.b088_tenant_left(uuid,uuid)',
+  'app.b088_tenant_chooses(uuid,uuid)',
+  'app.b088_agreed_by(uuid,uuid)',
+  'app.b088_home_lived_in(uuid,uuid)',
   'app.b088_note_reopen()',
   'app.b088_join_cancelled_at(uuid,uuid)',
-  'app.b088_lease_current(uuid,uuid)',
-  'app.b088_tenant_stays(uuid,uuid,uuid)',
-  'app.b088_answer_stands(uuid,uuid)',
+  'app.b088_lives_there(uuid,uuid,uuid)',
+  'app.b088_waits(uuid,uuid)',
   'app.b088_waits_again(uuid,uuid)',
   'app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)',
-  'app.b088_tenant_reopen(uuid,uuid,text,uuid,boolean,uuid,uuid)',
+  'app.b088_tenant_ask(uuid,uuid,text,uuid,boolean,uuid,uuid)',
   'app.b088_vendor_reopen(text)',
   'app.b088_vendor_waits(text,boolean)',
   'app.b088_staff_reopen(uuid,uuid)',
@@ -1369,7 +1375,7 @@ BEGIN
   writer:=signature LIKE 'app.b088_record_visit%' OR signature LIKE 'app.b088_respond_time%'
    OR signature LIKE 'app.b088_choose_again%' OR signature LIKE 'app.b088_vendor_phone%' OR signature LIKE 'app.b088_staff_phone%'
    OR signature LIKE 'app.b088_staff_record_answer%' OR signature LIKE 'app.b088_change_answer%';
-  gateway:=writer OR signature LIKE 'app.b088_tenant_visits%' OR signature LIKE 'app.b088_staff_visit_again%' OR signature LIKE 'app.b088_tenant_reopen%'
+  gateway:=writer OR signature LIKE 'app.b088_tenant_visits%' OR signature LIKE 'app.b088_staff_visit_again%' OR signature LIKE 'app.b088_tenant_ask%'
    OR signature LIKE 'app.b088_vendor_reopen%' OR signature LIKE 'app.b088_vendor_waits%' OR signature LIKE 'app.b088_staff_reopen%'
    OR signature LIKE 'app.b088_staff_answer%' OR signature LIKE 'app.b088_lease_tenants%'
    OR signature LIKE 'app.b088_tenant_recorded%' OR signature LIKE 'app.b088_vendor_recorded%';

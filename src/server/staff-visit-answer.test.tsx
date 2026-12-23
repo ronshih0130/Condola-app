@@ -13,7 +13,7 @@ import { TenantRepairProgressV3, type VisitControls } from "../components/v3/ten
 import { VendorVisitTimeForm } from "../components/v3/vendor/vendor-visit-time";
 import { FlowError } from "./errors";
 import type { TenantVisit } from "./b088-visit-rules";
-import type { RecordedAnswer } from "./b088-visit";
+import type { RecordedAnswer, VisitAsk } from "./b088-visit";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
 import type { StaffVisit } from "./b095-vendor-visit";
 import type { TenantInviteCard } from "./invite-card";
@@ -21,7 +21,9 @@ import type { StaffRepairState } from "./staff-visit-actions";
 import { parseStaffAnswer, staffAnswerFields, type StaffAnswer } from "./staff-visit-answer";
 import type { Session } from "./types";
 
-// Staff write down when the tenant is home: MGT-205-AC1 to AC7. Synthetic names only.
+// Staff write down when the tenant is home: MGT-205-AC1 to AC7 and AC10 to AC12. Synthetic names only.
+// Spec-Change: MGT-205-AC10 to AC12 (adopted, CoS 2026-12-22) reword the recorded line (it names the tenant), the tenant's line (it says
+// how to correct it), the line before any answer (it says who hasn't chosen) and, on a repair page, the question about which tenant.
 const T1 = "11111111-1111-4111-8111-111111111111", RQ = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", LEASE = "22222222-2222-4222-8222-222222222222",
   C1 = "33333333-3333-4333-8333-333333333333", C2 = "44444444-4444-4444-8444-444444444444", AT = "2026-12-22T06:00:00.000Z";
 function compile(path: string, mocks: Record<string, unknown>) {
@@ -140,7 +142,7 @@ test("AC2: 「記下租客的回覆」 saves once; a refusal says so; a conflict
 const visit = (over: Partial<StaffVisit> = {}): StaffVisit => ({ choice: "home", slots: ["weekend"], chosenAt: AT, chosenBy: "第一位租客", currentSlots: ["weekend"], state: "none",
   start: null, proposedAt: null, phoneAgreed: false, recordedBy: null, recordedByName: null, recordedAt: null, timezone: "Asia/Taipei", blocker: null, autoSlot: null, ...over });
 const answered = (over: Partial<StaffAnswer> = {}): StaffAnswer => ({ leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one],
-  recorded: { slots: ["weekday_day", "weekend"], at: AT, by: "示範員工" }, ...over });
+  recorded: { slots: ["weekday_day", "weekend"], at: AT, by: "示範員工", name: "第一位租客" }, joined: [], tenantLeft: false, waits: false, withdrawn: null, agreedByLeft: null, ...over });
 const invite = (contactId: string): TenantInviteCard => ({ contactId, name: "x", role: "primary", data: { state: "none" } });
 async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswer | null | Error, v: StaffVisit, cards: TenantInviteCard[] | null = [], locale: "zh-TW" | "en" = "zh-TW") {
   let asked = 0; const dialogs: unknown[] = [];
@@ -155,23 +157,35 @@ async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswe
   return { html: el ? renderToStaticMarkup(el) : "", dialogs, asked };
 }
 
-test("AC2: without an answer the block says so and offers to write it down; nothing on a reopened or ended repair", async () => {
+test("AC2, AC11: without an answer the block says who hasn't chosen and offers to write it down; nothing on a reopened or ended repair", async () => {
   const none = visit({ choice: null, slots: null, currentSlots: [], blocker: "no_choice" });
-  const out = await block("VisitAnswerCard", answered({ recorded: null, tenants: [one, two] }), none);
-  assert.match(out.html, /尚未確認租客何時在家。確認後，廠商才能約時間。/);
+  const asks = (over: Partial<StaffAnswer> = {}) => answered({ recorded: null, waits: true, ...over });
+  const out = await block("VisitAnswerCard", asks({ tenants: [one, two] }), none);
+  assert.match(out.html, /此租約的租客尚未加入租多啦，無法自行選擇時段。請打電話詢問，再記下對方的回覆。/);
   assert.doesNotMatch(out.html, /等師傅提時間/);
   assert.deepEqual(out.dialogs, [[[one, two], []]]);
-  assert.match((await block("VisitAnswerCard", answered({ recorded: null }), none, [], "en")).html, /We don&#x27;t know yet when the tenant is home\. The vendor can offer a time once we do\./);
-  for (const answer of [null, answered({ canRecord: false, recorded: null }), answered({ reopened: true, recorded: null })]) assert.equal((await block("VisitAnswerCard", answer, none)).html, "");
+  for (const [over, locale, line] of [
+    [{}, "zh-TW", "第一位租客尚未加入租多啦，無法自行選擇時段。請打電話詢問，再記下對方的回覆。"],
+    [{}, "en", "第一位租客 hasn&#x27;t joined Condola, so they can&#x27;t choose times here. Call them, then record their answer."],
+    [{ tenants: [one, two] }, "en", "No tenant on this lease has joined Condola, so they can&#x27;t choose times here. Call them, then record their answer."],
+    [{ joined: [C1] }, "zh-TW", "第一位租客尚未選擇方便的時段。你也可以打電話詢問，再記下對方的回覆。"],
+    [{ tenants: [one, two], joined: [C2] }, "en", "第二位租客 hasn&#x27;t chosen times yet. You can also call them, then record their answer."],
+    [{ tenants: [two], tenantLeft: true }, "zh-TW", "尚未確認租客何時在家。確認後，廠商才能約時間。"],
+    [{ tenants: [], canRecord: false }, "zh-TW", "目前沒有可以回覆的租客，請確認本案的租客資料。"],
+  ] as [Partial<StaffAnswer>, "zh-TW" | "en", string][]) {
+    const card = await block("VisitAnswerCard", asks(over), none, [], locale);
+    assert.ok(card.html.includes(line), line); assert.equal(card.dialogs.length, over.canRecord === false ? 0 : 1);
+  }
+  for (const answer of [null, asks({ waits: false, canRecord: false }), asks({ reopened: true })]) assert.equal((await block("VisitAnswerCard", answer, none)).html, "");
   assert.match((await block("VisitAnswerCard", new Error("db"), none)).html, /role="alert"/);
 });
 
 test("AC3, AC4: what staff wrote down is marked with who and when, and can be corrected until a time is agreed", async () => {
   const out = await block("VisitAnswer", answered(), visit());
-  assert.match(out.html, /租客會在家・平日白天、週末（示範員工於 12\/22 記下）/);
+  assert.match(out.html, /第一位租客會在家・平日白天、週末（示範員工於 12\/22 記下）/);
   assert.doesNotMatch(out.html, /租客方便的時段/);
   assert.deepEqual(out.dialogs, [[[one], ["weekday_day", "weekend"]]], "the dialog starts with the recorded times");
-  assert.match((await block("VisitAnswer", answered(), visit(), [], "en")).html, /The tenant will be home: Weekday daytime, Weekend \(recorded by 示範員工 on 12\/22\)/);
+  assert.match((await block("VisitAnswer", answered(), visit(), [], "en")).html, /第一位租客 will be home: Weekday daytime, Weekend \(recorded by 示範員工 on 12\/22\)/);
   assert.deepEqual((await block("VisitAnswer", answered({ canRecord: false }), visit())).dialogs, []);
   const gone = await block("VisitAnswer", answered({ recorded: null }), visit({ slots: [], currentSlots: [] }));
   assert.equal(gone.html, "<i>dialog</i>", "PLT-77's card says what happened"); assert.deepEqual(gone.dialogs, [[[one], []]], "after a cancelled join staff can write a new answer down");
@@ -190,6 +204,20 @@ test("AC6: staff are asked to tell or call a tenant who hasn't joined; an agreed
     [visit(), [invite(C1)]]] as [StaffVisit, TenantInviteCard[] | null][])
     assert.doesNotMatch((await block("VisitAnswer", answered(), v, cards)).html, /尚未加入/);
   assert.equal((await block("VisitAnswer", answered(), visit(), [])).asked, 0, "invitations are read only when a line may be needed");
+});
+
+test("a visit agreed by somebody who has moved out stays, and the company reads what to do; a permission taken back is shown", async () => {
+  const START = "2026-12-26T02:00:00.000Z", ahead = visit({ choice: null, slots: null, currentSlots: [], blocker: "no_choice", state: "agreed", start: START });
+  const say = async (livedIn: boolean, locale: "zh-TW" | "en" = "zh-TW") => (await block("VisitAnswer", answered({ recorded: null, canRecord: false, agreedByLeft: { name: "第一位租客", livedIn } }), ahead, [], locale)).html;
+  assert.ok((await say(true)).includes("到訪時間仍然有效，但同意此時間的第一位租客已搬離。請與目前的租客確認。"));
+  assert.ok((await say(false)).includes("到訪時間仍然有效，但同意此時間的第一位租客已搬離，目前沒有租客居住。請安排人員到場開門。"));
+  assert.ok((await say(true, "en")).includes("The visit time still stands, but 第一位租客, who agreed to it, has moved out. Check it with the current tenant."));
+  assert.ok((await say(false, "en")).includes("has moved out and nobody lives there now. Arrange for someone to open the door."));
+  const card = renderToStaticMarkup(<TicketVisitCard visit={ahead} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} answer={<p>answer</p>} />);
+  assert.match(card, /<p>answer<\/p>/, "the agreed visit is still on the page although no answer counts any more");
+  assert.equal(renderToStaticMarkup(<TicketVisitCard visit={{ ...ahead, state: "none", start: null }} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} answer={<p>answer</p>} />), "");
+  const back = await block("VisitAnswer", answered({ recorded: null, canRecord: false, withdrawn: { at: AT, name: "第一位租客" } }), ahead);
+  assert.match(back.html, /data-testid="visit-withdrawn">取消授權進入 第一位租客・12\/22/);
 });
 
 test("the 來訪 block shows the given answer in place of the plain line, and what helps when the tenant chose 授權進入", () => {
@@ -214,29 +242,32 @@ test("the dialog asks for the times, and for the tenant only when there are seve
     <RecordAnswerDialog ticketId={T1} reopenId={LEASE} tenants={tenants} slots={slots} locale="zh-TW" action={never} initialOpen={initialOpen} />);
   assert.match(dialog([one], [], false), /^<button type="button"[^>]*>記下租客的回覆<\/button>$/);
   const open = dialog([one, two]);
-  assert.match(open, /是哪一位租客報修？.*第一位租客.*第二位租客.*方便的時段（可以多選）.*平日白天.*平日晚上.*週末/);
+  assert.match(open, /你與哪一位租客確認？.*第一位租客.*第二位租客.*方便的時段（可以多選）.*平日白天.*平日晚上.*週末/);
   assert.doesNotMatch(open, /aria-pressed="true"|授權進入/, "nothing chosen in advance");
   assert.ok(open.includes(`name="reopenId" value="${LEASE}"`));
   assert.match(open, /<button type="submit" class="v-token-primary" disabled="">送出<\/button>/);
   const again = dialog([one], ["weekend"]);
-  assert.doesNotMatch(again, /是哪一位租客/); assert.match(again, /name="slots" value="weekend"/); assert.match(again, /class="v-token-primary">送出/);
+  assert.doesNotMatch(again, /哪一位租客/); assert.match(again, /name="slots" value="weekend"/); assert.match(again, /class="v-token-primary">送出/);
 });
 
 test("the reader is decoded strictly", () => {
-  const raw = { leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one], recorded: { slots: ["weekend"], at: AT, by: null } };
+  const raw = { leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one], joined: [C1], tenantLeft: false, waits: false,
+    recorded: { slots: ["weekend"], at: AT, by: null, name: "第一位租客" }, withdrawn: { at: AT, name: "第二位租客" }, agreedByLeft: { name: "第二位租客", livedIn: true } };
   assert.deepEqual(parseStaffAnswer(raw), raw);
-  for (const bad of [null, { ...raw, extra: 1 }, { ...raw, canRecord: 1 }, { ...raw, reopened: null }, { ...raw, reopenId: "x" }, { ...raw, tenants: [{ contactId: C1 }] }, { ...raw, recorded: { slots: [], at: AT, by: null } },
-    { ...raw, recorded: { slots: ["night"], at: AT, by: null } }]) assert.throws(() => parseStaffAnswer(bad), /Malformed/);
+  for (const bad of [null, { ...raw, extra: 1 }, { ...raw, canRecord: 1 }, { ...raw, reopened: null }, { ...raw, reopenId: "x" }, { ...raw, tenants: [{ contactId: C1 }] }, { ...raw, recorded: { ...raw.recorded, slots: [] } },
+    { ...raw, recorded: { ...raw.recorded, slots: ["night"] } }, { ...raw, recorded: { slots: ["weekend"], at: AT, by: null } }, { ...raw, joined: [C2] }, { ...raw, waits: undefined }, { ...raw, tenantLeft: "no" },
+    { ...raw, withdrawn: { at: "x", name: "" } }, { ...raw, agreedByLeft: { name: "", livedIn: 1 } }]) assert.throws(() => parseStaffAnswer(bad), /Malformed/);
 });
 
 // ---------- the tenant and the vendor ----------
 
 const controls: VisitControls = { sheet: null, requestId: RQ, respond: "/respond" as never, withdraw: "/withdraw" as never, chooseAgain: "/again" as never, changeAnswer: "/change" as never };
-async function tenantPage(recorded: RecordedAnswer | null | Error, over: Partial<TenantVisit> = {}, sheet: VisitControls["sheet"] = null, locale: "zh-TW" | "en" = "zh-TW") {
+async function tenantPage(recorded: RecordedAnswer | null | Error, over: Partial<TenantVisit> = {}, sheet: VisitControls["sheet"] = null, locale: "zh-TW" | "en" = "zh-TW",
+  ask: VisitAsk = { chooseAgain: null, mayWithdraw: false, livesThere: true, byStaff: true }) {
   const view = await tenantRepairView({ kind: "tenant", locale: "zh-TW", orgId: "o", userId: "u" } as unknown as Session, "lease", T1, {
     repairs: (async () => [{ id: T1, number: "1", title: "漏水", category: "plumbing", status: "assigned" }]) as never,
     detail: (async () => ({ ticket: { id: T1, number: "1", title: "漏水", description: null, category: "plumbing", status: "assigned", completed_on: null }, comments: [], photos: [] })) as never,
-    recovery: (async () => null) as never, visitFlag: async () => true, reopenPending: async () => null,
+    recovery: (async () => null) as never, visitFlag: async () => true, reopenPending: async () => null, visitAsk: async () => ask,
     recorded: async () => { if (recorded instanceof Error) throw recorded; return recorded; },
     visits: async () => [{ ticketId: T1, choice: "home", slots: ["weekend"], chosenAt: AT, currentSlots: ["weekend"], state: "none", appointmentId: null, start: null, end: null,
       timezone: "Asia/Taipei", proposalReason: null, phoneAgreed: false, autoSlot: null, ...over }] });
@@ -246,19 +277,41 @@ async function tenantPage(recorded: RecordedAnswer | null | Error, over: Partial
 }
 test("AC3, AC4: the tenant reads that the company wrote the times down, never as their own answer, and can change them", async () => {
   const out = await tenantPage({ slots: ["weekend"], canChange: true, reopenId: null });
-  assert.match(out, /安居物業已依你的回覆，記下你方便的時段：週末。/);
+  assert.match(out, /安居物業已依你的回覆，記下你方便的時段：週末。如不正確，請修改時段。/);
   assert.match(out, /修改時段/); assert.doesNotMatch(out, /我會在家/);
-  assert.match(await tenantPage({ slots: ["weekend"], canChange: true, reopenId: null }, {}, null, "en"), /安居物業 recorded the times you said suit you: Weekend\./);
+  assert.match(await tenantPage({ slots: ["weekend"], canChange: true, reopenId: null }, {}, null, "en"), /安居物業 recorded the times you said suit you: Weekend\. If that&#x27;s not right, change the times\./);
   const sheet = await tenantPage({ slots: ["weekend"], canChange: true, reopenId: null }, {}, "change");
   assert.match(sheet, /role="dialog".*修改時段.*action="\/change".*name="slots" checked="" value="weekend".*送出/);
   assert.match(await tenantPage({ slots: ["weekend"], canChange: true, reopenId: C2 }, {}, "change"), new RegExp(`name="reopenId" value="${C2}"`));
   const asked = await tenantPage({ slots: ["weekend"], canChange: false, reopenId: null }, { state: "question", appointmentId: C1, start: "2026-12-26T02:00:00.000Z" });
-  assert.doesNotMatch(asked, /修改時段|你勾/); assert.match(asked, /換個時間/);
+  assert.doesNotMatch(asked, /修改時段|你勾/); assert.match(asked, /如到訪時間不方便，可以更換。/); assert.match(asked, /換個時間/);
   const agreed = await tenantPage({ slots: ["weekend"], canChange: false, reopenId: null }, { state: "agreed", appointmentId: C1, start: "2026-12-26T02:00:00.000Z", autoSlot: "weekend" });
-  assert.doesNotMatch(agreed, /你勾選/, "the tenant did not choose these times in the app"); assert.match(agreed, /記下你方便的時段：週末/);
+  assert.doesNotMatch(agreed, /你勾選/, "the tenant did not choose these times in the app"); assert.match(agreed, /記下你方便的時段：週末。如到訪時間不方便，可以更換。/);
+  const over = await tenantPage({ slots: ["weekend"], canChange: false, reopenId: null }, { state: "informed", start: "2026-12-20T02:00:00.000Z" });
+  assert.match(over, /記下你方便的時段：週末。<\/p>/, "nothing to change, so the sentence offers nothing");
   const own = await tenantPage(null);
   assert.match(own, /我會在家，請先與我約定時間/); assert.doesNotMatch(own, /tenant-visit-recorded/);
   assert.equal(await tenantPage(new Error("db")), "error", "a failed read never shows it as the tenant's own");
+});
+
+test("AC10: on a repair the company entered, the tenant is asked, with nothing ticked and no 授權進入", async () => {
+  const none = { choice: null, slots: null, chosenAt: null, currentSlots: [] } as Partial<TenantVisit>;
+  const ask = { chooseAgain: "", mayWithdraw: false, livesThere: true, byStaff: true };
+  const out = await tenantPage(null, none, null, "zh-TW", ask);
+  assert.match(out, /安居物業已為你建立此筆報修。請選擇你會在家的時段，廠商才能約時間。/);
+  assert.match(out, /data-testid="tenant-visit-again" action="\/again"/); assert.match(out, /name="reopenId" value=""/);
+  assert.equal((out.match(/type="checkbox" name="slots"/g) ?? []).length, 3); assert.doesNotMatch(out, /checked=""|授權進入/);
+  assert.match(await tenantPage(null, none, null, "en", ask), /安居物業 entered this repair for you\. Choose times when you&#x27;ll be home so the vendor can offer a visit\./);
+  assert.doesNotMatch(await tenantPage(null, none, null, "zh-TW", { ...ask, byStaff: false }), /已為你建立/, "the tenant's own repair");
+  assert.doesNotMatch(await tenantPage(null, none, null, "zh-TW", { ...ask, chooseAgain: null }), /tenant-visit-again/);
+});
+
+test("somebody who has moved out takes 授權進入 back without choosing times", async () => {
+  const none = { choice: null, slots: null, chosenAt: null, currentSlots: [] } as Partial<TenantVisit>;
+  const left = await tenantPage(null, none, "withdraw", "zh-TW", { chooseAgain: null, mayWithdraw: true, livesThere: false, byStaff: false });
+  assert.match(left, /data-testid="tenant-visit-withdraw-sheet".*action="\/withdraw".*name="withoutTimes" value="1"/); assert.doesNotMatch(left, /name="slots"/);
+  const lives = await tenantPage(null, { choice: "authorised_entry", slots: [], currentSlots: [] }, "withdraw", "zh-TW", { chooseAgain: null, mayWithdraw: true, livesThere: true, byStaff: false });
+  assert.match(lives, /data-testid="tenant-visit-withdraw-sheet".*name="slots"/); assert.doesNotMatch(lives, /withoutTimes/);
 });
 
 test("AC3: the vendor sees the times with the company's name", () => {

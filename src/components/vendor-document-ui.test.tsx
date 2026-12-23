@@ -53,8 +53,7 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['  const brandV3 = await brandV3EnabledForOrg(session.orgId);\n  const detail = await ticketDetail(session, id, brandV3);', '  const detail = await ticketDetail(session, id);'],
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
     // Spec-Change: PLT-77-AC11 (stories.md). The visit card also shows when a cancelled join ended the visit; v3 only.
-    // Spec-Change: MGT-205-AC8 (CoS 2026-12-22): not while a reopened repair asks a tenant again; that card says it.
-    ['{(visit&&!asksAgain)||visitNotice?<>', '{visit?<>'],
+    ['{visit||visitNotice?<>', '{visit?<>'],
     [' locale={session.locale} notice={visitNotice}\n', ' locale={session.locale}\n'], // Spec-Change: MGT-205-AC3: after the card gained `locale` and `answer`
     // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
     ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],
@@ -89,11 +88,10 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     "import { loadProxyAcceptanceContext } from \"@/server/b119-vendor-acceptance\";\nimport { VendorAcceptanceHost } from \"@/components/v3/m/tickets/vendor-acceptance-host\";\n",
     "  // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.\n  const proxyAcceptance = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {\n      console.error(\"b119: proxy acceptance context unavailable\", error instanceof Error ? error.message : \"unknown\");\n      return null;\n    }) : null;\n",
     "        {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}\n          vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}\n",
-    // Spec-Change: MGT-205-AC8 (CoS 2026-12-22): it says so also when the answer after the reopen came from a tenant who has left.
-    '  // MGT-205-AC8: the answer after a reopen came from a tenant who has left, so a tenant is asked again.\n  const asksAgain = visit?.blocker==="no_choice" && visit.reopenId!==undefined && !["agreed","informed"].includes(visit.state);\n',
     // Spec-Change: MGT-205-AC8 (CoS 2026-12-22): a reopened repair says who has to choose the visit times again; brand_v3 staff only.
+    // An answer whose author has left is no choice any more, so the page needs no rule of its own for it.
     'import { VisitAgainCard } from "@/components/v3/m/tickets/visit-again";\n',
-    '      {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&(!visit?.choice||visit.blocker==="no_choice")\n        ?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}\n',
+    '      {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&!visit?.choice\n        ?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}\n',
     // Spec-Change: MGT-205-AC2, AC3, AC6, AC7 (CoS 2026-12-22): the visit block says who wrote the tenant's times down, or that nobody knows them
     // yet (the addition above gained `locale` and `answer`); brand_v3 staff only.
     'import { VisitAnswer, VisitAnswerCard } from "@/components/v3/m/tickets/visit-answer";\n',

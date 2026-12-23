@@ -8,7 +8,7 @@ import type { SlotKind } from "./b088-visit-rules";
 import { loadStaffAnswer } from "./staff-visit-answer";
 import { loadStaffVisit, loadStaffVisitAgain, loadVendorVisit, proposeVendorVisit, recordStaffPhone, recordVendorPhone, vendorVisitWaits } from "./b095-vendor-visit";
 import { svc } from "./db";
-import { chooseVisitAgain, respondTime, tenantVisitReopen, tenantVisits, withdrawEntry } from "./b088-visit";
+import { chooseVisitAgain, respondTime, tenantVisitAsk, tenantVisits, withdrawEntry } from "./b088-visit";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -142,6 +142,8 @@ async function fixture(opts: { choice?: "home" | "authorised_entry" | null; org?
 }
 const propose = (f: Fixture, start = T1, reason: string | null = null, requestId = randomUUID()) =>
   proposeVendorVisit(f.token, { requestId, start, reason });
+/** The reopen that waits for this tenant's answer, "" when the repair was never reopened, null when nothing waits. */
+const tenantVisitReopen = async (...on: Parameters<typeof tenantVisitAsk>) => (await tenantVisitAsk(...on))?.chooseAgain ?? null;
 const latestReopen = async (f: Fixture) => (await db.query("SELECT (app.b088_reopened($1,$2)).id::text id", [ORG_ID, f.ticket])).rows[0].id as string | null;
 const vendorPhone = async (f: Fixture, start = T1, reopenId?: string | null) => recordVendorPhone(f.token, { requestId: randomUUID(), start,
   reopenId: (reopenId === undefined ? await latestReopen(f) : reopenId) ?? undefined });
@@ -708,7 +710,7 @@ test("staff read who has to answer; the tenant's page asks, then shows the answe
 
 // Spec-Change: CoS review of #676 (2026-12-22): every copied reopen asks again. Before, one with any later visit row was exempt.
 test("the copy of earlier reopens: the tenant is asked again, whatever happened after the reopen", async () => {
-  const sql = readFileSync(new URL("../../supabase/migrations/20261231235470_visit_choice_after_reopen.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../../supabase/migrations/20261231235470_one_visit_answer.sql", import.meta.url), "utf8");
   const copy = /INSERT INTO app\.b088_visit_reopens\(org_id,ticket_id,reopened_at\)\n SELECT[^;]+;/.exec(sql)?.[0];
   assert.ok(copy, "the migration's own statement");
   /** A repair reopened while the database did not note it, as before the migration. */
@@ -742,7 +744,7 @@ test("the copy of earlier reopens: the tenant is asked again, whatever happened 
   const untouched = await earlier("home");
   const cases: [string, Fixture][] = [["only a rejection", rejected], ["another vendor", changed], ["授權進入 and a newer time", entry], ["nothing later", untouched]];
   const read = async (f: Fixture) => (await db.query(`SELECT s.state,app.b095_blocker($1,$2,'in_progress',NULL) blocker,
-    (SELECT v.choice FROM app.b088_current_visit($1,$2) v) choice FROM app.b088_time_state($1,$2) s`, [ORG_ID, f.ticket])).rows[0];
+    (SELECT v.choice FROM app.b088_answer($1,$2) v) choice FROM app.b088_time_state($1,$2) s`, [ORG_ID, f.ticket])).rows[0];
   assert.equal((await read(entry)).state, "informed", "before the copy the old permission still let the vendor in");
 
   await db.query("BEGIN");
@@ -769,10 +771,13 @@ test("the copy of earlier reopens: the tenant is asked again, whatever happened 
 test("the reopen record and its helpers are private", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {
     assert.equal((await db.query("SELECT has_table_privilege($1,'app.b088_visit_reopens','SELECT,INSERT,UPDATE,DELETE') ok", [role])).rows[0].ok, false, role);
-    for (const fn of ["app.b088_reopened(uuid,uuid)", "app.b088_current_visit(uuid,uuid)", "app.b088_note_reopen()", "app.b088_lease_current(uuid,uuid)",
-      "app.b088_tenant_stays(uuid,uuid,uuid)", "app.b088_answer_stands(uuid,uuid)", "app.b088_waits_again(uuid,uuid)"])
+    for (const fn of ["app.b088_reopened(uuid,uuid)", "app.b088_note_reopen()", "app.b088_lives_there(uuid,uuid,uuid)", "app.b088_join_cancelled_at(uuid,uuid)",
+      "app.b088_answer(uuid,uuid)", "app.b088_entry_open(uuid,uuid)", "app.b088_waits(uuid,uuid)", "app.b088_waits_again(uuid,uuid)", "app.b088_staff_recorded(uuid,uuid)",
+      "app.b088_answer_changeable(uuid,uuid)", "app.b088_entered_by_staff(uuid,uuid)", "app.b088_repair_tenant(uuid,uuid)", "app.b088_tenant_left(uuid,uuid)",
+      "app.b088_repair_tenants(uuid,uuid)", "app.b088_tenant_chooses(uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
+      "app.b088_home_lived_in(uuid,uuid)", "app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean,boolean)"])
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, false, `${role} ${fn}`);
-    for (const fn of ["app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)", "app.b088_tenant_reopen(uuid,uuid,text,uuid,boolean,uuid,uuid)",
+    for (const fn of ["app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)", "app.b088_tenant_ask(uuid,uuid,text,uuid,boolean,uuid,uuid)",
       "app.b088_vendor_reopen(text)", "app.b088_vendor_waits(text,boolean)", "app.b088_staff_reopen(uuid,uuid)", "app.b088_choose_again(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text[])",
       "app.b088_vendor_phone(text,boolean,uuid,timestamptz,uuid)", "app.b088_staff_phone(uuid,uuid,text,uuid,boolean,uuid,uuid,timestamptz,uuid)"])
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, role === "service_role", `${role} ${fn}`);
@@ -857,13 +862,13 @@ test("授權進入 can always be withdrawn, also by somebody who moved out, with
     assert.deepEqual((await loadStaffAnswer(admin, planned.ticket))?.agreedByLeft, { name: lease.name, livedIn: false });
     assert.equal((await sides(entry)).blockers[0], "no_choice", "but gives no new visit");
     for (const f of [entry, planned]) {
-      assert.equal((await page(f)).mayWithdraw, true);
+      assert.equal((await page(f)).withdraw, "without_times");
       const requestId = randomUUID();
       assert.equal(await withdraw(f, [], requestId), "recorded");
       assert.equal(await withdraw(f, [], requestId), "recorded", "the same request again");
       assert.equal(await withdraw(f), "rejected_conflict", "nothing left to withdraw");
       const s = await all(f, "none", null);
-      assert.deepEqual([s.staff.choice, s.blockers, s.staff.currentSlots, (await page(f)).mayWithdraw], [null, ["no_choice", "no_choice"], [], false]);
+      assert.deepEqual([s.staff.choice, s.blockers, s.staff.currentSlots, (await page(f)).withdraw], [null, ["no_choice", "no_choice"], [], undefined]);
       const seen = (await loadStaffAnswer(admin, f.ticket))?.withdrawn;
       assert.equal(seen?.name, lease.name, "the company reads who withdrew it");
       assert.ok(Math.abs(Date.parse(seen!.at) - Date.now()) < 60000);

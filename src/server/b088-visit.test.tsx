@@ -362,6 +362,8 @@ test("P52: every zh-TW string is verbatim from the approved frames / stories / T
     visitLabel: "師傅來的時候", home: "我會在家，請先與我約定時間", entry: "我不在也可以進來（授權進入）", entryNote: "僅限此件報修，可隨時取消。",
     // Spec-Change: MGT-205-AC9 (CoS 2026-12-22).
     nobodyHome: "如到訪時無人在家，請聯絡{company}安排。",
+    // Spec-Change: adopted by the CoS 2026-12-22: a new repair by somebody who has moved out is refused.
+    movedOut: "依{company}的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡{company}。先前的報修和訊息仍可查看。",
     slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先與我約定時間",
     question: "師傅想 {date} {time} 到，可以嗎？", yes: "可以", change: "換個時間", changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。", slotJoin: "、",
     changeSheetLine: "請從你方便的時段挑選，師傅會再提出時間。", send: "送出", notNow: "先不要", agreed: "師傅將於 {date} {time} 到場。",
@@ -441,6 +443,15 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     "  // MGT-205 (AC1, AC5): only the staff 3.0 forms say whose repair it is and when that tenant is home; without it, nothing changes.\n",
     "  if (reporter && session.kind !== \"staff\") throw new FlowError(\"errors.forbidden\");\n",
     "    if (reporter) await recordStaffReporterOn(client, session, ticket.id, reporter);\n",
+  ]) {
+    assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
+    stripped = stripped.replace(line, "");
+  }
+  // Spec-Change: CoS 2026-12-22. Remove only the check that a tenant who has moved out reports nothing new (exactly once). It reads one
+  // yes or no before the repair; DB behaviour: visit-choice-after-reopen.integration.test.ts.
+  for (const line of [
+    "      // Somebody who has moved out reports nothing new; the insert policy says the same.\n",
+    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError(\"errors.repairMovedOut\");\n",
   ]) {
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");

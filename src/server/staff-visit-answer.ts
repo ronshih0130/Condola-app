@@ -12,7 +12,7 @@ import type { Session } from "./types";
 
 /**
  * MGT-205-AC1 to AC5 and AC8: staff write down when the tenant is home, on the new-repair form and on the repair page. The
- * service-only gateways (supabase/migrations/20261231235475_staff_records_visit_answer.sql) repeat the admission, both
+ * service-only gateways (supabase/migrations/20261231235470_one_visit_answer.sql) repeat the admission, both
  * flags and every rule; this module shapes input and maps results. 授權進入 is never one of the inputs (AC7).
  */
 
@@ -20,11 +20,22 @@ export type RepairTenant = { contactId: string; name: string };
 /** recorded: the answer that counts, when the company wrote it down. */
 export type StaffAnswer = {
   leaseId: string; canRecord: boolean; tenants: RepairTenant[];
-  /** A reopened repair without a new answer. canRecord is then true only while its tenant has not joined (AC8). */
+  /** The contactIds of the tenants who have an account. */
+  joined: string[];
+  /** The repair belongs to somebody who has moved out: `tenants` can be asked, but they don't see it (AC12). */
+  tenantLeft: boolean;
+  /** No answer counts and no visit is ahead: somebody has to answer. */
+  waits: boolean;
+  /** The same, after a reopen. canRecord is then true only while its tenant has not joined (AC8). */
   reopened: boolean;
   /** The repair's latest reopen, or null; the form sends it back and the database refuses another one. */
   reopenId: string | null;
-  recorded: { slots: SlotKind[]; at: string; by: string | null } | null;
+  /** name: the tenant staff spoke with (AC12). */
+  recorded: { slots: SlotKind[]; at: string; by: string | null; name: string } | null;
+  /** 授權進入 was taken back, and nobody has answered since. */
+  withdrawn: { at: string; name: string } | null;
+  /** The visit ahead was agreed by somebody who has moved out; livedIn: a tenant lives there now. */
+  agreedByLeft: { name: string; livedIn: boolean } | null;
 };
 export type StaffAnswerInput = { ticketId: string; requestId: string; contactId: string | null; reopenId: string | null; slots: SlotKind[] };
 export type StaffAnswerResult = VisitWriteResult | "busy";
@@ -36,6 +47,8 @@ const slotsOf = (raw: unknown): SlotKind[] => {
   const slots = Array.isArray(raw) ? canonicalSlots(raw) : null;
   return slots?.length ? slots : malformed();
 };
+const when = (raw: unknown) => (typeof raw === "string" && !Number.isNaN(Date.parse(raw)) ? raw : malformed());
+const named = (raw: unknown) => (typeof raw === "string" ? raw : malformed());
 const person = (raw: unknown): RepairTenant => {
   const t = object(raw);
   only(t, "contactId,name");
@@ -45,15 +58,20 @@ const person = (raw: unknown): RepairTenant => {
 /** Strict decode of app.b088_staff_answer; anything else is a read failure, never a guess. */
 export function parseStaffAnswer(raw: unknown): StaffAnswer {
   const row = object(raw);
-  only(row, "canRecord,leaseId,recorded,reopenId,reopened,tenants");
-  if (typeof row.canRecord !== "boolean" || typeof row.reopened !== "boolean" || typeof row.leaseId !== "string" || !isUuid(row.leaseId) || !Array.isArray(row.tenants)) return malformed();
+  only(row, "agreedByLeft,canRecord,joined,leaseId,recorded,reopenId,reopened,tenantLeft,tenants,waits,withdrawn");
+  if (typeof row.canRecord !== "boolean" || typeof row.reopened !== "boolean" || typeof row.waits !== "boolean" || typeof row.tenantLeft !== "boolean" || typeof row.leaseId !== "string" || !isUuid(row.leaseId) || !Array.isArray(row.tenants)) return malformed();
   const reopenId = row.reopenId === null || (typeof row.reopenId === "string" && isUuid(row.reopenId)) ? row.reopenId : malformed();
   const tenants = row.tenants.map(person);
-  if (row.recorded === null) return { leaseId: row.leaseId, canRecord: row.canRecord, reopened: row.reopened, reopenId, tenants, recorded: null };
-  const recorded = object(row.recorded);
-  only(recorded, "at,by,slots");
-  if (typeof recorded.at !== "string" || Number.isNaN(Date.parse(recorded.at)) || (recorded.by !== null && typeof recorded.by !== "string")) return malformed();
-  return { leaseId: row.leaseId, canRecord: row.canRecord, reopened: row.reopened, reopenId, tenants, recorded: { slots: slotsOf(recorded.slots), at: recorded.at, by: recorded.by } };
+  const joined = Array.isArray(row.joined) ? row.joined.map(id => (tenants.some(t => t.contactId === id) ? id as string : malformed())) : malformed();
+  const recorded = row.recorded === null ? null : object(row.recorded), withdrawn = row.withdrawn === null ? null : object(row.withdrawn);
+  const left = row.agreedByLeft === null ? null : object(row.agreedByLeft);
+  if (recorded) only(recorded, "at,by,name,slots");
+  if (withdrawn) only(withdrawn, "at,name");
+  if (left) only(left, "livedIn,name");
+  return { leaseId: row.leaseId, canRecord: row.canRecord, waits: row.waits, reopened: row.reopened, reopenId, tenants, joined, tenantLeft: row.tenantLeft,
+    recorded: recorded && { slots: slotsOf(recorded.slots), at: when(recorded.at), by: recorded.by === null ? null : named(recorded.by), name: named(recorded.name) },
+    withdrawn: withdrawn && { at: when(withdrawn.at), name: named(withdrawn.name) },
+    agreedByLeft: left && { name: named(left.name), livedIn: typeof left.livedIn === "boolean" ? left.livedIn : malformed() } };
 }
 
 function context(session: Session) {

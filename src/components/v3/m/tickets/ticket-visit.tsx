@@ -40,11 +40,12 @@ function noTimeLead(visit:StaffVisit,vendor:string|null,locale:Locale){
  * current ticket's visit. B096 owns the opener: we do not invent its value. */
 export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,locale="zh-TW",answer,notice}:{
  visit:StaffVisit|null;ticketId:string;subject:string;vendor:string|null;nowIso:string;locale?:Locale;notice?:"vendor"|"none"|null;
- /** MGT-205: the tenant's times with who wrote them down; in place of the plain line. */
+ /** MGT-205: the tenant's times with who wrote them down, and who has left; in place of the plain line. */
  answer?:React.ReactNode;
 }){
  if(notice)return <TicketVisitEnded visit={visit} ticketId={ticketId} subject={subject} vendor={vendor} nowIso={nowIso} notice={notice} answer={answer}/>;
- if(!visit?.choice)return null;
+ // An arranged visit stays when the tenant who answered has left (MGT-205-AC8): then there is no choice any more.
+ if(!visit||(!visit.choice&&!(visit.state==="agreed"||visit.state==="informed")))return null;
  const when=visitDisplay(visit.start,visit.timezone);
  const recorder=visit.recordedByName??(visit.recordedBy==="vendor"?"廠商":visit.recordedBy==="staff"?"管理方":null);
  const lead=visit.state==="question"? "等租客確認":
@@ -58,7 +59,7 @@ export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,locale="zh
   {visit.proposalReason&&["question","waiting"].includes(visit.state)?<p>師傅說明：{visit.proposalReason}</p>:null}
   {visit.phoneAgreed&&recorder&&visit.recordedAt?<p>記下 {recorder}・{visitDisplay(visit.recordedAt,visit.timezone)}</p>:null}
   {visit.choice==="authorised_entry"&&visit.chosenBy&&visit.chosenAt?<p>授權 {visit.chosenBy}・{visitDisplay(visit.chosenAt,visit.timezone)}</p>:null}
-  {visit.choice==="home"&&answer?answer:visit.choice==="home"&&visit.currentSlots.length?<p>{copy.tenantSlots}：{visit.currentSlots.map(s=>copy.slot[s]).join("、")}</p>:null}
+  {visit.choice!=="authorised_entry"&&answer?answer:visit.choice==="home"&&visit.currentSlots.length?<p>{copy.tenantSlots}：{visit.currentSlots.map(s=>copy.slot[s]).join("、")}</p>:null}
   {canPhone?<PhoneAgreementDialog scope={{type:"staff",ticketId,reopenId:visit.reopenId}} timezone={visit.timezone} slots={visit.currentSlots} nowIso={nowIso}
     subject={`${subject}・${vendor}`} prefill={visitSelection(visit.start??visit.priorStart,visit.timezone)}/>:null}
  </section>;

@@ -113,16 +113,16 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const waits = props.stage === "open" && props.visitWaits === true;
   // An agreed time stays when the tenant who agreed to it has left since; only a new one needs a tenant (no_choice).
   const usable = !waits && (props.visit?.blocker === null || (props.visit?.blocker === "no_choice" && props.visit.state === "agreed"));
-  const visit = !reopened && props.stage === "open" && !noPrimary && props.visit?.choice === "home" && usable
+  const visit = !reopened && props.stage === "open" && !noPrimary && (props.visit?.choice === "home" || props.visit?.state === "agreed") && usable
     && (estimate?.kind !== "fill" || moving) && estimate?.kind !== "returned" ? props.visit : null;
   const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
   const dispatch = props.stage === "closed" ? undefined : props.dispatch;
   const labels = vendorTokenCopy(props.locale);
   // J5.3 V-TOKEN 約定到場: the agreed visit itself, not the open-stage `visit` gate above, so an
   // agreed time stays shown while an estimate is being filled, returned or waiting on the owner.
-  // Keeps the agreement gates (home visit, no blocker, not reopened); drops only the estimate/primary/stage ones.
+  // Keeps the agreement gates (no blocker, not reopened); drops only the estimate/primary/stage ones.
   const agreed = !reopened && (props.stage === "open" || props.stage === "owner_wait") && props.visit?.state === "agreed"
-    && props.visit.choice === "home" && usable ? props.visit : null;
+    && usable ? props.visit : null;
   const arrival = agreed && !props.visitUnavailable ? visitSelection(agreed.start, agreed.timezone) : null;
   const visitLead = visit?.state === "question" && when ? visitCopy.waiting.replace("{when}",when)
     : visit?.state === "waiting" ? visitCopy.changed.replace("{slots}",visit.slots.map(slot=>visitCopy.slot[slot]).join("、"))

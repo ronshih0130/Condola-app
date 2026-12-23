@@ -2,13 +2,13 @@ import React from "react";
 import Link from "@/components/link";
 import { staffVisitAnswerCopy } from "../../../../i18n/lanes/brand-v3-staff-visit-answer";
 import { brandV3TenantVisitCopy, fill } from "../../../../i18n/lanes/brand-v3-tenant-visit";
-import { vendorVisitCopy } from "../../../../i18n/lanes/brand-v3-vendor-visit";
+import { vendorVisitCopy, visitAgainCopy } from "../../../../i18n/lanes/brand-v3-vendor-visit";
 import { visitDisplay } from "../../../../lib/b095-visit-time";
 import { displaySampleName } from "../../../../sample-name";
 import type { StaffVisit } from "../../../../server/b095-vendor-visit";
 import { leaseInviteCardsV3 } from "../../../../server/invite-card";
 import { actionRecordStaffAnswer } from "../../../../server/staff-visit-actions";
-import { loadStaffAnswer } from "../../../../server/staff-visit-answer";
+import { loadStaffAnswer, type StaffAnswer } from "../../../../server/staff-visit-answer";
 import type { Session } from "../../../../server/types";
 import { RecordAnswerDialog } from "./record-answer";
 
@@ -31,7 +31,16 @@ function Unavailable({ ticketId }: { ticketId: string }) {
     <Link className="btn" href={`/m/tickets/${ticketId}`}>{vendorVisitCopy.retry}</Link></div>;
 }
 
-/** Inside 「來訪」 when the tenant is home (AC3, AC4, AC6): the times, and by whom and when they were written down. */
+/** What the company has to know about somebody who has moved out: who agreed to the visit ahead, who took 授權進入 back. */
+export function VisitFacts({ answer, visit, session }: { answer: StaffAnswer; visit: StaffVisit; session: Session }) {
+  const copy = staffVisitAnswerCopy(session.locale), left = answer.agreedByLeft, back = answer.withdrawn;
+  return <>
+    {left ? <p role="status" data-testid="visit-agreed-by-left">{fill(left.livedIn ? copy.leftLivedIn : copy.leftEmpty, { name: displaySampleName(left.name) })}</p> : null}
+    {back ? <p data-testid="visit-withdrawn">{brandV3TenantVisitCopy(session.locale).withdraw} {displaySampleName(back.name)}・{visitDisplay(back.at, visit.timezone)}</p> : null}
+  </>;
+}
+
+/** Inside 「來訪」 (AC3, AC4, AC6): the times, and by whom and when they were written down. */
 export async function VisitAnswer(props: Props) {
   const { session, ticketId, visit } = props;
   const read = await load(props).catch(() => null);
@@ -40,24 +49,36 @@ export async function VisitAnswer(props: Props) {
   const { answer, notice } = read, copy = staffVisitAnswerCopy(session.locale), tenantCopy = brandV3TenantVisitCopy(session.locale);
   const recorded = answer?.recorded;
   return <>
-    {recorded ? <p data-testid="visit-answer-recorded">{fill(copy.recorded, { slots: recorded.slots.map(s => tenantCopy.slots[s]).join(tenantCopy.slotJoin),
+    {answer ? <VisitFacts answer={answer} visit={visit} session={session} /> : null}
+    {recorded ? <p data-testid="visit-answer-recorded">{fill(copy.recorded, { name: displaySampleName(recorded.name), slots: recorded.slots.map(s => tenantCopy.slots[s]).join(tenantCopy.slotJoin),
       staff: recorded.by ?? "管理方", date: visitDisplay(recorded.at, visit.timezone)?.split(" ")[0] ?? "" })}</p>
-      : visit.currentSlots.length ? <p>{vendorVisitCopy.tenantSlots}：{visit.currentSlots.map(s => vendorVisitCopy.slot[s]).join("、")}</p> : null}
+      : visit.choice === "home" && visit.currentSlots.length ? <p>{vendorVisitCopy.tenantSlots}：{visit.currentSlots.map(s => vendorVisitCopy.slot[s]).join("、")}</p> : null}
     {notice ? <p data-testid="visit-not-joined">{fill(copy[notice.line], { name: notice.name })}</p> : null}
-    {/* Also after a cancelled join, which left no answer (PLT-77-AC11): the card says so itself. */}
-    {answer?.canRecord && !answer.reopened ? <RecordAnswerDialog key={recorded?.at ?? ""} ticketId={ticketId} reopenId={answer.reopenId} tenants={answer.tenants} slots={recorded?.slots ?? []}
+    {/* Also after a cancelled join, which left no answer (PLT-77-AC11): the card says so itself. Without any answer the card
+        below asks. */}
+    {answer?.canRecord && visit.choice === "home" ? <RecordAnswerDialog key={recorded?.at ?? ""} ticketId={ticketId} reopenId={answer.reopenId} tenants={answer.tenants} slots={recorded?.slots ?? []}
       locale={session.locale} action={actionRecordStaffAnswer} /> : null}
   </>;
 }
 
-/** 「來訪」 while nobody knows when the tenant is home (AC2). Nothing on an ended repair; VisitAgainCard has a reopened one (AC8). */
+/** Why no time can be set yet, and what helps (AC2, AC11). */
+export function noAnswerLead(answer: StaffAnswer, locale: Session["locale"]): string {
+  const copy = staffVisitAnswerCopy(locale), { tenants } = answer;
+  if (!tenants.length) return visitAgainCopy(locale).nobody;
+  if (answer.tenantLeft) return copy.unknown;
+  const joined = tenants.find(t => answer.joined.includes(t.contactId)), of = (t: { name: string }) => ({ name: displaySampleName(t.name) });
+  return joined ? fill(copy.joinedSilent, of(joined)) : tenants.length === 1 ? fill(copy.notJoined, of(tenants[0])) : copy.noneJoined;
+}
+/** 「來訪」 while no answer counts (AC2, AC11). Nothing on an ended repair; VisitAgainCard has a reopened one (AC8). */
 export async function VisitAnswerCard(props: Props) {
-  const read = await load(props).catch(() => null), copy = staffVisitAnswerCopy(props.session.locale);
-  if (read && (!read.answer?.canRecord || read.answer.reopened)) return null;
+  const read = await load(props).catch(() => null);
+  if (read && (!read.answer?.waits || read.answer.reopened)) return null;
   return <section className="card pad b095-manager-visit" data-testid="b095-manager-visit-unknown">
     <h2>來訪</h2>
-    {read?.answer ? <><p className="b095-visit-lead">{copy.unknown}</p>
-      <RecordAnswerDialog ticketId={props.ticketId} reopenId={read.answer.reopenId} tenants={read.answer.tenants} slots={[]} locale={props.session.locale} action={actionRecordStaffAnswer} /></>
+    {read?.answer ? <><p className="b095-visit-lead">{noAnswerLead(read.answer, props.session.locale)}</p>
+      {/* The visit that is over, if any, has its own card, which already says who took 授權進入 back. */}
+      {props.visit.state === "none" ? <VisitFacts answer={read.answer} visit={props.visit} session={props.session} /> : null}
+      {read.answer.canRecord ? <RecordAnswerDialog ticketId={props.ticketId} reopenId={read.answer.reopenId} tenants={read.answer.tenants} slots={[]} locale={props.session.locale} action={actionRecordStaffAnswer} /> : null}</>
       : <Unavailable ticketId={props.ticketId} />}
   </section>;
 }

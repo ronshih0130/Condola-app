@@ -87,7 +87,8 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
   redirect(`/t/repair?done=1&id=${id}`);
 }
 
-/** 「確定取消授權」 (TEN-56-AC2, AC9): 授權進入 → 在家 with at least one slot. */
+/** 「確定取消授權」 (TEN-56-AC2, AC9): 授權進入 → 在家 with at least one slot. The sheet of somebody who has moved out has no slots and
+ * says so; whether that is true is decided in the database. */
 export async function actionWithdrawEntry(formData: FormData) {
   await requireCurrentConsent();
   let session: Session;
@@ -95,7 +96,7 @@ export async function actionWithdrawEntry(formData: FormData) {
   const ticketId = text(formData.get("ticketId"));
   if (!isUuid(ticketId)) bounce("/t/repair", new FlowError("errors.notFound"));
   const raw = formData.getAll("slots").map(String);
-  const slots = sheetSlots(raw);
+  const slots = formData.get("withoutTimes") === "1" && raw.length === 0 ? [] : sheetSlots(raw);
   if (slots === "required") bounce(`${progress(ticketId)}&withdraw=1`, new FlowError("errors.required"));
   if (slots === "invalid") bounce(`${progress(ticketId)}&withdraw=1`, new FlowError("errors.generic"));
   let result: VisitWriteResult;
@@ -131,7 +132,7 @@ async function saveTimes(formData: FormData, write: typeof chooseVisitAgain, she
   redirect(progress(ticketId));
 }
 
-/** The times the tenant chooses again after a reopen (TEN-56-AC12). */
+/** The times the tenant chooses when the repair waits for an answer (TEN-56-AC12, MGT-205-AC10). */
 export async function actionChooseVisitAgain(formData: FormData) {
   await requireCurrentConsent();
   await saveTimes(formData, chooseVisitAgain, null);

@@ -52,7 +52,7 @@ export function newRepairLabels(t: T, locale: Session["locale"], company: string
     heading: t("i_repair_new"),
     short: t("i_repair_short"), titlePlaceholder: t("i_ph_title"), detail: t("i_repair_detail_optional"), submit: t("i_submit_repair"),
     required: t("i_required"), visitLabel: v.visitLabel, home: v.home, nobodyHome: v.nobodyHome.replace("{company}", () => company), slotsLabel: v.slotsLabel,
-    slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry,
+    slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry, movedOut: v.movedOut.replaceAll("{company}", () => company),
   };
 }
 
@@ -71,6 +71,12 @@ export function keptVisit(repair: TenantRepairProgress, params: RepairParams): {
 async function helperForm(session: Session): Promise<HelperForm | null> {
   if (!helperTenantAudience(session)) return null;
   try { return await readHelperForm(session); } catch (error) { logServerError("helper_form", error); return null; }
+}
+
+/** The error of the forms that come back with `?error=`: this one names the company. */
+export function NewRepairError({ t, error, locale, company }: { t: T; error?: string; locale: Session["locale"]; company: string }) {
+  return error === "errors.repairMovedOut" ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>
+    {brandV3TenantVisitCopy(locale).movedOut.replaceAll("{company}", () => company)}</div> : <ErrorBanner t={t} error={error} />;
 }
 
 /** Today's cancel confirmation (only while the repair is open), posting to the existing cancel action. */
@@ -109,7 +115,7 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
     // B-064: a notification whose repair is no longer in this lease's list lands on the list WITH the line, never silently.
     return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale}
       notices={<>
-        <ErrorBanner t={t} error={params.error} />
+        <NewRepairError t={t} error={params.error} locale={session.locale} company={company} />
         {params.done ? <div className="alert ok" data-testid="repair-sent"><p>{t("i_repair_success_alone")}</p></div> : null}
       </>}
       empty={{ title: t("i_repair_tenant_empty"), hint: t("i_repair_tenant_empty_hint") }}

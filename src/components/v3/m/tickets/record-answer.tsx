@@ -12,7 +12,7 @@ import type { RecordAnswerState } from "../../../../server/staff-visit-actions";
 
 type Action = (state: RecordAnswerState, formData: FormData) => Promise<RecordAnswerState>;
 
-/** 「記下租客的回覆」 (MGT-205-AC2, AC4, AC5): the slots the tenant named, and which tenant when the repair names none. */
+/** 「記下租客的回覆」 (MGT-205-AC2, AC4, AC5): the slots the tenant named, and which tenant staff spoke with when it can be more than one (AC12). */
 export function RecordAnswerDialog({ ticketId, reopenId, tenants, slots: recorded, locale, action, initialOpen = false }: {
   ticketId: string; reopenId: string | null; tenants: { contactId: string; name: string }[]; slots: readonly SlotKind[]; locale: Locale; action: Action; initialOpen?: boolean;
 }) {
@@ -31,7 +31,7 @@ export function RecordAnswerDialog({ ticketId, reopenId, tenants, slots: recorde
       <input type="hidden" name="ticketId" value={ticketId} />
       <input type="hidden" name="requestId" value={requestId} />
       <input type="hidden" name="reopenId" value={reopenId ?? ""} />
-      {tenants.length > 1 ? <fieldset className="v-visit-group" disabled={pending}><legend>{copy.whichTenant}</legend>
+      {tenants.length > 1 ? <fieldset className="v-visit-group" disabled={pending}><legend>{copy.whichAsked}</legend>
         <input type="hidden" name="tenant" value={tenant} />
         <div className="v-visit-options">{tenants.map(p => <button type="button" key={p.contactId} className="v-visit-choice" aria-pressed={tenant === p.contactId}
           onClick={() => change(() => setTenant(p.contactId))}>{displaySampleName(p.name)}</button>)}</div>

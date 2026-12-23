@@ -5,7 +5,7 @@ import { Client } from "pg";
 import { visitInstant } from "../lib/b095-visit-time";
 import { loadStaffVisit, loadStaffVisitAgain, loadVendorRecorded, loadVendorVisit, proposeVendorVisit, recordStaffPhone } from "./b095-vendor-visit";
 import { svc } from "./db";
-import { changeRecordedAnswer, chooseVisitAgain, type StaffReporter, tenantRecordedAnswer, tenantVisitReopen, tenantVisits } from "./b088-visit";
+import { changeRecordedAnswer, chooseVisitAgain, type StaffReporter, tenantRecordedAnswer, tenantVisitAsk, tenantVisits } from "./b088-visit";
 import type { SlotKind } from "./b088-visit-rules";
 import { createPhotoRepair } from "./b074-photo-repair";
 import { lockPortalContact } from "./portal-invite";
@@ -143,6 +143,8 @@ async function fixture(opts: { choice?: "home" | "authorised_entry" | null; org?
 }
 const propose = (f: Fixture, start = T1, reason: string | null = null, requestId = randomUUID()) =>
   proposeVendorVisit(f.token, { requestId, start, reason });
+/** The reopen that waits for this tenant's answer, "" when the repair was never reopened, null when nothing waits. */
+const tenantVisitReopen = async (...on: Parameters<typeof tenantVisitAsk>) => (await tenantVisitAsk(...on))?.chooseAgain ?? null;
 const latestReopen = async (ticket: string) => (await db.query("SELECT (app.b088_reopened($1,$2)).id::text id", [ORG_ID, ticket])).rows[0].id as string | null;
 const staffPhone = async (f: Fixture, start = T1) => recordStaffPhone(admin, { ticketId: f.ticket, requestId: randomUUID(), start, reopenId: await latestReopen(f.ticket) ?? undefined });
 const forbidden = (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden";

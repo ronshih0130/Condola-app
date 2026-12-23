@@ -1,7 +1,7 @@
 import type { Locale } from "../index";
 
-// MGT-205-AC1 to AC7 (adopted with its strings, CoS 2026-12-22): staff write down when the tenant is home. Both languages
-// are verbatim from the story's table. The tenant's page reads `tenant*`, the vendor's page `vendor`, staff the rest.
+// MGT-205-AC1 to AC7 and AC10 to AC12 (adopted with their strings, CoS 2026-12-22): staff write down when the tenant is home,
+// and what the company reads when somebody has moved out. Both languages are verbatim from the story's tables. The tenant's page reads `tenant*`, the vendor's page `vendor`, staff the rest.
 const copy = {
   "zh-TW": {
     question: "師傅到訪時，租客會在家嗎？",
@@ -10,10 +10,20 @@ const copy = {
     slotsLabel: "方便的時段（可以多選）",
     nobodyHome: "租客不在家時，目前無法在此安排進屋。請與租客約一個有人在家的時段。",
     whichTenant: "是哪一位租客報修？",
+    whichAsked: "你與哪一位租客確認？",
     unknown: "尚未確認租客何時在家。確認後，廠商才能約時間。",
     record: "記下租客的回覆",
-    recorded: "租客會在家・{slots}（{staff}於 {date} 記下）",
-    tenantRecorded: "{company}已依你的回覆，記下你方便的時段：{slots}。",
+    notJoined: "{name}尚未加入租多啦，無法自行選擇時段。請打電話詢問，再記下對方的回覆。",
+    noneJoined: "此租約的租客尚未加入租多啦，無法自行選擇時段。請打電話詢問，再記下對方的回覆。",
+    joinedSilent: "{name}尚未選擇方便的時段。你也可以打電話詢問，再記下對方的回覆。",
+    recorded: "{name}會在家・{slots}（{staff}於 {date} 記下）",
+    leftLivedIn: "到訪時間仍然有效，但同意此時間的{name}已搬離。請與目前的租客確認。",
+    leftEmpty: "到訪時間仍然有效，但同意此時間的{name}已搬離，目前沒有租客居住。請安排人員到場開門。",
+    tenantAsked: "{company}已為你建立此筆報修。請選擇你會在家的時段，廠商才能約時間。",
+    // The earlier adopted sentence, for a page that offers no way to change the times (an ended repair, a visit that is over).
+    tenantRecordedOnly: "{company}已依你的回覆，記下你方便的時段：{slots}。",
+    tenantRecorded: "{company}已依你的回覆，記下你方便的時段：{slots}。如不正確，請修改時段。",
+    tenantRecordedAgreed: "{company}已依你的回覆，記下你方便的時段：{slots}。如到訪時間不方便，可以更換。",
     tenantChange: "修改時段",
     vendor: "租客會在家，方便 {slots}（{company}記下）",
     agreedNotJoined: "{name}尚未加入租多啦，不會收到通知。請告知對方到訪時間。",
@@ -27,10 +37,19 @@ const copy = {
     slotsLabel: "Times that suit them (choose any)",
     nobodyHome: "Entry while nobody is home can't be arranged here yet. Agree on a time when someone is home.",
     whichTenant: "Which tenant reported this?",
+    whichAsked: "Which tenant did you speak with?",
     unknown: "We don't know yet when the tenant is home. The vendor can offer a time once we do.",
     record: "Record the tenant's answer",
-    recorded: "The tenant will be home: {slots} (recorded by {staff} on {date})",
-    tenantRecorded: "{company} recorded the times you said suit you: {slots}.",
+    notJoined: "{name} hasn't joined Condola, so they can't choose times here. Call them, then record their answer.",
+    noneJoined: "No tenant on this lease has joined Condola, so they can't choose times here. Call them, then record their answer.",
+    joinedSilent: "{name} hasn't chosen times yet. You can also call them, then record their answer.",
+    recorded: "{name} will be home: {slots} (recorded by {staff} on {date})",
+    leftLivedIn: "The visit time still stands, but {name}, who agreed to it, has moved out. Check it with the current tenant.",
+    leftEmpty: "The visit time still stands, but {name}, who agreed to it, has moved out and nobody lives there now. Arrange for someone to open the door.",
+    tenantAsked: "{company} entered this repair for you. Choose times when you'll be home so the vendor can offer a visit.",
+    tenantRecordedOnly: "{company} recorded the times you said suit you: {slots}.",
+    tenantRecorded: "{company} recorded the times you said suit you: {slots}. If that's not right, change the times.",
+    tenantRecordedAgreed: "{company} recorded the times you said suit you: {slots}. If the visit time doesn't suit you, you can change it.",
     tenantChange: "Change times",
     vendor: "The tenant will be home: {slots} (recorded by {company})",
     agreedNotJoined: "{name} hasn't joined and won't be notified. Please tell them the visit time.",

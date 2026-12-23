@@ -16,7 +16,7 @@ export type NewRepairLabels = {
   heading: string;
   short: string; titlePlaceholder: string; detail: string; submit: string; required: string;
   visitLabel: string; home: string; nobodyHome: string; slotsLabel: string;
-  slots: { value: string; label: string }[]; saveFailed: string; retry: string;
+  slots: { value: string; label: string }[]; saveFailed: string; retry: string; movedOut: string;
 };
 type Action = (state: RepairCreateState, formData: FormData) => Promise<RepairCreateState>;
 
@@ -35,8 +35,8 @@ export function NewRepairVisitForm({ leaseId, requestId, action, labels, initial
     {helperDraft ? <input type="hidden" name="helperDraft" value={helperDraft} /> : null}
     <h3>{labels.heading}</h3>
     {state ? <div className="alert bad" role="alert" data-testid={state.error === "errors.required" ? "repair-visit-required" : "repair-visit-failed"}>
-      <p>{state.error === "errors.required" ? labels.required : labels.saveFailed}</p>
-      {state.error === "errors.required" ? null : <button className="t-rp-outline" type="submit" disabled={pending} data-testid="repair-visit-retry">{labels.retry}</button>}
+      <p>{state.error === "errors.required" ? labels.required : state.error === "errors.repairMovedOut" ? labels.movedOut : labels.saveFailed}</p>
+      {state.error === "errors.required" || state.error === "errors.repairMovedOut" ? null : <button className="t-rp-outline" type="submit" disabled={pending} data-testid="repair-visit-retry">{labels.retry}</button>}
     </div> : null}
     <RepairCategoryField initial={draft?.repairCategory} />
     <div className="fg">

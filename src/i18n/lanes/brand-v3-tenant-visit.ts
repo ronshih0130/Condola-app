@@ -7,6 +7,7 @@ import type { Locale } from "../index";
 // - TEN-56-AC9 (Round 10 batch, Ron 2026-11-21 ~18:00 PT 「Approve, all A」; hub 6d2e469 stories.md:1498): the
 //   「換個時間」 and 「取消授權進入？」 sheets, the agreed lead (as RT-REP-AUTO, SC:966) and the waiting lead.
 // - nobodyHome: MGT-205-AC9 (adopted, CoS 2026-12-22), while the 授權進入 option (entry, entryNote) is not offered.
+// - movedOut: a new repair by somebody who has moved out (adopted, CoS 2026-12-22); the English without "new", a replaced glossary term.
 // The save-error pair is GS-02 = A (SC:749). EN is a draft translation.
 const copy = {
   "zh-TW": {
@@ -15,6 +16,7 @@ const copy = {
     entry: "我不在也可以進來（授權進入）",
     entryNote: "僅限此件報修，可隨時取消。",
     nobodyHome: "如到訪時無人在家，請聯絡{company}安排。",
+    movedOut: "依{company}的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡{company}。先前的報修和訊息仍可查看。",
     slotsLabel: "方便的時段（可以多選）",
     slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" },
     sentHome: "我會在家，請先與我約定時間",
@@ -49,6 +51,7 @@ const copy = {
     entry: "You may come in while I'm out (authorized entry)",
     entryNote: "This maintenance request only. You can cancel it at any time.",
     nobodyHome: "If nobody will be home for the visit, contact {company} to arrange it.",
+    movedOut: "{company}'s records show that you've moved out, so you can't report a repair here. If you need help, contact {company}. You can still read your earlier repairs and messages.",
     slotsLabel: "Times that suit you (choose any)",
     slots: { weekday_day: "Weekday daytime", weekday_evening: "Weekday evening", weekend: "Weekend" },
     sentHome: "I'll be home — arrange a time first",
