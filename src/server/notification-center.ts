@@ -1,4 +1,5 @@
 import { b120Copy, b120Message } from "@/i18n/b120-handoff";
+import { correctionNoticeText, type CorrectionNotice } from "@/i18n/lanes/imported-lease-correction";
 import { vendorLinkGlobalEnabledOn } from "./vendor-repair";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { withClient } from "./db";
@@ -14,7 +15,7 @@ export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigne
 export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
 export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded", "vendor_case_reopened"] as const;
 export type B120CenterKind = (typeof B120_CENTER_KINDS)[number];
-export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | "m176_payee_changed" | EsignCenterKind | B120CenterKind;
+export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | "m176_payee_changed" | "lease_terms_corrected" | EsignCenterKind | B120CenterKind;
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
 export type CenterAdmission = "enabled" | "disabled" | "busy" | "denied";
 export class CenterBusyError extends Error { constructor(){super("Notification temporarily unavailable");} }
@@ -110,16 +111,16 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
 // ---------- B-064 (WB-4): 3.0 lists, open = mark + destination, signed-in vendor account ----------
 // Separate from the legacy readers above, which stay byte-for-byte; the legacy pages keep calling them.
 
-export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null; title?: string };
+export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null; title?: string; lines?: string[] };
 export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
 export type CenterDestination = {
-  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant" | "report" | "payee"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant" | "report" | "payee" | "lease"; ref: string; lease: string | null; unit: string | null; room: string | null;
   property: string | null; month: string | null;
 };
 export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };
 type GatewayRowV3 = CenterRow & { place: string | null; unit_label: string | null; org_timezone: string | null;
   dest_kind: CenterDestination["kind"] | null; dest_ref: string | null; dest_lease: string | null; dest_unit: string | null;
-  dest_room: string | null; dest_property: string | null; dest_month: string | null; title?: string };
+  dest_room: string | null; dest_property: string | null; dest_month: string | null; title?: string; lines?: string[] };
 const V3_COLUMNS = `recipient_id::text,kind,occurred_at::text,read_at::text,continuation::text,place,unit_label,org_timezone,
   dest_kind,dest_ref::text,dest_lease::text,dest_unit::text,dest_room::text,dest_property::text,dest_month`;
 
@@ -181,10 +182,22 @@ async function bellCopy(c: Client, orgId: string, rows: GatewayRowV3[], vendorHa
     return [{ ...row, title, place }];
   });
 }
+/** MGT-201-AC6: what was corrected, under the row's title. The database gives only this recipient's own notices. */
+async function correctionCopy(c: Client, session: Session, rows: GatewayRowV3[]): Promise<GatewayRowV3[]> {
+  const ids = rows.filter(r => r.kind === "lease_terms_corrected").map(r => r.recipient_id!);
+  if (!ids.length) return rows;
+  const found = new Map((await c.query<CorrectionNotice & { recipient_id: string }>(
+    "SELECT recipient_id::text,persona,company,place,currency,changes,applies,month FROM app.mgt201_notice_content($1,$2)", [session.orgId, ids])).rows
+    .map(r => [r.recipient_id, r]));
+  return rows.map(row => {
+    const notice = found.get(row.recipient_id ?? "");
+    return notice ? { ...row, ...correctionNoticeText(notice, (row.occurred_at ?? "").slice(0, 4), session.locale) } : row;
+  });
+}
 function pageV3(rows: GatewayRowV3[]): CenterPageV3 {
   return {
     items: rows.filter(r => Boolean(r.recipient_id && r.kind && r.occurred_at)).map(r => ({ recipient_id: r.recipient_id!, kind: r.kind!,
-      occurred_at: r.occurred_at!, read_at: r.read_at, place: r.place, unit_label: r.unit_label, org_timezone: r.org_timezone, ...(r.title ? { title: r.title } : {}) })),
+      occurred_at: r.occurred_at!, read_at: r.read_at, place: r.place, unit_label: r.unit_label, org_timezone: r.org_timezone, ...(r.title ? { title: r.title } : {}), ...(r.lines ? { lines: r.lines } : {}) })),
     continuation: rows.find(r => r.continuation)?.continuation ?? null,
   };
 }
@@ -208,8 +221,8 @@ export async function centerSessionPage(session: Session, cursor?: string): Prom
   session = await guardEffectiveSession(session, null);
   if (cursor && !isUuid(cursor)) throw new CenterDeniedError();
   const parameters = args(session);
-  return unwrap(await centerOpenCall(session.userId, async c => pageV3(await bellCopy(c, session.orgId, (await c.query<GatewayRowV3>(
-    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,NULL,$7)`, [...parameters, cursor ?? null])).rows))));
+  return unwrap(await centerOpenCall(session.userId, async c => pageV3(await correctionCopy(c, session, await bellCopy(c, session.orgId, (await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,NULL,$7)`, [...parameters, cursor ?? null])).rows)))));
 }
 /** Open = mark read + destination, one transaction. null: no such row for this recipient (nothing marked). */
 export async function centerSessionOpen(session: Session, recipientId: string): Promise<CenterOpened | null> {

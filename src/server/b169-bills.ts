@@ -1,4 +1,5 @@
 import { BILL_LEASE_LIMIT as CAP, heldLeases, type BillWarnings } from "./held-leases";
+import { heldInMonth } from "./j32-full-bill-view";
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
@@ -202,7 +203,7 @@ export function billsView(preview: Extract<BillPreview, { state: "ready" }>, tri
     : tried || generated.length > 0 ? ready.length > 0 ? "part" : "done" : "preview";
   const failedByLease = new Map(failedEntries.map(entry => [entry.split(":")[0], entry]));
   const readyConflicts = ready.filter(row => conflicts.includes(row.leaseId)).map(row => row.leaseId);
-  return { mode, held: preview.held, heldCount: preview.heldCount, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing: ready.length,
+  return { mode, ...heldInMonth(preview, preview.month), month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing: ready.length,
     entries: ready.map(row => failedByLease.get(row.leaseId) ?? `${row.leaseId}:${row.digest}`), conflicts: readyConflicts,
     failures: ready.filter(row => failedByLease.has(row.leaseId) || readyConflicts.includes(row.leaseId)).map(row => row.leaseId) };
 }
