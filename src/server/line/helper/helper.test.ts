@@ -33,7 +33,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     parted: record("parted", over.parted ?? (async () => {})),
     speaker: record("speaker", over.speaker ?? (async () => "staff" as const)),
     redeem: record("redeem", over.redeem ?? (async () => "linked")),
-    context: record("context", over.context ?? (async () => ({ setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
+    context: record("context", over.context ?? (async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
     saveUrgent: record("saveUrgent", over.saveUrgent ?? (async () => true)),
     left: record("left", over.left ?? (async () => {})),
     noticeRound: async () => 0, told: record("told", over.told ?? (async () => {})),
@@ -167,7 +167,7 @@ test("PLT-65 danger answers everyone in the linked group, before consent, in tex
 });
 test("PLT-65 the safety lines cannot be lost with a card: whatever the company typed, every message is plain, valid text", async () => {
   const say3 = async (company: string, phone: string) =>
-    setup({ context: async () => ({ setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company, phone, isTenant: false }) }).run(say("漏水"));
+    setup({ context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company, phone, isTenant: false }) }).run(say("漏水"));
   assert.deepEqual((await say3("範例物業", " "))[1], { type: "text", text: "範例物業" });
   assert.equal((await say3("", "")).length, 2, "nothing to name: no empty message, which LINE would refuse");
   for (const [company, phone] of [["\ud83d", "\u0000"], ["𠮷".repeat(500), "9".repeat(500)], ["a\nb", "javascript:1"]]) for (const message of await say3(company, phone)) {
@@ -192,7 +192,7 @@ test("PLT-65 urgent item: failed says so, unknown says nothing and saving goes o
   assert.deepEqual(await again.run(say("漏電"), false), []);
   assert.deepEqual(again.calls.map(c => c[0]), ["context", "saveUrgent"]);
   let tries = 0;
-  const flaky = setup({ context: async () => { if (!tries++) throw new Error("dropped"); return { setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false }; } });
+  const flaky = setup({ context: async () => { if (!tries++) throw new Error("dropped"); return { setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false }; } });
   assert.match(texts(await flaky.run(say("漏電"))), /請勿觸碰漏電的地方/);
 });
 
@@ -228,7 +228,7 @@ test("PLT-69-AC3 an unsend does not wait behind slow answers in the same deliver
 test("PLT-65 the phrase and a danger message in one delivery: the danger message is answered once the group is linked, also after a refused reply only once", async () => {
   let linked = false;
   const d = delivery({ redeem: async () => { linked = true; return "linked"; },
-    context: async () => linked ? { setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false } : null });
+    context: async () => linked ? { setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false } : null });
   await d.deliver([token(say(phrase), "phrase"), token(say("瓦斯味"), "gas")]);
   assert.deepEqual(d.sent.map(s => s.token), ["phrase", "gas"]);
   for (const status of ["failed", "timeout"] as const) {
