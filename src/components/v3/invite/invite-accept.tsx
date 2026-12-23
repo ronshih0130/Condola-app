@@ -8,6 +8,8 @@ import { brandV4InviteCopy } from "../../../i18n/lanes/brand-v4-invite";
 import { LegalConsentCheckbox } from "../../consent-check";
 import { agreePhoneInvite, createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState, type LegalVersions } from "../../line-invite-entry";
 import { useT } from "../../locale";
+import { useShownTerms } from "../../shown-terms";
+import type { TermsRefusal } from "../../../lib/shown-terms";
 import { PendingSubmit } from "../../pending-submit";
 
 /** Brand 4.0 changes classes and the head of the card, nothing else: fields, ticks, buttons and what they do are one code. */
@@ -128,7 +130,7 @@ function CardJoinHere({ token, from, shown, locale, onUnavailable, retry, look }
       <input type="checkbox" checked={line} onChange={event => tick(setLine, portal)(event.target.checked)} data-testid="invite-v3-line-consent" />
       <span>{lineCopy.consent}</span>
     </label>
-    <LegalConsentCheckbox variant="portal" checked={portal} onChange={tick(setPortal, line)} showError={false} look={look}
+    <LegalConsentCheckbox shown={null} variant="portal" checked={portal} onChange={tick(setPortal, line)} showError={false} look={look}
       labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
       privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" />
     {missing && !both ? <p className={css.missing} role="alert" data-testid="invite-v3-consent-missing">{copy.agreeMissing}</p> : null}
@@ -148,13 +150,17 @@ export type InviteAcceptMode = "create" | "signin";
  *   actionAcceptInviteV3. Labels, hints and errors are today's approved portal-accept keys.
  * The token is rendered only in the form's hidden input and handed to the LINE helper in a POST body.
  */
-export function InviteAcceptV3({ locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere, look, joinTitle }: {
+export function InviteAcceptV3({ shown, termsChanged = false, locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere, look, joinTitle }: {
+  /** Checksums of the texts behind the links of the Email join. */
+  shown: string;
+  /** The page came back because its form didn't name the text it showed. */
+  termsChanged?: boolean;
   /** Brand 4.0 (wave1 `accept*`). `joinTitle` heads the Email form, where the lead is no longer the question. */
   look?: Look; joinTitle?: string;
   /** PLT-76-AC11: show the one card, with the document versions its boxes point to. */
   joinHere?: LegalVersions;
   lineReturn?: string; lineIncomplete?: boolean; lineAgain?: boolean;
-  locale: Locale; token: string; action: (formData: FormData) => unknown | Promise<unknown>;
+  locale: Locale; token: string; action: (formData: FormData) => Promise<TermsRefusal | unknown>;
   lead: string; identity: string | null;
   /** OWN-37-AC4: the invitation also asks for a signature. */
   signing?: { label: string; deadline: string; next: string } | null;
@@ -168,6 +174,8 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, signing 
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [lineDown, setLineDown] = useState(false);
+  const terms = useShownTerms(shown, useCallback(() => setAgreed(false), []),
+    useCallback(() => window.location.assign(`${window.location.pathname}?mode=${mode ?? "create"}`), [mode]));
   async function joinWithLine() {
     if (!line) return;
     await runLineInvite(() => startLineInvite({ token, orgId: line.orgId, persona: line.persona }), setBusy, setFailed);
@@ -205,12 +213,12 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, signing 
     </div>;
   }
   const create = mode === "create";
-  return <form className={css.stack} action={async (formData) => { await action(formData); }} data-testid={`invite-v3-form-${mode}`}>
+  return <form ref={terms.ref} className={css.stack} action={async (formData) => { await terms.send(() => action(formData)); }} data-testid={`invite-v3-form-${mode}`}>
     {head}
     <input type="hidden" name="token" value={token} />
     {lineReturn ? <input type="hidden" name="lineReturn" value={lineReturn} /> : null}
     <input type="hidden" name="mode" value={mode} />
-    {error ? <div className={css.alert} role="alert" data-testid="invite-v3-error">{error}</div> : null}
+    {error && !terms.refusal ? <div className={css.alert} role="alert" data-testid="invite-v3-error">{error}</div> : null}
     <label className={css.field}>
       <span>{t("i_portal_login_email")}</span>
       {collectEmail
@@ -227,7 +235,8 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, signing 
       <span>{t("i_password_confirm")}</span>
       <input className={css.inp} name="confirm" type="password" required autoComplete="new-password" data-testid="invite-v3-confirm" />
     </label> : null}
-    {create ? <LegalConsentCheckbox variant="portal" checked={agreed} onChange={setAgreed} showError={false} look={look}
+    {create ? <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (termsChanged || terms.reopened ? "unknown" : undefined)}
+      variant="portal" checked={agreed} onChange={setAgreed} showError={false} look={look}
       labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
       privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" /> : null}
     <PendingSubmit className={css.pri} idle={create ? copy.create : copy.signin} pending={t("i_portal_working")}

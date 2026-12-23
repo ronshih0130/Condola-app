@@ -6,6 +6,8 @@ import { paymentReturnTo } from "./payment-return-to";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 
 import { requireCurrentConsent } from "./consent-gate";
+import { compareShownTerms, refuseOtherTerms } from "./shown-terms";
+import { TERMS_CHANGED } from "../lib/shown-terms";
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -331,6 +333,13 @@ function teamLinkFailure(error: unknown) {
  * 3.0 card (PLT-56-AC7); the gate redirects straight on when consent is current. Sends nothing.
  */
 export async function actionAcceptInviteV3(formData: FormData) {
+  // Before the invitation is read: a refusal costs no attempt, and the link stays usable. Signing in accepts nothing.
+  if (text(formData.get("mode")) !== "signin") {
+    const alias = text(formData.get("lineReturn"));
+    const page = `/accept/${phoneAlias.test(alias) ? alias : encodeURIComponent(text(formData.get("token")))}`;
+    const refused = await refuseOtherTerms(formData, () => redirect(`${page}?mode=create&error=${TERMS_CHANGED}`));
+    if (refused) return refused;
+  }
   const outcome = await acceptInviteV3Core(formData, {
     describe: describeInviteForPage,
     accept: acceptInvite,
@@ -395,12 +404,18 @@ export async function actionAcceptTeamJoin(input: {
   password: string;
   confirm: string;
   consent: boolean;
+  /** Checksums of the texts the form showed. */
+  shown: string;
 }) {
   if (typeof input?.token !== "string") {
     return { ok: false as const, error: "errors.teamInviteUnavailable" };
   }
   const description = await actionDescribeTeamJoin(input.token);
   if (!description.ok) return description;
+  if (input.consent === true) {
+    const refused = await compareShownTerms(input.shown);
+    if (refused) return refused === "unknown" ? { ok: false as const, error: "errors.consentRequired" } : refused;
+  }
   const current = await guardEffectiveSession(await readSession(), null);
   let result: Awaited<ReturnType<typeof acceptInvite>>;
   try {

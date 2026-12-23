@@ -21,6 +21,7 @@ async function page(kind: "owner" | "tenant", signing: unknown, locale: "zh-TW" 
       page: { orgId: "org", firm: "安居物業", brandV3: true } }) },
     "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale }) },
     "@/server/auth-actions": { actionAccept: async () => {}, actionAcceptInviteV3: async () => {} },
+    "@/server/shown-terms": { shownTerms: async () => "shown" },
     "@/server/line/tenant-entry": { lineInviteEntry: async () => null },
     "@/server/invite-identity": { describeInviteIdentity: async () => ({ role: kind, places }) },
     "@/server/signing-invite": { describeInviteSigning: async (...args: unknown[]) => { asked.push(args); return signing; } },

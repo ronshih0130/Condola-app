@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { errorText } from "@/i18n/errors";
 import { actionAcceptTeamJoin, actionDescribeTeamJoin } from "@/server/auth-actions";
 import { AuthBrand } from "./brand";
 import { LegalConsentCheckbox } from "./consent-check";
 import { PasswordFields } from "./password-field";
 import { useT } from "./locale";
+import { useShownTerms } from "./shown-terms";
 
 type Description = Awaited<ReturnType<typeof actionDescribeTeamJoin>>;
 
-export function TeamJoin({ brandV2 }: { brandV2?: boolean } = {}) {
+export function TeamJoin({ shown, brandV2 }: { shown: string; brandV2?: boolean }) {
   const t = useT();
   const [token, setToken] = useState("");
   const [description, setDescription] = useState<Description | null>(null);
@@ -18,6 +19,8 @@ export function TeamJoin({ brandV2 }: { brandV2?: boolean } = {}) {
   const [error, setError] = useState("");
   const [agreed, setAgreed] = useState(false);
   const [consentError, setConsentError] = useState(false);
+  // No loading anew after a release: the token would have to go into an address again. The form says that it failed.
+  const terms = useShownTerms(shown, useCallback(() => setAgreed(false), []), null);
 
   useEffect(() => {
     setAgreed(false);
@@ -90,7 +93,7 @@ export function TeamJoin({ brandV2 }: { brandV2?: boolean } = {}) {
         ) : unavailable ? (
           <div className="alert bad" data-testid="invite-state">{t("i_team_invite_unavailable")}</div>
         ) : description?.ok ? (
-          <form key={token} data-testid="team-join-form" onInvalidCapture={() => {
+          <form ref={terms.ref} key={token} data-testid="team-join-form" onInvalidCapture={() => {
             if (!agreed) setConsentError(true);
           }} onSubmit={async (event) => {
             event.preventDefault();
@@ -104,14 +107,15 @@ export function TeamJoin({ brandV2 }: { brandV2?: boolean } = {}) {
             setBusy(true);
             setError("");
             try {
-              const result = await actionAcceptTeamJoin({
+              const result = await terms.send(() => actionAcceptTeamJoin({
                 token,
                 name: String(fields.get("name") ?? ""),
                 password: String(fields.get("password") ?? ""),
                 confirm: String(fields.get("confirm") ?? ""),
                 consent: agreed,
-              });
-              setError(result.error);
+                shown: terms.shown,
+              }));
+              if (result) setError(result.error);
             } catch (failure) {
               // Next redirects must propagate to its client action handler.
               if (typeof failure === "object" && failure !== null && "digest" in failure &&
@@ -133,6 +137,8 @@ export function TeamJoin({ brandV2 }: { brandV2?: boolean } = {}) {
             </div>
             <PasswordFields />
             <LegalConsentCheckbox
+              shown={terms.shown}
+              changed={terms.refusal?.change}
               variant="service"
               checked={agreed}
               onChange={setAgreed}
