@@ -597,6 +597,15 @@ export class EsignRepo {
     return this.apply(actor, caseId, { type: "void", versionId, reason, at });
   }
 
+  /** PLT-77-AC3, inside the caller's transaction. The caller has admitted a live administrator and holds the
+   * lease, the case and the version. There is no rollout check: signing that has been switched off since must
+   * not keep a wrong person's access open. */
+  async voidLocked(client: Connection, administrator: string, caseId: string, versionId: string, reason: string, at: string) {
+    const { state } = await this.load(client, caseId);
+    const after = transition(state, { type: "void", versionId, reason, at, actorId: administrator, role: "company_admin" });
+    await this.save(client, caseId, state, after);
+  }
+
   /** Starts a replacement; the existing effective version stays fully signed. */
   async supersede(actor: Actor, caseId: string, input: {
     previousVersionId: string;

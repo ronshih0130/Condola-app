@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { VendorCaseView, type VendorCaseViewProps } from "../components/v3/vendor/vendor-case";
 import { VendorCasePhotos } from "../components/v3/vendor/vendor-case-photos";
 import { EstimateReadError, EstimateSkeleton, VendorEstimateView, type VendorEstimateViewProps } from "../components/v3/vendor/vendor-estimate";
-import { TicketEstimatesV3 } from "../components/v3/m/tickets/ticket-estimates";
+import { EstimateApproverRemoved, TicketEstimatesV3 } from "../components/v3/m/tickets/ticket-estimates";
 import { estimateStateCopy, vendorEstimateCopy } from "../i18n/lanes/brand-v3-vendor-estimate";
 import { vendorCaseCopy } from "../i18n/lanes/brand-v3-vendor-case";
 import type { ManagerEstimateRow } from "../lib/b066-estimate";
@@ -172,6 +172,12 @@ test("MGT-123-AC1 / AC5 / AC7: m-est is read only, oldest first, with 送出時�
   assert.equal(renderToStaticMarkup(<TicketEstimatesV3 locale="zh-TW" estimates={{ state: "ready", rows: [] }} />), "");
   const error = renderToStaticMarkup(<TicketEstimatesV3 locale="zh-TW" estimates={{ state: "unavailable" }} />);
   assert.ok(error.includes("目前無法載入，請再試一次。") && error.includes("再試一次"));
+});
+
+test("PLT-77: when the person who approved has been removed, staff read to confirm it with the owner again", () => {
+  const show = (locale: "zh-TW" | "en") => renderToStaticMarkup(<EstimateApproverRemoved locale={locale} />);
+  assert.match(show("zh-TW"), /^<p[^>]*role="status"[^>]*>先前核准估價的人已取消加入，請再向屋主確認。<\/p>$/);
+  assert.match(show("en"), />The person who approved this estimate has been removed\. Please confirm it with the owner again\.<\/p>$/);
 });
 
 test("MGT-123-AC6: after a re-dispatch each card names its vendor; the head line counts the current vendor's own versions", () => {
