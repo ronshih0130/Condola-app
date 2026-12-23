@@ -4,7 +4,8 @@ import test, { mock } from "node:test";
 import { inspect } from "node:util";
 import { Client } from "pg";
 import { asApiRole } from "./esign/line-source-guard.test";
-import { ORG_ID } from "./ids";
+import { DEMO_PASSWORD } from "./demo-password";
+import { ORG_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { resolveBoundLineEntry, resolveLiffEntry, unifiedEntryAdmission } from "./line/entry";
@@ -16,6 +17,7 @@ import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
+import { totpCode } from "./totp";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", saved = { ...process.env };
@@ -79,9 +81,9 @@ async function returned(kind: "phone" | "computer", page: "new" | "old" = "new")
   if (kind === "phone") finish = { flow: `line-${slot}` };
   else finish = { flow: jar.get(LINE_FLOW_COOKIE)! };
   const subject = kind === "phone" ? names.subject : "condola_line_subject", csrf = jar.get(kind === "phone" ? names.csrf : LINE_CSRF_COOKIE)!;
-  const join = async () => {
-    const response = await handlers.accept(post("/api/line/invites/accept", jar, csrf, { ...finish, consentTextKey: "line.binding.v1", portalConsent: "true" }));
-    assert.equal(response.status, 200, await response.clone().text());
+  const join = async (more: Record<string, string> = {}, status = 200) => {
+    const response = await handlers.accept(post("/api/line/invites/accept", jar, csrf, { ...finish, consentTextKey: "line.binding.v1", portalConsent: "true", ...more }));
+    assert.equal(response.status, status, await response.clone().text());
     return response;
   };
   return { address, jar, subject, join, back };
@@ -537,6 +539,29 @@ test("PLT-55 leaving the account while LINE answers is newer than the question",
   for (const minutes of [-10, 10]) assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()+$3*interval '1 minute') ok", [flow, hash(), minutes])).rows[0].ok, false);
   assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()) ok", [flow, "0".repeat(64)])).rows[0].ok, false);
   assert.equal((await state()).is_friend, true);
+});
+
+test("PLT-55 a join with an authenticator code runs twice: the address is there both times, on one connection, and LINE isn't asked again", async () => {
+  const factor = "JBSWY3DPEHPK3PXP", { email } = (await db.query("SELECT email FROM auth.users WHERE id=$1", [USERS.tenant])).rows[0];
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"plt59_line_join\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  await db.query("UPDATE contacts SET user_id=$2,email=$3 WHERE id=$1", [contact, USERS.tenant, email]);
+  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+  const joining = await returned("computer"), wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+  const { connect } = Client.prototype;
+  let open = 0, most = 0, runs = 0;
+  Client.prototype.connect = function (this: Client) { runs++; most = Math.max(most, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
+  try {
+    await joining.join({ password: DEMO_PASSWORD, secondFactor: wrong }, 401);
+    assert.equal(await state(), undefined);
+    runs = 0;
+    await joining.join({ password: DEMO_PASSWORD, secondFactor: totpCode(factor) });
+  } finally { Client.prototype.connect = connect; }
+  assert.equal(most, 1);
+  assert.ok(runs >= 3, "the step, the count, and the step again");
+  const now = await state();
+  assert.equal(now.is_friend, true);
+  assert.equal(await decryptRecipient(now.recipient_id, { providerId: provider, providerUserHash: hash() }), sub);
+  assert.equal(asked.length, 1);
 });
 
 test("PLT-55 a missing, damaged or foreign seal leaves the join as it was", async () => {

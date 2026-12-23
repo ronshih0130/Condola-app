@@ -3,7 +3,7 @@ import type { Client } from "pg";
 import { normalizeEmail, type RequestMeta } from "../auth";
 import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal-invite";
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
-import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
+import { clearSecondStep, secondStepCounted } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
@@ -205,7 +205,7 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   let factor = !mfa.required;
   if (matches && !factor && mfa.enabled && mfa.secret && input.secondFactor) {
    // One count per person with the web sign-in. While they wait, no authenticator code is read.
-   if (!await reserveSecondStepApart(account.id, "2fa")) return fail("rate_limited", 429);
+   if (!secondStepCounted(c, account.id, "2fa")) return fail("rate_limited", 429);
    factor = verifyTotp(mfa.secret, input.secondFactor);
    if (factor) await clearSecondStep(c, account.id, "2fa");
   }
