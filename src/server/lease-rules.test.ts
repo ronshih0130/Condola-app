@@ -450,6 +450,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235200_helper_group_foundation.sql", // PLT-60-AC5, PLT-65-AC1: LINE group link and urgent items (staging test)
     "20261231235210_helper_repair_drafts.sql", // PLT-60-AC8, PLT-62-AC1, PLT-69: group repair drafts and AI consent (staging test)
     "20261231235220_helper_ai_spend.sql", // PLT-42-AC1: the US$1 cap of the group test
+    "20261231235300_electricity_stays.sql", // electricity after a lease's end date (CoS 12/22)
     "20261231235420_mgt200_payment_report_month.sql", // MGT-200, the month a late payment counts in
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
