@@ -16,7 +16,7 @@ export const partnerConsentStrings = {
     authority: "本人有權代表公司同意",
     required: "請勾選兩項確認後繼續。",
     changed: "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選兩個方框。",
-    unnamed: "尚未儲存你的同意。請閱讀《隱私權政策》後再勾選兩個方框。",
+    unnamed: "尚未儲存你的同意。請閱讀《隱私權政策》後，再勾選兩項確認。",
     unavailable: "隱私權政策暫時無法顯示，請稍後再試。",
     history: "合規同意紀錄",
     time: "同意時間",

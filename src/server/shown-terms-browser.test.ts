@@ -5,20 +5,27 @@ import test from "node:test";
 import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 const OLD = `${"a".repeat(64)}.${"b".repeat(64)}`, NEW = `${"a".repeat(64)}.${"c".repeat(64)}`;
-type Page = Window & { calls: Record<string, unknown>[]; answer: string; mount: (what: string, locale?: string) => void };
+type Page = Window & { calls: Record<string, unknown>[]; answer: string; mount: (what: string, locale?: string, loaded?: boolean) => void; read: string[]; ticked: (what: string) => number };
 
 test("after a refusal the tick is empty, what was typed stays, passwords don't, and the next click works at once", { timeout: 120_000 }, async (t) => {
   if (!await mountedBrowserAvailable()) return t.skip("No installed browser");
   const { build } = await import("esbuild");
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
-      import React from "react"; import { createRoot } from "react-dom/client";
+      import React from "react"; import { createRoot, hydrateRoot } from "react-dom/client"; import { renderToString } from "react-dom/server.browser";
       import { LocaleProvider } from "./src/components/locale"; import { ConsentGateForm } from "./src/components/consent-check";
       import { SignupForm } from "./src/components/signup-form"; import { AccountV3 } from "./src/components/v3/signup/account";
       import { PartnerConsentScreen } from "./src/components/partner-consent-form"; import { FirmV3 } from "./src/components/v3/signup/firm";
       import { FirmSteps } from "./src/components/firm-steps"; import { TeamJoin } from "./src/components/team-join";
       import { InviteAcceptV3 } from "./src/components/v3/invite/invite-accept"; import { act } from "test-actions";
       const old = ${JSON.stringify(OLD)}, doc = [{ doc_type: "privacy", locale: "zh-TW", version: "v3.0@2026-12-01", effective_date: "2026-12-01", sha256: old.slice(65), full_text_url: "/privacy", fallback: false }];
+      const again = {
+        gate: l => <ConsentGateForm shown={old} action={act} variant="portal" next="/t" titleKey="i_reconsent_title" error="terms" />,
+        signup: () => <SignupForm shown={old} error="terms" />, signup3: () => <AccountV3 shown={old} error="terms" />,
+        partner: l => <PartnerConsentScreen locale={l} documents={doc} admin name="Stored" action={act} logout={act} error="terms" />,
+        firm: () => <FirmSteps partnerCode="" partnerDocuments={doc} error="terms" />, firm3: () => <FirmV3 partnerDocuments={doc} error="terms" />,
+        accept: l => <InviteAcceptV3 shown={old} termsChanged locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
+      };
       const forms = {
         gate: () => <ConsentGateForm shown={old} action={act} variant="service" next="/m" titleKey="i_reconsent_title" />,
         signup: () => <SignupForm shown={old} />, signup3: () => <AccountV3 shown={old} />,
@@ -27,8 +34,12 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
         accept: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
         signin: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="signin" error="" />,
       };
-      let root; window.calls = []; window.mount = (what, locale = "zh-TW") => { root?.unmount(); window.calls = []; window.answer = "refuse";
-        root = createRoot(document.getElementById("root")); root.render(<LocaleProvider locale={locale}>{forms[what](locale)}</LocaleProvider>); };
+      let root; window.calls = []; window.mount = (what, locale = "zh-TW", loaded = false) => { root?.unmount(); window.calls = []; window.answer = "refuse";
+        root = createRoot(document.getElementById("root")); root.render(<LocaleProvider locale={locale}>{(loaded ? again : forms)[what](locale)}</LocaleProvider>); };
+      // The server's page, in which the browser has brought the ticks back, and then React.
+      window.ticked = what => { root?.unmount(); const page = <LocaleProvider locale="zh-TW">{again[what]("zh-TW")}</LocaleProvider>, at = document.getElementById("root");
+        at.innerHTML = renderToString(page); const boxes = [...at.querySelectorAll("input[type=checkbox]")]; for (const box of boxes) box.checked = true;
+        root = hydrateRoot(at, page); return boxes.length; };
     ` },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" },
     alias: { "@": `${process.cwd()}/src` },
@@ -59,7 +70,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
   page.on("pageerror", error => failures.push(error.message));
   await page.route("**/*", route => route.request().url().startsWith("http://127.0.0.1/") ? route.fulfill({ contentType: "text/html", body: '<meta charset="utf-8"><div id="root"></div>' }) : route.abort());
   const open = async (path = "/") => { await page.goto(`http://127.0.0.1${path}`); await page.addScriptTag({ content: bundle.outputFiles[0].text }); };
-  const mount = (what: string, locale?: string) => page.evaluate(([w, l]) => (window as unknown as Page).mount(w!, l), [what, locale]);
+  const mount = (what: string, locale?: string, loaded = false) => page.evaluate(([w, l, again]) => (window as unknown as Page).mount(w as string, l as string | undefined, again as boolean), [what, locale, loaded] as const);
   const calls = () => page.evaluate(() => (window as unknown as Page).calls);
   const field = (name: string) => page.locator(`form [name="${name}"]`);
 
@@ -107,6 +118,38 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
     for (const [name, value] of Object.entries(form.typed)) assert.equal(sent[1][name], value, `${label} sends ${name}`);
   }
 
+  // The page was loaded again after a tick that wasn't saved: the boxes are empty, the button sends nothing, and the
+  // sentence is put into an alert that is already there, which is what a screen reader reads out.
+  for (const form of FORMS) for (const locale of ["zh-TW", "en"]) {
+    const label = `${form.what} ${locale}, loaded again`;
+    await open();
+    await page.evaluate(() => {
+      const read: string[] = (window as unknown as Page).read = [];
+      new MutationObserver(all => { for (const one of all) if ((one.target as Element).closest("[role=alert]")) for (const node of one.addedNodes) read.push(node.textContent!); })
+        .observe(document, { childList: true, subtree: true });
+    });
+    await mount(form.what, locale, true);
+    for (const step of form.before ?? []) await page.getByTestId(step).click();
+    await page.waitForFunction(() => (window as unknown as Page).read.length > 0, undefined, { timeout: 5000 });
+    const sentence = form.both
+      ? locale === "en" ? "Your agreement wasn't saved. Please read the Privacy Policy, then check both boxes." : "尚未儲存你的同意。請閱讀《隱私權政策》後，再勾選兩項確認。"
+      : locale === "en" ? "Your agreement wasn't saved. Please read the Terms of Service and the Privacy Policy, then check the box." : "尚未儲存你的同意。請閱讀《服務條款》與《隱私權政策》後再勾選。";
+    assert.deepEqual([await page.evaluate(() => (window as unknown as Page).read), (await page.getByTestId("terms-changed").textContent())!.trim()], [[sentence], sentence], label);
+    for (const tick of form.both ? ["partnerConsent", "partnerAuthority"] : ["consent"]) assert.equal(await field(tick).isChecked(), false, `${label} ${tick}`);
+    for (const [name, value] of Object.entries(form.typed)) await field(name).fill(value);
+    for (const name of form.passwords ? ["password", "confirm"] : []) if (await field(name).count()) await field(name).fill("Synthetic1234");
+    await page.locator(form.submit.replace(":not([disabled])", "")).last().click({ force: true });
+    await page.evaluate(() => document.querySelector("form")!.requestSubmit());
+    await page.waitForTimeout(50);
+    assert.deepEqual(await calls(), [], `${label}: the button alone accepts nothing`);
+  }
+
+  for (const { what } of FORMS.filter(form => !form.before)) {
+    await open();
+    assert.ok(await page.evaluate(w => (window as unknown as Page).ticked(w), what) > 0);
+    await page.waitForFunction(() => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].every(box => !box.checked), undefined, { timeout: 5000 });
+  }
+
   // The team form sends an object, and React doesn't reset it: the name stays by itself.
   await open("/join#t=token"); await mount("join");
   await field("name").fill("Mei"); await field("password").fill("Synthetic1234"); await field("confirm").fill("Synthetic1234"); await field("consent").check();
@@ -126,6 +169,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
   await page.addScriptTag({ content: bundle.outputFiles[0].text }); await mount("signup");
   await page.waitForFunction(() => document.querySelector<HTMLInputElement>('form [name="email"]')?.value === "mei@example.test");
   assert.deepEqual([await field("password").inputValue(), await field("consent").isChecked(), await page.evaluate(() => sessionStorage.length)], ["", false, 0]);
+  assert.equal(await page.getByTestId("terms-changed").textContent(), "尚未儲存你的同意。請閱讀《服務條款》與《隱私權政策》後再勾選。");
   await open("/signup"); await mount("signup"); assert.equal(await field("email").inputValue(), "");
 
   // The company form of two steps: what was typed waits until its fields are there.

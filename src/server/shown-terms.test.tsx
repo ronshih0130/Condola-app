@@ -199,7 +199,7 @@ test("the sentences: each text by its own name, in both languages, and only the 
   assert.deepEqual([zh.i_terms_changed_both, zh.i_terms_changed_terms, zh.i_terms_changed_privacy, zh.i_terms_changed_unknown, partnerConsentStrings["zh-TW"].changed, partnerConsentStrings["zh-TW"].unnamed], [
     "《服務條款》或《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。", "《服務條款》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。",
     "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。", "尚未儲存你的同意。請閱讀《服務條款》與《隱私權政策》後再勾選。",
-    "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選兩個方框。", "尚未儲存你的同意。請閱讀《隱私權政策》後再勾選兩個方框。"]);
+    "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選兩個方框。", "尚未儲存你的同意。請閱讀《隱私權政策》後，再勾選兩項確認。"]);
   assert.deepEqual([en.i_terms_changed_both, en.i_terms_changed_terms, en.i_terms_changed_privacy, en.i_terms_changed_unknown, partnerConsentStrings.en.changed, partnerConsentStrings.en.unnamed], [
     "The Terms of Service or the Privacy Policy have been updated, so your agreement wasn't saved. Please read them again, then check the box.",
     "The Terms of Service have been updated, so your agreement wasn't saved. Please read them again, then check the box.",

@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useState } from "react";
 import Link from "@/components/link";
 import { PendingSubmit } from "./pending-submit";
 import { useT } from "./locale";
-import { useShownTerms } from "./shown-terms";
+import { TermsSentence, useShownTerms } from "./shown-terms";
 import { SHOWN_TERMS_FIELD, TERMS_CHANGED, type TermsChange, type TermsRefusal } from "@/lib/shown-terms";
 
 export type ConsentFieldControl = {
@@ -83,9 +83,7 @@ export function LegalConsentCheckbox({
         </span>
       </label>
       {changed && !agreed ? (
-        <p className={look ? "b4-err" : "alert bad"} role="alert" data-testid="terms-changed">
-          {t(`i_terms_changed_${changed}`)}
-        </p>
+        <TermsSentence className={look ? "b4-err" : "alert bad"} loaded={changed === "unknown"}>{t(`i_terms_changed_${changed}`)}</TermsSentence>
       ) : error ? (
         <p className={look ? "b4-err" : "hint"} data-testid={errorTestId}>
           {t(message)}
@@ -147,14 +145,14 @@ export function ConsentGateForm({
       {marker ? <input type="hidden" name="v" value={marker} /> : null}
       <LegalConsentCheckbox
         shown={terms.shown}
-        changed={terms.refusal?.change ?? (error === TERMS_CHANGED ? "unknown" : undefined)}
+        changed={terms.refusal?.change ?? (error === TERMS_CHANGED || terms.reopened ? "unknown" : undefined)}
         variant={variant}
         checked={agreed}
         onChange={(value) => {
           setAgreed(value);
           if (value) setConsentError(false);
         }}
-        showError={consentError && (Boolean(look) || error !== "consent") || terms.reopened && !agreed}
+        showError={consentError && (Boolean(look) || error !== "consent")}
         labelTestId="consent-label"
         inputTestId="consent-check"
         termsTestId="consent-terms"

@@ -1,7 +1,7 @@
 "use client";
 
 import { unstable_isUnrecognizedActionError } from "next/navigation";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isTermsRefusal, type TermsRefusal } from "@/lib/shown-terms";
 
 type Typed = [name: string, value: string][];
@@ -34,6 +34,20 @@ function putBack(form: HTMLFormElement, values: Typed): Typed {
 }
 
 /**
+ * The sentence above the box when nothing was saved. A screen reader reads an alert when its text is put in, not when the
+ * page already comes with it. `loaded`: the page came with it, so it is put in once more.
+ */
+export function TermsSentence({ className, loaded, children }: { className: string; loaded: boolean; children: string }) {
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = setTimeout(() => setRound(1), 100);
+    return () => clearTimeout(timer);
+  }, [loaded]);
+  return <p className={className} role="alert" data-testid="terms-changed"><span key={round}>{children}</span></p>;
+}
+
+/**
  * For every form in which someone accepts a legal text. `served` is what the page got with the text's links; the form
  * sends `shown` back. When the server serves another text, nothing was saved: the form stays, the ticks are empty, and
  * what was typed is back, except passwords. The next click then sends the checksum of the current text.
@@ -53,16 +67,19 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
   const ref = useCallback((node: HTMLFormElement | null) => {
     form.current = node;
     if (!node) return;
-    let draft: { page: string; values: Typed } | null = null;
+    // A browser may bring a ticked box back when it loads a page again.
+    for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) box.checked = false;
+    let draft: { page: string; values: Typed; ticked: boolean } | null = null;
     try {
       draft = JSON.parse(window.sessionStorage.getItem(DRAFT) ?? "null");
       window.sessionStorage.removeItem(DRAFT);
     } catch { /* no storage: the form is empty, nothing else */ }
     if (draft?.page !== window.location.pathname) return;
-    waiting.current = draft.values;
+    const { values, ticked } = draft;
+    waiting.current = values;
     setTimeout(() => {
       fill();
-      setReopened(true);
+      setReopened(ticked);
     });
   }, [fill]);
 
@@ -73,6 +90,7 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
 
   const send = useCallback(async <T,>(action: () => Promise<T>): Promise<Exclude<T, TermsRefusal> | undefined> => {
     const values = form.current ? typed(form.current) : [];
+    const ticked = Boolean(form.current?.querySelector('input[type="checkbox"]:checked'));
     setRefused(false);
     try {
       const result = await action();
@@ -87,13 +105,14 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
       return undefined;
     } catch (error) {
       if (!reopen || !unstable_isUnrecognizedActionError(error)) throw error;
-      try { window.sessionStorage.setItem(DRAFT, JSON.stringify({ page: window.location.pathname, values })); } catch { /* see above */ }
+      try { window.sessionStorage.setItem(DRAFT, JSON.stringify({ page: window.location.pathname, values, ticked })); } catch { /* see above */ }
       reopen();
       // The button stays busy until the page is gone.
       return new Promise<never>(() => {});
     }
   }, [untick, reopen]);
 
-  /** `current`: the texts of the last refusal, for the next click. `refusal`: only until that click. */
+  /** `current`: the texts of the last refusal, for the next click. `refusal`: only until that click.
+   * `reopened`: the page was loaded again after a tick that wasn't saved. */
   return { ref, later, send, shown: current?.shown ?? served, current, refusal: refused ? current : null, reopened };
 }

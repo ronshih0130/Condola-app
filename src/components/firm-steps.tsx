@@ -138,7 +138,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments: served }: { pa
           </div>
           <p className="small" data-testid="signup-admin-note">{t("i_signup_admin_note")}</p>
           {partnerDocuments?.length ? (
-            <PartnerConsentFields changed={terms.refusal ? "privacy" : error === TERMS_CHANGED ? "unknown" : undefined} again={terms.reopened} locale={locale} documents={partnerDocuments} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority} />
+            <PartnerConsentFields changed={terms.refusal ? "privacy" : error === TERMS_CHANGED || terms.reopened ? "unknown" : undefined} locale={locale} documents={partnerDocuments} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority} />
           ) : null}
           <PendingSubmit className="btn pri" idle={t("i_signup_create")} pending={t("i_portal_working")} testId="firm-submit" disabled={!submitReady} />
         </div>

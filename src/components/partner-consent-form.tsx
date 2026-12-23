@@ -8,7 +8,7 @@ import { PendingSubmit } from "./pending-submit";
 import { partnerConsentReady } from "@/lib/partner-consent-ready";
 import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED, type TermsRefusal } from "@/lib/shown-terms";
 import type { PartnerTextRefusal } from "@/server/partner-consent";
-import { useShownTerms } from "./shown-terms";
+import { TermsSentence, useShownTerms } from "./shown-terms";
 
 type FieldsProps = {
   locale: Locale;
@@ -17,13 +17,11 @@ type FieldsProps = {
   authority: boolean;
   /** The last submit saved nothing: the text is another one now, or the form didn't name it. */
   changed?: "privacy" | "unknown";
-  /** The page had to be opened again; what was typed is back, the two boxes aren't. */
-  again?: boolean;
   onChange(value: boolean): void;
   onAuthorityChange(value: boolean): void;
 };
 
-export function PartnerConsentFields({ locale, documents, checked, authority, changed, again, onChange, onAuthorityChange }: FieldsProps) {
+export function PartnerConsentFields({ locale, documents, checked, authority, changed, onChange, onAuthorityChange }: FieldsProps) {
   const copy = partnerConsentCopy(locale);
   return (
     <div className="col" data-testid="partner-consent-fields">
@@ -37,8 +35,8 @@ export function PartnerConsentFields({ locale, documents, checked, authority, ch
         </section>
       ))}
       <input type="hidden" name={SHOWN_PRIVACY_FIELD} value={documents[0]?.sha256 ?? ""} />
-      {(changed || again) && !partnerConsentReady(checked, authority) ? (
-        <p className="alert bad" role="alert" data-testid="terms-changed">{changed ? changed === "unknown" ? copy.unnamed : copy.changed : copy.required}</p>
+      {changed && !partnerConsentReady(checked, authority) ? (
+        <TermsSentence className="alert bad" loaded={changed === "unknown"}>{changed === "unknown" ? copy.unnamed : copy.changed}</TermsSentence>
       ) : null}
       <label className="row">
         <input
@@ -101,7 +99,7 @@ export function PartnerConsentScreen({
             onSubmit={(event) => { if (!ready) event.preventDefault(); }}
           >
             <input type="hidden" name="partnerConsentPage" value="1" />
-            <PartnerConsentFields changed={terms.refusal ? "privacy" : error === TERMS_CHANGED ? "unknown" : undefined} again={terms.reopened} locale={locale} documents={documents} checked={checked} authority={authority} onChange={setChecked} onAuthorityChange={setAuthority} />
+            <PartnerConsentFields changed={terms.refusal ? "privacy" : error === TERMS_CHANGED || terms.reopened ? "unknown" : undefined} locale={locale} documents={documents} checked={checked} authority={authority} onChange={setChecked} onAuthorityChange={setAuthority} />
             <label className="f" htmlFor="partner-consenter-name">{t("i_name")}</label>
             <input
               id="partner-consenter-name"

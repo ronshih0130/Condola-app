@@ -114,14 +114,14 @@ export function SignupForm({ shown, error, unitQr }: { shown: string; error?: st
       </div>
       <LegalConsentCheckbox
         shown={terms.shown}
-        changed={terms.refusal?.change ?? (error === TERMS_CHANGED ? "unknown" : undefined)}
+        changed={terms.refusal?.change ?? (error === TERMS_CHANGED || terms.reopened ? "unknown" : undefined)}
         variant="service"
         checked={agreed}
         onChange={(value) => {
           setAgreed(value);
           if (value) setConsentError(false);
         }}
-        showError={consentError && error !== "consent" || terms.reopened && !agreed}
+        showError={consentError && error !== "consent"}
         labelTestId="signup-consent-label"
         inputTestId="signup-consent"
         termsTestId="signup-terms"

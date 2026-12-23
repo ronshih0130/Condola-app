@@ -208,8 +208,8 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
       <span>{t("i_password_confirm")}</span>
       <input className="inv-v3-inp" name="confirm" type="password" required autoComplete="new-password" data-testid="invite-v3-confirm" />
     </label> : null}
-    {create ? <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (termsChanged ? "unknown" : undefined)}
-      variant="portal" checked={agreed} onChange={setAgreed} showError={terms.reopened && !agreed}
+    {create ? <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (termsChanged || terms.reopened ? "unknown" : undefined)}
+      variant="portal" checked={agreed} onChange={setAgreed}
       labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
       privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" /> : null}
     <PendingSubmit className="inv-v3-btn pri" idle={create ? copy.create : copy.signin} pending={t("i_portal_working")}
