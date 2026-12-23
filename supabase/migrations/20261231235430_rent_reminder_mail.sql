@@ -91,10 +91,14 @@ BEGIN
   claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
   WHERE x.org_id=p_org AND x.source_kind='b136_rent' AND x.channel='email' AND x.status='claimed'
    AND x.claim_expires_at<=clock_timestamp() AND x.b120_provider_started_at IS NOT NULL;
+ -- Taken up by a run that stopped before the hand-over: back in the queue. A reminder of an earlier day stays there.
+ UPDATE app.b028_delivery_attempts x SET status='queued',claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
+  WHERE x.org_id=p_org AND x.source_kind='b136_rent' AND x.channel='email' AND x.status='claimed'
+   AND x.claim_expires_at<=clock_timestamp() AND x.b120_provider_started_at IS NULL;
  SELECT a.id INTO v_id FROM app.b028_delivery_attempts a
   WHERE a.org_id=p_org AND a.source_kind='b136_rent' AND a.channel='email' AND a.suppression_reason IS NULL
    AND a.b120_provider_started_at IS NULL AND a.attempt<5
-   AND (a.status='queued' OR (a.status='claimed' AND a.claim_expires_at<=clock_timestamp()))
+   AND a.status='queued'
    AND app.b136_email_claim_current(p_org,a.id,clock_timestamp()) IS TRUE
   ORDER BY a.created_at,a.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED;
  IF v_id IS NULL THEN RETURN; END IF;
@@ -104,6 +108,20 @@ BEGIN
   claim_expires_at=clock_timestamp()+make_interval(secs=>p_ttl_seconds),
   provider_ref=NULL,failure_code=NULL,updated_at=clock_timestamp()
   WHERE x.id=v_id RETURNING x.id,v_token,x.source_kind,x.source_id,x.recipient_key,x.attempt;
+END $$;
+
+-- Gives back what a run took up and never handed over. What was started stays as it is: it is never sent again.
+CREATE FUNCTION app.rent_reminder_mail_release(p_org uuid,p_attempts uuid[],p_tokens text[]) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp SET lock_timeout='2s' AS $$
+DECLARE v_count integer;
+BEGIN
+ UPDATE app.b028_delivery_attempts x SET status='queued',claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
+  WHERE x.org_id=p_org AND x.source_kind='b136_rent' AND x.channel='email' AND x.status='claimed'
+   AND x.b120_provider_started_at IS NULL
+   AND EXISTS(SELECT 1 FROM unnest(p_attempts,p_tokens) AS g(id,token)
+    WHERE g.id=x.id AND encode(sha256(convert_to(g.token,'UTF8')),'hex')=x.claim_token_hash);
+ GET DIAGNOSTICS v_count=ROW_COUNT;
+ RETURN v_count;
 END $$;
 
 -- The older overdue mail to a tenant never follows a reminder that was planned here, also after Brand 3.0 is turned off.
@@ -120,8 +138,9 @@ CREATE TRIGGER rent_reminder_mail_fence BEFORE INSERT ON public.email_log
 
 REVOKE ALL ON FUNCTION app.rent_reminder_mail_on(uuid),app.rent_reminder_mail_tenants(uuid,uuid),
  app.rent_reminder_mail_report_waiting(uuid,uuid),app.rent_reminder_mail_allows(uuid,uuid,uuid),app.rent_reminder_mail_schedule(uuid,uuid,timestamptz),
- app.rent_reminder_mail_claim(uuid,integer),app.rent_reminder_mail_fence() FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.rent_reminder_mail_schedule(uuid,uuid,timestamptz),app.rent_reminder_mail_claim(uuid,integer) TO service_role;
+ app.rent_reminder_mail_claim(uuid,integer),app.rent_reminder_mail_release(uuid,uuid[],text[]),app.rent_reminder_mail_fence() FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.rent_reminder_mail_schedule(uuid,uuid,timestamptz),app.rent_reminder_mail_claim(uuid,integer),
+ app.rent_reminder_mail_release(uuid,uuid[],text[]) TO service_role;
 
 -- Exact changes to the current bodies. A body that differs from the reviewed one stops the migration.
 -- LINE stays with rent_reminders_v2: b136_v3_enabled and the LINE gates that use it are unchanged.

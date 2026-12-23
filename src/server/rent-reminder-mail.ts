@@ -1,7 +1,8 @@
 import { svc } from "./db";
 import { sqlStateForLog } from "./errors";
 import { mailReady, sendMail } from "./mail";
-import { runDeliveryAttempts, type DeliveryAdapter } from "./notification-delivery";
+import { DELIVERY_DB_STEP_MS, DeliveryKindRefused, isBusy, pause, runDeliveryAttempts, within,
+  type DeliveryAdapter, type DeliveryRun } from "./notification-delivery";
 import { reminderClock, type ReminderClock } from "./reminder-foundation";
 
 /** Rent reminders to tenants by Email: 3 days before the due date and on the first day overdue. No other kind of mail. */
@@ -11,8 +12,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RUN_LIMIT = 500;
 /** The older staff mails and the LINE push job start after this step, so the whole step ends within this time. */
 export const STEP_LIMIT_MS = 4 * 60_000;
-/** The longest wait for one mail. Nothing is taken up when less than this is left. */
+/** The longest wait for one mail; less when the step is nearly over. */
 export const MAIL_TIMEOUT_MS = 30_000;
+const LEAST_MAIL_MS = 10_000;
+/** After a mail: writing down its result, and giving back what was never handed over. */
+const AFTER_MAIL_MS = 2 * DELIVERY_DB_STEP_MS;
+const START_NEEDS_MS = DELIVERY_DB_STEP_MS + LEAST_MAIL_MS + AFTER_MAIL_MS;
+const CLAIM_NEEDS_MS = 2 * DELIVERY_DB_STEP_MS + START_NEEDS_MS;
 
 /** The companies in platform_settings.rent_reminder_mail. Anything but a well-formed "on" is off. */
 export function rentReminderMailOrgs(value: unknown): string[] {
@@ -38,10 +44,15 @@ export function rentReminderMailAdapter(send: typeof sendMail = sendMail): Deliv
   };
 }
 
-/** Another transaction holds a row for a moment. Safe to repeat: what a provider may already have is never claimed again. */
-async function whenFree<T>(work: () => Promise<T>): Promise<T> {
-  for (let left = 2; ; left--) {
-    try { return await work(); } catch (error) { if (!left || !["55P03", "57014"].includes(sqlStateForLog(error) ?? "")) throw error; }
+/** One database step. Tries again when another transaction holds a row (twice) or the connection was lost (once).
+ * Only for steps that are safe to repeat: what a provider may already have is never claimed again. */
+async function step<T>(left: () => number, work: () => Promise<T>): Promise<T> {
+  for (let busy = 0, lost = 0; ;) {
+    try { return await within(DELIVERY_DB_STEP_MS, work); } catch (error) {
+      if (isBusy(error) ? ++busy > 2 : sqlStateForLog(error) || ++lost > 1) throw error;
+      if (left() < DELIVERY_DB_STEP_MS + 1000) throw error;
+      await pause();
+    }
   }
 }
 
@@ -56,19 +67,21 @@ const off = { planned: 0, processed: 0, accepted: 0, failed: 0 };
 export async function runRentReminderMail(at: ReminderClock = () => new Date(),
   { ready = mailReady, adapter = rentReminderMailAdapter(), limit = RUN_LIMIT, elapsed = Date.now }:
   { ready?: typeof mailReady; adapter?: DeliveryAdapter; limit?: number; elapsed?: () => number } = {}) {
-  const now = reminderClock(at), end = elapsed() + STEP_LIMIT_MS - MAIL_TIMEOUT_MS;
-  const timeLeft = () => elapsed() < end;
+  const now = reminderClock(at), end = elapsed() + STEP_LIMIT_MS;
+  const left = () => end - elapsed(), timeLeft = () => left() >= CLAIM_NEEDS_MS;
   let orgs: string[];
   try {
-    orgs = rentReminderMailOrgs((await svc(null, c => c.query<{ value: unknown }>(
-      "SELECT value FROM public.platform_settings WHERE key='rent_reminder_mail'"))).rows[0]?.value);
+    orgs = rentReminderMailOrgs((await step(left, () => svc(null, c => c.query<{ value: unknown }>(
+      "SELECT value FROM public.platform_settings WHERE key='rent_reminder_mail'")))).rows[0]?.value);
     if (!orgs.length) return { ...off, skipped: "off" };
     if (!(await ready()).ok) return { ...off, skipped: "mail not ready" };
   } catch (error) {
     logFailure("setting", error);
     return { ...off, skipped: "unreadable" };
   }
-  const result = { ...off }, left = { companies: 0, bills: 0, mails: 0 };
+  const result = { ...off }, out = { companies: 0, bills: 0, mails: 0 };
+  let broken = false;
+  const fail = (name: string, error: unknown) => { result.failed++; logFailure(name, error); };
   const counted: DeliveryAdapter = {
     channel: "email",
     async deliver(request) {
@@ -79,42 +92,65 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
     },
   };
   for (const org of orgs) {
-    if (!timeLeft()) { left.companies++; continue; }
+    if (!timeLeft()) { out.companies++; continue; }
+    let bills: { id: string }[];
     try {
-      const bills = (await svc(null, c => c.query<{ id: string }>(
+      bills = (await step(left, () => svc(null, c => c.query<{ id: string }>(
         `SELECT i.id::text FROM public.invoices i JOIN public.organizations o ON o.id=i.org_id
          JOIN pg_catalog.pg_timezone_names z ON z.name=o.timezone
          WHERE i.org_id=$1 AND i.status IN ('open','partially_paid') AND i.balance_minor>0
            AND ($2::timestamptz AT TIME ZONE z.name)::date-i.due_date IN (-3,1)
-         ORDER BY i.due_date,i.id`, [org, now().toISOString()]))).rows;
-      let planned = 0;
-      for (const [index, bill] of bills.entries()) {
-        if (planned >= limit || !timeLeft()) { left.bills += bills.length - index; break; }
-        try {
-          planned += await whenFree(() => svc(null, async c => (await c.query<{ people: number | null }>(
-            "SELECT app.rent_reminder_mail_schedule($1,$2,$3) AS people", [org, bill.id, now().toISOString()])).rows[0]?.people ?? 0));
-        } catch (error) { result.failed++; logFailure("plan", error); }
-      }
-      result.planned += planned;
-      const before = result.processed, most = Math.max(limit, planned);
-      let stopped = false;
-      const mayClaim = () => !(stopped = result.processed - before >= most || !timeLeft());
-      // One mail that can't be written down doesn't cost the others theirs. It stays claimed, so the next pass skips it.
-      for (let passes = 5; passes > 0; passes--) {
-        try {
-          await runDeliveryAttempts(org, counted, most, { only: "b136_rent", adapterTimeoutMs: MAIL_TIMEOUT_MS, mayClaim });
-          break;
-        } catch (error) {
-          result.failed++;
-          logFailure("send", error);
-          if (!sqlStateForLog(error)) break; // Not from the database: a refused kind.
+         ORDER BY i.due_date,i.id`, [org, now().toISOString()])))).rows;
+    } catch (error) { fail("bills", error); broken = true; out.companies++; continue; }
+    let planned = 0;
+    for (const [index, bill] of bills.entries()) {
+      if (planned >= limit || !timeLeft()) { out.bills += bills.length - index; break; }
+      try {
+        planned += await step(left, () => svc(null, async c => (await c.query<{ people: number | null }>(
+          "SELECT app.rent_reminder_mail_schedule($1,$2,$3) AS people", [org, bill.id, now().toISOString()])).rows[0]?.people ?? 0));
+      } catch (error) { fail("plan", error); broken = true; out.bills++; }
+    }
+    result.planned += planned;
+    const before = result.processed, most = Math.max(limit, planned);
+    const unstarted: { id: string; token: string }[] = [];
+    let stopped = false;
+    const run: DeliveryRun = {
+      mayClaim: () => !(stopped = result.processed - before >= most || !timeLeft()),
+      mayStart: () => !(stopped = left() < START_NEEDS_MS),
+      mailMs: () => left() - AFTER_MAIL_MS,
+      giveBack(id, token, error) {
+        unstarted.push({ id, token });
+        if (error) { fail("start", error); broken = true; }
+      },
+    };
+    // One mail that can't be written down, or one lost connection, doesn't cost the others theirs. What was started stays
+    // claimed, so the next pass skips it. Two lost connections in a row end the run of this company.
+    let lostAt = -1, done = false;
+    for (let passes = 5; passes > 0 && !done; passes--) {
+      try {
+        await runDeliveryAttempts(org, counted, most, { only: "b136_rent", adapterTimeoutMs: MAIL_TIMEOUT_MS, run });
+        done = true;
+      } catch (error) {
+        fail("send", error);
+        if (error instanceof DeliveryKindRefused) break;
+        if (!sqlStateForLog(error)) {
+          if (lostAt === result.processed) break;
+          lostAt = result.processed;
+          await pause();
         }
       }
-      if (stopped) left.mails += Math.max(0, planned - (result.processed - before));
-    } catch (error) { result.failed++; logFailure("bills", error); }
+    }
+    if (!done) broken = true;
+    if (unstarted.length) {
+      try {
+        await step(left, () => svc(null, c => c.query("SELECT app.rent_reminder_mail_release($1,$2::uuid[],$3::text[])",
+          [org, unstarted.map(claim => claim.id), unstarted.map(claim => claim.token)])));
+      } catch (error) { fail("give back", error); } // The next run puts it back.
+    }
+    out.mails += Math.max(unstarted.length, stopped || !done ? planned - (result.processed - before) : 0);
   }
-  if (left.companies || left.bills || left.mails) {
-    console.error("rent_reminder_mail_left_out", { reason: timeLeft() ? "limit" : "time", ...left, planned: result.planned, sent: result.accepted });
+  if (out.companies || out.bills || out.mails) {
+    console.error("rent_reminder_mail_left_out", { reason: !timeLeft() ? "time" : broken ? "error" : "limit", ...out, planned: result.planned, sent: result.accepted });
   }
   return { ...result, skipped: null as string | null };
 }
