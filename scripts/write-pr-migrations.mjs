@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231235420_mgt202_move_out_date.sql": {
     addOnly: false,
-    reason: "MGT-202 (CoS 2026-12-22): one new private table (RLS on, no client grants) for the changes of a lease's move-out date, three new SECURITY DEFINER functions for service_role and one internal one, and a nullable source column on app.b028_center_events. The two checks there and the five center functions each gain one branch for the new in-app notice, added to the definition in the database by a counted single match; owner, grants and search_path stay. No bill planner, data or flag change.",
+    reason: "MGT-202 (CoS 2026-12-22): one new private table (RLS on, no client grants) for the changes of a lease's move-out date, five new SECURITY DEFINER functions for service_role, one internal one, and a nullable source column on app.b028_center_events. A new AFTER trigger on public.leases refuses a move-out day after the lease's end date that overlaps another lease in the same room or unit, and a new lease over such days; existing rows are not checked. The two checks there and the five center functions each gain one branch for the new in-app notice, added to the definition in the database by a counted single match; owner, grants and search_path stay. No bill planner, data or flag change.",
   },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,

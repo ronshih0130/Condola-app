@@ -15,8 +15,14 @@ export const mgt202 = {
   settlement: "退租結算已送出，因此無法更改搬離日。",
   renewal: "此租約已建立續約租約，因此無法登記搬離日。請先處理續約租約。", viewRenewal: "查看續約租約",
   notice: (day: string) => `已有退租通知，預定 ${day} 搬離。請填寫實際搬離的日期。`,
+  // The sentence of MGT-201 (brand-v3-mgt201.ts), which adopted it for the same refusal.
+  overlap: (start: string, end: string | null) => `此房間在 ${start}–${end ?? ""} 已有租約。請調整日期。`, viewLease: "查看租約",
   stale: "這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。",
 };
+
+/** AC1, on the bill list and only while move_out_notice is on: the words that send staff to the lease to record the day. No English adopted. */
+export const moveOutBillWords = (locale: Locale) => locale === "zh-TW"
+  ? { pastEnd: "{date} 到期・尚未登記搬離日", unconfirmed: "預定搬離日已過，尚未登記搬離日。請先在租約登記。" } : null;
 
 export const recordMoveOutLabel = (locale: Locale) => locale === "zh-TW" ? mgt202.record : "Record move-out date";
 

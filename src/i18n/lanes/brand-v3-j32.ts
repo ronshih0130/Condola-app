@@ -24,7 +24,7 @@ const zh = {
   toLease: "查看租約",
   firstBill: "{date} 起租・第一期",
   moveOut: "{date} 退租",
-  pastEnd: "{date} 到期・尚未登記搬離日", // MGT-202-AC1
+  pastEnd: "{date} 到期・尚未記錄退租",
   // 「景興路套房 黃小姐：電費度數尚未登記，下期列入；網路費金額待確認。」
   excludedLine: "{lease}：{items}。",
   itemSep: "；",
@@ -47,7 +47,7 @@ const zh = {
   // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
-    move_out_unconfirmed: "預定搬離日已過，尚未登記搬離日。請先在租約登記。",
+    move_out_unconfirmed: "預定退租日已過，尚未確認退租。請先在租約確認。",
     deducted_from_deposit: "已用押金扣抵",
     electricity_after_lease_end: "租約已結束，尚有未列帳的電費，請在退租結算處理。",
     currency_mismatch: "此租約的幣別與既有帳單不同，無法一起產生。",

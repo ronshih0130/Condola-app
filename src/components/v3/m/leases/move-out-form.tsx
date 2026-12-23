@@ -6,7 +6,7 @@ import { makeT } from "../../../../i18n";
 import { errorText } from "../../../../i18n/errors";
 import { mgt202 as copy, moveOutLineText } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { renewalV3Copy } from "../../../../i18n/lanes/brand-v3-renewal";
-import { isDay, moveOutLines, moveOutProblem, moveOutRemovalLines, type MoveOutFacts } from "../../../../lib/move-out-date";
+import { isDay, latestDay, moveOutLines, moveOutProblem, moveOutRemovalLines, type MoveOutFacts } from "../../../../lib/move-out-date";
 import type { actionSaveMoveOutDate } from "../../../../server/move-out-date-action";
 import { revealFormAlert } from "../../../submit-once";
 
@@ -26,7 +26,7 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
   const [reason, setReason] = useState("");
   const [removing, setRemoving] = useState(false);
   const [problem, setProblem] = useState<ReturnType<typeof moveOutProblem>>(null);
-  const [refusal, setRefusal] = useState("");
+  const [refusal, setRefusal] = useState<React.ReactNode>("");
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false), requestId = useRef(idempotencyKey);
   const alert = useRef<HTMLDivElement>(null), date = useRef<HTMLInputElement>(null), heading = useRef<HTMLParagraphElement>(null);
@@ -57,6 +57,7 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
     setBusy(false);
     // What was typed stays in every refusal.
     if (result.state === "beforeStart" || result.state === "invalid") setProblem(result.state);
+    else if (result.state === "overlap") setRefusal(<>{copy.overlap(result.startDate, result.endDate)} <Link href={`/m/leases/${encodeURIComponent(result.leaseId)}`}>{copy.viewLease}</Link></>);
     else if (result.state === "failed") setRefusal(result.error ? errorText(t, result.error) : renewalV3Copy("zh-TW").saveFailed);
     else {
       if (result.facts) setFacts(result.facts);
@@ -72,7 +73,7 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
       <p>{copy.intro}</p>
       {facts.planned !== null && !correcting && <p data-testid="mgt202-notice">{copy.notice(facts.planned)}</p>}
       <div className="fg"><label className="f" htmlFor="mgt202-day">{copy.label}</label>
-        <input ref={date} className="inp" type="date" id="mgt202-day" min={facts.startDate} max={facts.ended ? facts.today : undefined} value={day} disabled={busy}
+        <input ref={date} className="inp" type="date" id="mgt202-day" min={facts.startDate} max={latestDay(facts)} value={day} disabled={busy}
           aria-invalid={problem ? true : undefined} aria-describedby={problem ? "mgt202-day-error" : undefined}
           onChange={event => { setDay(event.target.value); setProblem(null); }} />
         {problem && <p className="alert bad" role="alert" id="mgt202-day-error">{problem === "beforeStart" ? copy.beforeStart : t("i_date_invalid")}</p>}</div>

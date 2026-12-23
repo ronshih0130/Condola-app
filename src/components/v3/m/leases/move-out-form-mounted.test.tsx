@@ -17,7 +17,7 @@ const source = `
 `;
 type W = { calls: { input: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; mount: (facts: unknown) => void };
 const base: MoveOutFacts = { version: "v1", today: "2026-12-22", startDate: "2026-01-10", endDate: "2027-06-30", ended: false, day: null, planned: null, blocked: null, place: "room",
-  monthly: true, fullBill: true, electricity: true, covers: [], deadMonths: [], unpaid: 0, tenantTold: true, reminders: false, stopBills: false, autoEnds: true };
+  monthly: true, fullBill: true, electricity: true, electricityTo: null, billable: true, covers: [], deadMonths: [], unpaid: 0, tenantTold: true, reminders: false, stopBills: false, autoEnds: true };
 
 test("MGT-202 form mounted: names the bills while typing, keeps what was typed in every refusal, corrects and removes with a reason", { timeout: 180000 }, async t => {
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome for the mounted form test"); return; }
@@ -91,15 +91,22 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     await answer(page, 0, { state: "stale", facts: { ...base, version: "v2", planned: "2026-12-20", covers: [{ from: "2026-12-01", to: "2026-12-31", state: "unpaid" }], unpaid: 1 } });
     await expect(page.getByRole("alert")).toHaveText("這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。");
     await expect(page.getByLabel("搬離日", { exact: true })).toHaveValue("2026-12-18");
-    await expect(effects(page)).toHaveText(["12 月的帳單已以整月開立，不會更動。之後不再開立帳單。", "如需退還差額，請自行與租客結清，目前無法在租多啦記錄。",
+    await expect(effects(page)).toHaveText(["12 月的帳單已以整月開立，不會更動。之後不再開立帳單。", "12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", "如需退還差額，請自行與租客結清，目前無法在租多啦記錄。",
       "租客還有 1 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。", told, taken]);
+    // Another lease has these days: named with a link, and the day stays.
     await save(page).click();
     await expect.poll(async () => (await calls(page)).length).toBe(2);
+    await answer(page, 1, { state: "overlap", leaseId: OTHER, startDate: "2026-12-15", endDate: "2027-12-14" });
+    await expect(page.getByRole("alert")).toHaveText("此房間在 2026-12-15–2027-12-14 已有租約。請調整日期。 查看租約");
+    await expect(page.getByRole("link", { name: "查看租約" })).toHaveAttribute("href", `/m/leases/${OTHER}`);
+    await expect(page.getByLabel("搬離日", { exact: true })).toHaveValue("2026-12-18");
+    await save(page).click();
+    await expect.poll(async () => (await calls(page)).length).toBe(3);
     const again = (await calls(page))[1];
     assert.deepEqual([again.version, again.day], ["v2", "2026-12-18"]);
     assert.notEqual(again.idempotencyKey, KEY);
     // A settlement sent meanwhile ends it: the sentence stands and nothing more can be saved.
-    await answer(page, 1, { state: "stale", facts: { ...base, version: "v3", blocked: { by: "settlement" } } });
+    await answer(page, 2, { state: "stale", facts: { ...base, version: "v3", blocked: { by: "settlement" } } });
     await expect(page.getByRole("alert")).toHaveText("退租結算已送出，因此無法更改搬離日。");
     await expect(save(page)).toBeDisabled();
     await page.close();
@@ -108,7 +115,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
   await t.test("correcting and removing need a reason; the bill made with the first day and the days after it are named", async () => {
     const page = await open({ day: "2026-12-10", covers: [{ from: "2026-12-01", to: "2026-12-10", state: "paid" }], tenantTold: false });
     await page.getByLabel("搬離日", { exact: true }).fill("2026-12-20");
-    await expect(effects(page)).toHaveText(["12 月的帳單已依原本的搬離日計算，不會更動。", "2026-12-11 至 2026-12-20 的租金不會另外開立帳單，請自行與租客結清。", taken]);
+    await expect(effects(page)).toHaveText(["12 月的帳單已依原本的搬離日計算，不會更動。", "12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", "2026-12-11 至 2026-12-20 的租金不會另外開立帳單，請自行與租客結清。", taken]);
     await expect(save(page)).toBeDisabled();
     await page.getByLabel("更正原因（必填）").fill("日期填錯");
     await expect(save(page)).toBeEnabled();

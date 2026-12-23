@@ -13,6 +13,10 @@ export type MoveOutFacts = {
   blocked: { by: "settlement" } | { by: "renewal"; leaseId: string } | null;
   place: "room" | "unit";
   monthly: boolean; fullBill: boolean; electricity: boolean;
+  /** The last day of electricity on a bill that still stands. */
+  electricityTo: string | null;
+  /** false when the planner refuses every month of this lease for good: rent, currency or an old bill without a period. */
+  billable: boolean;
   /** Rent periods on this lease's bills, and months the planner never bills again. */
   covers: RentCover[]; deadMonths: string[]; unpaid: number;
   tenantTold: boolean; reminders: boolean; stopBills: boolean; autoEnds: boolean;
@@ -33,44 +37,70 @@ const monthOf = (day: string) => day.slice(0, 7);
 const monthEnd = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
 const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 
-/** The last day in this month that a bill still standing covers, or null. */
+const stands = (cover: RentCover) => cover.state === "unpaid" || cover.state === "paid";
+const nextMonth = (month: string) => monthOf(nextDay(monthEnd(month)));
+
+/** The last day in this month that a bill still standing covers, or null. A voided or written-off bill covers nothing. */
 function coveredTo(facts: MoveOutFacts, month: string): string | null {
   const end = monthEnd(month);
-  const ends = facts.covers.filter(cover => cover.state !== "void" && cover.from <= end && cover.to >= `${month}-01`).map(cover => cover.to < end ? cover.to : end);
+  const ends = facts.covers.filter(cover => stands(cover) && cover.from <= end && cover.to >= `${month}-01`).map(cover => cover.to < end ? cover.to : end);
   return ends.length ? ends.sort()[ends.length - 1] : null;
 }
 /** The month's bill is still to come and will run up to the day. */
 export function billRunsTo(facts: MoveOutFacts, day: string): boolean {
   const month = monthOf(day);
-  return facts.monthly && facts.fullBill && !facts.deadMonths.includes(month) && coveredTo(facts, month) === null
-    && !facts.covers.some(cover => cover.state === "void" && cover.from <= monthEnd(month) && cover.to >= `${month}-01`);
+  return facts.monthly && facts.fullBill && facts.billable && coveredTo(facts, month) === null && !neverBilled(facts).includes(month);
+}
+/** Months without a standing bill that the planner never bills again: voided, written off, or stopped. */
+function neverBilled(facts: MoveOutFacts): string[] {
+  const months = new Set(facts.deadMonths);
+  for (const cover of facts.covers) if (!stands(cover)) for (let month = monthOf(cover.from); month <= monthOf(cover.to); month = nextMonth(month)) months.add(month);
+  return [...months].filter(month => coveredTo(facts, month) === null).sort();
 }
 /** Months whose bill stopped at an earlier move-out day. The planner never adds the days after it. */
 function partMonths(facts: MoveOutFacts): { month: string; to: string }[] {
-  const months = [...new Set(facts.covers.filter(cover => cover.state !== "void").map(cover => monthOf(cover.to)))].sort();
+  const months = [...new Set(facts.covers.filter(stands).map(cover => monthOf(cover.to)))].sort();
   return months.flatMap(month => { const to = coveredTo(facts, month)!; return to < monthEnd(month) ? [{ month, to }] : []; });
+}
+/** Rent that no bill will ever ask for once the lease runs longer than before: the rest of a shortened month, and months that can't be billed again. */
+function lostRent(facts: MoveOutFacts, before?: string): MoveOutLine[] {
+  const old = facts.day === null ? null : monthOf(facts.day), counts = (month: string) => before === undefined || month < before;
+  const lost = [
+    ...partMonths(facts).filter(part => counts(part.month)).map(part => ({ month: part.month, from: nextDay(part.to), part: part.to })),
+    ...neverBilled(facts).filter(month => old !== null && month >= old && counts(month)).map(month => ({ month, from: `${month}-01` < facts.startDate ? facts.startDate : `${month}-01`, part: null })),
+  ].sort((a, b) => a.month.localeCompare(b.month));
+  return lost.flatMap((item): MoveOutLine[] => [...(item.part ? [{ key: "earlierDay", month: item.month, day: item.part } as const] : []),
+    { key: "gap", from: item.from, to: monthEnd(item.month) }]);
+}
+/** Days that follow each other are read as one. */
+function joinGaps(lines: MoveOutLine[]): MoveOutLine[] {
+  return lines.reduce<MoveOutLine[]>((all, line) => {
+    const last = all[all.length - 1];
+    if (last?.key === "gap" && line.key === "gap" && nextDay(last.to) === line.from) all[all.length - 1] = { ...last, to: line.to };
+    else all.push(line);
+    return all;
+  }, []);
 }
 
 /** The sentences under the date, in the order they are read. */
 export function moveOutLines(facts: MoveOutFacts, day: string): MoveOutLine[] {
-  const lines: MoveOutLine[] = [], month = monthOf(day), end = monthEnd(month);
+  const lines: MoveOutLine[] = [], month = monthOf(day), end = monthEnd(month), first = `${month}-01`;
   if (facts.monthly) {
-    for (const part of partMonths(facts)) if (part.month < month) {
-      lines.push({ key: "earlierDay", month: part.month, day: part.to }, { key: "gap", from: nextDay(part.to), to: monthEnd(part.month) });
-    }
+    lines.push(...lostRent(facts, month));
+    // Electricity goes on the next month's bill, which isn't made any more. Rent-only billing has its own electricity bills.
+    const electricity: MoveOutLine[] = facts.fullBill && facts.electricity && (facts.electricityTo ?? "") < day ? [{ key: "electricity", month, day }] : [];
     const covered = coveredTo(facts, month);
     if (covered === null) {
-      const first = `${month}-01`;
-      if (billRunsTo(facts, day)) {
-        lines.push({ key: "runs", month, day });
-        if (facts.electricity) lines.push({ key: "electricity", month, day });
-      } else lines.push({ key: "gap", from: facts.startDate > first ? facts.startDate : first, to: day });
+      lines.push(billRunsTo(facts, day) ? { key: "runs", month, day } : { key: "gap", from: facts.startDate > first ? facts.startDate : first, to: day }, ...electricity);
     } else {
-      lines.push({ key: covered === end ? "whole" : "earlierDay", month, day });
+      // A bill from the start day on isn't a whole month; that has no adopted sentence yet.
+      const whole = facts.covers.some(cover => stands(cover) && cover.from <= first && cover.to >= end);
+      if (whole || covered < end) lines.push({ key: whole ? "whole" : "earlierDay", month, day });
+      lines.push(...electricity);
       if (day > covered) lines.push({ key: "gap", from: nextDay(covered), to: day });
       else if (day < covered) lines.push({ key: "refund", month, day });
     }
-    const later = facts.covers.filter(cover => (cover.state === "unpaid" || cover.state === "paid") && monthOf(cover.from) > month);
+    const later = facts.covers.filter(cover => stands(cover) && monthOf(cover.from) > month);
     if (later.length) lines.push({ key: "later", months: [...new Set(later.map(cover => monthOf(cover.from)))].sort(),
       stop: facts.stopBills && later.some(cover => cover.state === "unpaid") });
   }
@@ -79,18 +109,19 @@ export function moveOutLines(facts: MoveOutFacts, day: string): MoveOutLine[] {
   // The nightly run ends a lease once both its end date and this day have passed.
   if (!facts.ended && facts.autoEnds && facts.endDate && facts.endDate < facts.today && day <= facts.today) lines.push({ key: "ends" });
   if (!facts.ended && facts.endDate && facts.endDate >= facts.today && day < facts.endDate) lines.push({ key: "taken", until: facts.endDate });
-  return lines;
+  return joinGaps(lines);
 }
 /** What stays after the date is removed. */
 export function moveOutRemovalLines(facts: MoveOutFacts): MoveOutLine[] {
-  const parts: MoveOutLine[] = facts.monthly ? partMonths(facts).flatMap((part): MoveOutLine[] => [
-    { key: "earlierDay", month: part.month, day: part.to }, { key: "gap", from: nextDay(part.to), to: monthEnd(part.month) }]) : [];
-  return facts.tenantTold ? [...parts, { key: "told" }] : parts;
+  const lost = facts.monthly ? joinGaps(lostRent(facts)) : [];
+  return facts.tenantTold ? [...lost, { key: "told" }] : lost;
 }
 
-/** The first thing wrong with a typed day, or null. An ended lease stays ended, so its day can't be in the future. */
+/** The latest day the form takes: two years ahead, against a wrong year. An ended lease stays ended, so today at the latest. */
+export const latestDay = (facts: Pick<MoveOutFacts, "ended" | "today">) => facts.ended ? facts.today : `${Number(facts.today.slice(0, 4)) + 2}${facts.today.slice(4)}`;
+/** The first thing wrong with a typed day, or null. */
 export function moveOutProblem(facts: MoveOutFacts, day: string): "invalid" | "beforeStart" | null {
   if (!isDay(day)) return "invalid";
   if (day < facts.startDate) return "beforeStart";
-  return facts.ended && day > facts.today ? "invalid" : null;
+  return day > latestDay(facts) ? "invalid" : null;
 }

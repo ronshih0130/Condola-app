@@ -44,15 +44,20 @@ test("MGT-202-AC1: the bill list says the move-out date isn't recorded and links
   const view = fullBillView({ state: "ready", month: "2026-12", rows: [raw({ pastEndDate: true }), raw({ leaseId: LEASE.replace("1", "2"), state: "unsupported", reason: "move_out_unconfirmed", parts: [], totalMinor: null, digest: null }),
     raw({ leaseId: LEASE.replace("1", "3") })] });
   view.rows.find(r => r.pastEndDate)!.endDate = "2026-12-01";
-  const html = renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" recordMoveOut />);
+  const html = renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" moveOut={{ act: true }} />);
   assert.match(strip(html), /12\/1 到期・尚未登記搬離日/);
   assert.match(strip(html), /預定搬離日已過，尚未登記搬離日。請先在租約登記。/);
   assert.equal(html.match(/data-testid="bills-record-move-out"/g)?.length, 2);
   assert.ok(html.includes(`href="${open}"`));
-  const without = renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" />);
+  const without = renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" moveOut={{ act: false }} />);
   assert.match(strip(without), /尚未登記搬離日/);
   assert.doesNotMatch(without, /edit=moveout/);
-  assert.match(strip(renderToStaticMarkup(<FullBillsPage view={view} locale="en" recordMoveOut />)), /Record move-out date/);
+  assert.match(strip(renderToStaticMarkup(<FullBillsPage view={view} locale="en" moveOut={{ act: true }} />)), /Record move-out date/);
+  // Switch off: nobody can record a day on the lease, so the words stay as they were.
+  const off = strip(renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" />));
+  assert.match(off, /12\/1 到期・尚未記錄退租/);
+  assert.match(off, /預定退租日已過，尚未確認退租。請先在租約確認。/);
+  assert.doesNotMatch(off, /搬離日/);
 });
 
 test("MGT-202-AC6: the tenant's list shows the day as the title and the sentence under it", () => {

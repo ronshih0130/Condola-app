@@ -12,7 +12,7 @@ export type FullBillRow = {
   leaseId: string; place: string; tenant: string | null; state: "ready" | "generated" | "unsupported"; reason: string | null;
   currency: string; periodStart: string | null; periodEnd: string | null; firstBill: boolean; moveInDate: string | null;
   moveOutDate: string | null; pastEndDate: boolean; parts: FullBillPart[]; totalMinor: string | null;
-  /** The contractual end date, read only for a holdover row (pastEndDate) for its note 「{M/D} 到期・尚未登記搬離日」. */
+  /** The contractual end date, read only for a holdover row (pastEndDate) for its note 「{M/D} 到期・尚未記錄退租」. */
   endDate: string | null;
   digest: string | null;
 };

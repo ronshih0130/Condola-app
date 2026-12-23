@@ -250,7 +250,7 @@ flags:
     ring: internal
     global_kill: "existing runtime MOVE_OUT_NOTICE_ENABLED absent or not exactly true"
     org_override: "platform_settings.move_out_notice enabled must be boolean true and allowed_org_ids must include this organization; organizations.feature_flags.move_out_notice must be boolean true"
-    activation: "default OFF everywhere; per-org admission exists; no staged or production activation in this change; Worker var remains the global kill"
+    activation: "Worker var on for staging only (MGT-202), absent in production; per-org admission stays default OFF; Worker var remains the global kill"
 
   move_out_notice:
     owner: Ron
@@ -259,7 +259,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.move_out_notice enabled must be boolean true and allowed_org_ids must include this organization; also requires runtime MOVE_OUT_NOTICE_ENABLED exactly true"
     org_override: "organizations.feature_flags.move_out_notice must be boolean true"
-    activation: "default OFF everywhere; per-org admission exists; no staged or production activation in this change; Worker var MOVE_OUT_NOTICE_ENABLED remains the additional global kill"
+    activation: "Worker var on for staging only (MGT-202), absent in production; per-org admission stays default OFF; Worker var MOVE_OUT_NOTICE_ENABLED remains the additional global kill"
 
   rent_reminders_v2:
     owner: Ron
