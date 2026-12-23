@@ -246,7 +246,8 @@ export async function correctUnpaidBill(session: Session, input: BillCorrectionI
   await admitCorrections(session, "exp.add");
   const reason = reasonOf(input), { orgId } = session, { runId, expenseId, amountMinor } = input;
   if (!reason || !isUuid(runId) || !isUuid(expenseId)) return { state: "invalid" };
-  const stop = new Error("nothing is kept");
+  // Thrown to take the bill back. Only a FlowError comes out of tx() as it is.
+  const stop = new FlowError("errors.generic");
   let refused: Recorded = { state: "changed" };
   return tx(session.userId, client => withEffectiveAuthority(client, session, "exp.add", async () => {
     await lockOwnerMonths(client, orgId);

@@ -36,7 +36,7 @@ test.before(async () => {
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: process.env.DATABASE_URL });
   await db.connect();
-  await db.query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true,"billing_previews":false,"owner_net_ledger":true,"notification_events_v2":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await db.query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true,"billing_previews":false,"owner_net_ledger":true,"monthly_report_delivery":true,"notification_events_v2":false}'::jsonb WHERE id=$1`, [ORG_ID]);
   for (const key of ["owner_net_ledger", "monthly_report_delivery"]) await db.query("INSERT INTO platform_settings(key,value) VALUES($2,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID, key]);
   const session = async (userId: string, role: "admin" | "accountant"): Promise<Session> => {
     const sessionId = randomUUID();
@@ -432,7 +432,7 @@ test("a report from before its amounts were kept is refused, and nothing is writ
   // The database refuses such a report by itself too, and keeps nothing of the correction.
   await assert.rejects(tx(accountant.userId, (c) => c.query("SELECT * FROM app.record_expense_correction($1,$2,100000,'owner','Synthetic',$3,$4::jsonb)",
     [ORG_ID, expense, randomUUID(), JSON.stringify([{ reportId: report, versionId: null, target: "100000", difference: "-800000", freed: [] }])]), { orgId: ORG_ID, environment: "live" }),
-  (error: { code?: string }) => error.code === "22023");
+  (error: { cause?: { code?: string } }) => error.cause?.code === "22023");
   assert.deepEqual([before[0], before[2]], [[], "0"]);
   assert.deepEqual(await stored(), before);
 });
