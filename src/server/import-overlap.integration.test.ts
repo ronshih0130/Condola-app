@@ -40,7 +40,7 @@ let phone = 912300000;
 const row = (at: { mark: string }, over: Partial<ImportRequestRow> = {}): ImportRequestRow => ({
   line: 7, propertyName: `合成${at.mark}`, address: `台北市合成路${at.mark}號`, ownerName: `屋主${at.mark}`, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", roomLabel: "", roomType: "",
   area: "", rent: "20000", tenantName: `新租客${at.mark}`, tenantPhone: `0${phone++}`, tenantEmail: "", startDate: "2026-06-01", endDate: "2033-05-31", deposit: "0", dueDay: "5",
-  electricity: "", rate: "", billKwh: "", billAmount: "", opening: "", depositReason: "", rateReason: "", notes: "", ...over,
+  electricity: "", rate: "", billKwh: "", billAmount: "", depositReason: "", rateReason: "", notes: "", ...over,
 });
 const roomRow = (at: Made, over: Partial<ImportRequestRow> = {}) => row(at, { rentalMode: "分租", roomLabel: "A", roomType: "套房", ...over });
 const named = (issues: { line: number; key: string; severity: string }[]) => issues.filter(issue => issue.severity === "error").map(issue => [issue.line, issue.key]);

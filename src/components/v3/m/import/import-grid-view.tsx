@@ -98,11 +98,12 @@ export function ImportErrorView({ locale, fileName, notice, picker, onRetry }: {
 }
 
 /** imp-done (AC14). */
-export function ImportDoneView({ locale, imported, skipped, onDownload }: { locale: Locale; imported: number; skipped: number; onDownload?: () => void }) {
+export function ImportDoneView({ locale, imported, skipped, notice, onDownload }: { locale: Locale; imported: number; skipped: number; notice?: string; onDownload?: () => void }) {
   const c = brandV3ImportGridCopy(locale);
   return <section className="v3-imp" data-testid="imp-done">
     <ImportSteps locale={locale} at={4} />
     <p className="v3-imp-alert" role="status" data-testid="imp-done-line">{fillImportGrid(c.done, { x: imported, y: skipped })}</p>
+    {notice ? <p className="v3-imp-alert" data-testid="imp-notice">{notice}</p> : null}
     <div className="v3-imp-actions">
       {skipped > 0 ? <button className="btn" type="button" data-testid="imp-done-download" onClick={onDownload}>{c.downloadSkipped}</button> : null}
       <a className="btn pri" href={IMPORT_DONE_HREF} data-testid="imp-finish">{c.finish}</a>

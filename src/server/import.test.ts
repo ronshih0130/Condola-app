@@ -26,6 +26,7 @@ import {
   indexTenantPhone,
   issuePreviewColumns,
   matchColumns,
+  openingBalanceRows,
   phoneMatchKeys,
   planOne,
   planRows,
@@ -68,7 +69,6 @@ function blank(line = 2): ImportRequestRow {
     rate: "",
     billKwh: "",
     billAmount: "",
-    opening: "",
     depositReason: "",
     rateReason: "",
     notes: "",
@@ -362,6 +362,21 @@ test("ROC year 115 is 2026-01-05 for era text, separators, and full-width digits
     assert.equal(row.issues.some((issue) => issue.key === "im_e_date"), false, form);
     assert.equal(row.startDate, "2026-01-05", form);
   }
+});
+
+test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that has it is counted, never read or refused", () => {
+  for (const locale of ["zh-TW", "en"] as const) assert.equal(templateHeaders(locale).some((header) => /欠款|opening|arrears/i.test(header)), false, locale);
+  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "0", "0.00", "", "無", "-"];
+  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears"]) {
+    const table = [[...templateHeaders("zh-TW"), header], ...amounts.map((amount, index) => [...IMPORT_FIELDS.map((field) => lease({ unitLabel: `${index + 1}F` })[field]), amount])];
+    assert.equal(openingBalanceRows(table), 4, header);
+    const rows = tableToRows(table, matchColumns(table[0]));
+    assert.equal(rows.some((row) => "opening" in row), false, header);
+    assert.deepEqual(validateImportRows(rows, "2026-10-21").flatMap((row) => row.issues.filter((issue) => issue.severity === "error")).filter((issue) => issue.key !== "im_e_phone_dup"), [], header);
+  }
+  assert.equal(openingBalanceRows([[...templateHeaders("zh-TW")], IMPORT_FIELDS.map((field) => lease()[field])]), 0, "without the column");
+  assert.equal(openingBalanceRows([]), 0);
+  assert.equal("openingMinor" in totalsFromPlans([], "a.csv", true), false);
 });
 
 test("one blocked row zeroes the commit totals and a dry run still counts the valid rows", () => {

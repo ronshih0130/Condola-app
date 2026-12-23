@@ -12,7 +12,7 @@ import {
 } from "../../../../lib/b058-import-grid";
 import { loadGridFile, previewInBatches } from "../../../../lib/b058-import-grid-io";
 import {
-  fieldLabel, ignoredNationalIdHeaders, templateHeaders,
+  fieldLabel, ignoredNationalIdHeaders, openingBalanceRows, templateHeaders,
   type ImportField, type ImportIssue, type ImportRequestRow, type ImportResult,
 } from "../../../../server/owner-import";
 import type { ImportRegion } from "../../../../server/import-region";
@@ -304,13 +304,15 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   if (phase.kind === "error") {
     return <ImportErrorView locale={locale} fileName={phase.fileName} notice={phase.notice} picker={picker} onRetry={() => { if (file) void loadFile(file); }} />;
   }
+  const openingRows = openingBalanceRows(table), openingNotice = openingRows ? t("im_opening", { n: openingRows }) : "";
   if (phase.kind === "done") {
-    return <ImportDoneView locale={locale} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
+    return <ImportDoneView locale={locale} notice={openingNotice} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
   }
 
   const ignoredHeaders = ignoredNationalIdHeaders(headers);
   const notices = [
     ...(ignoredHeaders.length ? [t("im_ignored", { cols: ignoredHeaders.join("、") })] : []),
+    ...(openingNotice ? [openingNotice] : []),
     ...(parsed.missing.length ? [t("im_map_miss", { n: parsed.missing.length })] : []),
     ...(previewFailed ? [t("i_generic")] : []),
     ...(notice ? [notice] : []),

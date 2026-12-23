@@ -17,6 +17,7 @@ import {
   importProblemRows,
   ignoredNationalIdHeaders,
   matchColumns,
+  openingBalanceRows,
   missingRequired,
   previewBadColumns,
   rowHasError,
@@ -44,7 +45,6 @@ const EMPTY: ImportResult = {
   created: { properties: 0, units: 0, rooms: 0, owners: 0, tenants: 0, leases: 0, vacant: 0 },
   reused: { units: 0, tenants: 0, leases: 0 },
   duplicateRows: 0,
-  openingMinor: 0,
   errors: [],
   warnings: [],
 };
@@ -76,6 +76,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   tRef.current = t;
 
   const mapping = useMemo(() => (table[0] ? matchColumns(table[0]) : null), [table]);
+  const openingRows = useMemo(() => openingBalanceRows(table), [table]);
   const ignoredIds = useMemo(() => ignoredNationalIdHeaders(table[0] ?? []), [table]);
   const parsed = useMemo(() => (mapping ? validateImportRows(tableToRows(table, mapping, detailsEnabled ? rowNumbers : undefined), undefined, region, sameOwners) : []), [mapping, table, rowNumbers, detailsEnabled, region, sameOwners]);
   const missing = mapping ? missingRequired(mapping) : [];
@@ -496,6 +497,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
               {t("im_ignored", { cols: ignoredIds.join("、") })}
             </p>
           ) : null}
+          {openingRows ? <p className="alert" data-testid="import-opening-notice">{t("im_opening", { n: openingRows })}</p> : null}
           <div style={{ overflowX: "auto" }}>
             <table className="t" data-testid="import-preview-table">
               <thead>
@@ -574,6 +576,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
               {t("im_ignored", { cols: ignoredIds.join("、") })}
             </p>
           ) : null}
+          {openingRows ? <p className="alert" data-testid="import-opening-notice">{t("im_opening", { n: openingRows })}</p> : null}
           {done.duplicateRows > 0 ? (
             <p className="alert" data-testid="import-duplicate-notice">
               {done.created.properties + done.created.units + done.created.rooms + done.created.leases + done.created.tenants + done.created.owners === 0
@@ -597,6 +600,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <button
               className="btn"
               type="button"
+              data-testid="import-again"
               onClick={() => {
                 setStep(0);
                 setTable([]);
@@ -734,7 +738,6 @@ function requestRows(rows: ParsedImportRow[]): ImportRequestRow[] {
     rate: row.rate === null ? "" : String(row.rate),
     billKwh: row.billKwh === null ? "" : String(row.billKwh),
     billAmount: row.billAmountMinor === null ? "" : String(row.billAmountMinor / 100),
-    opening: row.openingMinor ? String(row.openingMinor / 100) : "",
     depositReason: row.depositReason ?? "",
     rateReason: row.rateReason ?? "",
     notes: row.notes ?? "",
