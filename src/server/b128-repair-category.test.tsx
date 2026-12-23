@@ -149,7 +149,7 @@ test("TEN-56-AC11 / GS-02: a failed visit save retains the category, selection a
 function createBody(text: string) {
   return text.slice(text.indexOf("export async function createTicket("), text.indexOf("\nexport async function updateTicket("));
 }
-function domainHarness(text: string, on = true) {
+function domainHarness(text: string, on = true, helperOpen = false, draftOpen = true) {
   const statements: { sql: string; args: unknown[] }[] = [];
   let reads = 0, transactions = 0;
   const lease = { property_id: "property", unit_id: "unit", target_room_id: null, org_id: "org" };
@@ -162,9 +162,11 @@ function domainHarness(text: string, on = true) {
     tx: async (_u: unknown, fn: (c: typeof client) => unknown) => { transactions++; return fn(client); },
     withEffectiveAuthority: async (_c: unknown, _s: unknown, _p: unknown, fn: () => unknown) => fn(),
     assertCustomAuthorityOn: async () => {}, assertCurrentArchiveCaller: async () => {},
-    one: async (_c: unknown, sql: string) => sql.includes("FROM leases") ? lease : { id: "ticket" },
+    one: async (_c: unknown, sql: string, args: unknown[] = []) => sql.includes("helper_form_sent") ? (statements.push({ sql, args }), { open: draftOpen }) : sql.includes("FROM leases") ? lease : { id: "ticket" },
     maybe: async () => ({ id: "contact" }), admitLeaseArchiveAncestry: async () => lease,
     nextTicketNumber: async () => 1001, requireOrgScope: () => "org", markTryout: async () => {},
+    isUuid: (value: string) => /^[0-9a-f-]{36}$/.test(value),
+    helperWindow: () => helperOpen ? new Date() : null,
     recordInitialVisitOn: async () => { statements.push({ sql: "VISIT", args: [] }); },
   };
   return { create: compile(createBody(text), {}, deps).createTicket, statements, counts: () => ({ reads, transactions }) };
@@ -204,6 +206,25 @@ test("TEN-56-AC11: domain writes the category in the same tenant INSERT, before 
     await assert.rejects(h.create(actor, { ...input, repairCategory: value }), FlowError);
     assert.equal(h.counts().transactions, 0);
   }
+});
+
+test("PLT-60: outside the staging window createTicket runs no helper statement; inside it, one more, before the repair", async () => {
+  const head = source("src/server/domain.ts");
+  const off = domainHarness(head), on = domainHarness(head, true, true);
+  await off.create(tenant, input); await on.create(tenant, input);
+  assert.ok(!off.statements.some(s => s.sql.includes("helper_")));
+  const at = on.statements.findIndex(s => s.sql === "SELECT app.helper_form_sent($1,$2) AS open");
+  assert.deepEqual(on.statements[at].args, ["lease", null]);
+  assert.ok(at < on.statements.findIndex(s => s.sql.includes("INSERT INTO maintenance_tickets")));
+  assert.deepEqual(on.statements.filter((_, i) => i !== at), off.statements);
+  // A form opened from a draft always asks about that draft, also after the window closed, and a closed one writes nothing.
+  const helperDraft = "11111111-1111-4111-8111-111111111111";
+  const late = domainHarness(head, true, false), closed = domainHarness(head, true, true, false);
+  await late.create(tenant, { ...input, helperDraft });
+  assert.deepEqual(late.statements.find(s => s.sql.includes("helper_form_sent"))!.args, ["lease", helperDraft]);
+  await assert.rejects(closed.create(tenant, { ...input, helperDraft }), /errors\.helperDraftChanged/);
+  assert.ok(!closed.statements.some(s => s.sql.includes("INSERT INTO")));
+  await assert.rejects(domainHarness(head).create(tenant, { ...input, helperDraft: "x" }), /errors\.notFound/);
 });
 
 test("TEN-56-AC11: migration is transactional, bounded, nullable and constrained without privileges/functions/backfill; v2 page unchanged", () => {

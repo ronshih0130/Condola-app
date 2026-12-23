@@ -580,12 +580,17 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
+        // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
+        .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>
             `      ${field}: text(formData.get("${field}")),\n`).join(""))
         .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')
         .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
+        // Spec-Change: PLT-60 (Ron 2026-12-22, one staging test) — forward the LINE group draft a tenant's form was opened from; absent on every other form.
+        .replace('import { repairCategoryInput } from "./b128-repair-category";\n', '$&import { helperDraftInput } from "./b088-visit-rules";\n')
+        .replace('      ...repairCategoryInput(formData),\n', '$&      ...helperDraftInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
         // Spec-Change: MGT-172 AC7 create-lease result carries the signing outcome

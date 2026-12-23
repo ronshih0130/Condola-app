@@ -99,6 +99,7 @@ async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
     "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined,readPropertyLeaseRents:async()=>undefined},
     "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
+    "../utilities/property-electricity":{propertyElectricity:async()=>undefined},
     "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>ready},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
@@ -298,6 +299,7 @@ test("v3 wrapper wires the existing reader/actions and preserves action error qu
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
     "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined,readPropertyLeaseRents:async()=>undefined},
     "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
+    "../utilities/property-electricity":{propertyElectricity:async()=>undefined},
     "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>data},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
@@ -383,6 +385,7 @@ test("MGT-173 AC8 wrapper gates overview, financial flag and repair target by la
       "../../../../server/queries":{propertyDetail:async()=>detail},
       "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>financial},
       "../../../../server/b057-daily-ops-flags":{dailyOpsPanelEnabledForOrg:async()=>dailyOps},
+      "../utilities/property-electricity":{propertyElectricity:async()=>undefined},
       "./overview-data":{readPropertyOverview:async(_s:unknown,d:unknown,p:unknown,f:unknown)=>{
         calls++;assert.equal(d,ready);assert.equal(p,roomRows);assert.equal(f,financial);
         return {urgencyFacts:[{kind:"inviteFailed",roomId:"r"}],moneyMissing:financial};

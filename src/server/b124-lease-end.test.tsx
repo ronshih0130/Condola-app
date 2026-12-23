@@ -295,6 +295,8 @@ test("the server action applies consent first and delegates to the flag-first ga
 // T-SWEEP: a void-only invoice predicate (status <> 'void' / NOT IN ('draft','void')) would count a written-off bill as
 // owed. Every remaining occurrence is reviewed below (file → count, with why it is safe); a new one fails the build.
 const REVIEWED: Record<string, [number, string]> = {
+  "src/server/taipower-bill.ts": [5, "Spec-Change: MGT-198 AC2 to AC4b, status of expenses (4) and of one electricity registration, not invoices"],
+  "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": [1, "Spec-Change: MGT-198-AC4, fn_expense_locks as before: owner_statements status, not invoices"],
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": [1, "Spec-Change: MGT-185-AC2, a written-off deposit bill was issued, so the deposit is never asked for or billed again"],
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
@@ -311,7 +313,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/utility-posting.ts": [2, "utility bills / runs status"],
   "src/server/domain.ts": [3, "utility bills and owner_statements status"],
   "src/server/utility-expense.ts": [3, "expenses status"],
-  "src/server/expenses.ts": [4, "expenses / statements status"],
+  "src/server/expenses.ts": [5, "expenses / statements status; Spec-Change: the fifth is the repeated-press check on the expense itself, no invoice read"],
   "supabase/migrations/20261018120000_schema.sql": [2, "invoice CHECK + a utility reader"],
   "supabase/migrations/20261028130000_utility_charge_posting.sql": [10, "utility runs / allocation lines"],
   "supabase/migrations/20261028150000_utility_vacant_expense.sql": [1, "expenses"],

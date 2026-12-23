@@ -37,12 +37,12 @@ export function TaipowerPanel({ locale, effect, money, canPost, unitId, runId, r
           <label>{c.amount}<input className="inp" name="amount" inputMode="decimal" required autoComplete="off" /></label>
           <label>{c.from}<input className="inp" type="date" name="from" required /></label>
           <label>{c.to}<input className="inp" type="date" name="to" required /></label>
-          <PendingSubmit label={c.enter} pendingLabel={c.saving} testId="taipower-bill-save" />
+          <PendingSubmit label={c.enter} pendingLabel={c.saving} testId="taipower-bill-save" className="btn pri" />
         </form>
       </details>}
     </>}
-    {effect.earlierExpense && <p className="alert warn" data-testid="taipower-first">
+    {effect.earlierExpense && <p className="alert warn" data-testid="taipower-first"><span>
       {fill(c.first, { m: month, text: effect.earlierExpense.description, amount: amount(effect.earlierExpense.amountMinor) })}{" "}
-      <Link href={`/m/expenses/${effect.earlierExpense.id}`}>{c.view}</Link></p>}
+      <Link href={`/m/expenses/${effect.earlierExpense.id}`}>{c.view}</Link></span></p>}
   </section>;
 }

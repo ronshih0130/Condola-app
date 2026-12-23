@@ -12,7 +12,7 @@ const zh = {
   ownerPays: "租客的電費由公司收到後，加在繳款的那個月。",
   noBill: "尚未記入台電帳單，這次不會從屋主報表扣除。收到帳單後，請記入。", enter: "記入台電帳單",
   amount: "台電帳單金額", from: "帳單起日", to: "帳單訖日", period: "{from} 至 {to}",
-  first: "這個物件 {m}已有一筆支出「{text}」{amount}，可能是同一張台電帳單。請先到支出確認，避免重複扣款。", view: "查看這筆支出",
+  first: "這個物件 {m}已有一筆支出「{text}」{amount}，可能是同一張台電帳單。請先到支出確認，避免重複扣款。", view: "查看此筆支出",
 };
 const en: typeof zh = {
   section: "Electricity", question: "Who pays the Taipower bill?", company: "Company", owner: "Owner", unset: "Not set", change: "Change", save: "Save", cancel: "Cancel", saving: "Working…",

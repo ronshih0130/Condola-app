@@ -3,7 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const lineHash = (value: string) => createHash("sha256").update(value).digest("hex");
 export class LineError extends Error {
-  constructor(public status: number, public code: string, public company?: string) { super(code); }
+  constructor(public status: number, public code: string, public company?: string, public linked = false) { super(code); }
 }
 export function rejectLine(status: number, code: string, company?: string): never { throw new LineError(status, code, company); }
 export function equalHash(value: string, expected: string | null) {

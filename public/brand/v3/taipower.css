@@ -1,5 +1,6 @@
 /* MGT-198: 台電帳單由誰繳 on 電費登記 and 物件. Loaded only in the brand_v3 branch. */
 html[data-brand-v3] .v3-taipower-choice { border:0; padding:0; margin:12px 0; display:grid; gap:4px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-dialog fieldset.v3-taipower-choice { border:0; padding:0; margin:0; }
 html[data-brand-v3] .v3-taipower-choice legend { padding:0; font-weight:600; }
 html[data-brand-v3] .v3-taipower-choice label { display:flex; gap:12px; align-items:flex-start; min-height:44px; padding:10px 0; cursor:pointer; }
 html[data-brand-v3] .v3-taipower-choice label input { margin-top:4px; flex:none; width:20px; height:20px; }

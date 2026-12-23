@@ -1498,6 +1498,36 @@ test("paper UI page registry: OFF or failed admission reads no input/data and wr
   }
 });
 
+// MGT-158-AC6: the company signer's page. companySigningAvailable3 = e-sign switch + brand_v3 + the company's
+// e-sign rollout. A lookup that fails is an error, so the named signer never meets a 404 while signing waits for them.
+test("company signing page: OFF or a refused role is a 404, a failed lookup an error, all before input, signing or lease reads", async () => {
+  const { companySigningAvailable3 } = await import("./esign/signer-ui");
+  const boom = async () => { throw new Error("lookup failed"); };
+  const path = "src/app/m/leases/[id]/esign/page.tsx";
+  for (const [label, kind, role, enabled, brand, available] of [
+    ["e-sign off", "staff", "admin", false, async () => true, async () => true], ["brand_v3 off", "staff", "admin", true, async () => false, async () => true],
+    ["brand_v3 lookup fails", "staff", "admin", true, boom, async () => true], ["not rolled out", "staff", "admin", true, async () => true, async () => false],
+    ["rollout lookup fails", "staff", "admin", true, async () => true, boom], ["accountant", "staff", "accountant", true, async () => true, async () => true],
+    ["tenant", "tenant", null, true, async () => true, async () => true],
+  ] as const) {
+    const calls: string[] = [];
+    const allowed = new Map<string, Record<string, unknown>>([
+      ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); } }],
+      ["@/server/session", { getSession: async () => { calls.push("session"); return { orgId: ORG, kind, role, customRole: null }; } }],
+      ["@/server/flag-gate", { FLAG_GATE }],
+      ["@/server/esign/signer-ui", { companySigningAvailable3: (s: Parameters<typeof companySigningAvailable3>[0]) => companySigningAvailable3(s,
+        { enabled: () => enabled, brand, available }) }],
+      ["next/navigation", { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } }],
+    ]);
+    const Page = compile(read(path), (name: string) => recordingDependency(name, calls, allowed.get(name))).default as ((props: unknown) => Promise<unknown>) & Record<symbol, unknown>;
+    assert.equal(Page[FLAG_GATE], "brand_v3");
+    calls.length = 0;
+    const failed = label.endsWith("lookup fails");
+    await assert.rejects(() => Page({ params: trackPageInput("params", { id: UNIT }, calls), searchParams: trackPageInput("searchParams", {}, calls) }), failed ? /^Error: lookup failed$/ : /^Error: NEXT_NOT_FOUND$/, label);
+    assert.deepEqual(calls, failed ? ["consent", "session"] : ["consent", "session", "notFound"], label);
+  }
+});
+
 // S3ALINE-AUTH-6: dedicated routes have no request, cookie, provider or business access before the gate.
 const s3lineRoutes = [
   {path:"src/app/api/esign/line/start/route.ts",method:"POST"},
@@ -3141,6 +3171,9 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
    "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
+   // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
+   "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},
+   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
   });
   const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
@@ -3403,4 +3436,86 @@ test("MGT178_ACTION_RESULTS: ON saves the form's fields; field errors pass throu
   const crashCalls: string[] = [];
   assert.deepEqual(await mgt178Action(true, async () => { throw new Error("db"); }, crashCalls).actionMgt178SaveRoom(form), { state: "failed" }, "MGT178_ACTION_RESULTS crash");
   assert.ok(crashCalls.includes("logged"), "MGT178_ACTION_RESULTS crash logged");
+});
+
+// PLT-65 (staging test, helper_group_test): 「接手急件」 joins the flag-OFF inventory. Not staging, not a manager, or the
+// company flag OFF / failing → 404 after consent, session and the custom-role guard, before the form or any write.
+function urgentAction(on: { audience?: boolean; flag?: boolean }, take: (...args: unknown[]) => unknown, calls: string[]) {
+  return compile(read("src/server/helper-urgent-actions.ts"), {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "next/cache": { revalidatePath: (path: string) => { calls.push(path); } },
+    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "./b017-custom-role-governance": { guardEffectiveSession: async (session: unknown, key: string) => { calls.push(key); return session; } },
+    "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", role: "admin", orgId: ORG }; } },
+    "./errors": { FlowError, logServerError: () => calls.push("logged") },
+    "./helper-urgent": { helperUrgentAudience: () => on.audience ?? true, takeUrgentItem: take,
+      helperGroupTestEnabledForOrg: async () => { calls.push("flag"); return on.flag ?? true; } },
+  }) as typeof import("./helper-urgent-actions");
+}
+test("HELPER_URGENT_FLAG_OFF: actionTakeUrgent is 404 off staging, for another role, and with the company flag OFF", async () => {
+  for (const [on, order] of [[{ audience: false }, ["consent", "session", "tickets.update"]], [{ flag: false }, ["consent", "session", "tickets.update", "flag"]]] as const) {
+    const calls: string[] = [];
+    const input = new Proxy(new FormData(), { get() { assert.fail("HELPER_URGENT_FLAG_OFF: form read"); } });
+    await assert.rejects(() => urgentAction(on, () => assert.fail("HELPER_URGENT_FLAG_OFF: writer reached"), calls).actionTakeUrgent({ failed: false }, input), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, order);
+  }
+});
+test("HELPER_URGENT_RESULTS: a take refreshes 今天 and 通知; a failure says so and refreshes nothing", async () => {
+  const form = new FormData(); form.set("itemId", UNIT); form.set("orgId", "ignored");
+  const calls: string[] = []; let seen: unknown[] = [];
+  assert.deepEqual(await urgentAction({}, async (...args) => { seen = args; return "taken"; }, calls).actionTakeUrgent({ failed: false }, form), { failed: false });
+  assert.deepEqual(seen.slice(1), [UNIT]); assert.deepEqual(calls.slice(-2), ["/m", "/m/notifications"]);
+  const broken: string[] = [];
+  assert.deepEqual(await urgentAction({}, async () => { throw new Error("db"); }, broken).actionTakeUrgent({ failed: false }, form), { failed: true });
+  assert.equal(broken.at(-1), "logged");
+});
+
+// PLT-69 (staging test, helper_group_test): the page 「AI 如何協助你」 and its action. Not a tenant on staging inside the
+// test window, or the company flag OFF / failing → 404 before the form, any read or any write.
+function helperReport(on: { audience?: boolean; flag?: boolean }, calls: string[], data: Record<string, unknown>) {
+  const mocks = {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { throw new Error(`NEXT_REDIRECT ${to}`); } },
+    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "./b017-custom-role-governance": { guardEffectiveSession: async (session: unknown, key: string) => { calls.push(key); return session; } },
+    "./session": { getSession: async () => { calls.push("session"); return { kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }; } },
+    "./errors": { FlowError, logServerError: () => calls.push("logged") },
+    "./helper-report": { helperTenantAudience: () => on.audience ?? true, ...data },
+    "./helper-urgent": { helperGroupTestEnabledForOrg: async () => { calls.push("flag"); return on.flag ?? true; } },
+    "@/components/v3/tenant/helper-consent": { HelperConsentPage: () => null },
+    "@/server/flag-gate": { FLAG_GATE },
+  };
+  const all = { ...mocks, ...Object.fromEntries(Object.entries(mocks).filter(([name]) => name.startsWith("./")).map(([name, value]) => [name.replace("./", "@/server/"), value])) };
+  return {
+    action: compile(read("src/server/helper-report-actions.ts"), all) as typeof import("./helper-report-actions"),
+    page: compile(read("src/app/t/helper/page.tsx"), (name: string) => {
+      if (name === "@/server/page-flag-gate") return compile(read("src/server/page-flag-gate.ts"), all);
+      if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+      return (all as Record<string, unknown>)[name] ?? assert.fail(`Unmocked dependency: ${name}`);
+    }) as { default: (props: object) => Promise<unknown> },
+  };
+}
+test("HELPER_CONSENT_FLAG_OFF: the page and its action are 404 outside the test, with the flag OFF, and without a linked group", async () => {
+  const none = { readHelperConsent: () => assert.fail("HELPER_CONSENT_FLAG_OFF: read"), setHelperConsent: () => assert.fail("HELPER_CONSENT_FLAG_OFF: write") };
+  for (const on of [{ audience: false }, { flag: false }]) {
+    const input = new Proxy(new FormData(), { get() { assert.fail("HELPER_CONSENT_FLAG_OFF: form read"); } });
+    await assert.rejects(() => helperReport(on, [], none).action.actionHelperConsent({ result: "idle" }, input), /NEXT_NOT_FOUND/);
+    await assert.rejects(() => helperReport(on, [], none).page.default({}), /NEXT_NOT_FOUND/);
+  }
+  await assert.rejects(() => helperReport({}, [], { readHelperConsent: async () => null }).page.default({}), /NEXT_NOT_FOUND/);
+  assert.ok(await helperReport({}, [], { readHelperConsent: async () => ({ choice: null }) }).page.default({}));
+});
+test("HELPER_CONSENT_RESULTS: ai saves, manual saves and opens the form, anything else or a failure says so", async () => {
+  const send = (choice: string, set: (...args: unknown[]) => Promise<boolean>, calls: string[] = []) => {
+    const form = new FormData(); form.set("choice", choice); form.set("userId", "ignored");
+    return helperReport({}, calls, { setHelperConsent: set }).action.actionHelperConsent({ result: "idle" }, form);
+  };
+  const seen: unknown[] = [];
+  assert.deepEqual(await send("ai", async (_s, choice) => { seen.push(choice); return true; }), { result: "saved" });
+  await assert.rejects(() => send("manual", async (_s, choice) => { seen.push(choice); return true; }), /NEXT_REDIRECT \/t\/repair\?new=helper/);
+  assert.deepEqual(seen, ["ai", "manual"]);
+  assert.deepEqual(await send("all", async () => assert.fail("write")), { result: "failed" });
+  assert.deepEqual(await send("ai", async () => false), { result: "failed" });
+  const calls: string[] = [];
+  assert.deepEqual(await send("ai", async () => { throw new Error("db"); }, calls), { result: "failed" });
+  assert.equal(calls.at(-1), "logged");
 });

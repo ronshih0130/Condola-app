@@ -52,6 +52,7 @@ async function loadSigningCard(session: Session, leaseId: string, paper: Paramet
     }
   }
   const electronic: EsignCardProps = { leaseId, role: session.role, view, data, log, locale: session.locale, calendar: session.calendar,
+    signerHref: view.mode === "online" && view.v3 && view.selfSign ? `/m/leases/${encodeURIComponent(leaseId)}/esign` : undefined,
     send: actionEsignSend3, step: actionEsignStep3, signerInvitations };
   if (await paperContractAvailableFor(session)) return await PaperContractEntry({ session, leaseId, ...paper, electronic });
   // MGT-158-AC26 with paper upload OFF: the imported card without upload, never the send form. A failed read is GS-02 (catch above).
