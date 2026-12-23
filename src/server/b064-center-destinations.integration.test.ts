@@ -84,7 +84,8 @@ test("B-064 gateways: list parity, open = mark + destination, per-party reads, v
 
     // Flags: everything this test needs, all ON for this one organization only.
     await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key IN ('notification_center_v2','vendor_account')`, [ORG_ID]);
-    await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"notification_center_v2":true,"vendor_link":false,"vendor_account":true,"vendor_workbench":true}'::jsonb,plan_tier='beta' WHERE id=$1`, [ORG_ID]);
+    await c.query(`INSERT INTO platform_settings(key,value) VALUES('vendor_link',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [ORG_ID]);
+    await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"notification_center_v2":true,"vendor_link":true,"vendor_account":true,"vendor_workbench":true}'::jsonb,plan_tier='beta' WHERE id=$1`, [ORG_ID]);
     const first = await job(), second = await job();
     await c.query("BEGIN");
     const b010 = (await c.query<{ id: string; created_at: string }>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text`,

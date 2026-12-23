@@ -305,12 +305,9 @@ async function lateDispatch(handoff: boolean, staff = admin, propertyId = proper
   await db.query(`INSERT INTO public.maintenance_tickets(id,org_id,property_id,ticket_number,category,title,description,status)
     VALUES($1,$2,$3,$4,'plumbing','Synthetic dispatch','Synthetic repair','open')`, [ticket, org, propertyId, serial++]);
   __setVendorLinkKillSwitchForTests(true);
-  let job: string;
-  try {
-    job = (await dispatchVendor(staff, ticket, { vendorName: "B120-F1 " + randomUUID(), vendorPhone: "0912111333",
-      vendorTrade: "plumbing", contactWindow: "Monday" }, origin)).jobId;
-    await approveVendorSharing(staff, ticket, job, { description: "Synthetic repair", attachmentIds: [] });
-  } finally { __setVendorLinkKillSwitchForTests(false); }
+  const job = (await dispatchVendor(staff, ticket, { vendorName: "B120-F1 " + randomUUID(), vendorPhone: "0912111333",
+    vendorTrade: "plumbing", contactWindow: "Monday" }, origin)).jobId;
+  await approveVendorSharing(staff, ticket, job, { description: "Synthetic repair", attachmentIds: [] });
   const vendor = (await db.query("SELECT vendor_contact_id FROM public.repair_vendor_jobs WHERE org_id=$1 AND id=$2", [org, job])).rows[0].vendor_contact_id as string;
   const { recipients, bells } = await snapshot({ kind: "dispatch_assigned", source: job, persona: "vendor" }, true, handoff, org);
   assert.equal(recipients.length, 1);

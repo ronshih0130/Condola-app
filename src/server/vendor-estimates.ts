@@ -1,3 +1,4 @@
+import type { Client } from "pg";
 import { maybe, svc } from "./db";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
@@ -6,6 +7,7 @@ import { assertIdentifiers } from "./repair-approval-rules";
 import type { VendorEstimateContext, VendorEstimateResult } from "../lib/vendor-estimate-types";
 import { assertVendorEstimate, type VendorEstimateInput } from "./vendor-estimate-rules";
 import { requireOrgScope } from "./org-guard";
+import { vendorLinkEnabledOn } from "./vendor-repair";
 import { auditScope, recordAudit } from "./audit-write";
 import type { Session } from "./types";
 
@@ -13,10 +15,20 @@ function tokenHash(token: string) {
   if (!vendorTokenAcceptable(token)) throw new FlowError("errors.forbidden");
   return hashVendorToken(token);
 }
+/** VEN-01: whether this link is a job's while its company's vendor_link is not in effect, so that it only waits. */
+async function linkWaitsOn(client: Client, hash: string): Promise<boolean> {
+  const job = await maybe<{ org_id: string }>(client, "SELECT org_id::text FROM repair_vendor_jobs WHERE token_hash=$1", [hash]);
+  return job !== null && !(await vendorLinkEnabledOn(client, job.org_id));
+}
+export async function vendorEstimateWaits(token: string): Promise<boolean> {
+  const hash = tokenHash(token);
+  return svc(null, client => linkWaitsOn(client, hash));
+}
 export async function submitVendorEstimate(token: string, input: VendorEstimateInput): Promise<VendorEstimateResult> {
   assertVendorEstimate(input);
   const hash = tokenHash(token);
   return svc(null, async client => {
+    if (await linkWaitsOn(client, hash)) throw new FlowError("errors.forbidden");
     const row = await maybe<{ result: VendorEstimateResult }>(client,
       "SELECT app.b026_submit_vendor_estimate($1::text,$2::uuid,$3::uuid,$4::bigint,$5::text,$6::smallint,$7::text,$8::jsonb) AS result",
       [hash, input.requestId, input.expectedHeadId, input.amountMinor.toString(), input.currency,
@@ -27,7 +39,7 @@ export async function submitVendorEstimate(token: string, input: VendorEstimateI
 }
 export async function vendorEstimateContext(token: string): Promise<VendorEstimateContext | null> {
   const hash = tokenHash(token);
-  return svc(null, async client => (await maybe<{ result: VendorEstimateContext | null }>(client,
+  return svc(null, async client => await linkWaitsOn(client, hash) ? null : (await maybe<{ result: VendorEstimateContext | null }>(client,
     "SELECT app.b026_vendor_estimate_context($1::text) AS result", [hash]))?.result ?? null);
 }
 export type ManagerEstimate = {
