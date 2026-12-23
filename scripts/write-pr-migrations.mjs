@@ -34,6 +34,10 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
+  "supabase/migrations/20261231235040_visit_time_no_estimate.sql": {
+    addOnly: false,
+    reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
+  },
   "supabase/migrations/20261231234970_first_open_month.sql": {
     addOnly: false,
     reason: "MGT-198-AC4 / CoS 2026-12-22: one private guard row per company and three role-checked functions: the lock, the first open month of an owner, and the same answer read-only. Function and privilege review required. No backfill or flag change.",
