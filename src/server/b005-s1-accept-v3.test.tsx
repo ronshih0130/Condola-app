@@ -1015,6 +1015,16 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
   .replace('params.error === "wait" ? t("i_portal_invite_locked") :\n              ', "")
   // Spec-Change: PLT-75-AC3 — remove only the missing-invitation message before checking both original pins.
   .replace('params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :\n              ', "")
+  // Spec-Change: Brand 4.0 (CoS 2026-12-22) — remove only the 4.0 branch, which is off by default, before checking both original pins.
+  .replace(`import { pageBrandV4 } from "@/server/brand-v4";
+import { LoginV4 } from "@/components/v4/login";
+`, "")
+  .replace(`  if (emailForm && await pageBrandV4(session?.orgId)) {
+    return <LoginV4 locale={prefs.locale} line={liveLine?.props.href ?? null} demoLine={demoLine && lineLoginEnabled()} next={next}
+      footer={{ text: loginFooter, demo: footerHasProductLine(loginFooter) }} params={params} errorKey={errorKey}
+      signIn={actionSignIn} lineLogin={actionLineLogin} resend={actionResendSignup} />;
+  }
+`, "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
  // Spec-Change: PLT-75 AC3. Pin the new source and prove all other bytes still match the old pin.
@@ -1056,6 +1066,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/components/auth-hash": { AuthHashForward: noop },
       "@/components/brand": { AuthBrand: noop },
       "@/server/brand-v2": { brandV2Enabled: () => false },
+      "@/server/brand-v4": { pageBrandV4: async () => false },
       "@/line-copy": { appFooterText: (value: string) => value, footerHasProductLine: () => false },
       "@/server/demo": { showDemoLineCopy: () => demo, lineLoginEnabled: () => demoLogin, demoModeEnabled: () => demo },
       "@/server/session": { readSession: async () => (opts.session ? { userId: "u" } : null), requestPrefs: async () => ({ locale: "zh-TW" }) },
@@ -1480,14 +1491,14 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
   const accept = page.default as typeof import("../app/accept/[token]/page").default;
   const show = async (token: string) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ line: "again" }) }));
   for (const [lang, again, title, detail, guidance] of [
-    ["zh-TW", "還差一步，請在這裡再按一次「用 LINE 加入」。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
-    ["en", 'One more step: tap "Join with LINE" again here.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
+    ["zh-TW", "LINE 打開了另一個瀏覽器視窗。請在這裡再按一次「用 LINE 加入」，就會繼續。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
+    ["en", 'LINE opened a different browser window. Tap "Join with LINE" again here to continue.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
   ]) {
     locale = lang;
     const normalize = (html: string) => html.replaceAll("&quot;", '"').replaceAll("&#x27;", "'");
     for (let i = 0; i < 2; i++) {
       const html = normalize(await show(alias));
-      assert.ok(html.includes('role="alert">' + again) && html.indexOf(again) < html.indexOf("invite-v3-line"));
+      assert.ok(html.includes('class="inv-v3-next" role="status">' + again) && html.indexOf(again) < html.indexOf("invite-v3-line"));
       assert.ok(html.includes("invite-v3-email") && (locale === "en" || html.includes("用 Email 加入")));
     }
     assert.ok(!normalize(await show(TOKEN)).includes(again));

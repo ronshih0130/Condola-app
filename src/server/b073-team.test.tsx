@@ -70,7 +70,8 @@ test("MGT-133 copy: zh-TW verbatim from the approved frames (PR-018); GS-02 stat
   assert.equal(zh.leadNote, "每位同事都算一人，不分角色。");
   assert.deepEqual([zh.add, zh.colName, zh.colRole, zh.colStatus], ["新增同事", "同事", "角色", "狀態"]);
   assert.deepEqual([zh.statusActive, zh.statusInvited, zh.statusPaused, zh.pausedSub], ["使用中", "邀請中", "暫停", "試用結束，升級後恢復"]);
-  assert.deepEqual([zh.more, zh.resend, zh.perms], ["更多", "重寄邀請", "看完整權限表"]);
+  // Spec-Change: MGT-133-AC9 — the staff action names link regeneration.
+  assert.deepEqual([zh.more, zh.resend, zh.perms], ["更多", "重新產生連結", "看完整權限表"]);
   // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
   assert.deepEqual([zh.securityTitle, zh.require2fa, zh.require2faSub], ["全公司的安全規則", "要求全體成員啟用兩步驟驗證", "開啟後，尚未設定的同事下次登入時需先完成設定。"]);
   assert.equal(zh.fullTitle, "團隊人數已滿");
@@ -176,7 +177,9 @@ test("MGT-133 staff-invite delivery gate: OFF by default; 重寄邀請 never mai
   assert.match(page, /const invites = invitesOpen \? "live" : legacyInvitesOpen \? "legacy" : "closed";/);
   const actions = read("src/components/v3/m/settings/team-actions.tsx");
   assert.match(actions, /<TeamInviteLinkButton invitationId=\{row\.invitationId\} label=\{c\.resend\} buttonClassName="btn txt" \/>/);
-  assert.match(actions, /<form action=\{actionResendInvite\}>/);
+  // Spec-Change: MGT-133-AC9 — even the legacy row submits only after confirmation.
+  assert.match(actions, /<TeamInviteLinkButton invitationId=\{row\.invitationId\} label=\{c\.resend\} buttonClassName="btn txt" legacy \/>/);
+  assert.match(read("src/components/team-invite-link-button.tsx"), /<form action=\{actionResendInvite\}>/);
   assert.doesNotMatch(actions + read("src/components/v3/m/settings/team-invite.tsx") + read("src/server/b073-team.ts"), /sendMail|sendSms|line\/push|fetch\(/);
   // Both paths keep their server-side gates (unchanged): the link action and resendInvite assert the allowlist.
   const auth = read("src/server/auth.ts"), authActions = read("src/server/auth-actions.ts");
@@ -291,13 +294,14 @@ test("R5-FULL / invite panel focus: an open panel takes focus; 「關閉」/「�
   assert.match(read("public/brand/v3/settings-team.css"), /\.v3-team-panel:focus-visible\{ outline:2px solid var\(--c-focus\)/);
 });
 
+const lane = { live: false, demo: false };
 const sectionSource = read("src/components/v3/m/settings/team-page.tsx");
 async function renderSection(read: Awaited<ReturnType<typeof teamRead>>, query: Record<string, string>, invites: "live" | "legacy" | "closed" = "live", gate: { redirectTo: string | null } | "throws" = { redirectTo: null }) {
   const calls: string[] = [];
   const Section = compile(sectionSource, {
     "@/i18n": { makeT },
     "@/components/ui": { ErrorBanner: box("error") },
-    "@/server/demo": { demoModeEnabled: () => false },
+    "@/server/demo": { demoModeEnabled: () => lane.demo },
     "@/server/billing": { FREE_UNITS: 5 },
     "@/server/upgrade-gate": { upgradeGate: async () => { calls.push("gate"); if (gate === "throws") throw new Error("partner controls down"); return gate; } },
     "@/server/b073-team": { teamRead: async () => read, teamRowActions },
@@ -305,6 +309,7 @@ async function renderSection(read: Awaited<ReturnType<typeof teamRead>>, query: 
     "./team-actions": { TeamRowActionsCell: box("actions") },
     "./team-invite": { TeamInviteFlow: box("invite-flow") },
     "./team-security-switch": { TeamSecuritySwitch: box("security") },
+    "@/server/real-email-lane": { realEmailLaneEnabled: () => lane.live }, "@/i18n/lanes/brand-v3-r5-team": { brandV3TeamCopy },
     // B-059 (GS-24): the 「負責的單位」 link flag; OFF here (its own test is b059-maint-unit-assign.test.tsx).
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
     "./assign": { assignEditHref: (id: string) => `/m/assign/${id}` },
@@ -336,6 +341,43 @@ test("MGT-133-AC5 section: the server decides full vs invite from the same seat 
   assert.equal((await renderSection({ state: "forbidden" }, { add: "1" })).html, "");
 });
 
+// MGT-133-AC9, exact: field, note, button, after creating.
+const staffLinkWords = {
+  zh: ["對方登入用的 Email", "系統不會寄出邀請。建立後，請把連結傳給對方。", "建立邀請連結", "邀請連結已建立，請自行傳給對方。"],
+  en: ["The Email they'll sign in with", "We don't send the invitation. Create the link, then pass it on yourself.", "Create invitation link", "The invitation link is ready. Please pass it on yourself."],
+};
+test("MGT-133-AC9: the sandbox link notice says the administrator passes the link on, until invitations can be sent", async () => {
+  const data = { state: "ready" as const, rows: ready, seats: { used: 4, limit: 5 }, full: false, security: null };
+  try {
+    lane.demo = true;
+    assert.match((await renderSection(data, { token: "synthetic" })).html, new RegExp(`data-testid="invite-link"><p>${staffLinkWords.zh[3]}</p>`));
+    lane.live = true;
+    assert.doesNotMatch((await renderSection(data, { token: "synthetic" })).html, new RegExp(staffLinkWords.zh[3]));
+  } finally { lane.live = lane.demo = false; }
+});
+
+test("MGT-133-AC9: the live form names a link, says so before creating, and says who passes it on after", () => {
+  for (const [locale, words] of [["zh-TW", staffLinkWords.zh], ["en", staffLinkWords.en]] as const) for (const created of [true, false]) {
+    let first = true;
+    const Form = compile(read("src/components/team-invite-form.tsx"), {
+      react: { ...React, useEffect: () => {}, useRef: (value: unknown) => ({ current: value }),
+        useState: (value: unknown) => { const link = first && created; first = false; return [link ? { url: "u", expiresAt: "2099-01-01", email: "e" } : value, () => {}]; } },
+      "next/navigation": { usePathname: () => "/m/team" }, "@/i18n/errors": {}, "@/server/auth-actions": {},
+      "@/i18n/lanes/brand-v3-r5-team": { brandV3TeamCopy }, "./locale": { useT: () => makeT(locale), useLocale: () => locale },
+      "./team-invite-link-button": { TeamInviteLinkDisplay: box("link-display") },
+    }).TeamInviteForm as React.FC<{ linkOnly?: boolean }>;
+    const render = (linkOnly?: boolean) => { first = true; return renderToStaticMarkup(<Form linkOnly={linkOnly} />); };
+    const page = render(true), shown = text(page).replaceAll("&#x27;", "'");
+    for (const word of words.slice(0, 3)) assert.ok(shown.includes(word), word);
+    assert.ok(shown.indexOf(words[1]) < shown.indexOf(words[2]), "the note comes before the button");
+    assert.equal(shown.includes(words[3]), created);
+    if (created) assert.ok(page.indexOf("team-invite-ready") < page.indexOf("link-display"), "above the link");
+    const before = text(render());
+    for (const word of words) assert.ok(!before.replaceAll("&#x27;", "'").includes(word), "2.0 form unchanged");
+    assert.ok(before.includes(makeT(locale)("s_1af94ab")) && before.includes(makeT(locale)("i_invite_email")));
+  }
+});
+
 test("R5-TEAM row-action cell and invite flow: text actions, today's server actions, never a disabled button", () => {
   const cell = compile(read("src/components/v3/m/settings/team-actions.tsx"), {
     "@/i18n": { makeT }, "@/i18n/lanes/brand-v3-r5-team": { brandV3TeamCopy },
@@ -345,13 +387,18 @@ test("R5-TEAM row-action cell and invite flow: text actions, today's server acti
     "@/server/perms": perms,
     "@/server/b073-offboarding": requireHere("./b073-offboarding"),
     "@/i18n/lanes/brand-v3-assign": requireHere("../i18n/lanes/brand-v3-assign"), "@/components/link": { __esModule: true, default: "a" },
-  }).TeamRowActionsCell as React.FC<{ locale: "zh-TW"; row: TeamRowV3; actions: ReturnType<typeof teamRowActions> }>;
+  }).TeamRowActionsCell as React.FC<{ locale: "zh-TW" | "en"; row: TeamRowV3; actions: ReturnType<typeof teamRowActions> }>;
   const by = (key: string) => ready.find(row => row.key === key)!;
   const link = renderToStaticMarkup(React.createElement(cell, { locale: "zh-TW", row: by("i1"), actions: { primary: "resend-link", more: ["revoke"] } }));
-  assert.match(link, /data-test="link-button">\{&quot;invitationId&quot;:&quot;i1&quot;,&quot;label&quot;:&quot;重寄邀請&quot;,&quot;buttonClassName&quot;:&quot;btn txt&quot;\}/);
+  // Spec-Change: MGT-133-AC9 — both staff row paths use the confirmation button.
+  assert.match(link, /data-test="link-button">\{&quot;invitationId&quot;:&quot;i1&quot;,&quot;label&quot;:&quot;重新產生連結&quot;,&quot;buttonClassName&quot;:&quot;btn txt&quot;\}/);
   assert.match(link, /<details class="v3-team-more"><summary class="btn txt">更多<\/summary>[^]*<button class="btn sm danger" type="submit">撤銷<\/button>/);
   const legacy = renderToStaticMarkup(React.createElement(cell, { locale: "zh-TW", row: by("i1"), actions: { primary: "resend-legacy", more: [] } }));
-  assert.match(legacy, /<input type="hidden" name="invitationId" value="i1"\/><button class="btn txt" type="submit">重寄邀請<\/button>/);
+  assert.match(legacy, /data-test="link-button">\{&quot;invitationId&quot;:&quot;i1&quot;,&quot;label&quot;:&quot;重新產生連結&quot;,&quot;buttonClassName&quot;:&quot;btn txt&quot;,&quot;legacy&quot;:true\}/);
+  for (const primary of ["resend-link", "resend-legacy"] as const) {
+    const english = renderToStaticMarkup(React.createElement(cell, { locale: "en", row: by("i1"), actions: { primary, more: [] } }));
+    assert.match(english, /&quot;label&quot;:&quot;Generate a new link&quot;/);
+  }
   assert.doesNotMatch(legacy, /<details/);
   const member = renderToStaticMarkup(React.createElement(cell, { locale: "zh-TW", row: by("m2"), actions: { primary: null, more: ["role", "deactivate"] } }));
   assert.match(member, /<input type="hidden" name="memberId" value="m2"\/><select class="inp" name="role" aria-label="[^"]+">/);
@@ -365,7 +412,16 @@ test("R5-TEAM row-action cell and invite flow: text actions, today's server acti
 
   const Flow = compile(read("src/components/v3/m/settings/team-invite.tsx"), {
     "@/i18n": { makeT }, "@/components/team-invite-form": { TeamInviteForm: box("live-form") }, "@/server/auth-actions": { actionInvite: "actionInvite" },
-  }).TeamInviteFlow as React.FC<{ locale: "zh-TW"; invites: "live" | "legacy" | "closed" }>;
+    "@/i18n/lanes/brand-v3-r5-team": { brandV3TeamCopy },
+  }).TeamInviteFlow as React.FC<{ locale: "zh-TW" | "en"; invites: "live" | "legacy" | "closed"; emailLive?: boolean }>;
+  // MGT-133-AC9: no sender → both forms say they make a link; with a sender the approved texts are back.
+  assert.match(renderToStaticMarkup(<Flow locale="zh-TW" invites="live" />), /&quot;linkOnly&quot;:true/);
+  assert.match(renderToStaticMarkup(<Flow locale="zh-TW" invites="live" emailLive />), /&quot;linkOnly&quot;:false/);
+  for (const [locale, words, sent] of [["zh-TW", staffLinkWords.zh, /送出邀請|邀請電子郵件/], ["en", staffLinkWords.en, /Send invite|Invite email/]] as const) {
+    const linkForm = text(renderToStaticMarkup(<Flow locale={locale} invites="legacy" />)).replaceAll("&#x27;", "'"), sentForm = text(renderToStaticMarkup(<Flow locale={locale} invites="legacy" emailLive />));
+    for (const word of words.slice(0, 3)) { assert.ok(linkForm.includes(word), word); assert.ok(!sentForm.includes(word), word); }
+    assert.doesNotMatch(linkForm, sent); assert.match(sentForm, sent);
+  }
   assert.match(renderToStaticMarkup(<Flow locale="zh-TW" invites="live" />), /data-test="live-form"/);
   const legacyForm = renderToStaticMarkup(<Flow locale="zh-TW" invites="legacy" />);
   assert.match(legacyForm, /<input class="inp" id="v3-team-invite-email" type="email"[^>]*name="email"\/>/); assert.match(legacyForm, /<button class="btn pri" type="submit">/);

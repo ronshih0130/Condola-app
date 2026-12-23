@@ -7,6 +7,7 @@ import { hasMonthlyFigure, monthlyBillTotals, returnLabel, rowKey, snoozeChoices
 import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta } from "../../../../lib/empty-cta";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
+import { formatTaipeiDate } from "../../../../server/time";
 import type { SetupProgress } from "../../../../server/onboarding-progress";
 import type { PermKey } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
@@ -65,7 +66,9 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
     main = copy.bankTitle; kind = "bank"; subline = tr("bankLine", { count: item.row.count }); turn = tr("yourStep", { step: copy.bank });
   } else if (item.type === "monthClose") {
     main = copy.monthCloseTitle; kind = "month-close";
-    subline = tr("monthCloseLine", { month: item.row.month, count: item.row.owners });
+    const year = item.row.period.slice(0, 4), thisYear = formatTaipeiDate(now).slice(0, 4);
+    const month = year === thisYear ? item.row.month : session.locale === "en" ? item.row.period : `${year} 年 ${item.row.month}`;
+    subline = tr(item.row.owners > 0 ? "monthCloseLine" : "monthCloseOnlyLine", { month, count: item.row.owners });
     turn = tr("yourStep", { step: copy.monthClose });
   } else {
     const row = item.row;

@@ -5,7 +5,7 @@ import { brandV3AssignCopy } from "@/i18n/lanes/brand-v3-assign";
 import Link from "@/components/link";
 import { ConfirmDeactivate } from "@/components/confirm-deactivate";
 import { TeamInviteLinkButton } from "@/components/team-invite-link-button";
-import { actionMemberActive, actionMemberRole, actionResendInvite, actionRevokeInvite } from "@/server/auth-actions";
+import { actionMemberActive, actionMemberRole, actionRevokeInvite } from "@/server/auth-actions";
 import type { TeamRowActions, TeamRowV3 } from "@/server/b073-team";
 import { handoverTargets, offboardingBlock } from "@/server/b073-offboarding";
 import { ROLE_KEYS } from "@/server/perms";
@@ -13,7 +13,7 @@ import { ROLE_KEYS } from "@/server/perms";
 const ROLE_LABEL = { admin: "i_role_admin", manager: "i_role_manager", accountant: "i_role_accountant", maintenance: "i_role_maintenance" } as const;
 
 /**
- * R5-TEAM row actions as text (MGT-133-AC1). 「重寄邀請」 is today's link rotation (live: the B-040 link button,
+ * R5-TEAM row actions as text (MGT-133-AC9). 「重新產生連結」 is today's link rotation (live: the B-040 link button,
  * which copies a new link; sandbox: the legacy resend form) behind the same staff-invite gate; nothing is mailed.
  * 「更多」 opens today's B-040 actions for the row through the same server actions; R5-OFF uses a single eligible maintenance recipient.
  */
@@ -27,10 +27,7 @@ export function TeamRowActionsCell({ locale, row, actions, colleagues = [], assi
     {actions.primary === "resend-link" && row.invitationId
       ? <TeamInviteLinkButton invitationId={row.invitationId} label={c.resend} buttonClassName="btn txt" />
       : actions.primary === "resend-legacy" && row.invitationId
-        ? <form action={actionResendInvite}>
-          <input type="hidden" name="invitationId" value={row.invitationId} />
-          <button className="btn txt" type="submit">{c.resend}</button>
-        </form> : null}
+        ? <TeamInviteLinkButton invitationId={row.invitationId} label={c.resend} buttonClassName="btn txt" legacy /> : null}
     {actions.more.length ? <details className="v3-team-more">
       <summary className="btn txt">{c.more}</summary>
       <div className="v3-team-more-body">

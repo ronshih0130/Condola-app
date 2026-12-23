@@ -70,6 +70,8 @@ export function LeaseWizard({
   initialRoomId,
   initialTenantId,
   wizardSigningOn = false,
+  invitationEmailEnabled = false,
+  v3 = false,
   roomFixed = false,
 }: {
   rooms: RoomOption[];
@@ -82,6 +84,10 @@ export function LeaseWizard({
   initialRoomId?: string;
   initialTenantId?: string;
   wizardSigningOn?: boolean;
+  /** realEmailLaneEnabled, decided on the server (MGT-160-AC11). */
+  invitationEmailEnabled?: boolean;
+  /** Brand 3.0: with online signing off, or a renewal, step 8 says nothing is sent for signing (MGT-172-AC6). */
+  v3?: boolean;
   /** Audit C-2 (principle 5): a room carried in from a room row is not asked again; the wizard opens on
    * step 2 with that room shown read only. Only a room in the session-scoped options qualifies. */
   roomFixed?: boolean;
@@ -212,7 +218,7 @@ export function LeaseWizard({
   const signingOn = wizardSigningOn && !renewal && Boolean(tenant.trim());
   const tenantEmailPresent = Boolean((tenantMode === "existing" ? pickedTenant?.email : tenantEmail)?.trim());
   const signingLead = signingOn && signingFile && signingData
-    ? mgt172Step8Sentence(locale, {joined: signingData.tenants[0]?.joined === true, hasEmail: tenantEmailPresent}) : "";
+    ? mgt172Step8Sentence(locale, {joined: signingData.tenants[0]?.joined === true, hasEmail: tenantEmailPresent, emailLive: invitationEmailEnabled}) : "";
   const confirmSentence = t("i_confirm_lease");
   const sentenceSeparator = locale === "zh-TW" ? "。" : ". ";
   const separatorIndex = confirmSentence.indexOf(sentenceSeparator);
@@ -401,7 +407,7 @@ export function LeaseWizard({
           <div className={signingOn ? "mgt172-step8-submit" : undefined}>
             {state.leaseHref ? (
               <div className="alert ok" data-testid="lease-created-toast" role="status" style={{ marginBottom: 12 }}>
-                {signingOn && signingFile && state.signing?.state === "email" ? t("i_lease_created_sent") : mgt172Copy(locale).leaseCreated}
+                {signingOn && signingFile && state.signing?.state === "email" ? (invitationEmailEnabled ? t("i_lease_created_sent") : mgt172Copy(locale).linkCreated) : mgt172Copy(locale).leaseCreated}
               </div>
             ) : null}
             {state.error === "errors.leaseNetwork" ? (
@@ -766,7 +772,7 @@ export function LeaseWizard({
       </div>
       <div hidden={step !== 8}>
         <div className={signingOn ? "card pad mgt172-step8" : "card pad"} style={{ maxWidth: 760 }}>
-          <p>{signingOn ? [signingLead, confirmTail].filter(Boolean).join(locale === "zh-TW" ? "" : " ") : confirmSentence}</p>
+          <p>{signingOn || v3 ? [signingOn ? signingLead : mgt172Copy(locale).noSigningReview, confirmTail].filter(Boolean).join(locale === "zh-TW" ? "" : " ") : confirmSentence}</p>
           <table className="t">
             <tbody>
               {summary ? (

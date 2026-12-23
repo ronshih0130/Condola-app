@@ -1,5 +1,6 @@
 "use client";
 
+import { HeldLeases } from "./held-leases";
 import React, { useActionState } from "react";
 import Link from "@/components/link";
 import { unstable_rethrow } from "next/navigation";
@@ -115,6 +116,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
   </div>;
   if (view.mode === "empty") return <div className="v3-money v3-r169-bills v3-j32-bills" data-testid="bills-v3" data-full="true" data-mode="empty" data-month={view.month}>
     {title}
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
     <section className="card v3-r169-empty" data-testid="bills-empty">
       <EmptyIllustration name="doc" />
       <h1>{fill(m.emptyTitle, { month })}</h1>
@@ -122,6 +124,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
       {addLease && <Link className="btn pri" href="/m/leases/new" data-testid="bills-add-lease">{m.addLease}</Link>}
     </section>
   </div>;
+  const pendingDeposits = new Set(view.held?.filter(h => h.pending).map(h => h.leaseId));
   const hasFailures = Object.keys(view.failures).length > 0;
   const kinds: PartKind[] = view.showDeposit ? ["rent", "electricity", "deposit", "other"] : ["rent", "electricity", "other"];
   const head: Record<PartKind, string> = { rent: m.rent, electricity: c.electricity, deposit: c.deposit, other: c.other };
@@ -143,6 +146,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{hasFailures ? m.retry : fill(m.generate, { month })}</button>
         </form> : null}
     </header>
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
     {view.excluded.length > 0 ? <section className="card v3-j32-excluded" data-testid="bills-excluded">
       <p><strong>{fill(c.excludedLead, { n: view.excluded.length })}</strong></p>
       <ul>{view.excluded.map(e => <li key={e.leaseId} data-testid="bills-excluded-line">{fill(c.excludedLine, { lease: name(e), items: excludedText(e.items, c) })}</li>)}</ul>
@@ -158,8 +162,9 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           const refused = row.state === "unsupported";
           const failed = Object.hasOwn(view.failures, row.leaseId);
           const noReady = row.state === "ready" && !row.parts.some(p => p.state === "ready");
-          const cells = kinds.map(k => ({ kind: k, cell: fullBillCell(row, k) }));
-          const shown = (cell: ReturnType<typeof fullBillCell>) => refused ? "—" : cell.display === "amount" ? money(cell.amountMinor, row.currency)
+          const cells = kinds.map(k => ({ kind: k, cell: k === "deposit" && pendingDeposits.has(row.leaseId)
+            ? { display: "pending" as const, amountMinor: null } : refused ? { display: "none" as const, amountMinor: null } : fullBillCell(row, k) }));
+          const shown = (cell: ReturnType<typeof fullBillCell>) => cell.display === "amount" ? money(cell.amountMinor, row.currency)
             : cell.display === "next" ? c.next : cell.display === "pending" ? c.pending : cell.display === "deducted" ? c.reasons.deducted_from_deposit : "—";
           const notes = [
             row.firstBill && row.moveInDate ? fill(c.firstBill, { date: md(row.moveInDate) }) : null,
@@ -178,7 +183,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
             {phone ? <span className="v3-money-sub v3-j32-line" data-testid="bills-parts-line">{phone}</span> : null}
           </>;
           const tds = <>
-            {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={refused ? "none" : x.cell.display}
+            {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={x.cell.display}
               className="v3-money-amount v3-j32-col">{shown(x.cell)}</td>)}
             <td data-label={m.total} className="v3-money-amount" data-testid="bills-row-total">{refused || failed || noReady ? "—" : money(row.totalMinor, row.currency)}</td>
           </>;

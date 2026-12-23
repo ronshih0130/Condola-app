@@ -473,6 +473,8 @@ export async function actionIssuePortalInvite(input: {
   targetId?: string;
   qrInviteId?: string;
   rotate?: boolean;
+  // Only the legacy copy notice still displays the recipient address.
+  legacyCopyNotice?: true;
 }) {
   await requireCurrentConsent();
   try {
@@ -533,7 +535,7 @@ export async function actionIssuePortalInvite(input: {
       url: issued.url,
       contactId: issued.contactId,
       name: issued.name,
-      email: issued.email,
+      ...(input.legacyCopyNotice === true ? { email: issued.email } : {}),
     };
   } catch (error) {
     if (isRedirect(error)) throw error;

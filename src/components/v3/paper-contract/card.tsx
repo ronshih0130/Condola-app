@@ -109,7 +109,7 @@ export function PaperCard(props: PaperCardProps) {
   // R25-LEASE-IMPORTED: the imported card replaces the send form (no 送出簽署); an already-open online signing keeps its card.
   const imported = props.imported && !online && importedSigningShown(props.electronic?.view) ? props.imported : null;
   const electronic = props.electronic && !imported && !view.contract && !view.legacy.length ? <EsignCardV3 key={JSON.stringify(props.electronic.view)} {...props.electronic}
-    paperEntry={canUpload ? <button type="button" className="btn txt" onClick={openUpload}>{signing.paper}</button> : undefined}
+    paperEntry={canUpload ? <button type="button" className="btn txt" onClick={openUpload}>{props.electronic.data.depositHeld ? signing.uploadPaper : signing.paper}</button> : undefined}
     onPaper={canSwitch ? () => { setOnlineVoided(true); setError(""); uploadDialog.current?.showModal(); } : undefined} /> : undefined;
   return <PaperCardView {...props} imported={imported} electronic={electronic} halted={online?.halted && !onlineVoided} onUpload={openUpload} onVoid={() => startVoid(false)} onHistory={() => void openHistory()}>
     {canSwitch && <dialog ref={uploadDialog} className="v3-paper-dialog" aria-label={signing.uploadPaper} onCancel={e => { if (busy) e.preventDefault(); }}>

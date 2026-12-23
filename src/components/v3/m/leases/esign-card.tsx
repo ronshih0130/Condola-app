@@ -21,6 +21,12 @@ export function EsignCardV3(props: EsignCardProps) {
   if (!staffSigningRole(props.role)) return null;
   if (props.data.onlineSendBlocked && (props.view.mode === "none" || props.view.state === "voided")) return null;
   if (props.imported && importedSigningShown(props.view)) return <ImportedSigning {...props} imported={props.imported} />;
+  if (props.data.depositHeld && importedSigningShown(props.view)) {
+    const c = esignCopy(props.locale);
+    return <section id="esign" className="v3-esign" data-testid="esign-v3">
+      <h2>{c.title}</h2><p className="v3-esign-note">{c.held}</p>{props.paperEntry}
+    </section>;
+  }
   return <SigningController key={props.data.preparedTerms} {...props} />;
 }
 /** R25-LEASE-IMPORTED (MGT-158-AC26): 方式, 匯入日 and the approved line; no 送出簽署 and no reminder. Paper upload, when admitted, is the caller's paperEntry. */
