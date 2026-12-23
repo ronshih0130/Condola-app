@@ -31,7 +31,7 @@ import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { readTodayPage, type TodayPageData } from "./today-page-load";
-import { readTodayMonthly, readTodayTurn, readTodayTurns } from "./today-v3";
+import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns } from "./today-v3";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -182,25 +182,26 @@ async function open(as: Actor) {
 
 const LIMIT = 40, AT_ONCE = 4;
 type Turns = TodayPageData["turns"];
-type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; monthly: unknown; urgent: unknown; html: string };
+type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
 /** A refusal or a database failure is an answer to compare; anything else is a broken test and is thrown. */
 const outcome = async <T,>(read: () => Promise<T>) => { try { return { value: await read() }; } catch (error) { if (error instanceof FlowError) return { error: error.key }; throw error; } };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
 /** What the page shows, in one comparable value; the money figure by its totals, because the old reader also returned empty rooms. */
-function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "signings">, urgent: unknown): Load {
-  const { turns, monthly, interim, signings } = load;
-  return { turns, interim, signings, urgent,
+function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings">, urgent: unknown): Load {
+  const { turns, monthly, interim, failed, signings } = load;
+  return { turns, interim, failed, signings, urgent,
     monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency) },
-    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={turns} monthly={monthly} interim={interim} query={{}}
+    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={turns} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
       setupFailed={signings.state === "unavailable"} signing={signings.state === "ready" && signings.rows.length ? <p>{signings.rows.length}</p> : undefined} /></AppRouterContext.Provider>) };
 }
 /** The page before this change: every reader for itself, as in the old src/app/m/page.tsx. */
 const separate = (session: Session) => inRequest(async () => {
-  const turns = await readTodayTurns(session), monthly = await readTodayMonthly(session);
+  const turns = await readTodayTurns(session), monthly = await readTodayMonthlyTurn(session);
   const legacy = await readTodayTurn(async () => ({ state: "ready" as const, data: await dashboard(session) }));
   const signings = await readTodayTurn(() => companySigningsToday3(session));
   const interim = legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined;
-  return shown(session, { turns, monthly, interim, signings }, await outcome(() => readUrgentItems(session)));
+  return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings,
+    failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } }, await outcome(() => readUrgentItems(session)));
 });
 const together = (session: Session) => inRequest(async () => {
   const load = await readTodayPage(session);
@@ -306,11 +307,11 @@ test("今天的開關關閉時和以前一樣；開關讀不到時每張清單�
 });
 
 /** Runs a load while the statement that matches is replaced by one that really fails in its transaction. */
-async function broken<T>(match: (text: string, values: unknown[]) => boolean, instead: string, run: () => Promise<T>): Promise<T> {
+async function broken<T>(match: (text: string, values: unknown[]) => boolean, instead: string | ((text: string) => string), run: () => Promise<T>): Promise<T> {
   const original = Client.prototype.query;
   let hits = 0;
   const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
-    if (match(String(args[0]), (args[1] as unknown[]) ?? [])) { hits += 1; return Reflect.apply(original, this, [instead]); }
+    if (match(String(args[0]), (args[1] as unknown[]) ?? [])) { hits += 1; return Reflect.apply(original, this, typeof instead === "string" ? [instead] : [instead(String(args[0])), args[1]]); }
     return Reflect.apply(original, this, args);
   } as never);
   try { const value = await run(); assert.ok(hits > 0, "the statement was not sent"); return value; } finally { watched.mock.restore(); }
@@ -326,19 +327,21 @@ const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boole
   bank: { match: number(2), change: () => ({ turns: { bank: unavailable as never } }) },
   monthClose: { match: number(3), change: () => ({ turns: { monthClose: unavailable as never } }) },
   reply: { match: number(4), change: () => ({ turns: { reply: unavailable as never } }) },
-  interim: { match: number(5), change: () => ({ interim: undefined }) },
-  monthly: { match: text => text.includes("coalesce(inv.received, 0)::text AS received"), change: () => ({ monthly: undefined }) },
+  interim: { match: number(5), change: () => ({ interim: undefined, failed: { monthly: false, interim: true } }) },
+  monthly: { match: text => text.includes("coalesce(inv.received, 0)::text AS received"), change: () => ({ monthly: undefined, failed: { monthly: true, interim: false } }) },
   repairs: { match: text => text.includes("app.b3_staff_repair_turns("), change: () => ({ turns: { repairs: unavailable as never } }) },
+  titles: { match: (text, values) => text.includes(NUMBERS) && values[7] !== null, change: () => ({ turns: { repairs: unavailable as never } }) },
+  signingAdmission: { match: text => text.includes(" AS caller"), change: () => ({ signings: unavailable, turns: { inviteFailures: unavailable as never } }) },
   signings: { match: esignLists(2), change: () => ({ signings: unavailable }) },
   invites: { match: esignLists(3), change: () => ({ turns: { inviteFailures: unavailable as never } }) },
   snoozes: { match: text => text.includes("app.b077_snooze_list("), change: () => ({ turns: { snoozes: unavailable as never } }) },
-  urgent: { match: text => text.includes("app.helper_urgent_list("), change: () => ({ urgent: { error: "errors.generic" } }) },
+  urgent: { match: number(6), change: () => ({ urgent: { error: "errors.generic" } }) },
 };
-const data = ({ turns, interim, signings, monthly, urgent }: Load) => ({ turns, interim, signings, monthly, urgent });
+const data = ({ turns, interim, failed, signings, monthly, urgent }: Load) => ({ turns, interim, failed, signings, monthly, urgent });
 async function onlyItself(name: string, instead: string) {
   const healthy = await together(staff.admin.session);
   assert.deepEqual(new Set(Object.values(states(healthy))), new Set(["ready"]));
-  const load = data(await broken(FAULTS[name].match, instead, () => together(staff.admin.session)));
+  const page = await broken(FAULTS[name].match, instead, () => together(staff.admin.session)), load = data(page);
   const { turns: changed, ...rest } = FAULTS[name].change(healthy), before = data(healthy);
   const turns = { ...before.turns, ...changed };
   // 「稍後再說」 is asked for the rows that are there: a list that failed takes its own snoozed rows along.
@@ -347,19 +350,134 @@ async function onlyItself(name: string, instead: string) {
     turns.snoozes = { ...turns.snoozes, matched: turns.snoozes.matched.filter(row => keys.has(row.key)) };
   }
   assert.deepEqual(load, { ...before, ...rest, turns }, name);
+  // Spec-Change: a failed figure used to be an empty place; now it is marked as failed and says so (MGT-193-AC1).
+  // A figure that could not be read says so where it stands; a figure that was read never does.
+  assert.equal(page.html.includes("帳單目前無法載入，請再試一次。"), name === "monthly", name);
+  assert.equal(page.html.includes("報修、出租目前無法載入，請再試一次。"), name === "interim", name);
 }
 test("MGT-193-AC1：一張清單出錯，其他清單照常", async () => {
   for (const name of Object.keys(FAULTS)) await onlyItself(name, "SELECT 1/0");
 });
 test("MGT-193-AC1：一張清單超過時間上限，只有它讀不到，整頁仍在期限內", async () => {
   // One of each way a list is read: a statement of its own, a shared one, the gateway, and the last read.
-  for (const name of ["payments", "bank", "monthly", "repairs", "signings", "snoozes"]) {
+  for (const name of ["payments", "bank", "monthly", "interim", "repairs", "signingAdmission", "signings", "snoozes"]) {
     const started = Date.now();
     await onlyItself(name, "SELECT pg_sleep(60)");
     const took = Date.now() - started;
     // Its own limit (2 s, repairs 5 s; a number shares one statement first, then asks alone) plus the healthy load before it.
-    assert.ok(took < (name === "repairs" ? 8_000 : 7_000), `${name} took ${took} ms`);
+    // Spec-Change: the month's figure and the small numbers may now take 5 s (MGT-193-AC1, they had no limit before).
+    const limit = ({ repairs: 8_000, monthly: 8_000, interim: 10_000 } as Record<string, number>)[name] ?? 7_000;
+    assert.ok(took < limit, `${name} took ${took} ms`);
   }
+});
+
+test("當月帳單的大數字慢，但在 5 秒內讀到：照常顯示", async () => {
+  const healthy = await together(staff.admin.session);
+  const slow = await broken(FAULTS.monthly.match, text => `SELECT q.* FROM (SELECT pg_sleep(2.6)) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+  assert.ok(slow.monthly); assert.deepEqual(data(slow), data(healthy));
+});
+test("維修、數字、當月帳單都慢但讀到了，超過 10 秒：最後讀的簽約和稍後再說照常顯示", async () => {
+  const healthy = await together(staff.admin.session);
+  const sleeps: [match: (text: string, values: unknown[]) => boolean, seconds: number][] = [[FAULTS.repairs.match, 4.5], [text => text.includes(NUMBERS), 1.5], [FAULTS.monthly.match, 4.5]];
+  const seconds = (text: string, values: unknown[] = []) => sleeps.find(([match]) => match(text, values))?.[1];
+  const started = Date.now();
+  const slow = await broken((text, values) => seconds(text, values) !== undefined,
+    text => `SELECT q.* FROM (SELECT pg_sleep(${seconds(text)})) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+  const took = Date.now() - started;
+  assert.ok(took > 10_000, `${took} ms`);
+  assert.equal((slow.signings as { state: string }).state, "ready");
+  assert.deepEqual(data(slow), data(healthy));
+});
+test("合併的數字讀取失敗、重讀前角色改了：每個數字照新角色決定", async () => {
+  const cases: { now: Role; states: Partial<Record<keyof Turns, string>> }[] = [
+    { now: "manager", states: { bank: "off", monthClose: "off", reply: "ready", repairs: "ready" } },
+    // The repairs were admitted before the change; their titles are refused after it, which is a failure, not an absent list.
+    { now: "accountant", states: { bank: "ready", monthClose: "ready", reply: "off", repairs: "unavailable" } },
+  ];
+  for (const { now, states: expected } of cases) {
+    const { session } = await actor("admin"), original = Client.prototype.query;
+    let changed = false;
+    const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+      if (changed || !String(args[0]).includes(NUMBERS)) return Reflect.apply(original, this, args);
+      changed = true;
+      return query("UPDATE org_members SET status = 'active', role = $3::org_role WHERE org_id = $1 AND user_id = $2", [ORG_ID, session.userId, now])
+        .then(() => Reflect.apply(original, this, ["SELECT 1/0"]));
+    } as never);
+    let load: Load;
+    try { load = await together(session); } finally { watched.mock.restore(); }
+    assert.ok(changed);
+    const read = states(load);
+    for (const [key, state] of Object.entries(expected)) assert.equal(read[key], state, `admin is now ${now}: ${key}`);
+  }
+});
+
+/** Every connection of the app comes from a pool of `size`; the next one waits until one is given back. */
+async function pooled<T>(size: number, run: () => Promise<T>): Promise<T> {
+  const connect = Client.prototype.connect, end = Client.prototype.end, held = new WeakSet<Client>(), waiting: (() => void)[] = [];
+  let free = size;
+  const release = (client: Client) => { if (held.delete(client)) { const next = waiting.shift(); if (next) next(); else free += 1; } };
+  const connected = mock.method(Client.prototype, "connect", async function (this: Client) {
+    if (free) free -= 1; else await new Promise<void>(resolve => waiting.push(resolve));
+    held.add(this);
+    try { return await (Reflect.apply(connect, this, []) as Promise<unknown>); } catch (error) { release(this); throw error; }
+  } as never);
+  const ended = mock.method(Client.prototype, "end", async function (this: Client) {
+    try { return await (Reflect.apply(end, this, []) as Promise<unknown>); } finally { release(this); }
+  } as never);
+  try { return await run(); } finally { connected.mock.restore(); ended.mock.restore(); }
+}
+const allRead = (turns: Turns) => (["payments", "rentals", "overdue", "repairs", "bank", "monthClose", "reply", "inviteFailures", "snoozes"] as const).every(key => turns[key]?.state === "ready");
+test("只剩一條連線時，整頁照樣很快讀完，每張清單都有", async () => {
+  const started = Date.now();
+  const load = await pooled(1, () => open(staff.admin));
+  const took = Date.now() - started;
+  console.log(`one connection: ${load.statements.length} statements, ${took} ms`);
+  const { turns, monthly, interim, signing } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown; signing: unknown };
+  assert.ok(allRead(turns)); assert.ok(monthly && interim && signing);
+  assert.ok(load.statements.length <= LIMIT, `${load.statements.length} statements`);
+  assert.ok(took < 3_000, `${took} ms`);
+  for (const role of ["manager", "accountant"] as const) {
+    const page = await pooled(1, () => together(staff[role].session));
+    assert.deepEqual(data(page), data(await together(staff[role].session)), role);
+    assert.deepEqual(page.failed, { monthly: false, interim: false }, role);
+  }
+});
+test("只剩一條連線時一張清單出錯：只有它讀不到，其他照常，不會卡住", async () => {
+  // One for each way a transaction ends early: the gateway's first, the person's, the shared numbers, and the last one.
+  for (const name of ["repairs", "overdue", "bank", "signingAdmission", "signings"]) {
+    const started = Date.now();
+    await pooled(1, () => onlyItself(name, "SELECT 1/0"));
+    assert.ok(Date.now() - started < 5_000, `${name}: ${Date.now() - started} ms`);
+  }
+});
+test("四十人同時開、連線只有十五條：每一頁都讀得完整", async () => {
+  const started = Date.now();
+  const loads = await pooled(15, () => Promise.all(Array.from({ length: 40 }, (_, i) => inRequest(() => readTodayPage(staff[i % 2 ? "admin" : "accountant"].session)))));
+  console.log(`forty loads: ${Date.now() - started} ms`);
+  loads.forEach((load, i) => { if (i % 2) assert.ok(allRead(load.turns), `load ${i}`); assert.deepEqual(load.failed, { monthly: false, interim: false }); assert.ok(load.monthly && load.interim); });
+});
+test("頁面還在讀簽約時，同一人的下一個點擊不用等", async () => {
+  const { session } = staff.admin;
+  let reading = () => {};
+  const signingRead = new Promise<void>(resolve => { reading = resolve; });
+  const load = broken((text, values) => { const hit = FAULTS.signings.match(text, values); if (hit) reading(); return hit; }, "SELECT pg_sleep(60)", () => together(session));
+  await signingRead;
+  const started = Date.now();
+  await query("UPDATE auth_sessions SET last_active_at = now() WHERE id = $1", [session.sessionId]);
+  assert.ok(Date.now() - started < 500, `${Date.now() - started} ms`);
+  // The click changed the row the last read locks: it asks once more, and the list is there.
+  assert.equal((await load).turns.snoozes?.state, "ready");
+});
+test("住在裡面的同住人傳的訊息，也算待你回覆", async () => {
+  const count = async () => { const { reply } = (await together(staff.admin.session)).turns; return reply?.state === "ready" ? reply.threads : -1; };
+  const before = await count();
+  const at = await rental("同住路", "current_date - 30", "current_date + 200");
+  const occupant = (await query<{ id: string }>("INSERT INTO contacts (org_id, is_tenant, display_name) VALUES ($1, true, 'Synthetic occupant') RETURNING id::text", [ORG_ID])).rows[0].id;
+  await query("INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1, $2, $3, 'occupant')", [ORG_ID, at.lease, occupant]);
+  const thread = (await query<{ id: string }>("INSERT INTO message_threads (org_id, kind, lease_id, property_id) VALUES ($1, 'lease', $2, $3) RETURNING id::text", [ORG_ID, at.lease, at.property])).rows[0].id;
+  await query("INSERT INTO messages (org_id, thread_id, sender_contact_id, body) VALUES ($1, $2, $3, 'Synthetic question')", [ORG_ID, thread, occupant]);
+  assert.equal(await count(), before + 1);
+  await same(staff.admin.session, "with an occupant's message");
 });
 
 test("有自訂角色的公司：仍用原本的讀法，同時最多 4 句", async () => {
