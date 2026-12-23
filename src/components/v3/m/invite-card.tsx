@@ -8,7 +8,7 @@ import { errorText } from "../../../i18n/errors";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { mgt172Copy } from "../../../i18n/lanes/brand-v3-mgt172";
 import { actionMgt172RetryMail } from "../../../server/mgt172-actions";
-import { inviteCardCopy } from "../../../i18n/lanes/brand-v3-invite-card";
+import { inviteCardCopy, inviteElsewhereLine } from "../../../i18n/lanes/brand-v3-invite-card";
 import { resendText } from "../../../i18n/portal-resend";
 import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
 import { signingOwnerInviteTarget } from "./leases/esign-invite-target";
@@ -29,8 +29,7 @@ type Props = {
 /** MGT-160-AC9 (R20-INVITE-ELSEWHERE-L / -O): only the line and the link; no action that could revoke the other one. */
 function InviteElsewhere({ title, name, data, locale, inline }: { inline?: boolean; title: string; name: string; data: Extract<CardData, { state: "elsewhere" }>; locale: Locale }) {
   const c = inviteCardCopy(locale);
-  const line = c.elsewhere.replace("{name}", name).replace("{role}", data.role === "owner" ? c.roleOwner : c.roleTenant)
-    .replace("{sep}", data.place ? c.sep : "").replace("{place}", data.place);
+  const line = inviteElsewhereLine(c, "elsewhere", { name, role: data.role, place: data.place });
   return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state="elsewhere">
     {!inline && <h2>{title}</h2>}
     <p className="v3-invite-line" data-testid="v3-invite-elsewhere">{line}</p>

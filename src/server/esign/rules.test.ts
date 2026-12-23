@@ -13,6 +13,7 @@ import {
   retentionUntil,
   transition,
   validateReplacementBody,
+  waitingForAfter,
   type Event,
   type SigningCase,
 } from "./rules";
@@ -374,4 +375,18 @@ test("ID-photo purge cannot delete any e-sign record kind", () => {
     "signed_lease_pdf", "esign_audit_event", "esign_signature_image",
     "esign_document_digest", "", "unknown",
   ]) assert.equal(idPhotoPurgeMayDelete(kind), false);
+});
+
+test("TEN-60-AC3: who is left after a tenant signs is one role, or others", () => {
+  type State = Parameters<typeof waitingForAfter>[0];
+  const signer = (id: string, role: string, status = "pending_consent") => ({ id, role, status });
+  const left = (signers: object[], pendingSigners: object[] = []) => waitingForAfter({ signers, pendingSigners } as State, "me");
+  const me = signer("me", "tenant", "completed");
+  assert.equal(left([me, signer("o", "owner")]), "owner");
+  assert.equal(left([me, signer("o", "owner"), signer("p", "owner")]), "owner", "two owners are still only the owner side");
+  assert.equal(left([me, signer("c", "company"), signer("o", "owner", "completed")]), "company");
+  assert.equal(left([me, signer("o", "owner"), signer("c", "company")]), "others");
+  assert.equal(left([me, signer("t", "tenant")]), "others");
+  assert.equal(left([me, signer("o", "owner")], [{ role: "tenant", contactId: "x" }]), "others", "a co-tenant who hasn't joined counts");
+  assert.equal(left([me, signer("o", "owner", "completed")]), null);
 });

@@ -16,6 +16,8 @@ const copy = {
     existing: "已有帳號？登入後加入",
     create: "建立帳號並加入", signin: "登入並加入",
     deadTitle: "加入連結已失效",
+    // OWN-37-AC4: the invitation of a pending signing.
+    signLead: "{company}邀請你加入租多啦並簽署租約", signDeadline: "簽署期限", signNext: "加入後將直接進入簽署步驟。",
   },
   en: {
     brand: "Condola", context: "Invitation from {company}", title: "Join {company}", lead: "{company} invited you to join Condola",
@@ -28,6 +30,7 @@ const copy = {
     existing: "Already have an account? Sign in to join",
     create: "Create account and join", signin: "Sign in and join",
     deadTitle: "This join link has expired",
+    signLead: "", signDeadline: "", signNext: "", // OWN-37-AC4 has no approved English: today's page.
   },
 } as const;
 export type InviteAcceptCopy = (typeof copy)["zh-TW"] | (typeof copy)["en"];
