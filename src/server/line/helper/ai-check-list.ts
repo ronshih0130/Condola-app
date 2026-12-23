@@ -63,7 +63,8 @@ export function judge(one: CheckCase, got: RepairExtraction): Judged {
     else if (value && want && !want.test(value)) out.wrong.push(key);
   }
   const slots = fields?.slots ?? [], want = one.want.slots ?? [];
-  if (slots.some(slot => !want.includes(slot))) out[want.length ? "wrong" : "invented"].push("slots");
+  const extra = want.length ? out.wrong : out.invented;
+  if (slots.some(slot => !want.includes(slot))) extra.push("slots");
   else if (slots.length < want.length) out.missed.push("slots");
   return out;
 }

@@ -2969,7 +2969,7 @@ export async function createTicket(
       if (input.helperDraft !== undefined && !isUuid(input.helperDraft)) throw new FlowError("errors.notFound");
       if (input.helperDraft !== undefined || helperWindow(process.env, new Date())) {
         const { open } = await one<{ open: boolean }>(client, "SELECT app.helper_form_sent($1,$2) AS open", [input.leaseId, input.helperDraft ?? null]);
-        if (!open) throw new FlowError("errors.notFound");
+        if (!open) throw new FlowError("errors.helperDraftChanged");
       }
       const ticketNumber = await nextTicketNumber(lease.org_id);
       await client.query(

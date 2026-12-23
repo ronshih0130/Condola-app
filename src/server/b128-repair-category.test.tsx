@@ -222,7 +222,7 @@ test("PLT-60: outside the staging window createTicket runs no helper statement; 
   const late = domainHarness(head, true, false), closed = domainHarness(head, true, true, false);
   await late.create(tenant, { ...input, helperDraft });
   assert.deepEqual(late.statements.find(s => s.sql.includes("helper_form_sent"))!.args, ["lease", helperDraft]);
-  await assert.rejects(closed.create(tenant, { ...input, helperDraft }), /errors\.notFound/);
+  await assert.rejects(closed.create(tenant, { ...input, helperDraft }), /errors\.helperDraftChanged/);
   assert.ok(!closed.statements.some(s => s.sql.includes("INSERT INTO")));
   await assert.rejects(domainHarness(head).create(tenant, { ...input, helperDraft: "x" }), /errors\.notFound/);
 });

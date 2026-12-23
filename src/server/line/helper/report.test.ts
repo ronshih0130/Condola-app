@@ -9,7 +9,7 @@ import { newHandle, readHandle } from "./hashes";
 import { createHelperResponder, type HelperDeps } from "./respond";
 import type { ConfirmResult, HelperDraft, HelperStore } from "./store";
 import type { LineReplyMessage } from "../transport";
-import { needsPerson, REPAIR_WORDS, says, startsRepair } from "./words";
+import { needsPerson, REPAIR_WORDS, repairMatter, says, startsRepair } from "./words";
 
 const now = new Date("2026-12-22T04:00:00Z"), org = "11111111-1111-4111-8111-111111111111";
 const env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00+08:00" };
@@ -72,16 +72,22 @@ const ok = (over: Partial<RepairFields>): ExtractRepair => async () => ({ status
 const json = (value: unknown) => JSON.stringify(value);
 const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%3Fnew%3Dhelper"`;
 
-test("PLT-60 without an AI key every start word ends in 「要建立報修嗎？」「建立報修」, once an hour, and the copy is dropped", async () => {
+test("PLT-60 without an AI key every start word ends in 「要建立報修嗎？」「建立報修」, once a day for one matter, and the copy is dropped", async () => {
   assert.deepEqual(await createAiExtract({ env })("冷氣壞了", { question: "none", known: NO_FIELDS, signal: new AbortController().signal }), { status: "unavailable" });
   for (const word of REPAIR_WORDS) {
     const g = group();
     const reply = await g.run(say(`房間的東西${word}`));
     assert.equal(reply.length, 1, word); assert.match(json(reply), /要建立報修嗎？/); assert.ok(json(reply).includes(FORM), word);
     assert.equal(g.draft(), null); assert.deepEqual(g.order, ["drop:false"]);
-    assert.deepEqual(await g.run(say(`真的${word}`)), [], "not twice in the hour");
+    assert.deepEqual(await g.run(say(`我的東西${word}了`)), [], "the same matter, not twice");
+    assert.match(json(await g.run(say(`廁所水管${word}`))), /要建立報修嗎？/, "another matter");
     assert.match(json(await g.run(say(`@租多啦小幫手 ${word}`))), /要建立報修嗎？/, "called by name it answers");
   }
+});
+
+test("PLT-60-AC5 what counts as one matter: the first start word and the two characters before it", () => {
+  for (const [text, matter] of [["房間冷氣壞了", "冷氣壞了"], ["冷 氣壞了，馬桶塞住", "冷氣壞了"], ["你好，壞了", "壞了"], ["馬桶塞住了", "馬桶塞住"], ["大家好", ""]])
+    assert.equal(repairMatter(text), matter, text);
 });
 
 test("PLT-60 the normal case: question, draft, 「確認」; the words come from the script", async () => {

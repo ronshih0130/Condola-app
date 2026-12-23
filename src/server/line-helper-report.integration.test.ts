@@ -253,6 +253,38 @@ test("PLT-60 時效: at its limit a draft cannot be read or confirmed, before an
   assert.match(await send(tap(handle)), /狀態已變更/); assert.equal(await made(), 0);
 });
 
+test("PLT-69-AC3 the newest edit wins, in whatever order LINE delivers the edits", async () => {
+  const send = harness(async text => ({ status: "ok", fields: { ...NO_FIELDS, item: "冷氣", symptom: text, slots: ["weekend"] } })); await choose("ai");
+  const at = Date.now(), edited = (text: string, later: number) => ({ ...event("messageEdited", { message: { id: "m-edits", type: "text", text } }), timestamp: at + later });
+  await send({ ...say("不冷", ron, group, "m-edits"), timestamp: at });
+  assert.match(await send(edited("有怪聲", 2)), /冷氣：有怪聲/);
+  assert.equal(await send(edited("不通", 1)), "", "an older edit that arrives late");
+  assert.deepEqual((await db.query("SELECT symptom FROM app.helper_drafts WHERE closed_at IS NULL")).rows, [{ symptom: "有怪聲" }]);
+  assert.match(await send(edited("打不開", 3)), /冷氣：打不開/);
+});
+
+test("PLT-60-AC5 one offer a day for one matter, and another matter is offered at once", async () => {
+  const send = harness();
+  assert.match(await send(say("房間冷氣壞了")), /要建立報修嗎？/);
+  assert.equal(await send(say("冷氣壞了啦")), "", "the same matter");
+  assert.match(await send(say("廁所馬桶塞住")), /要建立報修嗎？/, "another matter");
+  await db.query("UPDATE app.helper_quiet SET until=until-interval '2 hours'");
+  const { rows } = await db.query(`SELECT q.about,(q.until+interval '2 hours') AT TIME ZONE o.timezone=date_trunc('day',now() AT TIME ZONE o.timezone)+interval '1 day' midnight
+    FROM app.helper_quiet q JOIN app.helper_group_setups s ON s.id=q.setup_id JOIN organizations o ON o.id=s.org_id`);
+  assert.equal(rows.length, 2);
+  for (const row of rows) { assert.match(row.about, /^offer:[0-9a-f]{64}$/); assert.equal(row.midnight, true); }
+  await db.query("UPDATE app.helper_quiet SET until=now()");
+  assert.match(await send(say("冷氣壞了")), /要建立報修嗎？/, "the next day");
+});
+
+test("PLT-60 a draft that ran out loses its words when anyone speaks in the group", async () => {
+  const send = harness(); await choose("ai"); await send(say(words));
+  await db.query("UPDATE app.helper_drafts SET expires_at=now()-interval '1 second' WHERE closed_at IS NULL");
+  assert.equal(await count("app.helper_draft_sources"), 1);
+  assert.equal(await send(say("大家好", other)), "");
+  assert.equal(await count("app.helper_draft_sources"), 0);
+});
+
 test("PLT-60 one repair per draft: the form opened from a draft is refused once that draft was confirmed, closed or sent", async () => {
   const sessionId = randomUUID();
   await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, USERS.tenant, randomUUID()]);
@@ -266,12 +298,12 @@ test("PLT-60 one repair per draft: the form opened from a draft is refused once 
 
   const confirmed = await opened();
   assert.match(await send(tap(confirmed.handle)), /報修已送出/);
-  await assert.rejects(submit(confirmed.helperDraft), /errors\.notFound/);
+  await assert.rejects(submit(confirmed.helperDraft), /errors\.helperDraftChanged/);
   assert.equal(await total(), start + 1, "confirmed in the group: the form makes no second one");
 
   const sent = await opened();
   assert.ok(await submit(sent.helperDraft));
-  await assert.rejects(submit(sent.helperDraft), /errors\.notFound/);
+  await assert.rejects(submit(sent.helperDraft), /errors\.helperDraftChanged/);
   assert.match(await send(tap(sent.handle)), /狀態已變更/);
   assert.equal(await total(), start + 2, "sent as a form: neither the group nor the form makes a second one");
 
@@ -280,7 +312,8 @@ test("PLT-60 one repair per draft: the form opened from a draft is refused once 
   assert.equal(await total(), start + 3, JSON.stringify(results.map(r => r.status)));
 
   const replaced = await opened(); await opened();
-  for (const id of [replaced.helperDraft, randomUUID(), "x"]) await assert.rejects(submit(id), /errors\.notFound/);
+  for (const id of [replaced.helperDraft, randomUUID()]) await assert.rejects(submit(id), /errors\.helperDraftChanged/);
+  await assert.rejects(submit("x"), /errors\.notFound/);
   assert.ok(await submit()); assert.equal(await total(), start + 4, "a form without a draft is an ordinary one");
 });
 

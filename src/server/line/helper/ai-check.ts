@@ -5,6 +5,7 @@ import { createAiExtract, HELPER_AI_MODEL, type AiCall, type AiDeps } from "./ai
 import { NANO_PER_INPUT_TOKEN, NANO_PER_OUTPUT_TOKEN } from "./ai-spend";
 import { helperWindow } from "./config";
 import { NO_FIELDS } from "./extract";
+import { EXTRACT_WAIT_MS } from "./report";
 
 const PART = 12, AT_ONCE = 4;
 /**
@@ -22,7 +23,7 @@ export async function runAiCheck(request: Request, deps: AiDeps & { now?: Date }
     for (let one = waiting.shift(); one; one = waiting.shift()) {
       const calls: AiCall[] = []; let answer: unknown = null;
       const read = createAiExtract({ ...deps, env, purpose: "check", onCall: call => { calls.push(call); }, onAnswer: value => { answer = value; } });
-      const got = await read(one.text, { question: one.question, known: NO_FIELDS, signal: AbortSignal.timeout(20_000) });
+      const got = await read(one.text, { question: one.question, known: NO_FIELDS, signal: AbortSignal.timeout(EXTRACT_WAIT_MS) });
       const nano = calls.reduce((sum, { usage }) => sum + (usage ? usage.input * NANO_PER_INPUT_TOKEN + usage.output * NANO_PER_OUTPUT_TOKEN : 0), 0);
       results.push({ id: one.id, question: one.question, text: one.text, status: got.status, fields: got.status === "ok" ? got.fields : null, model: answer,
         next: nextStep(one.question, got), ...judge(one, got), calls, usd: nano / 1e9 });

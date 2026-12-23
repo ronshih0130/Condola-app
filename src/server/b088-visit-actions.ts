@@ -80,7 +80,7 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
   } catch (error) {
     if (isRedirect(error)) throw error;
     const key = error instanceof FlowError ? error.key : "errors.generic";
-    if (key === "errors.notFound") bounce("/t/repair", error);
+    if (key === "errors.notFound" || key === "errors.helperDraftChanged") bounce("/t/repair", error);
     if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
     return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
   }

@@ -18,7 +18,7 @@ const HIDE: [RegExp, string][] = [
   [new RegExp(`${NUMBER}\\s*(?:號|巷|弄|樓|室)(?:之${NUMBER})?`, "g"), HIDDEN],
   [/(?<![A-Za-z0-9])[0-9]{1,2}[A-Za-z](?![A-Za-z0-9])/g, HIDDEN],
   [/(?:NT|\$|＄)+\s*[0-9][0-9,]*/gi, HIDDEN],
-  [new RegExp(`[0-9][0-9,]*\\s*(?:塊|萬|千)|${NUMBER}\\s*(?:元|塊錢)`, "g"), HIDDEN],
+  [/[0-9][0-9,]*\s*(?:塊|萬|千)|[0-9一二三四五六七八九十百兩千萬,]+\s*(?:元|塊錢)/g, HIDDEN],
   [/[0-9](?:[\s-]?[0-9]){2,}/g, HIDDEN],
 ];
 // Permission to enter comes only from the private card; the model never reads such a sentence.
@@ -42,9 +42,10 @@ function quoted(value: unknown, text: string, item = false): string | null {
   if (typeof value !== "string" || value.includes(HIDDEN)) return null;
   const words = bare(value), from = bare(text);
   if (!words) return null;
-  for (let at = from.indexOf(words); at >= 0; at = from.indexOf(words, at + 1))
-    if (!denied(from.slice(0, at), item)) return value.trim().replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, "");
-  return null;
+  let at = from.indexOf(words);
+  if (at < 0) return null;
+  for (; at >= 0; at = from.indexOf(words, at + 1)) if (denied(from.slice(0, at), item)) return null;
+  return value.trim().replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, "");
 }
 
 const NOT_AFTER = "(?![^，。,!！；;\\s]{0,4}(?:不行|不在|不方便|不可以|沒空|沒辦法|沒人|不要|不能|要上班))";

@@ -7,7 +7,7 @@ import { checkedFields, type ExtractRepair, type RepairContext } from "./extract
 export const HELPER_AI_MODEL = "claude-haiku-5-5";
 /** The Worker secret with the key. Without it nothing is sent and the approved buttons are used. */
 export const HELPER_AI_KEY = "HELPER_ANTHROPIC_API_KEY";
-const MAX_OUTPUT_TOKENS = 2048, TRIES = 2, TRY_MS = 8_000;
+const MAX_OUTPUT_TOKENS = 2048, TRIES = 2, TRY_MS = 5_000;
 /** A token is at least one byte, so the bytes of the request bound its input; this is for what the API adds itself. */
 const ADDED_TOKENS = 1_500;
 

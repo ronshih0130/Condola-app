@@ -20,6 +20,8 @@ CREATE TABLE app.helper_group_setups (
  used_at timestamptz,
  group_hash text CHECK (group_hash ~ '^[0-9a-f]{64}$'),
  ended_at timestamptz,
+ -- When the join message was sent for this phrase.
+ greeted_at timestamptz,
  FOREIGN KEY (org_id,lease_id) REFERENCES public.leases(org_id,id) ON DELETE CASCADE,
  CHECK (expires_at > created_at AND expires_at <= created_at + interval '31 days'),
  CHECK ((used_at IS NULL) = (group_hash IS NULL))
@@ -115,15 +117,16 @@ BEGIN
  RETURN v_id;
 END $$;
 
--- The join message goes out only while a prepared phrase is waiting on this channel and no group is linked. LINE's join
--- event does not say who added the helper, so every group joined in that time gets the same two sentences; a group is
--- linked only by the phrase, typed in it by the expected LINE identity.
+-- The join message goes out once per prepared phrase, and only while that phrase is waiting and no group is linked. LINE's
+-- join event does not say who added the helper; a group is linked only by the phrase, typed in it by the expected identity.
 CREATE FUNCTION app.helper_group_join_ready(p_channel uuid) RETURNS boolean
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.used_at IS NULL
-  AND s.ended_at IS NULL AND s.expires_at>clock_timestamp() AND s.failed_attempts<5
-  AND app.helper_group_lease_ok(s.org_id,s.lease_id,p_channel))
-  AND NOT EXISTS (SELECT 1 FROM app.helper_group_setups x WHERE x.used_at IS NOT NULL AND x.ended_at IS NULL AND x.expires_at>clock_timestamp())
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+ WITH u AS (UPDATE app.helper_group_setups s SET greeted_at=clock_timestamp() WHERE s.line_channel_id=p_channel AND s.used_at IS NULL
+   AND s.ended_at IS NULL AND s.greeted_at IS NULL AND s.expires_at>clock_timestamp() AND s.failed_attempts<5
+   AND app.helper_group_lease_ok(s.org_id,s.lease_id,p_channel)
+   AND NOT EXISTS (SELECT 1 FROM app.helper_group_setups x WHERE x.used_at IS NOT NULL AND x.ended_at IS NULL AND x.expires_at>clock_timestamp())
+   RETURNING 1)
+ SELECT EXISTS (SELECT 1 FROM u)
 $$;
 
 -- One phrase, one LINE identity, one group, once. Returns a code only; the caller answers 'linked' and nothing else.

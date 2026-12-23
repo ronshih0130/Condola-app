@@ -424,7 +424,7 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     "      if (input.helperDraft !== undefined && !isUuid(input.helperDraft)) throw new FlowError(\"errors.notFound\");\n",
     "      if (input.helperDraft !== undefined || helperWindow(process.env, new Date())) {\n" +
       "        const { open } = await one<{ open: boolean }>(client, \"SELECT app.helper_form_sent($1,$2) AS open\", [input.leaseId, input.helperDraft ?? null]);\n" +
-      "        if (!open) throw new FlowError(\"errors.notFound\");\n      }\n",
+      "        if (!open) throw new FlowError(\"errors.helperDraftChanged\");\n      }\n",
   ]) {
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");

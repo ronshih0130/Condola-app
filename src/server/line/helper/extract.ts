@@ -15,7 +15,7 @@ const PRIVATE = /[0-9]{3,}|[0-9]+\s*(?:元|塊|萬|千|號|樓|巷|弄)|\$|https
 const VAGUE = /^(?:壞了?|壞掉了?|故障了?|報修|有問題|怪怪的)$/;
 const clean = (value: unknown, max: number): string | null => {
   if (typeof value !== "string") return null;
-  const text = value.normalize("NFKC").replace(/[\s\p{C}]+/gu, " ").trim();
+  const text = value.normalize("NFKC").replace(/[\s\p{C}]+/gu, " ").replace(/(?<=\p{Script=Han}),\s*/gu, "，").trim();
   return text && [...text].length <= max && !PRIVATE.test(text) ? text : null;
 };
 /** Every answer passes here, whoever wrote it: four fields, short, one line, nothing private. */

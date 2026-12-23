@@ -49,7 +49,7 @@ type Answering = {
   /** Group events only. It returns messages; it cannot send. */
   helper?: HelperResponder;
 };
-/** Answers the events of one delivery, each at most once, group danger messages before everything else. */
+/** Answers the events of one delivery, each at most once. Group danger messages and unsends go before everything else. */
 export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, deps: Answering): Promise<void> {
   /** true = nothing more may be said to this event: LINE repeated it, or its one reply token was used. */
   const answer = async ({ e, fresh }: Recorded): Promise<boolean> => {
@@ -73,8 +73,10 @@ export async function answerEvents(recorded: readonly Recorded[], channel: Helpe
     } catch { /* No retry or push. */ }
     return true;
   };
-  const urgent = recorded.filter(({ e }) => shared(e) && deps.helper?.urgent(e, channel)), finished = new Set<Recorded>();
-  await Promise.all(urgent.map(async one => { if (await answer(one)) finished.add(one); }));
+  // LINE reports an unsend once, so it does not wait behind slow answers. The helper remembers it, whichever is handled first.
+  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend", finished = new Set<Recorded>();
+  const first = recorded.filter(one => unsent(one) || shared(one.e) && deps.helper?.urgent(one.e, channel));
+  await Promise.all(first.map(async one => { if (await answer(one) || unsent(one)) finished.add(one); }));
   // A danger message nobody answered yet gets its turn again: an earlier event of this delivery may link the group.
   for (const one of recorded) if (!finished.has(one)) await answer(one);
 }
