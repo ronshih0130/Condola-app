@@ -13,7 +13,8 @@ export const BREVO_FROM_NAME = "租多啦 Condola";
 export const BREVO_FROM_EMAIL = "no-reply@condola.app";
 export const SERVICE_EMAIL = "service@condola.app";
 
-const permittedKinds = ["signing_notice", "signing_code", "joining_code", "signup_verification", "password_reset"] as const;
+const permittedKinds = ["signing_notice", "signing_code", "joining_code", "signup_verification", "password_reset",
+  "rent_due", "rent_overdue"] as const;
 export type MailKind = typeof permittedKinds[number] | "team_invitation" | "reminder" | "report";
 
 export type MailMessage = {
