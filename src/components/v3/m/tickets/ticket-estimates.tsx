@@ -1,6 +1,7 @@
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import type { Locale } from "../../../../i18n";
+import { plt77 } from "../../../../i18n/lanes/brand-v3-plt77";
 import { vendorCaseCopy } from "../../../../i18n/lanes/brand-v3-vendor-case";
 import { estimateStateCopy, vendorEstimateCopy } from "../../../../i18n/lanes/brand-v3-vendor-estimate";
 import { estimateTime, isApproved, isReturned, type ManagerEstimateRow } from "../../../../lib/b066-estimate";
@@ -45,6 +46,11 @@ export function TicketEstimatesV3({ locale, estimates }: { locale: Locale; estim
     </div>)}</div>
     <HeadState row={head} states={states} />
   </section>;
+}
+
+/** PLT-77: the approval stays as it was given; staff confirm it with the owner again. */
+export function EstimateApproverRemoved({ locale }: { locale: Locale }) {
+  return <p className="card pad" role="status" data-testid="estimate-approver-removed">{plt77.approverRemoved[locale]}</p>;
 }
 
 function HeadState({ row, states }: { row: ManagerEstimateRow; states: ReturnType<typeof estimateStateCopy> }) {

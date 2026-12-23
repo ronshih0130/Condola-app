@@ -7,7 +7,9 @@ import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
 import { TenantContactDialog } from "../../../tenant-directory-edit";
 import { directoryContactEditView } from "../../../../server/tenant-directory-edit";
 import type { Session } from "../../../../server/types";
+import type { JoinCard } from "../../../../server/join-card";
 import { InviteCardV3 } from "../invite-card";
+import { JoinCardV3 } from "../join-card";
 import { UrgentLine } from "../properties/urgent-line";
 import { currentTenantLease, formerTenantLease, currentRoomAssociation } from "./overview-rules";
 import Link from "@/components/link";
@@ -100,7 +102,7 @@ export async function tenantEditor(session: Session, id: string, plain?: TenantO
   };
 }
 
-export function TenantOverviewView({ data, id, editor, reminderEvidence = [] }: { editor?: Awaited<ReturnType<typeof tenantEditor>>; data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
+export function TenantOverviewView({ data, id, editor, join, reminderEvidence = [] }: { join?: JoinCard | null; editor?: Awaited<ReturnType<typeof tenantEditor>>; data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
   if (data.state !== "ready") return <TenantOneView data={data} locale="zh-TW" id={id} />;
   const { lease, payments, repairs, messages } = data;
   const leases = lease?.state === "ready" ? lease.leases : [];
@@ -120,13 +122,19 @@ export function TenantOverviewView({ data, id, editor, reminderEvidence = [] }: 
     : room?.place && !withdrawn ? format(notJoined ? mgt174Copy.invited : mgt174Copy.joined,room.place)
     : former?.movedOutDate ? format(mgt174Copy.former,former.place,former.movedOutDate) : undefined;
   const latest = !notJoined && messages?.state === "ready" ? messages.latest : null;
-  const card = notJoined && invite && tenantInviteCard(invite,data.id,name);
+  const inviteCard = notJoined && invite && tenantInviteCard(invite,data.id,name);
+  // PLT-77-AC4: after a cancelled join the same invitation card opens from 「邀請租客」, next to the contact correction.
+  const inviteLive = !!invite && (invite.data.state === "pending" || invite.data.state === "elsewhere");
+  const again = !!join && !join.joined && !join.closed && !inviteLive;
+  const edit = again && editor?.render(inviteCard ? "#tenant-invite" : undefined);
+  const card = join ? <JoinCardV3 card={join} kind="tenant" contactId={data.id} name={data.name} live={inviteLive} edit={edit}>
+    {!join.joined && inviteCard}</JoinCardV3> : inviteCard;
   const distinctLeases = payments?.state === "ready" && new Set(payments.months.map(item => item.leaseId)).size > 1;
   return <section className="v3-tenants v3-tenant-overview" data-testid="v3-tenant-overview">
     <header className="v3-tenants-lead"><h1>{name}</h1>{lead && <p>{lead}</p>}
       {data.urgency && <UrgentLine item={data.urgency} month={payments?.state==="ready" && payments.currentMonth ? String(Number(payments.currentMonth.slice(5))) : ""} locale="zh-TW"/>}
     </header>
-    <Grid contactCard={(notJoined || data.contact) && <>
+    <Grid contactCard={(card || notJoined || data.contact) && <>
       {card}
       {data.contact && <OverviewCard section="contact">
         <dl>
@@ -135,7 +143,7 @@ export function TenantOverviewView({ data, id, editor, reminderEvidence = [] }: 
           <div><dt>{tenantOneCopy("zh-TW").email}</dt><dd>{data.contact.email || c.absent}</dd></div>
         </dl>
         {data.contact.notificationOff && <p>{contactNotificationCopy["zh-TW"].off}</p>}
-        {editor?.render(card ? "#tenant-invite" : undefined)}
+        {!edit && editor?.render(inviteCard ? "#tenant-invite" : undefined)}
         {data.contact.phoneHistory && <Action href={phoneHistoryHref(data.id)}>{phoneHistoryCopy("zh-TW").entry}</Action>}
       </OverviewCard>}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>
