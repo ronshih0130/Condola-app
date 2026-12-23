@@ -140,30 +140,30 @@ export async function taipowerView(session: Session, propertyId: string, runId: 
   return tx(session.userId, async client => withEffectiveAuthority(client, scoped, "stmt.view", () => readTaipowerView(client, scoped, propertyId, runId)), requireOrgScope(session));
 }
 
-/** The same in the caller's transaction (MGT-220: what a correction would do, before it is saved). */
-export async function readTaipowerView(client: Client, session: Session, propertyId: string, runId: string | null): Promise<TaipowerView> {
-  const payer = await readTaipowerPayer(client, session.orgId, propertyId);
+/** The same in the caller's transaction (MGT-220: what a correction would do, before it is saved). Every caller has checked the permission. */
+export async function readTaipowerView(client: Client, reader: { orgId: string; role?: string | null }, propertyId: string, runId: string | null): Promise<TaipowerView> {
+  const payer = await readTaipowerPayer(client, reader.orgId, propertyId);
   const run = runId && await maybe<{ id: string; unit_id: string; currency: string; from: string; to: string; status: string; inputs: unknown; tenants: string }>(client, `SELECT r.id::text, r.unit_id::text, r.currency::text, r.status::text,
       r.period_start::text AS from, r.period_end::text AS to, r.inputs,
       coalesce((SELECT sum(l.amount_minor) FROM utility_allocation_lines l WHERE l.run_id = r.id AND l.bearer = 'tenant'), 0)::text AS tenants
-    FROM utility_allocation_runs r JOIN units u ON u.id = r.unit_id AND u.property_id = $3 WHERE r.id = $1 AND r.org_id = $2 AND r.status <> 'void'`, [runId, session.orgId, propertyId]);
+    FROM utility_allocation_runs r JOIN units u ON u.id = r.unit_id AND u.property_id = $3 WHERE r.id = $1 AND r.org_id = $2 AND r.status <> 'void'`, [runId, reader.orgId, propertyId]);
   const kept = run ? taipowerRecord(run.inputs) : null;
   if (!run || !kept) return { payer, effect: null };
-  const written = await registeredBill(client, session.orgId, run.id);
+  const written = await registeredBill(client, reader.orgId, run.id);
   // Once registered, what counts is the expense itself: its amount can be corrected on 支出, or the bill voided there.
   const record = kept.payer === "company" && run.status === "posted" ? { ...kept, billMinor: written?.amountMinor ?? null } : kept;
   const billMonth = run.to.slice(0, 7);
-  const seesMonths = session.role === "admin" || session.role === "manager" || session.role === "accountant";
+  const seesMonths = reader.role === "admin" || reader.role === "manager" || reader.role === "accountant";
   const countsIn = record.payer !== "company" || !record.billMinor ? null : written ? written.month
-    : seesMonths ? (await taipowerReportMonth(client, { orgId: session.orgId, propertyId, currency: run.currency, day: run.to }, false))?.slice(0, 7) ?? billMonth : null;
+    : seesMonths ? (await taipowerReportMonth(client, { orgId: reader.orgId, propertyId, currency: run.currency, day: run.to }, false))?.slice(0, 7) ?? billMonth : null;
   const recorded = record.payer === "company" && !record.billMinor ? await maybe<{ amount: string; from: string; to: string; month: string }>(client, `SELECT amount_minor::text AS amount, period_start::text AS from, period_end::text AS to, to_char(coalesce(report_month, incurred_on), 'YYYY-MM') AS month
     FROM expenses WHERE org_id = $1 AND unit_id = $2 AND status <> 'void' AND utility_run_id IS NULL
-      AND period_start <= $4::date AND period_end >= $3::date ORDER BY period_end DESC, id LIMIT 1`, [session.orgId, run.unit_id, run.from, run.to]) : null;
+      AND period_start <= $4::date AND period_end >= $3::date ORDER BY period_end DESC, id LIMIT 1`, [reader.orgId, run.unit_id, run.from, run.to]) : null;
   // Typed by hand on 支出: category 水電, or 「台電」/「電費」 in the text; a water bill never counts.
   const earlier = record.payer === "company" ? await maybe<{ id: string; description: string; amount: string }>(client, `SELECT id::text, coalesce(nullif(btrim(description), ''), category) AS description, amount_minor::text AS amount
     FROM expenses WHERE org_id = $1 AND property_id = $2 AND status <> 'void' AND bill_to = 'owner' AND utility_run_id IS NULL AND period_end IS NULL
       AND date_trunc('month', incurred_on::timestamp) BETWEEN date_trunc('month', $3::date::timestamp) AND date_trunc('month', $4::date::timestamp)
-      AND (category = 'utility' OR description ~ '台電|電費') AND coalesce(description, '') !~ '水費|自來水' ORDER BY incurred_on DESC, id LIMIT 1`, [session.orgId, propertyId, run.from, run.to]) : null;
+      AND (category = 'utility' OR description ~ '台電|電費') AND coalesce(description, '') !~ '水費|自來水' ORDER BY incurred_on DESC, id LIMIT 1`, [reader.orgId, propertyId, run.from, run.to]) : null;
   return { payer, effect: { ...record, billMinor: record.billMinor || null, tenantsMinor: Number(run.tenants), currency: run.currency.trim(), billMonth, countsIn,
     recorded: recorded && { amountMinor: Number(recorded.amount), from: recorded.from, to: recorded.to, countsIn: recorded.month },
     earlierExpense: earlier && { id: earlier.id, description: earlier.description, amountMinor: Number(earlier.amount) } } };
