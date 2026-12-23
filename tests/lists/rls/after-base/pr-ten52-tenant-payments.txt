@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/tenant-lease-payments.integration.test.ts

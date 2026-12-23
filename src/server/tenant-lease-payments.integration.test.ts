@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { tx } from "./db";
+import { cloneTestDatabase } from "./test-database-clone";
+
+// TEN-52-AC3 (W11, H10): what app.tenant_lease_payments gives each tenant of a shared lease. Made-up data only.
+const org = randomUUID(), property = randomUUID(), unit = randomUUID(), lease = randomUUID(), staff = randomUUID();
+const january = randomUUID(), february = randomUUID();
+const person = () => ({ user: randomUUID(), contact: randomUUID() });
+const first = person(), second = person(), guarantor = person(), stranger = person();
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
+let db: Client;
+
+type Row = { kind: string; status: string; id: string | null; month: string; amount: number; paid_on: string | null; submitted: boolean; reason: string | null };
+const list = (user: string, context = org) => tx(user, async client => (await client.query<Row>(
+  `SELECT kind, status, payment_id::text AS id, to_char(month,'YYYY-MM') AS month, amount_minor::int AS amount, paid_on::text, submitted_at IS NOT NULL AS submitted, reason
+     FROM app.tenant_lease_payments($1::uuid, $2::uuid) ORDER BY month, amount_minor`, [org, lease])).rows,
+  { orgId: context, environment: "live" }, { isolation: "repeatable read", readOnly: true });
+const short = (rows: Row[]) => rows.map(row => `${row.month} ${row.kind} ${row.status} ${row.amount}`);
+
+async function pay(input: { amount: number; status: string; source: string; by: string; payer: string | null; paidOn: string; parts?: [string, number][]; refusedOn?: string }) {
+  const id = randomUUID(), decided = ["confirmed", "reversed"].includes(input.status);
+  await db.query(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,
+      submitted_by,confirmed_by,confirmed_at,rejected_reason,rejected_row_invoice_id)
+    VALUES($1,$2,$3,$4,$5,'TWD',$6,$7,'bank_transfer','12345','private note',$8::payment_status,$9::payment_source,$10,$11,CASE WHEN $11::uuid IS NOT NULL THEN now() END,$12,$13)`,
+    [id, org, property, lease, input.payer, input.amount, input.paidOn, input.status, input.source, input.by, decided ? staff : null,
+      input.status === "rejected" ? "金額不符" : null, input.refusedOn ?? null]);
+  for (const [invoice, amount] of input.parts ?? []) {
+    await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [org, id, invoice, amount]);
+  }
+  return id;
+}
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: clone.url });
+  await db.connect();
+  for (const user of [staff, first.user, second.user, guarantor.user, stranger.user]) {
+    await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  }
+  await db.query("INSERT INTO organizations(id,name,country_code,default_currency,environment,feature_flags) VALUES($1,'fixture','TW','TWD','live','{}')", [org]);
+  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [org, staff]);
+  await db.query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'fixture','TW','TWD','Asia/Taipei')", [property, org]);
+  await db.query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'fixture')", [unit, org, property]);
+  await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,$4,'active','imported','2027-01-01','2027-12-31','TWD',10000)`, [lease, org, property, unit]);
+  for (const one of [first, second, guarantor, stranger]) {
+    await db.query("INSERT INTO contacts(id,org_id,user_id,display_name,is_tenant) VALUES($1,$2,$3,'fixture',true)", [one.contact, org, one.user]);
+  }
+  for (const [one, role, share] of [[first, "primary", 5000], [second, "co_tenant", 5000], [guarantor, "guarantor", 0]] as const) {
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role,rent_share_bp) VALUES($1,$2,$3,$4,$5)", [org, lease, one.contact, role, share]);
+  }
+  for (const [id, due, start] of [[january, "2027-01-05", "2027-01-01"], [february, "2027-02-05", "2027-02-01"]]) {
+    await db.query("INSERT INTO invoices(id,org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD',$6,$7,'open')",
+      [id, org, property, lease, randomUUID(), due, start]);
+    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','fixture',10000,10000)", [org, id]);
+  }
+  // January is paid by staff's entry, the first tenant's report and part of a bank-matched payment; the rest of that is February's.
+  await pay({ amount: 3000, status: "confirmed", source: "manager_entry", by: staff, payer: first.contact, paidOn: "2026-12-28", parts: [[january, 3000]] });
+  await pay({ amount: 2500, status: "confirmed", source: "tenant_portal", by: first.user, payer: first.contact, paidOn: "2026-12-30", parts: [[january, 2500]] });
+  await pay({ amount: 5000, status: "confirmed", source: "bank_import", by: staff, payer: first.contact, paidOn: "2027-01-04", parts: [[january, 4500], [february, 500]] });
+  await pay({ amount: 1000, status: "confirmed", source: "tenant_portal", by: second.user, payer: second.contact, paidOn: "2027-02-01", parts: [[february, 1000]] });
+  await pay({ amount: 800, status: "rejected", source: "tenant_portal", by: first.user, payer: first.contact, paidOn: "2026-12-20", refusedOn: january });
+  await pay({ amount: 600, status: "submitted", source: "tenant_portal", by: first.user, payer: first.contact, paidOn: "2026-12-31" });
+  await pay({ amount: 400, status: "submitted", source: "tenant_portal", by: second.user, payer: second.contact, paidOn: "2027-01-21" });
+  await pay({ amount: 900, status: "reversed", source: "manager_entry", by: staff, payer: first.contact, paidOn: "2027-01-22", parts: [[february, 900]] });
+  await pay({ amount: 300, status: "reversed", source: "tenant_portal", by: first.user, payer: first.contact, paidOn: "2027-01-23", parts: [[february, 300]] });
+  // Withdrawn as the gateway does it (b117-statuses.integration.test.ts), with the bill month stored at that time.
+  const withdrawn = await pay({ amount: 700, status: "submitted", source: "tenant_portal", by: first.user, payer: first.contact, paidOn: "2026-12-21" });
+  await db.query("BEGIN");
+  await db.query("INSERT INTO app.b117_report_captures(org_id,payment_id,kind,lease_id,event_seq,captured_at) VALUES($1,$2,'withdrawn',$3,nextval('app.b117_event_seq'),now())", [org, withdrawn, lease]);
+  await db.query("INSERT INTO app.b117_report_capture_rows(org_id,payment_id,kind,lease_id,bill_month) VALUES($1,$2,'withdrawn',$3,'2027-01-01')", [org, withdrawn, lease]);
+  await db.query("SELECT set_config('app.b117_change',$1,true)", [withdrawn]);
+  await db.query("UPDATE payments SET status='withdrawn', tenant_changed_at=clock_timestamp() WHERE id=$1", [withdrawn]);
+  await db.query("COMMIT");
+});
+test.after(async () => {
+  try { await db?.end(); } finally { await clone?.cleanup(); }
+});
+
+test("both tenants: the confirmed payments of each month add up to what its bill counts as paid", async () => {
+  const bills = (await db.query<{ month: string; total: number; paid: number; balance: number }>(
+    "SELECT to_char(period_start,'YYYY-MM') AS month, total_minor::int AS total, paid_minor::int AS paid, balance_minor::int AS balance FROM invoices WHERE lease_id=$1 ORDER BY 1", [lease])).rows;
+  assert.deepEqual(bills.map(bill => bill.paid), [10000, 1500]);
+  for (const one of [first, second]) {
+    const rows = await list(one.user);
+    for (const bill of bills) {
+      const listed = rows.filter(row => row.month === bill.month && row.status === "confirmed").reduce((sum, row) => sum + row.amount, 0);
+      assert.equal(listed + bill.balance, bill.total);
+    }
+  }
+});
+
+test("the first tenant: every own report under the bill's month, not the day it was paid", async () => {
+  assert.deepEqual(short(await list(first.user)), [
+    "2027-01 own withdrawn 700", "2027-01 own rejected 800", "2027-01 own confirmed 2500", "2027-01 company confirmed 3000", "2027-01 bank confirmed 4500",
+    "2027-02 own reversed 300", "2027-02 bank confirmed 500", "2027-02 own submitted 600", "2027-02 roommate confirmed 1000"]);
+});
+
+test("the second tenant: a roommate's report is an amount and a month, and only once it counts", async () => {
+  const rows = await list(second.user);
+  assert.deepEqual(short(rows), ["2027-01 roommate confirmed 2500", "2027-01 company confirmed 3000", "2027-01 bank confirmed 4500",
+    "2027-02 own submitted 400", "2027-02 bank confirmed 500", "2027-02 own confirmed 1000"]);
+  assert.deepEqual(rows.filter(row => row.kind === "roommate"), [{ kind: "roommate", status: "confirmed", id: null, month: "2027-01", amount: 2500, paid_on: null, submitted: false, reason: null }]);
+});
+
+test("nobody else gets a row, and no private column exists to read", async () => {
+  for (const user of [guarantor.user, stranger.user, staff]) assert.deepEqual(await list(user), []);
+  assert.deepEqual(await list(first.user, randomUUID()), [], "the tenant while another company is selected");
+  const shape = (await db.query<{ names: string[] }>("SELECT proargnames AS names FROM pg_proc WHERE oid='app.tenant_lease_payments(uuid,uuid)'::regprocedure")).rows[0].names;
+  assert.deepEqual(shape, ["p_org", "p_lease", "kind", "status", "payment_id", "month", "amount_minor", "currency", "paid_on", "submitted_at", "reason"]);
+  const roles = (await db.query<{ role: string; ok: boolean }>("SELECT r AS role, has_function_privilege(r,'app.tenant_lease_payments(uuid,uuid)','EXECUTE') AS ok FROM unnest(ARRAY['anon','authenticated','service_role']) r")).rows;
+  assert.deepEqual(roles, [{ role: "anon", ok: false }, { role: "authenticated", ok: true }, { role: "service_role", ok: false }]);
+});
