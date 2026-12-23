@@ -6,6 +6,7 @@ import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
 import { recordPayment } from "./domain";
 import { PAID_DATE_MARK } from "./paid-date";
+import { reportStartSql } from "./payment-report-month";
 import { ORG_ID, USERS } from "./ids";
 import { moneyMonthStatus } from "./b3-money-month";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -94,11 +95,12 @@ function withoutPaidDateCheck(entries: TraceEntry[]): TraceEntry[] {
   return [...entries.slice(0, at - 2), ...entries.slice(at + 2)];
 }
 
-/** MGT-200 came after the fixture: the owner-month lock, the month stored with the payment, and its read on a repeated request. */
+/** MGT-200 came after the fixture: the owner-month lock, the month stored with the payment, the owner's first report, and their read on a repeated request. */
 function withoutReportMonth(name: string, entries: TraceEntry[]): TraceEntry[] {
-  const lock = "SELECT app.lock_owner_months($1::uuid)", read = "SELECT to_char(report_month,'YYYY-MM') AS month FROM payments WHERE id=$1 AND org_id=$2";
+  const lock = "SELECT app.lock_owner_months($1::uuid)", start = reportStartSql("org_id", "property_id", "currency", "paid_on"),
+    read = `SELECT to_char(report_month,'YYYY-MM') AS month, ${start} AS start FROM payments WHERE id=$1 AND org_id=$2`;
   const parts = [[", confirmed_at, report_month\n", ", confirmed_at\n"], [",now(),app.payment_report_month($1::uuid, $2::uuid, $5::bpchar::text, $7::date)\n", ",now()\n"],
-    [", to_char(report_month, 'YYYY-MM') AS report_month", ""]];
+    [`, to_char(report_month, 'YYYY-MM') AS report_month, ${start} AS report_start`, ""]];
   const count = (text: string) => entries.filter((entry) => entry.text === text).length;
   const inserts = entries.filter((entry) => String(entry.text).includes("INSERT INTO payments"));
   const recorded = name === "success" || name === "first";
