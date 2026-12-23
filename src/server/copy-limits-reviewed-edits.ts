@@ -10,7 +10,7 @@ const edits: Record<string, readonly (readonly [string, string])[]> = {
   "src/components/dialogs.tsx": [
     // Spec-Change: MGT-200-AC1 — the note under the date, for staff; a tenant's field is the same input without a note.
     ['import { PaymentMonthNote } from "./v3/m/money/payment-month-note";\n', ""],
-    ["/** The date starts at today each time the dialog opens. Staff see which report a late one counts in (MGT-200-AC1); a tenant sees no note. */\nfunction PaidOnField({ leaseId }: { leaseId: string | null }) {\n  const locale = useLocale();\n  const [day, setDay] = useState(taipeiToday);\n  return <>\n    <input className=\"inp\" type=\"date\" name=\"paidOn\" value={day} onChange={(event) => setDay(event.target.value)} />\n    {leaseId ? <PaymentMonthNote locale={locale} leaseId={leaseId} day={day} /> : null}\n  </>;\n}\n\n", ""],
+    ["/** The date starts at today each time the dialog opens. Staff see which report a late one counts in (MGT-200-AC1); a tenant sees no note. */\nfunction PaidOnField({ leaseId }: { leaseId: string | null }) {\n  const locale = useLocale();\n  const [day, setDay] = useState(taipeiToday);\n  return <>\n    <input className=\"inp\" type=\"date\" name=\"paidOn\" value={day} onChange={(event) => setDay(event.target.value)} />\n    {leaseId ? <PaymentMonthNote locale={locale} of={{ leaseId }} day={day} /> : null}\n  </>;\n}\n\n", ""],
     ['            <PaidOnField leaseId={returnTo === "staff" ? leaseId : null} />\n', '            <input className="inp" type="date" name="paidOn" defaultValue={taipeiToday()} />\n'],
     ['import { useLocale, useT } from "./locale";\nimport { partialPaymentCopy } from "@/i18n/copy-limits";', 'import { useT } from "./locale";'],
     ['  unpaidMinor,\n', ""],

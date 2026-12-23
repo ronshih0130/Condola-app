@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/utility-last-reading.integration.test.ts

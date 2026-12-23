@@ -1,6 +1,7 @@
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { isUuid } from "./repair-rules";
+import { nextLeases, spaceKey, type NextLease } from "./own39-next-lease";
 import { admit, sqlDenied, type Deps } from "./b092-owner-units";
 import type { Session } from "./types";
 
@@ -22,6 +23,8 @@ export type OwnerUnitDetail = {
   property: string; space: string; vacant: boolean; tenant: string | null; phone: string | null;
   startDate: string | null; endDate: string | null; rentMinor: string | null; currency: string | null;
   months: OwnerUnitMonth[]; repairs: OwnerUnitRepair[];
+  /** OWN-39: added after the gateway's own answer; absent without a next lease. */
+  next?: NextLease;
 };
 export type OwnerUnit = { state: "off" | "forbidden" | "unavailable" } | { state: "ready"; unit: OwnerUnitDetail };
 
@@ -72,7 +75,9 @@ export async function ownerUnit(input: Session, unitId: unknown, roomId: unknown
       const row = (await client.query<{ result: unknown }>(
         "SELECT app.b092_owner_unit($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, unitId, roomId])).rows[0];
-      return { state: "ready" as const, unit: parseOwnerUnit(row?.result) };
+      const unit = parseOwnerUnit(row?.result);
+      const next = (await nextLeases(client, session, unitId)).get(spaceKey(unitId.toLowerCase(), roomId?.toLowerCase() ?? null));
+      return { state: "ready" as const, unit: next ? { ...unit, next } : unit };
     }, { isolation: "repeatable read" });
   } catch (error) {
     if (sqlDenied(error) || (error instanceof FlowError && error.key === "errors.forbidden")) return { state: "forbidden" };
