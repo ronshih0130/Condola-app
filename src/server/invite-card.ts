@@ -1,6 +1,8 @@
 import type { Client } from "pg";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
+import { asService } from "./b109b-run-split";
 import { svc, tx } from "./db";
+import { reinviteClosedOn } from "./join-records";
 import { can } from "./perms";
 import { mintedLoginEmail, portalLoginReady } from "./portal-invite";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -29,7 +31,8 @@ import type { Session } from "./types";
 export type InviteCardData =
   | { state: "joined" }
   | { state: "elsewhere"; role: "owner" | "tenant"; place: string; href: string }
-  | { state: "none" }
+  /** closed: PLT-77-AC9, a cancelled join left data on this contact. */
+  | { state: "none"; closed?: true }
   | {
       state: "pending";
       inviteId: string;
@@ -46,7 +49,7 @@ export type TenantInviteCard = { contactId: string; name: string; role: "primary
 type Pending = {
   id: string; kind: string; lease_id: string | null; target_room_id:string|null; target_unit_id:string|null; email: string | null; phone_e164: string | null; created_at: Date; company: string; place: string | null;
 };
-type Read = { userId: string | null; pending: Pending | null; used: boolean | null; joined?:boolean; delivery?:CreateDeliveryState };
+type Read = { userId: string | null; pending: Pending | null; used: boolean | null; joined?:boolean; closed?:boolean; delivery?:CreateDeliveryState };
 
 function allowed(session: Session) {
   return session.kind === "staff" && ["admin", "manager"].includes(session.role ?? "") && can(session, "leases.edit");
@@ -84,13 +87,15 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
   }
   const facts = tenantCard
     ? await readCreateSigningCardFacts(session,contact.id,pending?.id) : null;
-  return { userId: contact.user_id, pending, used,
+  const closed = !pending && await asService(client, () => reinviteClosedOn(client, session.orgId, contact.id));
+  return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}),
     ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
 }
 
 async function decide(read: Read, orgId: string, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
   const { pending, used } = read;
-  if (!pending) return (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" } : { state: "none" };
+  if (!pending) return (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" }
+    : { state: "none", ...(read.closed ? { closed: true as const } : {}) };
   const mine = pending.kind === kind && (kind === "owner" || (targetId ? !pending.lease_id && sameId(pending.target_room_id ?? pending.target_unit_id ?? "", targetId) : !!leaseId && sameId(pending.lease_id ?? "", leaseId)));
   if (!mine) {
     const role = pending.kind === "owner" ? "owner" : "tenant";
