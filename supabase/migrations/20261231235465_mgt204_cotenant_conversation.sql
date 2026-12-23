@@ -111,8 +111,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      WHERE lp.org_id = p_org AND lp.lease_id = p_lease AND lp.role <> 'guarantor')
   SELECT CASE WHEN (SELECT count(*) FROM people) > 1 THEN coalesce(
     (SELECT contact_id FROM people WHERE user_id = p_reporter ORDER BY place LIMIT 1),
-    (SELECT contact_id FROM people WHERE EXISTS (SELECT 1 FROM public.org_members m
-        WHERE m.org_id = p_org AND m.user_id = p_reporter AND m.status = 'active')
+    (SELECT contact_id FROM people WHERE EXISTS (SELECT 1 FROM public.organizations o
+        JOIN public.org_members m ON m.org_id = coalesce(o.live_org_id, o.id)
+        WHERE o.id = p_org AND m.user_id = p_reporter AND m.status = 'active')
       OR (NOT EXISTS (SELECT 1 FROM public.contacts c
           WHERE c.org_id = p_org AND c.user_id = p_reporter AND c.is_tenant AND c.archived_at IS NULL)
         AND NOT EXISTS (SELECT 1 FROM app.plt77_join_cancellations x WHERE x.org_id = p_org AND x.user_id = p_reporter))
