@@ -3536,7 +3536,7 @@ test("HELPER_URGENT_RESULTS: a take refreshes 今天 and 通知; a failure says 
   assert.equal(broken.at(-1), "logged");
 });
 
-// 「AI 如何協助你」 (staging test, helper_group_test) only explains. Not a tenant on staging inside the test window, or the
+// 「小幫手可以幫你做什麼」 (staging test, helper_group_test) only explains. Not a tenant on staging inside the test window, or the
 // company flag OFF / failing → 404 before any read. It has no action: nothing on it can be saved.
 function helperExplain(on: { audience?: boolean; flag?: boolean }, hasHelperGroup: () => unknown) {
   const all: Record<string, unknown> = {

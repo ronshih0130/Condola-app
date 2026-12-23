@@ -19,7 +19,7 @@ const added = {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",
   },
-  "supabase/migrations/20261231235495_helper_group_told.sql": {
+  "supabase/migrations/20261231235540_helper_group_told.sql": {
     addOnly: false,
     reason: "PLT-60 / PLT-69 (Ron 2026-12-22, staging test): three nullable columns and a CHECK on app.helper_group_setups, three private functions, one service-only gateway, and new bodies for app.helper_turn, app.helper_draft_begin and app.helper_purge (same signature, SECURITY DEFINER, search path, owner and grants): words are read once the group was told about AI, no longer by a saved choice; the nightly purge ends every open draft, so its words live at most a day. The Worker before it keeps working by consent. No row is changed.",
   },

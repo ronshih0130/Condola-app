@@ -132,12 +132,12 @@ test("PLT-69 a group from before the notice is told first; nothing is kept or re
     await harness(never, mode)(say(words));
     assert.equal((await told()).told, false, `${mode}: LINE did not take the notice`);
   }
-  assert.match(await harness(never)(say(words)), /第三方 AI 服務處理.*資料可能傳至美國.*要建立報修嗎？/);
+  assert.match(await harness(never)(say(words)), /外部 AI 服務整理，資料可能傳到美國.*要建立報修嗎？/);
   assert.equal((await told()).here, true);
-  assert.doesNotMatch(await harness(never)(early), /第三方 AI/, "sent before the notice, delivered after it: not read, and not told twice");
+  assert.doesNotMatch(await harness(never)(early), /外部 AI/, "sent before the notice, delivered after it: not read, and not told twice");
   assert.deepEqual([await count("app.helper_drafts"), await count("app.helper_draft_sources")], [0, 0]);
   const at = (await told()).at, reply = await harness()(say(words));
-  assert.match(reply, /要為你建立此筆報修嗎？/); assert.doesNotMatch(reply, /第三方 AI/);
+  assert.match(reply, /要為你建立此筆報修嗎？/); assert.doesNotMatch(reply, /外部 AI/);
   assert.deepEqual((await told()).at, at, "the first time counts");
 });
 
@@ -156,35 +156,45 @@ test("PLT-69 the nightly purge ends every open draft, so words never outlive a d
 test("PLT-69 a new version of the notice, or a notice in another group, does not count as told", async () => {
   const never: ExtractRepair = async () => assert.fail("read before the group was told");
   await db.query("UPDATE app.helper_group_setups SET ai_told_version='older'");
-  assert.match(await harness(never)(say(words)), /第三方 AI/);
+  assert.match(await harness(never)(say(words)), /外部 AI/);
   await db.query("UPDATE app.helper_group_setups SET ai_told_group=repeat('0',64)");
-  assert.match(await harness(never)(say(words)), /第三方 AI/);
+  assert.match(await harness(never)(say(words)), /外部 AI/);
   // Greeted in one group, linked in another: the link reply tells the second one.
   const send = harness();
   await send(event("leave", {}, null));
   await prepare(otherLease, theirs, "f0123456789abcdef0123456");
-  assert.match(await send(event("join", {}, null, group)), /第三方 AI/);
+  assert.match(await send(event("join", {}, null, group)), /外部 AI/);
   assert.deepEqual([(await told()).told, (await told()).here], [true, null]);
-  assert.match(await send(say("f0123456789abcdef0123456", other, group2)), /第三方 AI.*此群組已完成設定/);
+  assert.match(await send(say("f0123456789abcdef0123456", other, group2)), /此群組已完成設定.*外部 AI/);
   assert.equal((await told()).here, true);
   // Greeted and linked in the same group: told once.
   await send(event("leave", {}, null, group2));
   await prepare(otherLease, theirs, "e0123456789abcdef0123456");
-  assert.match(await send(event("join", {}, null, group2)), /第三方 AI/);
+  assert.match(await send(event("join", {}, null, group2)), /外部 AI/);
   const linked = await send(say("e0123456789abcdef0123456", other, group2));
-  assert.match(linked, /此群組已完成設定/); assert.doesNotMatch(linked, /第三方 AI/);
+  assert.match(linked, /此群組已完成設定/); assert.doesNotMatch(linked, /外部 AI/);
 });
 
 test("PLT-69 an earlier 「改用自行填寫」 is still respected: the form, never the words; and the app version before this one keeps working by consent", async () => {
   assert.equal(await choose("manual"), true);
   const reply = await harness(async () => assert.fail("read after 「改用自行填寫」"))(say(words));
-  assert.match(reply, /要建立報修嗎？/); assert.doesNotMatch(reply, /第三方 AI/);
+  assert.match(reply, /要建立報修嗎？/); assert.doesNotMatch(reply, /外部 AI/);
   await forget();
   const turn = (version: string, at = new Date()) => service(async c => (await c.query("SELECT app.helper_turn($1,$2,$3,$4,$5,$6) v",
     [channel, groupHash(provider, group, pepper), providerUserHash(provider, ron, pepper), "a".repeat(64), version, at])).rows[0].v as Record<string, unknown>);
+  // The calls of the Worker that is live while this migration goes in: its own consent version, and 'agreed'.
+  const begin = (message: string) => service(async c => (await c.query("SELECT app.helper_draft_begin($1,$2,$3,$4,$5,$6,$7,$8) v",
+    [channel, groupHash(provider, group, pepper), providerUserHash(provider, ron, pepper), message.repeat(64), words, OLD_CONSENT, new Date(), false])).rows[0].v as { text: string } | null);
   assert.equal((await turn(OLD_CONSENT)).agreed, false);
+  assert.equal(await begin("b"), null);
   assert.equal(await choose("ai"), true);
-  assert.equal((await turn(OLD_CONSENT)).agreed, true, "by consent, without a notice");
+  const old = await turn(OLD_CONSENT);
+  assert.equal(old.agreed, true, "by consent, without a notice");
+  assert.deepEqual([typeof old.place, old.draft], ["string", null]);
+  assert.equal((await begin("c"))?.text, words);
+  assert.equal(((await turn(OLD_CONSENT)).draft as { state: string }).state, "reading");
+  assert.equal(await service(async c => typeof (await c.query("SELECT app.helper_purge() n")).rows[0].n), "number");
+  assert.equal((await turn(OLD_CONSENT)).draft, null);
   assert.deepEqual([(await turn(HELPER_NOTICE_VERSION)).reads, (await turn(HELPER_NOTICE_VERSION)).tell], [false, true], "this version needs the notice");
 });
 

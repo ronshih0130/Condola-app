@@ -37,15 +37,17 @@ export function dangerMessages(danger: Danger, company: { name: string; phone: s
   ];
 }
 /** An outside AI service handles the messages, possibly abroad. Whoever sends it must also note that LINE took it (`store.told`). */
-export const aiNoticeMessages = () => [textMessage(copy.aiNotice, copy.aiNoticeAbroad)];
-export const joinMessages = () => [textMessage(copy.joined, copy.joinedPrivacy), ...aiNoticeMessages()];
+export const joinMessages = () => [textMessage(copy.joined, copy.aiNotice)];
+/** The notice alone, in a group that is already set up. */
+export const aiNoticeMessages = () => [textMessage(copy.hello, copy.aiNotice, copy.setUpVisible)];
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 const link = (label: string, uri: string | null): LineReplyAction[] => uri ? [{ type: "uri", label, uri }] : [];
 /** Without a working LIFF entry the sentence still goes out, without its button. */
 const linked = (lines: string[], buttons: LineReplyAction[]) => buttons.length ? cardMessage(lines, buttons) : textMessage(...lines);
 
 /** Section 0. */
-export const setUpMessages = (explain: string | null) => [linked([copy.setUpDone, copy.setUpReadFirst, copy.setUpVisible], link(copy.explain, explain))];
+export const setUpMessages = (explain: string | null, tell: boolean) =>
+  [linked([copy.setUpDone, copy.setUpExample, tell ? copy.aiNotice : "", copy.setUpVisible], link(copy.explain, explain))];
 
 /** 「要建立報修嗎？」, 「需要什麼協助？」 and 「不好意思，我沒有看懂。…」 all lead to the form. */
 export const formMessages = (kind: "offer" | "need" | "unclear", form: string | null) => [linked([copy[kind]], link(copy.create, form))];

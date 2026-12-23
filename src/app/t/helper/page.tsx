@@ -7,7 +7,7 @@ import { withPageFlagGate } from "@/server/page-flag-gate";
 
 export const dynamic = "force-dynamic";
 
-/** 「AI 如何協助你」 (staging test): explains only. Off staging, after the test, flag OFF, or no linked group of one's own: 404. */
+/** 「小幫手可以幫你做什麼」 (staging test): explains only. Off staging, after the test, flag OFF, or no linked group of one's own: 404. */
 export default withPageFlagGate({
   flagKey: "helper_group_test",
   flag: async session => {

@@ -152,7 +152,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     const turn = await store.turn(at.channelId, at.group, at.person, messageHash(at.channelId, event.messageId, at.pepper), event.at).catch(() => null);
     const tell = turn?.tell ?? true;
     if (tell) tells(at);
-    return [...(tell ? aiNoticeMessages() : []), ...setUpMessages((await links(at)).explain)];
+    return setUpMessages((await links(at)).explain, tell);
   }
 
   return {

@@ -40,7 +40,7 @@ export interface HelperStore {
 const value = <T>(sql: string, params: unknown[]): Promise<T> =>
   svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
 
-/** The database gateways (20261231235200, 20261231235210, 20261231235495). Each one checks the company flag, the channel, the lease and the end date itself. */
+/** The database gateways (20261231235200, 20261231235210, 20261231235540). Each one checks the company flag, the channel, the lease and the end date itself. */
 export const helperStore: HelperStore = {
   joinReady: channel => value("SELECT app.helper_group_join_ready($1) AS value", [channel]),
   redeem: (channel, group, identity, phrase) => value("SELECT app.helper_group_redeem($1,$2,$3,$4) AS value", [channel, group, identity, phrase]),

@@ -239,7 +239,7 @@ test("PLT-60 「先不用報修」, unsend and edit", async () => {
 test("PLT-69 a group that was not told yet is told first; the words that caused it stay unread, the next ones are read", async () => {
   const g = group({ told: false, extract: ok({ item: "冷氣", symptom: "不冷" }) });
   const first = await g.run(say("冷氣不冷"));
-  assert.match(json(first[0]), /第三方 AI 服務處理.*資料可能傳至美國/);
+  assert.match(json(first[0]), /我是租多啦小幫手。在這裡說.*外部 AI 服務整理，資料可能傳到美國.*群組裡的人都看得到/);
   assert.match(json(first[1]), /要建立報修嗎？/, "nobody is left without a way");
   assert.deepEqual([g.read, g.draft(), g.order], [[], null, ["told"]]);
   assert.match(json(await g.run(say("冷氣不冷"))), /你什麼時候在家/);
@@ -252,7 +252,7 @@ test("PLT-69 a draft from before the notice: neither the answer nor an edit is r
   assert.equal(asked, 1);
   const turn = g.store.turn; g.store.turn = async (...args) => { const now = await turn(...args); return now && { ...now, reads, tell: !reads }; };
   reads = false;
-  assert.match(json(await g.run(say("週末在家"))), /第三方 AI 服務處理.*要建立報修嗎？/);
+  assert.match(json(await g.run(say("週末在家"))), /外部 AI 服務整理.*要建立報修嗎？/);
   assert.deepEqual(await g.run(edit("冷氣很吵", "m-old")), []);
   assert.equal(g.draft(), null, "the old words are gone too");
   assert.equal(asked, 1);
