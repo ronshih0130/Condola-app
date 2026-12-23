@@ -1,3 +1,4 @@
+import { heldLeases } from "./held-leases";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { validBillMonth } from "./b169-paths";
@@ -116,10 +117,10 @@ export async function readFullBillPreview(input: Session, month: string | undefi
         const ends = new Map((await client.query<{ id: string; end: string | null }>(END_SQL, [s.orgId, holdover])).rows.map(e => [e.id, e.end]));
         for (const row of rows) if (row.pastEndDate) row.endDate = date(ends.get(row.leaseId));
       }
-      return { month: selected, rows };
+      return { month: selected, rows, ...await heldLeases(client, s.orgId) };
     }, { isolation: "repeatable read", readOnly: true });
     if (!read) return { state: "unavailable" };
-    return { state: "ready", month: read.month, rows: read.rows };
+    return { state: "ready", ...read };
   } catch (error) {
     if (denied(error)) return { state: "forbidden" };
     logServerError("j32_full_bill_preview", error);

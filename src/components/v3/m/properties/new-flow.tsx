@@ -11,7 +11,7 @@ import { propertyNewCopy as c } from "../../../../i18n/lanes/brand-v3-property-n
 import { errorText } from "../../../../i18n/errors";
 import { useT } from "../../../locale";
 import {
-  B042B_MAX_ROOMS, b042bResizeRooms, b042bStepOneErrors, b042bUnitLabel, type B042bRentalMode, type B042bStepOneErrors,
+  B042B_MAX_ROOMS, B042B_WHOLE_LABEL, b042bResizeRooms, b042bStepOneErrors, type B042bRentalMode, type B042bStepOneErrors,
 } from "../../../../server/b042b-property-new-rules";
 import type { B042bActionResult } from "../../../../server/b042b-actions";
 import type { B042bPropertyChoice } from "../../../../server/b042b-property-new";
@@ -71,7 +71,8 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
 
   const propertyName = picked?.name ?? name.trim();
   const roomCount = rentalMode === "by_room" ? rooms.length : 0;
-  const shownUnit = rentalMode ? b042bUnitLabel(unitLabel, rentalMode, propertyName) : unitLabel.trim();
+  // MGT-79-AC7: a blank 單位號碼 reads 「整戶」, as the field's help says. What is stored does not change (OQ-B042-07).
+  const shownUnit = unitLabel.trim() || (rentalMode ? B042B_WHOLE_LABEL : "");
   const locked = saving;
   // u-new-err: the top summary names the missing required fields (物件名稱, 出租方式) in form order.
   const missing: string[] = [...(errors.name ? [c.name] : []), ...(errors.rentalMode ? [c.rentalMode] : [])];

@@ -41,7 +41,7 @@ export default async function TeamPage({
   if (await brandV3EnabledForOrg(session.orgId)) {
     const invites = invitesOpen ? "live" : legacyInvitesOpen ? "legacy" : "closed";
     // eslint-disable-next-line @next/next/no-css-tags
-    return <><link rel="stylesheet" href="/brand/v3/settings-team.css" /><Suspense key={`${params.add ?? ""}:${params.perms ?? ""}`} fallback={<TeamLoading locale={session.locale} />}><TeamV3Section session={session} invites={invites} query={params} /></Suspense></>;
+    return <><link rel="stylesheet" href="/brand/v3/settings-team.css" /><link rel="stylesheet" href="/brand/v3/invite-card.css" /><Suspense key={`${params.add ?? ""}:${params.perms ?? ""}`} fallback={<TeamLoading locale={session.locale} />}><TeamV3Section session={session} invites={invites} query={params} /></Suspense></>;
   }
   const [team, factor, usage, tier] = await Promise.all([
     listTeam(session),

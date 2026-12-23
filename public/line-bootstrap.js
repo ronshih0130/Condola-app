@@ -323,10 +323,14 @@ async function runLinePortal(config, sdk) {
       // No LIFF SDK: drive the LINE Login v2.1 WEB OAuth redirect instead.
       if ((config.purpose === "invite" || config.purpose === "bind") && config.verified) {
         // The OAuth callback already verified the LINE identity; bind without an id_token.
+        const missing = document.getElementById("line-consent-missing");
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
-            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
+            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) {
+              if (missing) missing.hidden = false;
+              return;
+            }
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: config.flow, password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
@@ -341,13 +345,15 @@ async function runLinePortal(config, sdk) {
         const submit = document.getElementById("line-submit");
         if (submit) {
           if (config.purpose === "invite" && config.joinWithoutCredentials) {
-            // R38-LINE-NEW / hub #324: tapping join is never consent.
+            // R38-LINE-NEW / hub #324: tapping join is never consent. PLT-76-AC2: the button can always be pressed,
+            // and an empty box gets our sentence instead of the browser's own bubble.
+            form.noValidate = true;
             const consent = form.elements.consent;
-            const syncConsent = () => { submit.disabled = !consent.checked || (config.lineJoin && !form.elements.portalConsent?.checked); };
+            const syncConsent = () => { if (missing && consent.checked && (!config.lineJoin || form.elements.portalConsent?.checked)) missing.hidden = true; };
             consent.onchange = syncConsent;
             if (form.elements.portalConsent) form.elements.portalConsent.onchange = syncConsent;
-            syncConsent();
-          } else submit.disabled = false;
+          }
+          submit.disabled = false;
         }
         return;
       }
@@ -637,6 +643,7 @@ function showLineStatus(status, error) {
  const copy = status.dataset;
  if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
- } else if (copy?.unavailable) status.textContent = copy.unavailable;
+ } else if (error?.message === "rate_limited" && copy?.wait) status.textContent = copy.wait;
+ else if (copy?.unavailable) status.textContent = copy.unavailable;
  status.hidden = false;
 }

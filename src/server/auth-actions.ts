@@ -152,6 +152,8 @@ export async function actionSecondFactor(formData: FormData) {
   const next = safeNext(text(formData.get("next")));
   const result = await completeSecondFactor(challengeId, text(formData.get("code")), await meta());
   if (!result.ok) {
+    // The wait is longer than the challenge, so the person starts again from sign-in and keeps the return path.
+    if (result.error === "locked") redirect(`/login?error=wait${next ? `&next=${encodeURIComponent(next)}` : ""}`);
     const step = text(formData.get("step")) === "enroll" ? "enroll" : "2fa";
     redirect(`/login?step=${step}&error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
   }
@@ -471,6 +473,8 @@ export async function actionIssuePortalInvite(input: {
   targetId?: string;
   qrInviteId?: string;
   rotate?: boolean;
+  // Only the legacy copy notice still displays the recipient address.
+  legacyCopyNotice?: true;
 }) {
   await requireCurrentConsent();
   try {
@@ -531,7 +535,7 @@ export async function actionIssuePortalInvite(input: {
       url: issued.url,
       contactId: issued.contactId,
       name: issued.name,
-      email: issued.email,
+      ...(input.legacyCopyNotice === true ? { email: issued.email } : {}),
     };
   } catch (error) {
     if (isRedirect(error)) throw error;

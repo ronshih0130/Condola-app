@@ -268,3 +268,11 @@ test("MGT-174-AC2 room resend replaces only the existing private app claim", () 
   assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION (\w+\.\w+)/g)].map(m => m[1]), ["app.b005_resend_claim"]);
   assert.doesNotMatch(read("supabase/rpc-allowlist.txt"), /b005_resend_claim/);
 });
+
+test("MGT-185a AC12 no hold function is exposed over RPC", () => {
+  const sql = read("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql");
+  assert.doesNotMatch(sql, /FUNCTION public\./i);
+  assert.doesNotMatch(read("supabase/rpc-allowlist.txt"), /mgt185a_/i);
+  assert.doesNotMatch(sql, /GRANT\s+EXECUTE/i);
+  for (const name of ["enabled", "bill", "unanswered", "due", "evidence"]) assert.ok(sql.includes("CREATE FUNCTION app.mgt185a_" + name + "("));
+});

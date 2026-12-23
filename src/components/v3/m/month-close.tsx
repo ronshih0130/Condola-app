@@ -34,6 +34,9 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
     </section>;
   }
   const { passed, pending, enabled } = closeStatus(checks);
+  const earlier = checks.earlier ? { month: locale === "en" ? checks.earlier
+    // Another year is named: 「請先完成 2025 年 3 月月結。」
+    : (checks.earlier.slice(0, 4) === month.slice(0, 4) ? "" : `${checks.earlier.slice(0, 4)} 年 `) + Number(checks.earlier.slice(5)) } : null;
   const unavailable = brandV3OwnerStateCopy(locale).error;
   function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
     const value = checks[key];
@@ -57,7 +60,9 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text("hint")}</p>{checks.future ? <p role="note" data-testid="close-month-future">{text("future")}</p> : null}</div>
+      <div><h1>{pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{translate(copy, "earlier", earlier)}{" "}
+        <Link href={`/m/close?month=${checks.earlier}`}>{translate(copy, "goEarlier", earlier)}</Link></p>
+        : checks.notEnded ? <p role="note" data-testid="close-month-not-ended">{text("notEnded")}</p> : null}</div>
       <button type="submit" data-testid="close-month-submit" className="btn pri" disabled={!enabled}>{text("submit")}</button>
     </header>
     <ul className="card">
@@ -84,7 +89,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
 
 /** Brand 3.0 title row: the same 「‹ {月} ›」 switch as /m/payments (Design/CoS 12/21), replacing the native month input.
  * An arrow shows only when that month exists: next is offered up to the current month (a typed later ?month= still
- * opens and reads 尚未開始); the hidden side keeps its 44px place so the label never shifts. */
+ * opens and reads 尚未結束); the hidden side keeps its 44px place so the label never shifts. */
 export function CloseMonthSwitch({ month, today, title, locale }: { month: string; today: string; title: string; locale: Locale }) {
   const prev = month !== "0001-01" ? adjacentMoneyMonth(month, -1) : null;
   const after = adjacentMoneyMonth(month, 1);
