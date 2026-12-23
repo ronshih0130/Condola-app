@@ -33,6 +33,11 @@ async function lease(h: Home, l: { start: string; end: string | null; status?: s
   await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, tenant]);
   return id;
 }
+/** Writes rows as before 20261231235420 (MGT-202). The clone belongs to this file alone. */
+async function beforeMoveOutRule<T>(write: () => Promise<T>) {
+  await query("ALTER TABLE public.leases DISABLE TRIGGER trg_mgt202_space_guard");
+  try { return await write(); } finally { await query("ALTER TABLE public.leases ENABLE TRIGGER trg_mgt202_space_guard"); }
+}
 const MONTHS = { nov: ["2026-11-01", "2026-11-30"], dec: ["2026-12-01", "2026-12-31"], jan: ["2027-01-01", "2027-01-31"] } as const;
 /** Who pays 100 kWh in that month: [lease or "owner", days, amount]. */
 async function bill(h: Home, month: keyof typeof MONTHS, confirm = false, others: string[] = []) {
@@ -111,7 +116,11 @@ test("a planned move-out that passed unconfirmed asks staff, as the rent bill do
 });
 
 test("a recorded or planned day after the next lease began doesn't charge the same days twice", async () => {
-  const h = await home(), old = await lease(h, { start: "2025-12-01", end: "2026-11-30", status: "ended", moved: "2027-01-31" }), next = await lease(h, { start: "2026-12-01", end: "2027-11-30" });
+  const h = await home(), old = await lease(h, { start: "2025-12-01", end: "2026-11-30", status: "ended", moved: "2027-01-31" });
+  const following = { start: "2026-12-01", end: "2027-11-30" };
+  // MGT-202 refuses this now. Rows saved before its migration can still look like this, so they are written the way they were then.
+  await assert.rejects(lease(h, following), { code: "23P01", message: /by its move-out date/ });
+  const next = await beforeMoveOutRule(() => lease(h, following));
   assert.deepEqual(await bill(h, "nov"), [[old, 30, 50000]]);
   assert.deepEqual(await bill(h, "dec"), [[next, 31, 50000]]);
   const p = await home(), staying = await lease(p, { start: "2025-12-01", end: "2026-11-30" }), after = await lease(p, { start: "2026-12-11", end: "2027-12-10" });

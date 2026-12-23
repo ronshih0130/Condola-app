@@ -15,7 +15,7 @@ export function StatementDocument({
 }: {
   t: T;
   locale: Locale;
-  lines?: { line_type: string; description: string | null; amount: string }[];
+  lines?: { line_type: string; description: string | null; amount: string; under?: string }[];
   row: {
     currency: string;
     versionId?: string | null;
@@ -134,7 +134,7 @@ export function StatementDocument({
           <tbody>
             {lines.map((line, index) => (
               <tr key={`${line.line_type}-${index}`}>
-                <td data-testid="statement-line">{line.description || t("i_expenses")}</td>
+                <td data-testid="statement-line">{line.description || t("i_expenses")}{line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}</td>
                 <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
               </tr>
             ))}

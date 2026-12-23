@@ -47,6 +47,8 @@ export const ERRORS: Record<string, string> = {
   "errors.paymentState": "i_pay_state",
   // B-117 Round 10 batch 2 Q39 (staff, confirm and reject) and TEN-53-AC8 (tenant); Ron 2026-11-21 ~18:45 PT 「all choose A」.
   "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
+  // MGT-195-AC1: the bills changed while the 確認已繳款 panel was open. The owner page's approved sentence for the same case (OWN-38).
+  "errors.paymentPlanChanged": "i_pay_plan_changed",
   // MGT-169-AC2 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): a 不通過 reason over 500 characters.
   "errors.reasonTooLong": "i_reject_reason_too_long",
   // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text, for a rejection that skips the quiet path (the money page panel does offer 不通過 there).

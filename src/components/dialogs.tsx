@@ -54,7 +54,7 @@ function PaidOnField({ leaseId }: { leaseId: string | null }) {
   const [day, setDay] = useState(taipeiToday);
   return <>
     <input className="inp" type="date" name="paidOn" value={day} onChange={(event) => setDay(event.target.value)} />
-    {leaseId ? <PaymentMonthNote locale={locale} leaseId={leaseId} day={day} /> : null}
+    {leaseId ? <PaymentMonthNote locale={locale} of={{ leaseId }} day={day} /> : null}
   </>;
 }
 
@@ -67,7 +67,10 @@ export function PayDialog({
   returnTo,
   status,
   requestScope,
+  ended = false,
 }: {
+  /** TEN-59-AC1: the lease has ended; the report leads back to its own page. */
+  ended?: boolean;
   leaseId: string;
   dueMinor: number;
   unpaidMinor?: number;
@@ -183,6 +186,7 @@ export function PayDialog({
           <input type="hidden" name="leaseId" value={leaseId} />
           <input type="hidden" name="requestId" value={paymentRequestId.current} />
           <input type="hidden" name="returnTo" value={returnTo === "tenant" ? "tenant" : "staff"} />
+          {ended ? <input type="hidden" name="endedLease" value={leaseId} /> : null}
           {requestScope ? <div className="alert" data-testid="payment-request-status">{requestScope.copy[requestStatus]} {requestStatus === "recorded" ? <button className="btn sm" type="button" data-testid="payment-new-intent" onClick={newPayment}>{requestScope.copy.newPayment}</button> : null} {requestStatus === "unavailable" && paymentRequestId.current ? <button className="btn sm" type="button" onClick={() => setRequestCheck(n=>n+1)}>{requestScope.copy.checking}</button> : null}</div> : null}
           {status ? (
             <div className="alert" data-testid="pay-status">

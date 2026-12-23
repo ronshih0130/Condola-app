@@ -1,0 +1,1 @@
+{"addOnly": false, "reason": "Three functions that change no data; app.rent_reminder_mail_schedule reads its days from one of them, with the same result. No table, data, signature or grant changes"}

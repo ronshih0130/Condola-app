@@ -33,6 +33,7 @@ export default async function NewExpensePage({
         vendors={choices.vendors}
         categories={categories}
         lockFinancial={false}
+        locale={session.locale}
         submitLabel={t("i_expense_new")}
         defaults={{
           propertyId,
