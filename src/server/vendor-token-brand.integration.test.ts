@@ -45,6 +45,16 @@ test("V-TOKEN real bearer gateway / per-org presentation / isolation", async t =
       assert.doesNotMatch(JSON.stringify(view), new RegExp(`${otherSameOrg.title}|${b.title}`));
       assert.equal((await vendorTokenBrand(b.token, true))?.company, b.company);
     });
+    await t.test("MGT-206-AC5: accounts follow the job's own company", async () => {
+      await withClient(async client => {
+        await client.query(`INSERT INTO platform_settings(key,value) VALUES('vendor_account',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+          [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
+        await client.query(`UPDATE organizations SET feature_flags=feature_flags||'{"vendor_account":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+      });
+      assert.deepEqual([(await vendorTokenBrand(a.token, true))?.accounts, (await vendorTokenBrand(b.token, true))?.accounts], [true, false]);
+      await withClient(client => client.query(`UPDATE organizations SET feature_flags=feature_flags-'vendor_account' WHERE id=$1`, [ORG_ID]));
+      assert.equal((await vendorTokenBrand(a.token, true))?.accounts, false);
+    });
     await t.test("org B OFF cannot borrow org A's ON; OFF legacy data is identical", async () => {
       const before = JSON.stringify(await loadVendorJob(b.token));
       await withClient(client => client.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v3":false}'::jsonb WHERE id=$1`, [ORG2_ID]));

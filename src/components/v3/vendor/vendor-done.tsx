@@ -117,12 +117,15 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
   // Restore after mount (never during render), so the server HTML and the first client render agree. Once the
   // vendor has typed in this mount, their text wins: a restore that lands later never replaces it (Codex r3).
   const edited = useRef(false);
+  // After an estimate's refusal the page promises the note is kept, and 取消 is the way back to the job: it keeps it too.
+  const held = useRef(false);
   useEffect(() => { let live = true; void draft.ready.then(text => { if (live && text && !edited.current) setNote(text); }); return () => { live = false; }; }, [draft]);
   const ready = photos.length > 0;
   async function submit() {
     if (!ready || state === "pending") return;
     setState("pending");
     const outcome = await saver.submit(token, note);
+    if (outcome === "estimate") held.current = true;
     setState(outcome === "saved" || outcome === "closed" || outcome === "busy" ? "idle" : outcome === "estimate" ? "estimate" : "failed");
   }
   return <>
@@ -158,7 +161,7 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
         <button type="submit" className="v-token-secondary">{caseCopy.retry}</button>
       </div> : null}
       <button type="submit" className="v-token-primary v-case-block" disabled={!ready || state === "pending"} aria-busy={state === "pending"}>{copy.submit}</button>
-      <a className="v-case-text v-case-block v-done-cancel" href={path} onClick={() => draft.clear()}>{copy.cancel}</a>
+      <a className="v-case-text v-case-block v-done-cancel" href={path} onClick={() => { if (!held.current) draft.clear(); }}>{copy.cancel}</a>
     </form>
   </>;
 }

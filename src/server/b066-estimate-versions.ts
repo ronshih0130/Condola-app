@@ -31,14 +31,14 @@ export type CaseEstimateView =
 export type CaseEstimateProps = { estimate: CaseEstimateView | null; revision: CaseRevision | null; waitVersion: number | null;
   completion: CaseCompletion | null };
 
-/** What still holds 「回報完工」 back, exactly as app.b097_vendor_complete asks; null: nothing. */
+/** What still holds 「回報完工」 back, by the rules of app.b097_vendor_complete; null: nothing this read can see. */
 export type CompletionNeed = "photo" | "pending_approval" | "rejected" | "more_information";
 export type CaseCompletion = { need: CompletionNeed | null };
 
 /**
  * VEN-26-AC5 / MGT-206-AC1: on every accepted open job. Only a missing 處理後 photo or an estimate that doesn't allow the
- * work holds it back; never a 處理前 photo or a visit time. An estimate from another job isn't in this read: the
- * server refuses it on sending.
+ * work holds it back; never a 處理前 photo or a visit time. Not in this read: an estimate from another job (refused on
+ * sending) and that an old upload without a phase reads as 處理後 (the completion page still asks for a photo).
  */
 export function vendorCaseCompletion(value: VendorCase): CaseCompletion | null {
   const stage = vendorCaseStage(value);

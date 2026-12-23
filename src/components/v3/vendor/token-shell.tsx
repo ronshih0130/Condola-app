@@ -43,7 +43,7 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
     { label: ownStatusCopy(locale).vendorTab, icon: "coin" as const },
     { label: copy.notifications, icon: "bell" as const },
   ];
-  // MGT-206-AC5: with vendor accounts off there is nothing to sign in to, so nothing behind the tabs works.
+  // MGT-206-AC5: with vendor accounts off there is nothing to sign in to, so the link has no tabs.
   const tabsOn = context.accounts && !notificationOnly;
   function open() { dialog.current?.showModal(); }
   function close() { dialog.current?.close(); }

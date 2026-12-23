@@ -34,7 +34,7 @@ const copy = {
 export type VendorCloseCopy = (typeof copy)["zh-TW"] | (typeof copy)["en"];
 export function vendorCloseCopy(locale: Locale): VendorCloseCopy { return copy[locale]; }
 
-// MGT-206-AC1, PROPOSED: the server refused because an estimate, maybe from another vendor's job, doesn't allow the work.
+// MGT-206-AC1 (adopted 2026-12-22): the server refused because an estimate, maybe from another vendor's job, doesn't allow the work.
 const estimateHolds = {
   "zh-TW": "本案的估價尚未核准，因此無法回報完工。照片與說明都已保留。請聯絡{company}。",
   en: "The estimate for this work order isn't approved yet, so you can't report completion. Your photos and notes are kept. Please contact {company}.",

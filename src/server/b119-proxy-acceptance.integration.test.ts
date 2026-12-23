@@ -289,6 +289,19 @@ async function checkReplacement(f: Fixture, shared: boolean) {
   assert.equal((shared ? today.others : today.mine).find(m => m.ticketId === f.ticket)?.why, shared ? null : "unshared");
 }
 
+test("MGT-206-AC4: a link that expired before it was sent reads as expired on both pages", () => withRelayFlags(false, async () => {
+  const f = await fixture();
+  await db.query("UPDATE public.repair_vendor_jobs SET sharing_approved_at=NULL,sharing_approved_by=NULL WHERE id=$1", [f.job]);
+  const both = async () => {
+    const today = await todayRepairRows(staff.manager!);
+    assert.ok(today.state === "ready");
+    return [(await managerRelay(f)).why, today.mine.find(m => m.ticketId === f.ticket)?.why];
+  };
+  assert.deepEqual(await both(), ["blocked_unshared", "unshared"]);
+  await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [f.job]);
+  assert.deepEqual(await both(), ["blocked_link", "link"]);
+}));
+
 test("MGT-150 an older job's decline cannot block a replacement with an overlapping clock", () => withRelayFlags(false, async () => {
   const f = await fixture();
   await acceptProxy(f);

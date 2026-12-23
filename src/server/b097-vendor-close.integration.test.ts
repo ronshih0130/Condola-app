@@ -869,6 +869,24 @@ test("phone under locks: a reassignment and reporter change committed while the 
   } finally { await db.query("UPDATE public.lease_parties SET role='primary' WHERE lease_id=$1 AND contact_id=$2", [lease.id, lease.tenant]); }
 });
 
+test("MGT-206-AC1: an estimate from staff refuses the report and keeps the photos; the report goes through once it is allowed", async () => {
+  const f = await fixture(), kept = [await photo(f, "after", { name: "修好.jpg" }), await photo(f, "before")];
+  const v1 = await estimate(f, 100);
+  const big = await svc(USERS.admin, async client => (await client.query(`SELECT app.b013_submit_estimate(
+      $1::uuid,$1::uuid,'live',$2::uuid,$3::uuid,$4::uuid,$7::uuid,600000::bigint,$5::text,$6::smallint,'Bigger repair','[]'::jsonb,$8::bytea) r`,
+  [ORG_ID, admin.sessionId, randomUUID(), f.ticket, currency, minorUnit, v1, createHash("sha256").update(f.ticket + "hold").digest()])).rows[0].r);
+  assert.equal(big.requires_owner_decision, true);
+  assert.deepEqual(await complete(f, "已換墊片"), { status: "rejected_state" });
+  const photos = async () => (await db.query("SELECT id::text FROM public.ticket_attachments WHERE ticket_id=$1 ORDER BY id", [f.ticket])).rows.map(r => r.id);
+  assert.deepEqual(await photos(), [...kept].sort());
+  // Loading the page again: the job page, with the reason; never "not found".
+  await assert.rejects(render(await page("done"), f.token), /NEXT_REDIRECT/);
+  assert.ok((await render(await page(""), f.token)).includes("<span>回報完工</span>"));
+  await db.query("UPDATE app.b013_estimate_heads SET current_version_id=$2 WHERE ticket_id=$1", [f.ticket, v1]);
+  assert.ok((await render(await page("done"), f.token)).includes("修好.jpg"));
+  assert.equal((await complete(f, "已換墊片")).status, "recorded");
+});
+
 test("lock races on the estimate head (送出完工) and the caller's user row (重開), each with a positive control", { timeout: 120000 }, async () => {
   // Estimate head: a recorded small estimate is current; while the save waits on the head, the head is pointed at an
   // over-threshold version still waiting for the owner, so the decision sees the work is not allowed.
