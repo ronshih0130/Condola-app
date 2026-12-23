@@ -53,7 +53,7 @@ function validPhoneUrl(value: unknown): value is string {
  if (Object.entries(required).some(([key, expected]) => params.get(key) !== expected)) return false;
  if (!/^[\w-]+$/.test(params.get("client_id") ?? "") || !/^p75_[\w-]{43}$/.test(params.get("state") ?? "")
   || !["code_challenge", "nonce"].every(key => /^[\w-]{43}$/.test(params.get(key) ?? ""))) return false;
- return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0);
+ return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0) + (params.get("bot_prompt") === "normal" ? 1 : 0);
 }
 
 function postPhoneInvite(fields: Record<string, string>) {

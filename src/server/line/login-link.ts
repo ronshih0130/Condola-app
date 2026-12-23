@@ -26,7 +26,8 @@ import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
 import type { SecretResolver } from "./webhook";
 import { providerUserHash } from "./identity-hash";
-import { rememberVerifiedRecipientOn } from "./recipient";
+import { captureVerifiedRecipientOn, friendPromptOn, withFriendChecks } from "./friend-check";
+import { decryptRecipient, encryptRecipient } from "./recipient-crypto";
 import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
 
 export const randomProof = () => randomBytes(32).toString("base64url");
@@ -54,8 +55,9 @@ export type AuthInput = { email?: string; password?: string; secondFactor?: stri
 
 /** Uses the existing local DB auth/provisioning helpers. No GoTrue or provider calls. */
 export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise<T> {
- return withClient(async c => {
+ return withFriendChecks(join => withClient(async c => {
   try {
+   join(c);
    await c.query("BEGIN");
    await c.query("SET LOCAL statement_timeout='8s'");
    await c.query("SET LOCAL lock_timeout='3s'");
@@ -73,7 +75,7 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    if (db.code === "23505" || db.code === "23514") throw new LineError(409, "identity_conflict");
    throw new LineError(503, "line_unavailable");
   }
- });
+ }));
 }
 export async function channelOn(c: Client, orgId: string, persona: LinePersona, legacy = false): Promise<Channel> {
  if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
@@ -253,16 +255,30 @@ async function admitFlowOn(c: Client, f: LineFlow, proof: BrowserProof) {
   await c.query("UPDATE app.b033_line_flows SET attempts=attempts+1 WHERE id=$1", [f.id]);
 }
 // Request-local only: never persist a raw subject on a pending flow or expose it
-// through a returned flow object. Cross-request OAuth accept without a fresh
-// verified token deliberately waits for the next verified event.
+// through a returned flow object. Between LINE's answer and the join, two requests of one
+// browser, it travels sealed in that browser's own cookie: sealSubject and restoreSubjectOn.
 const verifiedSubjects = new WeakMap<LineFlow, { subject: string; providerId: string; identityPepper: string }>();
 export async function refreshVerifiedRecipientOn(c: Client, f: LineFlow) {
  const verified = verifiedSubjects.get(f);
  if (!verified) return;
  verifiedSubjects.delete(f);
- await rememberVerifiedRecipientOn(c, {
+ await captureVerifiedRecipientOn(c, {
   ...verified, orgId: f.org_id, channelId: f.line_channel_id, contactId: f.contact_id, persona: f.persona,
  });
+}
+/** Sealed as the stored address is, bound to this provider and this person. Without the key there is nothing to carry. */
+async function sealSubject(f: LineFlow) {
+ const verified = verifiedSubjects.get(f);
+ return verified && f.verified_hash ? await encryptRecipient(verified.subject, { providerId: verified.providerId, providerUserHash: f.verified_hash }) : null;
+}
+/** A seal that is missing, damaged or of another person changes nothing: the join goes on as without it. */
+export async function restoreSubjectOn(c: Client, f: LineFlow, sealed: string | undefined, resolve: SecretResolver) {
+ if (!sealed || !f.verified_hash || verifiedSubjects.has(f)) return;
+ const ch = await channelOn(c, f.org_id, f.persona);
+ const subject = await decryptRecipient(sealed, { providerId: ch.line_provider_id, providerUserHash: f.verified_hash });
+ const secrets = subject ? await resolve(ch.login_channel_secret_ref) : null;
+ if (!subject || !secrets?.identityPepper || providerUserHash(ch.line_provider_id, subject, secrets.identityPepper) !== f.verified_hash) return;
+ verifiedSubjects.set(f, { subject, providerId: ch.line_provider_id, identityPepper: secrets.identityPepper });
 }
 
 export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, resolve: SecretResolver, oauth = false) {
@@ -469,7 +485,7 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
   return result;
  });
 }
-export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
+export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; sealedSubject?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind", ticks?: PhoneTicks) {
  if (purpose === "invite" && !ticks) {
   const emailJoin = await acceptInviteEmailCode(input, proof, resolve, meta);
@@ -494,6 +510,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
       && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation?.lease_id, f.contact_id, false, undefined, invitation?.id))) rejectLine(404, "not_found");
   if (input.idToken) await verifyFlowOn(c, f, input.idToken, resolve);
   if (!f.verified_hash) rejectLine(401, "invalid_line_token");
+  await restoreSubjectOn(c, f, input.sealedSubject, resolve);
   let joinedWithoutCredentials = false;
   let userId = f.user_id;
   const session = await sessionOn(c, input.sessionToken, purpose === "bind");
@@ -677,7 +694,8 @@ async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, 
   const ttl = f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id) ? 900 : undefined;
   if (phone && !ttl) rejectLine(404, "not_found");
   return { joinRecovery: Boolean(ttl), ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
-   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry }), verifier };
+   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry,
+   addFriend: f.kind === "invite" && await friendPromptOn(c, f.org_id) }), verifier };
 }
 /** PLT-75-AC7. Lock the invitation before the flow, as for acceptance. Never admit an
  * exchange, mint a flow, or expose a handle to the returning browser. One attempt at a time:
@@ -767,6 +785,7 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
    channelId: ch.login_channel_id, secretRef: ch.login_channel_secret_ref });
   await verifyFlowOn(c, f, idToken, resolve, true);
   if (f.kind !== "login") {
+   const subject = await sealSubject(f);
    await refreshVerifiedRecipientOn(c, f);
    if (proof.phoneSlot) {
     // The invitation and flow are locked. Recheck both deadlines after provider I/O.
@@ -778,9 +797,9 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
      RETURNING floor(extract(epoch FROM f.expires_at-stamp.t))::int AS ttl`, [f.id]);
     const ttl = renewed.rows[0]?.ttl;
     if (!ttl || ttl < 1) rejectLine(410, "flow_expired");
-    return { next: `/liff?join=${proof.phoneSlot}`, cookieMaxAge: ttl };
+    return { next: `/liff?join=${proof.phoneSlot}`, cookieMaxAge: ttl, subject };
    }
-   return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode) };
+   return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode), subject };
   }
   const result = await sessionFromFlowOn(c, f, meta, auth);
   await refreshVerifiedRecipientOn(c, f);

@@ -1,6 +1,6 @@
 import {
  cookieName, LEASE_COOKIE, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE,
- LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_JOINED_COOKIE,
+ LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_SUBJECT_COOKIE, LINE_JOINED_COOKIE,
 } from "@/lib/cookie-names";
 import { phoneOutsideLine } from "@/lib/line-phone";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
@@ -264,6 +264,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
    lineCookie(res, names.browser, proof.browser, true, result.cookieMaxAge);
    lineCookie(res, names.csrf, proof.csrf, false, result.cookieMaxAge);
    lineCookie(res, names.flow, flow, true, result.cookieMaxAge);
+   if ("subject" in result && result.subject) lineCookie(res, names.subject, result.subject, true, result.cookieMaxAge);
    lineCookie(res, names.recovery, sealPhoneReturn(slot, invited.token, invited.created, invited.trip), true, phoneReturnSeconds);
    return res;
   }
@@ -315,6 +316,7 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
    // A vendor job claim (B-035) is not an account session and sets no portal preferences.
    if ("jobClaim" in result) lineCookie(res, LINE_JOB_COOKIE, result.jobClaim);
    if ("orgId" in result && result.orgId && result.persona) portalCookies(res, { orgId: result.orgId, persona: result.persona });
+   if ("subject" in result && result.subject) lineCookie(res, LINE_SUBJECT_COOKIE, result.subject, true, 900);
    res.cookies.set(cookieName(LINE_PKCE_COOKIE), "", { path: "/", maxAge: 0 }); return res;
   }),
   links: (request: Request) => lineResponse(async () => { envGate(); return response(await listLineLinks(cookie(request, SESSION_COOKIE))); }),
@@ -414,7 +416,9 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    // The consent of the one card comes from its sealed ticks, never from the body.
    const ticks = slot && b.ticked ? phoneTicks(request, slot) : undefined;
    if (ticks === null) rejectLine(403, "consent_required");
-   const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b),
+   // Never from the body: only LINE's own answer to this browser sets this cookie.
+   const subject = slot ? phoneCookieNames(slot).subject : LINE_SUBJECT_COOKIE, sealedSubject = cookie(request, subject);
+   const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b), sealedSubject,
     ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks);
    // Joining as an owner or tenant leaves a person who works at the remembered company there, as an Email join does.
    // The company is written again, so that a browser with two copies ends with the one it opens.
@@ -422,6 +426,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    const keepCompany = purpose === "invite" && result.persona !== "vendor" && remembered !== result.orgId
     && await staysAtStaffCompany(result.token, remembered) ? remembered : undefined;
    const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, { ...result, keepCompany });
+   if (sealedSubject !== undefined) lineCookie(res, subject, "", true, 0);
    if (slot) {
     const names = phoneCookieNames(slot);
     for (const key of Object.values(names)) lineCookie(res, key, "", key !== names.csrf, 0);

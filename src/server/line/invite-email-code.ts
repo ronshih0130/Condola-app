@@ -8,7 +8,7 @@ import { verifyTotp } from "../totp";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount } from "./invite-join";
-import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, inviteJoinPlaceOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
+import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, inviteJoinPlaceOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
 
@@ -174,7 +174,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
 }
 
 /** Errors are values until COMMIT: wrong attempts and masked audit survive, binding never does. */
-export async function acceptInviteEmailCode(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
+export async function acceptInviteEmailCode(input: AuthInput & { flow: string; idToken?: string; sealedSubject?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta) {
  const result = await lineTransaction(async c => {
   const ctx = await emailJoinContextOn(c, input.flow, proof, { idToken: input.idToken, resolve });
@@ -214,6 +214,7 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   // Any downstream error rolls back consumption, contact, invitation, audit and session together.
   await c.query("UPDATE app.plt59_email_codes SET consumed_at=clock_timestamp() WHERE id=$1", [row.id]);
   await c.query("UPDATE contacts SET user_id=$3 WHERE org_id=$1 AND id=$2 AND (user_id IS NULL OR user_id=$3)", [f.org_id,f.contact_id,account.id]);
+  await restoreSubjectOn(c, f, input.sealedSubject, resolve);
   const done = await finishInviteLinkOn(c, f, account.id, invitation, input.consentTextKey, meta, input.sessionToken, true);
   await auditEmailCodeOn(c, f, account.id, account.email, "plt59_email_bind", "bound");
   return done;

@@ -1,4 +1,4 @@
-import { rememberVerifiedRecipientOn } from "./recipient";
+import { captureVerifiedRecipientOn } from "./friend-check";
 import { createHmac } from "node:crypto";
 import type { Client } from "pg";
 import { inviteBrandV3 } from "../invite-brand";
@@ -114,7 +114,7 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
      WHERE ct.org_id=ctx.org_id AND ct.user_id=ctx.user_id AND ct.is_tenant AND ct.archived_at IS NULL
       AND lp.role IN ('primary','co_tenant') AND l.status='active')`, [ch.id, subjectHash, row.org_id])).rowCount;
    if (joined) {
-    await rememberVerifiedRecipientOn(c, {
+    await captureVerifiedRecipientOn(c, {
      orgId: row.org_id, channelId: ch.id, persona: "tenant", providerId: ch.line_provider_id,
      subject, identityPepper: secret.identityPepper,
     });

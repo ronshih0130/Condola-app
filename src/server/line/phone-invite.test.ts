@@ -67,6 +67,11 @@ test("PLT-75 AC1/2 one no-referrer POST before the native tap, only the finished
  assert.equal(JSON.parse(String(calls[1].body)).retry, "true");
  assert.equal(new URL(retry.url).searchParams.get("disable_auto_login"), "true");
  assert.equal(new URL(retry.url).searchParams.has("max_age"), false);
+ // PLT-55: LINE's own add-friend option may be part of the address; no other value may.
+ result = { ...ok, url: lineAuthorizationUrl({ ...input(), addFriend: true }) };
+ assert.equal(new URL((await preparePhoneInvite(token, false)).url).searchParams.get("bot_prompt"), "normal");
+ result = { ...ok, url: ok.url + "&bot_prompt=aggressive" };
+ await assert.rejects(preparePhoneInvite(token, false));
  for (const url of [ok.url.replace("access.line.me", "example.test"), ok.url + "&next=bad", ok.url + "#bad",
   ok.url.replace(encodeURIComponent(redirectUri), encodeURIComponent("https://example.invalid")), ok.url + "&state=duplicate"]) {
   result = { ...ok, url };
@@ -333,6 +338,7 @@ test("PLT-75 AC3 a valid cancellation consumes the locked phone flow without adm
  } };
  const mocks: Record<string, unknown> = { "../portal-tenant-gate": { portalTenantPartyAllowedOn: async () => true }, "./login-token": token, "./config": { readLineConfig: () => ({ platformEnabled: true }) },
   "./invite-join": { lineJoinEnabledOn: async () => true }, "./invite-handoff": { lineHandoffBrandOn: async () => true },
+  "./friend-check": { withFriendChecks: (work: (join: () => void) => unknown) => work(() => {}) },
   "../db": { withClient: (work: (c: typeof client) => unknown) => work(client) } };
  const code = ts.transpileModule(readFileSync("src/server/line/login-link.ts", "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;

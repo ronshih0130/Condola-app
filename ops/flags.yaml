@@ -603,6 +603,15 @@ flags:
     org_override: "organizations.feature_flags.line_repair_push must be strict boolean true"
     activation: "Local captured transport only. Repair status/approval pushes reuse the B-033 quota guard, reservation and B-028 Email fallback; OFF writes nothing and leaves repair flows unchanged. No hosted activation."
 
+  line_friend_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.line_friend_check enabled must be boolean true and allowed_org_ids an array containing the organization; LINE_PLATFORM_ENABLED and the LINE portal gates also apply; missing or malformed is OFF (app.line_friend_check_on). prompt must also be boolean true for the add-friend option on LINE's consent screen"
+    org_override: "organizations.feature_flags.line_friend_check must be strict boolean true"
+    activation: "PLT-55: after a join or a LINE sign-in of a linked person who isn't known as a friend of the official account, one GET to LINE's profile endpoint with the channel's own token; a clear yes marks them as reachable. Sends no message. OFF: no question, no change, and the sign-in address is as before. Keep prompt false until the official account is linked to the LINE Login channel in LINE's console and one join was tried on a phone"
+
   vendor_documents:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
