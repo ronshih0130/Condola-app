@@ -52,15 +52,28 @@ export async function inviteJoinBranchOn(c: Client, f: LineFlow, contactUser: st
 async function pristineAccountOn(c: Client, contactUser: string | null,
  account: JoinAccount | undefined, contactId: string | null): Promise<boolean> {
  if (!account || account.has_password || account.last_sign_in_at !== null || contactUser !== account.id || !contactId) return false;
+ return unusedOn(c, account.id, contactId);
+}
+
+/** Nobody signs in with it, and no company, contact (but the one given), vendor or LINE account names it. */
+async function unusedOn(c: Client, userId: string, contactId: string | null): Promise<boolean> {
  const guard = (await c.query(`SELECT
   NOT EXISTS(SELECT 1 FROM org_members WHERE user_id=$1)
-  AND NOT EXISTS(SELECT 1 FROM contacts WHERE user_id=$1 AND id<>$2)
+  AND NOT EXISTS(SELECT 1 FROM contacts WHERE user_id=$1 AND ($2::uuid IS NULL OR id<>$2))
   AND NOT EXISTS(SELECT 1 FROM app.b026_vendor_accounts WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM app.b033_line_identities WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM app.staff_line_bindings WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM auth.identities WHERE user_id=$1)
-  AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1) AS eligible`, [account.id, contactId])).rows[0];
+  AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1) AS eligible`, [userId, contactId])).rows[0];
  return guard?.eligible === true;
+}
+
+/** PLT-81-AC8 for staff: an account that was made once and that nobody uses. Takes no lock, because the caller then asks
+ * the sign-in service to write this very row. */
+export async function unusedAccountOn(c: Client, email: string): Promise<boolean> {
+ const account = (await c.query<{ id: string }>(`SELECT id::text FROM auth.users WHERE lower(email)=lower($1)
+  AND coalesce(encrypted_password,'')='' AND last_sign_in_at IS NULL`, [email])).rows[0];
+ return Boolean(account) && unusedOn(c, account.id, null);
 }
 
 /** Lock the contact's own wizard user by ID and apply the same PR 1 guard.

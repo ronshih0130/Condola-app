@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-81 (CoS 2026-12-23): a new account's address is confirmed with a code. app.plt59_email_codes: flow_id, user_id and subject_hash may be empty, only all three together (new CHECK), two indexes for the limits per address and per invitation. New private table app.proved_emails (one row per account, hash of the confirmed address, service_role only, RLS on). No existing row, function, policy or flag changes. The app of today works with it, so it goes in before the app."
+}

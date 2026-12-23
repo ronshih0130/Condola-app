@@ -29,6 +29,7 @@ import { brandV4PublicEnabled } from "@/server/brand-v4";
 import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { inviteStateMessageKey } from "@/server/team-invites";
 import { readSession, requestPrefs } from "@/server/session";
+import { heldJoinOn } from "@/server/join-by-code";
 
 export const dynamic = "force-dynamic";
 
@@ -131,12 +132,14 @@ export default async function AcceptPage({
       const identityLine = identity ? [role, places.join(v3Copy.placeSep)].filter(Boolean).join(v4 ? brandV4InviteCopy(prefs.locale).roleSep : v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
       const title = v3Copy.title.replaceAll("{company}", company);
+      // PLT-81-AC9: back from reading the mail. An error, LINE or signing in is about something else.
+      const held = mode === "signin" || query.error || query.line ? null : await heldJoinOn(await cookies(), token, invite.email, session?.email ?? "", inviteMeta.ip);
       const card = (
           <InviteAcceptV3 shown={await shownTerms()} termsChanged={query.error === TERMS_CHANGED} {...(v4 && { look: "v4" as const, joinTitle: title })} locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
             signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
             line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere ? { terms: TERMS_VERSION, privacy: PRIVACY_VERSION } : undefined}
-            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
+            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} company={company} held={held} />
       );
       if (v4) return <InviteFrameV4 locale={prefs.locale}>{card}</InviteFrameV4>;
       return (

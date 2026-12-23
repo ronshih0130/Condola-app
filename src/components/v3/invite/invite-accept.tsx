@@ -4,10 +4,11 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
-import { brandV4InviteCopy } from "../../../i18n/lanes/brand-v4-invite";
 import { LegalConsentCheckbox } from "../../consent-check";
 import { agreePhoneInvite, createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState, type LegalVersions } from "../../line-invite-entry";
 import { useT } from "../../locale";
+import type { JoinAnswer } from "../../../lib/join-code";
+import { JoinByEmail } from "./join-by-email";
 import { useShownTerms } from "../../shown-terms";
 import type { TermsRefusal } from "../../../lib/shown-terms";
 import { PendingSubmit } from "../../pending-submit";
@@ -16,9 +17,9 @@ import { PendingSubmit } from "../../pending-submit";
 type Look = "v4" | undefined;
 const LOOKS = {
   v3: { stack: "inv-v3-stack", pri: "inv-v3-btn pri", sec: "inv-v3-btn sec", txt: "inv-v3-btn txt", next: "inv-v3-next", alert: "inv-v3-alert",
-    missing: "inv-v3-missing", field: "inv-v3-field", inp: "inv-v3-inp", link: "inv-v3-link", tick: "radio", help: undefined, status: undefined },
+    missing: "inv-v3-missing", field: "inv-v3-field", inp: "inv-v3-inp", link: "inv-v3-link", tick: "radio", help: undefined, status: undefined, note: "inv-v3-note", title: "inv-v3-lead" },
   v4: { stack: "b4-form", pri: "b4-btn pri wide", sec: "b4-btn wide", txt: "b4-lk", next: "b4-note", alert: "b4-err",
-    missing: "b4-err", field: "b4-f", inp: "b4-inp", link: "b4-lk", tick: "b4-ck", help: "b4-help", status: "b4-note" },
+    missing: "b4-err", field: "b4-f", inp: "b4-inp", link: "b4-lk", tick: "b4-ck", help: "b4-help", status: "b4-note", note: "b4-help", title: "b4-h1" },
 } as const;
 const looks = (look: Look) => LOOKS[look ?? "v3"];
 /** 4.0 puts text links in their own row. */
@@ -147,10 +148,13 @@ export type InviteAcceptMode = "create" | "signin";
  *   「已有帳號？登入後加入」; no 「用手機加入」 (Ron PR-070 OQ-2).
  * - PLT-56-AC5: no LINE entry → 「用 Email 加入」 is the solid button; nothing else changes.
  * - PLT-56-AC6: both options expand in the same card (no page change, no /login?next= hop) and post to
- *   actionAcceptInviteV3. Labels, hints and errors are today's approved portal-accept keys.
+ *   actionAcceptInviteV3. A new account gets a code by mail first (PLT-81, JoinByEmail).
  * The token is rendered only in the form's hidden input and handed to the LINE helper in a POST body.
  */
-export function InviteAcceptV3({ shown, termsChanged = false, locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere, look, joinTitle }: {
+export function InviteAcceptV3({ shown, termsChanged = false, locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere, look, joinTitle, company, held = null }: {
+  company: string;
+  /** PLT-81-AC9: the page was loaded again while a code is on its way. */
+  held?: JoinAnswer | null;
   /** Checksums of the texts behind the links of the Email join. */
   shown: string;
   /** The page came back because its form didn't name the text it showed. */
@@ -170,7 +174,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
   const t = useT();
   const copy = inviteAcceptCopy(locale);
   const lineCopy = lineTenantCopy(locale);
-  const [mode, setMode] = useState<InviteAcceptMode | null>(initialMode);
+  const [mode, setMode] = useState<InviteAcceptMode | null>(held ? "create" : initialMode);
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [lineDown, setLineDown] = useState(false);
@@ -180,7 +184,11 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
     if (!line) return;
     await runLineInvite(() => startLineInvite({ token, orgId: line.orgId, persona: line.persona }), setBusy, setFailed);
   }
-  const css = looks(look), v4 = look ? brandV4InviteCopy(locale) : null;
+  const css = looks(look);
+  // The box is a new one when the form comes back.
+  const signIn = () => { setAgreed(false); setMode("signin"); };
+  const facts = look ? identity ? <dl className="b4-facts"><div data-testid="invite-v3-identity"><dt>{copy.identity}</dt><dd>{identity}</dd></div></dl> : null
+    : identity ? <p className="inv-v3-kv" data-testid="invite-v3-identity"><span>{copy.identity}</span><b>{identity}</b></p> : null;
   const head = look ? <>
     <h1 className="b4-h1" data-testid="invite-v3-lead">{mode && joinTitle ? joinTitle : lead}</h1>
     {identity || signing ? <dl className="b4-facts">
@@ -190,7 +198,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
     {signing ? <p data-testid="invite-v3-sign-next">{signing.next}</p> : null}
   </> : <>
     <h2 className="inv-v3-lead" data-testid="invite-v3-lead">{lead}</h2>
-    {identity ? <p className="inv-v3-kv" data-testid="invite-v3-identity"><span>{copy.identity}</span><b>{identity}</b></p> : null}
+    {facts}
     {signing ? <><p className="inv-v3-kv" data-testid="invite-v3-sign-by"><span>{signing.label}</span><b>{signing.deadline}</b></p>
       <p data-testid="invite-v3-sign-next">{signing.next}</p></> : null}
   </>;
@@ -201,48 +209,44 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
       <Links look={look} solo={lineDown}><button className={lineDown ? css.pri : css.txt} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button></Links>
     </div>;
   }
+  const lineButton = line?.handoff ? <CardHandoff look={look} retry={lineIncomplete} key={line.orgId + ":" + token + (lineReturn ?? "") + lineIncomplete} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} />
+    : line ? <button className={css.pri} type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null;
+  // PLT-81: one answer for the buttons and for the sentences that name LINE. The page has asked the company's join setting (lineInviteEntry).
+  const offersLine = !!line && !lineDown;
+  const lineFailed = !line?.handoff && failed ? <p className={css.status} role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null;
   if (!mode) {
     return <div className={css.stack}>
       {head}
       {lineAgain ? (lineDown ? null : <div className={css.next} role="status">{lineCopy.again}</div>)
         : lineIncomplete ? <div className={css.alert} role="alert">{lineCopy.incomplete}</div> : null}
-      {line?.handoff ? <CardHandoff look={look} retry={lineIncomplete} key={line.orgId + ":" + token + (lineReturn ?? "") + lineIncomplete} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} /> : line ? <button className={css.pri} type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
-      {!line?.handoff && failed ? <p className={css.status} role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
-      <EmailButton look={look} className={`inv-v3-btn ${line && !lineDown ? "sec" : "pri"}`} onClick={() => setMode("create")}>{copy.email}</EmailButton>
-      <Links look={look}><button className={css.txt} type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button></Links>
+      {lineButton}
+      {lineFailed}
+      <EmailButton look={look} className={`inv-v3-btn ${offersLine ? "sec" : "pri"}`} onClick={() => setMode("create")}>{copy.email}</EmailButton>
+      <Links look={look}><button className={css.txt} type="button" onClick={signIn} data-testid="invite-v3-existing">{copy.existing}</button></Links>
     </div>;
   }
-  const create = mode === "create";
-  return <form ref={terms.ref} className={css.stack} action={async (formData) => { await terms.send(() => action(formData)); }} data-testid={`invite-v3-form-${mode}`}>
+  if (mode === "create") {
+    return <JoinByEmail terms={terms} css={{ ...css, error: look ? css.alert : css.missing }} look={look} title={look ? "h1" : "h2"} locale={locale} company={company} token={token} lineReturn={lineReturn}
+      email={email} collectEmail={collectEmail} held={held} error={error} termsChanged={termsChanged} agreed={agreed} onAgreed={setAgreed} head={head} facts={facts}
+      action={action} onSignIn={signIn} existing={copy.existing} signIn={copy.signin} lineButton={<>{lineButton}{lineFailed}</>} offersLine={offersLine} />;
+  }
+  return <form ref={terms.ref} className={css.stack} action={async (formData) => { await terms.send(() => action(formData)); }} data-testid="invite-v3-form-signin">
     {head}
     <input type="hidden" name="token" value={token} />
     {lineReturn ? <input type="hidden" name="lineReturn" value={lineReturn} /> : null}
-    <input type="hidden" name="mode" value={mode} />
-    {error && !terms.refusal ? <div className={css.alert} role="alert" data-testid="invite-v3-error">{error}</div> : null}
+    <input type="hidden" name="mode" value="signin" />
+    {error ? <div className={css.alert} role="alert" data-testid="invite-v3-error">{error}</div> : null}
     <label className={css.field}>
       <span>{t("i_portal_login_email")}</span>
       {collectEmail
         ? <input className={css.inp} name="email" type="email" defaultValue="" autoComplete="email" required data-testid="invite-v3-email-input" />
         : <input className={css.inp} name="email" type="email" value={email} readOnly autoComplete="off" data-testid="invite-v3-email-input" />}
-      {collectEmail ? <small className={css.help}>{t("i_portal_choose_email")}</small> : null}
     </label>
     <label className={css.field}>
       <span>{t("i_password")}</span>
-      <input className={css.inp} name="password" type="password" required autoComplete={create ? "new-password" : "current-password"} data-testid="invite-v3-password" />
-      {v4 ? create ? <small className={css.help}>{v4.passwordHelp}</small> : null : <small>{t("i_portal_password_help")}</small>}
+      <input className={css.inp} name="password" type="password" required autoComplete="current-password" data-testid="invite-v3-password" />
     </label>
-    {create ? <label className={css.field}>
-      <span>{t("i_password_confirm")}</span>
-      <input className={css.inp} name="confirm" type="password" required autoComplete="new-password" data-testid="invite-v3-confirm" />
-    </label> : null}
-    {create ? <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (termsChanged || terms.reopened ? "unknown" : undefined)}
-      variant="portal" checked={agreed} onChange={setAgreed} showError={false} look={look}
-      labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
-      privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" /> : null}
-    <PendingSubmit className={css.pri} idle={create ? copy.create : copy.signin} pending={t("i_portal_working")}
-      testId="invite-v3-submit" disabled={create && !agreed} />
-    <Links look={look}>{create
-      ? <button className={css.txt} type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button>
-      : <a className={css.link} href="/forgot" data-testid="invite-v3-forgot">{look ? t("i_forgot") : t("i_portal_forgot")}</a>}</Links>
+    <PendingSubmit className={css.pri} idle={copy.signin} pending={t("i_portal_working")} testId="invite-v3-submit" />
+    <Links look={look}><a className={css.link} href="/forgot" data-testid="invite-v3-forgot">{look ? t("i_forgot") : t("i_portal_forgot")}</a></Links>
   </form>;
 }

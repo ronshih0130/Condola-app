@@ -258,6 +258,8 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
     "@/components/v3/o/decided/decided": { DecidedLoading: Stub },
     "@/components/v3/o/decided/page": { DecidedTicketPage: ({ ticketId }: { ticketId: string }) => <i data-decided-view={ticketId} /> },
     "next/navigation": { redirect: (url: string) => { throw new Error(`REDIRECT:${url}`); }, notFound: () => { throw new Error("NOT_FOUND"); } },
+    "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    "@/lib/cookie-names": { joinedNoticeCookieName: () => "joined" }, "@/components/line-join-notice": { LineJoinNotice: () => null },
     // B-092 RO-UNITS replaces the interim tenant card under v3 (OQ-095).
     "@/server/b092-owner-units": { ownerUnits: async () => ({ state: "ready", rows: [] }) },
     "@/components/v3/owner/units": { OwnerUnitsView: ({ result }: { result: { state: string } }) => <section data-owner-units={result.state} />, shownNext: () => undefined },

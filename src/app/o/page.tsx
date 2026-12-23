@@ -24,7 +24,10 @@ import { moneyLabel } from "@/server/format";
 import { ownerHome } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { LineJoinNotice } from "@/components/line-join-notice";
+import { joinedNoticeCookieName } from "@/lib/cookie-names";
 
 export const dynamic = "force-dynamic";
 
@@ -88,7 +91,9 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   const listed = overview && state.status === "ready" ? await ownerUnits(session) : undefined;
   const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];
   const estimate = landing.kind === "estimate" ? landing.ticket : landing.kind === "parent" ? undefined : params.estimate;
+  const joined = joinedNoticeCookieName();
   return <>
+    {(await cookies()).get(joined)?.value === session.orgId ? <LineJoinNotice cookieName={joined} company={privacy.name} locale={session.locale} /> : null}
     {landing.kind === "parent" ? landing.notice : null}
     {/* PLT-52-AC6…AC8: the O-EST relay reuses the TK-RELAY rail styles (ON-only asset, like /m/tickets/[id]). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}

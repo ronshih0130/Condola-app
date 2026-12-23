@@ -290,13 +290,53 @@ test("PLT-81-AC11 when the codes can't be read, the reset refuses, with the same
     noProvider();
     logged.mock.resetCalls();
     await refused(t, account);
-    assert.ok(logged.mock.callCount() > 0, "the log says so");
+    // One line for a link of the provider, and nothing in it that names the person or the link.
+    const recovery = randomUUID();
+    await query("UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [account.user, recovery]);
+    logged.mock.resetCalls();
+    assert.equal(await describeRecoveryHash(recovery, "recovery"), "expired");
+    assert.equal(logged.mock.callCount(), 1, "the log says so");
+    const line = JSON.stringify(logged.mock.calls[0].arguments);
+    for (const secret of [recovery, account.user, account.email]) assert.ok(!line.includes(secret));
   }
   await query("DROP VIEW app.plt59_email_codes");
   await query("ALTER TABLE app.plt59_email_codes_away RENAME COLUMN away TO email_hash");
   await query("ALTER TABLE app.plt59_email_codes_away RENAME TO plt59_email_codes");
   noProvider();
   assert.deepEqual((await ask(account.email)).sent, [account.email]);
+});
+
+test("PLT-81-AC11 the link of a reset mail proves the address of an account that had a password, and of no other", async t => {
+  const mark = async (user: string) => (await query("SELECT email_hash FROM app.proved_emails WHERE user_id=$1", [user])).rows[0]?.email_hash ?? null;
+  const viaProvider = async (account: Account) => {
+    const recovery = randomUUID();
+    provider(t, account);
+    await query("UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [account.user, recovery]);
+    assert.equal((await completePasswordReset({ tokenHash: recovery, type: "recovery", password: NEXT, confirm: NEXT })).ok, true);
+    noProvider();
+  };
+  const viaUs = async (account: Account) => {
+    const { answer } = await ask(account.email);
+    assert.equal((await resetPassword(answer.token!, NEXT, NEXT)).ok, true);
+  };
+  for (const reset of [viaUs, viaProvider]) {
+    const account = await withPassword();
+    // An account of before the codes: joining has marked nothing.
+    await query("DELETE FROM app.proved_emails WHERE user_id=$1", [account.user]);
+    assert.equal(await mark(account.user), null);
+    await reset(account);
+    assert.equal(await mark(account.user), hash(account.email), "the mail reached the address");
+    // Its first password: the code has proved the address, and the reset adds nothing.
+    const first = await withCode();
+    await reset(first);
+    assert.equal(await mark(first.user), null);
+    // An address that isn't confirmed can still change between the mail and the link.
+    const open = await withPassword();
+    await query("DELETE FROM app.proved_emails WHERE user_id=$1", [open.user]);
+    await query("UPDATE auth.users SET email_confirmed_at=NULL WHERE id=$1", [open.user]);
+    await reset(open);
+    assert.equal(await mark(open.user), null);
+  }
 });
 
 test("PLT-81-AC11 a reset token doesn't confirm a company sign-up, whatever it is called, and still resets the password", async t => {
