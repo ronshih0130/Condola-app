@@ -98,33 +98,6 @@ async function currentOwner(client: Client, orgId: string, propertyId: string) {
   );
 }
 
-/** Same management-agreement default as the legacy create (domain.ts createProperty). */
-async function linkDefaultAgreement(client: Client, orgId: string, ownerId: string, propertyId: string, currency: string) {
-  const rule = await maybe<{ id: string }>(
-    client,
-    `SELECT id FROM fee_rules
-      WHERE org_id = $1 AND purpose = 'management_fee' AND currency = $2 AND archived_at IS NULL
-      ORDER BY created_at LIMIT 1`,
-    [orgId, currency],
-  );
-  if (!rule) return;
-  const agreement = await maybe<{ id: string }>(
-    client,
-    `SELECT id FROM management_agreements
-      WHERE org_id = $1 AND owner_contact_id = $2
-        AND (property_id IS NULL OR property_id = $3)
-        AND (effective_to IS NULL OR effective_to > current_date)
-      LIMIT 1`,
-    [orgId, ownerId, propertyId],
-  );
-  if (agreement) return;
-  await client.query(
-    `INSERT INTO management_agreements (org_id, owner_contact_id, property_id, fee_rule_id, effective_from)
-     VALUES ($1,$2,$3,$4,current_date)`,
-    [orgId, ownerId, propertyId, rule.id],
-  );
-}
-
 /** Step 2: link an existing owner (ensureOwner: this org, not archived), create a name-only owner as the legacy
  * create does (contact + unsent portal invitation row), or skip (no link; R41 lists 補屋主). */
 async function applyOwner(client: Client, session: Session, propertyId: string, currency: string, owner: B042bOwnerChoice,
@@ -155,7 +128,6 @@ async function applyOwner(client: Client, session: Session, propertyId: string, 
   }
   await ensureOwner(client, session.orgId, propertyId, ownerId);
   await makePrimaryOwner(client, session.orgId, propertyId, ownerId);
-  await linkDefaultAgreement(client, session.orgId, ownerId, propertyId, currency);
 }
 
 /** Step 2 runs only while the property has no current owner (currentOwner), so any primary link left is archived or
