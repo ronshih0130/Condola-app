@@ -40,7 +40,7 @@ export function NotificationListV3({ page, locale, party, action, now, empty }: 
           <input type="hidden" name="recipientId" value={item.recipient_id} />
           <button type="submit" className="noti-row" data-testid="notification-row">
             <span className={`noti-dot ${item.read_at ? "noti-read" : "noti-unread"}`} role="img" aria-label={item.read_at ? center.read : center.unread} />
-            <span className="noti-main"><span className="noti-title">{item.title ?? bellKindTitle(item.kind, locale)}</span>{sub ? <span className="noti-sub">{sub}</span> : null}</span>
+            <span className="noti-main"><span className="noti-title">{item.title ?? bellKindTitle(item.kind, locale)}</span>{item.lines?.map((line, i) => <span key={i} className="noti-line">{line}</span>)}{sub ? <span className="noti-sub">{sub}</span> : null}</span>
             <span className="noti-chev" aria-hidden="true">›</span>
           </button>
         </form>

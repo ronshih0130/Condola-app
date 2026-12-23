@@ -37,19 +37,22 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
   const periodPicker = <form method="get"><label>{copy.period} <input type="month" name="month" defaultValue={month} /></label> <button className="btn" type="submit">{copy.select}</button></form>;
   return (
     <>
-      {checks ? (
-        // eslint-disable-next-line @next/next/no-css-tags
+      {checks ? <>
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/month-close.css" />
-      ) : <PageHeader title={t("i_nav_close")} />}
+        {/* The 3.0 dialog's styles (.v3-esign-dialog), as on the lease page. */}
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/esign.css" />
+      </> : <PageHeader title={t("i_nav_close")} />}
       <ErrorBanner t={t} error={params.error} />
       {!checks && params.saved === "1" ? <div className="alert ok">{t("i_month_closed")}</div> : null}
       {checks && monthSwitch}
       {utility ? <section className="card pad" data-testid="utility-reconciliation">
         <h2>{copy.utility}</h2>{!checks && periodPicker}
         <p className="small">{copy.billCaveat}</p>
-        {utility.length === 0 ? <p>{copy.empty}</p> : <ul>{utility.map((row) => <li key={row.id}><strong>{row.property} · {row.unit}</strong> ({row.start} – {row.end}, {row.status}) {row.reconciliation ? <dl>{([[copy.storedBill,row.reconciliation.bill],[copy.tenant,row.reconciliation.tenant],[copy.owner,row.reconciliation.owner],[copy.publicPower,row.reconciliation.publicAmount],[copy.gap,row.reconciliation.gap],[copy.remainder,row.reconciliation.remainder],[copy.discrepancy,row.reconciliation.difference]] as const).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{statementSignedMoney(value,row.currency,session.locale)}</dd></div>)}</dl> : <p role="alert">{copy.unknown}</p>}</li>)}</ul>}
+        {utility.length === 0 ? <p>{copy.empty}</p> : <ul>{utility.map((row) => <li key={row.id}><strong>{row.property} · {row.unit}</strong> ({row.start} – {row.end}{checks ? "" : `, ${row.status}`}) {row.reconciliation ? <dl>{([[copy.storedBill,row.reconciliation.bill],[copy.tenant,row.reconciliation.tenant],[copy.owner,row.reconciliation.owner],[copy.publicPower,row.reconciliation.publicAmount],[copy.gap,row.reconciliation.gap],[copy.remainder,row.reconciliation.remainder],[copy.discrepancy,row.reconciliation.difference]] as const).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{statementSignedMoney(value,row.currency,session.locale)}</dd></div>)}</dl> : <p role="alert">{copy.unknown}</p>}</li>)}</ul>}
       </section> : null}
-      {checks ? <MonthCloseChecklist checks={checks} month={month} locale={session.locale} action={actionCloseMonth} /> :
+      {checks ? <MonthCloseChecklist checks={checks} month={month} today={taipeiToday().slice(0, 7)} locale={session.locale} action={actionCloseMonth} /> :
       <form className="card pad" action={actionCloseMonth} style={{ maxWidth: 560 }}>
         <p className="small">{t("i_close_hint")}</p>
         {closed?.period_month ? <p className="small muted">{t("i_last_close", { month: closed.period_month.slice(0, 7) })}</p> : null}

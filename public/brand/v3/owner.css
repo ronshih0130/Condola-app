@@ -7,6 +7,9 @@ html[data-brand="v2"][data-brand-v3] .v3-owner-home > .v3-lead h1 { margin:0; fo
 }
 html[data-brand="v2"][data-brand-v3] .owner-task-card { background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); padding:20px; }
 html[data-brand="v2"][data-brand-v3] .owner-task-card h2 { margin:0 0 12px; font-family:inherit; font-size:.9375rem; font-weight:700; }
+/* MGT-203-AC5: a lease to sign is a row of 待你處理, not a card inside the card. */
+html[data-brand="v2"][data-brand-v3] .owner-task-card .signer-v3-card { margin:0; padding:16px 0; background:none; border:0; border-top:1px solid var(--c-divider); border-radius:0; box-shadow:none; }
+html[data-brand="v2"][data-brand-v3] .owner-task-card .signer-v3-card :is(h2, p) { margin:0 0 4px; }
 html[data-brand="v2"][data-brand-v3] .owner-estimates { list-style:none; padding:0; margin:0; }
 html[data-brand="v2"][data-brand-v3] .owner-estimates li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; padding:16px 0; border-top:1px solid var(--c-divider); }
 html[data-brand="v2"][data-brand-v3] .owner-estimates li > div { flex:1; min-width:160px; overflow-wrap:anywhere; }
