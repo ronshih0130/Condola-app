@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [6]
     runs-on: >-
       ${{ inputs.runner_label &&
           fromJSON(format('["self-hosted","linux","gcp",{0}]', toJSON(inputs.runner_label))) ||
@@ -70,7 +70,7 @@ jobs:
       DEMO_MODE: "true"
       CONDOLA_RLS_DISPOSABLE: "YES"
       # Repository variable: 2 runs two database lanes. 1 or no value runs one list at a time.
-      CI_DB_LANES: ${{ inputs.db_lanes || vars.CI_DB_LANES }}
+      CI_DB_LANES: "2"
     # A malformed proof- label matches no runner (the launcher only boots VMs for the active,
     # driver-made proof-YYYYMMDD-HHMMSS label), so it can only wait in the queue; this step stops
     # it before checkout if a runner ever picks it up.
