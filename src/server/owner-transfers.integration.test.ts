@@ -393,6 +393,55 @@ test.describe("MGT-26 · month close", () => {
     });
   }
 
+  // Correcting the same electricity again. The bill that went out stays as it is; the later amounts join the bill the first
+  // correction made, and the electricity stays linked to the bill it was first charged on.
+  for (const c of [
+    { name: "paid bill, corrected twice", pay: 10400, report: false, kwh: [50, 25], bill: "-30000", lines: ["credit", "utility", "credit", "utility"] },
+    { name: "partly paid bill, corrected twice", pay: 5000, report: false, kwh: [50, 25], bill: "-30000", lines: ["credit", "utility", "credit", "utility"] },
+    { name: "paid bill on an issued owner report, corrected twice", pay: 10400, report: true, kwh: [50, 25], bill: "-30000", lines: ["credit", "utility", "credit", "utility"] },
+    { name: "paid bill, corrected three times", pay: 10400, report: false, kwh: [50, 25, 100], bill: "0", lines: ["credit", "utility", "credit", "utility", "credit", "utility"] },
+    { name: "paid bill, corrected to zero and back", pay: 10400, report: false, kwh: [0, 50], bill: "-20000", lines: ["credit", "utility"] },
+    { name: "paid bill, corrected down and then above the first amount", pay: 10400, report: false, kwh: [50, 150], bill: "20000", lines: ["credit", "utility", "credit", "utility"] },
+  ]) {
+    test(`B-109b: electricity on a ${c.name}, ends at the last amount and the month closes`, async () => {
+      const f = await fixture(), e = await electricity(f);
+      await e.pay(c.pay);
+      if (c.report) await generateStatement(f.admin, { ownerContactId: e.owner, month });
+      const original = () => db.query("SELECT id::text, amount_minor::text, allocation_line_id::text FROM invoice_lines WHERE invoice_id=$1 ORDER BY line_no", [e.bill]);
+      const before = (await original()).rows;
+      assert.ok(before[1].allocation_line_id);
+      for (const kwh of c.kwh) await e.correct(kwh);
+      assert.deepEqual((await original()).rows, before);
+      assert.deepEqual((await e.credits()).map(({ total, lines }) => ({ total, lines })), [{ total: c.bill, lines: c.lines }]);
+      const checks = await ready(f.accountant), left = 1040000 - c.pay * 100 + Number(c.bill);
+      assert.deepEqual(checks.totals, [{ currency: "TWD", billed: String(1040000 + Number(c.bill)), confirmed: String(c.pay * 100), open: String(left), issues: [],
+        ...(c.bill.startsWith("-") ? { credit: c.bill.slice(1) } : {}) }]);
+      assert.equal(await e.staffBalance(), left);
+      assert.equal((await e.tenantBill())?.balanceMinor, left);
+      assert.equal(await closeMonth(f.accountant, month, "corrected again"), true);
+    });
+  }
+
+  test("B-109b: electricity corrected twice on a paid bill can still be voided", async () => {
+    const f = await fixture(), e = await electricity(f);
+    await e.pay(10400);
+    await e.correct(50);
+    await e.correct(25);
+    await voidUtilityRun(f.admin, e.runId, "Synthetic");
+    assert.deepEqual((await e.credits()).map(({ total, lines }) => ({ total, lines })), [{ total: "-40000", lines: ["credit", "utility", "credit", "utility", "credit"] }]);
+    assert.equal(await closeMonth(f.accountant, month, "voided"), true);
+  });
+
+  test("B-109b: electricity corrected twice on an unpaid bill stays on that bill, linked to its last line", async () => {
+    const f = await fixture(), e = await electricity(f);
+    await e.correct(50);
+    await e.correct(25);
+    assert.deepEqual(await e.credits(), []);
+    assert.deepEqual((await db.query(`SELECT amount_minor::text AS amount, allocation_line_id IS NOT NULL AS linked
+      FROM invoice_lines WHERE invoice_id=$1 ORDER BY line_no`, [e.bill])).rows,
+      [["1000000", false], ["40000", false], ["-40000", false], ["20000", false], ["-20000", false], ["10000", true]].map(([amount, linked]) => ({ amount, linked })));
+  });
+
   test("MGT-193-AC2: a credit bill stays settled when the corrected electricity is then voided", async () => {
     const f = await fixture(), e = await electricity(f);
     await e.pay(10400);

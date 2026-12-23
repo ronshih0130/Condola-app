@@ -1773,7 +1773,10 @@ async function postChargeLines(client: Client, session: Session, posts: PostJob[
          org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor, allocation_line_id
        )
        SELECT $1::uuid, n.invoice_id, n.line_no::smallint, 'utility', n.description, n.quantity, n.rate, n.amount_minor,
-              CASE WHEN n.link_allocation THEN n.line_id ELSE NULL END
+              -- One line per allocation: a bill that can't change any more keeps its link through every later correction.
+              CASE WHEN n.link_allocation AND NOT EXISTS (
+                SELECT 1 FROM invoice_lines held WHERE held.org_id = $1::uuid AND held.allocation_line_id = n.line_id
+              ) THEN n.line_id ELSE NULL END
          FROM numbered n
        RETURNING id, invoice_id, line_no
      ),
