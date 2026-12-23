@@ -118,27 +118,36 @@ ALTER TABLE app.b088_time_responses
 
 -- ---------- Who lives there ----------
 -- Whether this person lives there (internal). NULL contact: whether any tenant or occupant of the lease does.
--- A tenant or occupant on the repair's lease has left once a recorded move-out day has passed, or the lease is ended,
--- terminated or cancelled, or a follow-up lease runs without them; the last day still counts as living there.
--- By the property's calendar, over any number of follow-up leases. A lease that is only past its end date says nothing, and
--- neither does a follow-up that has not begun or was cancelled. Somebody who is only on the follow-up has nothing to do with
--- the earlier lease.
+-- A tenant or occupant on the repair's lease lives there while any lease of that home runs with them on it: this lease, a
+-- follow-up of it, or another lease of the same unit or room, whether or not it was made as a renewal of this one.
+-- A lease no longer runs once its recorded move-out day has passed, it is ended, terminated or cancelled, or a later lease took
+-- its place: a follow-up, or a later one of the same home that runs, or that began after this one's end date. The last day still
+-- counts as living there. By the property's calendar. A lease that is only past its end date says nothing, and neither does a
+-- later one that has not begun, waits for signatures or was cancelled. Somebody who is only on the later lease has nothing to do
+-- with the earlier one.
 CREATE FUNCTION app.b088_lives_there(p_org uuid,p_lease uuid,p_contact uuid) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- WITH RECURSIVE today AS MATERIALIZED (SELECT (clock_timestamp() AT TIME ZONE p.timezone)::date AS day FROM public.leases l
+ WITH RECURSIVE place AS MATERIALIZED (SELECT l.unit_id,l.target_room_id,(clock_timestamp() AT TIME ZONE p.timezone)::date AS day FROM public.leases l
    JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id WHERE l.org_id=p_org AND l.id=p_lease),
- chain(id) AS (SELECT l.id FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease UNION
-  SELECT n.id FROM public.leases n JOIN chain ON n.previous_lease_id=chain.id CROSS JOIN today
-   WHERE n.org_id=p_org AND n.status::text NOT IN ('draft','pending_signature','cancelled') AND n.start_date<=today.day)
- SELECT EXISTS(SELECT 1 FROM chain CROSS JOIN today JOIN public.leases l ON l.org_id=p_org AND l.id=chain.id
+ found(id) AS (SELECT l.id FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease UNION
+  SELECT n.id FROM found CROSS JOIN place JOIN public.leases n ON n.org_id=p_org AND (n.previous_lease_id=found.id OR (n.unit_id=place.unit_id
+    AND (n.target_room_id IS NULL OR place.target_room_id IS NULL OR n.target_room_id=place.target_room_id)))
+   WHERE n.status::text NOT IN ('draft','pending_signature','cancelled') AND n.start_date<=place.day),
+ home AS MATERIALIZED (SELECT l.id,l.unit_id,l.target_room_id,l.previous_lease_id,l.start_date,l.end_date,l.created_at,
+   l.status::text NOT IN ('draft','pending_signature','cancelled') AND l.start_date<=place.day AS begun,
+   l.status::text<>'cancelled' AND coalesce(l.terminated_on>=place.day,true) AND coalesce(l.moved_out_on>=place.day,true)
+    AND (l.status::text NOT IN ('ended','terminated') OR coalesce(coalesce(l.moved_out_on,l.terminated_on)>=place.day,false)) AS runs
+  FROM found JOIN public.leases l ON l.org_id=p_org AND l.id=found.id CROSS JOIN place)
+ SELECT EXISTS(SELECT 1 FROM home l
    JOIN public.lease_parties running ON running.org_id=p_org AND running.lease_id=l.id
    JOIN public.lease_parties own ON own.org_id=p_org AND own.lease_id=p_lease AND own.contact_id=running.contact_id
    JOIN public.contacts c ON c.org_id=p_org AND c.id=own.contact_id
-  WHERE (p_contact IS NULL OR c.id=p_contact) AND c.is_tenant AND c.archived_at IS NULL
+  WHERE l.runs AND (p_contact IS NULL OR c.id=p_contact) AND c.is_tenant AND c.archived_at IS NULL
    AND running.role::text IN ('primary','co_tenant','occupant') AND own.role::text IN ('primary','co_tenant','occupant')
-   AND NOT EXISTS(SELECT 1 FROM public.leases n JOIN chain later ON later.id=n.id WHERE n.previous_lease_id=l.id)
-   AND l.status::text<>'cancelled' AND coalesce(l.terminated_on>=today.day,true) AND coalesce(l.moved_out_on>=today.day,true)
-   AND (l.status::text NOT IN ('ended','terminated') OR coalesce(l.moved_out_on,l.terminated_on)>=today.day))
+   AND NOT EXISTS(SELECT 1 FROM home n WHERE n.begun AND n.id<>l.id AND (n.previous_lease_id=l.id
+    OR (l.previous_lease_id IS DISTINCT FROM n.id AND n.unit_id=l.unit_id
+     AND (n.target_room_id IS NULL OR l.target_room_id IS NULL OR n.target_room_id=l.target_room_id)
+     AND (n.start_date,n.created_at,n.id)>(l.start_date,l.created_at,l.id) AND (n.runs OR coalesce(l.end_date<n.start_date,false))))))
 $$;
 REVOKE ALL ON FUNCTION app.b088_lives_there(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 

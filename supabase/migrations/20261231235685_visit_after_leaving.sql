@@ -12,25 +12,35 @@ SET LOCAL statement_timeout='60s';
 DO $preflight$
 BEGIN
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b088_lives_there(uuid,uuid,uuid)'::regprocedure)
-   IS DISTINCT FROM '71a50ddd4f738c692e9cf24625396c2d' THEN RAISE EXCEPTION 'after leaving: b088_lives_there changed' USING ERRCODE='23514'; END IF;
+   IS DISTINCT FROM 'd4ece9f1a581d7a9ad1ba79377065b43' THEN RAISE EXCEPTION 'after leaving: b088_lives_there changed' USING ERRCODE='23514'; END IF;
 END $preflight$;
 
--- The rule of app.b088_lives_there on a given day by the property's calendar (internal). What is recorded about the lease now
--- decides, also for an earlier day: a move-out recorded late counts from its own day.
+-- The rule of app.b088_lives_there on a given day by the property's calendar (internal). What is recorded about the leases now
+-- decides, also for an earlier day: a move-out recorded late counts from its own day. For an earlier day, a lease that was ended
+-- without a day ran until its end date.
 CREATE FUNCTION app.b088_lived_there(p_org uuid,p_lease uuid,p_contact uuid,p_day date) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- WITH RECURSIVE chain(id) AS (SELECT l.id FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease UNION
-  SELECT n.id FROM public.leases n JOIN chain ON n.previous_lease_id=chain.id
-   WHERE n.org_id=p_org AND n.status::text NOT IN ('draft','pending_signature','cancelled') AND n.start_date<=p_day)
- SELECT EXISTS(SELECT 1 FROM chain JOIN public.leases l ON l.org_id=p_org AND l.id=chain.id
+ WITH RECURSIVE place AS MATERIALIZED (SELECT l.unit_id,l.target_room_id,p_day AS day,(clock_timestamp() AT TIME ZONE p.timezone)::date AS today FROM public.leases l
+   JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id WHERE l.org_id=p_org AND l.id=p_lease),
+ found(id) AS (SELECT l.id FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease UNION
+  SELECT n.id FROM found CROSS JOIN place JOIN public.leases n ON n.org_id=p_org AND (n.previous_lease_id=found.id OR (n.unit_id=place.unit_id
+    AND (n.target_room_id IS NULL OR place.target_room_id IS NULL OR n.target_room_id=place.target_room_id)))
+   WHERE n.status::text NOT IN ('draft','pending_signature','cancelled') AND n.start_date<=place.day),
+ home AS MATERIALIZED (SELECT l.id,l.unit_id,l.target_room_id,l.previous_lease_id,l.start_date,l.end_date,l.created_at,
+   l.status::text NOT IN ('draft','pending_signature','cancelled') AND l.start_date<=place.day AS begun,
+   l.status::text<>'cancelled' AND coalesce(l.terminated_on>=place.day,true) AND coalesce(l.moved_out_on>=place.day,true)
+    AND (l.status::text NOT IN ('ended','terminated') OR coalesce(coalesce(l.moved_out_on,l.terminated_on,CASE WHEN place.day<place.today THEN l.end_date END)>=place.day,false)) AS runs
+  FROM found JOIN public.leases l ON l.org_id=p_org AND l.id=found.id CROSS JOIN place)
+ SELECT EXISTS(SELECT 1 FROM home l
    JOIN public.lease_parties running ON running.org_id=p_org AND running.lease_id=l.id
    JOIN public.lease_parties own ON own.org_id=p_org AND own.lease_id=p_lease AND own.contact_id=running.contact_id
    JOIN public.contacts c ON c.org_id=p_org AND c.id=own.contact_id
-  WHERE (p_contact IS NULL OR c.id=p_contact) AND c.is_tenant AND c.archived_at IS NULL
+  WHERE l.runs AND (p_contact IS NULL OR c.id=p_contact) AND c.is_tenant AND c.archived_at IS NULL
    AND running.role::text IN ('primary','co_tenant','occupant') AND own.role::text IN ('primary','co_tenant','occupant')
-   AND NOT EXISTS(SELECT 1 FROM public.leases n JOIN chain later ON later.id=n.id WHERE n.previous_lease_id=l.id)
-   AND l.status::text<>'cancelled' AND coalesce(l.terminated_on>=p_day,true) AND coalesce(l.moved_out_on>=p_day,true)
-   AND (l.status::text NOT IN ('ended','terminated') OR coalesce(l.moved_out_on,l.terminated_on)>=p_day))
+   AND NOT EXISTS(SELECT 1 FROM home n WHERE n.begun AND n.id<>l.id AND (n.previous_lease_id=l.id
+    OR (l.previous_lease_id IS DISTINCT FROM n.id AND n.unit_id=l.unit_id
+     AND (n.target_room_id IS NULL OR l.target_room_id IS NULL OR n.target_room_id=l.target_room_id)
+     AND (n.start_date,n.created_at,n.id)>(l.start_date,l.created_at,l.id) AND (n.runs OR coalesce(l.end_date<n.start_date,false))))))
 $$;
 REVOKE ALL ON FUNCTION app.b088_lived_there(uuid,uuid,uuid,date) FROM PUBLIC,anon,authenticated,service_role;
 
@@ -63,7 +73,8 @@ BEGIN
    (SELECT a.occurred_at FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.ticket_id=p_ticket AND a.id=s.appointment_id)) INTO agreed_at;
  IF NOT EXISTS(SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
    WHERE lp.org_id=p_org AND lp.lease_id=home.lease_id AND c.user_id=auth.uid()
-    AND app.b088_lived_there(p_org,home.lease_id,c.id,(agreed_at AT TIME ZONE home.timezone)::date)) THEN
+    AND (app.b088_lived_there(p_org,home.lease_id,c.id,(agreed_at AT TIME ZONE home.timezone)::date) OR EXISTS(SELECT 1 FROM app.b088_time_responses r
+     WHERE r.org_id=p_org AND r.ticket_id=p_ticket AND r.appointment_id=s.appointment_id AND r.response='accepted' AND r.actor_contact_id=c.id))) THEN
   state:='none'; appointment_id:=NULL; version_id:=NULL; start_at:=NULL; end_at:=NULL; END IF;
 END $$;
 REVOKE ALL ON FUNCTION app.b088_time_state_shown(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
