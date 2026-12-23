@@ -13,7 +13,7 @@ import type { Session } from "./types";
 const org = randomUUID(), property = randomUUID(), unit = randomUUID(), lease = randomUUID(), staff = randomUUID();
 const january = randomUUID(), february = randomUUID();
 const person = () => ({ user: randomUUID(), contact: randomUUID() });
-const first = person(), second = person(), guarantor = person(), stranger = person();
+const first = person(), second = person(), guarantor = person(), stranger = person(), occupant = person();
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
 let db: Client;
 
@@ -41,7 +41,7 @@ test.before(async () => {
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: clone.url });
   await db.connect();
-  for (const user of [staff, first.user, second.user, guarantor.user, stranger.user]) {
+  for (const user of [staff, first.user, second.user, guarantor.user, stranger.user, occupant.user]) {
     await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
   }
   await db.query("INSERT INTO organizations(id,name,country_code,default_currency,environment,feature_flags) VALUES($1,'fixture','TW','TWD','live','{}')", [org]);
@@ -50,10 +50,10 @@ test.before(async () => {
   await db.query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'fixture')", [unit, org, property]);
   await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
     VALUES($1,$2,$3,$4,$4,'active','imported','2027-01-01','2027-12-31','TWD',10000)`, [lease, org, property, unit]);
-  for (const one of [first, second, guarantor, stranger]) {
+  for (const one of [first, second, guarantor, stranger, occupant]) {
     await db.query("INSERT INTO contacts(id,org_id,user_id,display_name,is_tenant) VALUES($1,$2,$3,'fixture',true)", [one.contact, org, one.user]);
   }
-  for (const [one, role, share] of [[first, "primary", 5000], [second, "co_tenant", 5000], [guarantor, "guarantor", 0]] as const) {
+  for (const [one, role, share] of [[first, "primary", 5000], [second, "co_tenant", 5000], [guarantor, "guarantor", 0], [occupant, "occupant", 0]] as const) {
     await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role,rent_share_bp) VALUES($1,$2,$3,$4,$5)", [org, lease, one.contact, role, share]);
   }
   for (const [id, due, start] of [[january, "2027-01-05", "2027-01-01"], [february, "2027-02-05", "2027-02-01"]]) {
@@ -144,6 +144,17 @@ test("a stopped bill: its payments stay, and a refusal stays under the month it 
   await pay({ amount: 5000, status: "rejected", source: "tenant_portal", by: first.user, payer: first.contact, paidOn: "2027-02-20", refusedOn: april });
   assert.deepEqual(short(await list(first.user)).filter(row => row >= "2027-03"), ["2027-03 own confirmed 2000", "2027-03 company confirmed 4000", "2027-04 own rejected 5000"]);
   assert.deepEqual(short(await list(second.user)).filter(row => row >= "2027-03"), ["2027-03 roommate confirmed 2000", "2027-03 company confirmed 4000"]);
+});
+
+test("an occupant gets their own reports and nobody else's, staff's entries included", async () => {
+  assert.deepEqual(await list(occupant.user), [], "nothing of their own yet: no company, bank or roommate row");
+  const may = randomUUID();
+  await db.query("INSERT INTO invoices(id,org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD','2027-05-05','2027-05-01','open')", [may, org, property, lease, randomUUID()]);
+  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','fixture',10000,10000)", [org, may]);
+  await pay({ amount: 1200, status: "confirmed", source: "tenant_portal", by: occupant.user, payer: occupant.contact, paidOn: "2027-04-28", parts: [[may, 1200]] });
+  await pay({ amount: 3000, status: "confirmed", source: "manager_entry", by: staff, payer: first.contact, paidOn: "2027-04-29", parts: [[may, 3000]] });
+  assert.deepEqual(short(await list(occupant.user)), ["2027-05 own confirmed 1200"]);
+  assert.deepEqual(short(await list(second.user)).filter(row => row >= "2027-05"), ["2027-05 roommate confirmed 1200", "2027-05 company confirmed 3000"]);
 });
 
 test("nobody else gets a row, only own reports have an id, and no private column exists to read", async () => {

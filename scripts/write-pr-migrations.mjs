@@ -1237,7 +1237,7 @@ const added = {
   },
   "supabase/migrations/20261231235450_ten52_tenant_payments.sql": {
     addOnly: false,
-    reason: "TEN-52-AC3 (CoS 2026-12-22): one new STABLE SECURITY DEFINER reader app.tenant_lease_payments, bound to the calling tenant of the lease through auth.uid() and the company context; EXECUTE for authenticated only. A roommate's payment is returned as amount and month only. It writes nothing and changes no policy or existing object. Function and privilege review required.",
+    reason: "TEN-52-AC3 (CoS 2026-12-22): one new STABLE SECURITY DEFINER reader app.tenant_lease_payments, bound to the calling tenant of the lease through auth.uid() and the company context; EXECUTE for authenticated only. A roommate's payment is returned as amount and month only; an occupant gets only their own reports. It writes nothing and changes no policy or existing object. Function and privilege review required.",
   },
   "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": {
     addOnly: false,

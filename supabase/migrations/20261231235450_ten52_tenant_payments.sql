@@ -6,7 +6,8 @@
 --             Amount, month and day;
 --   roommate  another tenant's report: amount and month only.
 -- Never returned, for anybody: names, last five digits, references and staff notes, screenshots, who recorded it.
--- Not the caller's: only confirmed payments, the ones that reduced what is due.
+-- Not the caller's: only confirmed payments, the ones that reduced what is due, and only for a tenant who signs the lease
+-- (primary, co_tenant). An occupant gets their own reports and nothing else (CoS, 2026-12-22).
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
@@ -17,7 +18,7 @@ CREATE FUNCTION app.tenant_lease_payments(p_org uuid, p_lease uuid)
 RETURNS TABLE (kind text, status text, payment_id uuid, month date, amount_minor numeric, currency text, paid_on date, submitted_at timestamptz, reason text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH mine AS (
-    SELECT l.org_id, l.id AS lease_id, lp.contact_id
+    SELECT l.org_id, l.id AS lease_id, lp.contact_id, lp.role IN ('primary', 'co_tenant') AS signs
       FROM public.leases l
       JOIN public.lease_parties lp ON lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role IN ('primary', 'co_tenant', 'occupant')
       JOIN public.contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
@@ -47,7 +48,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT p.kind, p.status::text, CASE WHEN p.kind = 'own' THEN p.id END, s.month, s.amount_minor, p.currency::text,
          CASE WHEN p.kind <> 'roommate' THEN p.paid_on END, CASE WHEN p.kind = 'own' THEN p.submitted_at END, NULL::text
     FROM listed p JOIN parts s ON s.payment_id = p.id
-   WHERE p.status = 'confirmed' OR (p.kind = 'own' AND p.status = 'reversed')
+   WHERE (p.kind = 'own' AND p.status IN ('confirmed', 'reversed'))
+      OR (p.kind <> 'own' AND p.status = 'confirmed' AND EXISTS (SELECT 1 FROM mine m WHERE m.signs))
   UNION ALL
   -- The caller's own reports with no part of a bill. Waiting: the bill the money page lists it under (the same rule, B-117).
   -- Refused: the bill it was refused on, also when that bill was stopped later (MGT-169-AC3). Withdrawn or edited: the bill stored with it then. Only when none of these is known
