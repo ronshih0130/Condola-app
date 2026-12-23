@@ -1,4 +1,4 @@
 {
   "addOnly": true,
-  "reason": "MGT-182-AC6/AC9 (CoS and Design 2026-12-23): the check of owner reports before a month is closed. Adds app.owner_report_changes (definer, reads only, returns no amounts; admin, manager and accountant of that company with stmt.view) and month_closes.unread_reports (jsonb, empty for every existing row), which keeps the unreadable reports the closing person confirmed. Replaces nothing, no backfill, no flag change."
+  "reason": "MGT-182-AC6/AC9 (CoS and Design 2026-12-23): the check of owner reports before a month is closed. Adds app.owner_report_changes (definer, reads only; the receipts of a report only when its bill has a reversed payment; admin, manager and accountant of that company with stmt.view) and month_closes.unread_reports and missing_reports (jsonb, empty for every existing row), which keep the reports the closing person confirmed: unreadable ones, and ones nobody can make. Replaces nothing, no backfill, no flag change."
 }
