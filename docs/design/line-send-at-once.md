@@ -2,7 +2,7 @@
 
 **Problem.** All LINE messages except the owner's first notice waited for the daily run. A tenant could read the question about tomorrow's visit after the visit.
 
-**Decision.** A message somebody is waiting for goes out right after the save, at any hour. There are no quiet hours. The two rent reminders stay with the daily run.
+**Decision.** A message somebody is waiting for goes out right after the save, at any hour. There are no quiet hours. The two rent reminders stay with the daily run. Nobody gets an Email for these messages.
 
 | What happened | Who is told |
 |---|---|
@@ -15,49 +15,78 @@
 | The vendor records a time agreed by phone | Nobody |
 | Somebody records the time that is already agreed once more | Nobody, unless the first message wasn't sent |
 
-The owner's first notice already went out at once and is unchanged.
+## One message, one end
 
-## How it works
+A message is a row of `app.b120_handoff_deliveries`. Everything about it is decided in the database (`app.line_now_*`), so an older app keeps to it too. A row has exactly one end:
 
-1. **The row** is written in the transaction of the save, by triggers. If the save fails, there is no message. If LINE fails, the save stands.
-2. **After the commit** `scheduleLineSend(source, id)` hands the work to the Worker's `waitUntil`. The person's answer doesn't wait for it.
-3. **`app.b120_line_of`** returns the waiting messages of that one payment, job or visit time that nobody has tried yet. It finds the company itself and checks the same switches as the daily run.
-4. **The sending** is the daily run's own code: the same last check, limits, reservation and retry key.
-5. **What isn't sent** stays waiting, and the daily run sends it.
+| End | `status` | Staff read |
+|---|---|---|
+| LINE accepted it. That is LINE's yes to us, not proof that the person saw it | `sent` | Nothing |
+| Not sent, or LINE gave no clear answer | `withheld` with `line_not_sent`, `line_refused` or `line_unknown` | A line |
+| Not meant to go out | `suppressed` with the reason | Nothing |
 
-## What "at once" means
+`app.line_now_end` is the one list that decides the end. The closing function and the staff line both use it. The first that fits counts:
 
-- Cloudflare lets work run for up to 30 seconds after the response and then cancels it ([Context, waitUntil](https://developers.cloudflare.com/workers/runtime-apis/context/)).
-- A message is started only in the first 8 seconds after the save. LINE's answer is awaited for 10 seconds at most.
-- **Cut off before anything was reserved:** the daily run sends the message. The five minutes other notices have for their first try don't apply here.
-- **No clear answer (429, 5xx, no answer, or cut off after the reservation):** nobody knows whether LINE took it. A person with an Email address gets one Email from the daily run, as before. These Emails exist only in Chinese, so somebody who reads English counts as having no address. For everybody else the reservation stays open for 23 hours and 59 minutes, and the daily run repeats the same request with the same `X-Line-Retry-Key`, three tries at most. LINE keeps the key for 24 hours and answers 409 when it already took the message ([Retrying a request](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)).
+1. LINE's yes is written on the place at LINE: `sent`.
+2. The matter is gone, what the message asks for is done, or it is no longer this person's: silent.
+3. The person turned the messages off: silent. The company did: silent only if the row never showed a line, otherwise the line stays.
+4. The row is older than this release: silent.
+5. Known at the save: a switch was off, not on the list of allowed people, not connected to LINE, already told, already open: silent.
+6. The message only informs: silent.
+7. An answer from LINE was unclear: "can't confirm".
+8. Otherwise: "not sent".
 
-- **Still no clear answer when the key ends, and no Email address:** the row is closed as `withheld / line_unknown`. LINE may have the message, so it isn't sent again. A message LINE refused, for somebody without an Email address, is closed as `withheld / line_refused`.
+**`close_at`** is the time at which a row is over at the latest. The database writes it with the row, and it is never empty. From then on every reader treats the row as ended, whether or not anybody has written the end down. After an end is written, only LINE's late yes can still change it.
 
-The sending after the save and the daily run take the same lock and share one reservation for each message, so both together send it once.
-
-## Messages that aren't needed any more
-
-Read again right before the first try and when the daily run picks a message up. The row is closed as `suppressed / not_needed`: not sent, not failed.
-
-| Message | Not needed when |
+| Message | `close_at` |
 |---|---|
-| Payment result | The payment's state changed since |
-| Question about a time | It was answered (in the app, by a roommate, or by staff on the phone), a newer question took its place, or the repair was closed or reopened |
-| New job | The job went to somebody else or was cancelled |
-| Confirmed time | The time was changed or taken back, the visit is over, or the job or repair ended. After a change only the newest time is sent |
+| Payment result | 24 hours after the save |
+| Question about a time, confirmed time | 2 hours before the visit starts, so that staff can still call. 72 hours after the save at most |
+| The same, saved less than 2 h 30 min before the start | 30 minutes after the save, never after the start |
+| New job | 72 hours after sharing was approved |
+| Owner approval, reopened repair, handover record | The save itself: LINE isn't asked about them yet, but the person has to do something, so staff read a line |
+| Other kinds | 72 hours after the save |
 
-A message with a reservation is never closed this way: LINE may already have it.
+The first place that led to a request makes it 23 h 45 min after that place at the latest. So no request leaves after LINE has forgotten the key.
 
-## What staff read (PLT-55-AC16)
+## Who sends
 
-`app.b120_staff_note` names the payment results and agreed visit times that a tenant without an Email address didn't get (`refused`) or may not have got (`unclear`). `refused` also covers a tenant who is connected but can't be written to. The reason stays in the database. The staff pages show the adopted sentence under the payment's result or the agreed time. There is no sentence for somebody who said no: a link with a date of consent and the messages off, or the setting for results turned off. A link without a date of consent was never asked, so it counts as not answered. A message that only waits for a free place in the limit shows nothing.
+1. **The save.** Triggers write the row in the save's own transaction. When it commits, `app.line_now_saved` writes every end that is certain already. A failure there never fails the save: the row stays unchecked and nothing goes out until a run has repeated the check.
+2. **Right after the commit** `scheduleLineSend(source, id)` hands the work to the Worker's `waitUntil`. The person's answer doesn't wait for it. Cloudflare lets such work run for up to 30 seconds after the response ([Context, waitUntil](https://developers.cloudflare.com/workers/runtime-apis/context/)), so a message is started only in the first 8 seconds, and LINE's answer is awaited for 10 seconds at most.
+3. **Every 15 minutes** `/api/cron/line-now` asks one cheap question: is anything due? If so, it closes (200 rows at most, no switch needed, never sends), then sends (25 requests at most, the nearest `close_at` first). It stops after 3 requests in a row without an answer, and leaves a LINE account after 3 account-wide "too many" in a row.
+4. **The daily run** does the same work once more.
 
-## Limits
+Before each request the row is locked, checked again and given a place in the limits. The request has the row's own key (`X-Line-Retry-Key`), so the save, the run and the daily run together send one message ([Retrying a request](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)).
 
-- **Age.** A payment result is sent for 25 hours at most, then closed as `suppressed / too_old`. So switching LINE on, or linking later, never sends old results. It is one hour more than a day because the daily run isn't exact to the minute: every message meets one run. The repair messages keep their 72 hours.
-- **A day.** `platform_settings.line_push.daily_limit` (a whole number, 0 to 9999) refuses every message above that number on one day in Taipei, for all kinds of LINE messages together. A refused message waits or goes by Email, as with the monthly limit. No value means no daily limit, so the value must be set before LINE is switched on anywhere. A value that can't be read refuses everything. A second try of the same message isn't counted again.
+| LINE's answer | What happens |
+|---|---|
+| 2xx, or 409 (LINE has it already) | `sent`, also if the answer arrives after the row was closed |
+| 429 | LINE didn't take it. The place is given back, and the next run asks again. Two texts are about the account, any other 429 is about this person |
+| Any other 4xx | The row ends at once with "not sent", or "can't confirm" after an unclear answer |
+| 5xx, no answer, anything else | Unclear. The same request is made again about 15 minutes, 1, 4, 12 and 23 hours after the first one |
 
-## Rollback
+**A repeat is exactly the first request.** Its text and LINE address are kept encrypted in `app.line_now_texts` until the end is written or the connection ends, and for 24 hours at most.
 
-Turn off the platform row `line_push`: nothing is sent, at once or daily. An older Worker works with the new database: it doesn't call the new functions, and the daily run sends what waits. Only messages of the two new kinds stay unsent there, because it doesn't ask for them.
+## The same time twice
+
+Two records of a visit are the same when time, job and person are the same. Their number never counts. A person is told again only if a different time, a cancellation or a reopening was recorded since they were last told. That is for good: it is read from the history, not from today's state.
+
+## Switches
+
+The database can't see the Worker's switches. So the app says at the start of every transaction that writes whether they are on (`src/server/tx-settings.ts`). A row that is made while a switch is off, or by a transaction that says nothing, ends silently and is never sent later. A setting that is missing isn't a switch: then the row is held back, and staff read the line.
+
+If one of the platform's switches goes off while a row waits, the row stays open until `close_at`, and staff read the line after the next run. It goes out if the switch comes back in time.
+
+## What staff read (PLT-55-AC16, AC16c)
+
+`app.b120_staff_note` names what a tenant, owner or vendor didn't get (`refused`) or may not have got (`unclear`). A written end is read as it stands, whatever a switch or the connection says today. The reason stays in the database. A company that doesn't use LINE never reads a line, and there is none about somebody who said no. Maintenance staff read neither the owner's line nor the owner's name. No line is in an answer to a tenant, owner or vendor.
+
+## A limit for one day
+
+`platform_settings.line_push.daily_limit` (a whole number, 0 to 9999) refuses every message above that number on one day in Taipei, for all kinds of LINE messages together. No value means no daily limit, so it must be set before LINE is switched on anywhere. A value that can't be read refuses everything. A place that is given back on the same day counts no more.
+
+## Going back to the older app
+
+1. Nothing waits for ever and nothing is sent late. Staff don't see the lines there.
+2. The older app doesn't say our switch, so every new row ends silently. It sends none of these messages by LINE, and people see them in the app only. The migration goes before the app, so the same holds for the minutes in between.
+3. Run `SELECT app.line_now_close();` once by hand after going back, and again a day later. It writes the ends down, gives unused places back and deletes the stored texts. Without it, a place that was reserved but never used stays counted for that month, and stored texts stay, encrypted, until the newer app runs.

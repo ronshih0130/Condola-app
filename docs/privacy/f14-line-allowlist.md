@@ -57,6 +57,8 @@ B-028's generic delivery claim carries a source label, source UUID and recipient
 
 ## F14 after F15 and the visit handoff
 
+**Since 20261231235655** (`docs/design/line-send-at-once.md`) no job runs this worker. Payment results, questions about a visit time, new jobs and confirmed visit times go out through `src/server/line/line-now.ts`, which checks the kind and the persona against the same list. They have one closing time and exactly one end, and no Email. The suppression functions of this file leave them out. The other B-120 kinds are still denied for LINE. The rest of this section describes the worker as it stands in the code.
+
 The LINE-only runner keeps the Gate 4B cursor. Its five-argument `b120_pending_line` overload calls the original four-argument function once per page and retains admission order. The worker intersects the requested kinds with both P0.1 and F14, checks the persisted kind and persona, then checks the claim, kind and persona again before rendering. A missing vendor origin, missing recipient or failed context check rolls back the context savepoint. The discovery cursor commits separately. The regular worker alone handles independent handover Email. Even with a binding and available quota, handover produces zero LINE pushes, reservations or B-033 fallbacks.
 
 **PLT-55 / MED2 contention.** Given two concurrent discovery calls for the same new cursor, when one holds the cursor past the lock timeout, the waiting call may return SQLSTATE `55P03`. The worker skips that org for the pass. A later call resumes after the committed page. Across the first two successful calls the 102-row fixture must still yield 100 and 2 distinct rows before wrapping. The integration test drains both transactions before the next reset.

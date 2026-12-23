@@ -349,6 +349,37 @@ test("G6 payment corrected", async () => {
   await one(id, "withheld/line_refused");
 });
 
+test("G7 the purge isn't blocked", async () => {
+  // An applicant whose ninety days are over, and an open message to the same contact.
+  const user = randomUUID(), contact = randomUUID(), applicant = randomUUID(), session = randomUUID(), old = "(timezone('UTC',now())-interval '91 days') AT TIME ZONE 'UTC'";
+  await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1::uuid,$1::text||'@example.invalid',now())", [user]);
+  await db.query("INSERT INTO app.b005_unit_qr_contacts(contact_id) VALUES($1)", [contact]);
+  await db.query("INSERT INTO contacts(id,org_id,is_tenant,display_name,phone_e164,locale) VALUES($1,$2,true,'Applicant fixture','+12025550100','zh-TW')", [contact, ORG_ID]);
+  await db.query(`INSERT INTO app.b005_unit_qr_applicants(id,org_id,unit_id,user_id,contact_id,submitted_name,submitted_phone,submitted_email,created_at)
+    SELECT $1,$2,l.unit_id,$3::uuid,$4,'Applicant fixture','+12025550100',$3::text||'@example.invalid',${old} FROM leases l WHERE l.id=$5`, [applicant, ORG_ID, user, contact, lease.id]);
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [session, USERS.admin, randomUUID()]);
+  await db.query("BEGIN");
+  await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS.admin, ORG_ID]);
+  await db.query("SET LOCAL ROLE service_role");
+  await db.query("SELECT app.set_qr_applicant_retention($1,$2,true)", [ORG_ID, session]);
+  await db.query("COMMIT");
+  const id = await payment();
+  await db.query("ALTER TABLE app.b120_handoff_deliveries DISABLE TRIGGER line_now_saved");
+  try {
+    await db.query(`WITH e AS (INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,lease_id) VALUES($1,'payment_confirmed','payments',$2,$3) RETURNING id),
+      r AS (INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,preference_key) SELECT $1,e.id,'tenant',$4,'handoff_result' FROM e RETURNING id)
+      INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) SELECT $1,r.id FROM r`, [ORG_ID, id, lease.id, contact]);
+  } finally { await db.query("ALTER TABLE app.b120_handoff_deliveries ENABLE TRIGGER line_now_saved"); }
+  await one(id, "pending");
+  await setPlatform("APPLICANT_PURGE_ENABLED", "on");
+  try { await svc(null, c => c.query("SELECT * FROM public.purge_due_applicants(false)")); } finally { await setPlatform("APPLICANT_PURGE_ENABLED", "off"); }
+  assert.equal((await db.query("SELECT 1 FROM app.b005_unit_qr_applicants WHERE id=$1", [applicant])).rowCount, 0);
+  assert.equal((await db.query("SELECT 1 FROM contacts WHERE id=$1 AND (display_name='Applicant fixture' OR phone_e164 IS NOT NULL)", [contact])).rowCount, 0, "nothing personal is left");
+  await run();
+  await one(id, "suppressed/not_needed");
+  assert.deepEqual(line.pushes, []);
+});
+
 // H. Twice, or two at once -----------------------------------------------------------------------------------------------------------
 
 test("H1 again after it was told", async () => {
