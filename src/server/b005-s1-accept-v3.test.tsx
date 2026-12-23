@@ -1032,6 +1032,13 @@ import { LoginV4 } from "@/components/v4/login";
       signIn={actionSignIn} lineLogin={actionLineLogin} resend={actionResendSignup} />;
   }
 `, "")
+  .replace('import { LoginStepV4 } from "@/components/v4/login-step";\n', "")
+  .replace(`  if (!emailForm && await pageBrandV4(session?.orgId)) {
+    return <LoginStepV4 locale={prefs.locale} codes={params.step === "backup" ? backup?.codes ?? [] : null} after={sameAppPath(next) || "/auth/continue"}
+      setup={params.step === "enroll" && challenge?.secret && challenge.otpauth ? { secret: challenge.secret, otpauth: challenge.otpauth } : null} next={next}
+      wrong={Boolean(params.error)} demo={demoModeEnabled()} action={actionSecondFactor} />;
+  }
+`, "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
  // Spec-Change: PLT-75 AC3. Pin the new source and prove all other bytes still match the old pin.
