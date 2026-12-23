@@ -45,7 +45,10 @@ function form(fields: Record<string, string>) {
   return data;
 }
 type Fixture = { lease: string; room: string; vacant: string; unit: string; property: string; payer: string };
-async function fixture(admin: Session): Promise<Fixture> {
+const brand = (on: boolean) => h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v3',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+/** What this property's owner pays for electricity: the empty room's 5 kWh at NT$4, or nothing. */
+const ownerExpenses = async (f: Fixture) => (await h.db.query("SELECT description, amount_minor::int amount FROM expenses WHERE property_id=$1 AND status<>'void' ORDER BY description", [f.property])).rows;
+async function fixture(admin: Session, payer: "company" | "owner" | null = "owner"): Promise<Fixture> {
   const stamp = randomUUID().slice(0, 8);
   const period = currentUtilityPeriod();
   const created = await createProperty(admin, {
@@ -55,6 +58,9 @@ async function fixture(admin: Session): Promise<Fixture> {
     rooms: [{ label: "A", roomType: "suite", baseRentMajor: 10000 }, { label: "B", roomType: "suite", baseRentMajor: 8000 }],
   });
   const [room, vacant] = created.roomIds;
+  // MGT-198-AC1: under 3.0 the first registration asks who pays 台電. Answered here; these cases are about the tenant's side.
+  if (payer) await h.db.query(`INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by)
+    SELECT u.org_id,u.property_id,$3,$2 FROM rooms r JOIN units u ON u.id=r.unit_id WHERE r.id=$1`, [room, USERS.admin, payer]);
   const lease = await createLeaseFromForm(admin, form({
     tenantPhone: "0912345678", tenantEmail: `t.s2b.${stamp}@example.com`, lineUserId: "", startDate: period.start,
     months: "12", rent: "10000", depositMonths: "2", depositReason: "", dueDay: "5", splitMethod: "even", billTotal: "",
@@ -142,26 +148,51 @@ test("J3.2 S2b: service-only gateway, private helpers, withdrawals RLS without g
       assert.equal((await h.db.query("SELECT has_table_privilege($1,$2,$3) ok", [role, WITHDRAWALS, priv])).rows[0].ok, false, `${role} ${priv}`);
 });
 
-test("J3.2 S2b: full_bill_v1 OFF posts 電費 exactly as today and registers nothing", async () => {
+// Spec-Change: MGT-198-AC4. Companies outside 3.0 see no change; the 3.0 case, where nobody splits 台電 into the owner's
+// expenses any more, follows below.
+test("J3.2 S2b: outside 3.0, full_bill_v1 OFF posts 電費 exactly as today and registers nothing", async () => {
   await flags(false);
-  const admin = staff("admin", "admin");
-  const f = await fixture(admin);
-  const bill = await coveringInvoice(f);
-  const run = await prepareUtilityRun(admin, input(f, 10, 5));
-  const done = await confirmUtilityRun(admin, run.runId);
-  assert.ok(done.changed > 0);
-  assert.equal(await runStatus(run.runId), "posted");
-  assert.equal(await postedPointers(run.runId), 1);
-  assert.equal(Number((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id IS NOT NULL AND amount_minor=4000", [bill])).rows[0].n), 1);
-  assert.deepEqual(await registrations(f), []);
-  // Correction and void of an OFF run keep today's behaviour and write no withdrawal.
-  await prepareUtilityRun(admin, input(f, 12, 5));
-  await confirmUtilityRun(admin, run.runId);
-  await voidUtilityRun(admin, run.runId, "S2b OFF");
-  assert.equal(await runStatus(run.runId), "void");
-  assert.deepEqual(await registrations(f), []);
-  assert.deepEqual(await withdrawals(f), []);
+  await brand(false);
+  try {
+    const admin = staff("admin", "admin");
+    const f = await fixture(admin, null);
+    const bill = await coveringInvoice(f);
+    const run = await prepareUtilityRun(admin, input(f, 10, 5));
+    const done = await confirmUtilityRun(admin, run.runId);
+    assert.ok(done.changed > 0);
+    assert.equal(await runStatus(run.runId), "posted");
+    assert.equal(await postedPointers(run.runId), 1);
+    assert.equal(Number((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id IS NOT NULL AND amount_minor=4000", [bill])).rows[0].n), 1);
+    assert.deepEqual(await registrations(f), []);
+    const share = [{ description: "電費（空房／未簽約）", amount: 2000 }];
+    assert.deepEqual(await ownerExpenses(f), share);
+    // Correction and void of an OFF run keep today's behaviour and write no withdrawal.
+    await prepareUtilityRun(admin, input(f, 12, 5));
+    await confirmUtilityRun(admin, run.runId);
+    assert.deepEqual(await ownerExpenses(f), share);
+    await voidUtilityRun(admin, run.runId, "S2b OFF");
+    assert.deepEqual(await ownerExpenses(f), []);
+    assert.equal(await runStatus(run.runId), "void");
+    assert.deepEqual(await registrations(f), []);
+    assert.deepEqual(await withdrawals(f), []);
+  } finally { await brand(true); }
 });
+
+for (const [payer, expected] of [["owner", []], ["company", [{ description: "台電帳單", amount: 60000 }]]] as const)
+  test(`J3.2 S2b: in 3.0, full_bill_v1 OFF bills the tenant the same; 台電 paid by the ${payer} (MGT-198-AC4)`, async () => {
+    await flags(false);
+    const admin = staff("admin", "admin");
+    const f = await fixture(admin, payer);
+    const bill = await coveringInvoice(f);
+    const run = await prepareUtilityRun(admin, { ...input(f, 10, 5), billTotalMajor: 600, overrideReason: "S2b synthetic bill" });
+    await confirmUtilityRun(admin, run.runId);
+    assert.equal(await runStatus(run.runId), "posted");
+    assert.equal(Number((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id IS NOT NULL AND amount_minor=4000", [bill])).rows[0].n), 1);
+    assert.deepEqual(await registrations(f), []);
+    assert.deepEqual(await ownerExpenses(f), expected);
+    await voidUtilityRun(admin, run.runId, "S2b 3.0 OFF");
+    assert.deepEqual(await ownerExpenses(f), []);
+  });
 
 test("J3.2 S2b: ON, confirm registers the tenant line for the complete bill; correction and void withdraw it", async () => {
   await flags(true);
@@ -171,7 +202,8 @@ test("J3.2 S2b: ON, confirm registers the tenant line for the complete bill; cor
     const period = currentUtilityPeriod();
     const run = await prepareUtilityRun(admin, input(f, 10, 5));
     const done = await confirmUtilityRun(admin, run.runId);
-    assert.equal(done.changed, 2, "one registration plus the vacant room's landlord expense, posted as today");
+    assert.equal(done.changed, 1, "one registration; the owner pays 台電, so the vacant room's share is no expense (MGT-198-AC4)");
+    assert.deepEqual(await ownerExpenses(f), []);
     assert.equal(await runStatus(run.runId), "posted");
     assert.equal(await postedPointers(run.runId), 0, "nothing invoiced at confirm");
     assert.equal(await utilityBillLines(f), 0);
