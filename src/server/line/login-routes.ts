@@ -3,6 +3,7 @@ import {
  LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_SUBJECT_COOKIE, LINE_JOINED_COOKIE,
 } from "@/lib/cookie-names";
 import { phoneOutsideLine } from "@/lib/line-phone";
+import { LINE_PERMISSIONS_HEADER } from "@/lib/line-permissions";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
 import { openPhoneReturn, openPhoneTicks, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnFallback, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, phoneTicksSeconds, sealPhoneReturn, sealPhoneTicks } from "./phone-return";
 import { sendInviteEmailCode } from "./invite-email-code";
@@ -140,7 +141,8 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
    || (request.headers.get("sec-fetch-site") && !["same-origin", "none"].includes(request.headers.get("sec-fetch-site")!))) rejectLine(403, "csrf");
   proof = { browser: randomProof(), csrf: randomProof() };
  }
- const prepared = await preparePhoneLogin(b.inviteToken, proof, origin, b.retry === "true", from !== undefined);
+ const prepared = await preparePhoneLogin(b.inviteToken, proof, origin, b.retry === "true", from !== undefined,
+  request.headers.get(LINE_PERMISSIONS_HEADER) === "profile");
  const slot = phoneSlot(prepared.state), names = phoneCookieNames(slot);
  const res = response({ url: prepared.url, expiresIn: prepared.cookieMaxAge }, 201);
  // Keep the newest previous tab. Cookie header order and recovery renewals do not indicate mint order.

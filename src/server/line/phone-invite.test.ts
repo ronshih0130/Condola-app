@@ -72,6 +72,16 @@ test("PLT-75 AC1/2 one no-referrer POST before the native tap, only the finished
  assert.equal(new URL((await preparePhoneInvite(token, false)).url).searchParams.get("bot_prompt"), "normal");
  result = { ...ok, url: ok.url + "&bot_prompt=aggressive" };
  await assert.rejects(preparePhoneInvite(token, false));
+ // This page says it knows the full list and takes both. An older server sends the short one; more than the list is refused.
+ assert.ok(calls.every(call => (call.headers as Record<string, string>)["x-condola-line-permissions"] === "profile"));
+ for (const permissions of ["openid", "openid profile"]) {
+  result = { ...ok, url: lineAuthorizationUrl({ ...input(), permissions }) };
+  assert.equal(new URL((await preparePhoneInvite(token, false)).url).searchParams.get("scope"), permissions);
+ }
+ for (const permissions of ["openid profile email", "profile", "profile openid", ""]) {
+  result = { ...ok, url: lineAuthorizationUrl({ ...input(), permissions }) };
+  await assert.rejects(preparePhoneInvite(token, false), Error, permissions);
+ }
  for (const url of [ok.url.replace("access.line.me", "example.test"), ok.url + "&next=bad", ok.url + "#bad",
   ok.url.replace(encodeURIComponent(redirectUri), encodeURIComponent("https://example.invalid")), ok.url + "&state=duplicate"]) {
   result = { ...ok, url };
@@ -338,7 +348,6 @@ test("PLT-75 AC3 a valid cancellation consumes the locked phone flow without adm
  } };
  const mocks: Record<string, unknown> = { "../portal-tenant-gate": { portalTenantPartyAllowedOn: async () => true }, "./login-token": token, "./config": { readLineConfig: () => ({ platformEnabled: true }) },
   "./invite-join": { lineJoinEnabledOn: async () => true }, "./invite-handoff": { lineHandoffBrandOn: async () => true },
-  "./friend-check": { withFriendChecks: (work: (join: () => void) => unknown) => work(() => {}) },
   "../db": { withClient: (work: (c: typeof client) => unknown) => work(client) } };
  const code = ts.transpileModule(readFileSync("src/server/line/login-link.ts", "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;

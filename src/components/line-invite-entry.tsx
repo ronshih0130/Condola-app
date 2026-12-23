@@ -1,5 +1,6 @@
 "use client";
 import { defaultCsrfCookieName } from "@/lib/cookie-names";
+import { LINE_PERMISSIONS_HEADER, linePermissions } from "@/lib/line-permissions";
 import { useState } from "react";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 export { phoneOutsideLine } from "../lib/line-phone";
@@ -48,9 +49,11 @@ function validPhoneUrl(value: unknown): value is string {
  if (typeof value !== "string" || !value.startsWith("https://access.line.me/oauth2/v2.1/authorize?") || value.includes("#")) return false;
  const params = new URL(value).searchParams;
  const required: Record<string, string> = {
-  response_type: "code", redirect_uri: location.origin + "/api/line/login/callback", scope: "openid", code_challenge_method: "S256",
+  response_type: "code", redirect_uri: location.origin + "/api/line/login/callback", code_challenge_method: "S256",
  };
  if (Object.entries(required).some(([key, expected]) => params.get(key) !== expected)) return false;
+ // Only a tenant's invitation has this page. The short list comes while the company's switch is off, or from an older server.
+ if (![linePermissions("tenant", true), linePermissions("tenant", false)].includes(params.get("scope") ?? "")) return false;
  if (!/^[\w-]+$/.test(params.get("client_id") ?? "") || !/^p75_[\w-]{43}$/.test(params.get("state") ?? "")
   || !["code_challenge", "nonce"].every(key => /^[\w-]{43}$/.test(params.get(key) ?? ""))) return false;
  return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0) + (params.get("bot_prompt") === "normal" ? 1 : 0);
@@ -61,7 +64,8 @@ function postPhoneInvite(fields: Record<string, string>) {
  const csrf = document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith(name + "="))?.split("=")[1] ?? "";
  return fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
   // Suppress the entire Referer, but retain the Origin required by the same-origin CSRF check.
-  referrer: "", referrerPolicy: "origin", redirect: "error", headers: { "Content-Type": "application/json" },
+  referrer: "", referrerPolicy: "origin", redirect: "error",
+  headers: { "Content-Type": "application/json", [LINE_PERMISSIONS_HEADER]: "profile" },
   body: JSON.stringify({ purpose: "invite", csrf, ...fields }) });
 }
 

@@ -1,29 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createLineFriendCheck } from "./friend-check";
+import { linePermissions } from "../../lib/line-permissions";
+import { createLineFriendship } from "./friend-check";
+import { lineAuthorizationUrl } from "./oauth-authorize";
 
-const subject = "U" + "a1".repeat(16), token = "fixture-token";
-const checked = (respond: (url: string, init: RequestInit) => Promise<Response>, resolveAccessToken: () => string | null = () => token) =>
-  createLineFriendCheck({ fetch: respond as unknown as typeof fetch, resolveAccessToken, timeoutMs: 20 })("channel", subject);
+const token = "fixture-token";
+const asked = (respond: (url: string, init: RequestInit) => Promise<Response>, accessToken = token) =>
+  createLineFriendship({ fetch: respond as unknown as typeof fetch, timeoutMs: 20 })(accessToken);
 
-test("PLT-55 one GET with the channel's own token; only the same person's profile is a yes", async () => {
+test("PLT-55 one GET with this sign-in's own token; LINE's yes and no are the only answers", async () => {
   let calls = 0;
-  assert.equal(await checked(async (url, init) => {
+  for (const friendFlag of [true, false]) assert.equal(await asked(async (url, init) => {
     calls += 1;
-    assert.equal(url, `https://api.line.me/v2/bot/profile/${subject}`);
+    assert.equal(url, "https://api.line.me/friendship/v1/status");
     assert.equal(init.method, undefined); assert.equal(init.body, undefined); assert.equal(init.redirect, "manual");
     assert.deepEqual(init.headers, { Authorization: `Bearer ${token}` });
-    return Response.json({ userId: subject, displayName: "Fixture" });
-  }), true);
-  assert.equal(calls, 1);
-  for (const response of [Response.json({ userId: subject }, { status: 404 }), Response.json({ userId: subject }, { status: 201 }), Response.json({}), Response.json(null), new Response("no")])
-    assert.equal(await checked(async () => response), false);
+    return Response.json({ friendFlag });
+  }), friendFlag);
+  assert.equal(calls, 2);
+  for (const response of [Response.json({ friendFlag: true }, { status: 201 }), Response.json({ message: "no permission" }, { status: 403 }), Response.json({ friendFlag: "true" }),
+    Response.json({}), Response.json(null), new Response("no")]) assert.equal(await asked(async () => response), null);
 });
 
-test("PLT-55 no token, a wrong address or a slow answer: no yes, no error, no log", async t => {
+test("PLT-55 a wrong token, a slow answer or no network: no answer, no error, no log", async t => {
   const lines = (["log", "warn", "error"] as const).map(name => t.mock.method(console, name, () => {}));
-  assert.equal(await checked(async () => assert.fail("not asked"), () => null), false);
-  assert.equal(await createLineFriendCheck({ fetch: (async () => assert.fail("not asked")) as never, resolveAccessToken: () => token })("channel", "U1/../../message"), false);
-  assert.equal(await checked((_, init) => new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))), false);
+  // AbortSignal.timeout alone doesn't keep Node running.
+  const alive = setTimeout(() => {}, 5000);
+  t.after(() => clearTimeout(alive));
+  for (const wrong of ["", "two words", "line\nbreak", "x".repeat(4097)]) assert.equal(await asked(async () => assert.fail("not asked"), wrong), null);
+  assert.equal(await asked((_, init) => new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))), null);
+  assert.equal(await asked(async () => { throw new Error("private"); }), null);
   assert.deepEqual(lines.map(line => line.mock.callCount()), [0, 0, 0]);
+});
+
+test("PLT-55 `profile` is asked for only with the switch, and the Email address never", () => {
+  for (const person of ["tenant", "vendor", "owner"] as const) {
+    assert.equal(linePermissions(person, true), "openid profile");
+    assert.equal(linePermissions(person, false), "openid");
+  }
+  const input = { channelId: "1", redirectUri: "https://app.condola.app/x", state: "s", nonce: "n", verifier: "v" };
+  assert.equal(new URL(lineAuthorizationUrl(input)).searchParams.get("scope"), "openid", "signing a contract asks for no more than before");
+  assert.equal(new URL(lineAuthorizationUrl({ ...input, permissions: linePermissions("tenant", true) })).searchParams.get("scope"), "openid profile");
 });

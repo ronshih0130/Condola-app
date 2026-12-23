@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import test, { mock } from "node:test";
+import { inspect } from "node:util";
 import { Client } from "pg";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID } from "./ids";
-import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_PKCE_COOKIE } from "./line/login-routes";
+import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { resolveBoundLineEntry, unifiedEntryAdmission } from "./line/entry";
 import { providerUserHash } from "./line/identity-hash";
@@ -17,17 +18,18 @@ import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", saved = { ...process.env };
-const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toString("hex"), channelToken = randomBytes(24).toString("hex");
+const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toString("hex"), userToken = randomBytes(24).toString("hex");
 const resolve = async () => ({ secret, identityPepper: pepper, destination: "fixture" });
 let db: Client, clone: Awaited<ReturnType<typeof cloneTestDatabase>>, contact: string, lease: string, sub: string, channel: string, provider: string;
 let asked: { url: string; authorization: string | null }[], answer: () => Response | Promise<Response>;
 const hash = () => providerUserHash(provider, sub, pepper);
-const profile = (userId = sub) => Response.json({ displayName: "Fixture", userId });
-const unknown = () => Response.json({ message: "Not found" }, { status: 404 });
+const says = (friendFlag: unknown) => () => Response.json({ friendFlag });
+/** `profile` puts these into the ID token. None of them may ever arrive in the database or a log. */
+const personal = { name: "王小美", picture: "https://profile.example.invalid/p.jpg" };
 
 function idToken(nonce?: string) {
   const now = Math.floor(Date.now() / 1000);
-  const raw = [{ alg: "HS256", typ: "JWT" }, { iss: "https://access.line.me", aud: "plt59-local", sub, nonce, iat: now - 1, exp: now + 300 }]
+  const raw = [{ alg: "HS256", typ: "JWT" }, { iss: "https://access.line.me", aud: "plt59-local", sub, nonce, iat: now - 1, exp: now + 300, ...personal }]
     .map(part => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".");
   return `${raw}.${createHmac("sha256", secret).update(raw).digest("base64url")}`;
 }
@@ -43,16 +45,17 @@ const take = (jar: Map<string, string>, response: Response) => {
   }
 };
 const cookies = (jar: Map<string, string>) => Array.from(jar, ([name, value]) => `${name}=${value}`).join("; ");
-const post = (path: string, jar: Map<string, string>, csrf: string, body: Record<string, string>, agent = "Macintosh Safari") => new Request(origin + path, {
-  method: "POST", headers: { "Content-Type": "application/json", Origin: origin, Cookie: cookies(jar), "user-agent": agent }, body: JSON.stringify({ ...body, csrf }) });
+const post = (path: string, jar: Map<string, string>, csrf: string, body: Record<string, string>, agent = "Macintosh Safari", more = {}) => new Request(origin + path, {
+  method: "POST", headers: { ...more, "Content-Type": "application/json", Origin: origin, Cookie: cookies(jar), "user-agent": agent }, body: JSON.stringify({ ...body, csrf }) });
 
 /** From the invitation to LINE's answer, in one browser. LINE itself is synthetic. */
-async function returned(kind: "phone" | "computer") {
+async function returned(kind: "phone" | "computer", page: "new" | "old" = "new") {
   const { token } = await phoneInvitation(db, contact, lease), jar = new Map<string, string>();
   let address: URL, nonce = "", finish: Record<string, string>;
-  const handlers = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => idToken(nonce) });
+  const handlers = createLineHandlers({ resolveSecret: resolve, exchangeCode: async ({ onAccessToken }) => { onAccessToken?.(userToken); return idToken(nonce); } });
   if (kind === "phone") {
-    const response = await handlers.flows(post("/api/line/flows", jar, "", { purpose: "invite", inviteToken: token, handoff: "authorize" }, "iPhone Mobile Safari"));
+    const response = await handlers.flows(post("/api/line/flows", jar, "", { purpose: "invite", inviteToken: token, handoff: "authorize" }, "iPhone Mobile Safari",
+      page === "new" ? { "x-condola-line-permissions": "profile" } : {}));
     assert.equal(response.status, 201);
     take(jar, response);
     address = new URL((await response.json()).url);
@@ -71,7 +74,6 @@ async function returned(kind: "phone" | "computer") {
   const back = await handlers.callback(new Request(`${origin}/api/line/login/callback?${new URLSearchParams({ state, code: "fixture", friendship_status_changed: "true" })}`,
     { headers: { cookie: cookies(jar), accept: "text/html" } }));
   assert.equal(back.status, 303);
-  assert.equal(asked.length, 0, "nobody is linked yet");
   take(jar, back);
   if (kind === "phone") finish = { flow: `line-${slot}` };
   else finish = { flow: jar.get(LINE_FLOW_COOKIE)! };
@@ -86,17 +88,34 @@ async function returned(kind: "phone" | "computer") {
 const state = async () => (await db.query(`SELECT i.friend_state,i.friend_state_at,i.line_answered_at,l.is_friend,l.friend_event_at,r.recipient_id
   FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id LEFT JOIN app.b137_line_recipients r ON r.link_id=l.id
   WHERE l.contact_id=$1 AND l.status='linked'`, [contact])).rows[0];
-const signIn = async () => {
+/** Inside LINE: the page brings an ID token and nothing the server could ask LINE with. */
+const insideLine = async () => {
   const admission = await unifiedEntryAdmission();
   assert.ok(admission);
   assert.ok(await resolveBoundLineEntry(admission, idToken(), undefined, resolve));
 };
+/** The LINE button on the sign-in page, up to LINE's answer. */
+async function signIn() {
+  const jar = new Map([[LINE_BROWSER_COOKIE, randomProof()], [LINE_CSRF_COOKIE, randomProof()]]);
+  let nonce = "";
+  const handlers = createLineHandlers({ resolveSecret: resolve, exchangeCode: async ({ onAccessToken }) => { onAccessToken?.(userToken); return idToken(nonce); } });
+  const created = await handlers.flows(post("/api/line/flows", jar, jar.get(LINE_CSRF_COOKIE)!, { purpose: "login", orgId: ORG_ID, persona: "tenant" }));
+  assert.equal(created.status, 201);
+  const started = await handlers.start(new Request(`${origin}/api/line/login/start?flow=${(await created.json()).flow}`, { headers: { cookie: cookies(jar) } }));
+  assert.equal(started.status, 302);
+  take(jar, started);
+  const address = new URL(started.headers.get("location")!);
+  nonce = address.searchParams.get("nonce")!;
+  const back = await handlers.callback(new Request(`${origin}/api/line/login/callback?${new URLSearchParams({ state: address.searchParams.get("state")!, code: "fixture" })}`,
+    { headers: { cookie: cookies(jar), accept: "text/html" } }));
+  assert.ok(back.headers.getSetCookie().some(value => value.startsWith("condola_session=")), "signed in");
+  return address;
+}
 
 test.before(async () => {
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
-  Object.assign(process.env, { ESIGN_EMAIL_SECRET: randomBytes(32).toString("hex"), LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
-    LINE_MESSAGING_TOKENS: JSON.stringify({ FRIEND_TEST_REF: channelToken }) });
+  Object.assign(process.env, { ESIGN_EMAIL_SECRET: randomBytes(32).toString("hex"), LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
   mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
     asked.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
     assert.equal(init?.method ?? "GET", "GET");
@@ -107,53 +126,114 @@ test.beforeEach(async () => {
   Object.assign(process.env, { DEMO_MODE: "true", ID_DOC_ENCRYPTION_KEY: randomBytes(32).toString("hex") });
   await resetAndSeed();
   Object.assign(process.env, { DEMO_MODE: "false", LINE_PLATFORM_ENABLED: "true" });
-  sub = "U" + randomBytes(16).toString("hex"); asked = []; answer = () => profile();
+  sub = "U" + randomBytes(16).toString("hex"); asked = []; answer = says(true);
   ({ contact, lease } = await seedPhoneTenant(db));
-  ({ id: channel, line_provider_id: provider } = (await db.query("UPDATE line_channels SET messaging_access_token_ref='FRIEND_TEST_REF' WHERE mode='platform_default' AND is_active RETURNING id,line_provider_id")).rows[0]);
+  ({ id: channel, line_provider_id: provider } = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0]);
   await db.query("SELECT app.b033_channel_verify($1)", [channel]);
   await on();
 });
 test.after(async () => {
   mock.restoreAll(); await db?.end(); await clone?.cleanup();
-  for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED", "ESIGN_EMAIL_SECRET", "LINE_RECIPIENT_ENCRYPTION_KEY", "LINE_MESSAGING_TOKENS"])
+  for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED", "ESIGN_EMAIL_SECRET", "LINE_RECIPIENT_ENCRYPTION_KEY"])
     if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
 });
 
+const QUESTION = () => ({ url: "https://api.line.me/friendship/v1/status", authorization: `Bearer ${userToken}` });
+
 for (const kind of ["phone", "computer"] as const) test(`PLT-55 a friend who joins from a ${kind} can be reached at once`, async () => {
   const joining = await returned(kind), sealed = decodeURIComponent(joining.jar.get(joining.subject)!);
+  assert.equal(joining.address.searchParams.get("scope"), "openid profile");
+  assert.deepEqual(asked, [QUESTION()], "once, with this sign-in's own token");
+  assert.equal(await state(), undefined, "nothing is kept about a person who hasn't joined, except on the sign-in's own row");
   const header = joining.back.headers.getSetCookie().find(value => value.startsWith(joining.subject + "="))!;
   assert.match(header, /HttpOnly/); assert.match(header, /Secure/);
   assert.ok(!header.includes(sub));
   assert.equal(await decryptRecipient(sealed, { providerId: provider, providerUserHash: hash() }), sub);
   const response = await joining.join();
   assert.ok(response.headers.getSetCookie().some(value => value.startsWith(`${joining.subject}=;`)), "used up");
-  assert.deepEqual(asked, [{ url: `https://api.line.me/v2/bot/profile/${sub}`, authorization: `Bearer ${channelToken}` }]);
   const now = await state();
   assert.equal(now.friend_state, true); assert.equal(now.is_friend, true);
   assert.deepEqual(now.friend_event_at, now.friend_state_at);
   assert.deepEqual(now.line_answered_at, now.friend_state_at);
   assert.equal(await decryptRecipient(now.recipient_id, { providerId: provider, providerUserHash: hash() }), sub);
-  await signIn();
-  assert.equal(asked.length, 1, "known: not asked again");
+  assert.equal(asked.length, 1, "the join asks nothing");
 });
 
-test("PLT-55 any other answer changes nothing, and the join is the same", async () => {
-  const answers: [string, () => Response | Promise<Response>][] = [["404", unknown], ["429", () => Response.json({}, { status: 429 })],
-    ["another person", () => profile("U" + "0".repeat(32))], ["no JSON", () => new Response("<html>")], ["timeout", () => Promise.reject(new DOMException("", "TimeoutError"))]];
-  const joining = await returned("phone");
-  answer = unknown;
-  await joining.join();
+test("PLT-55 a clear no is kept with its day and no address; the next sign-in can turn it into a yes, and back", async () => {
+  answer = says(false);
+  await (await returned("phone")).join();
+  const no = await state();
+  assert.deepEqual([no.friend_state, no.is_friend, no.recipient_id], [false, false, null]);
+  assert.ok(no.line_answered_at);
+  answer = says(true);
+  assert.equal((await signIn()).searchParams.get("scope"), "openid profile");
+  const yes = await state();
+  assert.deepEqual([yes.friend_state, yes.is_friend], [true, true]);
+  assert.ok(yes.recipient_id);
+  assert.ok(yes.line_answered_at > no.line_answered_at);
+  answer = says(false);
+  await signIn();
+  assert.deepEqual([(await state()).is_friend, (await state()).recipient_id], [false, null]);
+  await db.query("SELECT app.b033_webhook_record($1,$2,'follow',clock_timestamp(),$3,true)", [channel, randomProof(), hash()]);
+  assert.equal((await state()).is_friend, true, "adding the account counts without a sign-in");
+});
+
+test("PLT-55 no clear answer: nobody counts as a friend, and the join and the sign-in are the same", async () => {
+  const answers: [string, () => Response | Promise<Response>][] = [["403", () => Response.json({ message: "no permission" }, { status: 403 })], ["429", () => Response.json({}, { status: 429 })],
+    ["words", says("true")], ["empty", () => Response.json({})], ["no JSON", () => new Response("<html>")], ["timeout", () => Promise.reject(new DOMException("", "TimeoutError"))]];
+  answer = answers[0][1];
+  await (await returned("phone")).join();
   for (const [name, next] of answers) {
     answer = next; asked = [];
     await signIn();
     assert.equal(asked.length, 1, name);
     const now = await state();
-    assert.deepEqual([now.friend_state, now.friend_state_at, now.is_friend, now.friend_event_at], [false, null, false, null], name);
+    assert.deepEqual([now.friend_state, now.friend_state_at, now.is_friend, now.friend_event_at, now.line_answered_at], [false, null, false, null, null], name);
     assert.ok(now.recipient_id, "the address is kept for the day they add the account");
   }
-  answer = () => profile();
+  answer = says(true);
   await signIn();
-  assert.equal((await state()).is_friend, true, "found at the next sign-in");
+  // An error later doesn't undo what is known.
+  answer = answers[0][1];
+  await signIn();
+  assert.equal((await state()).is_friend, true);
+});
+
+test("PLT-55 the browser never waits for LINE, and no transaction is open while LINE is asked", async () => {
+  const worker = Symbol.for("__cloudflare-context__"), globals = globalThis as Record<symbol, unknown>, work: Promise<unknown>[] = [];
+  let release!: (value: Response) => void;
+  answer = () => new Promise(resolve => { release = resolve; });
+  globals[worker] = { ctx: { waitUntil: (p: Promise<unknown>) => { work.push(p); } } };
+  try {
+    const joining = await returned("phone");
+    assert.equal(asked.length, 1);
+    assert.equal((await db.query(`SELECT count(*)::int n FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
+      AND state LIKE 'idle in transaction%'`)).rows[0].n, 0);
+    await joining.join();
+    assert.equal((await state()).is_friend, false);
+    release(says(true)());
+    await Promise.all(work);
+    const now = await state();
+    assert.equal(now.is_friend, true, "the answer still counts when it comes after the join");
+    assert.ok(now.recipient_id);
+  } finally { delete globals[worker]; }
+});
+
+test("PLT-55 a page from before the release gets the short list and works as before", async () => {
+  const joining = await returned("phone", "old");
+  assert.equal(joining.address.searchParams.get("scope"), "openid");
+  assert.equal([...joining.address.searchParams].length, 8);
+  await joining.join();
+  assert.ok(await state());
+});
+
+test("PLT-55 inside LINE the server can't ask, so nothing changes there", async () => {
+  answer = says(false);
+  await (await returned("phone")).join();
+  asked = []; answer = says(true);
+  await insideLine();
+  assert.deepEqual(asked, []);
+  assert.equal((await state()).is_friend, false);
 });
 
 test("PLT-55 off: nobody is asked, and LINE's address is as before", async () => {
@@ -162,11 +242,11 @@ test("PLT-55 off: nobody is asked, and LINE's address is as before", async () =>
   for (const [name, value, own] of cases) {
     await friendSwitch(value, own);
     const joining = await returned("phone");
+    assert.equal(joining.address.searchParams.get("scope"), "openid", name);
     assert.equal(joining.address.searchParams.has("bot_prompt"), false, name);
     assert.equal(joining.jar.has(joining.subject), false, name);
   }
-  const joining = await returned("phone");
-  await joining.join();
+  await (await returned("phone")).join();
   await signIn();
   assert.deepEqual(asked, []);
   assert.equal((await state()).is_friend, false);
@@ -175,33 +255,32 @@ test("PLT-55 off: nobody is asked, and LINE's address is as before", async () =>
 test("PLT-55 the add-friend option is asked for only with an invitation, and only when `prompt` is on", async () => {
   assert.equal((await returned("phone")).address.searchParams.has("bot_prompt"), false, "the check alone doesn't need it");
   await on({ prompt: true });
-  for (const kind of ["phone", "computer"] as const) assert.equal((await returned(kind)).address.searchParams.get("bot_prompt"), "normal", kind);
-  const jar = new Map([[LINE_BROWSER_COOKIE, randomProof()], [LINE_CSRF_COOKIE, randomProof()]]), handlers = createLineHandlers({ resolveSecret: resolve });
-  const created = await handlers.flows(post("/api/line/flows", jar, jar.get(LINE_CSRF_COOKIE)!, { purpose: "login", orgId: ORG_ID, persona: "tenant" }));
-  assert.equal(created.status, 201);
-  const started = await handlers.start(new Request(`${origin}/api/line/login/start?flow=${(await created.json()).flow}`, { headers: { cookie: cookies(jar) } }));
-  assert.equal(started.status, 302);
-  assert.ok(started.headers.getSetCookie().some(value => value.startsWith(LINE_PKCE_COOKIE)));
-  assert.equal(new URL(started.headers.get("location")!).searchParams.has("bot_prompt"), false, "sign-in");
+  for (const kind of ["phone", "computer"] as const) {
+    const joining = await returned(kind);
+    assert.equal(joining.address.searchParams.get("bot_prompt"), "normal", kind);
+    if (kind === "phone") await joining.join();
+  }
+  assert.equal((await signIn()).searchParams.has("bot_prompt"), false, "sign-in");
 });
 
-test("PLT-55 leaving the account is newer than the question", async () => {
-  const event = (type: "follow" | "unfollow", at: Date) => db.query("SELECT app.b033_webhook_record($1,$2,$3,$4,$5,$6)", [channel, randomProof(), type, at, hash(), type === "follow"]);
-  const joining = await returned("phone");
-  answer = async () => { await event("unfollow", new Date()); return profile(); };
-  await joining.join();
+test("PLT-55 leaving the account while LINE answers is newer than the question", async () => {
+  const event = (type: "follow" | "unfollow") => db.query("SELECT app.b033_webhook_record($1,$2,$3,clock_timestamp(),$4,$5)", [channel, randomProof(), type, hash(), type === "follow"]);
+  await (await returned("phone")).join();
+  answer = async () => { await event("unfollow"); return says(true)(); };
+  await signIn();
   const left = await state();
   assert.deepEqual([left.friend_state, left.is_friend, left.recipient_id], [false, false, null]);
   // They add the account again, and that event is lost: the next sign-in finds out and keeps the address again.
-  answer = () => profile();
+  answer = says(true);
   await signIn();
   const again = await state();
   assert.deepEqual([again.friend_state, again.is_friend], [true, true]);
   assert.ok(again.recipient_id);
-  await event("unfollow", new Date());
-  assert.deepEqual([(await state()).is_friend, (await state()).recipient_id], [false, null]);
-  // A stale or future question writes nothing.
-  for (const minutes of [-10, 10]) assert.equal((await db.query("SELECT app.line_friend_confirmed($1,$2,clock_timestamp()+$3*interval '1 minute') ok", [channel, hash(), minutes])).rows[0].ok, false);
+  // A stale or future question, or one about somebody else, writes nothing.
+  const flow = (await db.query("SELECT id FROM app.b033_line_flows WHERE verified_hash=$1 ORDER BY created_at DESC LIMIT 1", [hash()])).rows[0].id;
+  for (const minutes of [-10, 10]) assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()+$3*interval '1 minute') ok", [flow, hash(), minutes])).rows[0].ok, false);
+  assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()) ok", [flow, "0".repeat(64)])).rows[0].ok, false);
+  assert.equal((await state()).is_friend, true);
 });
 
 test("PLT-55 a missing, damaged or foreign seal leaves the join as it was", async () => {
@@ -213,21 +292,35 @@ test("PLT-55 a missing, damaged or foreign seal leaves the join as it was", asyn
     else joining.jar.set(joining.subject, name === "damaged" ? "v1%3A" + "A".repeat(82) : other);
     await joining.join();
     const now = await state();
-    assert.deepEqual([now.is_friend, now.recipient_id, asked.length], [false, null, 0], name);
+    assert.deepEqual([now.is_friend, now.recipient_id], [true, null], name);
     await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
     await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [contact, `friend-${randomProof().toLowerCase()}@example.test`]);
     sub = "U" + randomBytes(16).toString("hex");
   }
 });
 
+test("PLT-55 LINE's name, picture and access token are kept nowhere and logged nowhere", async t => {
+  const lines = (["log", "info", "warn", "error"] as const).map(name => t.mock.method(console, name, () => {}));
+  await (await returned("phone")).join();
+  await signIn();
+  answer = () => Promise.reject(new Error(personal.name));
+  await signIn();
+  for (const table of ["app.b033_line_flows", "app.b033_line_identities", "app.b137_line_recipients", "line_account_links", "contacts", "auth_sessions", "audit_log"])
+    for (const text of [personal.name, personal.picture, userToken, sub])
+      assert.equal((await db.query(`SELECT count(*)::int n FROM ${table} t WHERE strpos(to_jsonb(t)::text,$1)>0`, [text])).rows[0].n, 0, table);
+  assert.doesNotMatch(inspect(lines.map(line => line.mock.calls.map(call => call.arguments)), { depth: null }), new RegExp([personal.name, userToken, sub].join("|")));
+});
+
 test("PLT-55 only the server may ask or write", async () => {
-  const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_unknown('${ORG_ID}','${channel}','${hash()}')`, `app.line_friend_confirmed('${channel}','${hash()}',now())`];
-  for (const role of ["anon", "authenticated", "service_role"] as const) for (const call of calls) {
+  const flow = "10000000-0000-4000-8000-000000000001";
+  const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_answered('${flow}','${hash()}',true,now())`, `app.line_friend_joined('${flow}')`];
+  const inner = `app.line_friend_write('${channel}','${hash()}',true,now())`;
+  for (const role of ["anon", "authenticated", "service_role"] as const) for (const call of [...calls, inner]) {
     await db.query("BEGIN");
     try {
       await asApiRole(db, role);
       const run = db.query(`SELECT ${call}`);
-      if (role === "service_role") await run; else await assert.rejects(run, { code: "42501" }, `${role} ${call}`);
+      if (role === "service_role" && call !== inner) await run; else await assert.rejects(run, { code: "42501" }, `${role} ${call}`);
     } finally { await db.query("ROLLBACK"); }
   }
 });
