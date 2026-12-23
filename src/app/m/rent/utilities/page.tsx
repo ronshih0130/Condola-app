@@ -352,7 +352,7 @@ export default async function UtilityPostingPage({
               })}
               <UtilityConfirmForm
                 runId={detail.run.id}
-                review={review?.id}
+                review={review?.id ?? (v3 ? detail.review : undefined)}
                 month={(detail.run.period_start || monthValue).slice(0, 7)}
                 unitId={detail.run.unit_id}
                 label={t("i_utility_confirm")}

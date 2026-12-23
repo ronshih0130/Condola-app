@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { asService } from "./b109b-run-split";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
@@ -9,7 +10,7 @@ import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
 import { isUuid } from "./repair-rules";
 import { readTaipowerView, registeredBill, type TaipowerEffect } from "./taipower-bill";
-import type { Session } from "./types";
+import { assertStaff, type Session } from "./types";
 import { REREGISTERED_REASON } from "./utility-expense";
 import type { ReviewOrder } from "./utility-last-reading";
 import { confirmUtilityRun, prepareUtilityRun, utilityRunDetail, type UtilityRunDetail, type UtilityRunInput } from "./utility-posting";
@@ -46,14 +47,18 @@ const figures = ({ detail, effect }: Shown) => JSON.stringify([detail.run.total,
 
 /**
  * 試算 in 3.0. A month without a registration gets a draft, as before. For a registered one the whole correction is worked out, also up
- * to 確認登記電費, and taken back: what would be refused there is refused here (AC7), and nothing has changed (AC2).
+ * to 確認登記電費, and taken back: what would be refused there is refused here (AC7), and nothing has changed (AC2). `review` is what
+ * 確認登記電費 is pressed for: these figures, and no later 試算 of the month.
  */
-export async function reviewElectricity(session: Session, input: UtilityRunInput, again?: string): Promise<{ runId: string; review: string | null }> {
+export async function reviewElectricity(session: Session, input: UtilityRunInput, again?: string): Promise<{ runId: string; review: string }> {
   session = await guardEffectiveSession(session, "leases.edit");
   if (!await brandV3ReadForOrg(session.orgId)) throw new FlowError("errors.notFound");
   if (!isUuid(input.unitId) || !/^\d{4}-\d{2}-\d{2}$/.test(input.periodStart)) throw new FlowError("errors.notFound");
   const found = await tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", () => registration(client, session.orgId, input.unitId, input.periodStart)), requireOrgScope(session));
-  if (!found) return { ...await prepareUtilityRun(session, input), review: null };
+  if (!found) {
+    const review = randomUUID();
+    return { ...await prepareUtilityRun(session, input, { review }), review };
+  }
   if (again !== "correct" && again !== "second") throw new FlowError("errors.utilityAgain");
   const typed = { ...input, sourceRunId: found.id, twoMeters: again === "second" || input.twoMeters === true };
   return tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -65,6 +70,9 @@ export async function reviewElectricity(session: Session, input: UtilityRunInput
     try {
       await confirmUtilityRun(session, found.id, { client });
     } catch (error) {
+      // Somebody corrected the month while this 試算 waited for its turn: it was typed over the registration before that.
+      const { code, message } = error as { code?: string; message?: string };
+      if (code === "23514" && message === "reposted audit already recorded for this run") throw new FlowError("errors.utilityStale");
       // MGT-219: two months from one figure are refused at 確認登記電費, beside this review.
       if (!(error instanceof FlowError && error.key === "errors.utilityOrder")) throw error;
     }
@@ -83,18 +91,17 @@ export async function reviewElectricity(session: Session, input: UtilityRunInput
 type Row = { base: string; typed: UtilityRunInput & { again: Again }; shown: Shown };
 const reviewRow = (client: Client, orgId: string, runId: string, id: string) => asService(client, () => maybe<Row>(client, "SELECT base, typed, shown FROM app.utility_reviews WHERE org_id = $1 AND run_id = $2 AND id = $3", [orgId, runId, id]));
 
-/** 確認登記電費 for a registered month: the correction and its confirmation, both or neither. */
+/** 確認登記電費 for the 試算 `id`. For a registered month: the correction and its confirmation, both or neither. */
 export async function confirmElectricityReview(session: Session, runId: string, id: string) {
   session = await guardEffectiveSession(session, "leases.edit");
   if (!isUuid(runId) || !isUuid(id) || !await brandV3ReadForOrg(session.orgId)) throw new FlowError("errors.notFound");
-  return tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", async () => {
+  const corrected = await tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", async () => {
     await lockOwnerMonths(client, session.orgId);
     const row = await reviewRow(client, session.orgId, runId, id);
     if (!row) {
       // Pressed twice: this one is registered already.
       const done = await maybe(client, "SELECT 1 FROM utility_allocation_runs WHERE org_id = $1 AND id = $2 AND status = 'posted' AND inputs->>'review' = $3", [session.orgId, runId, id]);
-      if (done) return { runId, changed: 0 };
-      throw new FlowError("errors.utilityStale");
+      return done ? { runId, changed: 0 } : null;
     }
     if (row.base !== await stateOf(client, session.orgId, runId)) throw new FlowError("errors.utilityStale");
     const bill = await registeredBill(client, session.orgId, runId);
@@ -105,6 +112,8 @@ export async function confirmElectricityReview(session: Session, runId: string, 
     await asService(client, () => client.query("DELETE FROM app.utility_reviews WHERE org_id = $1 AND run_id = $2", [session.orgId, runId]));
     return { runId, changed };
   }), requireOrgScope(session));
+  // No correction: the month's draft, as long as it is still the one of this 試算.
+  return corrected ?? confirmUtilityRun(session, runId, { review: id });
 }
 
 /** The registration of the unit's month, for the page: opened by unit and month it shows the same as from the list. */
@@ -118,6 +127,7 @@ export async function registeredMonth(session: Session, unitId: string, month: s
 export async function electricityReview(session: Session, runId: string, id: string | undefined): Promise<ElectricityReview | null> {
   if (!id || !isUuid(id) || !isUuid(runId) || !await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "leases.edit");
+  assertStaff(session, ["admin", "manager"], "leases.edit");
   return tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", async () => {
     const row = await reviewRow(client, session.orgId, runId, id);
     if (!row || row.base !== await stateOf(client, session.orgId, runId)) return null;

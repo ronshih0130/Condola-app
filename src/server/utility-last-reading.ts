@@ -195,9 +195,15 @@ export async function readingView(session: Session, request: Request): Promise<R
     }
     // The review still says when its figures don't continue from the last registered one, or both would be charged unnoticed.
     const below = later && run ? [...spans(run.inputs)].flatMap(([id, span]) => { const last = before(id), other = last && spans(last.inputs).get(id); return last?.status === "posted" && comparable(request.unitId, id, last.inputs, run.inputs) && overlap(span, other) ? [id] : []; }) : [];
-    // 確認登記電費 counts every month as shown to the person that the review was made beside, so the page names them all.
-    const overlaps: Record<string, string[]> = {};
-    for (const { run: other, space, refused } of run ? clashes(run, [...runs].reverse(), request.unitId) : []) if (!refused && shownIn(other, run!.month)) (overlaps[space] ??= []).push(other.month);
+    // 確認登記電費 counts every month as shown to the person that the review was made beside, so the page names them all: those of the
+    // review itself, whatever became of them since (it can be undone before 確認登記電費), and those registered over it by now.
+    const overlaps: Record<string, string[]> = {}, name = (space: string, month: string) => { if (!overlaps[space]?.includes(month)) (overlaps[space] ??= []).push(month); };
+    if (run && run.status !== "posted") for (const [space, seen] of Object.entries(orderOf(run.inputs)?.seen ?? {})) for (const one of seen) {
+      const other = runs.find(other => other.id === one.run);
+      if (other && !(other.month > run.month && one.from === spans(run.inputs).get(space)?.from)) name(space, other.month);
+    }
+    for (const { run: other, space, refused } of run ? clashes(run, runs, request.unitId) : []) if (!refused && shownIn(other, run!.month)) name(space, other.month);
+    for (const months of Object.values(overlaps)) months.sort();
 
     const help = async (): Promise<BilledHelp> => {
       const contactUs = { kind: "contact" } as const, run = runs.find(run => run.month === request.month && run.status === "posted");

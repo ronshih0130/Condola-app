@@ -59,15 +59,14 @@ const input = (x: Home, month: string, { pairs = [], bill = null, total = null, 
 const review = (x: Home, month: string, typed: Typed, again?: Again, who = admin) => reviewElectricity(who, input(x, month, typed), again);
 /** The month's first registration. */
 async function register(x: Home, month: string, typed: Typed) {
-  const { runId, review: none } = await review(x, month, typed);
-  assert.equal(none, null);
-  await confirmUtilityRun(admin, runId);
+  const { runId, review: id } = await review(x, month, typed);
+  await confirmElectricityReview(admin, runId, id);
   return runId;
 }
 async function again(x: Home, month: string, typed: Typed, answer: Again) {
   const { runId, review: id } = await review(x, month, typed, answer);
-  await confirmElectricityReview(admin, runId, id!);
-  return id!;
+  await confirmElectricityReview(admin, runId, id);
+  return id;
 }
 /** Everything that a person sees of the month, and the change log: equal before and after means that nothing happened. */
 const state = async (x: Home) => rows("SELECT to_jsonb(r) AS run, (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM utility_allocation_lines l WHERE l.run_id=r.id) AS lines, (SELECT jsonb_agg(to_jsonb(b)) FROM utility_bills b WHERE b.id=r.utility_bill_id) AS bill, (SELECT jsonb_agg(to_jsonb(m)) FROM meters m WHERE m.id=r.meter_id) AS meter, (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM app.j32_electricity_registrations g WHERE g.run_id=r.id) AS due, (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM expenses e WHERE e.property_id=r.property_id) AS costs, (SELECT count(*)::int FROM audit_log a WHERE a.org_id=r.org_id AND (a.row_id=r.id::text OR a.row_id IN (SELECT id::text FROM expenses WHERE property_id=r.property_id))) AS log FROM (SELECT r.*, u.property_id FROM utility_allocation_runs r JOIN units u ON u.id=r.unit_id WHERE r.unit_id=$1) r ORDER BY r.id", [x.unit]);

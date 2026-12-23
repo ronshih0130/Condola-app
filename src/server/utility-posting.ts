@@ -98,10 +98,10 @@ export type UtilityRunInput = {
 };
 
 /** MGT-220: the correction of a registration is worked out and confirmed in one transaction, the caller's (utility-correction.ts). */
-export type WithinCorrection = { client: Client; /** The confirmed 試算, and what it had shown of the other months. */ review?: string; shown?: Pick<ReviewOrder, "seen" | "sums"> };
+export type WithinCorrection = { client?: Client; /** The 試算 that is made or confirmed (3.0), and what it had shown of the other months. */ review?: string; shown?: Pick<ReviewOrder, "seen" | "sums"> };
 /** The work in the caller's transaction, or in one of its own. */
 const work = <T>(session: Session, within: WithinCorrection | undefined, run: (client: Client) => Promise<T>): Promise<T> =>
-  within ? run(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", () => run(client)), scope(session));
+  within?.client ? run(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", () => run(client)), scope(session));
 
 function scope(session: Session) { return requireOrgScope(session); }
 
@@ -248,7 +248,7 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
     const ids = new Set(deducted);
     return {...detail, lines:detail.lines.map(line=>({...line,deductedFromDeposit:ids.has(line.id)}))};
   };
-  return within ? read(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => read(client)), scope(session));
+  return within?.client ? read(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => read(client)), scope(session));
 }
 
 async function loadRun(client: Client, orgId: string, runId: string) {
@@ -343,6 +343,8 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     rateMajor,
     adjustments: ownerAdjustments(run.inputs),
     twoMeters: metersOf(run.inputs) === 2,
+    // The 試算 that these figures are from (3.0).
+    ...(typeof stored?.review === "string" && { review: stored.review }),
     correctionAvailable,
     correctionSpaces:correctionAvailable?correctionSpaces:[],
     correctionBillMajor:billMinor===null?null:String(Number(billMinor)/100),
@@ -957,14 +959,16 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
     // First of all, as in voidUtilityRun and recordTaipowerBill. Also when nothing is left for the owner: the cost written before is voided then.
     await lockOwnerMonths(client, session.orgId);
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
-    const run = await maybe<{ id: string; status: string; utility_bill_id: string | null }>(
+    const run = await maybe<{ id: string; status: string; utility_bill_id: string | null; review: string | null }>(
       client,
-      `SELECT id::text, status::text, utility_bill_id::text
+      `SELECT id::text, status::text, utility_bill_id::text, inputs->>'review' AS review
          FROM utility_allocation_runs WHERE id = $1 AND org_id = $2 FOR UPDATE`,
       [runId, session.orgId],
     );
     await requireEffectivePerm(client, session, "leases.edit");
     if (!run) throw new FlowError("errors.notFound");
+    // A month has one draft, and somebody else's 試算 takes its place. Only the figures that this person saw are registered.
+    if (v3 && !within?.client && run.review !== (within?.review ?? null)) throw new FlowError("errors.utilityStale");
     if (run.status === "void") throw new FlowError("errors.utilityState");
     if (!run.utility_bill_id) throw new FlowError("errors.amount", { field: "i_usage" });
     await verifyArchivedUtilitySubjects(client,session.orgId,runId);
@@ -1058,7 +1062,7 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
       post.linkAllocation = target.linkAllocation;
     }
     await postChargeLines(client, session, posts);
-    const ownerBase = { ...await ownerExpenseInput(client, session.orgId, runId), reason: within && REREGISTERED_REASON, reportMonth: oldShareMonth };
+    const ownerBase = { ...await ownerExpenseInput(client, session.orgId, runId), reason: within?.client && REREGISTERED_REASON, reportMonth: oldShareMonth };
     const adjustments = ownerAdjustments(await runInputs(client, runId));
     // The owner bears the empty rooms, shared use and the difference either inside the whole bill the company pays, or in
     // the bill they pay themself. A record therefore writes the whole bill or nothing, never these three beside it.
@@ -1102,7 +1106,7 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
     }
     return { runId, changed, reversed };
   });
-  if (within) return posted;
+  if (within?.client) return posted;
   const visible = await tx(
     session.userId,
     async (client) =>

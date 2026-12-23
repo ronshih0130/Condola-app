@@ -33,7 +33,7 @@ export function UtilityConfirmForm({
   review,
 }: {
   runId: string;
-  /** MGT-220: the 試算 of a registered month that this confirms. */
+  /** MGT-220 (3.0): the 試算 that this confirms, and no later one. */
   review?: string;
   month: string;
   unitId: string;

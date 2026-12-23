@@ -20,12 +20,12 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean } | null = null, others = 0, review: object | null = null) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string } | null = null, others = 0, review: object | null = null) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
   const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
-  const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true,
+  const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }),
     correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
     lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
@@ -230,6 +230,13 @@ test("typed values go back only into the form of the same unit and month", async
     assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(html, id)), ["4", "", ""]);
     assert.deepEqual([asked.at(-1)!.typed, asked.at(-1)!.rate], [undefined, undefined]);
   }
+});
+
+test("MGT-220-AC1: 確認登記電費 of a new month is for the figures on this page, whichever 試算 the address names", async () => {
+  const draft = { status: "draft", previousKwh: 1070, review: "theirs" };
+  assert.match(await page(view(), { review: "mine" }, draft), /<i>confirm theirs<\/i>/);
+  assert.match(await page(view(), {}, { ...draft, review: undefined }), /<i>confirm<\/i>/, "a draft from before this change");
+  assert.match(await page(null, {}, draft), /<i>confirm<\/i>/, "outside 3.0 nothing is sent");
 });
 
 test("MGT-220: a correction that isn't confirmed is shown as one: which bill it voids, 確認登記電費 for this review, and no 作廢", async () => {

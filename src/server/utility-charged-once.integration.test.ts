@@ -12,9 +12,9 @@ import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures
 import type { Session } from "./types";
 import { confirmElectricityReview, electricityReview, reviewElectricity } from "./utility-correction";
 import { readingView } from "./utility-last-reading";
-import { confirmUtilityRun, currentUtilityPeriod, prepareUtilityRun, voidUtilityRun, type UtilityRunInput } from "./utility-posting";
+import { confirmUtilityRun, currentUtilityPeriod, prepareUtilityRun, utilityRunDetail, voidUtilityRun, type UtilityRunInput } from "./utility-posting";
 
-let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
+let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, manager: Session;
 const flow = (...keys: string[]) => (e: unknown) => e instanceof FlowError && keys.includes(e.key);
 const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), MONTHS = [0, 1, 2].map(n => addMonth(M1, n)), RATE = 5;
 const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
@@ -23,6 +23,7 @@ test.before(async () => {
   h = await scheduleHarness();
   admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "admin@example.invalid", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID,
     environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as Session;
+  manager = { ...admin, userId: USERS.manager, sessionId: h.sessions.manager, email: "manager@example.invalid", role: "manager" } as Session;
   for (const key of ["billing_previews", "monthly_rent_posting"]) {
     await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
     await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
@@ -56,14 +57,17 @@ type Typed = { pairs: Pair[]; meters: 1 | 2 };
 const input = (x: Home, month: string, { pairs, meters }: Typed): UtilityRunInput => ({ unitId: x.unit, periodStart: monthBounds(month).start, periodEnd: monthBounds(month).end, rateMajor: RATE, totalKwh: null, billTotalMajor: null,
   overrideReason: "", twoMeters: meters === 2, readings: pairs.map(([prev, curr], i) => ({ spaceId: x.spaces[i], kwh: curr - prev, previousKwh: prev, currentKwh: curr })) });
 /** A 試算, and per space the months that the page names as overlapping beside its 確認登記電費. */
-type Review = Typed & { runId: string; id: string | null; named: string[][] };
-async function review(x: Home, month: string, typed: Typed, again?: "correct" | "second"): Promise<Review> {
-  const { runId, review: id } = await reviewElectricity(admin, input(x, month, typed), again);
-  const shown = id ? await electricityReview(admin, runId, id) : null;
-  const view = await readingView(admin, { unitId: x.unit, spaceIds: x.spaces, month, reviewed: shown?.inputs });
-  return { ...typed, runId, id, named: x.spaces.map(space => MONTHS.filter(other => view!.overlaps?.[space]?.includes(other))) };
+type Review = Typed & { runId: string; id: string; named: string[][] };
+async function review(x: Home, month: string, typed: Typed, again?: "correct" | "second", who = admin): Promise<Review> {
+  const { runId, review: id } = await reviewElectricity(who, input(x, month, typed), again);
+  return { ...typed, runId, id, named: await named(x, month, runId, id, who) };
 }
-const confirm = (one: Pick<Review, "runId" | "id">) => one.id ? confirmElectricityReview(admin, one.runId, one.id) : confirmUtilityRun(admin, one.runId);
+/** The months that the page of this 試算 names, per space. */
+async function named(x: Home, month: string, runId: string, id: string, who = admin) {
+  const view = await readingView(who, { unitId: x.unit, spaceIds: x.spaces, month, reviewed: (await electricityReview(who, runId, id))?.inputs });
+  return x.spaces.map(space => MONTHS.filter(other => view!.overlaps?.[space]?.includes(other)));
+}
+const confirm = (one: Pick<Review, "runId" | "id">, who = admin) => confirmElectricityReview(who, one.runId, one.id);
 /** What is charged: per registered month each space's NT$, and the tenant's part as it goes on the next bill. */
 const charged = async (x: Home) => (await h.db.query(`SELECT to_char(r.period_start,'YYYY-MM') AS month, coalesce(l.room_id,r.unit_id)::text AS space, r.status::text, (l.amount_minor/100)::int AS amount, l.bearer::text,
     (SELECT (sum(g.amount_minor)/100)::int FROM app.j32_electricity_registrations g WHERE g.allocation_line_id=l.id AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_withdrawals w WHERE w.registration_id=g.id)) AS billed
@@ -86,7 +90,7 @@ const inside = (a: Pair, b: Pair | null | undefined) => !!b && a[0] >= b[0] && a
 const dice = (seed: number) => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 class Broken extends Error { constructor(readonly kind: string, message: string) { super(message); } }
-type Seen = { sequences: number; steps: number; registered: number; corrected: number; voided: number; refused: number; warned: number; twoMeters: number; laterFirst: number; replaced: number; /** Confirmed beside a month that was corrected after its 試算 and then put back to the figures it had named. */ putBack: string[] };
+type Seen = { sequences: number; steps: number; registered: number; corrected: number; voided: number; refused: number; warned: number; twoMeters: number; laterFirst: number; replaced: number; /** A 試算 whose place another one took: refused. */ outdated: number; /** Confirmed beside a month that was corrected after its 試算 and then put back to the figures it had named. */ putBack: string[] };
 
 /** One unit, three months: the months' first registrations in the order of the seed, then anything. After every step the rule is checked. */
 async function sequence(seed: number, count: Seen) {
@@ -110,6 +114,8 @@ async function sequence(seed: number, count: Seen) {
   const accepted = new Map<string, Pair>(), key = (i: number, a: number, b: number) => `${i} ${Math.min(a, b)} ${Math.max(a, b)}`;
   type Open = Review & { k: number; before: Map<number, Typed & { runId: string; at: number }>; own: number | undefined };
   const open: Open[] = [];
+  /** The last 試算 of each month that wasn't registered. An older one stays open in somebody's window. */
+  const newest = new Map<number, Open>();
   let at = 0;
   /** Two months of one meter: always for a room, whose reading is its own. The sum of two main meters says nothing about one of them. */
   const alike = (a: Typed, b: Typed) => x.rooms || a.meters === b.meters;
@@ -143,7 +149,7 @@ async function sequence(seed: number, count: Seen) {
   const reviewed = async (k: number) => {
     const own = registered.get(k), meters = chance(.3) ? 2 : 1, one = typed(k, meters), answer = !own ? undefined : meters === 2 && chance(.8) ? "second" as const : "correct" as const;
     const result = { ...await review(x, MONTHS[k], one, answer), k, own: own?.at, before: new Map(registered) };
-    if (!own) open.splice(0, open.length, ...open.filter(other => other.k !== k || other.id)); // one draft a month
+    if (!own) newest.set(k, result);
     open.push(result);
     log.push(`review ${say(k, one)}${answer ? ` as ${answer}` : ""}, named ${JSON.stringify(result.named)}`);
     await check();
@@ -153,7 +159,7 @@ async function sequence(seed: number, count: Seen) {
   const asNamed = (one: Open, k: number, i: number, other: Typed & { runId: string }) => { const then = one.before.get(k);
     return one.named[i].includes(MONTHS[k]) && then?.runId === other.runId && String(then.pairs[i]) === String(other.pairs[i]); };
   const confirmed = async (one: Open) => {
-    const own = registered.get(one.k), others = [...registered].filter(([k]) => k !== one.k);
+    const own = registered.get(one.k), others = [...registered].filter(([k]) => k !== one.k), outdated = one.own === undefined && newest.get(one.k) !== one;
     const clashes = one.pairs.flatMap((pair, i) => others.flatMap(([k, other]) => { const kwh = alike(one, other) ? both(pair, other.pairs[i]) : null; return kwh ? [{ i, k, kwh, other,
       shown: asNamed(one, k, i, other), kept: !!own && alike(own, other) && inside(kwh, both(own.pairs[i], other.pairs[i])) }] : []; }));
     const error = await confirm(one).then(() => null, (e: unknown) => e);
@@ -161,11 +167,12 @@ async function sequence(seed: number, count: Seen) {
     if (error) {
       if (!flow("errors.utilityOrder", "errors.utilityStale")(error)) throw error;
       count.refused++;
+      if (outdated) count.outdated++;
       // Nothing is refused for nothing: right after its 試算 only a later month from the same 上期度數 is.
-      const fresh = own?.at === one.own && others.length + (own ? 1 : 0) === one.before.size && others.every(([k, other]) => one.before.get(k)?.at === other.at);
+      const fresh = !outdated && own?.at === one.own && others.length + (own ? 1 : 0) === one.before.size && others.every(([k, other]) => one.before.get(k)?.at === other.at);
       if (fresh && clashes.every(clash => clash.shown && !(clash.k > one.k && clash.other.pairs[clash.i][0] === one.pairs[clash.i][0]))) throw new Broken("refused without a reason", (error as FlowError).key);
     } else {
-      if (own?.at !== one.own) throw new Broken("an outdated review was registered", say(one.k, one));
+      if (outdated || own?.at !== one.own) throw new Broken("an outdated review was registered", say(one.k, one));
       const wrong = clashes.find(clash => !clash.shown && !clash.kept);
       if (wrong) throw new Broken([x.rooms ? "room" : "whole unit", one.meters === wrong.other.meters ? "same number of main meters" : "another number of main meters", wrong.k > one.k ? "a later month" : "an earlier month"].join(", "),
         `${wrong.kwh.join("-")} of space ${wrong.i} is charged again beside ${say(wrong.k, wrong.other)}, and nothing was said`);
@@ -177,7 +184,7 @@ async function sequence(seed: number, count: Seen) {
       if (clashes.length) count.warned++;
       if (!own && others.some(([k]) => k > one.k)) count.laterFirst++;
       registered.set(one.k, { pairs: one.pairs, meters: one.meters, runId: one.runId, at: ++at });
-      open.splice(0, open.length, ...open.filter(other => other !== one && (other.k !== one.k || other.id)));
+      open.splice(open.indexOf(one), 1);
     }
     await check();
   };
@@ -212,7 +219,7 @@ async function sequence(seed: number, count: Seen) {
 
 const FIRST = 20261223, SEQUENCES = 240;
 test(`${SEQUENCES} random sequences of three months: no kWh is charged in two months unless the page had named the other month`, async t => {
-  const count: Seen = { sequences: 0, steps: 0, registered: 0, corrected: 0, voided: 0, refused: 0, warned: 0, twoMeters: 0, laterFirst: 0, replaced: 0, putBack: [] }, broken: { kind: string; story: string }[] = [];
+  const count: Seen = { sequences: 0, steps: 0, registered: 0, corrected: 0, voided: 0, refused: 0, warned: 0, twoMeters: 0, laterFirst: 0, replaced: 0, outdated: 0, putBack: [] }, broken: { kind: string; story: string }[] = [];
   for (let n = 0; n < SEQUENCES; n++) { const found = await sequence(FIRST + n, count); if (found) broken.push(found); }
   const { putBack, ...numbers } = count;
   t.diagnostic(`seeds ${FIRST} to ${FIRST + SEQUENCES - 1}: ${JSON.stringify(numbers)}`);
@@ -235,11 +242,12 @@ test("MGT-220-AC1: a month that a colleague registers during a 試算 asks first
   for (let round = 0; round < 100; round++) {
     const z = await home(false), colleague = await review(z, M1, theirs);
     const [answer, registration] = await Promise.all([pause(random() * 20).then(() => settled(reviewElectricity(admin, input(z, M1, mine)))), pause(random() * 20).then(() => settled(confirm(colleague)))]);
-    assert.equal(registration, "done");
-    assert.ok(answer === "done" || asks(answer), String(answer));
-    const lines = await charged(z);
-    if (await withdrawn(z) || lines.length !== 1 || lines[0].status !== "posted" || lines[0].billed !== lines[0].amount) replaced++;
-    const outcome = `${answer === "done" ? "reviewed" : "asked"}, NT$${lines[0]?.billed}`;
+    // Whoever is first: I am asked, or the colleague hears that my 試算 took the place of theirs, and nothing is registered.
+    const mineFirst = answer === "done", expected = mineFirst ? [] : [["posted", 300, 300]];
+    assert.ok(mineFirst ? flow("errors.utilityStale")(registration) : asks(answer) && registration === "done", `${String(answer)}; ${String(registration)}`);
+    const lines = (await charged(z)).map(line => [line.status, line.amount, line.billed]);
+    if (await withdrawn(z) || JSON.stringify(lines) !== JSON.stringify(expected)) replaced++;
+    const outcome = mineFirst ? "reviewed, nothing registered" : "asked, NT$300";
     outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
   }
   t.diagnostic(`100 rounds: ${replaced} replaced; ${JSON.stringify(outcomes)}`);
@@ -268,4 +276,45 @@ test("MGT-220-AC1: a month that a colleague registers during a 試算 asks first
   const refusal = await waits;
   assert.ok(asks(refusal), String(refusal));
   assert.deepEqual([(await charged(y)).map(line => line.billed), await withdrawn(y)], [[300], 0]);
+});
+
+test("two people at 試算 for the same new month: only the figures that a person saw are registered", async () => {
+  const x = await home(false), stale = flow("errors.utilityStale"), one = (prev: number, curr: number): Typed => ({ pairs: [[prev, curr]], meters: 1 }), [june, july] = MONTHS;
+  await confirm(await review(x, june, one(0, 60)));
+  // Mine goes on from June. The colleague's, a moment later, starts at 30, and June is named to them only.
+  const mine = await review(x, july, one(60, 90)), theirs = await review(x, july, one(30, 90), undefined, manager), before = await charged(x);
+  assert.deepEqual([mine.named, theirs.named, theirs.runId], [[[]], [[june]], mine.runId]);
+  await assert.rejects(confirm(mine), stale);
+  await assert.rejects(confirmUtilityRun(admin, mine.runId), stale, "a page that says nothing about its 試算");
+  await assert.rejects(confirmElectricityReview(admin, mine.runId, randomUUID()), stale);
+  assert.deepEqual(await charged(x), before, "nothing is registered");
+  // My page then shows what stands there now, with the month that it overlaps, and confirms that.
+  const [now, open] = [await utilityRunDetail(admin, mine.runId), await named(x, july, mine.runId, mine.id)];
+  assert.deepEqual([now!.review, now!.lines.map(line => [line.previousKwh, line.currentKwh]), open], [theirs.id, [[30, 90]], [[june]]]);
+  // A new 試算 is mine again, and the colleague's is the old one.
+  const again = await review(x, july, one(60, 90));
+  await assert.rejects(confirm(theirs, manager), stale);
+  await confirm(again);
+  assert.deepEqual((await charged(x)).map(line => line.billed), [300, 150]);
+  // Pressed twice it counts once; the replaced ones are refused after it as well.
+  assert.deepEqual(await confirm(again), { runId: again.runId, changed: 0 });
+  for (const old of [mine, theirs]) await assert.rejects(confirm(old), stale);
+  assert.deepEqual([(await charged(x)).map(line => line.billed), await withdrawn(x)], [[300, 150], 0]);
+});
+
+test("the page names what its 試算 saw, also when the other month was changed in between and is changed back", async () => {
+  const one = (prev: number, curr: number): Typed => ({ pairs: [[prev, curr]], meters: 1 }), [june, july] = MONTHS;
+  for (const registered of [false, true]) {
+    const x = await home(false);
+    const first = await review(x, june, one(0, 60));
+    await confirm(first);
+    if (registered) await confirm(await review(x, july, one(60, 90)));
+    const { runId, review: id } = await reviewElectricity(admin, input(x, july, one(50, 90)), registered ? "correct" : undefined);
+    await confirm(await review(x, june, one(0, 50), "correct", manager));
+    assert.deepEqual(await named(x, july, runId, id), [[june]], "read while June ends at 50");
+    await confirm(await review(x, june, one(0, 60), "correct", manager));
+    assert.deepEqual(await named(x, july, runId, id), [[june]]);
+    await confirm({ runId, id });
+    assert.deepEqual((await charged(x)).map(line => line.billed), [300, 200], "10 kWh in both months, as named");
+  }
 });

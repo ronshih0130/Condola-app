@@ -14,7 +14,7 @@ import { calculateStatement } from "./statement-calculation";
 import type { Session } from "./types";
 import { confirmElectricityReview, costChanges, electricityReview, registeredMonth, reviewElectricity, type Again } from "./utility-correction";
 import { readingView } from "./utility-last-reading";
-import { confirmUtilityRun, currentUtilityPeriod, utilityRunDetail, type UtilityRunInput } from "./utility-posting";
+import { currentUtilityPeriod, utilityRunDetail, type UtilityRunInput } from "./utility-posting";
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
 const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
@@ -61,15 +61,14 @@ const input = (x: Home, month: string, { pairs = [], bill = null, total = null, 
 const review = (x: Home, month: string, typed: Typed, again?: Again, who = admin) => reviewElectricity(who, input(x, month, typed), again);
 /** The month's first registration. */
 async function register(x: Home, month: string, typed: Typed) {
-  const { runId, review: none } = await review(x, month, typed);
-  assert.equal(none, null);
-  await confirmUtilityRun(admin, runId);
+  const { runId, review: id } = await review(x, month, typed);
+  await confirmElectricityReview(admin, runId, id);
   return runId;
 }
 async function again(x: Home, month: string, typed: Typed, answer: Again) {
   const { runId, review: id } = await review(x, month, typed, answer);
-  await confirmElectricityReview(admin, runId, id!);
-  return id!;
+  await confirmElectricityReview(admin, runId, id);
+  return id;
 }
 /** Everything that a person sees of the month, and the change log: equal before and after means that nothing happened. */
 const state = async (x: Home) => rows("SELECT to_jsonb(r) AS run, (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM utility_allocation_lines l WHERE l.run_id=r.id) AS lines, (SELECT jsonb_agg(to_jsonb(b)) FROM utility_bills b WHERE b.id=r.utility_bill_id) AS bill, (SELECT jsonb_agg(to_jsonb(m)) FROM meters m WHERE m.id=r.meter_id) AS meter, (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM app.j32_electricity_registrations g WHERE g.run_id=r.id) AS due, (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM expenses e WHERE e.property_id=r.property_id) AS costs, (SELECT count(*)::int FROM audit_log a WHERE a.org_id=r.org_id AND (a.row_id=r.id::text OR a.row_id IN (SELECT id::text FROM expenses WHERE property_id=r.property_id))) AS log FROM (SELECT r.*, u.property_id FROM utility_allocation_runs r JOIN units u ON u.id=r.unit_id WHERE r.unit_id=$1) r ORDER BY r.id", [x.unit]);
@@ -218,6 +217,15 @@ test("two people at once: the first correction counts, and the other one is aske
   assert.equal(await bill(x, M2), won ? 800 : 650);
 });
 
+test("a 試算 that waits while a colleague's correction is confirmed is asked to look again", async () => {
+  const x = await home(), run = await register(x, M1, FIRST), before = await state(x);
+  // The colleague began later and was first in line, so their correction has the later time.
+  await h.db.query(`INSERT INTO audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row,reason,occurred_at)
+    VALUES($1,$2,'app','auth_events','utility_charge_reposted','insert','utility_charge_reposted',jsonb_build_object('event','utility_charge_reposted','runId',$3::text),'synthetic',now()+interval '1 hour')`, [ORG_ID, USERS.manager, run]);
+  await assert.rejects(review(x, M1, { pairs: [[1000, 1140]], bill: 1200 }, "correct"), flow("errors.utilityStale"));
+  assert.deepEqual(await state(x), before);
+});
+
 test("what was shown no longer fits: another cost amount, or another tenant meanwhile", async () => {
   const x = await home(), run = await register(x, M1, FIRST), [cost] = await costs(x);
   const { review: a } = await review(x, M1, { pairs: [[1000, 1130]], bill: 1100 }, "correct");
@@ -244,9 +252,9 @@ test("MGT-220-AC6: the months after two meters are asked for sums, until one is 
   assert.deepEqual([asked.sums, asked.last[x.unit]], [M1, { kwh: 1660, month: M1, sameTenant: true, sums: true }], "the later month starts from the sum");
   assert.equal((await page(M1))!.sums, M1, "and so does a correction of that month");
   // 現在只有一個電表, then 試算, then leaving: a draft and nothing else.
-  const { runId } = await review(x, M2, { pairs: [[1120, 1200]], twoMeters: false });
+  const { runId, review: id } = await review(x, M2, { pairs: [[1120, 1200]], twoMeters: false });
   assert.deepEqual([(await page(M2))!.one, (await page(M2))!.sums, (await page(M3))!.sums], [true, M1, M1]);
-  await confirmUtilityRun(admin, runId);
+  await confirmElectricityReview(admin, runId, id);
   assert.deepEqual([(await page(M2))!.sums, (await page(M3))!.sums], [undefined, undefined]);
   assert.deepEqual((await page(M3))!.last[x.unit], { kwh: 1200, month: M2, sameTenant: true });
 });
@@ -254,11 +262,10 @@ test("MGT-220-AC6: the months after two meters are asked for sums, until one is 
 test("a later month reviewed with one meter, while the earlier one becomes two: it is refused until somebody has seen that", async () => {
   const x = await home();
   await register(x, M1, FIRST);
-  const { runId } = await review(x, M2, { pairs: [[1120, 1200]] });
+  const { runId, review: id } = await review(x, M2, { pairs: [[1120, 1200]] });
   await again(x, M1, { pairs: [[1500, 1660]], bill: 1600 }, "second");
-  await assert.rejects(confirmUtilityRun(admin, runId), flow("errors.utilityStale"));
-  await review(x, M2, { pairs: [[1660, 1800]], twoMeters: true });
-  await confirmUtilityRun(admin, runId);
+  await assert.rejects(confirmElectricityReview(admin, runId, id), flow("errors.utilityStale"));
+  await confirmElectricityReview(admin, runId, (await review(x, M2, { pairs: [[1660, 1800]], twoMeters: true })).review);
   assert.equal((await readingView(admin, { unitId: x.unit, spaceIds: x.spaces, month: M3 }))!.sums, M2, "the reminder goes on");
 });
 
@@ -287,7 +294,7 @@ test("a room's readings are its own, however many main meters there are: compare
   await register(x, M3, room(60, 90));
   await again(x, M1, room(0, 60), "second");
   const july = await review(x, M2, room(60, 80));
-  await assert.rejects(confirmUtilityRun(admin, july.runId), order, "August has 60 to 90 already");
+  await assert.rejects(confirmElectricityReview(admin, july.runId, july.review), order, "August has 60 to 90 already");
   assert.equal(await kwh(x), 90);
   const other = await review(x, M2, room(70, 80));
   assert.deepEqual(await named(x, M2), { [a]: [M3] });
@@ -301,9 +308,9 @@ test("a room's readings are its own, however many main meters there are: compare
   assert.deepEqual(await named(y, M2), { [y.spaces[0]]: [M1] });
   const view = (await readingView(admin, { unitId: y.unit, spaceIds: y.spaces, month: M2 }))!;
   assert.deepEqual([view.sums, view.last[y.spaces[0]]], [M1, { kwh: 60, month: M1, sameTenant: true }], "the main meter's sum, the room's own figure");
-  await review(y, M2, room(60, 90));
+  const { review: next } = await review(y, M2, room(60, 90));
   assert.equal(await named(y, M2), undefined);
-  await confirmUtilityRun(admin, runId);
+  await confirmElectricityReview(admin, runId, next);
   lines.push(`June 0-60 (two meters), July 60-90: ${await kwh(y)} kWh`);
   assert.equal(await kwh(y), 90);
 
@@ -369,6 +376,8 @@ test("only those who may register electricity, only in 3.0, and nobody reads the
   await assert.rejects(review(x, M1, { pairs: [[1000, 1130]] }, "correct", maintenance));
   const { review: id } = await review(x, M1, { pairs: [[1000, 1130]], bill: 1100 }, "correct");
   await assert.rejects(confirmElectricityReview(maintenance, run, id!));
+  const accountant = { ...admin, userId: USERS.accountant, sessionId: h.sessions.accountant, role: "accountant" } as Session;
+  for (const who of [maintenance, accountant]) await assert.rejects(electricityReview(who, run, id), flow("errors.forbidden"), who.role!);
   const c = await h.begin("admin", true);
   try { await assert.rejects(c.query("SELECT 1 FROM app.utility_reviews"), { code: "42501" }); } finally { await h.close(c); }
   assert.doesNotMatch(JSON.stringify(await rows("SELECT typed, shown FROM app.utility_reviews WHERE id=$1", [id])), /Synthetic tenant/, "no names in the table");
