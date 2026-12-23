@@ -147,9 +147,11 @@ test("even a plan that joins row by row and uses no index reads each table once"
   const rows = Number((await q<{ n: string }>("SELECT (SELECT count(*) FROM invoices)+(SELECT count(*) FROM payment_allocations)+(SELECT count(*) FROM payments)+(SELECT count(*) FROM leases)+(SELECT count(*) FROM property_owners)+(SELECT count(*) FROM owner_statements) AS n"))[0].n);
   const asked = (sql: string) => asStaff(async (client) => {
     for (const way of ["hashjoin", "mergejoin", "material", "memoize", "indexscan", "bitmapscan"]) await client.query(`SET LOCAL enable_${way}=off`);
-    const { rowCount } = await client.query(sql, [ORG_ID, homes]);
+    // Before and after in one transaction: the counter also holds what the connection asked earlier and has not handed in yet.
+    const calls = async () => Number((await client.query("SELECT coalesce(sum(calls),0) AS n FROM pg_stat_xact_user_functions WHERE schemaname='app' AND funcname='is_member'")).rows[0].n);
+    const before = await calls(), { rowCount } = await client.query(sql, [ORG_ID, homes]);
     assert.equal(rowCount, 80);
-    return Number((await client.query("SELECT coalesce(sum(calls),0) AS n FROM pg_stat_xact_user_functions WHERE schemaname='app' AND funcname='is_member'")).rows[0].n);
+    return (await calls()) - before;
   });
   const [was, is] = [await asked(BEFORE), await asked(chosen)];
   t.diagnostic(`${rows} rows; the statement before asked ${was} times, this one ${is}`);
