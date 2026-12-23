@@ -190,7 +190,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog 
 html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog label.f { margin:10px 0 0; font-size:.875rem; font-weight:600; color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .inp { min-height:var(--h-control); padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog form > .inp,html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog > .inp { width:100%; }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .inp[aria-invalid=true] { border-color:var(--c-danger); box-shadow:inset 0 0 0 1px var(--c-danger); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog :is(.inp[aria-invalid=true],.phone-row.err input.inp) { border-color:var(--c-danger); box-shadow:inset 0 0 0 1px var(--c-danger); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .inp[readonly] { border-color:var(--c-border); background:var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog :is(.v3-invite-field-err,[data-testid="mgt172-room-error"]) { margin:0; color:var(--c-danger); font-size:.875rem; }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-dialog-actions { display:grid; justify-content:stretch; gap:6px; margin-top:18px; }

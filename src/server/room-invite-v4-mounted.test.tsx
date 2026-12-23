@@ -49,6 +49,7 @@ test("邀請租客: 4.0 has the cross, says what is missing beside the field, an
   const number = page.getByTestId("mgt172-room-phone"), wrong = page.getByTestId("mgt172-room-phone-error");
   assert.equal(await wrong.textContent(), "還有必填欄位沒有填。請補齊後再送出。");
   assert.equal(await page.evaluate("document.activeElement.dataset.testid"), "mgt172-room-phone");
+  assert.notEqual(await number.evaluate(e => getComputedStyle(e).boxShadow), "none", "marked like the name");
   await number.fill("0912"); await page.getByTestId("mgt172-room-send").click();
   assert.equal(await wrong.textContent(), "請輸入 10 碼手機號碼，例 0912 345 678");
   await number.fill("0900000041");
