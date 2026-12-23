@@ -12,6 +12,8 @@ import { TeamError, TeamView } from "./team";
 import { TeamRowActionsCell } from "./team-actions";
 import { TeamInviteFlow } from "./team-invite";
 import { TeamSecuritySwitch } from "./team-security-switch";
+import { realEmailLaneEnabled } from "@/server/real-email-lane";
+import { brandV3TeamCopy } from "@/i18n/lanes/brand-v3-r5-team";
 
 export type TeamQuery = { add?: string; perms?: string; error?: string; token?: string };
 
@@ -27,6 +29,7 @@ export async function TeamV3Section({ session, invites, query }: { session: Sess
   if (read.state === "forbidden") return null;
   if (read.state !== "ready") return <TeamError locale={session.locale} />;
   const t = makeT(session.locale);
+  const emailLive = realEmailLaneEnabled(session.orgId, process.env);
   const panel = query.add === "1" ? (read.full ? "full" : "add") : "none";
   // 「看方案」 goes to the plan screen unless partner controls confirm pricing is hidden (the same gate the upgrade
   // route applies). A failed lookup is not "hidden": the page shows the read error with 「再試一次」 instead.
@@ -40,10 +43,11 @@ export async function TeamV3Section({ session, invites, query }: { session: Sess
     rowActions={row => <TeamRowActionsCell locale={session.locale} row={row} colleagues={read.rows} actions={teamRowActions(row, { invites, full: read.full })}
       assignHref={assign && row.role === "maintenance" && row.status !== "disabled" && (row.memberId ?? row.invitationId)
         ? assignEditHref((row.memberId ?? row.invitationId) as string) : null} />}
-    invite={panel === "add" ? <TeamInviteFlow locale={session.locale} invites={invites} /> : null}
+    invite={panel === "add" ? <TeamInviteFlow locale={session.locale} invites={invites} emailLive={emailLive || undefined} /> : null}
     security={read.security ? <TeamSecuritySwitch locale={session.locale} required={read.security.required} /> : null}
     notice={<>
       <ErrorBanner t={t} error={query.error} />
-      {query.token && demoModeEnabled() ? <div className="alert info" data-testid="invite-link">{t("i_invite_link", { path: `/join#t=${query.token}` })}</div> : null}
+      {query.token && demoModeEnabled() ? <div className="alert info" data-testid="invite-link">
+        {emailLive ? null : <p>{brandV3TeamCopy(session.locale).linkReady}</p>}{t("i_invite_link", { path: `/join#t=${query.token}` })}</div> : null}
     </>} />;
 }
