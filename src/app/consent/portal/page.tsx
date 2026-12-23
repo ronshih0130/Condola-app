@@ -2,7 +2,9 @@ import { redirect } from "next/navigation";
 import { makeT } from "@/i18n";
 import { AuthBrand } from "@/components/brand";
 import { brandV2Enabled } from "@/server/brand-v2";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { ConsentGateForm } from "@/components/consent-check";
+import { GateV4 } from "@/components/v4/gate";
 import { actionAcceptPortalConsent } from "@/server/consent-actions";
 import { consentCoversCurrent, readConsent } from "@/server/consent";
 import { consentNextPath } from "@/server/consent-gate";
@@ -25,6 +27,13 @@ export default async function PortalConsentPage({ searchParams }: { searchParams
   if (consentCoversCurrent(await readConsent(session.userId))) redirect(next);
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
+  if (await pageBrandV4(session.orgId)) {
+    return (
+      <GateV4>
+        <ConsentGateForm action={actionAcceptPortalConsent} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" marker={params.v === "3" ? "3" : undefined} look="v4" />
+      </GateV4>
+    );
+  }
   // B-005 S1 (PLT-56-AC7): arriving from the 3.0 invite page (v=3), today's consent form shows inside the 3.0 card
   // when the session's organization has brand_v3 ON. Without the marker nothing extra is read; enforcement is unchanged.
   const v3 = params.v === "3" ? await inviteConsentBrand(session.orgId) : null;
