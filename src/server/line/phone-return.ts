@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { cookieName, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_TICKS_COOKIE } from "@/lib/cookie-names";
+import { cookieName, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_SUBJECT_COOKIE, LINE_TICKS_COOKIE } from "@/lib/cookie-names";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
 import { lineHash, rejectLine } from "./login-token";
 
@@ -18,6 +18,7 @@ export function phoneCookieNames(slot: string) {
   flow: cookieName(LINE_FLOW_COOKIE) + "_" + slot, pkce: cookieName(LINE_PKCE_COOKIE) + "_" + slot,
   browser: cookieName(LINE_BROWSER_COOKIE) + "_" + slot, csrf: phoneCsrfPrefix() + slot,
   recovery: phoneReturnPrefix() + slot, ticks: cookieName(LINE_TICKS_COOKIE) + "_" + slot,
+  subject: cookieName(LINE_SUBJECT_COOKIE) + "_" + slot,
  };
 }
 
