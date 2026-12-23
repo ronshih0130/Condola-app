@@ -17,7 +17,7 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | signed PDF download | src/app/m/leases/[id]/signed/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: signed PDF download |
 | ticket photo redirect/bytes | src/app/api/tickets/photos/[id]/route.ts:7 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: ticket photo redirect/bytes |
 | repair photo metadata + URL + byte route | src/server/repairs.ts:515 | Accountant / foreign staff; own Admin/Manager | forbidden/null/404; no storage call; own filename and bytes | B027 Accountant photo readers deny metadata URLs and bytes |
-| company audit screen/history + direct RLS | src/server/audit-read.ts:746 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
+| company audit screen/history + direct RLS | src/server/audit-read.ts:756 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
 | ID document URL and decrypted bytes readers | src/server/id-docs.ts:1085 | foreign staff / Accountant; own Admin/Manager | forbidden/null; own watermarked image bytes | B027 ID document bytes and URLs are scoped |
 | ID document photo API | src/app/api/id-documents/photo/route.ts:49 | foreign staff / Accountant; own Admin/Manager | 404 empty; own 200 image bytes | B027 HTTP ID photo reauthorizes known document and signed token |
 | vendor persisted document bytes | src/server/vendor-receipt.ts:843 | foreign staff / Accountant; own Admin/Manager | notFound/forbidden; own exact PDF bytes and hash | B027 vendor document reader denies foreign org and Accountant |
@@ -68,6 +68,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/auth/sign-out/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/bank/matching/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/helper-ai-check/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/cron/line-now/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/line-push/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/purge-id-documents/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/reminders/route.ts:1 | Enumerated only; outside representative selection |
