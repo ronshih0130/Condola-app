@@ -40,6 +40,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_te
   SELECT c.id,c.user_id,CASE
     WHEN c.id NOT IN (SELECT app.rent_reminder_mail_tenants(p_org,p_lease)) THEN 'not_joined'
     WHEN app.b120_category_allowed(p_org,'tenant',c.id,'handoff_action') IS NOT TRUE
+      -- TEN-65-AC1 (one switch decides): the older switch goes away here, with the job's own reading of it.
       OR (EXISTS(SELECT 1 FROM app.b010_tenant_due_preferences pref WHERE pref.org_id=c.org_id AND pref.user_id=c.user_id AND pref.due_enabled=false)
        AND NOT EXISTS(SELECT 1 FROM app.rent_reminder_mail_days(p_org) k WHERE k.kind='rent_overdue')) THEN 'turned_off'
     WHEN nullif(btrim(c.email::text),'') IS NULL THEN 'no_email' END AS reason
