@@ -34,9 +34,9 @@ const contrast = (text: string) => { const after = text.split(/受傷.{0,2}?(?:�
 const hurt = (text: string) => text.includes("受傷") && (text.replace(/(?<![有是])沒(?:有人|有|人)?受傷(?![嗎吧?])/g, "").includes("受傷") || contrast(text) || /骨折|撞到頭|站不起|不能動|動不了|走不了|意識|壓[住到]|想吐|倒了/.test(text));
 const flood = (text: string) => text.replace(/(?<!有)沒有?淹水|會?不會淹水|會淹水嗎|淹水保?險/g, "").includes("淹水");
 const WATER = /漏水|滲水|滴水|進水|噴水|水(?:[漏滲]|流到|滴到)/, MUCH = /噴|大量|止不|停不(?!到)|不停|一直流|越來越|(?<![不沒].{0,2})嚴重|(?<!雨)很大|誇張|狂|灌|瀑布|好多水|很多水|整[間個](?!週|下班|禮拜|星期|月|早|上午|下午|晚|白天|假)|管.{0,2}[斷破裂]|塌|[鼓凹兇]|水柱|像下雨|接不完|嘩啦|滋滋|閥.*關不|掉下來|快掉|砸|跳閘|麻(?![煩將辣])|垮|裂|積水|(?<!熱)水關不|湧|整[塊片]|大洞|膝蓋|滿出來|倒下來|擋不住|漏[到去進].{0,2}樓|[漏流][到去進].{0,4}(?:鄰居|隔壁|別人家|別戶)|(?:樓下|鄰居|隔壁|別人家|別戶).{0,8}(?:漏|滴|濕|溼|水|反[應映]|抱怨|投訴)/;
-/** Anything with 電 (a panel, a cut, an appliance), but not 電話, 來電, 電鈴, 電費 or a 水電 fitter. A 開關 counts unless the message names a tap, which has one too. */
+/** Anything with 電 (a panel, a cut, an appliance), but not 電話, 來電, 電鈴, 電費 or a 水電 fitter. Water from the 冷氣 is ordinary, water into it is not. A 開關 counts unless the message names a tap, which has one too. */
 export const TAP = /水龍頭|蓮蓬頭|馬桶|水槽|洗手台|洗臉台|洗衣機|冰箱/;
-const ELECTRIC = /(?<![水來致打回去])電(?![話費子影鈴郵聯梯池])|插座|插頭|延長線|線路|配線|(?:牆上的|總)開關|燈/;
+const ELECTRIC = /(?<![水來致打回去])電(?![話費子影鈴郵聯梯池])|插座|插頭|延長線|線路|配線|管線|[漏滴流][到進].{0,3}(?:冷氣|主機|洗衣機|冰箱|熱水器|對講機)|(?:牆上的|總)開關|燈/;
 const water = (text: string) => { const said = text.replace(/(?<!有)沒有?漏水|手機.{0,3}沒電/g, ""); return WATER.test(said) && (MUCH.test(said) || ELECTRIC.test(said) || said.includes("開關") && !TAP.test(said)); };
 
 /** Water at a socket or a switch, crackling electricity, and a smell at a water heater, which may be gas: urgent whichever way the sentence is meant (CoS 2026-12-23). */
@@ -51,7 +51,7 @@ const RULES: readonly (readonly [DangerWord, RegExp | ((text: string) => boolean
   ["起火", /起火|燒起來|火災(?!保?險|演|警報器(?:測試|沒電))/], ["失火", /失火/], ["著火", /(?<!不)著火/], ["冒煙", /冒煙|好多煙(?!蒂)/],
   ["燒焦", /燒焦|焦味|(?:插座|插頭|電線|延長線).{0,3}(?:燙|[發變燒]黑)/],
   ["受困", /(?:困在|被關在).{0,4}(?:電梯|房間|廁所|浴室|陽台|頂樓|裡面)|反鎖在(?!外|門外)/],
-  ["掉落危險", /(?:天花板|磁磚|窗戶|吊燈|吊扇|冷氣)(?!.{0,2}(?:遙控|濾網))[^水]{0,3}(?:掉下|[快要]掉(?![漆水]))/],
+  ["掉落危險", /(?:天花板|磁磚|窗戶|吊燈|吊扇|冷氣)(?!.{0,2}(?:遙控|濾網))[^水]{0,5}(?:掉[下到]|[快要]掉(?![漆水]))/],
   ["淹水", flood], ["淹水", /水淹|都是水(?![垢漬管泥])/], ["漏水", /水管爆|水噴出|水一直噴|(?<!熱)水關不掉/], ["漏水", water], ["漏水", wet],
 ];
 
