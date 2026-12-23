@@ -21,6 +21,7 @@ import type { Session } from "../types";
 import { mailLimited, type MailHold, type MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { preserveSigningFailure } from "./failure-v3";
+import { SIGNING_MAIL_PATH } from "../../lib/signing-mail";
 import { requireSelfManagingSigner } from "./self-signer3";
 import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn, TERMS_CORRECTED } from "./lease-terms";
 import { signingDeadline3 } from "./deadline3";
@@ -31,7 +32,7 @@ import { defaultFont } from "./flow";
 import { currentSigningPartySql, lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate } from "./lock";
 import { EsignRepo, requireSigningPhotos, signingPhotoGate, type Connection, type TransactionRunner } from "./repo";
 import { requireReviewDelivery } from "./review";
-import type { PendingSigner, SigningPair, Stroke, Version } from "./rules";
+import { waitingForAfter, type PendingSigner, type SigningPair, type Stroke, type Version } from "./rules";
 import { stampSignature } from "./stamp";
 
 export type SendInput3 = {
@@ -285,10 +286,12 @@ export class EsignFlowV3 {
       }
       // PR-081 / amendment 1: validate all recipients, then dispatch synchronously inside phase 2.
       if (noticesAdmitted) {
-        const labels = (await c.query<{ company: string; property: string; deadline: string }>(
-          `SELECT o.name AS company, p.name AS property,
+        // TEN-60-AC11 subject: {place} is the property and, for a room lease, the room. A whole unit has no room part.
+        const labels = (await c.query<{ company: string; property: string; place: string; deadline: string }>(
+          `SELECT o.name AS company, p.name AS property, concat_ws(' ', p.name, r.label) AS place,
             (($3::timestamptz - interval '1 microsecond') AT TIME ZONE o.timezone)::date::text AS deadline FROM leases l JOIN organizations o ON o.id=l.org_id
-            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
+            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+            LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
           [leaseId, session.orgId, signBy])).rows[0];
         ensure(labels, "Email unavailable");
         const notice = async (to: string, url: string, locale: string, pending = false) => {
@@ -298,7 +301,7 @@ export class EsignFlowV3 {
         for (const s of signers) {
           if (!s.email || s.id === session.userId) continue;
           const email = await this.signerEmail(c, session, versionId, s);
-          const path = s.role === "tenant" ? "/t/lease" : (s.role === "owner" ? "/o" : "/m") + "/leases/" + leaseId + "/esign";
+          const path = s.role === "tenant" ? SIGNING_MAIL_PATH : (s.role === "owner" ? "/o" : "/m") + "/leases/" + leaseId + "/esign";
           const url = new URL(path, portalInviteOrigin(""));
           url.searchParams.set("caseId", caseId);
           url.searchParams.set("versionId", versionId);
@@ -884,6 +887,7 @@ export class EsignFlowV3 {
         challenge: s?.emailChallenge ? { issuedAt: s.emailChallenge.issuedAt, expiresAt: s.emailChallenge.expiresAt } : null,
         identityAvailable: { email: s?.status === "pending_identity" ? emailAvailable : await this.emailAvailable(session), line: false },
         identityFailed: s?.identity?.result === "failed" && (!s.emailChallenge || Date.parse(s.identity.at) >= Date.parse(s.emailChallenge.issuedAt)),
+        ...(session.kind === "tenant" && s?.status === "completed" ? { waitingFor: waitingForAfter(loaded.state, s.id) } : {}),
         status: s?.status ?? "pending_consent", identityMethods: s?.identityMethods ?? methods(ownEmail ?? null, pendingFacts?.lineLinked ?? false), signBy: loaded.state.signBy ?? null,
         halted: loaded.state.halted ?? null, expired: !!loaded.sign_by && loaded.sign_by.getTime() <= at,
         pages: (await PDFDocument.load(loaded.pdf_bytes)).getPageCount(),
