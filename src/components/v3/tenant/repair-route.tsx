@@ -4,12 +4,14 @@ import Link from "@/components/link";
 import { TenantLandingNotice, tenantLanding, type TenantLandingParams } from "../notifications/tenant-landing";
 import { makeT, type T } from "../../../i18n";
 import { brandV3TenantVisitCopy } from "../../../i18n/lanes/brand-v3-tenant-visit";
-import { SLOT_KINDS, canonicalSlots, type SlotKind } from "../../../server/b088-visit-rules";
+import { SLOT_KINDS, canonicalSlots, type RepairDraft, type SlotKind } from "../../../server/b088-visit-rules";
 import { actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
 import type { TenantRepairProgress } from "../../../server/b090-tenant-lease-repair";
 import { NewRepairVisitForm, type NewRepairLabels } from "./repair-new-visit";
 import { REPAIR_CAT_KEY } from "../../../lib/repair-labels";
 import { tenantRepairView } from "../../../server/b090-tenant-lease-repair";
+import { helperTenantAudience, readHelperForm, type HelperForm } from "../../../server/helper-report";
+import { logServerError } from "../../../server/errors";
 import { isUuid } from "../../../server/repair-rules";
 import type { Session } from "../../../server/types";
 import { RepairThread } from "../../repair-thread";
@@ -17,22 +19,23 @@ import { ErrorBanner } from "../../ui";
 import { TenantRepairError, TenantRepairListV3, TenantRepairLoading, TenantRepairProgressV3 } from "./repair";
 
 type FormAction = (formData: FormData) => void | Promise<void>;
-export type RepairParams = { error?: string; done?: string; id?: string; cancel?: string; cancelled?: string; change?: string; withdraw?: string; failed?: string; slots?: string };
+export type RepairParams = { error?: string; done?: string; id?: string; cancel?: string; cancelled?: string; change?: string; withdraw?: string; failed?: string; slots?: string; new?: string };
 type Props = { session: Session; leaseId: string; company: string; params: RepairParams; actions: { ticket: FormAction; cancel: FormAction } };
 
 /** Brand 3.0 form with TEN-56-AC11 optional category; legacy action remains shared. */
-function NewRepairForm({ t, leaseId, action }: { t: T; leaseId: string; action: FormAction }) {
+function NewRepairForm({ t, leaseId, action, prefill, helperDraft }: { t: T; leaseId: string; action: FormAction; prefill?: RepairDraft; helperDraft?: string }) {
   return <form action={action}>
     <input type="hidden" name="leaseId" value={leaseId} />
+    {helperDraft ? <input type="hidden" name="helperDraft" value={helperDraft} /> : null}
     <h3>{t("i_repair_new")}</h3>
-    <RepairCategoryField />
+    <RepairCategoryField initial={prefill?.repairCategory} />
     <div className="fg">
       <label className="f">{t("i_repair_short")}</label>
-      <input className="inp" name="title" data-testid="repair-title" placeholder={t("i_ph_title")} defaultValue="" />
+      <input className="inp" name="title" data-testid="repair-title" placeholder={t("i_ph_title")} defaultValue={prefill?.title ?? ""} />
     </div>
     <div className="fg">
       <label className="f">{t("i_repair_detail_optional")}</label>
-      <textarea className="inp" name="description" defaultValue="" />
+      <textarea className="inp" name="description" defaultValue={prefill?.description ?? ""} />
     </div>
     <button className="btn pri block" type="submit" data-testid="submit-repair">{t("i_submit_repair")}</button>
   </form>;
@@ -62,6 +65,12 @@ export function keptVisit(repair: TenantRepairProgress, params: RepairParams): {
   const kept = params.slots ? canonicalSlots(params.slots.split(",")) : null;
   if (!kept?.length || !repair.visit) return { repair, keep: "" };
   return { repair: { ...repair, visit: { ...repair.visit, currentSlots: kept as SlotKind[] } }, keep: `&slots=${kept.join(",")}` };
+}
+
+/** PLT-60 「建立報修」 and 「修改」 from the LINE group: the group's lease and the person's own draft. A failed read is the empty form. */
+async function helperForm(session: Session): Promise<HelperForm | null> {
+  if (!helperTenantAudience(session)) return null;
+  try { return await readHelperForm(session); } catch (error) { logServerError("helper_form", error); return null; }
 }
 
 /** Today's cancel confirmation (only while the repair is open), posting to the existing cancel action. */
@@ -95,6 +104,8 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
     return <TenantRepairError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : "/t/repair"} />;
   }
   if (view.state === "list") {
+    const helper = params.new === "helper" ? await helperForm(session) : null;
+    const formLease = helper?.leaseId ?? leaseId, prefill = helper?.draft ?? undefined;
     // B-064: a notification whose repair is no longer in this lease's list lands on the list WITH the line, never silently.
     return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale} calendar={session.calendar}
       shared={view.shared ? { items: view.shared, categoryLabel: r => r.repairCategory ?? t(REPAIR_CAT_KEY[r.category] ?? "i_cat_other") } : undefined}
@@ -104,8 +115,8 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
       </>}
       empty={{ title: t("i_repair_tenant_empty"), hint: t("i_repair_tenant_empty_hint") }}
       newForm={view.visitsOn
-        ? <NewRepairVisitForm leaseId={leaseId} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale)} />
-        : <NewRepairForm t={t} leaseId={leaseId} action={actions.ticket} />} /></>;
+        ? <NewRepairVisitForm leaseId={formLease} prefill={prefill} helperDraft={helper?.draftId} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale)} />
+        : <NewRepairForm t={t} leaseId={formLease} prefill={prefill} helperDraft={helper?.draftId} action={actions.ticket} />} /></>;
   }
   const { repair } = view;
   const confirming = params.cancel === "1" && repair.status === "open";

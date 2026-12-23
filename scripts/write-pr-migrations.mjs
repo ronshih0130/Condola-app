@@ -18,6 +18,14 @@ const added = {
     addOnly: false,
     reason: "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more people a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed. Backfill: missing participants join now, unnamed repairs on leases with two or more people get a contact. No flag change; the previous app version keeps working.",
   },
+  "supabase/migrations/20261231235210_helper_repair_drafts.sql": {
+    addOnly: false,
+    reason: "PLT-60-AC5…AC8 / PLT-62-AC1 / PLT-69 (Ron 2026-12-22, one staging test): six new private tables (RLS on, no client grants) for consent, repair drafts, their short-lived message copies, one-tap handles, quiet times and the hashes of unsent messages; new SECURITY DEFINER gateways, service_role only except four for the signed-in tenant's own row (auth.uid() under the pinned company). Replaces the bodies of app.helper_group_left and app.helper_purge from 20261231235200 with the same signature, owner and grants. No other existing object, grant, policy, trigger or data changes.",
+  },
+  "supabase/migrations/20261231235200_helper_group_foundation.sql": {
+    addOnly: false,
+    reason: "PLT-60-AC5 / PLT-65-AC1 (Ron 2026-12-22, one staging test): three new private tables (RLS on, no client grants) and new SECURITY DEFINER gateways for the LINE group link and urgent items; service_role only, except the urgent list and take for authenticated managers (app.has_role under the pinned company). OFF without the company flag and a prepared row. No existing object, grant, policy, trigger or data changes.",
+  },
   "supabase/migrations/20261231234990_imported_paper_void.sql": {
     addOnly: false,
     reason: "MGT-158-AC25 (CoS 2026-12-22): replaces app.b001s3b_paper_void so an admin can also void the paper file on an imported lease, which stays imported. Same signature, SECURITY DEFINER, search_path, owner and grants; the body before is checked by hash. No table, data or flag change.",

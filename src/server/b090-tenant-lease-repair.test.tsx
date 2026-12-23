@@ -357,6 +357,8 @@ function repairRouteMocks(state: RepairState) {
     // B-088 modules the route imports (used only with tenant_visit ON), loaded only when the route asks for them.
     get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
     get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
+    "../../../server/helper-report": { helperTenantAudience: () => false, readHelperForm: () => assert.fail("PLT-60: no draft is read outside the helper test") },
+    "../../../server/errors": { logServerError: () => {} },
     "../../../server/b088-visit-actions": { actionTenantRepairV3: "/ticket-v3", actionRespondTime: "/respond", actionWithdrawEntry: "/withdraw" },
     get "./repair-category"() { return requireHere("../components/v3/tenant/repair-category"); },
     get "./repair-new-visit"() { return requireHere("../components/v3/tenant/repair-new-visit"); },

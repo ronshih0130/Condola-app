@@ -14,6 +14,7 @@ const reverseOwnerTransfer=(s:Session,i:ReverseInput)=>reverseScoped(s,i,scope(s
 import { governCustomRole } from "./b017-custom-role-governance";
 import { closeMonth } from './domain';
 import { closeStatus, monthCloseReadiness, type CloseChecks } from "./b3-month-close";
+import { statementRoster } from "./queries";
 import { FlowError, sqlStateForLog } from "./errors";
 import { insertTestStatementVersion } from "./test-statement-version";
 import { ensureSandbox } from './sandbox';
@@ -260,6 +261,23 @@ test.describe("MGT-26 · month close", () => {
     await insert(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at,opening_balance_minor,closing_balance_minor)
       VALUES ($1,$2,'TWD','2025-10-01','2025-10-31','issued',$3,now(),100,100)`, [f.org,owner,f.admin.userId]);
     await refuse(f,"statements",{ changed: 1 });
+  });
+
+  test("MGT-197-AC5: an owner without a fee setting still needs a report, so the month can't close without it", async () => {
+    const f = await fixture();
+    const owner = await insert("INSERT INTO contacts(org_id,is_owner,display_name) VALUES ($1,true,'Synthetic')", [f.org]);
+    const own = (from: string, to: string | null) => db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,effective_to)
+      VALUES ($1,$2,$3,$4,$5)`, [f.org,f.property,owner,from,to]);
+    await own("2024-01-01","2025-11-01"); await own("2025-12-01",null);
+    assert.equal((await ready(f.accountant)).statements, 0, "no property in November, no report");
+    await own("2025-11-20","2025-12-01");
+    await refuse(f,"statements",{ statements: 1 });
+    // The same owners as the report list names.
+    assert.deepEqual((await statementRoster(f.accountant, month)).map(row => [row.owner_id,row.id]), [[owner,null]]);
+    const id = await insert(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at)
+      VALUES ($1,$2,'TWD','2025-11-01','2025-11-30','issued',$3,now())`, [f.org,owner,f.admin.userId]);
+    await delivery(f,id,null,"accepted",1);
+    assert.equal(closeStatus(await ready(f.accountant)).enabled,true);
   });
 
   test("MGT-26: unconfirmed expenses include returned records, regardless of statement eligibility", async () => {
