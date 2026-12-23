@@ -943,11 +943,17 @@ test("the one who answered left: the tenant who stays is asked on the page and b
     }
     await assert.rejects(accepts(offered, offer), refused);
     assert.equal(await chooseVisitAgain(asTenant(stays), { ticketId: offered.ticket, requestId: randomUUID(), reopenId: (await latestReopen(offered))!, slots: ["weekday_evening"] }), "recorded");
-    const now = await all(offered, "none", null, "the time offered to somebody else is over");
+    // The repair is the other tenant's now, so the one who left reads nothing of it any more.
+    const handedOver = async (state: string, start: string | null, label = state) => {
+      const s = await sides(offered);
+      assert.deepEqual([s.states, s.starts], [[state, state, null], [start, start, null]], label);
+      return s;
+    };
+    const now = await handedOver("none", null, "the time offered to somebody else is over");
     assert.deepEqual([now.blockers, now.vendor?.slots], [[null, null], ["weekday_evening"]]);
     recorded(await propose(offered, T2));
     assert.equal(await accepts(offered, (await page(offered, stays)).appointmentId!, stays), "recorded");
-    await all(offered, "agreed", T2);
+    await handedOver("agreed", T2);
 
     // The agreed visit stays. The tenant who lives there now can move it; the company reads who left.
     assert.deepEqual((await loadStaffAnswer(admin, visited.ticket))?.agreedByLeft, { name: lease.name, livedIn: true });
@@ -1074,7 +1080,8 @@ test("past the end date with nothing recorded, the visit can be agreed and a new
       await assert.rejects(insert(), sqlRefused, `${set}: straight at the table`);
       assert.equal(await count(), before, `${set}: nothing half done`);
       const old = await tenantRepairView(asTenant(), lease.id, ticket);
-      assert.equal(old.state, "progress", "the earlier repair stays readable");
+      // A terminated lease has never let its tenants read the home, so they see the list without that repair, as before.
+      assert.equal(old.state, set.includes("terminated") ? "list" : "progress", `${set}: the earlier repair is as readable as before`);
     }
     await restore();
     await setLease(`moved_out_on=${day(0)}`);
