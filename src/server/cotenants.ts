@@ -73,9 +73,13 @@ async function removableOn(client: Client, orgId: string, leaseId: string, conta
          OR EXISTS (SELECT 1 FROM maintenance_tickets r WHERE r.org_id=$1 AND r.lease_id=$2 AND (r.reported_by_contact_id=c.id OR r.reported_by_user=c.user_id
               OR EXISTS (SELECT 1 FROM ticket_comments k WHERE k.org_id=$1 AND k.ticket_id=r.id AND k.author_user_id=c.user_id)))
          OR EXISTS (SELECT 1 FROM app.handover_replies h WHERE h.org_id=$1 AND h.lease_id=$2 AND h.actor_id=c.user_id)
+         OR EXISTS (SELECT 1 FROM app.handover_attachments h WHERE h.org_id=$1 AND h.lease_id=$2 AND h.created_by=c.user_id)
          OR app.mgt204_renewal_answered($1::uuid,$2::uuid,c.id)
          OR EXISTS (SELECT 1 FROM esign_cases e JOIN esign_audit_events a ON a.case_id=e.id WHERE e.org_id=$1 AND e.lease_id=$2
               AND a.event_type='content_open' AND a.payload->>'signerId'=c.user_id::text)
+         -- Bound as a signer. In a signing from before 3.0 that row alone opens the contract, also after it was voided.
+         OR EXISTS (SELECT 1 FROM esign_cases e JOIN esign_versions v ON v.case_id=e.id JOIN esign_signers s ON s.version_id=v.id
+              WHERE e.org_id=$1 AND e.lease_id=$2 AND s.id=c.user_id AND s.party_role='tenant')
        ) THEN 'joined' ELSE 'allowed' END AS state,
        EXISTS (SELECT 1 FROM invitations i WHERE i.org_id=$1 AND i.contact_id=c.id AND i.lease_id=$2 AND i.kind='tenant'
          AND i.status='pending' AND i.expires_at>clock_timestamp()) AS invited
@@ -122,7 +126,13 @@ async function admitted(input: Session, leaseId: string) {
   return session;
 }
 
-/** Everything both writers wait for, in one order. The lease row also holds back a signing, a payment and a repair; the conversation row a message. */
+/** The handover pages and visit answers lock the person before the lease, so the two can wait for each other. Nothing is written then. */
+const waitedTooLong = (error: unknown) => isDbTimeout(error) || (error as { code?: unknown } | null)?.code === "40P01";
+
+/**
+ * Everything both writers wait for, in one order. A signing, a payment, a repair or a message that is being written is waited for, and
+ * then counts. One that starts while this holds the lease waits, and can still arrive just after a removal: its sender was checked before.
+ */
 async function locked<T>(session: Session, leaseId: string, contactId: string, work: (client: Client) => Promise<T>): Promise<T> {
   const args = [session.orgId, leaseId];
   try {
@@ -143,7 +153,7 @@ async function locked<T>(session: Session, leaseId: string, contactId: string, w
       return result;
     }), requireOrgScope(session));
   } catch (error) {
-    if (isDbTimeout(error) || isDbTimeout((error as { cause?: unknown } | null)?.cause)) throw new FlowError("errors.busy");
+    if (waitedTooLong(error) || waitedTooLong((error as { cause?: unknown } | null)?.cause)) throw new FlowError("errors.busy");
     throw error;
   }
 }

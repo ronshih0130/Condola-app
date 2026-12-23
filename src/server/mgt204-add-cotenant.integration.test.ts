@@ -114,6 +114,13 @@ async function signing(l: Made, status: "sent" | "partially_signed" | "voided") 
   }
   assert.equal((await one("SELECT status FROM esign_versions WHERE id=$1", [made.versionId])).status, status);
 }
+/** The rows a tenant's photo leaves (handover.ts, publish), without a reply to the record. */
+async function handoverPhoto(l: Made, who: Session) {
+  const record = await id("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') RETURNING id::text", [ORG_ID, l.id]);
+  const version = await id("INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by) VALUES($1,$2,$3,1,'Fixture',$4) RETURNING id::text", [ORG_ID, l.id, record, staff.userId]);
+  const intent = await id("INSERT INTO app.handover_upload_intents(org_id,lease_id,version_id,actor_id,session_id,file_name,mime,size_bytes,storage_path,status) VALUES($1,$2,$3,$4,$5,'a.jpg','image/jpeg',6,$6,'attached') RETURNING id::text", [ORG_ID, l.id, version, who.userId, who.sessionId, randomUUID()]);
+  await query("INSERT INTO app.handover_attachments(org_id,lease_id,intent_id,file_name,mime,size_bytes,sha256,storage_path,created_by) VALUES($1,$2,$3,'a.jpg','image/jpeg',6,$4,$5,$6)", [ORG_ID, l.id, intent, "a".repeat(64), randomUUID(), who.userId]);
+}
 /** Waits until something is really blocked by this connection. */
 async function waiting(c: Client) {
   const pid = (c as unknown as { processID: number }).processID;
@@ -412,6 +419,7 @@ test("MGT-204-AC10: who can't be taken out: the main tenant, somebody who joined
     ["wrote a message", p => postMessage(p.s!, thread, "Fixture")],
     ["reported a repair", p => createTicket(p.s!, { leaseId: l.id, category: "other", title: "Fixture", description: "Fixture" }, { choice: "authorised_entry", slots: [], requestId: randomUUID() })],
     ["reported a payment", p => query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',100,current_date,'bank_transfer','submitted','tenant_portal',$5)", [ORG_ID, l.property, l.id, p.contact, p.s!.userId])],
+    ["added a photo to the handover record", p => handoverPhoto(l, p.s!)],
   ];
   for (const [label, act] of did) {
     const p = await contact(true);
@@ -423,6 +431,15 @@ test("MGT-204-AC10: who can't be taken out: the main tenant, somebody who joined
     assert.deepEqual(await remove(l, p.contact), { state: "joined", name: p.name }, label);
     assert.ok((await people(l.id)).some(x => x.c === p.contact), label);
   }
+  // A signing from before 3.0 names its signers itself, and they can still open it after it was voided.
+  const old = await lease({ status: "pending_signature", esign: "sent" }), signer = await contact(true), other = await contact(true);
+  for (const p of [signer, other]) await add(old, { contactId: p.contact, confirmedJoined: true });
+  await withClient(c => draft(old, c));
+  const version = await id("SELECT v.id::text FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id WHERE c.lease_id=$1", [old.id]);
+  await query("INSERT INTO esign_signers(version_id,id,party_role,email,state) VALUES($1,$2,'tenant',$3,$4::jsonb)", [version, signer.s!.userId, signer.email, JSON.stringify({ id: signer.s!.userId, role: "tenant" })]);
+  await query(`UPDATE esign_versions SET status='voided',void_reason='Fixture',voided_by=$2,voided_at=now(),state=state||'{"status":"voided"}' WHERE id=$1`, [version, staff.userId]);
+  assert.deepEqual([(await remove(old, signer.contact)).state, (await remove(old, other.contact)).state], ["joined", "saved"]);
+
   const blocked = await lease({ status: "pending_signature", esign: "sent" }), waitingFor = await add(blocked, fresh());
   await signing(blocked, "sent");
   assert.deepEqual(await remove(blocked, waitingFor), { state: "stale" }, "an unfinished signing names them");
@@ -525,7 +542,8 @@ test("MGT-204-AC11: only an administrator or manager of this company, with the s
   const strangers: [string, Session][] = [["accountant", await login("accountant")], ["maintenance", await login("maintenance")], ["another company", await login("admin", ORG2_ID)], ["the tenant", l.main.s!]];
   for (const [label, who] of strangers) {
     await assert.rejects(addCoTenant(who, input(l, { contactId: typed.contact })), label);
-    await assert.rejects(coTenantOptions(who, l.id).then(x => who.orgId === ORG_ID ? x : assert.ok(!x.tenants.some(t => t.id === typed.contact)) ?? Promise.reject(new Error("nothing of this company"))), label);
+    if (who.orgId === ORG_ID) await assert.rejects(coTenantOptions(who, l.id), label);
+    else assert.ok(!(await coTenantOptions(who, l.id)).tenants.some(t => [typed.contact, l.main.contact].includes(t.id)), label);
     await assert.rejects(remove(l, typed.contact, who), label);
   }
   assert.equal((await card(l.id, strangers[0][1])).coTenants, undefined);
@@ -594,6 +612,23 @@ test("MGT-204-AC10: removing while the person joins, or writes: they keep the le
   await add(l, { contactId: p.contact, confirmedJoined: true });
   const out = await during(c => c.query("INSERT INTO messages(org_id,thread_id,sender_user_id,sender_contact_id,body) VALUES($1,$2,$3,$4,'Fixture')", [ORG_ID, thread, p.s!.userId, p.contact]), () => remove(l, p.contact));
   assert.equal(out.state, "joined", "a message being written counts");
+});
+
+test("MGT-204-AC10: the person opens the handover page, which takes the locks in the other order: staff are asked to try again, and then it works", async () => {
+  const l = await lease(), p = await contact(true), c = new Client({ connectionString: clone.url });
+  await add(l, { contactId: p.contact, confirmedJoined: true });
+  await c.connect();
+  try {
+    await c.query("BEGIN; SET LOCAL deadlock_timeout='30s'");
+    await c.query("SELECT 1 FROM lease_parties WHERE lease_id=$1 AND contact_id=$2 FOR SHARE", [l.id, p.contact]);
+    const removing = assert.rejects(remove(l, p.contact), flowError("errors.busy"));
+    await waiting(c);
+    await c.query("SELECT 1 FROM leases WHERE id=$1 FOR SHARE", [l.id]);
+    await removing;
+    assert.equal((await people(l.id)).length, 2);
+    await c.query("COMMIT");
+  } finally { await c.end(); }
+  assert.equal((await remove(l, p.contact)).state, "saved");
 });
 
 test("MGT-204: once a renewal was made from a lease, its people stay as they are and the page offers nothing", async () => {
