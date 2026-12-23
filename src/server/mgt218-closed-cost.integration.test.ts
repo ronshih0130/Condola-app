@@ -5,10 +5,12 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { completeVendorCase, staffReopenRepair } from "./b097-vendor-close";
-import { query } from "./db";
+import { query, tx } from "./db";
+import { getExpense, listExpenses } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
 import { decideEstimate } from "./repair-approval";
 import { saveRepairRecord } from "./repairs";
+import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -35,11 +37,11 @@ test.before(async () => {
 test.after(async () => { try { await clone?.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; } });
 
 /** A repair whose vendor has accepted, put an after-photo on it and reported NT$1,800. */
-async function reported() {
+async function reported(home = property) {
   const token = newVendorToken();
   const vendor = await insert("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade) VALUES($1,true,$2,'+886900000218','plumbing')", [ORG_ID, `Synthetic vendor ${randomUUID()}`]);
   const ticket = await insert(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,category,priority,status,title,currency,assigned_vendor_contact_id)
-    VALUES($1,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$1),$2,'other','normal','assigned','Synthetic repair','TWD',$3)`, [ORG_ID, property, vendor]);
+    VALUES($1,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$1),$2,'other','normal','assigned','Synthetic repair','TWD',$3)`, [ORG_ID, home, vendor]);
   const job = await insert(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,scope,sharing_approved_at,shared_description,vendor_contact_id)
     VALUES($1,$2,'Synthetic vendor','+886900000218','daytime',$3,now()+interval '1 day','case_collaboration',now(),'Synthetic repair',$4)`, [ORG_ID, ticket, hashVendorToken(token), vendor]);
   await query("INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id) VALUES($1,$2,$3,'accepted',$4)", [job, ORG_ID, ticket, randomUUID()]);
@@ -174,6 +176,28 @@ test("MGT-218-AC4: staff reopened the repair: the cost is booked, the repair sta
   await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.notFound"));
   await bookedOnce(f);
   assert.equal((await staffReopenRepair(staff, { ticketId: f.ticket, requestId: randomUUID(), reason: "Synthetic: once more" })).status, "reopened");
+});
+
+test("MGT-218-AC4: 支出 says 計入屋主報表 for a reopened repair's cost, because the owner's report counts it", async () => {
+  const home = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic owned home','TW','TWD','Asia/Taipei')", [ORG_ID]);
+  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [ORG_ID]);
+  await insert("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2026-01-01')", [ORG_ID, home, owner]);
+  const f = await reported(home);
+  await done(f);
+  assert.equal((await staffReopenRepair(staff, { ticketId: f.ticket, requestId: randomUUID(), reason: "Synthetic: still leaking" })).status, "reopened");
+  await confirmVendorCost(staff, f.ticket, f.job);
+  const { status, expense_id: expense } = await state(f.ticket);
+  assert.equal(status, "in_progress");
+  /** [the report has it, the list says so, its own page says so] */
+  const says = async () => {
+    const { month } = (await query<{ month: string }>("SELECT to_char(coalesce(report_month,incurred_on),'YYYY-MM') AS month FROM expenses WHERE id=$1", [expense])).rows[0];
+    const report = await tx(staff.userId, (client) => calculateStatement(client, ORG_ID, owner, month), { orgId: ORG_ID, environment: "live" });
+    return [report.expenses.some((e) => e.id === expense), (await listExpenses(staff, { propertyId: home })).find((e) => e.id === expense)?.included, (await getExpense(staff, expense))?.included];
+  };
+  assert.deepEqual(await says(), [true, true, true]);
+  await done(f);
+  assert.equal((await state(f.ticket)).status, "closed");
+  assert.deepEqual(await says(), [true, true, true]);
 });
 
 test("MGT-218-AC4: staff put the repair back to 處理中 on the form: it stays open too; a reported repair still closes with its cost", async () => {
