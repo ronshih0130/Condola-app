@@ -53,7 +53,8 @@ export type TodayPageData = {
 };
 
 /** A list that errors or meets its own limit (2 s, repairs 5 s) takes out only itself: the next one starts in a fresh
- * transaction. This bounds their sum when the whole database is slow: what has not started by then is "can't read". */
+ * transaction. This bounds their sum when the whole database is slow: what has not started by then is "can't read".
+ * The signings and 「稍後再說」 come last and count from their own start, so slow lists before them do not take them away. */
 const TODAY_READ_MS = 10_000;
 /** The month's bills and the small numbers never had a limit of their own. They get 5 s, and later than the lists. */
 const FIGURES_MS = 15_000;
@@ -173,6 +174,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     open.limit = limit;
   };
   const service = new SharedRead<{ limit: Limit | null }>(work => svc(session.userId, work, { isolation: "repeatable read" }), async () => ({ limit: null }), deadline);
+  let serviceBy = deadline;
   /** The gateway readers' own limits, company and environment (beginRepairSnapshot, and the snooze reader's). */
   const gateway = (limit: Limit): typeof svc => (_user, work) => service.read(async (client, open) => {
     if (open.limit === null) await client.query(`SELECT set_config('statement_timeout', $3, true), set_config('lock_timeout', '1s', true),
@@ -180,7 +182,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     else await limited(client, open, limit);
     open.limit = limit;
     return work(client);
-  });
+  }, serviceBy);
 
   /** One list: the role in this snapshot first, then its rows. */
   const list = <T extends { state: string }>(source: string, allowed: boolean, role: (viewer: Admission) => boolean | null, read: (client: Client, viewer: Admission) => Promise<T>) =>
@@ -243,18 +245,25 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     // Refused or switched off is decided here, exactly as each reader decides it; undefined = to be read below.
     const admitted = await readTodayTurn(() => person.read(async (_client, { viewer }) => ({ state: "ready" as const, viewer }), figuresBy), "numbers");
     const viewer = admitted.state === "ready" ? admitted.viewer : null;
-    const wanted: Record<NumberKey, boolean> = {
-      bank: switches !== null && settled && access.bankAllowed && viewer?.books === true && viewer.live && viewer.bank,
-      monthClose: switches !== null && settled && access.monthCloseAllowed && viewer?.books === true,
-      reply: switches !== null && settled && access.replyAllowed && viewer?.lead === true && replying,
-      interim: true, urgent: urgentOn, repairs: repairIds !== null,
+    /** The role each number needs, asked of the snapshot it is read in. The small numbers rest on row security alone, and
+     * app.helper_urgent_list checks the role itself. */
+    const admits: Record<NumberKey, (role: Admission) => boolean> = {
+      bank: role => role.books === true && role.live && role.bank, monthClose: role => role.books === true,
+      reply: role => role.lead === true, repairs: role => role.lead === true, interim: () => true, urgent: () => true,
     };
-    const keys = viewer ? (Object.keys(wanted) as NumberKey[]).filter(key => wanted[key]) : [];
-    // One statement for all; when it fails, each on its own, so one broken number leaves the others.
+    const asked: Record<NumberKey, boolean> = {
+      bank: switches !== null && settled && access.bankAllowed, monthClose: switches !== null && settled && access.monthCloseAllowed,
+      reply: switches !== null && settled && access.replyAllowed && replying, interim: true, urgent: urgentOn, repairs: repairIds !== null,
+    };
+    const wanted = (key: NumberKey) => asked[key] && viewer !== null && admits[key](viewer);
+    const keys = (Object.keys(asked) as NumberKey[]).filter(wanted);
+    // One statement for all; when it fails, each on its own, so one broken number leaves the others. That is a new
+    // transaction, so the role is the one it reads, not the one of the failed statement.
     const all = keys.length > 1 ? await person.read((client, open) => ask(client, open, keys, "5s")).catch(() => null) : null;
     const one = async <K extends NumberKey>(key: K): Promise<NonNullable<Numbers[K]>> => {
       const limit = key === "interim" ? "5s" : "2s";
       const value = (all ?? await person.read(async (client, open) => {
+        if (!admits[key](open.viewer)) throw refused();
         await limited(client, open, limit);
         return ask(client, open, [key], limit);
       }, key === "interim" ? figuresBy : deadline))[key];
@@ -262,7 +271,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       return value;
     };
     const number = async <T extends { state: string }>(key: "bank" | "monthClose" | "reply", allowed: boolean, read: () => Promise<T>) =>
-      !switches || !allowed ? absent : !viewer ? { state: admitted.state as "off" | "unavailable" } : wanted[key] ? readTodayTurn(read, key === "monthClose" ? "month_close" : key) : off;
+      !switches || !allowed ? absent : !viewer ? { state: admitted.state as "off" | "unavailable" } : wanted(key) ? readTodayTurn(read, key === "monthClose" ? "month_close" : key) : off;
     const bank = await number("bank", access.bankAllowed, async () => { const { count, oldestMonth, since }: NonNullable<Numbers["bank"]> = await one("bank"); return { state: "ready" as const, count, oldestMonth, since }; });
     const monthClose = await number("monthClose", access.monthCloseAllowed, async () => monthCloseFrom(await one("monthClose")));
     const reply = await number("reply", access.replyAllowed, async () => { const { threads, oldest, onlyThread }: NonNullable<Numbers["reply"]> = await one("reply"); return { state: "ready" as const, threads, oldest, ...(onlyThread ? { onlyThread } : {}) }; });
@@ -320,9 +329,8 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     await person.close();
 
     // 3. The signings, and last 「稍後再說」 for the rows that are there: its lock on the session row ends with the commit.
-    const signing = await readTodaySignings(session, switches !== null && access.rentalAllowed, (work, sets = false) => sets
-      ? service.read(async (client, open) => { const rows = await work(client); open.limit = "2s"; return rows; })
-      : gateway("2s")(session.userId, work));
+    serviceBy = Date.now() + TODAY_READ_MS;
+    const signing = await readTodaySignings(session, switches !== null && access.rentalAllowed, work => gateway("2s")(session.userId, work));
     const inviteFailures = switches && access.rentalAllowed
       ? await readTodayTurn(async () => { if (signing.inviteFailures.status === "rejected") throw signing.inviteFailures.reason; return signing.inviteFailures.value; }, "invites") : off;
     const turns: TodayTurns = { ...lists, ...numbers, repairs: await repairs, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}) };
