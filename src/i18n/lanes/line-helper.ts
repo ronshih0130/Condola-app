@@ -6,7 +6,7 @@ export const helperGroupCopy = {
   // PLT-78 (Design 2026-12-22, PROPOSED: Ron has not approved these words yet). Joining: joined + aiNotice; set-up: with aiNotice again.
   joined: "我是租多啦小幫手。此群組完成設定後，在這裡說哪裡壞了，我會幫你整理成報修單。",
   // Said before anything is read (Ron 2026-12-22: told, not asked).
-  aiNotice: "我會讀取此群組的訊息，並把報修內容交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。",
+  aiNotice: "我會讀取此群組的訊息，並把報修訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。",
   // In a group that is already set up: hello + aiNotice + setUpVisible.
   hello: "我是租多啦小幫手。在這裡說哪裡壞了，我會幫你整理成報修單。",
   // Section 0: the reply to the one-time phrase.
@@ -67,7 +67,7 @@ export const helperExplainCopy = {
   say: ["在群組直接說就可以，例如「冷氣不冷，平日晚上在家」。"],
   steps: ["小幫手幫你整理成報修單", "你看過、按「確認」，才會送出", "之後在「報修」查看進度"],
   danger: ["聞到瓦斯味，請勿開關任何電器，先到戶外，再撥打 119。", "有人受傷，請立即撥打 119。如果是觸電，請先切斷電源，請勿直接碰觸傷者。"],
-  small: ["小幫手會讀取這個群組的訊息，並把報修內容交給外部 AI 服務（目前為 Anthropic）整理，資料可能傳到美國。供應商保存副本的時間依其政策而定。租多啦只保存處理事項需要的內容。報修內容和你方便的時段，群組裡的人都看得到。"],
+  small: ["小幫手會讀取這個群組的訊息，並把報修訊息和後續回覆交給外部 AI 服務（目前為 Anthropic）整理，資料可能傳到美國。供應商保存副本的時間依其政策而定。租多啦只保存處理事項需要的內容。報修內容和你方便的時段，群組裡的人都看得到。"],
   privacy: "隱私權政策",
 } as const;
 

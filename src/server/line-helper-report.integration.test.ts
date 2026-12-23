@@ -159,6 +159,15 @@ test("PLT-69 words never outlive a day in a silent group: each run ends what cou
   assert.match(custom, /REMINDER_CRON\)[\s\S]*\/api\/cron\/reminders/); assert.match(config, /"crons": \["0 1 \* \* \*", "0 19 \* \* \*"\]/);
 });
 
+test("PLT-69 an edit keeps the day of the words before it", async () => {
+  const send = harness(), first = say(words);
+  await send(first);
+  await db.query("UPDATE app.helper_drafts SET created_at=now()-interval '5 hours',expires_at=now()+interval '19 hours' WHERE closed_at IS NULL");
+  const { id } = first.message as { id: string };
+  assert.match(await send(event("messageEdited", { message: { id, type: "text", text: "冷氣很吵也不冷" } })), /要為你建立此筆報修嗎？/);
+  assert.equal(await count("app.helper_drafts", "closed_at IS NULL AND created_at<now()-interval '4 hours 59 minutes' AND expires_at=created_at+interval '24 hours'"), 1);
+});
+
 test("PLT-69 the joining message and an older notice do not count as told; the reply to the phrase does", async () => {
   await db.query("UPDATE app.helper_group_setups SET ai_told_version='older'");
   assert.match(await harness(async () => assert.fail("read before the group was told"))(say(words)), /外部 AI/);

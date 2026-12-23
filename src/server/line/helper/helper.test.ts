@@ -49,7 +49,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
   const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); }, ...deps });
   return { calls, logs, kept, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
 }
-const NOTICE = "我會讀取此群組的訊息，並把報修內容交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
+const NOTICE = "我會讀取此群組的訊息，並把報修訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
 const VISIBLE = "報修內容和你方便的時段，群組裡的人都看得到。";
 const texts = (messages: readonly { type: string }[]) => JSON.stringify(messages);
 

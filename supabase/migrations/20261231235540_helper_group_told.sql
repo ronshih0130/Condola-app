@@ -103,8 +103,10 @@ BEGIN
  ELSE v_keep:=jsonb_build_array(jsonb_build_object('h',p_message_hash,'p',1,'b',p_body,'t',p_at));
  END IF;
  IF prev.id IS NOT NULL THEN PERFORM app.helper_draft_close(prev.id,'replaced'); END IF;
- INSERT INTO app.helper_drafts(org_id,lease_id,setup_id,user_id,expires_at)
-  VALUES(r.org_id,r.lease_id,r.setup_id,r.user_id,least(now()+interval '24 hours',r.ends_at)) RETURNING id INTO v_id;
+ -- An edit keeps the earlier words, so it keeps their day as well.
+ INSERT INTO app.helper_drafts(org_id,lease_id,setup_id,user_id,created_at,expires_at)
+  VALUES(r.org_id,r.lease_id,r.setup_id,r.user_id,CASE WHEN p_edit THEN prev.created_at ELSE now() END,
+   CASE WHEN p_edit THEN prev.expires_at ELSE least(now()+interval '24 hours',r.ends_at) END) RETURNING id INTO v_id;
  INSERT INTO app.helper_draft_sources(draft_id,message_hash,seq,body,said_at)
   SELECT v_id,k->>'h',(k->>'p')::integer,k->>'b',(k->>'t')::timestamptz FROM jsonb_array_elements(v_keep) k;
  SELECT string_agg(x.body,E'\n' ORDER BY x.seq) INTO v_text FROM app.helper_draft_sources x WHERE x.draft_id=v_id;
