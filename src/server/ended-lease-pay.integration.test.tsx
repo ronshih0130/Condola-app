@@ -13,7 +13,7 @@ import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
 import { payeeStrings } from "../i18n/payee";
 import { stopLeaseEndBill } from "./b124-lease-end";
 import { buildStoredConsent } from "./consent";
-import { withClient } from "./db";
+import { tx, withClient } from "./db";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
 import { asApiRole } from "./esign/line-source-guard.test";
@@ -471,6 +471,59 @@ for (const look of ["3.0", "4.0"] as const) {
     as(roommate); assert.deepEqual(lines(await history(old)), ["written_off", "void", "written_off"], "the second tenant");
     for (const person of [occupant, guarantor]) { as(person); const page = await history(old); closed(page, "not signed"); assert.deepEqual(lines(page), []); assert.doesNotMatch(page, /停止向你收取|已作廢|NT\$(?:3,000|1,240|500)(?!\d)/); }
     await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  });
+}
+
+test("TEN-59-AC2 after a long lease: an early stopped bill keeps its line, and every month with a payment stays in reach", async () => {
+  await flags(true);
+  await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  const t = await tenant(), old = await lease(t, "ended", [300000]);
+  // The bill of March 2025, and a report in each of the 15 months after it.
+  const months = Array.from({ length: 15 }, (_, i) => new Date(Date.UTC(2025, 3 + i, 15)).toISOString().slice(0, 10));
+  for (const day of months) await sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by,rejected_reason)
+    SELECT org_id,property_id,id,$2,'TWD',5600,$3,'bank_transfer','12345','rejected','tenant_portal',$4,'Synthetic' FROM leases WHERE id=$1`, [old, t.contact, day, t.user]);
+  const bill = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1", [old])).rows[0].id;
+  assert.deepEqual(await stopLeaseEndBill(admin, { leaseId: old, month: "2025-03", kind: "written_off", reason: "Synthetic secret reason", requestId: randomUUID(), invoiceIds: [bill] }), { ok: true, status: "stopped", replayed: false });
+  as(t);
+  const page = await history(old);
+  assert.match(page, /data-testid="tenant-pay-stopped"[^>]*data-month="2025-03"[^>]*data-status="written_off"/);
+  for (const day of months) assert.match(page, new RegExp(`<details[^>]*data-month="${day.slice(0, 7)}"`), day);
+  assert.match(page, /目前沒有要繳的。/); assert.doesNotMatch(page, /已繳清|Synthetic secret reason/);
+});
+
+for (const running of [true, false]) for (const addressed of [true, false]) {
+  test(`TEN-59-AC2 / F20 who sees a stopped bill: ${running ? "moved out, lease still running" : "lease ended"}, ${addressed ? "addressed to the first tenant" : "no addressee"}`, async () => {
+    await flags(true);
+    await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+    const first = await tenant(), second = await tenant(), occupant = await tenant(), guarantor = await tenant(), archived = await tenant(), removed = await tenant(), later = await tenant(), stranger = await tenant();
+    // The bill of March, which gets stopped, and the one of April, which stays open.
+    const id = await lease(first, running ? "active" : "ended", [300000, 90000]);
+    if (running) await sql("UPDATE leases SET moved_out_on='2025-06-30' WHERE id=$1", [id]);
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor'),($1,$2,$6,'co_tenant'),($1,$2,$7,'co_tenant')", [ORG_ID, id, second.contact, occupant.contact, guarantor.contact, archived.contact, removed.contact]);
+    if (addressed) await sql("UPDATE invoices SET bill_to_contact_id=$2 WHERE lease_id=$1", [id, first.contact]);
+    const [march, april] = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1 ORDER BY period_start", [id])).rows.map(row => row.id as string);
+    assert.deepEqual(await stopLeaseEndBill(admin, { leaseId: id, month: "2025-03", kind: "written_off", reason: "Synthetic secret reason", requestId: randomUUID(), invoiceIds: [march] }), { ok: true, status: "stopped", replayed: false });
+    // One the company archived, one taken off the lease, and one who signs only now, after the bill was stopped (as MGT-204 does it: the row on the lease).
+    await sql("UPDATE contacts SET archived_at=now() WHERE id=$1", [archived.contact]);
+    await sql("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [id, removed.contact]);
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, id, later.contact]);
+    /** Whether the database lets this person read the open bill of April. */
+    const readsOpen = (person: Tenant) => { as(person); return tx(person.user, async c => (await c.query("SELECT 1 FROM public.invoices WHERE id=$1", [april])).rowCount === 1, { orgId: ORG_ID, environment: "live" }); };
+    const sees = async (person: Tenant) => {
+      as(person);
+      const page = running ? await pay() : await history(id);
+      assert.doesNotMatch(page, /Synthetic secret reason/);
+      const line = page.includes("tenant-pay-stopped");
+      if (!line) assert.doesNotMatch(page, /停止向你收取|NT\$3,000/);
+      return line;
+    };
+    assert.deepEqual({ first: await sees(first), second: await sees(second), occupant: await sees(occupant), guarantor: await sees(guarantor), later: await sees(later), archived: await sees(archived), removed: await sees(removed), stranger: await sees(stranger) },
+      // The second signer: only a bill without an addressee, which that person could already read while it was open.
+      { first: true, second: !addressed, occupant: false, guarantor: false, later: !addressed, archived: false, removed: false, stranger: false });
+    // Never more than an open bill from that time: whoever gets the line may read such a bill.
+    assert.deepEqual([await readsOpen(first), await readsOpen(second), await readsOpen(later)], [true, !addressed, !addressed]);
   });
 }
 

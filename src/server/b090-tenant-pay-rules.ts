@@ -54,12 +54,10 @@ export function billMonths(invoices: { status: string; total: number; balance: n
     ({ month, state: m.unpaidDue === null ? "paid" : m.unpaidDue < today ? "overdue" : "due" }));
 }
 
-/** TEN-59-AC2: one line per stopped bill, newest month first, as many months back as the payments go. Never the reason. */
+/** TEN-59-AC2: one line per stopped bill, newest month first, however old: where it is left out, the page would say that all was paid. Never the reason. */
 export function stoppedBills(invoices: { status: string; balance: number; dueOn: string; periodStart: string | null }[]): StoppedBill[] {
-  const lines = invoices.flatMap(i => (i.status === "void" || i.status === "written_off") && i.balance > 0
+  return invoices.flatMap(i => (i.status === "void" || i.status === "written_off") && i.balance > 0
     ? [{ month: (i.periodStart ?? i.dueOn).slice(0, 7), kind: i.status, amountMinor: i.balance } as StoppedBill] : []).sort((a, b) => b.month.localeCompare(a.month));
-  const months = [...new Set(lines.map(line => line.month))].slice(0, PAY_HISTORY_MONTHS);
-  return lines.filter(line => months.includes(line.month));
 }
 
 /** Nothing is owed or waiting and a bill was stopped: the page says that nothing is due, never that all of it was paid. */
@@ -70,6 +68,8 @@ export function onlyStopped(pay: TenantPayState, stopped: readonly StoppedBill[]
 
 /** 「之前的繳款」 shows this many most recent months; each line lists at most PAY_MONTH_REPORTS of its reports. */
 export const PAY_HISTORY_MONTHS = 12;
+/** An ended lease lists every month: its page is the only place left for them, and nothing is added any more. */
+export const PAY_ENDED_MONTHS = 240;
 export const PAY_MONTH_REPORTS = 20;
 
 /** How a payment was recorded: by the caller, by staff, matched to a bank line, or reported by a roommate. */

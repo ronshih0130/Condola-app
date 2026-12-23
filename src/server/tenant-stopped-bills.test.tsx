@@ -53,9 +53,9 @@ test("TEN-59-AC2 the lines: what is no longer asked for, by month, newest first"
   assert.deepEqual(stoppedBills(rows), [{ month: "2026-11", kind: "written_off", amountMinor: 300_000 }, { month: "2026-10", kind: "void", amountMinor: 124_000 }, { month: "2026-07", kind: "void", amountMinor: 90_000 }]);
   // A written-off bill doesn't make its month 「已繳清」, just as a voided one doesn't.
   assert.deepEqual(billMonths(rows, TODAY).map(m => m.month), ["2026-12", "2026-09"]);
-  // As many months back as the payments go.
+  // However old: none is left out.
   const many = Array.from({ length: 14 }, (_, i) => ({ ...bill(`20${25 + Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, "0")}`, "void", 100), balance: 100 }));
-  assert.equal(stoppedBills(many).length, 12); assert.equal(stoppedBills(many).at(-1)!.month, "2025-03");
+  assert.equal(stoppedBills(many).length, 14); assert.equal(stoppedBills(many).at(-1)!.month, "2025-01");
 });
 
 test("TEN-59-AC2 nothing is due any more: the page says so, with each stopped bill struck through under its month", async () => {
@@ -83,12 +83,14 @@ test("TEN-59-AC2 another bill is still open: it is asked for as before, and the 
   }
 });
 
-test("TEN-59-AC2 a bill with neither kind of stop changes nothing; older months stay left out", async () => {
+test("TEN-59-AC2 a bill with neither kind of stop changes nothing; one older than the listed payments still has its line", async () => {
   const paid = await view([bill("2026-10", "paid", 1_850_000, 1_850_000)], ["2026-10"]);
   assert.equal("stopped" in paid, false);
   for (const [look, markup] of Object.entries(looks(paid))) assert.match(text(markup), /10 月.*已繳/, look);
   const long = await view([bill("2026-10", "void", 100), bill("2025-01", "void", 100)], ["2026-10"], { older: true });
-  assert.deepEqual(long.stopped?.map(b => b.month), ["2026-10"]);
+  assert.deepEqual(long.stopped?.map(b => b.month), ["2026-10", "2025-01"]);
+  const old = await view([bill("2026-10", "paid", 1_850_000, 1_850_000), bill("2025-01", "written_off", 300_000)], ["2026-10"], { older: true });
+  for (const [look, markup] of Object.entries(looks(old))) { assert.match(markup, /<h1[^>]*>目前沒有要繳的。<\/h1>/, look); assert.match(line(markup, "written_off"), /NT\$3,000/, look); assert.doesNotMatch(text(markup), /已繳清/, look); }
 });
 
 test("TEN-59-AC2 the English lines name the company too", async () => {

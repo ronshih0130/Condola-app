@@ -10,7 +10,7 @@ import {
   TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_OWN_REPORT_SQL as personal, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid,
 } from "./tenant-payment-history";
 import { tenantHomeFacts, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
-import { billMonths, OWN_PENDING_LIMIT, PAY_HISTORY_MONTHS, PAY_MONTH_REPORTS, payMonthFacts, stoppedBills, type PayMonthReportRow, type PayMonthRow, type TenantPayFacts } from "./b090-tenant-pay-rules";
+import { billMonths, OWN_PENDING_LIMIT, PAY_ENDED_MONTHS, PAY_HISTORY_MONTHS, PAY_MONTH_REPORTS, payMonthFacts, stoppedBills, type PayMonthReportRow, type PayMonthRow, type TenantPayFacts } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
 /**
@@ -80,6 +80,7 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
       const listed = `WITH listed AS (SELECT t.payment_id AS id,t.kind,t.status,t.amount_minor,t.currency,t.paid_on,t.submitted_at,t.reason AS rejected_reason,to_char(t.month,'YYYY-MM') AS ym FROM app.tenant_lease_payments($1::uuid,$2::uuid) t)`;
       // A roommate's payment has no day: last in its month.
       const order = "o.paid_on DESC NULLS LAST,o.submitted_at DESC NULLS LAST,o.id DESC NULLS LAST,o.amount_minor DESC";
+      const most = ended ? PAY_ENDED_MONTHS : PAY_HISTORY_MONTHS;
       // One month more than shown is read only to know that older months exist.
       const months = await c.query<PayMonthRow>(
         `${listed},months AS (SELECT ym FROM listed GROUP BY ym ORDER BY ym DESC LIMIT $3)
@@ -90,8 +91,8 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
           (array_agg(o.status ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_status,
           (array_agg(o.amount_minor::text ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_amount
          FROM listed o JOIN months m ON m.ym=o.ym GROUP BY o.ym ORDER BY o.ym DESC`,
-        [s.orgId, leaseId, PAY_HISTORY_MONTHS + 1]);
-      const shown = months.rows.slice(0, PAY_HISTORY_MONTHS);
+        [s.orgId, leaseId, most + 1]);
+      const shown = months.rows.slice(0, most);
       // Waiting reports are never the ones left out: 修改／撤回 stands on them.
       const rows = shown.length ? await c.query<PayMonthReportRow>(
         `${listed} SELECT x.id::text,x.kind,x.status,x.amount_minor::text AS amount,x.currency,x.paid_on::text AS paid_on,x.rejected_reason,x.ym
@@ -113,10 +114,11 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
         [s.orgId, s.userId, leaseId]) : { rows: [] };
       return {
         state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
-        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
+        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > most,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
-          stopped: stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))),
+          // For the people who signed: somebody who only lives there sees their own payments and the total due, no bill.
+          ...(lease.signs && { stopped: stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))) }),
           redoReason: refused.rows[0]?.reason ?? null, ...(ended ? { canReReport: due.canReReport } : {}) },
       };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
