@@ -146,7 +146,8 @@ test("MGT-222-AC5: a unit registered under another property than the row names n
   const file = row(there, { propertyName: nobody });
   // Another row makes that property, before or after: then it exists.
   const makes = row(there, { propertyName: nobody, unitLabel: "9F", line: 8, ownerName: `新屋主${there.mark}` });
-  for (const rows of [[file, makes], [makes, file]]) await refused(there, rows, [[7, other.name]], "made by the same file");
+  const same = { ...file, ownerName: makes.ownerName };
+  for (const rows of [[same, makes], [makes, same]]) await refused(there, rows, [[7, other.name]], "made by the same file");
   const shown = await previewImport(admin, { fileName: "x.csv", rows: [file] });
   assert.deepEqual(shown.map(issue => [issue.severity, issue.key, issue.vars]), [["warn", other.notice, { a: `合成${there.mark}`, b: nobody }]]);
   const saved = await commitImportBatch(admin, { fileName: "x.csv", rows: [file] });
