@@ -162,11 +162,11 @@ test("MGT-222-AC5: a unit registered under another property than the row names n
   await h.db.query("UPDATE units SET import_address_key=(SELECT address_key FROM properties WHERE id=$2) WHERE id=$1", [kept.unit, twin.property]);
   const mine = await commitImportBatch(admin, { fileName: "x.csv", rows: [row(kept, { address: address(twin) })] });
   assert.deepEqual([named(mine.errors), await leases(kept), await leases(twin)], [[], 1, 0]);
-  // Two rows of one file name two saved properties; the first makes the unit.
+  // Two rows of one file, one owner, name two saved properties at one address; the first makes the unit.
   const [p, q] = [await place("by_room", false), await place("by_room", false)];
   await h.db.query("DELETE FROM rooms WHERE unit_id = ANY($1::uuid[])", [[p.unit, q.unit]]); await h.db.query("DELETE FROM units WHERE id = ANY($1::uuid[])", [[p.unit, q.unit]]);
   await h.db.query("UPDATE properties SET address_display=$2 WHERE id=$1", [q.property, address(p)]);
-  const both = await previewImport(admin, { fileName: "x.csv", rows: [roomRow(p), roomRow(q, { address: address(p), roomLabel: "B", line: 8 })] });
+  const both = await previewImport(admin, { fileName: "x.csv", rows: [roomRow(p), roomRow(q, { address: address(p), ownerName: `屋主${p.mark}`, roomLabel: "B", line: 8 })] });
   assert.deepEqual(both.map(issue => [issue.line, issue.key, issue.vars]), [[8, other.name, { a: `合成${p.mark}`, b: `合成${q.mark}` }]]);
   // The right name says nothing, and neither does the same row once it is in.
   assert.deepEqual((await previewImport(admin, { fileName: "x.csv", rows: [file] })).map(issue => issue.key), ["im_row_exists"]);
