@@ -673,15 +673,19 @@ test("PLT-78-AC4 two leases, two groups: each link opens the form of its own lea
   await harness()(say(words)); const id = await openDraft(USERS.tenant), first = await setupOf(lease);
   // The second group, linked later: the newest one of this person. The staging test allows one live group in all, so its index steps aside here.
   await db.query("DROP INDEX app.helper_group_setups_live");
-  const second = (await db.query(`INSERT INTO app.helper_group_setups SELECT (jsonb_populate_record(s,jsonb_build_object('id',gen_random_uuid(),'lease_id',$2::uuid,
-    'group_hash',repeat('b',length(s.group_hash)),'phrase_hash',repeat('c',length(s.phrase_hash)),'used_at',now()))).* FROM app.helper_group_setups s WHERE s.id=$1 RETURNING id::text`, [first, otherLease])).rows[0].id;
-  assert.equal((await sheet(USERS.tenant, first, null)).leaseId, lease); assert.equal((await sheet(USERS.tenant, second, null)).leaseId, otherLease);
-  assert.deepEqual(await sheet(USERS.tenant, second, id), { state: "lost", leaseId: otherLease }, "a card of the other group fills nothing in");
-  await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2 AND role='primary'", [lease, contact]);
-  assert.equal(await sheet(USERS.tenant, first, id), null, "moved out: no form, and not the other lease's");
-  await db.query("UPDATE app.helper_group_setups SET ended_at=now() WHERE id=$1", [second]);
-  assert.equal(await sheet(USERS.tenant, second, null), null, "an ended group");
-  await db.query("CREATE UNIQUE INDEX helper_group_setups_live ON app.helper_group_setups((true)) WHERE used_at IS NOT NULL AND ended_at IS NULL");
+  try {
+    const second = (await db.query(`INSERT INTO app.helper_group_setups SELECT (jsonb_populate_record(s,jsonb_build_object('id',gen_random_uuid(),'lease_id',$2::uuid,
+      'group_hash',repeat('b',length(s.group_hash)),'phrase_hash',repeat('c',length(s.phrase_hash)),'used_at',now()))).* FROM app.helper_group_setups s WHERE s.id=$1 RETURNING id::text`, [first, otherLease])).rows[0].id;
+    assert.equal((await sheet(USERS.tenant, first, null)).leaseId, lease); assert.equal((await sheet(USERS.tenant, second, null)).leaseId, otherLease);
+    assert.deepEqual(await sheet(USERS.tenant, second, id), { state: "lost", leaseId: otherLease }, "a card of the other group fills nothing in");
+    await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2 AND role='primary'", [lease, contact]);
+    assert.equal(await sheet(USERS.tenant, first, id), null, "moved out: no form, and not the other lease's");
+    await db.query("UPDATE app.helper_group_setups SET ended_at=now() WHERE id=$1", [second]);
+    assert.equal(await sheet(USERS.tenant, second, null), null, "an ended group");
+  } finally {
+    await db.query("UPDATE app.helper_group_setups SET ended_at=now() WHERE lease_id=$1 AND ended_at IS NULL", [otherLease]);
+    await db.query("CREATE UNIQUE INDEX helper_group_setups_live ON app.helper_group_setups((true)) WHERE used_at IS NOT NULL AND ended_at IS NULL");
+  }
 });
 
 test("PLT-78-AC4 sending the sheet: the changed words, for the group's lease, once; the card in the group is closed with it", async () => {

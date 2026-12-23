@@ -41,13 +41,14 @@ test("PLT-78-AC4 in a browser: two quick taps send once, an error keeps the word
   for (const [answer, shown] of [["throw", "FAILED"], [{ error: "errors.generic" }, "FAILED"], [{ error: "errors.helperDraftChanged" }, "CHANGED"], [{ error: "errors.required" }, "REQUIRED"]] as const) {
     await answers([answer]); await send.click(); await page.getByRole("alert").filter({ hasText: shown }).waitFor();
     assert.equal(await page.locator("textarea").inputValue(), "冷氣不冷，會滴水"); assert.equal(await page.getByText("a.png").count(), 1);
+    assert.equal(await page.locator("textarea").isDisabled(), answer === "throw", "without an answer the next try sends the same words and times"); assert.equal(await page.getByLabel("週末").isDisabled(), answer === "throw");
   }
-  assert.equal((await sent()).length, 4); assert.deepEqual(uploads, [], "no photo before there is a repair");
+  assert.equal((await sent()).length, 4); assert.deepEqual((await sent())[1], (await sent())[0], "locked fields are sent as well"); assert.deepEqual(uploads, [], "no photo before there is a repair");
 
   await page.evaluate(() => { const form = document.querySelector("form")!; form.requestSubmit(); form.requestSubmit(); form.requestSubmit(); });
   await page.getByText("報修已送出").waitFor();
   // Said while the photo is still on its way; nobody is sent back to the group before that ends.
-  assert.equal(await page.getByText("UPLOADING").count(), 1); assert.equal(await page.getByRole("link", { name: "回到群組" }).count(), 0);
+  assert.equal(await page.getByText("UPLOADING").count(), 1); assert.equal(await page.getByRole("link", { name: "回到群組" }).count(), 0); assert.equal(await page.getByRole("link", { name: "查看報修" }).count(), 0);
   release(); await page.getByRole("alert").waitFor();
   const all = await sent(); assert.equal(all.length, 5, "three taps, one more request");
   assert.deepEqual(all[4], ["group=G", "card=D", "requestId=R", "what=冷氣不冷，會滴水", "slots=weekday_evening"]);
