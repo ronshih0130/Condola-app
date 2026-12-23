@@ -11,6 +11,7 @@ import { moneyMonth } from "./payment-month-note";
 import { expenseReportMonth } from "./payment-report-month";
 import { statementRoster } from "./queries";
 import { calculateStatement } from "./statement-calculation";
+import { changeTaipowerPayer, recordTaipowerBill } from "./taipower-bill";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -36,7 +37,7 @@ async function home(owner?: string, from?: string) {
     VALUES($1,$2,$3,$4,'TWD',$5,'open',$5::date,($5::date+interval '1 month - 1 day')::date) RETURNING id::text AS v`, [ORG_ID, property, lease, randomUUID(), `${nov}-01`]);
   await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',1000000,1000000)", [ORG_ID, invoice]);
   if (owner && from) await owns(property, owner, from);
-  return { property, lease };
+  return { property, unit, lease };
 }
 const pay = (lease: string, amountMajor: number, paidOn: string) => recordPayment(admin, { leaseId: lease, amountMajor, paidOn, last5: "12345", reference: "", requestId: randomUUID() });
 const spend = (propertyId: string, amount: string, incurredOn: string) => createExpense(admin, { propertyId, category: "repair", amountText: amount, incurredOn, description: "Synthetic repair" });
@@ -76,9 +77,16 @@ test("imported 20 December, November still open: a payment, a typed expense and 
   assert.deepEqual(await row("expenses", spent.expenseId), { day: `${nov}-28`, month: dec });
   assert.equal(await tx(admin.userId, (c) => expenseReportMonth(c, { orgId: ORG_ID, propertyId: f.property, currency: "TWD", day: `${nov}-28` }, true), { orgId: ORG_ID, environment: "live" }), `${dec}-01`, "the rule the Taipower bill asks");
   assert.deepEqual([await sums(owner, nov), await sums(owner, dec), await sums(owner, jan)], [none, [4000, 300], none]);
+  // A real Taipower bill for November, entered after it: its last day is before the owner's first report too.
+  await db.query("UPDATE organizations SET feature_flags = feature_flags || '{\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  try {
+    await changeTaipowerPayer(admin, f.property, "company");
+    assert.deepEqual(await recordTaipowerBill(admin, { unitId: f.unit, amountMajor: 600, from: `${nov}-01`, to: `${nov}-28` }), { reportMonth: `${dec}-01` });
+  } finally { await db.query("UPDATE organizations SET feature_flags = feature_flags || '{\"brand_v3\":false}'::jsonb WHERE id=$1", [ORG_ID]); }
+  assert.deepEqual([await sums(owner, nov), await sums(owner, dec)], [none, [4000, 900]]);
   // In the owner's first month, but before the day they were added: December's own money.
   await pay(f.lease, 1000, `${dec}-05`);
-  assert.deepEqual(await sums(owner, dec), [5000, 300]);
+  assert.deepEqual(await sums(owner, dec), [5000, 900]);
 });
 
 test("the first month is closed or reported: the next one, and the note says both", async () => {
