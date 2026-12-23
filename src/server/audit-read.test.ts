@@ -246,7 +246,7 @@ test("the program's own code words show their sentence, and an unknown one shows
   const shown = (reason: string, locale: "zh-TW" | "en") => { const v = view(reason); assert.equal(v.reason, ""); return v.reasonKey && makeT(locale)(v.reasonKey); };
   assert.deepEqual(["operator_drain", "operator_settle"].map(reason => [shown(reason, "zh-TW"), shown(reason, "en")]), [
     ["已不需要，由租多啦客服關閉，未送出", "No longer needed. Closed by Condola support, not sent"],
-    ["無法確認是否送達，由租多啦客服關閉", "Delivery couldn't be confirmed. Closed by Condola support"]]);
+    ["無法確認是否送出，由租多啦客服關閉", "We can't confirm that it was sent. Closed by Condola support"]]);
   // A cancelled join is written on contacts, invitations, payout accounts, LINE links and visits, never on a message.
   for (const unknown of ["join_cancelled", "line_guard", "some_new_code", "constructor_x"]) assert.deepEqual([view(unknown).reason, view(unknown).reasonKey], ["", null]);
   for (const text of ["屋主同意", "Paid twice", "typo"]) assert.deepEqual([view(text).reason, view(text).reasonKey], [text, null]);

@@ -53,7 +53,8 @@ ALTER TABLE app.b120_handoff_events ADD CONSTRAINT b120_handoff_events_source_ta
 
 ALTER TABLE app.b120_handoff_deliveries
  ADD COLUMN close_at timestamptz,
- -- What the app said about our own switch when the message was made: 'on', 'off' or nothing. Nothing counts as off.
+ -- Were all switches on when the message was made? The app says it about its own ('on', 'off' or nothing), and app.line_now_row
+ -- adds the company's and the platform's. Nothing counts as off. Later answers about the save read this, never today's switches.
  ADD COLUMN line_switch text DEFAULT CASE current_setting('app.line_switch',true) WHEN 'on' THEN 'on' WHEN 'off' THEN 'off' END,
  -- Has everything that is known at the save been checked? Nothing is sent before.
  ADD COLUMN checked boolean NOT NULL DEFAULT false,
@@ -144,8 +145,11 @@ CREATE FUNCTION app.line_now_row() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  BEGIN
-  SELECT coalesce(app.line_now_close_at(e),NEW.close_at) INTO STRICT NEW.close_at FROM app.b120_handoff_recipients h
-   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id WHERE h.org_id=NEW.org_id AND h.id=NEW.recipient_id;
+  SELECT coalesce(e.close_at,NEW.close_at),CASE WHEN NEW.line_switch='on' AND h.persona<>'staff'
+    AND app.line_now_switch(h.org_id,h.persona,e.kind)<>'on' THEN 'off' ELSE NEW.line_switch END
+   INTO STRICT NEW.close_at,NEW.line_switch FROM (SELECT y.org_id,y.persona,y.event_id FROM app.b120_handoff_recipients y WHERE y.id=NEW.recipient_id OFFSET 0) h
+   CROSS JOIN LATERAL (SELECT y.org_id,y.kind,app.line_now_close_at(y) AS close_at FROM app.b120_handoff_events y WHERE y.id=h.event_id OFFSET 0) e
+   WHERE h.org_id=NEW.org_id AND e.org_id=h.org_id;
  EXCEPTION WHEN query_canceled OR OTHERS THEN
   NEW.close_at:=clock_timestamp()+interval '72 hours';
   RAISE LOG 'line_now_close_at_skip sqlstate=%',SQLSTATE;
@@ -229,27 +233,47 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
     AND r.response='change_requested' AND r.occurred_at>=a.occurred_at AND r.occurred_at<=p_until)))
 $$;
 
+-- Which tenant a payment result or a message about a visit is for. The one rule: making the message, the check before each
+-- request and the staff line all ask here.
+-- * A visit: whoever reported the repair, while they live there. app.b088_lives_there also decides whose answer the app
+--   accepts, so nobody is asked who can't answer. It counts who is allowed to live there too, and a lease that is past its
+--   end date while the tenant stays. Nobody else on the lease gets a copy.
+-- * A payment: the payer, if the lease names them as a tenant or as somebody who may live there. Also after they have moved
+--   out: whoever pays the last bill gets the result.
+CREATE FUNCTION app.line_now_receiver(p_org uuid,p_kind text,p_lease uuid,p_ticket uuid,p_contact uuid) RETURNS boolean
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT coalesce(CASE WHEN p_kind IN ('payment_confirmed','payment_rejected') THEN EXISTS(SELECT 1 FROM public.lease_parties lp
+   WHERE lp.org_id=p_org AND lp.lease_id=p_lease AND lp.contact_id=p_contact AND lp.role IN ('primary','co_tenant','occupant'))
+  WHEN p_kind IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') THEN (SELECT app.b088_lives_there(p_org,t.lease_id,p_contact)
+   FROM public.maintenance_tickets t JOIN public.leases l ON l.org_id=t.org_id AND l.id=t.lease_id AND l.unit_id=t.unit_id
+   WHERE t.org_id=p_org AND t.id=p_ticket AND t.reported_by_contact_id=p_contact) END,false)
+$$;
+-- May LINE be asked for this person, by their part in the lease? Yes for everybody. Were it only for those who signed, this is
+-- the one place to say so: then staff read the line instead.
+CREATE FUNCTION app.line_now_writes_to(e app.b120_handoff_events,p_contact uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT true $$;
+
 -- Facts only: is the matter gone, is what the message asks for done, or isn't it this person's any more? Switches, consent
 -- and LINE connections are no part of it. A visit that is only over isn't gone.
 CREATE FUNCTION app.line_now_gone(p_claim uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE h app.b120_handoff_recipients; e app.b120_handoff_events; c public.contacts; v uuid; st record; v_today date;
 BEGIN
- SELECT x.* INTO h FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients x ON x.org_id=d.org_id AND x.id=d.recipient_id
-  WHERE d.claim_id=p_claim;
- SELECT * INTO e FROM app.b120_handoff_events x WHERE x.org_id=h.org_id AND x.id=h.event_id;
+ SELECT x.* INTO h FROM app.b120_handoff_deliveries d CROSS JOIN LATERAL (SELECT y.* FROM app.b120_handoff_recipients y WHERE y.id=d.recipient_id OFFSET 0) x
+  WHERE d.claim_id=p_claim AND x.org_id=d.org_id;
+ SELECT x.* INTO e FROM (SELECT y.* FROM app.b120_handoff_events y WHERE y.id=h.event_id OFFSET 0) x WHERE x.org_id=h.org_id;
  IF h.id IS NULL OR app.line_now_kind(e.kind)='inform' THEN RETURN false; END IF;
  SELECT * INTO c FROM public.contacts x WHERE x.org_id=h.org_id AND x.id=h.contact_id AND x.archived_at IS NULL;
  IF NOT FOUND OR NOT (CASE h.persona WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE c.is_vendor END) THEN RETURN true; END IF;
- IF h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM (CASE h.persona WHEN 'vendor' THEN
+ -- A payment result stays the payer's matter while the lease names them, also when their join was cancelled and they have no account
+ -- any more: staff keep the line. A contact with another account is somebody else.
+ IF NOT (c.user_id IS NULL AND e.kind IN ('payment_confirmed','payment_rejected')) AND h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM (CASE h.persona WHEN 'vendor' THEN
    (SELECT a.user_id FROM app.b026_vendor_accounts a WHERE a.org_id=c.org_id AND a.contact_id=c.id) ELSE c.user_id END) THEN RETURN true; END IF;
  v_today:=(clock_timestamp() AT TIME ZONE (SELECT o.timezone FROM public.organizations o WHERE o.id=e.org_id))::date;
 
  IF e.kind IN ('payment_confirmed','payment_rejected') THEN
-  RETURN NOT EXISTS(SELECT 1 FROM public.payments p JOIN public.lease_parties lp ON lp.org_id=p.org_id AND lp.lease_id=p.lease_id
-    AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant')
-   WHERE p.org_id=e.org_id AND p.id=e.source_id AND p.payer_contact_id=c.id
-    AND p.status::text=CASE e.kind WHEN 'payment_confirmed' THEN 'confirmed' ELSE 'rejected' END);
+  RETURN NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.org_id=e.org_id AND p.id=e.source_id AND p.payer_contact_id=c.id
+    AND app.line_now_receiver(p.org_id,e.kind,p.lease_id,NULL,c.id) AND p.status::text=CASE e.kind WHEN 'payment_confirmed' THEN 'confirmed' ELSE 'rejected' END);
  ELSIF e.kind='dispatch_assigned' THEN
   RETURN NOT EXISTS(SELECT 1 FROM public.repair_vendor_jobs j JOIN public.maintenance_tickets t ON t.org_id=j.org_id AND t.id=j.ticket_id
    WHERE j.org_id=e.org_id AND j.id=e.source_id AND j.active AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp()
@@ -262,17 +286,7 @@ BEGIN
     JOIN public.maintenance_tickets t ON t.org_id=j.org_id AND t.id=j.ticket_id
    WHERE a.org_id=e.org_id AND a.id=v AND j.active AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp()
     AND j.vendor_contact_id=t.assigned_vendor_contact_id AND t.status NOT IN ('closed','cancelled')
-    AND CASE h.persona WHEN 'vendor' THEN j.vendor_contact_id=c.id ELSE t.reported_by_contact_id=c.id AND EXISTS(
-     -- The newest lease that covers the repair's own unit or room today. A lease of another room in the unit doesn't count.
-     SELECT 1 FROM public.leases l JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
-      CROSS JOIN LATERAL (SELECT n.id FROM public.leases n WHERE n.org_id=l.org_id AND n.unit_id=l.unit_id
-        AND (n.target_room_id IS NULL OR l.target_room_id IS NULL OR n.target_room_id=l.target_room_id)
-        AND n.status='active' AND n.terminated_on IS NULL AND n.start_date<=(clock_timestamp() AT TIME ZONE p.timezone)::date
-        AND (n.end_date IS NULL OR n.end_date>=(clock_timestamp() AT TIME ZONE p.timezone)::date)
-        AND (n.start_date,n.created_at)>=(l.start_date,l.created_at)
-       ORDER BY n.start_date DESC,n.created_at DESC,n.id DESC LIMIT 1) today
-      JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=today.id AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant')
-      WHERE l.org_id=t.org_id AND l.id=t.lease_id AND l.unit_id=t.unit_id) END) THEN RETURN true; END IF;
+    AND CASE h.persona WHEN 'vendor' THEN j.vendor_contact_id=c.id ELSE app.line_now_receiver(t.org_id,e.kind,NULL,t.id,c.id) END) THEN RETURN true; END IF;
   SELECT * INTO st FROM app.b088_time_state(e.org_id,e.ticket_id);
   RETURN st.state IS DISTINCT FROM CASE e.kind WHEN 'visit_proposed' THEN 'question' ELSE 'agreed' END
    OR NOT app.line_now_same(e.org_id,v,st.appointment_id);
@@ -309,9 +323,9 @@ CREATE FUNCTION app.line_now_told(p_claim uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE h app.b120_handoff_recipients; e app.b120_handoff_events; v app.b013_repair_appointments; v_same uuid[]; v_told boolean; v_open boolean;
 BEGIN
- SELECT x.* INTO h FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients x ON x.org_id=d.org_id AND x.id=d.recipient_id
-  WHERE d.claim_id=p_claim;
- SELECT * INTO e FROM app.b120_handoff_events x WHERE x.org_id=h.org_id AND x.id=h.event_id;
+ SELECT x.* INTO h FROM app.b120_handoff_deliveries d CROSS JOIN LATERAL (SELECT y.* FROM app.b120_handoff_recipients y WHERE y.id=d.recipient_id OFFSET 0) x
+  WHERE d.claim_id=p_claim AND x.org_id=d.org_id;
+ SELECT x.* INTO e FROM (SELECT y.* FROM app.b120_handoff_events y WHERE y.id=h.event_id OFFSET 0) x WHERE x.org_id=h.org_id;
  SELECT * INTO v FROM app.b013_repair_appointments a WHERE a.org_id=e.org_id AND a.id=app.b120_visit_of(e);
  IF v.id IS NULL THEN RETURN NULL; END IF;
  SELECT array_agg(a.id) INTO v_same FROM app.b013_repair_appointments a WHERE a.org_id=v.org_id AND a.ticket_id=v.ticket_id
@@ -320,10 +334,12 @@ BEGIN
    ELSE NOT app.line_now_changed(v.org_id,v.id,a.occurred_at) END;
  -- Only rows whose own check is finished: of two that arrive together, the first one checked goes out.
  SELECT bool_or(d.status='sent'),bool_or(d.status='pending' AND d.checked AND d.close_at>clock_timestamp()) INTO v_told,v_open
-  FROM app.b120_handoff_events x JOIN app.b120_handoff_recipients y ON y.org_id=x.org_id AND y.event_id=x.id
-  JOIN app.b120_handoff_deliveries d ON d.org_id=y.org_id AND d.recipient_id=y.id
-  WHERE x.org_id=e.org_id AND x.ticket_id=e.ticket_id AND y.persona=h.persona AND y.contact_id=h.contact_id AND d.claim_id<>p_claim
-   AND app.line_now_kind(x.kind)='now' AND (x.kind='visit_proposed')=(e.kind='visit_proposed') AND app.b120_visit_of(x)=ANY(v_same);
+  FROM (SELECT z.id,z.org_id,app.b120_visit_of(z) AS visit FROM app.b120_handoff_events z WHERE z.org_id=e.org_id AND z.ticket_id=e.ticket_id
+   AND app.line_now_kind(z.kind)='now' AND (z.kind='visit_proposed')=(e.kind='visit_proposed') OFFSET 0) x
+  CROSS JOIN LATERAL (SELECT z.* FROM app.b120_handoff_recipients z WHERE z.event_id=x.id OFFSET 0) y
+  CROSS JOIN LATERAL (SELECT z.* FROM app.b120_handoff_deliveries z WHERE z.org_id=y.org_id AND z.recipient_id=y.id OFFSET 0) d
+  WHERE y.org_id=x.org_id AND y.persona=h.persona AND y.contact_id=h.contact_id AND d.claim_id<>p_claim
+   AND x.visit=ANY(v_same);
  IF e.kind<>'visit_proposed' THEN
   v_told:=coalesce(v_told,false)
    OR EXISTS(SELECT 1 FROM app.b095_time_agreements g WHERE g.org_id=e.org_id AND g.appointment_id=ANY(v_same) AND g.actor_kind='vendor')
@@ -339,9 +355,10 @@ END $$;
 -- Is this one of the messages of this file? Those that only inform keep their older way, except for their closing time.
 CREATE FUNCTION app.line_now_claim(p_claim uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
-  JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
-  WHERE d.claim_id=p_claim AND app.line_now_kind(e.kind)<>'inform')
+ SELECT EXISTS(SELECT 1 FROM (SELECT e.kind FROM app.b120_handoff_deliveries d
+   CROSS JOIN LATERAL (SELECT x.org_id,x.event_id FROM app.b120_handoff_recipients x WHERE x.id=d.recipient_id OFFSET 0) h
+   CROSS JOIN LATERAL (SELECT x.org_id,x.kind FROM app.b120_handoff_events x WHERE x.id=h.event_id OFFSET 0) e
+  WHERE d.claim_id=p_claim AND h.org_id=d.org_id AND e.org_id=h.org_id OFFSET 0) w WHERE app.line_now_kind(w.kind)<>'inform')
 $$;
 
 -- The end an open message would get now. The first that fits counts. certain: it is written before close_at too.
@@ -349,12 +366,13 @@ $$;
 CREATE FUNCTION app.line_now_end(p_claim uuid,OUT status text,OUT reason text,OUT certain boolean,OUT asked boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE d app.b120_handoff_deliveries; h app.b120_handoff_recipients; e app.b120_handoff_events; x app.b033_push_reservations;
- lk record; v_kind text; v_switch text; v_listed boolean; v_paid boolean; v_new boolean;
+ lk record; v_kind text; v_switch text; v_listed boolean; v_paid boolean; v_new boolean; v_line boolean;
 BEGIN
+ -- Found by its number alone, as in app.line_now_waiting; the company is compared outside.
  SELECT * INTO STRICT d FROM app.b120_handoff_deliveries y WHERE y.claim_id=p_claim;
- SELECT * INTO STRICT h FROM app.b120_handoff_recipients y WHERE y.org_id=d.org_id AND y.id=d.recipient_id;
- SELECT * INTO STRICT e FROM app.b120_handoff_events y WHERE y.org_id=h.org_id AND y.id=h.event_id;
- SELECT * INTO x FROM app.b033_push_reservations y WHERE y.org_id=d.org_id AND y.claim_id=p_claim;
+ SELECT z.* INTO STRICT h FROM (SELECT y.* FROM app.b120_handoff_recipients y WHERE y.id=d.recipient_id OFFSET 0) z WHERE z.org_id=d.org_id;
+ SELECT z.* INTO STRICT e FROM (SELECT y.* FROM app.b120_handoff_events y WHERE y.id=h.event_id OFFSET 0) z WHERE z.org_id=h.org_id;
+ SELECT z.* INTO x FROM (SELECT y.* FROM app.b033_push_reservations y WHERE y.claim_id=p_claim OFFSET 0) z WHERE z.org_id=d.org_id;
  v_kind:=app.line_now_kind(e.kind);
  -- A payment result of a company that sends LINE messages always ends with the message or with the staff line, unless the
  -- person said no. 'line_off': the messages were off when it was saved. Only then may the older Email of the result go out.
@@ -369,33 +387,38 @@ BEGIN
  IF app.line_now_gone(p_claim) THEN reason:='not_needed'; RETURN; END IF;
  IF h.persona<>'staff' THEN
   -- 3. The person said no. LINE's own setting is read on a live connection only: disconnecting sets it to no as well. The
-  -- company's switch closes silently only what staff never read a line about; a payment result only if it was off at the save.
+  -- company's switch closes silently only what staff never read a line about, and never a payment result that was saved while it was on.
   IF NOT app.b120_category_allowed(d.org_id,h.persona,h.contact_id,h.preference_key) THEN reason:='turned_off'; RETURN; END IF;
   v_switch:=app.line_now_switch(d.org_id,h.persona,e.kind);
-  IF v_paid AND v_new AND NOT d.before_release AND (v_switch<>'on' OR d.line_switch IS DISTINCT FROM 'on') THEN reason:='line_off'; RETURN; END IF;
+  IF v_paid AND v_new AND NOT d.before_release AND d.line_switch IS DISTINCT FROM 'on' THEN reason:='line_off'; RETURN; END IF;
   SELECT * INTO lk FROM app.line_now_link(d.org_id,h.contact_id,h.persona,e.admitted_at);
   IF lk.said_no THEN reason:='turned_off'; RETURN; END IF;
-  IF v_switch='company' AND NOT asked AND d.held_reason IS NULL AND (v_new OR NOT v_paid) THEN reason:='turned_off'; RETURN; END IF;
+  IF v_switch='company' AND NOT asked AND d.held_reason IS NULL AND NOT v_paid THEN reason:='turned_off'; RETURN; END IF;
  END IF;
  -- 4. From before this release, or its Email was already filed.
  IF d.before_release OR d.status='email' THEN reason:='too_old'; RETURN; END IF;
  -- 5. What was known when the message was made. Asked once; a failure is repeated by the next run.
- v_listed:=app.line_now_listed(h.contact_id);
+ v_listed:=app.line_now_listed(h.contact_id) AND app.line_now_writes_to(e,h.contact_id);
  IF v_new THEN
-  IF v_switch<>'on' OR d.line_switch IS DISTINCT FROM 'on' THEN reason:='turned_off'; RETURN; END IF;
-  IF NOT v_listed AND NOT v_paid THEN reason:='not_allowed'; RETURN; END IF;
-  IF lk.link_id IS NULL AND NOT v_paid THEN reason:='not_connected'; RETURN; END IF;
+  IF d.line_switch IS DISTINCT FROM 'on' THEN reason:='turned_off'; RETURN; END IF;
+  -- Somebody who uses the app but doesn't get LINE messages: staff read a line about a payment result, about the vendor's question
+  -- and about a time the vendor picked. For a time from a phone call they have just spoken with the tenant. About somebody who
+  -- hasn't joined the app, the repair page has its own sentence.
+  v_line:=v_paid OR (e.kind IN ('visit_proposed','visit_agreed_in_slots') AND h.principal_id IS NOT NULL);
+  IF NOT v_listed AND NOT v_line THEN reason:='not_allowed'; RETURN; END IF;
+  IF lk.link_id IS NULL AND NOT v_line THEN reason:='not_connected'; RETURN; END IF;
   reason:=app.line_now_told(p_claim);
   IF reason IS NOT NULL THEN RETURN; END IF;
  END IF;
  -- 6. It only informs.
  IF v_kind='inform' THEN reason:='too_old'; certain:=false; RETURN; END IF;
  -- 7 and 8. Staff read a line. It is certain now if the company turned the messages off, if this person can't be reached
- -- any more, or if LINE isn't asked about this kind. While our own switch is off nothing is known about reaching anybody.
+ -- any more (also because it isn't their account now), or if LINE isn't asked about this kind. While our own switch is off nothing is known about reaching anybody.
  status:='withheld';
  reason:=CASE WHEN asked THEN 'line_unknown' ELSE 'line_not_sent' END;
  certain:=v_kind='ask' OR (v_new AND NOT v_listed) OR v_switch='company' OR coalesce(x.status='expired',false)
-  OR (v_switch='on' AND v_listed AND lk.reachable IS NOT TRUE);
+  OR (v_switch='on' AND v_listed AND lk.reachable IS NOT TRUE)
+  OR (v_paid AND h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM (SELECT c.user_id FROM public.contacts c WHERE c.org_id=h.org_id AND c.id=h.contact_id));
 END $$;
 
 -- Writes an end down. A place at LINE that was never used is given back. One that LINE may have used stays counted. The
@@ -434,8 +457,8 @@ DECLARE v record; v_ticket uuid;
 BEGIN
  BEGIN
   IF NOT app.line_now_claim(NEW.claim_id) THEN RETURN NULL; END IF;
-  SELECT e.ticket_id INTO v_ticket FROM app.b120_handoff_recipients h JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
-   WHERE h.org_id=NEW.org_id AND h.id=NEW.recipient_id;
+  SELECT e.ticket_id INTO v_ticket FROM (SELECT y.org_id,y.event_id FROM app.b120_handoff_recipients y WHERE y.id=NEW.recipient_id OFFSET 0) h
+   CROSS JOIN LATERAL (SELECT y.org_id,y.ticket_id FROM app.b120_handoff_events y WHERE y.id=h.event_id OFFSET 0) e WHERE h.org_id=NEW.org_id AND e.org_id=h.org_id;
   IF v_ticket IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended(v_ticket::text,34)); END IF;
   PERFORM 1 FROM app.b120_handoff_deliveries d WHERE d.claim_id=NEW.claim_id AND d.status='pending' AND NOT d.checked FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
@@ -449,23 +472,48 @@ END $$;
 CREATE CONSTRAINT TRIGGER line_now_saved AFTER INSERT ON app.b120_handoff_deliveries
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.line_now_saved();
 
+-- The open messages with what they are about. Each one finds its person and its event by their numbers, one after the other
+-- (OFFSET 0 keeps the steps apart). So the work grows with the number of open messages, whatever the statistics of the tables say.
+-- The company is compared outside: beside the number it would let the planner read every event of the company for each message.
+CREATE VIEW app.line_now_waiting AS
+ SELECT d.claim_id,d.org_id,d.close_at,d.checked,d.before_release,d.first_request_at,d.next_try_at,d.limited_at,d.looked_at,
+  h.contact_id,h.persona,e.kind,e.source_table,e.source_id,e.ticket_id,e.admitted_at
+ FROM app.b120_handoff_deliveries d
+ CROSS JOIN LATERAL (SELECT x.org_id,x.contact_id,x.persona,x.event_id FROM app.b120_handoff_recipients x
+  WHERE x.id=d.recipient_id OFFSET 0) h
+ CROSS JOIN LATERAL (SELECT x.org_id,x.kind,x.source_table,x.source_id,x.ticket_id,x.admitted_at FROM app.b120_handoff_events x
+  WHERE x.id=h.event_id OFFSET 0) e
+ WHERE d.status='pending' AND h.org_id=d.org_id AND e.org_id=h.org_id;
+REVOKE ALL ON app.line_now_waiting FROM PUBLIC,anon,authenticated,service_role;
+
 -- A save that changes a visit, a job or a payment closes the older open messages about it, also while a request is on its
 -- way. If it can't, the next run does: what was recorded after the message still says so.
 CREATE FUNCTION app.line_now_overtaken() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='1s' AS $$
-DECLARE r record; v_row jsonb:=to_jsonb(NEW); v_ticket uuid; v_org uuid:=(to_jsonb(NEW)->>'org_id')::uuid;
+DECLARE v_row jsonb:=to_jsonb(NEW); v_org uuid:=(to_jsonb(NEW)->>'org_id')::uuid; v_about uuid; v_claims uuid[]; v_claim uuid;
 BEGIN
- v_ticket:=CASE TG_TABLE_NAME WHEN 'maintenance_tickets' THEN (v_row->>'id')::uuid ELSE (v_row->>'ticket_id')::uuid END;
- FOR r IN SELECT d.claim_id FROM app.b120_handoff_events e JOIN app.b120_handoff_recipients h ON h.org_id=e.org_id AND h.event_id=e.id
-   JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id
-  WHERE e.org_id=v_org AND d.status='pending' AND app.line_now_kind(e.kind)='now'
-   AND CASE TG_TABLE_NAME WHEN 'payments' THEN e.source_table='payments' AND e.source_id=(v_row->>'id')::uuid ELSE e.ticket_id=v_ticket END
-  ORDER BY d.claim_id LOOP
+ -- This runs inside a person's save. It starts from what was saved, so it reads a few rows, however many messages wait.
+ IF TG_TABLE_NAME='payments' THEN
+  v_about:=(v_row->>'id')::uuid;
+  SELECT array_agg(d.claim_id ORDER BY d.claim_id) INTO v_claims
+   FROM (SELECT x.id,x.org_id,x.kind FROM app.b120_handoff_events x WHERE x.org_id=v_org AND x.source_table='payments' AND x.source_id=v_about OFFSET 0) e
+   CROSS JOIN LATERAL (SELECT x.id,x.org_id FROM app.b120_handoff_recipients x WHERE x.event_id=e.id OFFSET 0) h
+   CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_deliveries x WHERE x.org_id=h.org_id AND x.recipient_id=h.id OFFSET 0) d
+   WHERE h.org_id=e.org_id AND d.status='pending' AND app.line_now_kind(e.kind)='now';
+ ELSE
+  v_about:=CASE TG_TABLE_NAME WHEN 'maintenance_tickets' THEN (v_row->>'id')::uuid ELSE (v_row->>'ticket_id')::uuid END;
+  SELECT array_agg(d.claim_id ORDER BY d.claim_id) INTO v_claims
+   FROM (SELECT x.id,x.org_id,x.kind FROM app.b120_handoff_events x WHERE x.org_id=v_org AND x.ticket_id=v_about OFFSET 0) e
+   CROSS JOIN LATERAL (SELECT x.id,x.org_id FROM app.b120_handoff_recipients x WHERE x.event_id=e.id OFFSET 0) h
+   CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_deliveries x WHERE x.org_id=h.org_id AND x.recipient_id=h.id OFFSET 0) d
+   WHERE h.org_id=e.org_id AND d.status='pending' AND app.line_now_kind(e.kind)='now';
+ END IF;
+ FOREACH v_claim IN ARRAY coalesce(v_claims,'{}') LOOP
   BEGIN
-   PERFORM pg_advisory_xact_lock(hashtextextended(r.claim_id::text,33));
-   PERFORM 1 FROM app.b120_handoff_deliveries d WHERE d.claim_id=r.claim_id AND d.status='pending' FOR UPDATE;
-   IF FOUND AND NOT EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.claim_id=r.claim_id AND x.status='settled')
-    AND app.line_now_gone(r.claim_id) THEN PERFORM app.line_now_write(r.claim_id,'suppressed','not_needed'); END IF;
+   PERFORM pg_advisory_xact_lock(hashtextextended(v_claim::text,33));
+   PERFORM 1 FROM app.b120_handoff_deliveries d WHERE d.claim_id=v_claim AND d.status='pending' FOR UPDATE;
+   IF FOUND AND NOT EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.claim_id=v_claim AND x.status='settled')
+    AND app.line_now_gone(v_claim) THEN PERFORM app.line_now_write(v_claim,'suppressed','not_needed'); END IF;
   EXCEPTION WHEN query_canceled OR OTHERS THEN RAISE LOG 'line_now_overtaken_skip sqlstate=%',SQLSTATE;
   END;
  END LOOP;
@@ -505,7 +553,7 @@ CREATE TRIGGER line_now_unlinked AFTER UPDATE ON public.line_account_links FOR E
  EXECUTE FUNCTION app.line_now_unlinked();
 
 -- A cancelled join ends its open messages by itself (app.plt77_drop_notices) and gives back a place that was never used.
--- One that LINE may have used ends here with the message and stays counted. A late yes still counts.
+-- One that LINE may have used ends here with the message and stays counted. A late yes still counts. Payment results: below.
 CREATE FUNCTION app.line_now_left() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -520,14 +568,41 @@ END $$;
 CREATE TRIGGER line_now_left AFTER UPDATE OF status ON app.b120_handoff_deliveries FOR EACH ROW
  WHEN (NEW.reason='join_cancelled' AND OLD.status='pending') EXECUTE FUNCTION app.line_now_left();
 
+-- The account goes off the contact when a join is cancelled. A payment result that still waits gets its end here, before the
+-- person's settings and connection are taken away: LINE isn't asked any more, and staff read the line. Every other end is
+-- written by app.plt77_drop_notices, right after this.
+CREATE FUNCTION app.line_now_account_off() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r record; v record;
+BEGIN
+ FOR r IN SELECT w.claim_id FROM app.line_now_waiting w WHERE w.org_id=NEW.org_id AND w.contact_id=NEW.id AND w.kind IN ('payment_confirmed','payment_rejected')
+  ORDER BY w.claim_id LOOP
+  BEGIN
+   -- Whoever holds the message now sees the account off afterwards (app.line_now_start) or gets the end from the next run.
+   CONTINUE WHEN NOT pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33));
+   PERFORM 1 FROM app.b120_handoff_deliveries d WHERE d.claim_id=r.claim_id AND d.status='pending' FOR UPDATE SKIP LOCKED;
+   CONTINUE WHEN NOT FOUND;
+   SELECT * INTO v FROM app.line_now_end(r.claim_id);
+   IF v.certain AND v.status IN ('sent','withheld') THEN
+    -- A request that is on its way may arrive. A late yes from LINE still counts.
+    PERFORM app.line_now_write(r.claim_id,v.status,CASE WHEN EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.claim_id=r.claim_id AND x.status='dispatching')
+     THEN 'line_unknown' ELSE v.reason END);
+   END IF;
+  EXCEPTION WHEN query_canceled OR OTHERS THEN RAISE LOG 'line_now_account_off_skip sqlstate=%',SQLSTATE;
+  END;
+ END LOOP;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER line_now_account_off AFTER UPDATE OF user_id ON public.contacts FOR EACH ROW
+ WHEN (OLD.user_id IS NOT NULL AND NEW.user_id IS DISTINCT FROM OLD.user_id) EXECUTE FUNCTION app.line_now_account_off();
+
 -- 5. The run: close, then send ----------------------------------------------------------------------------------------------
 
 -- One cheap question before anything else: is there an open message, one that is over by time, or an old text to delete?
 CREATE FUNCTION app.line_now_due() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.status='pending' AND d.close_at<=clock_timestamp())
-  OR EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
-   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id WHERE d.status='pending' AND app.line_now_kind(e.kind)<>'inform')
+  OR EXISTS(SELECT 1 FROM (SELECT x.kind FROM app.line_now_waiting x OFFSET 0) w WHERE app.line_now_kind(w.kind)<>'inform')
   OR EXISTS(SELECT 1 FROM app.line_now_texts t WHERE t.stored_at<=clock_timestamp()-interval '24 hours')
 $$;
 
@@ -540,12 +615,7 @@ DECLARE r record; v record; v_n integer:=0;
 BEGIN
  IF p_hold IS NOT NULL AND p_hold NOT IN ('switch','settings') THEN RAISE EXCEPTION 'line now hold' USING ERRCODE='22023'; END IF;
  DELETE FROM app.line_now_texts WHERE stored_at<=clock_timestamp()-interval '24 hours';
- -- The waiting rows come first, by plain columns only (OFFSET 0 keeps the two steps apart). Then each one's kind is asked
- -- once, whatever the statistics of the tables say.
- FOR r IN SELECT w.* FROM (SELECT d.claim_id,d.org_id,d.close_at,d.looked_at,h.contact_id,h.persona,e.kind,d.close_at<=clock_timestamp() AS over
-    FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
-    JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
-   WHERE d.status='pending' AND (p_org IS NULL OR d.org_id=p_org) OFFSET 0) w
+ FOR r IN SELECT w.* FROM (SELECT x.*,x.close_at<=clock_timestamp() AS over FROM app.line_now_waiting x WHERE p_org IS NULL OR x.org_id=p_org OFFSET 0) w
   WHERE w.over OR app.line_now_kind(w.kind)<>'inform'
   ORDER BY w.over DESC,CASE WHEN w.over THEN w.close_at END,w.looked_at NULLS FIRST,w.claim_id
   LIMIT greatest(1,least(coalesce(p_limit,200),500)) LOOP
@@ -601,30 +671,34 @@ CREATE TRIGGER line_now_company_switch AFTER UPDATE OF feature_flags ON public.o
 CREATE FUNCTION app.line_now_next(p_limit integer DEFAULT 200)
 RETURNS TABLE(claim_id uuid,org_id uuid,contact_id uuid,channel_id uuid,needs_place boolean)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT d.claim_id,d.org_id,h.contact_id,o.channel_id,x.claim_id IS NULL OR x.status='released'
- FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
- JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
- LEFT JOIN app.b033_push_reservations x ON x.org_id=d.org_id AND x.claim_id=d.claim_id
- LEFT JOIN LATERAL app.line_now_link(d.org_id,h.contact_id,h.persona,e.admitted_at) o ON true
- WHERE d.status='pending' AND d.checked AND NOT d.before_release AND d.close_at>clock_timestamp()
-  AND app.line_now_kind(e.kind)='now' AND (d.next_try_at IS NULL OR d.next_try_at<=clock_timestamp())
-  AND coalesce(x.attempt_count,0)<6 AND NOT coalesce(x.status='dispatching' AND x.started_at>clock_timestamp()-interval '15 seconds',false)
- ORDER BY d.limited_at NULLS FIRST,d.close_at,d.claim_id LIMIT greatest(1,least(coalesce(p_limit,200),500))
+ SELECT w.claim_id,w.org_id,w.contact_id,o.channel_id,w.needs_place
+ FROM (SELECT y.*,x.claim_id IS NULL OR x.status='released' AS needs_place FROM app.line_now_waiting y
+   LEFT JOIN LATERAL (SELECT z.* FROM app.b033_push_reservations z WHERE z.claim_id=y.claim_id OFFSET 0) x ON x.org_id=y.org_id
+  WHERE y.checked AND NOT y.before_release AND y.close_at>clock_timestamp() AND (y.next_try_at IS NULL OR y.next_try_at<=clock_timestamp())
+   AND coalesce(x.attempt_count,0)<6 AND NOT coalesce(x.status='dispatching' AND x.started_at>clock_timestamp()-interval '15 seconds',false)
+   AND app.line_now_kind(y.kind)='now'
+  ORDER BY y.limited_at NULLS FIRST,y.close_at,y.claim_id LIMIT greatest(1,least(coalesce(p_limit,200),500))) w
+ LEFT JOIN LATERAL app.line_now_link(w.org_id,w.contact_id,w.persona,w.admitted_at) o ON true
+ ORDER BY w.limited_at NULLS FIRST,w.close_at,w.claim_id
 $$;
 
 -- The messages of one thing that was just saved, before their first request. The company comes from the message itself.
 CREATE FUNCTION app.line_now_of(p_source text,p_id uuid) RETURNS TABLE(claim_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT d.claim_id FROM app.b120_handoff_events e JOIN app.b120_handoff_recipients h ON h.org_id=e.org_id AND h.event_id=e.id
- JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id
- WHERE d.status='pending' AND d.checked AND d.first_request_at IS NULL AND d.next_try_at IS NULL AND d.close_at>clock_timestamp()
-  AND app.line_now_kind(e.kind)='now' AND CASE p_source
-   WHEN 'payment' THEN e.source_table='payments' AND e.source_id=p_id
-   WHEN 'vendor_job' THEN e.source_table='repair_vendor_jobs' AND e.source_id=p_id
-   WHEN 'visit' THEN e.source_id IN (SELECT p_id UNION ALL SELECT r.id FROM app.b088_time_responses r WHERE r.appointment_id=p_id
-     UNION ALL SELECT g.id FROM app.b095_time_agreements g WHERE g.appointment_id=p_id
-     UNION ALL SELECT g.id FROM app.b118_slot_agreements g WHERE g.appointment_id=p_id)
-    AND e.source_table IN ('b013_repair_appointments','b088_time_responses','b095_time_agreements','b118_slot_agreements') ELSE false END
+ -- It starts from what was saved, as app.line_now_overtaken does.
+ SELECT d.claim_id
+ FROM (SELECT p.org_id,'payments'::text AS source_table,p.id AS source_id FROM public.payments p WHERE p_source='payment' AND p.id=p_id
+  UNION ALL SELECT j.org_id,'repair_vendor_jobs',j.id FROM public.repair_vendor_jobs j WHERE p_source='vendor_job' AND j.id=p_id
+  UNION ALL SELECT a.org_id,'b013_repair_appointments',a.id FROM app.b013_repair_appointments a WHERE p_source='visit' AND a.id=p_id
+  UNION ALL SELECT r.org_id,'b088_time_responses',r.id FROM app.b088_time_responses r WHERE p_source='visit' AND r.appointment_id=p_id
+  UNION ALL SELECT g.org_id,'b095_time_agreements',g.id FROM app.b095_time_agreements g WHERE p_source='visit' AND g.appointment_id=p_id
+  UNION ALL SELECT g.org_id,'b118_slot_agreements',g.id FROM app.b118_slot_agreements g WHERE p_source='visit' AND g.appointment_id=p_id) s
+ CROSS JOIN LATERAL (SELECT x.id,x.org_id,x.kind,x.admitted_at FROM app.b120_handoff_events x
+  WHERE x.org_id=s.org_id AND x.source_table=s.source_table AND x.source_id=s.source_id OFFSET 0) e
+ CROSS JOIN LATERAL (SELECT x.id,x.org_id FROM app.b120_handoff_recipients x WHERE x.event_id=e.id OFFSET 0) h
+ CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_deliveries x WHERE x.org_id=h.org_id AND x.recipient_id=h.id OFFSET 0) d
+ WHERE h.org_id=e.org_id AND d.status='pending' AND d.checked AND d.first_request_at IS NULL AND d.next_try_at IS NULL AND d.close_at>clock_timestamp()
+  AND app.line_now_kind(e.kind)='now'
  ORDER BY e.admitted_at,d.claim_id LIMIT 25
 $$;
 
@@ -685,6 +759,9 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_ti
 DECLARE d app.b120_handoff_deliveries; h app.b120_handoff_recipients; e app.b120_handoff_events; lk record; rv record; v_state text; v_hold text; v_total integer;
 BEGIN
  IF p_token IS NULL THEN RAISE EXCEPTION 'line now token' USING ERRCODE='22023'; END IF;
+ -- A join that is being cancelled holds the person. Wait for it first, then look: nothing goes to that account afterwards.
+ PERFORM 1 FROM public.contacts c WHERE c.id=(SELECT x.contact_id FROM app.b120_handoff_deliveries y JOIN app.b120_handoff_recipients x ON x.org_id=y.org_id AND x.id=y.recipient_id
+  WHERE y.claim_id=p_claim) FOR KEY SHARE;
  v_state:=app.line_now_look(p_claim,p_env_v2);
  IF v_state NOT IN ('first','again') THEN RETURN v_state; END IF;
  SELECT * INTO d FROM app.b120_handoff_deliveries y WHERE y.claim_id=p_claim;
@@ -833,12 +910,12 @@ BEGIN
   IF p_source='visit_agreed_by_phone' THEN p_source:='b095_time_agreements'; END IF;
   t:=s.ticket_id;l:=s.lease_id;contact:=s.reported_by_contact_id;persona:='tenant';actor:=s.actor_id;
  ELSIF p_source='b119_vendor_acceptance_events' THEN$q$),$q$(k='visit_proposed' OR EXISTS$q$,
-  $q$(k IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') OR EXISTS$q$),$q$WHEN k IN ('payment_confirmed','payment_rejected','vendor_time_confirmed',$q$,
+  $q$(app.line_now_receiver(p_org,k,l,t,c.id) OR k='handover_published' AND EXISTS$q$),$q$WHEN k IN ('payment_confirmed','payment_rejected','vendor_time_confirmed',$q$,
   $q$WHEN k IN ('payment_confirmed','payment_rejected','visit_agreed','visit_agreed_in_slots','vendor_time_confirmed',$q$),$q$-- The existing tenant visit question remains the in-app surface.
  IF k<>'visit_proposed' THEN$q$,
   $q$-- For the tenant the repair page already shows the question and the agreed time.
  IF k NOT IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') THEN$q$);
- IF md5(amended)<>'39badcfae705e6f35052e5479f5c9905' THEN RAISE EXCEPTION 'send at once: b120_emit patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'a7c9ca2999fce00b2d1435b19a6fe00a' THEN RAISE EXCEPTION 'send at once: b120_emit patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_source_hook()'::regprocedure;
@@ -875,7 +952,8 @@ BEGIN
  amended:=replace(replace(replace(replace(replace(replace(replace(body,$q$ AND p.rejected_row_invoice_id IS NOT NULL)$q$,
   $q$)$q$),$q$app.b088_time_responses tr$q$,
   $q$app.b120_agreed_time(p_org,e.source_id) tr$q$),$q$(e.kind<>'visit_proposed' AND NOT EXISTS$q$,
-  $q$(e.kind NOT IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') AND NOT EXISTS$q$),$q$ELSIF e.kind='visit_proposed' THEN$q$,
+  $q$(e.kind NOT IN ('visit_proposed','visit_agreed','visit_agreed_in_slots')
+   AND NOT app.line_now_receiver(p_org,e.kind,e.lease_id,e.ticket_id,c.id) AND NOT EXISTS$q$),$q$ELSIF e.kind='visit_proposed' THEN$q$,
   $q$ELSIF e.kind IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') THEN$q$),$q$AND a.id=e.source_id AND st.state='question' AND st.appointment_id=a.id$q$,
   $q$AND a.id=app.b120_visit_of(e) AND st.appointment_id=a.id
      AND st.state=CASE e.kind WHEN 'visit_proposed' THEN 'question' ELSE 'agreed' END$q$),$q$ IF p_outbound AND app.b120_repair_fresh(e) IS NOT TRUE THEN RETURN false; END IF;
@@ -892,7 +970,7 @@ $q$,
  END IF;
  IF e.kind='payment_confirmed' THEN
 $q$);
- IF md5(amended)<>'7613c46ce74528c440d42bca532e7eda' THEN RAISE EXCEPTION 'send at once: b120_recipient_current patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'8a5990937105ac6111264d997d79c8ac' THEN RAISE EXCEPTION 'send at once: b120_recipient_current patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_deliverable(uuid,uuid,boolean)'::regprocedure;
@@ -1366,8 +1444,9 @@ UPDATE app.b028_delivery_attempts a SET status='failed',failure_code='too_old',u
 REVOKE ALL ON FUNCTION app.line_now_kind(text), app.b120_agreed_time(uuid,uuid), app.b120_visit_of(app.b120_handoff_events),
  app.line_now_close_at(app.b120_handoff_events), app.line_now_month(uuid,uuid), app.line_now_row(), app.line_now_switch(uuid,text,text), app.line_now_listed(uuid),
  app.line_now_link(uuid,uuid,text,timestamptz), app.line_now_same(uuid,uuid,uuid), app.line_now_changed(uuid,uuid,timestamptz),
+ app.line_now_receiver(uuid,text,uuid,uuid,uuid), app.line_now_writes_to(app.b120_handoff_events,uuid),
  app.line_now_gone(uuid), app.line_now_told(uuid), app.line_now_claim(uuid), app.line_now_end(uuid), app.line_now_write(uuid,text,text),
- app.line_now_saved(), app.line_now_overtaken(), app.line_now_unlinked(), app.line_now_left(), app.line_now_due(), app.line_now_close(integer,text,uuid),
+ app.line_now_saved(), app.line_now_overtaken(), app.line_now_unlinked(), app.line_now_left(), app.line_now_account_off(), app.line_now_due(), app.line_now_close(integer,text,uuid),
  app.line_now_company_switch(), app.line_now_next(integer), app.line_now_of(text,uuid), app.line_now_hold(uuid[],text),
  app.line_now_look(uuid,boolean), app.line_now_prepare(uuid,boolean), app.line_now_start(uuid,uuid,integer,boolean,uuid,text),
  app.line_now_unreadable(uuid), app.line_now_answer(uuid,uuid,text), app.line_now_open(uuid,uuid), app.b120_repair_fresh(app.b120_handoff_events), app.b120_time_agreed(),

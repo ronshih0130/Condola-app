@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { Client } from "pg";
 import { decideBankMatch, importBankFile } from "./bank-matching";
 import { svc } from "./db";
 import { recordPayment, rejectPayment, reversePayment } from "./domain";
@@ -16,9 +17,9 @@ import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delive
 import { rejectedReportHistory } from "./b169-history";
 import { recordSamePayment } from "./same-payment";
 import { decideEstimate, submitEstimate } from "./repair-approval";
-import { admin, age, allowPeople, answerAgain, askLine, at, bill, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
-  LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
-  payment, people, person, place, propose, rejected, reopenAndAnswer, repair, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
+import { admin, age, allowPeople, answerAgain, askLine, at, bill, cancelTheJoin, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
+  LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, newUser, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
+  payment, people, person, place, propose, rejected, reopenAndAnswer, repair, reporting, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
 
@@ -435,9 +436,10 @@ test("G4 no longer the person", async () => {
   for (const leave of [
     (t: Awaited<ReturnType<typeof coTenant>>) => t.leave(),
     (t: Awaited<ReturnType<typeof coTenant>>) => db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [t.contact]),
+    // The contact now belongs to somebody else. Without any account it is a cancelled join (G5).
     async (t: Awaited<ReturnType<typeof coTenant>>) => {
       await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE contact_id=$1", [t.contact]);
-      await db.query("UPDATE contacts SET user_id=NULL WHERE id=$1", [t.contact]);
+      await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [t.contact, await newUser()]);
     },
   ]) {
     const t = await coTenant(), id = await noPlace(() => paid(t));
@@ -483,28 +485,88 @@ test("G4 two rooms in one unit: one message about the repair's room, and none on
   }
 });
 
-test("G5 notice cancelled", async () => {
-  for (const unclear of [false, true]) {
-    const t = await coTenant();
-    line.answer = () => 500;
-    const id = unclear ? await paid(t) : await noPlace(() => paid(t)), { claim_id } = await row({ source: id });
-    assert.equal(await note.payment(id), payLine(unclear ? UNSURE : NOT_SENT, t.name));
+// G5: the join is cancelled after the save. A payment result keeps its line for staff, and LINE isn't asked any more.
+type Payer = Awaited<ReturnType<typeof coTenant>>;
+const G5_WAITING: [string, (t: Payer) => Promise<string>, string, string | undefined][] = [
+  ["held back", t => noPlace(() => paid(t)), "payment_confirmed:withheld/line_not_sent", NOT_SENT],
+  ["not accepted by staff, held back", t => noPlace(() => rejected(t)), "payment_rejected:withheld/line_not_sent", NOT_SENT],
+  ["not looked at yet", t => failing("app.line_now_end(uuid)", () => paidThenCutOff(t)), "payment_confirmed:withheld/line_not_sent", NOT_SENT],
+  ["ended with the line", t => { line.answer = () => 400; return paid(t); }, "payment_confirmed:withheld/line_refused", NOT_SENT],
+  ["unclear", t => { line.answer = () => 500; return paid(t); }, "payment_confirmed:withheld/line_unknown", UNSURE],
+  ["accepted", t => paid(t), "payment_confirmed:sent", undefined],
+  ["the tenant said no", async t => { const id = await noPlace(() => paid(t)); await linkIs("notification_opt_in=false", t.contact); return id; }, "payment_confirmed:suppressed/join_cancelled", undefined],
+];
+for (const [name, save, end, lead] of G5_WAITING) test(`G5 join cancelled after the payment result: ${name}`, async () => {
+  const t = await coTenant();
+  try {
+    const id = await save(t), { claim_id } = await row({ source: id });
+    if (name === "unclear") assert.equal((await place(claim_id)).status, "unknown");
     line.pushes = [];
     line.answer = () => 200;
-    await db.query("BEGIN");
-    await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
-    const join = (await db.query("SELECT coalesce(app.plt77_current_join($1,$2),app.plt77_record_join($1,$2,$3,'unknown','legacy',NULL,NULL)) id", [ORG_ID, t.contact, t.user])).rows[0].id;
-    const cancelled = (await db.query(`INSERT INTO app.plt77_join_cancellations(org_id,contact_id,join_id,user_id,cancelled_by,reason,request_id,left_kinds)
-      VALUES($1,$2,$3,$4,$5,'Synthetic',$6,app.plt77_left_data($1,$2,$4,'infinity')) RETURNING id`, [ORG_ID, t.contact, join, t.user, USERS.admin, randomUUID()])).rows[0].id;
-    await db.query("SELECT app.plt77_drop_notices($1,$2,$3,$4)", [ORG_ID, t.contact, t.user, cancelled]);
-    await db.query("COMMIT");
-    await one(id, "suppressed/join_cancelled");
-    assert.equal(await note.payment(id), undefined);
-    if (unclear) assert.equal((await place(claim_id)).status, "expired", "LINE may have used this place, so it stays counted");
+    await cancelTheJoin(t.contact);
+    for (const load of ["at once", "after a run"]) {
+      if (load === "after a run") await run();
+      assert.deepEqual(await rows({ source: id }), [end], load);
+      assert.equal(await note.payment(id), lead && payLine(lead, t.name), load);
+    }
+    if (name === "unclear") assert.equal((await place(claim_id)).status, "expired", "LINE may have used this place, so it stays counted");
     await nextRun({ source: id });
-    assert.deepEqual(line.pushes, []);
+    await daily();
+    assert.deepEqual(line.pushes, [], "nothing goes to that account any more, not as a repeat either");
+    assert.deepEqual(await rows({ source: id }), [end]);
+    // Off the lease as well: staff did that step themselves.
     await t.leave();
-  }
+    assert.equal(await note.payment(id), undefined);
+  } finally { await t.leave(); }
+});
+for (const status of [200, 400]) test(`G5 join cancelled while LINE is being asked: ${status === 200 ? "a late yes counts" : "without a yes the line stays"}`, async () => {
+  const t = await coTenant(), way = onItsWay(status), id = await payment(t);
+  try {
+    assert.equal((await confirm(id)).status, "confirmed");
+    await way.asked;
+    await cancelTheJoin(t.contact);
+    await one(id, "withheld/line_unknown");
+    assert.equal(await note.payment(id), payLine(UNSURE, t.name));
+    way.release();
+    await settled();
+    await one(id, status === 200 ? "sent" : "withheld/line_unknown");
+    assert.equal(await note.payment(id), status === 200 ? undefined : payLine(UNSURE, t.name));
+    assert.equal(line.pushes.length, 1);
+  } finally { way.release(); await t.leave(); }
+});
+test("G5 the join is being cancelled when the request is about to leave: it doesn't leave", async () => {
+  const t = await coTenant(), id = await noPlace(() => paid(t)), admins = new Client({ connectionString: process.env.DATABASE_URL });
+  await admins.connect();
+  try {
+    await age({ source: id }, "16 minutes");
+    const me = (await admins.query("SELECT pg_backend_pid() pid")).rows[0].pid as number;
+    await admins.query("BEGIN");
+    await admins.query("SELECT 1 FROM contacts WHERE id=$1 FOR UPDATE", [t.contact]);
+    const sending = run();
+    for (let i = 0; !(await db.query("SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [me])).rowCount; i++) {
+      assert.ok(i < 100, "the request waits for the cancelling");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await admins.query("UPDATE contacts SET user_id=NULL WHERE id=$1", [t.contact]);
+    await admins.query("COMMIT");
+    await sending;
+    assert.deepEqual(line.pushes, []);
+    await one(id, "withheld/line_not_sent");
+    assert.equal(await note.payment(id), payLine(NOT_SENT, t.name));
+  } finally { await admins.end(); await t.leave(); }
+});
+test("G5 join cancelled while the question about a visit waits: it ends, and the line goes", async () => {
+  const t = await coTenant();
+  try {
+    const r = await reporting(t, () => repair());
+    await noPlace(async () => { await propose(r, LATE1); await settled(); });
+    assert.equal(await note.question(r), askLine(NOT_SENT, t.name));
+    await cancelTheJoin(t.contact);
+    assert.deepEqual(await visits(r), ["visit_proposed:suppressed/join_cancelled"]);
+    assert.equal(await note.question(r), undefined);
+    await run();
+    assert.deepEqual(line.pushes, []);
+  } finally { await t.leave(); }
 });
 
 test("G6 payment corrected", async () => {

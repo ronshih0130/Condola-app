@@ -10,6 +10,7 @@ import { confirmPayment, rejectPayment } from "./domain";
 import { recordedPaymentsOn, recordedValue } from "./one-transfer";
 import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
 import { ORG_ID, USERS } from "./ids";
+import { cancelJoin } from "./join-cancel";
 import { runLineNow } from "./line/line-now";
 import { runLinePushes } from "./line/push-runner";
 import { createCapturedLineTransport } from "./line/transport";
@@ -348,12 +349,32 @@ export async function nothingOwed() {
 export const paidThenCutOff = (over: Parameters<typeof payment>[0] = {}) => cutOff(() => paid(over));
 
 /** A second tenant on the same lease, with their own account and LINE connection. */
-export async function coTenant() {
+export async function coTenant(role: "co_tenant" | "occupant" | "guarantor" = "co_tenant") {
   const user = await newUser(), name = `租客 ${randomUUID().slice(0, 6)}`;
   const contact = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,user_id,locale) VALUES($1,true,$2,$3,'zh-TW') RETURNING id::text", [ORG_ID, name, user])).rows[0].id as string;
-  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, lease.id, contact]);
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, lease.id, contact, role]);
   await link(contact, user, "tenant");
   return { contact, user, name, leave: () => db.query("DELETE FROM lease_parties WHERE org_id=$1 AND lease_id=$2 AND contact_id=$3", [ORG_ID, lease.id, contact]) };
+}
+
+/** An administrator cancels this person's join, as on the page. */
+export async function cancelTheJoin(contact: string) {
+  const version = (await db.query("SELECT app.plt77_join_version($1,$2) v", [ORG_ID, contact])).rows[0].v as string;
+  await cancelJoin(admin, { contactId: contact, version, reason: "Synthetic", idempotencyKey: randomUUID() });
+}
+
+/** For the time of `work` this person is the one who reports the repairs. */
+export async function reporting<T>(who: { contact: string; user: string }, work: () => Promise<T>): Promise<T> {
+  const before = { contact: lease.contact, user: lease.user };
+  Object.assign(lease, { contact: who.contact, user: who.user });
+  try { return await work(); } finally { Object.assign(lease, before); }
+}
+
+/** Changes the lease for the time of `work`. */
+export async function leaseIs<T>(change: string, work: () => Promise<T>): Promise<T> {
+  const old = (await db.query("SELECT start_date::text,end_date::text,status::text FROM leases WHERE id=$1", [lease.id])).rows[0];
+  await db.query(`UPDATE leases SET ${change} WHERE id=$1`, [lease.id]);
+  try { return await work(); } finally { await db.query("UPDATE leases SET start_date=$2,end_date=$3,status=$4::lease_status WHERE id=$1", [lease.id, old.start_date, old.end_date, old.status]); }
 }
 
 export type Repair = { ticket: string; job: string; token: string; vendor: string; vendorName: string };

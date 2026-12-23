@@ -1716,7 +1716,7 @@
  "i_audit_system": "系統",
  "i_audit_member": "成員",
  "i_audit_r_operator_drain": "已不需要，由租多啦客服關閉，未送出",
- "i_audit_r_operator_settle": "無法確認是否送達，由租多啦客服關閉",
+ "i_audit_r_operator_settle": "無法確認是否送出，由租多啦客服關閉",
  "i_audit_deleted": "已刪除",
  "i_audit_all": "全部",
  "i_audit_act_insert": "新增",

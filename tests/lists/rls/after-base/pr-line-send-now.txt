@@ -1,4 +1,6 @@
 tsx --test --test-concurrency=1
 src/server/line-now-close-once.integration.test.ts
 src/server/line-now-ends.integration.test.ts
+src/server/line-now-receiver.integration.test.ts
+src/server/line-now-result-page.integration.test.tsx
 src/server/line-send-now.integration.test.ts

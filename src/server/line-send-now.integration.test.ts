@@ -525,12 +525,13 @@ for (const email of [false, true]) test(`D4 not connected${email ? ", with an Em
   let id = "";
   try {
     if (email) await withEmail(lease.contact, async () => { id = await paid(); }); else id = await paid();
-    // Staff read their line for a payment result. For a visit the case page shows the open question anyway.
+    // Staff read their line for a payment result, and for the question about a visit.
     await one(id, "withheld/line_not_sent");
     assert.equal(await note.payment(id), await PAY_NOT_SENT());
     await propose(r, LATE1);
     await settled();
-    assert.deepEqual(await rows({ ticket: r.ticket }, "tenant"), ["visit_proposed:suppressed/not_connected"]);
+    assert.deepEqual(await rows({ ticket: r.ticket }, "tenant"), ["visit_proposed:withheld/line_not_sent"]);
+    assert.equal(await note.question(r), askLine(NOT_SENT, await nameOf()));
     // Connected a moment later: the message from before never goes there.
     await link(lease.contact, lease.user, "tenant", 0);
     await run();
@@ -611,7 +612,8 @@ test("D10 not on the list", async () => {
     assert.equal(await note.payment(id), await PAY_NOT_SENT());
     await propose(r, LATE1);
     await settled();
-    assert.deepEqual(await rows({ ticket: r.ticket }, "tenant"), ["visit_proposed:suppressed/not_allowed"]);
+    assert.deepEqual(await rows({ ticket: r.ticket }, "tenant"), ["visit_proposed:withheld/line_not_sent"]);
+    assert.equal(await note.question(r), askLine(NOT_SENT, await nameOf()));
   } finally { await allowPeople(); }
   await nextRun({ source: id });
   assert.deepEqual(line.pushes, []);
