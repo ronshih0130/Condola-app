@@ -1239,6 +1239,10 @@ const added = {
     addOnly: false,
     reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
   },
+  "supabase/migrations/20261231235460_feature_end_dates.sql": {
+    addOnly: false,
+    reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
+  },
   "supabase/migrations/20261231235440_mgt200_payment_report_month.sql": {
     addOnly: false,
     reason: "MGT-200 (CoS 2026-12-22): adds the nullable column payments.report_month with a check and a partial index (no row is changed: empty means the month of the real date), and two functions for staff and service_role: app.property_owners_on (invoker) and app.payment_report_month (definer, checks the caller's role). Patches app.statement_document in place after checking that the replaced line stands there exactly once; signature, owner and grants stay.",
