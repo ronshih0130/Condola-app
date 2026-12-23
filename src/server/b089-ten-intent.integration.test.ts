@@ -8,7 +8,6 @@ import { cloneTestDatabase } from './test-database-clone';
 import { disposableDbUrl } from './test-disposable-db';
 import { COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST } from './b3-rental-turns';
 import { readTenantIntent, answerRenewal, changeAnswer, withdrawNotice, correctTenantIntent } from './b089-tenant-intent';
-import { maskedName } from '../lib/masked-name';
 import type { Session } from './types';
 import { recordMoveOutNotice } from './move-out-notice';
 // TEN-57 AC1-8. No provider or outbound calls. Requires disposable, fully migrated DB.
@@ -173,7 +172,8 @@ test('TEN-57 AC2/6 S2 ready presentation: primary answers and both tenants read 
  assert.equal(primary.recordedOn,expected);assert.equal(co.recordedOn,expected);
  // PLT-60-AC14f-3 and AC14f-5: the other tenant's whole answer holds neither the full name nor the contact id.
  assert.ok(typeof primary.answererName==='string' && typeof primary.answerer==='string');
- assert.equal(co.answererName,maskedName(primary.answererName));assert.notEqual(co.answererName,primary.answererName);
+ const letters=[...primary.answererName];
+ assert.equal(co.answererName,letters.length>2?`${letters[0]}○${letters.at(-1)}`:`${letters[0]}○`);assert.notEqual(co.answererName,primary.answererName);
  assert.ok(!JSON.stringify(co).includes(primary.answererName) && !JSON.stringify(co).includes(primary.answerer));
 });
 test('TEN-57 AC1/6 S2 ready presentation: ROC lease keeps its persisted calendar',async()=>{
