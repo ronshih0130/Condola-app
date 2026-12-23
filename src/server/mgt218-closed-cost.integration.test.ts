@@ -90,8 +90,12 @@ test("MGT-218-AC4: the vendor reports the cost and then 回報完工; staff can 
 test("MGT-218-AC4: the same when staff closed the repair", async () => {
   const f = await reported();
   await query("UPDATE maintenance_tickets SET status='closed',closed_at=now() WHERE id=$1", [f.ticket]);
+  const before = await state(f.ticket);
+  assert.equal(before.status, "closed");
   await confirmVendorCost(staff, f.ticket, f.job);
   await bookedOnce(f);
+  const after = await state(f.ticket);
+  assert.deepEqual([after.status, after.closed_at, after.confirmed], ["closed", before.closed_at, 1], "the repair stays closed");
 });
 
 test("MGT-218-AC4: two people at once, and once more later, book it once", async () => {
