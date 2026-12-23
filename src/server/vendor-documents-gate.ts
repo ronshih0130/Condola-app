@@ -13,7 +13,7 @@ import {
   type VendorDocumentContext,
 } from "./vendor-receipt";
 import { decideDocumentKind, type VendorDocumentKind } from "./vendor-receipt-rules";
-import { vendorRepairWordsOn } from "./vendor-repair-words";
+import { vendorRepairWords, vendorRepairWordsOn } from "./vendor-repair-words";
 
 async function admitted(client: Client, token: string) {
   const grant = await vendorDocumentGrantOn(client, token);
@@ -64,7 +64,16 @@ async function contextOn(client: Client, access: Access) {
   if (!Number.isSafeInteger(total)) throw new FlowError("errors.amount");
   // Multi-row work-order pricing has no authoritative per-row names/amounts on the
   // ticket; the token surface then fails closed (issuance needs a staff-built document).
-  const words = prior || !access.jobId ? "" : (await vendorRepairWordsOn(client, access.orgId, [access.jobId])).get(access.jobId) ?? "";
+  const shared = async () => access.jobId ? (await vendorRepairWordsOn(client, access.orgId, [access.jobId])).get(access.jobId) ?? "" : "";
+  const words = prior ? "" : await shared();
+  // An older document can name its only row by the repair's own title. A new document takes that row over under the
+  // shared text, else the category; every other row stays as written, and so does the older document (VEN-01).
+  const [only] = prior?.items.length === 1 ? prior.items : [];
+  const ownTitle = only && await maybe<{ category: string | null }>(client,
+    `SELECT coalesce(repair_category,category::text) AS category FROM maintenance_tickets WHERE id=$1 AND org_id=$2
+        AND btrim(regexp_replace(title,'[\\s\u3000]+',' ','g'))=btrim(regexp_replace($3,'[\\s\u3000]+',' ','g'))`,
+    [access.ticket.id, access.orgId, only.name]);
+  if (ownTitle) only.name = await shared() || vendorRepairWords(null, ownTitle.category);
   let items: (JobTypeLineItem | TradeLineItem)[] = [], itemsUnavailable = false;
   try {
     items = prior?.items.length && prior.items.every(isTradeLine) ? tradeLineItems(prior.items) : deriveTicketDocumentItems((prior?.items as JobTypeLineItem[] | undefined) ?? [{

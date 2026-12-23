@@ -5,7 +5,7 @@ import { vendorLinkEnabledOn, vendorLinkGlobalEnabledOn } from "./vendor-repair"
 import { vendorRepairWordsOn } from "./vendor-repair-words";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { withClient } from "./db";
-import { mapDbError } from "./errors";
+import { logServerError, mapDbError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 import type { Session } from "./types";
@@ -163,19 +163,23 @@ async function centerOpenCall<T>(userId: string | null, query: (client: Client) 
 }
 /**
  * VEN-29-AC5: how a reopened repair is named to its vendor: the shared text, else the category. The list has no job id, so the
- * gateway's own open is asked for it inside a savepoint that is always rolled back: nothing is marked as read.
+ * gateway's own open is asked for it, message by message, inside a savepoint that is always rolled back: nothing is marked as read.
  */
 async function reopenedWords(c: Client, orgId: string, rows: GatewayRowV3[], vendorHash: string | null): Promise<Map<string, string>> {
   const reopened = rows.filter(r => r.kind === "vendor_case_reopened" && r.recipient_id);
   if (!vendorHash || !reopened.length) return new Map();
   const jobs = new Map(reopened.flatMap(r => r.dest_ref ? [[r.recipient_id!, r.dest_ref] as const] : []));
   const unknown = reopened.flatMap(r => jobs.has(r.recipient_id!) ? [] : [r.recipient_id!]);
-  if (unknown.length) {
-    await c.query("SAVEPOINT ven29_reopened_jobs");
-    const found = (await c.query<{ recipient_id: string; job: string }>(`SELECT o.recipient_id::text, o.dest_ref::text AS job
-      FROM unnest($3::uuid[]) AS asked(id), LATERAL app.b064_center_vendor_account($1,$2,asked.id,NULL) o`, [vendorHash, orgId, unknown])).rows;
-    await c.query("ROLLBACK TO SAVEPOINT ven29_reopened_jobs");
-    for (const row of found) jobs.set(row.recipient_id, row.job);
+  for (const id of unknown) {
+    await c.query("SAVEPOINT ven29_reopened_job");
+    try {
+      const job = (await c.query<{ dest_ref: string | null }>("SELECT dest_ref::text FROM app.b064_center_vendor_account($1,$2,$3,NULL)", [vendorHash, orgId, id])).rows[0]?.dest_ref;
+      if (job) jobs.set(id, job);
+    } catch (error) {
+      // Only this message is left out; the rest of the list stays. A lost connection fails the ROLLBACK below.
+      logServerError("ven29_reopened_job", error);
+    }
+    await c.query("ROLLBACK TO SAVEPOINT ven29_reopened_job");
   }
   const words = await vendorRepairWordsOn(c, orgId, [...new Set(jobs.values())]);
   return new Map([...jobs].flatMap(([recipient, job]) => words.has(job) ? [[recipient, words.get(job)!] as const] : []));

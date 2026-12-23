@@ -13,7 +13,7 @@ import { decideVendorCase } from "./b105-vendor-case";
 import { buildStoredConsent } from "./consent";
 import { vendorDocsV3Brand } from "./gs32-vendor-docs";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
-import { centerVendorAccountOpen, centerVendorAccountPage } from "./notification-center";
+import { centerVendorAccountOpen, centerVendorAccountPage, centerVendorItems } from "./notification-center";
 import { PHOTO_BUCKET, ticketPhotoPath } from "./repair-rules";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -227,6 +227,9 @@ test("the vendor's account: a company without vendor_link is left out of the lis
     assert.equal(await vendorJobLinked(credential, ORG_ID, mine.jobId), false, label);
     assert.deepEqual(await centerVendorAccountPage(credential, ORG_ID), { items: [], continuation: null }, label);
     assert.equal(await centerVendorAccountOpen(credential, ORG_ID, bell.recipient_id), null, label);
+    // The link's own list of messages: kinds and times, never a word of the repair.
+    const link = await centerVendorItems(mine.token);
+    assert.deepEqual(link.items.map(row => [row.kind, Object.keys(row).sort()]), [["vendor_job_assigned", ["continuation", "kind", "occurred_at", "read_at", "recipient_id"]]], label);
     await complete(other, label);
   }
   // A switch that can't be read: no list at all.
@@ -297,5 +300,47 @@ test("the document link names a repair by what staff shared, else by its categor
       for (const text of answers) for (const word of [name, phone, "repair_title"]) assert.ok(!text.includes(word), `${label}: ${word}`);
     }
     await vendorLink(true, true);
+  }
+});
+
+test("a new document takes over an older one's only row under the shared text when it is the repair's own title, and no other row", async () => {
+  await vendorLink(true, true);
+  await on(["vendor_estimates", "repair_approvals"], false);
+  await on(["vendor_documents", "vendor_docs_v3", "brand_v2", "brand_v3"]);
+  const profile = (await db.query("SELECT id::text FROM public.vendor_profiles WHERE org_id=$1 AND contact_id=$2", [ORG_ID, vendor])).rows[0].id;
+  const today = new Date().toISOString().slice(0, 10), row = "示範房客 0900-000-000 浴室漏水";
+  const trade = { name: row, quantity: "1", unit: "式", unit_price_minor: "2800", category: "service" };
+  for (const [label, tradeItems, title, kept] of [
+    ["one row, the title", undefined, ` ${row.replaceAll(" ", "  ")} `, null], ["one row the vendor entered, the title", [trade], row, null],
+    ["one row, not the title", undefined, "other words", [row]],
+    ["two rows, one the title", [{ ...trade, unit_price_minor: "1800" }, { ...trade, name: "材料", unit_price_minor: "1000" }], row, [row, "材料"]],
+  ] as const) {
+    const s = await sent();
+    const shareAs = (text: string) => db.query("UPDATE public.repair_vendor_jobs SET shared_description=$2,sharing_approved_at=now(),sharing_approved_by=$3 WHERE id=$1", [s.jobId, text, manager.userId]);
+    await approveVendorSharing(manager, s.ticket, s.jobId, { description: row, attachmentIds: [] });
+    await db.query("UPDATE public.maintenance_tickets SET title='x',repair_category='漏水',status='closed',final_cost_minor=280000,currency='TWD',type_fields='{\"pricing\":{\"mode\":\"lump_sum\"}}' WHERE id=$1", [s.ticket]);
+    const invite = await createVendorDocumentInvite(manager, s.ticket, profile, { kind: "company", name: "Synthetic buyer", address: "Synthetic address", tax_id: "04595257" });
+    const token = invite.url.split("/").at(-1)!;
+    const post = async (body: object) => {
+      const r = await postDocuments(new Request("http://127.0.0.1/api/vendor-documents", { method: "POST", headers: { origin: "http://127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ token, ...body }) }));
+      const text = await r.text(); assert.ok(r.ok, `${label}: ${text}`); return JSON.parse(text);
+    };
+    const names = async () => ((await post({ action: "context" })) as { items: { name: string }[] }).items.map(item => item.name);
+    const stored = async () => (await db.query("SELECT id::text,items,total_minor::text,pdf_sha256 FROM public.vendor_documents WHERE ticket_id=$1 ORDER BY issued_at,id", [s.ticket])).rows;
+    await post({ action: "issue", kind: "completion_statement", documentDate: today, idempotencyKey: randomUUID(), ...(tradeItems ? { tradeItems } : {}) });
+    const [issued] = await stored();
+    await db.query("UPDATE public.maintenance_tickets SET title=$2 WHERE id=$1", [s.ticket, title]);
+    await shareAs("浴室漏水");
+    assert.deepEqual(await names(), kept ?? ["浴室漏水"], label);
+    await vendorLink(false, true);
+    assert.deepEqual(await names(), kept ?? ["漏水"], label);
+    await vendorLink(true, true);
+    await post({ action: "void", documentId: issued.id, reason: "Synthetic reason" });
+    assert.deepEqual(await names(), kept ?? ["浴室漏水"], `${label}: void`);
+    await post({ action: "reissue", documentId: issued.id, kind: "completion_statement", documentDate: today, idempotencyKey: randomUUID() });
+    const after = await stored(), next = after.find(d => d.id !== issued.id)!;
+    assert.deepEqual((next.items as { name: string }[]).map(item => item.name), kept ?? ["浴室漏水"], label);
+    assert.equal(next.total_minor, issued.total_minor, label);
+    assert.deepEqual(after.find(d => d.id === issued.id), issued, `${label}: the older document stays as issued`);
   }
 });
