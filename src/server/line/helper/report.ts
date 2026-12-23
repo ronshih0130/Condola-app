@@ -4,7 +4,7 @@ import type { HelperEvent } from "./events";
 import { checkedFields, labelledSlots, NO_FIELDS, type ExtractRepair, type RepairExtraction, type RepairFields } from "./extract";
 import { matterHash, messageHash, newHandle, readHandle } from "./hashes";
 import { helperLinks, type HelperLinks } from "./links";
-import { askSymptomMessages, askTimeMessages, draftMessages, formMessages, personMessages, sentMessages, textMessage } from "./messages";
+import { aiNoticeMessages, askSymptomMessages, askTimeMessages, draftMessages, formMessages, personMessages, sentMessages, setUpMessages, textMessage } from "./messages";
 import type { HelperContext, HelperDraft, HelperStore, HelperTurn } from "./store";
 import { needsPerson, repairMatter, says, startsRepair } from "./words";
 
@@ -29,6 +29,11 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
       if (!entry) log("no_link");
       return helperLinks(entry, found?.orgId ?? "");
     } catch { log("no_link"); return helperLinks(null, ""); }
+  }
+  /** This reply carries the AI notice: from the moment LINE accepts it, the group counts as told. Not noted = told again next time. */
+  function tells(at: Where) {
+    const note = () => store.told(at.channelId, at.group);
+    at.onAccepted(async () => { try { await note().catch(note); } catch { log("notice_not_saved"); } });
   }
   /** 「要建立報修嗎？」, once a day for one matter, unless the helper was called by name. */
   async function offer(at: Where, called: boolean, matter: string): Promise<LineReplyMessage[]> {
@@ -113,12 +118,21 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     const turn = await store.turn(at.channelId, at.group, at.person, messageHash(at.channelId, event.messageId, at.pepper), event.at);
     if (!turn) return [];
     const { draft } = turn;
+    // Words that may not be read yet: `begin` refuses them and ends the old draft.
     if (event.kind === "edit") return draft?.hasMessage ? start(at, event, turn.place, true) : [];
     // The whole message, not what is left after an @name.
     if (says(event.raw, copy.confirm) && !event.others) return draft?.state === "review" && draft.presented ? confirm(at, null, event.at) : [];
     if (says(event.text, copy.noRepair) && !event.others) return draft && await store.drop(draft.id, draft.version, true) ? [textMessage(copy.noRepairDone)] : [];
-    if (draft && (draft.state === "ask_symptom" || draft.state === "ask_time") && (event.mentioned || !event.others) && event.text) return answer(at, event, turn, draft);
-    if (starts) return turn.agreed ? start(at, event, turn.place, event.mentioned) : offer(at, event.mentioned, repairMatter(event.text, event.at));
+    const answers = draft && (draft.state === "ask_symptom" || draft.state === "ask_time") && (event.mentioned || !event.others) && event.text;
+    if (answers && turn.reads) return answer(at, event, turn, draft);
+    if (starts && turn.reads) return start(at, event, turn.place, event.mentioned);
+    if ((starts || answers) && turn.tell) {
+      // A group from before the notice: it is told now, these words stay unread, and the form is offered. The next words are read. This offer does not use up
+      // the day's one for the matter: the tenant will say the same again.
+      tells(at);
+      return [...aiNoticeMessages(), ...formMessages("offer", (await links(at)).form)];
+    }
+    if (starts) return offer(at, event.mentioned, repairMatter(event.text, event.at));
     if (!event.mentioned) return [];
     const known = await context(at);
     if (!known) return [];
@@ -127,8 +141,14 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     return await store.sayOnce(at.channelId, at.group, "unclear") ? formMessages("unclear", (await links(at, known)).form) : [];
   }
 
+  /** The phrase was right. The reply always carries the notice: the tenant is in the group now, and may not have been when the helper joined. */
+  async function linked(at: Where): Promise<LineReplyMessage[]> {
+    tells(at);
+    return setUpMessages((await links(at)).explain);
+  }
+
   return {
-    links, words,
+    words, linked,
     async tap(data: string, when: Date, at: Where): Promise<LineReplyMessage[]> {
       const handle = readHandle(data);
       return handle ? confirm(at, handle, when) : [];

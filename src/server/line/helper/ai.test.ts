@@ -189,9 +189,9 @@ const say = (text: string, userId = ron) => ({ webhookEventId: `e-${++serial}`, 
 function group(m: ReturnType<typeof model>, spend = counter().spend) {
   let tenant = "", confirms = 0;
   const refuse = async () => assert.fail("not expected");
-  const store: HelperStore = { joinReady: refuse, redeem: refuse, saveUrgent: async () => true, left: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
+  const store: HelperStore = { joinReady: refuse, redeem: refuse, saveUrgent: async () => true, left: refuse, told: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
     context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
-    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", agreed: true, draft: null } : null; },
+    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft: null } : null; },
     begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text }), advance: async () => true, drop: async () => true, sayOnce: async () => true,
     confirm: async () => { confirms++; return null; } };
   const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30 }) });

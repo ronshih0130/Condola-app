@@ -1,2 +1,2 @@
 tsx --test --test-force-exit
-src/components/v3/tenant/helper-consent.test.tsx
+src/components/v3/tenant/helper-explain.test.tsx
