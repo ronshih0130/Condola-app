@@ -448,7 +448,7 @@ test("住在裡面的同住人傳的訊息，也算待你回覆", async () => {
 
 const paid = (load: Load) => load.turns.payments.state === "ready" ? load.turns.payments.mine : assert.fail(load.turns.payments.state);
 test("MGT-125：回報的帳單在較早的月份，連結打開那個月，和原本的讀法一樣；月份讀不到時也一樣", async () => {
-  const { session } = staff.admin, month = await monthAgo(2), link = `month=${month}`;
+  const { session } = staff.admin, month = await monthAgo(2), link = `href="/m/payments?month=${month}&amp;`;
   const page = await same(session, "a bill of two months ago");
   assert.deepEqual(paid(page).map(row => row.bill), [{ month, only: true }]);
   assert.ok(page.html.includes(link));
