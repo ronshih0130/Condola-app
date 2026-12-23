@@ -3,6 +3,7 @@ import type { StaffRentalTurns } from "../server/b3-rental-turns";
 import type { StaffOverdueTurns } from "../server/b3-overdue-turns";
 import type { TodayRepairRow, TodayRepairs } from "../server/b3-today-repairs";
 import type { TodayBank, TodayMonthClose, TodayReply } from "../server/b3-today-kinds";
+import type { OpenSigningRow } from "../server/esign/v3";
 import { snoozable } from "./b077-today-snooze";
 export { snoozable, snoozeChoices, returnLabel, type ReturnLabel, type SnoozeChoice } from "./b077-today-snooze";
 
@@ -17,6 +18,8 @@ export type TodayTurns = {
   snoozes?: TodaySnoozes | Failed;
   /** MGT-172 backend source; Design mockup/UI round will render the approved item. */
   inviteFailures?: import("../server/esign/create-signing-state").InviteFailureTurns;
+  /** MGT-210: leases somebody still has to sign. Only when read; the page itself says so when it can't be. */
+  signings?: { state: "ready"; rows: OpenSigningRow[] };
 };
 export type TodayRow =
   | { type: "payment"; row: Extract<StaffPaymentTurns, { state: "ready" }>["mine"][number] }
@@ -26,7 +29,8 @@ export type TodayRow =
   | { type: "bank"; row: { count: number; oldestMonth: string | null; since: string | null } }
   | { type: "monthClose"; row: NonNullable<Extract<TodayMonthClose, { state: "ready" }>["row"]> }
   | { type: "reply"; row: { threads: number; oldest: string | null } }
-  | { type: "inviteFailure"; row: import("../server/esign/create-signing-state").InviteFailureTurn };
+  | { type: "inviteFailure"; row: import("../server/esign/create-signing-state").InviteFailureTurn }
+  | { type: "signing"; row: OpenSigningRow };
 export type TodayMoreKind = "payments" | "vacant" | "renewal" | "early" | "overdue" | "repairs";
 export type TodayMore = { href: string; count: number; kind: TodayMoreKind };
 export function repairTodayKey(ticketId: string) { return `repair:${ticketId}`; }
@@ -39,6 +43,7 @@ export function rowKey(item: TodayRow): string {
     case "monthClose": return `month-close:${item.row.period}`;
     case "reply": return "reply";
     case "inviteFailure": return `invite-failure:${item.row.invitationId}`;
+    case "signing": return `signing:${item.row.versionId}`;
     default: return `rental:${item.row.kind}:${item.row.targetKind}:${item.row.targetId}`;
   }
 }
@@ -51,6 +56,7 @@ function rowDate(item: TodayRow): string | null {
     case "monthClose": return item.row.since;
     case "reply": return item.row.oldest;
     case "inviteFailure": return item.row.failedAt;
+    case "signing": return item.row.signBy;
     default: return item.row.date;
   }
 }
@@ -61,6 +67,8 @@ function rowDate(item: TodayRow): string | null {
 const MINE_RANK = { payment: 0, confirm_cost: 1, dispatch: 2, re_estimate: 3, in_progress: 4, reply: 5, bank: 9, monthClose: 10,
   renewal_ask: 12, early_vacancy: 13, vacant: 14 } as const;
 export function kindRank(item: TodayRow): number {
+  // MGT-210-AC1: the company's own signature stands before the payment rows; the others keep MGT-148-AC3's place for 簽名.
+  if (item.type === "signing") return item.row.mine ? -1 : 10;
   if (item.type === "payment") return 0;
   if (item.type === "inviteFailure") return 11;
   if (item.type === "overdue") return 1;
@@ -90,7 +98,13 @@ export function oldestFirst(rows: TodayRow[]): TodayRow[] {
 export type RepairMineStep = "confirm_cost" | "dispatch" | "re_estimate" | "in_progress";
 export type WaitingParty = "tenant" | "owner" | "vendor" | "manager";
 /** 輪到你 rows exactly as the readers returned them, before the overview's 50-row cap (B-077 snooze candidates). */
-export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply, inviteFailures }: TodayTurns): TodayRow[] {
+const signingRows = (turns: Pick<TodayTurns, "signings">, mine: boolean) =>
+  (turns.signings?.rows ?? []).filter(row => row.mine === mine).map(row => ({ type: "signing" as const, row }));
+/** MGT-210: the signing rows alone, for the page that shows nothing but the set-up list. */
+export const todaySignings = (turns: TodayTurns) => ({ mine: oldestFirst(signingRows(turns, true)), others: oldestFirst(signingRows(turns, false)) });
+/** Whom a signing waits for, once per lease: the company first, then a tenant, then an owner. */
+const signingParty = (row: OpenSigningRow): WaitingParty => row.companySigner !== null ? "manager" : row.missing.some(x => x.role === "tenant") ? "tenant" : "owner";
+export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply, inviteFailures, signings }: TodayTurns): TodayRow[] {
   const p = payments.state === "ready" ? payments : undefined;
   const r = rentals.state === "ready" ? rentals : undefined;
   const fix = repairs?.state === "ready" ? repairs : undefined;
@@ -104,6 +118,7 @@ export function todayMineRows({ payments, rentals, repairs, bank, monthClose, re
     ...(b && b.count > 0 ? [{ type: "bank" as const, row: { count: b.count, oldestMonth: b.oldestMonth, since: b.since } }] : []),
     ...(c?.row ? [{ type: "monthClose" as const, row: c.row }] : []),
     ...(inviteFailures?.state === "ready" ? inviteFailures.rows.map(row => ({ type: "inviteFailure" as const, row })) : []),
+    ...signingRows({ signings }, true),
   ];
 }
 export type TodayCollapsed = { item: TodayRow; until: string };
@@ -115,7 +130,7 @@ export function todayOverview(turns: TodayTurns) {
   // MGT-193-AC1 (changes MGT-125-AC3, MGT-148-AC4): a source that can't be read costs its own rows and every total,
   // never the rows of the sources that did load. Only when nothing at all was read is 今天 itself unavailable.
   const missing: TodaySource[] = TODAY_SOURCES.filter(key => turns[key]?.state === "unavailable");
-  if (!TODAY_SOURCES.some(key => turns[key]?.state === "ready")) {
+  if (!turns.signings?.rows.length && !TODAY_SOURCES.some(key => turns[key]?.state === "ready")) {
     if (missing.length) return { state: "unavailable" as const };
     return { state: "off" as const };
   }
@@ -155,15 +170,17 @@ export function todayOverview(turns: TodayTurns) {
     else if (item.type === "bank") counts.bank = 0;
     else if (item.type === "monthClose") counts.monthClose = 0;
   }
-  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant + (inviteFailures?.state === "ready" ? inviteFailures.rows.length : 0);
+  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant + (inviteFailures?.state === "ready" ? inviteFailures.rows.length : 0) + signingRows(turns, true).length;
   const paymentOthers = p?.counts.filter(x => x.holder === "tenant").reduce((sum, x) => sum + x.count, 0) ?? 0;
   const repairOthers = (holder: WaitingParty) => fix?.counts.filter(x => x.holder === holder && !(holder === "manager" && x.canAct)).reduce((n, x) => n + x.count, 0) ?? 0;
   const waiting: Record<WaitingParty, number> = { tenant: paymentOthers + (o?.count ?? 0), owner: repairOthers("owner"), vendor: repairOthers("vendor"), manager: repairOthers("manager") };
+  const signingOthers = signingRows(turns, false);
+  for (const { row } of signingOthers) waiting[signingParty(row)]++;
   const othersCount = Object.values(waiting).reduce((sum, n) => sum + n, 0);
   const hidden = new Set(collapsed.map(x => x.item));
   const mine: TodayRow[] = hidden.size ? allMine.filter(item => !hidden.has(item)) : allMine;
   const others: TodayRow[] = [...(p?.others ?? []).map(row => ({ type: "payment" as const, row })), ...(o?.others ?? []).map(row => ({ type: "overdue" as const, row })),
-    ...(fix?.others ?? []).map(row => ({ type: "repair" as const, row }))];
+    ...signingOthers, ...(fix?.others ?? []).map(row => ({ type: "repair" as const, row }))];
   const shownMine = oldestFirst(mine), shownOthers = oldestFirst(others);
   // T-MORE: the existing kinds and 維修 (GS-41) keep their list link. 待你回覆／對帳／月結 have no drawn 看全部 label, so
   // they get none (GS-44); past the first 50 such a row still counts in N and is named in the supporting line.
@@ -199,6 +216,7 @@ export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>):
     case "monthClose": return `/m/close?month=${encodeURIComponent(item.row.period)}`;
     case "reply": return "/m/messages";
     case "inviteFailure": return `/m/leases/${encodeURIComponent(item.row.leaseId)}#tenant-invite`;
+    case "signing": return `/m/leases/${encodeURIComponent(item.row.leaseId)}${item.row.mine ? "/esign" : ""}`;
   }
   if (item.row.kind === "renewal_ask") return `/m/leases/${item.row.leaseId}/renewal`; // MGT-193-AC3: 續約, not the lease's first tab
   const unitId = item.row.targetKind === "unit" ? item.row.targetId : roomUnits[item.row.targetId];

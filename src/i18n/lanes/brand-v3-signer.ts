@@ -5,8 +5,6 @@ export const signerCopy3 = {
   afterSigning: "簽約完成後，帳單會顯示在這裡。",
   photos: "簽署前，請先拍攝身分證件。",
   title: "待簽署的租約", entry: "前往簽署", deadline: "簽署期限", home: "回首頁",
-  /** MGT-158-AC6 / R15-TODAY-SIGN. */
-  assigned: (name: string, company: string) => `${name}指定你代表${company}簽署。`,
   invite: (company: string) => `${company}邀請你簽署租約`,
   consent: (company: string, date: string) => `${company}邀請你以電子方式簽署本租約，簽署期限為 ${date}。如不同意以電子方式簽署，可改為紙本簽約。`,
   agree: "同意並開始簽署", object: "不同意，改為紙本簽約",

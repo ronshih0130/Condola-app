@@ -3,7 +3,8 @@ import React from "react";
 import Link from "@/components/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3TodayCopy, brandV3NavigationCopy, brandV3SnoozeCopy } from "../../../../i18n/lanes/brand-v3";
-import { hasMonthlyFigure, monthlyBillTotals, returnLabel, rowKey, snoozeChoices, todayOverview, todayRowHref, type SnoozeChoice, type TodayCollapsed, type TodayMonthly, type TodayTurns, type TodayRow, type TodayMore, type TodaySource, type WaitingParty } from "../../../../lib/b3-today";
+import { hasMonthlyFigure, monthlyBillTotals, returnLabel, rowKey, snoozeChoices, todayOverview, todayRowHref, todaySignings, type SnoozeChoice, type TodayCollapsed, type TodayMonthly, type TodayTurns, type TodayRow, type TodayMore, type TodaySource, type WaitingParty } from "../../../../lib/b3-today";
+import { signingDate3 } from "../../../../lib/esign-signer-v3";
 import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta } from "../../../../lib/empty-cta";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -47,6 +48,17 @@ function repairRow(row: Extract<TodayRow, { type: "repair" }>["row"], copy: Toda
     turn: row.dayNumber !== null ? [turn, tr("repairDay", { days: row.dayNumber })].join(copy.separatorDot) : turn,
     avatar: ({ manager: "m", owner: "o", vendor: "v" } as const)[row.holder as "manager" | "owner" | "vendor"] ?? "m", mine };
 }
+/** MGT-210-AC1/AC2: whose turn it is, then who is still missing; one lease, one row. */
+function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: TodayCopy) {
+  const date = signingDate3(row.signBy, row.timezone), tenant = row.tenantName ? displaySampleName(row.tenantName) : "";
+  const only = row.missing.length === 1 ? row.missing[0].name : null;
+  return { main: row.place, kind: row.mine ? "sign-company" : "signing", mine: row.mine,
+    subline: row.mine && tenant ? translate(copy, "signLine", { name: tenant, date }) : translate(copy, "signBy", { date }),
+    turn: row.mine ? translate(copy, "yourStep", { step: copy.signCompany })
+      : row.companySigner !== null ? translate(copy, "waitCompanySign", { name: displaySampleName(row.companySigner) })
+      : only ? translate(copy, "waitSign", { name: displaySampleName(only) }) : translate(copy, "waitSignMany", { count: row.missing.length }),
+    avatar: (row.mine || row.companySigner !== null ? "m" : row.missing.some(x => x.role === "tenant") ? "t" : "o") as Avatar };
+}
 function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayRow; session: Session; roomUnits: Record<string, string>; now: Date; choices?: SnoozeChoice[] }) {
   const copy = brandV3TodayCopy(session.locale);
   const tr = (key: keyof typeof copy, vars: Record<string, string | number> = {}) => translate(copy, key, vars);
@@ -55,6 +67,8 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
   if (item.type === "inviteFailure") {
     main = mgt172Copy(session.locale).todayFailure.replace("{name}", displaySampleName(item.row.name));
     kind = "invite-send-failed";
+  } else if (item.type === "signing") {
+    ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy));
   } else if (item.type === "repair") {
     ({ main, subline, turn, avatar, mine } = repairRow(item.row, copy)); kind = `repair-${item.row.step}`;
   } else if (item.type === "reply") {
@@ -235,13 +249,11 @@ function SetupCard({ setup, locale, only = false }: { setup: SetupProgress; loca
     {needsEarlyAction && cta.primary && <EmptyPrimary action={cta.primary} locale={locale} />}
   </div>;
 }
-export function TodayPage({ session, turns, monthly, setup, setupFailed = false, query, interim, figuresFailed, signing, now = new Date() }: {
+export function TodayPage({ session, turns, monthly, setup, setupFailed = false, query, interim, figuresFailed, now = new Date() }: {
   session: Session; turns: TodayTurns; monthly?: TodayMonthly; setup?: SetupProgress; setupFailed?: boolean; query: { dupFirm?: string; code?: string };
   interim?: InterimNumbers; now?: Date;
   /** MGT-193-AC1: a figure that could not be read says so in its place; absent without a word means "not for this viewer". */
   figuresFailed?: { monthly: boolean; interim: boolean };
-  /** MGT-158-AC6: leases waiting for this viewer's signature for the company. While present, 今天 never claims all done. */
-  signing?: React.ReactNode;
 }) {
   const copy = brandV3TodayCopy(session.locale), loaded = todayOverview(turns);
   // MGT-193-AC1: a failed setup read no longer hides rows that loaded. With no rows there is nothing to show instead.
@@ -263,12 +275,16 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   const name = session.name.trim();
   const setupLeft = setupOnlyRemaining(setup, session.role);
   if (setup && setupLeft !== null) {
-    // Checklist only: no turn groups, waiting groups, number block, interim KPIs or supporting line (GS-47).
+    // Checklist only: no turn groups, waiting groups, number block, interim KPIs or supporting line (GS-47). The one
+    // exception is a lease that waits for a signature: the first one is usually signed during set-up (MGT-210).
+    const signings = todaySignings(turns);
     return <div className="v3-today" data-testid="today-v3" data-setup-only="">
       <SignupNotice query={query} locale={session.locale} />
       <header className="v3-lead v3-today-lead"><h1 data-testid="today-headline">
         {name ? translate(copy, "setupHeadline", { name, k: setupLeft }) : translate(copy, "setupHeadlineNoName", { k: setupLeft })}</h1></header>
-      {signing}
+      {(signings.mine.length > 0 || signings.others.length > 0) && <div className="card v3-today-groups">
+        <TurnGroup holder="mine" count={signings.mine.length} rows={signings.mine} more={[]} session={session} roomUnits={turns.roomUnits} now={now} />
+        <TurnGroup holder="others" count={signings.others.length} rows={signings.others} more={[]} session={session} roomUnits={turns.roomUnits} now={now} /></div>}
       <SetupCard setup={setup} locale={session.locale} only />
     </div>;
   }
@@ -279,7 +295,7 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
     : noTurnsDuringSetup ? makeT(session.locale)("es_setup_title") : copy.title;
   else if (partial) headline = name ? translate(copy, "greetingOnly", { name }) : copy.title;
   // MGT-142-AC9 Q49: with every 輪到你 row collapsed there is no completion claim; the 輪到你 slot says so instead.
-  else if (!overview.mineCount && (overview.collapsed.length || signing)) headline = name ? translate(copy, "greetingOnly", { name }) : copy.title;
+  else if (!overview.mineCount && overview.collapsed.length) headline = name ? translate(copy, "greetingOnly", { name }) : copy.title;
   else headline = greeting + (overview.mineCount ? translate(copy, "headline", { count: overview.mineCount }) : overview.othersCount ? copy.waitingHeadline : copy.clearHeadline);
   let supporting = "";
   if (overview.state === "ready" && !partial) {
@@ -311,13 +327,12 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
         choices={choices} tail={slot} /> : collapsed.length ? <section className="v3-today-group v3-today-all-snoozed" data-testid="today-all-snoozed">
         {!partial && <p>{scopy.allSnoozed}</p>}{slot}</section> : slot}
       <TurnGroup holder="others" count={overview.othersCount} partial={partial} rows={overview.others} more={overview.othersMore} session={session} roomUnits={turns.roomUnits} now={now} />
-    </div> : noTurnsDuringSetup || partial || signing ? slot : <>{slot}<section className="card v3-today-message v3-today-clear" data-testid="today-clear">
+    </div> : noTurnsDuringSetup || partial ? slot : <>{slot}<section className="card v3-today-message v3-today-clear" data-testid="today-clear">
       <ClearDrawing /><h2>{copy.clear}</h2>{checkedAreas && <p>{translate(copy, "checked", { areas: checkedAreas })}</p>}
     </section></>;
   return <div className="v3-today" data-testid="today-v3">
     <SignupNotice query={query} locale={session.locale} />
     <header className="v3-lead v3-today-lead"><h1 data-testid="today-headline">{headline}</h1>{supporting && <p data-testid="today-supporting">{supporting}</p>}</header>
-    {signing}
     {setup && (session.role === "admin" || session.role === "manager") && <SetupCard setup={setup} locale={session.locale} />}
     {snoozeOn ? <SnoozeProvider>{body}</SnoozeProvider> : body}
     {partial && <MissingSources missing={missing} setupFailed={setupFailed} copy={copy} />}

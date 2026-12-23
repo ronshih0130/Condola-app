@@ -46,7 +46,7 @@ test("staff admission: only management roles, only with e-sign and brand_v3 on; 
     const deps = { enabled: () => patch.enabled !== false, brand: async () => answer(patch.brand), available: async () => answer(patch.available), link: async () => null,
       flow: { signerLeaseVersion: async () => { calls.push("version"); if (patch.read) throw patch.read; return { caseId: CASE, versionId: VERSION }; },
         signerView: async () => { calls.push("view"); return view; }, tasks: async () => [],
-        companyAssignments: async () => { calls.push("today"); if (patch.read) throw patch.read; return []; } } };
+        openSignings: async () => { calls.push("today"); if (patch.read) throw patch.read; return []; } } };
     return { calls, page: () => companySigningUI3(session, LEASE, deps), today: () => companySigningsToday3(session, deps), admitted: await signerAvailableFor3(session, deps), gate: () => companySigningAvailable3(session, deps) };
   };
   const ok = await run(staff);
@@ -141,13 +141,6 @@ test("staff page without the steps: the adopted sentence for why, and the way ba
   const voided = { company: "安居物業", cancelled: false };
   assert.match(notice({ view: voided, home: "/m" }), /此份簽署已由安居物業作廢，你無需再簽署。.*href="\/m"[^>]*>回首頁/);
   assert.doesNotMatch(notice({ view: voided }), /<a /, "a tenant's notice sits above their lease");
-});
-
-test("R15-TODAY-SIGN card: approved copy, the lease's place and tenant, a text link, no solid button", () => {
-  const html = renderToStaticMarkup(React.createElement(route.CompanySigningCards3, { rows: [{ leaseId: LEASE, versionId: VERSION, place: "信義路 2 樓",
-    tenantName: "陳怡君", signBy: view.signBy, timezone: "Asia/Taipei", company: "安居物業", assignedBy: "王怡君" }] }));
-  for (const text of ["待簽署的租約", "信義路 2 樓・陳怡君・簽署期限 12/01（二）", "王怡君指定你代表安居物業簽署。", "前往簽署"]) assert.ok(html.includes(text), text);
-  assert.ok(html.includes(`href="/m/leases/${LEASE}/esign"`)); assert.doesNotMatch(html, /btn pri|<button/);
 });
 
 test("lease card: 「前往簽署」 opens the steps only for the named signer, in the card with and without paper upload", async () => {

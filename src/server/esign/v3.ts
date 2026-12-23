@@ -93,23 +93,34 @@ export const signingMemberSql = (org: string, user: string) =>
   `SELECT m.role::text, app.b056_member_paused(m.org_id, m.user_id) AS paused FROM org_members m
         WHERE m.org_id=${org} AND m.user_id=${user} AND m.status='active'`;
 export const SIGNING_AUTHORIZE_SQL = "SELECT public.b017_authorize($1::uuid,$2::uuid,$3::uuid,'leases.edit',false)";
-export type CompanyAssignmentRow = { leaseId: string; versionId: string; place: string; tenantName: string | null; signBy: string; timezone: string; company: string; assignedBy: string };
-/** $1 org, $2 the viewer: signings of another member's that name the viewer as the company's signer. */
-export const COMPANY_ASSIGNMENTS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::text AS "versionId", concat_ws(' ', p.name, u.label, r.label) AS place,
+/** MGT-210: one open signing on 今天. `mine` = the viewer has to sign for the company; `companySigner` = a colleague has to;
+ * `missing` = the tenants and owners who have not signed, joined or not. */
+export type OpenSigningRow = { leaseId: string; versionId: string; place: string; tenantName: string | null; signBy: string; timezone: string;
+  mine: boolean; companySigner: string | null; missing: { role: "tenant" | "owner"; name: string | null }[] };
+/** $1 org, $2 the viewer: every signing of the company that somebody still has to sign, the viewer's own first. */
+export const OPEN_SIGNINGS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::text AS "versionId", concat_ws(' ', p.name, u.label, r.label) AS place,
                 (SELECT string_agg(tc.display_name, '、' ORDER BY lp.role, tc.id) FROM lease_parties lp
                    JOIN contacts tc ON tc.id=lp.contact_id AND tc.org_id=lp.org_id
                   WHERE lp.lease_id=l.id AND lp.org_id=l.org_id AND lp.role IN ('primary','co_tenant') AND tc.archived_at IS NULL) AS "tenantName",
-                v.state->>'signBy' AS "signBy", o.timezone, s.state->'represents'->>'name' AS company, sender.display_name AS "assignedBy"
+                v.state->>'signBy' AS "signBy", o.timezone, coalesce(company.id=$2, false) AS mine,
+                CASE WHEN company.id<>$2 THEN company.name END AS "companySigner", others.missing
            FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id JOIN organizations o ON o.id=ec.org_id
-           JOIN esign_signers s ON s.version_id=v.id AND s.id=$2 AND s.party_role='company' AND s.signed_at IS NULL
            JOIN leases l ON l.id=ec.lease_id AND l.org_id=ec.org_id
            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
            JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
            LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
-           JOIN profiles sender ON sender.id::text=v.state->>'initiatedBy' AND sender.id<>$2
+           LEFT JOIN LATERAL (SELECT s.id, pr.display_name AS name FROM esign_signers s JOIN profiles pr ON pr.id=s.id
+             WHERE s.version_id=v.id AND s.party_role='company' AND s.signed_at IS NULL ORDER BY s.id LIMIT 1) company ON true
+           CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('role', w.role, 'name', c.display_name) ORDER BY w.role DESC, c.display_name, c.id), '[]'::jsonb) AS missing
+             FROM (SELECT s.party_role AS role, s.state->>'contactId' AS contact FROM esign_signers s
+                    WHERE s.version_id=v.id AND s.party_role IN ('tenant','owner') AND s.signed_at IS NULL
+                   UNION SELECT w->>'role', w->>'contactId'
+                     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) w) w
+             LEFT JOIN contacts c ON c.id::text=w.contact AND c.org_id=ec.org_id) others
           WHERE ec.org_id=$1 AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
             AND v.sign_by > clock_timestamp() AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
-          ORDER BY v.sign_by, v.id LIMIT 50`;
+            AND (company.id IS NOT NULL OR jsonb_array_length(others.missing)>0)
+          ORDER BY mine DESC, v.sign_by, v.id LIMIT 200`;
 
 export class EsignFlowV3 {
   private run: TransactionRunner;
@@ -777,16 +788,16 @@ export class EsignFlowV3 {
     });
   }
 
-  /** MGT-158-AC6 (R15-TODAY-SIGN): open signings where someone else named this user as the company's signer. One read;
-   * the signing page re-checks everything. A signer who sent the lease themselves uses the lease's 簽約 card instead. */
-  async companyAssignments(session: Session) {
+  /** MGT-210: the company's open signings for 今天: whose turn it is and who still has to sign. One read; the signing page
+   * re-checks everything. */
+  async openSignings(session: Session) {
     requireEsign(session, this.enabled());
     return this.run(session.userId, async (c) => {
       await requireEsignOrganization(c, session, false, this.enabled());
       await this.liveSession(c, session);
       await this.v3Org(c, session);
       await this.staff(c, session);
-      return (await c.query<CompanyAssignmentRow>(COMPANY_ASSIGNMENTS_SQL, [session.orgId, session.userId])).rows;
+      return (await c.query<OpenSigningRow>(OPEN_SIGNINGS_SQL, [session.orgId, session.userId])).rows;
     });
   }
 
