@@ -9,8 +9,8 @@ import { assertPerm } from "./perms";
 import { vendorLinkOn } from "./vendor-link-rules";
 import type { Session } from "./types";
 
-/** MGT-149-AC5 why clauses: 「廠商沒有接」 / 「廠商的連結已失效」. */
-export type RepairWhy = "declined" | "link";
+/** MGT-149-AC5 why clauses, and MGT-206-AC4: a link not sent yet isn't one that expired or was stopped. */
+export type RepairWhy = "declined" | "link" | "unshared";
 export type TodayRepairRow = Omit<RepairMatter, "jobDeclined"> & { title: string; why: RepairWhy | null; dayNumber: number | null };
 export type TodayRepairs = { state: "off" | "unavailable" } | {
   state: "ready"; counts: Extract<StaffRepairTurns, { state: "ready" }>["counts"]; yourTurn: number;
@@ -26,7 +26,7 @@ export function repairWhy(matter: Pick<RepairMatter, "rule" | "jobDeclined">, fa
   if (matter.rule === "R6") return "declined";
   if (matter.rule !== "R8-blocked") return null;
   if (matter.jobDeclined === true) return "declined";
-  if (facts.activeJob) return facts.expired || (enhanced && facts.unshared) ? "link" : null;
+  if (facts.activeJob) return facts.expired ? "link" : enhanced && facts.unshared ? "unshared" : null;
   return facts.lastRevoked ? "link" : null;
 }
 export function repairDayNumber(matter: Pick<RepairMatter, "since" | "sinceExact" | "timezone">, now = new Date()): number | null {

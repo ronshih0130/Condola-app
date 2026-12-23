@@ -16,9 +16,9 @@ import { roomInviteEnabledOn } from "../portal-tenant-gate";
 import { admitFreshLeaseAncestry } from "../record-archive-admission";
 import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
 import { portalInviteOrigin, portalInviteUrl, readPortalTokenForSigning, bindPortalInviteForSigning } from "../portal-invite";
-import { dispatchMail3, reserveNotices3, mailAvailable3, mailEnabled3, mailCopy3, renderMail3, codeMailOutcome3, MailDispatchError3, signingMailDeadline3, type MailOptions3 } from "./mail-v3";
+import { dispatchMail3, holdNotices3, reserveNotices3, mailAvailable3, mailEnabled3, mailCopy3, renderMail3, codeMailOutcome3, MailDispatchError3, signingMailDeadline3, type MailOptions3 } from "./mail-v3";
 import type { Session } from "../types";
-import type { MailMessage } from "../mail";
+import { mailLimited, type MailHold, type MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { preserveSigningFailure } from "./failure-v3";
 import { requireSelfManagingSigner } from "./self-signer3";
@@ -188,18 +188,38 @@ export class EsignFlowV3 {
     return out;
   }
 
+  // Eligibility is independent of provider readiness: an unavailable enabled transport
+  // must fail inside phase 2, not silently convert the send into in-app-only delivery.
+  private noticesAdmitted(session: Session) {
+    return mailEnabled3(session) && !!mailCopy3("signing", this.deps)
+      && new URL(portalInviteOrigin("")).protocol === "https:";
+  }
+
+  /** Where a daily limit applies: a slot for everyone phase 2 will mail, or a refusal, before phase 1 creates an
+   * invitation. `unjoined` comes from phase 0. Phase 2 pays with these slots and reserves again for anyone new. */
+  async holdNotices(session: Session, input: SendInput3, unjoined: string[]): Promise<MailHold | undefined> {
+    if (!mailLimited() || this.deps.mail || !this.noticesAdmitted(session)) return undefined;
+    const joined = await this.run(session.userId, async (c) => {
+      const out: (string | null)[] = [];
+      for (const role of input.pair === "owner_tenant" ? ["tenant", "owner"] as const : ["tenant"] as const)
+        for (const p of await this.parties(c, session.orgId, uuid(input.leaseId), role))
+          if (p.userId && p.userId !== session.userId) out.push(realEmail(p.email ?? p.loginEmail));
+      const company = input.pair === "company_tenant" ? uuid(input.companySignerId ?? session.userId) : session.userId;
+      if (company !== session.userId) out.push(realEmail((await this.facts(c, session.orgId, company)).loginEmail));
+      return out.flatMap(email => email ?? []);
+    });
+    return holdNotices3(session, [...unjoined, ...joined], this.deps);
+  }
+
   /**
    * Phase 2 of the send (design r1 §4): one svc transaction in the global order (archive → lease → case →
    * version). Phase 1 (`sendSigning3` in send3.ts) has already created or reused each unjoined party's
    * MGT-160 invitation through issuePortalInvite.
    */
-  async send(session: Session, input: SendInput3, createRequestId?: string, createInputDigest?: string) {
+  async send(session: Session, input: SendInput3, createRequestId?: string, createInputDigest?: string, held?: MailHold) {
     requireEsign(session, this.enabled());
     requireManagement(session);
-    // Eligibility is independent of provider readiness: an unavailable enabled transport
-    // must fail inside phase 2, not silently convert the send into in-app-only delivery.
-    const noticesAdmitted = mailEnabled3(session) && !!mailCopy3("signing", this.deps)
-      && new URL(portalInviteOrigin("")).protocol === "https:";
+    const noticesAdmitted = this.noticesAdmitted(session);
     const notices: { message: MailMessage; options: MailOptions3 }[] = [];
     return this.run(session.userId, async (c) => {
       const leaseId = uuid(input.leaseId);
@@ -328,7 +348,7 @@ export class EsignFlowV3 {
         }
       }
       // Failure (including an unknown provider outcome) escapes the transaction and rolls it back.
-      await reserveNotices3(session, notices.map(n => n.message), this.deps);
+      await reserveNotices3(session, notices.map(n => n.message), { ...this.deps, held });
       for (const { message, options } of notices) await dispatchMail3(session, "signing", message, options);
       return { leaseId, caseId, versionId };
     });

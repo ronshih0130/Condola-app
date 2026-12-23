@@ -987,7 +987,7 @@ flags:
     ring: internal
     global_kill: "Worker setting HELPER_GROUP_TEST_UNTIL (ISO time with a zone, in the future, at most 31 days ahead) and CONDOLA_ENV exactly staging; missing, malformed, past or any other environment is OFF"
     org_override: "organizations.feature_flags.helper_group_test must be boolean true; missing, malformed or lookup error is OFF"
-    activation: "PLT-60 / PLT-65 (Ron 2026-12-22): one LINE test group on staging; replies only, no push, no Email. Needs a row prepared by scripts/helper-group-prepare.mjs. Never ON for production; remove after the test"
+    activation: "PLT-60 / PLT-65 (Ron 2026-12-22): one LINE test group on staging; replies only, no push, no Email. Needs a row prepared by scripts/helper-group-prepare.mjs. AI reading (PLT-42) also needs the Worker secret HELPER_ANTHROPIC_API_KEY; without it the approved buttons are used. US$1 cap in the database. Never ON for production; remove after the test"
 
   consent_retention:
     owner: Ron

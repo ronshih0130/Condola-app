@@ -542,7 +542,8 @@ test("OFF parity: with vendor_job_v3 OFF the page is byte-identical to pre-B-105
 test("ON pages: RV-JOB-ACCEPT replaces the V-TOKEN content; RV-PHOTOS open then closed", async () => {
   const f = await fixture();
   const html = await render(await jobPage(), f.token);
-  for (const text of ["已將此案派給你，下一步：決定是否接單。", "待接單", "約定完工日", "接受工單", "不接受", "確定不接此案？", "確定不接", "v-token-tabs"]) assert.ok(html.includes(text), text);
+  for (const text of ["已將此案派給你，下一步：決定是否接單。", "待接單", "約定完工日", "接受工單", "不接受", "確定不接此案？", "確定不接"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /v-token-tabs/, "MGT-206-AC5: vendor accounts are off for this company");
   for (const legacy of ["vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete", "v-token-warning", "回報進度"]) assert.ok(!html.includes(legacy), legacy);
   await assert.rejects(render(await photosPage(), f.token), /NEXT_HTTP_ERROR_FALLBACK;404|NEXT_NOT_FOUND/, "no photo page before 接單");
   await accept(f.token);

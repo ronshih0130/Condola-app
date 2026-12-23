@@ -42,7 +42,7 @@ function repairRow(row: Extract<TodayRow, { type: "repair" }>["row"], copy: Toda
   const mine = row.holder === "manager" && row.viewerCanAct;
   const turn = mine ? tr("yourStep", { step }) : row.holder === "owner" ? tr("waitOwner", { step })
     : row.holder === "vendor" ? tr("waitVendor", { step }) : tr("waitManager", { step });
-  const why = row.why === "declined" ? copy.whyDeclined : row.why === "link" ? copy.whyLink : "";
+  const why = row.why === "declined" ? copy.whyDeclined : row.why === "link" ? copy.whyLink : row.why === "unshared" ? copy.whyUnshared : "";
   return { main: row.place, subline: [row.title, why].filter(Boolean).join(copy.separatorDot),
     turn: row.dayNumber !== null ? [turn, tr("repairDay", { days: row.dayNumber })].join(copy.separatorDot) : turn,
     avatar: ({ manager: "m", owner: "o", vendor: "v" } as const)[row.holder as "manager" | "owner" | "vendor"] ?? "m", mine };

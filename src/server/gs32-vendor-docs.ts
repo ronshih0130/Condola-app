@@ -27,7 +27,7 @@ export async function vendorDocsV3FlagOn(client: Pick<Client, "query">, orgId: s
     && row.value.allowed_org_ids.includes(orgId);
 }
 
-export type VendorDocsBrand = { name: string; company: string; property: string; status: string; ticketTitle: string; currency: string;
+export type VendorDocsBrand = { name: string; company: string; property: string; status: string; accounts: boolean; ticketTitle: string; currency: string;
   /** VEN-21-AC8 (GS-57): the 買受人 is a company with a 統編; only then is the withholding note shown. */
   buyerIsCompany: boolean; buyerName: string | null };
 
@@ -51,8 +51,8 @@ export async function vendorDocsV3Brand(token: string): Promise<VendorDocsBrand 
       await admitVendorDocumentsOrgOn(client, grant.org_id);
       const access = await resolveVendorDocumentToken(client, token);
       if (!(await vendorDocsV3FlagOn(client, access.orgId))) return null;
-      const row = await maybe<{ company: string; property: string; status: string; title: string; name: string; currency: string }>(client,
-        `SELECT o.name AS company, p.name AS property, t.status::text AS status, t.title, vp.display_name AS name,
+      const row = await maybe<{ company: string; property: string; status: string; accounts: boolean; title: string; name: string; currency: string }>(client,
+        `SELECT o.name AS company, p.name AS property, t.status::text AS status, app.b026_accounts_enabled(t.org_id) AS accounts, t.title, vp.display_name AS name,
                 btrim(coalesce(t.currency, p.currency)) AS currency
            FROM public.maintenance_tickets t
            JOIN public.organizations o ON o.id=t.org_id
@@ -71,7 +71,7 @@ export async function vendorDocsV3Brand(token: string): Promise<VendorDocsBrand 
               AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date)
             ORDER BY po.effective_from DESC LIMIT 1`, [access.orgId, access.ticket.property_id, selection.contactId]))?.title ?? null;
       }
-      return { orgId: access.orgId, brand: { name: row.name, company: row.company, property: row.property, status: row.status, ticketTitle: row.title,
+      return { orgId: access.orgId, brand: { name: row.name, company: row.company, property: row.property, status: row.status, accounts: row.accounts, ticketTitle: row.title,
         currency: row.currency, buyerIsCompany: buyerIsCompanyWithTaxId(selection), buyerName } };
     });
     if (!found || !(await brandV3EnabledForOrg(found.orgId))) return null;
