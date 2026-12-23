@@ -1231,6 +1231,10 @@ const added = {
     addOnly: false,
     reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
   },
+  "supabase/migrations/20261231235310_mgt203_late_bill_due.sql": {
+    addOnly: false,
+    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today; the owner reminder orders equal due dates by rent month. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
+  },
 };
 
 const functions = [

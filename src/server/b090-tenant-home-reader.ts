@@ -29,7 +29,7 @@ export type TenantHomeRead =
   | { state: "unavailable" }
   | { state: "ready"; bill: TenantHomeBill; facts: TenantHomeFacts; redo: boolean };
 
-type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; currency: string };
+type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; issued_on: string | null; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
 
 export async function tenantHomeRead(s: Session, leaseId: string, readHistory = tenantPaymentHistory): Promise<TenantHomeRead> {
@@ -43,8 +43,8 @@ export async function tenantHomeRead(s: Session, leaseId: string, readHistory = 
         args.slice(0, 5));
       if (!controls.rows[0]) return unavailable;
       if (!historyFlagEnabled(controls.rows[0].global, controls.rows[0].flags, s.orgId)) return off;
-      const context = await c.query<{ status: string; currency: string; timezone: string; consent: StoredConsent | null }>(
-        `SELECT l.status::text,l.currency::text,pr.timezone,
+      const context = await c.query<{ status: string; currency: string; timezone: string; due_day: number | null; consent: StoredConsent | null }>(
+        `SELECT l.status::text,l.currency::text,pr.timezone,l.due_day,
           (SELECT jsonb_build_object('accepted_at',z.accepted_at,'terms_version',z.terms_version,'privacy_version',z.privacy_version,'source',z.source) FROM public.consents z WHERE z.user_id=$2::uuid ORDER BY z.recorded_at DESC,z.id DESC LIMIT 1) consent
          FROM public.leases l JOIN public.organizations o ON o.id=l.org_id JOIN public.properties pr ON pr.org_id=l.org_id AND pr.id=l.property_id
          WHERE ${ctx} AND l.org_id=$1::uuid AND l.id=$6::uuid AND ${party}`, args);
@@ -52,15 +52,15 @@ export async function tenantHomeRead(s: Session, leaseId: string, readHistory = 
       if (!lease || !consentCoversCurrent(lease.consent)) return unavailable;
       if (!["active", "pending_signature"].includes(lease.status)) return unavailable;
       const invoices = await c.query<InvoiceRow>(
-        `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,currency::text
-         FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,id`, [s.orgId, leaseId]);
+        `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,currency::text
+         FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,period_start,id`, [s.orgId, leaseId]);
       if (invoices.rows.some(i => i.currency !== lease.currency)) return unavailable;
       const now = new Date();
       const visibleBill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
       const due = await readTenantLeaseDue(c, s.orgId, leaseId);
       const bill = billWithLeaseDue(visibleBill, due);
       const facts = tenantHomeFacts(
-        invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })),
+        invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day })),
         localReminderDate(now, lease.timezone), due.pendingMinor);
       if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
       return { state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts };

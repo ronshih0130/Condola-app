@@ -76,7 +76,7 @@ const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, matter_leases AS MATERIALIZED 
 ), overdue AS (
   SELECT lease_id, currency, sum(balance_minor)::text AS amount_minor,
          min(due_date) AS oldest_due_date,
-         (array_agg(extract(month FROM period_start)::int ORDER BY due_date, id))[1] AS oldest_month,
+         (array_agg(extract(month FROM period_start)::int ORDER BY due_date, period_start, id))[1] AS oldest_month,
          today - min(due_date) AS day_number,
          count(*)::int AS invoice_count,
          -- Subline choice (hub screens.md T-ROWS, PR #15): exactly one invoice with rent lines only.
