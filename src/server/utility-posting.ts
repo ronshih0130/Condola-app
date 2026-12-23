@@ -1241,7 +1241,8 @@ async function canZeroUtilityPosting(client:Client,orgId:string,lineId:string) {
   return result?.ok===true;
 }
 
-/** The immutable posting and its two legs must identify this exact allocation. */
+/** The immutable posting and its two legs must identify this exact allocation. The posted line is known by its id: a bill
+ * corrected back to an earlier amount has several lines that read the same. */
 async function utilityPostingProof(client:Client,orgId:string,lineId:string,contactId:string|null,unit:{id:string;property_id:string;currency:string}) {
   const result=await maybe<{ok:boolean}>(client,`SELECT EXISTS(SELECT 1 FROM utility_allocation_lines a WHERE a.org_id=$1 AND a.id=$2 AND (
     ($3::uuid IS NULL AND a.bearer='owner' AND a.lease_id IS NULL AND a.posted_invoice_id IS NULL AND a.posted_invoice_line_id IS NULL AND a.posted_ledger_transaction_id IS NULL AND a.posted_amount_minor IS NULL AND a.posted_description IS NULL)
@@ -1251,7 +1252,7 @@ async function utilityPostingProof(client:Client,orgId:string,lineId:string,cont
         WHERE t.org_id=a.org_id AND t.id=a.posted_ledger_transaction_id AND t.kind='invoice' AND t.source_table='utility_allocation_lines' AND t.source_id=a.id AND t.lease_id=a.lease_id AND t.property_id=$4 AND t.currency=$5
           AND a.posted_amount_minor>0 AND t.description=a.posted_description AND i.lease_id=a.lease_id AND i.property_id=$4 AND i.currency=$5 AND i.bill_to_contact_id=$3
           AND il.charge_type='utility' AND il.amount_minor=a.posted_amount_minor AND il.description=a.posted_description
-          AND (il.allocation_line_id=a.id OR (il.allocation_line_id IS NULL AND (SELECT count(*) FROM invoice_lines x WHERE x.org_id=i.org_id AND x.invoice_id=i.id AND x.charge_type='utility' AND x.amount_minor=a.posted_amount_minor AND x.description=a.posted_description)=1))
+          AND (il.allocation_line_id=a.id OR il.allocation_line_id IS NULL)
           AND NOT EXISTS(SELECT 1 FROM ledger_transactions rev WHERE rev.org_id=t.org_id AND rev.reverses_transaction_id=t.id)
           AND (SELECT count(*) FROM ledger_entries e WHERE e.org_id=t.org_id AND e.transaction_id=t.id)=2
           AND (SELECT count(*) FROM ledger_entries e WHERE e.org_id=t.org_id AND e.transaction_id=t.id AND e.currency=t.currency AND e.contact_id=$3 AND e.property_id=$4 AND e.lease_id=a.lease_id AND e.invoice_id=i.id AND ((e.account='tenant_receivable' AND e.amount_minor=a.posted_amount_minor) OR (e.account='other_income' AND e.amount_minor=-a.posted_amount_minor)))=2)
@@ -1445,6 +1446,8 @@ async function writeShares(
     `DELETE FROM utility_allocation_lines AS l
       WHERE l.run_id = $1::uuid
         AND l.posted_ledger_transaction_id IS NULL
+        -- A bill that can't change any more still points at its line, which stays here at zero.
+        AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = l.org_id AND il.allocation_line_id = l.id)
         AND NOT EXISTS (
           SELECT 1 FROM ${kept}
            WHERE l.lease_id IS NOT DISTINCT FROM s.lease_id

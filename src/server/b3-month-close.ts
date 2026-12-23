@@ -116,7 +116,8 @@ SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
 // drives the generated balance_minor. Never net two broken invoices together.
 // MGT-193-AC2: "credits" are the bills the electricity correction writes when the original bill can't change any more
 // (reversePostedLines in utility-posting.ts): nothing paid, only electricity lines, written by a ledger reversal of
-// an electricity posting, and every amount matched by the ledger. Any other negative bill is an issue.
+// an electricity posting, and every amount matched by the ledger. A credit against a bill that was stopped or written off
+// gives back money nobody paid. That and any other negative bill is an issue.
 const TOTALS = `WITH selected AS (
   SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.balance_minor,i.source,i.ledger_transaction_id
     FROM public.invoices i
@@ -140,6 +141,11 @@ const TOTALS = `WITH selected AS (
             FROM public.invoice_lines l WHERE l.org_id=$1 AND l.invoice_id=i.id)
      AND i.total_minor=(SELECT sum(e.amount_minor) FROM public.ledger_entries e
            WHERE e.org_id=$1 AND e.lease_id=i.lease_id AND e.invoice_id=i.id AND e.account='tenant_receivable')
+     AND NOT EXISTS (SELECT 1 FROM public.ledger_entries e
+           JOIN public.ledger_transactions r ON r.org_id=$1 AND r.id=e.transaction_id
+           JOIN public.ledger_entries o ON o.org_id=$1 AND o.transaction_id=r.reverses_transaction_id AND o.account='tenant_receivable'
+           JOIN public.invoices b ON b.org_id=$1 AND b.id=o.invoice_id AND b.status IN ('void','written_off')
+          WHERE e.org_id=$1 AND e.invoice_id=i.id AND e.account='tenant_receivable')
 ), reviewed AS (
   SELECT i.currency, i.total_minor AS billed, coalesce(a.confirmed,0) AS confirmed,
        CASE WHEN i.status IN ('open','partially_paid') THEN i.balance_minor ELSE 0 END AS outstanding,

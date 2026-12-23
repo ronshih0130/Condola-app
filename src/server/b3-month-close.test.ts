@@ -276,7 +276,8 @@ test("MGT-26: with bank_matching off, nothing on the page leads to the old bank 
   const line = (html: string) => html.match(/<li data-check="totals"[^]*?<\/li>/)?.[0] ?? "";
   const off = render({ bank: "off", totals });
   assert.match(line(off), /應繳和已確認繳款對不起來/);
-  assert.doesNotMatch(off, /\/m\/bank|去對帳/);
+  assert.doesNotMatch(off, /\/m\/bank/);
+  assert.match(line(off), /href="\/m\/payments\?month=2030-11&amp;tab=all&amp;close=2030-11"[^>]*>去對帳/, "the month's bills instead");
   for (const bank of [0, 4]) assert.match(line(render({ bank, totals })), /href="\/m\/bank\?month=2030-11">去對帳/);
 });
 

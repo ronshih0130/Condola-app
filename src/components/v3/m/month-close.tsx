@@ -75,8 +75,8 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       {row("reports", checks.reports === null ? copy.reportsTitle : checks.reports === 0 ? copy.reportsDone : text("reports", checks.reports), copy.reviewReports,
         moneyHref(checks.reportsMonth ?? month, "yours", undefined, month), !passed.reports && <p>{copy.reportsNote}</p>)}
       {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : copy.unbalanced, copy.review,
-        // While bank_matching is off, /m/bank is the old import page: no link leads there.
-        typeof checks.bank === "number" ? "/m/bank" : null,
+        // While bank_matching is off, /m/bank is the old import page: the month's bills instead.
+        typeof checks.bank === "number" ? "/m/bank" : moneyHref(month, "all", undefined, month),
         checks.totals?.map(total => {
           const format = (value: string) => amount(value, total.currency, locale);
           // MGT-193-AC2: money owed back after an electricity correction is said apart from what is still unpaid.
