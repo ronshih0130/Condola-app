@@ -182,7 +182,7 @@ export function phoneTicks(request: Request, slot: string) {
  return card?.trip === 2 && ticks?.invite === lineHash(card.token) ? ticks : null;
 }
 
-/** A person opening the address, as opposed to a script, frame or subresource. A hint from the client, never proof of who it is. */
+/** The address is opened as a page. */
 function opensPage(request: Request) {
  const mode = request.headers.get("sec-fetch-mode"), dest = request.headers.get("sec-fetch-dest");
  return request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html")
