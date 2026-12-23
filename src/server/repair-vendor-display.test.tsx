@@ -61,6 +61,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/server/b119-vendor-acceptance": { loadProxyAcceptanceContext: async () => null },
     "@/i18n/lanes/brand-v3-vendor-visit": {},
     "@/components/repair-thread": { RepairThread: omit },
+    "@/components/repair-post-expense": { RepairPostExpense: omit },
     "@/components/vendor-dispatch": { VendorDispatch: omit },
     "@/components/ui": { ErrorBanner: omit, PageHeader: omit, statusKey: () => "i_status" },
     "./approval-panel": { ApprovalPanel: omit },
@@ -151,7 +152,7 @@ test("repair list and history readers project the contact only on v3 and scope t
     customRolesAdmitted: () => false,
   };
   const queries = loadSource<typeof import("./queries")>("src/server/queries.ts", {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
     "./statement-current": {}, "./owner-rent-payments": {},
     "./tenant-lease-due": {},
     "./list-search": listSearch, "./money": {}, "./errors": {}, "./tenant-signed-pdf-rules": {},

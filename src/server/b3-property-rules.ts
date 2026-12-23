@@ -11,6 +11,8 @@ export type PropertyRoomFacts = {
   leaseId?: string | null; endDate?: string | null; renewalStatus?: string | null; propertyAddressReady?: boolean;
   /** The target's 樓層 alone (addressReady also needs the structured property address). */
   floorReady?: boolean;
+  /** The same 樓層 as typed (free text), for the Brand 4.0 floor drawing. */
+  floor?: string | null;
 };
 export function propertyRoomState(facts: PropertyRoomFacts) {
   const tasks: { key: PropertyTask; ready: boolean | null }[] = [

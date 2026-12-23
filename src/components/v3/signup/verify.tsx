@@ -29,7 +29,7 @@ export function VerifyV3({email,withheld=false,changed=false,error=false}: {emai
       <input type="hidden" name="email" value={email}/>
       <label>{c.nextEmail}<input name="nextEmail" value={nextEmail} onChange={e=>setNextEmail(e.target.value)} type="email" required autoFocus/></label>
       <label>{c.password}<input name="password" type="password" required autoComplete="current-password"/></label>
-      {failure && <p role="alert">{failure === "load" ? c.loadFailed : failure === "wait" ? c.throttle : c.saveFailed}</p>}
+      {failure && <p role="alert">{failure === "load" ? c.loadFailed : failure === "wait" ? c.throttle : failure === "mail_limit" ? c.mailLimit : failure === "recipient" ? c.withheld : c.saveFailed}</p>}
       <button type="submit" data-testid="signup-primary" className="btn" disabled={changing}>{failure === "load" ? c.retry : c.resend}</button>
       <button type="button" className="btn" disabled={changing} onClick={()=>setExpanded(false)}>{c.cancel}</button>
     </form>}

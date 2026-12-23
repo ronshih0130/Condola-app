@@ -28,6 +28,7 @@ async function admitted() {
 }
 function refresh(leaseId: string) {
   revalidatePath("/m/leases/" + leaseId);
+  revalidatePath("/m/leases/" + leaseId + "/esign");
   revalidatePath("/t/lease");
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
@@ -35,7 +36,7 @@ type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; ema
   | { ok: false; error: string; cancelled?: boolean; emailOutcome?: "rejected" | "paused" | "unknown"; reason?: SigningFailureReason; retryAfterSeconds?: number };
 const failed = (error: unknown): Result => {
   if (error instanceof MailDispatchError3) {
-    return { ok: false, error: 'errors.generic', emailOutcome: error.outcome, ...(error.recipient ? { reason: 'recipient' as const } : {}) };
+    return { ok: false, error: 'errors.generic', emailOutcome: error.outcome, ...(error.recipient ? { reason: 'recipient' as const } : error.limit ? { reason: error.limit === 'people' ? 'mail_signers' as const : 'mail_limit' as const } : {}) };
   }
   // Legacy delivery failures remain save failures; real admission failures still 404.
   // The production transport now reports paused via MailDispatchError3 above.
@@ -99,7 +100,8 @@ export async function actionEsignSign3(input: { caseId: string; versionId: strin
   } catch (error) {
     // MGT-190-AC7. A refresh can select a different live lease. Re-admit the
     // signer to this exact version before returning the cancellation signal.
-    if (input && (session.kind === "tenant" || session.kind === "owner")) {
+    // signerView admits only a signer of this version, the company's included (MGT-158-AC6).
+    if (input && ["tenant", "owner", "staff"].includes(session.kind)) {
       const view = await esignFlowV3.signerView(session, input.caseId, input.versionId).catch(() => null);
       if (view?.cancelled && view.versionStatus === "voided") return { ok: false, error: "errors.staleLease", cancelled: true };
     }

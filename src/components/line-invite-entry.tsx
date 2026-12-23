@@ -56,20 +56,33 @@ function validPhoneUrl(value: unknown): value is string {
  return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0);
 }
 
-/** A single same-origin POST, including on first visit. The click itself performs no fetch or redirect. */
-export async function preparePhoneInvite(token: string, retry: boolean): Promise<PhoneInvite> {
+function postPhoneInvite(fields: Record<string, string>) {
  const name = document.body?.dataset.lineCsrfCookie ?? defaultCsrfCookieName;
  const csrf = document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith(name + "="))?.split("=")[1] ?? "";
- const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
+ return fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
   // Suppress the entire Referer, but retain the Origin required by the same-origin CSRF check.
   referrer: "", referrerPolicy: "origin", redirect: "error", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ purpose: "invite", inviteToken: token, handoff: "authorize", csrf, ...(retry ? { retry: "true" } : {}) }) });
+  body: JSON.stringify({ purpose: "invite", csrf, ...fields }) });
+}
+
+/** A single same-origin POST, including on first visit. The click itself performs no fetch or redirect.
+ * `again` is this page's own private address when it shows the one card (PLT-76-AC11). */
+export async function preparePhoneInvite(token: string, retry: boolean, again?: string): Promise<PhoneInvite> {
+ const response = await postPhoneInvite({ inviteToken: token, handoff: "authorize", ...(retry ? { retry: "true" } : {}), ...(again ? { again } : {}) });
  const result = await response.json();
  if (response.status === 429 && result.error === "line_paused") throw new LinePausedError();
  if (!response.ok || !validPhoneUrl(result.url) || result.url.includes(token)
   || new URL(result.url).searchParams.has("disable_auto_login") !== retry
   || !Number.isSafeInteger(result.expiresIn) || result.expiresIn <= 0) throw new Error("unavailable");
  return { url: result.url, expiresIn: result.expiresIn };
+}
+
+export type LegalVersions = { terms: string; privacy: string };
+/** PLT-76-AC11. Keep the two ticks with the attempt this link leads to. The server records consent only with the join. */
+export async function agreePhoneInvite(url: string, agreed: boolean, shown: LegalVersions): Promise<void> {
+ const state = new URL(url).searchParams.get("state") ?? "";
+ const response = await postPhoneInvite({ handoff: "agree", state, agreed: String(agreed), ...shown });
+ if (!response.ok) throw new Error("unavailable");
 }
 
 /** Too many LINE attempts for this invitation within the hour. It opens again by itself. */

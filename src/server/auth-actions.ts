@@ -184,9 +184,9 @@ async function requestOrigin() {
 export async function actionForgot(formData: FormData) {
   const email = text(formData.get("email"));
   const info = await meta();
-  await requestPasswordReset(email, await requestOrigin(), info);
+  const asked = await requestPasswordReset(email, await requestOrigin(), info);
   const jar = await cookies();
-  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"));
+  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"), "limited" in asked);
   jar.set(cookie.name, cookie.value, cookie.options);
   redirect(forgotSentLocation());
 }
@@ -325,7 +325,7 @@ export async function actionAcceptInviteV3(formData: FormData) {
       const name = phoneCookieNames(slot).recovery;
       const opened = openPhoneReturn(slot, jar.get(name)?.value);
       if (opened && opened.token === text(formData.get("token")).trim()) {
-        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created, opened.trip), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
       }
     }
     redirect(outcome.to);
@@ -748,6 +748,7 @@ export async function actionAddExpense(formData: FormData) {
       description: text(formData.get("description")),
       amountText: text(formData.get("amount")),
       receiptName: text(formData.get("receipt")),
+      requestId: text(formData.get("requestId")),
     });
     redirect("/m/statements?saved=1");
   } catch (error) {
@@ -759,7 +760,7 @@ export async function actionCreateExpense(formData: FormData) {
   await requireCurrentConsent();
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    const created = await createExpense(session, expenseFields(formData));
+    const created = await createExpense(session, { ...expenseFields(formData), requestId: text(formData.get("requestId")) });
     redirect(`/m/expenses/${created.expenseId}?saved=1`);
   } catch (error) {
     bounce("/m/expenses/new", error);

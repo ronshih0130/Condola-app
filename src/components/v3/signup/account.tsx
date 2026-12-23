@@ -23,7 +23,7 @@ export function AccountV3() {
       }
     }}>
     <ImplicitSubmitSink />
-    {error && <p role="alert">{c.saveFailed}</p>}
+    {error && <p role="alert">{error === "mail_limit" ? c.mailLimit : c.saveFailed}</p>}
     <label>{c.email}<input name="email" value={email} onChange={e=>setEmail(e.target.value)} type="email" autoComplete="email" required autoFocus /></label>
     <label>{c.password}<input name="password" type="password" autoComplete="new-password" required /></label>
     <label>{c.confirmPassword}<input name="confirm" type="password" autoComplete="new-password" required /></label>

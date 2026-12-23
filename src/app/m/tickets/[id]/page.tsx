@@ -3,6 +3,7 @@ import Link from "@/components/link";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { makeT } from "@/i18n";
+import { RepairPostExpense } from "@/components/repair-post-expense";
 import { RepairThread } from "@/components/repair-thread";
 import { VendorDispatch } from "@/components/vendor-dispatch";
 import { ErrorBanner, PageHeader, statusKey } from "@/components/ui";
@@ -194,10 +195,7 @@ async function TicketDetailBody({
           {ticket.expense_id && ticket.expense_status !== "void" ? (
             <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
           ) : canPost && canWrite ? (
-            <label className="small">
-              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}
-              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>
-            </label>
+            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} payerMessage={t("i_expense_payer")} />
           ) : null}
           <div style={{ marginTop: 12 }}>
             <button

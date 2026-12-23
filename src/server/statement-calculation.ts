@@ -4,6 +4,7 @@ import { stableStringify } from "@/idempotency";
 import { many, maybe, one } from "./db";
 import { FlowError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
+import { feeRuleInForceSql } from "./owner-fee-rules";
 import { monthBounds } from "./money";
 import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateStatementOffsets, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
@@ -18,7 +19,11 @@ type Allocation = {
 };
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
 type Expense = { receipt_file_id: string | null; id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null };
-type Rule = { id: string; agreement_id: string; agreement_version: string; version: string; kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null; name: string };
+export type FeeTerms = { kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null; name: string };
+/** Without ids: the terms an issued report stored. */
+type Rule = FeeTerms & { id?: string; agreement_id?: string; agreement_version?: string; version?: string };
+const sameTerms = (a: FeeTerms, b: FeeTerms) =>
+  (["kind", "hybrid_mode", "percent_bp", "fixed_amount_minor", "minimum_minor", "name"] as const).every(key => (a[key] ?? null) === (b[key] ?? null));
 export type StatementCalculation = {
   orgId: string; ownerContactId: string; start: string; end: string; currency: string;
   properties: Property[]; payments: Array<Payment & { collector: "company" | "owner_direct"; allocations: Array<Allocation & { attributed: { rent: bigint; utility: bigint; deposit: bigint; other: bigint }; residual: bigint }>; unallocated: bigint }>;
@@ -107,8 +112,9 @@ function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposi
   };
 }
 
-/** Read source rows and calculate exactly the amounts used to issue a statement. */
-export async function calculateStatement(client: Client, orgId: string, ownerContactId: string, month: string): Promise<StatementCalculation> {
+/** Read source rows and calculate exactly the amounts used to issue a statement.
+ * MGT-197-AC4: `issuedFee` is what the issued report being corrected charged by, null for no rule. Without it, the rule in force counts. */
+export async function calculateStatement(client: Client, orgId: string, ownerContactId: string, month: string, issuedFee?: FeeTerms | null): Promise<StatementCalculation> {
   if (!/^\d{4}-\d{2}$/.test(month)) throw new FlowError("errors.required");
   const bounds = monthBounds(month);
   const properties = await many<Property>(client, `SELECT po.property_id::text,po.id::text AS ownership_id,po.effective_from::text,po.effective_to::text,p.currency,p.name,po.xmin::text AS owner_version,p.xmin::text AS property_version FROM property_owners po JOIN properties p ON p.org_id=$1 AND p.id=po.property_id WHERE po.org_id=$1 AND po.owner_contact_id=$2 AND (po.effective_to IS NULL OR po.effective_to >= $3::date) ORDER BY po.property_id,po.effective_from,po.id`, [orgId,ownerContactId,bounds.start]);
@@ -154,7 +160,9 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
            property_id::text,receipt_file_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
       FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND ${STATEMENT_EXPENSE_SQL}
        AND incurred_on BETWEEN $3 AND $4 AND currency=$5`, [orgId,propertyIds,bounds.start,bounds.end,currency]);
-  const rule = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name FROM management_agreements ma JOIN fee_rules fr ON fr.org_id=$1 AND fr.id=ma.fee_rule_id WHERE ma.org_id=$1 AND ma.owner_contact_id=$2 AND (ma.property_id IS NULL OR ma.property_id=ANY($3::uuid[])) AND ma.effective_from <= $4 AND (ma.effective_to IS NULL OR ma.effective_to > $4) ORDER BY ma.property_id NULLS LAST LIMIT 1`, [orgId,ownerContactId,propertyIds,bounds.end]);
+  const inForce = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name ${feeRuleInForceSql("$1","$2","$3::date","$4")}`, [orgId,ownerContactId,bounds.end,currency]);
+  // Unchanged terms keep the rule row, so a correction still matches the preview made from it.
+  const rule = issuedFee === undefined || (issuedFee && inForce && sameTerms(issuedFee, inForce)) ? inForce : issuedFee;
   // Preserve B014's existing registered-rent fee basis and minor-unit rounding.
   // CALC-S2 is separate; direct rent is not cash held by the management company.
   const assessedFee = rule ? managementFeeBig(rule, rent + directRent) : zero;

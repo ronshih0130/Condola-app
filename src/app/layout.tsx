@@ -17,6 +17,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { BRAND_V4_THEME_COLOR, brandV4ForRequest } from "@/server/brand-v4";
 import { attachBrandV4, brandRoot } from "@/lib/brand-root";
 import { RoleAvatar } from "@/components/v3/role-avatar";
+import { headerName } from "@/server/header-name";
 import { vendorWorkbenchBrandOrg } from "@/server/vendor-workbench";
 import "./globals.css";
 import "./ui-targets.css";
@@ -39,6 +40,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const prefs = await requestPrefs();
   const session = await readSession();
+  const name = session ? await headerName(session.name) : null;
   const chrome = await sandboxChrome(session);
   const t = makeT(prefs.locale);
   const showReset = demoModeEnabled() && session?.kind === "staff" && session.role === "admin";
@@ -63,7 +65,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </label>
           {v2 ? <BrandLink v2 /> : <BrandLink />}
           <span className="top-extra">
-            {session ? <span className="small">{v3 ? <RoleAvatar role={session.kind === "staff" ? "m" : session.kind === "owner" ? "o" : "t"} locale={prefs.locale} name={session.name} decorative /> : null}{session.name}</span> : <a href="/login">{t("i_sign_in")}</a>}
+            {session ? <span className="small">{v3 && name !== null ? <RoleAvatar role={session.kind === "staff" ? "m" : session.kind === "owner" ? "o" : "t"} locale={prefs.locale} name={name} decorative /> : null}{name}</span> : <a href="/login">{t("i_sign_in")}</a>}
           </span>
           <span className="locale-slot">
             <LocaleLinks />
