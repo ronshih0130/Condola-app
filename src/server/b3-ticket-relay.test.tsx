@@ -195,6 +195,10 @@ test("TK-RELAY-END / MGT-150-AC5: hub #155 end pills 已結案 / 已解決 ok, �
   const closed = estimateRelay(facts({ rule: "R1", holder: "none", step: "done", canAct: false, status: "closed", current: owner, jobs: job({ reported: true }) }));
   assert.deepEqual(shape(closed.nodes), ["t:report:done", "m:dispatch:done", "o:approve_estimate:done", "v:do_repair:done", "m:confirm_cost:done"]);
   assert.equal(closed.end, "closed"); assert.equal(closed.why, null); assert.equal(closed.now, null);
+  // MGT-218-AC4: the vendor's cost waits for staff, who can still confirm it on a closed repair.
+  const unpaid = estimateRelay(facts({ rule: "R1", holder: "none", step: "done", canAct: false, status: "closed", pendingCost: true, jobs: job({ reported: true }) }));
+  assert.deepEqual(shape(unpaid.nodes), ["t:report:done", "m:dispatch:done", "v:do_repair:done", "m:confirm_cost:next"]);
+  assert.deepEqual([unpaid.end, unpaid.now, unpaid.why], ["closed", null, null]);
   const resolved = estimateRelay(facts({ rule: "R4", holder: "none", step: "done", canAct: false, status: "resolved", jobs: job({ reported: true }) }));
   assert.deepEqual(shape(resolved.nodes), ["t:report:done", "m:dispatch:done", "v:do_repair:done"]);
   assert.equal(resolved.end, "resolved");
@@ -266,7 +270,9 @@ test("estimate relay invariants over every rule × status × estimate state", ()
     if (rule === "R1" || rule === "R4") {
       // TK-RELAY-END: no current step, an end pill, no why-line, no lead.
       assert.equal(now.length, 0); assert.ok(relay.end); assert.equal(relay.why, null); assert.equal(relay.lead, null);
-      assert.ok(relay.nodes.every(n => n.state === "done"));
+      // Spec-Change: MGT-218-AC4 (review 2026-12-23): on a closed repair 核對費用 is done only when the reported cost is confirmed.
+      const waits = rule === "R1" && status === "closed" && pendingCost;
+      assert.ok(relay.nodes.every(n => n.state === (waits && n.step === "confirm_cost" ? "next" : "done")));
       if (status !== "cancelled") assert.equal(relay.nodes.some(n => n.party === "o"), current?.requiresOwner === true);
       continue;
     }
