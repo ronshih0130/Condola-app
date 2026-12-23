@@ -191,6 +191,27 @@ test("PLT-34 LINE sign-in and the web share one count of second-step codes per p
  await parsed(done); assert.ok(sessionCookie(done));
  assert.equal(await count(), 0);
 });
+test("PLT-34 a LINE sign-in or join with a code holds one database connection at a time", async () => {
+ const factor = "JBSWY3DPEHPK3PXP";
+ await bindPersona("tenant");
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ // Where a pooler lends its connections per transaction, a request that holds one and waits for a second can wait forever.
+ const most = async (work: () => Promise<Response>, status = 200) => {
+  const { connect } = Client.prototype;
+  let open = 0, top = 0;
+  Client.prototype.connect = function (this: Client) { top = Math.max(top, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
+  try { await parsed(await work(), status); } finally { Client.prototype.connect = connect; }
+  return top;
+ };
+ const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+ for (const [code, status] of [[wrong, 401], [totpCode(factor), 200]] as const) {
+  browser = randomProof(); csrf = randomProof();
+  const login = await flow();
+  assert.equal(await most(() => session(req("/api/line/session", { flow: login.flow, idToken: jwt(), secondFactor: code })), status), 1);
+  const invite = await inviteFlow();
+  assert.equal(await most(() => acceptFlow(invite.flow, { secondFactor: code }), status), 1);
+ }
+});
 test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the web", async () => {
  const factor = "JBSWY3DPEHPK3PXP";
  await bindPersona("tenant");
