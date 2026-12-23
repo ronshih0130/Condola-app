@@ -54,7 +54,7 @@ function PaidOnField({ leaseId }: { leaseId: string | null }) {
   const [day, setDay] = useState(taipeiToday);
   return <>
     <input className="inp" type="date" name="paidOn" value={day} onChange={(event) => setDay(event.target.value)} />
-    {leaseId ? <PaymentMonthNote locale={locale} leaseId={leaseId} day={day} /> : null}
+    {leaseId ? <PaymentMonthNote locale={locale} of={{ leaseId }} day={day} /> : null}
   </>;
 }
 

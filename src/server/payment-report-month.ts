@@ -21,13 +21,25 @@ export const latePaymentOwnerSql = (ownership: string, start: string) => `EXISTS
   ) late WHERE late.org_id=${ownership}.org_id AND late.property_id=${ownership}.property_id
     AND ${ownership}.owner_contact_id IN (SELECT app.property_owners_on(late.org_id, late.property_id, late.day)))`;
 
-export type MonthItem = { orgId: string; propertyId: string; currency: string; day: string };
+/** The ownership covers this month: the owner is on its report list. The rule of the first report asks the same function. */
+export const ownedInMonthSql = (ownership: string, start: string) => `app.owned_in_month(${ownership}.effective_from, ${ownership}.effective_to, ${start})`;
 
-/** The month a payment with this date would count in if it is confirmed now, as YYYY-MM; null: the month of its own date. */
-export async function previewPaymentMonth(client: Client, payment: MonthItem) {
-  return (await one<{ month: string | null }>(client,
-    `SELECT to_char(${paymentReportMonthSql("$1::uuid", "$2::uuid", "$3", "$4::date")}, 'YYYY-MM') AS month`,
-    [payment.orgId, payment.propertyId, payment.currency, payment.day])).month;
+/** YYYY-MM of the owner's first report when the day is before it (MGT-200-AC7), else null. Shown only beside a later month. */
+export const reportStartSql = (org: string, property: string, currency: string, day: string) =>
+  `(SELECT to_char(nullif(max(app.owner_report_start(${org}, o.id, ${currency}::text, ${day})), date_trunc('month', ${day}::timestamp)::date), 'YYYY-MM')
+     FROM app.property_owners_on(${org}, ${property}, ${day}) AS o(id))`;
+
+export type MonthItem = { orgId: string; propertyId: string; currency: string; day: string };
+/** `start`: the owner's first report, when the item is dated before it (MGT-200-AC7). Null: it counts later because its own month is closed or reported. */
+export type LateMonth = { month: string; start: string | null };
+
+/** The month an item with this date would count in if it is saved now; null: the month of its own date. */
+export async function previewPaymentMonth(client: Client, item: MonthItem): Promise<LateMonth | null> {
+  const row = await one<{ month: string | null; start: string | null }>(client,
+    `SELECT to_char(${paymentReportMonthSql("$1::uuid", "$2::uuid", "$3", "$4::date")}, 'YYYY-MM') AS month,
+      ${reportStartSql("$1::uuid", "$2::uuid", "$3", "$4::date")} AS start`,
+    [item.orgId, item.propertyId, item.currency.trim(), item.day]);
+  return row.month ? { month: row.month, start: row.start } : null;
 }
 
 /**
