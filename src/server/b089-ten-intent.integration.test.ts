@@ -72,8 +72,8 @@ async function today(lease:string) {
  const c=await begin('admin');
  try {
   await c.query('SET LOCAL ROLE authenticated');
-  const rows=(await c.query(LISTS_SQL_FOR_TEST,[ORG_ID,day,'live',true,true,10000])).rows.filter(r=>r.lease_id===lease&&r.kind==='early_vacancy');
-  const counts=(await c.query(COUNTS_SQL_FOR_TEST,[ORG_ID,day,'live',true,true])).rows;
+  const rows=(await c.query(LISTS_SQL_FOR_TEST,[ORG_ID,day,'live',true,true,true,10000])).rows.filter(r=>r.lease_id===lease&&r.kind==='early_vacancy');
+  const counts=(await c.query(COUNTS_SQL_FOR_TEST,[ORG_ID,day,'live',true,true,true])).rows;
   assert.ok(counts.every(r=>r.count>=0));return rows;
  } finally { await close(c); }
 }

@@ -37,6 +37,7 @@ export const ERRORS: Record<string, string> = {
   "errors.expensePayerApprove": "i_expense_payer_approve",
   "errors.expenseVoid": "i_expense_void_done",
   "errors.expenseLocked": "i_expense_locked",
+  "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
   "errors.reportRange": "i_report_range",
   "errors.last5": "s_da160ee",
@@ -69,6 +70,8 @@ export const ERRORS: Record<string, string> = {
   "errors.phone": "i_phone",
   "errors.meter": "i_meter",
   "errors.utilityMethod": "i_utility_method_skip",
+  "errors.leaseEndUnknown": "i_lease_end_unknown",
+  "errors.moveOutUnconfirmed": "i_move_out_unconfirmed",
   // B-109b posting blocks (a config spanning units / a whole unit; missing or estimated readings; an archived or
   // missing selected room; 平均分攤 under a revision). No approved
   // sentence yet: the generic text until P52 copy exists; the key itself is the status.
@@ -79,6 +82,12 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityState": "i_utility_state",
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
+  "errors.taipowerPayer": "i_taipower_missing",
+  "errors.taipowerAnswered": "i_taipower_answered",
+  "errors.taipowerOwnerPays": "i_taipower_owner_pays",
+  "errors.taipowerBillExists": "i_taipower_bill_exists",
+  "errors.taipowerOldShare": "i_taipower_old_share",
+  "errors.taipowerBillFixed": "i_taipower_bill_fixed",
   "errors.billExists": "i_bill_exists",
   "errors.offboardingBillingAndRepairs": "i_offboarding_billing_and_repairs",
   "errors.lastAdmin": "i_last_admin",

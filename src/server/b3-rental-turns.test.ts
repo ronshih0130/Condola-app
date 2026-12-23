@@ -15,14 +15,14 @@ const session: Session = {
 const saved = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
 test.before(() => { process.env.CUSTOM_ROLES_ORG_ALLOWLIST = ""; });
 test.after(() => { if (saved === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = saved; });
-const ON = { v3: async () => true, gates: async () => ({ enabled: true, vacant: true, earlyVacancy: true }), now: () => new Date("2030-04-30T16:00:00Z") };
+const ON = { v3: async () => true, gates: async () => ({ enabled: true, vacant: true, earlyVacancy: true, renewal: true }), now: () => new Date("2030-04-30T16:00:00Z") };
 const forbidden = (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden";
 const never: typeof tx = async () => { assert.fail("must not start a transaction"); };
 
 test("brand OFF precedes admission and all other reads; today OFF precedes business tx", async () => {
   const gates = async () => { assert.fail("must not read item flags"); };
   assert.deepEqual(await staffRentalTurns({ ...session, kind: "tenant", role: null }, { v3: async () => false, gates, transaction: never }), { state: "off" });
-  assert.deepEqual(await staffRentalTurns(session, { ...ON, gates: async () => ({ enabled: false, vacant: true, earlyVacancy: true }), transaction: never }), { state: "off" });
+  assert.deepEqual(await staffRentalTurns(session, { ...ON, gates: async () => ({ enabled: false, vacant: true, earlyVacancy: true, renewal: true }), transaction: never }), { state: "off" });
 });
 
 test("R7: staff session shape and native role deny before flags or transaction", async () => {
@@ -58,8 +58,9 @@ test("ready DTO, uncapped counts, calendar boundary, shared list cap and scoped 
       calls.push(sql);
       if (sql.includes("app.has_role")) return { rows: [{ ok: true }] };
       if (sql === COUNTS_SQL_FOR_TEST || sql === LISTS_SQL_FOR_TEST) {
-        assert.deepEqual(args?.slice(0, 5), [session.orgId, "2030-05-01", "live", true, true]);
-        if (sql === LISTS_SQL_FOR_TEST) { assert.equal(args?.[5], RENTAL_TURN_LIST_LIMIT); return { rows }; }
+        // Spec-Change: MGT-193-AC3 — $6 is the renewal gate; the list limit moved to $7.
+        assert.deepEqual(args?.slice(0, 6), [session.orgId, "2030-05-01", "live", true, true, true]);
+        if (sql === LISTS_SQL_FOR_TEST) { assert.equal(args?.[6], RENTAL_TURN_LIST_LIMIT); return { rows }; }
         return { rows: [{ kind: "vacant", count: 80 }, { kind: "renewal_ask", count: 3 }, { kind: "early_vacancy", count: 2 }] };
       }
       assert.equal(sql, "SET LOCAL statement_timeout = '2s'");
@@ -74,7 +75,25 @@ test("ready DTO, uncapped counts, calendar boundary, shared list cap and scoped 
   })) });
   assert.ok(calls.indexOf(COUNTS_SQL_FOR_TEST) < calls.indexOf(LISTS_SQL_FOR_TEST));
   // R6 ordering is executed in SQL before LIMIT, then preserved by the mapper above.
-  assert.match(LISTS_SQL_FOR_TEST, /ORDER BY CASE kind WHEN 'renewal_ask' THEN 0 WHEN 'early_vacancy' THEN 1 ELSE 2 END,\s+date ASC NULLS LAST, coalesce\(lease_id, target_id\), target_kind\s+LIMIT \$6/);
+  assert.match(LISTS_SQL_FOR_TEST, /ORDER BY CASE kind WHEN 'renewal_ask' THEN 0 WHEN 'early_vacancy' THEN 1 ELSE 2 END,\s+date ASC NULLS LAST, coalesce\(lease_id, target_id\), target_kind\s+LIMIT \$7/);
+});
+
+test("MGT-193-AC3: the renewal gate reaches both statements, and only the 詢問續約意願 branch reads it", async () => {
+  for (const renewal of [true, false]) {
+    const seen: unknown[][] = [];
+    const transaction: typeof tx = async (_user, fn) => fn({ query: async (sql: string, args?: unknown[]) => {
+      if (sql.includes("app.has_role")) return { rows: [{ ok: true }] };
+      if (sql === COUNTS_SQL_FOR_TEST || sql === LISTS_SQL_FOR_TEST) seen.push(args ?? []);
+      return { rows: [] };
+    } } as unknown as Client);
+    await staffRentalTurns(session, { ...ON, transaction, gates: async () => ({ enabled: true, vacant: true, earlyVacancy: true, renewal }) });
+    assert.equal(seen.length, 2);
+    assert.ok(seen.every(args => args[5] === renewal));
+  }
+  for (const sql of [COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST]) {
+    assert.equal((sql.match(/\$6::boolean/g) ?? []).length, 1);
+    assert.match(sql, /'renewal_ask', c\.end_date,[\s\S]{0,120}FROM current_leases c\s+WHERE \$6::boolean AND c\.end_date BETWEEN/);
+  }
 });
 
 test("empty success differs from failed or refused reads, including failure after counts", async () => {

@@ -580,6 +580,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
+        // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
+        .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>
@@ -591,6 +593,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace('      ...repairCategoryInput(formData),\n', '$&      ...helperDraftInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
+        // Spec-Change: CoS 12/22 owner links — the owner page also sends which properties it showed
+        .replace(/(await updateOwner\(session, ownerId, \{[^}]*propertyIds: propertyIds\(formData\),\n)/, '$1      shownPropertyIds: formData.getAll("shownPropertyId").map(String),\n')
         // Spec-Change: MGT-172 AC7 create-lease result carries the signing outcome
         .replace("  leaseHref?: string;\n", "  leaseHref?: string;\n  signing?: import(\"./esign/create-signing-state\").CreateSigningResult;\n")
         .replace("    if (created.billKept) notice.set(\"bill\", \"kept\");\n", "    if (created.billKept) notice.set(\"bill\", \"kept\");\n    const signing = \"signing\" in created ? created.signing : undefined;\n    if (signing) notice.set(\"signing\", signing.state);\n")

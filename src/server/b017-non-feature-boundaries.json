@@ -140,8 +140,8 @@
     "sha256": "394d941dd1fae3132804e7821df6624049429886ab10bc601be3659431f08ca9"
   },
   "src/app/v/[token]/done/page.tsx#VendorCaseDonePage": {
-    "reason": "B-097 vendor bearer page RV-DONE: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) plus the service-only app.b097_vendor_done_view read; 404 unless vendor_job_v3 admits this token on an accepted open case; no staff role or session",
-    "sha256": "56c669a62e607787b0d4cdea34657e20e05337972d5d7dc95c2e5130161719ca"
+    "reason": "B-097 vendor bearer page RV-DONE: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) plus the service-only app.b097_vendor_done_view read; 404 unless vendor_job_v3 admits this token on an accepted open case; no staff role or session. MGT-206-AC1: an admitted token whose estimate waits for the owner is sent to its own job page instead of 404; no new read",
+    "sha256": "80a057668feed920f7a41e61f9f61bbc829b4ae06101d1484dd40408d77f5fe5"
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
     "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved.",
@@ -867,7 +867,7 @@
   },
   "src/server/room-invite.ts#roomInviteEnabledForOrg": {
     "reason": "Spec-Change: MGT-172. Feature-flag metadata predicate only, before current leases.edit authority and any business reads. Returns one org-scoped boolean; lookup failures fail closed. No business data, writes, or authority.",
-    "sha256": "1fca00ca56a03a3fd7b96b8d7c2c223ffcf99410736562e46c625c40965fc3ea"
+    "sha256": "0ad1ee68993b3b879560d35a06c27ac53d642e73c7ee1e144c3ea5af1bf3f4bb"
   },
   "src/server/esign/create-signing.ts#settleCreateSigning": {
     "reason": "Spec-Change: MGT-172. Internal system completion only after the original authorized lease create commits its start receipt; exact org/lease/request/digest and unsettled started row. Records one existing result enum even after permission/flag denial. No business reads, no invitation or version writes, no provider call, no request entry.",
