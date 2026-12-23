@@ -22,7 +22,7 @@ const savedCustom = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
 let db: Client;
 test.before(async () => {
   db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
-  for (const key of ["today_home", "today_dash", "move_out_notice", "custom_roles"]) {
+  for (const key of ["today_home", "today_dash", "move_out_notice", "lease_renewal", "custom_roles"]) {
     const row = (await query<{ value: unknown }>("SELECT value FROM platform_settings WHERE key = $1", [key])).rows[0];
     if (row) savedSettings.set(key, row.value);
   }
@@ -31,7 +31,7 @@ test.before(async () => {
 });
 test.after(async () => {
   try {
-    for (const key of ["today_home", "today_dash", "move_out_notice", "custom_roles"]) {
+    for (const key of ["today_home", "today_dash", "move_out_notice", "lease_renewal", "custom_roles"]) {
       if (savedSettings.has(key)) await query(`INSERT INTO platform_settings (key, value) VALUES ($1, $2::jsonb)
         ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [key, JSON.stringify(savedSettings.get(key))]);
       else await query("DELETE FROM platform_settings WHERE key = $1", [key]);
@@ -59,8 +59,8 @@ async function staffSession(userId: string, orgId: string, role: Role): Promise<
 }
 async function enable(orgId: string) {
   await query(`UPDATE organizations SET feature_flags = feature_flags ||
-    '{"today_home":true,"today_dash":true,"today_dash_vacant":true,"move_out_notice":true}'::jsonb WHERE id = $1`, [orgId]);
-  for (const key of ["today_home", "today_dash", "move_out_notice"]) {
+    '{"today_home":true,"today_dash":true,"today_dash_vacant":true,"move_out_notice":true,"lease_renewal":true}'::jsonb WHERE id = $1`, [orgId]);
+  for (const key of ["today_home", "today_dash", "move_out_notice", "lease_renewal"]) { // MGT-193-AC3: 詢問續約意願 needs 續約 on
     await query(`INSERT INTO platform_settings (key, value) VALUES ($1, jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($2::text)))
       ON CONFLICT (key) DO UPDATE SET value = jsonb_build_object('enabled', true, 'allowed_org_ids',
         coalesce(platform_settings.value->'allowed_org_ids', '[]'::jsonb) || jsonb_build_array($2::text))`, [key, orgId]);
@@ -462,9 +462,32 @@ test("§6 flag matrix: brand/home/dash OFF avoids business tx; item gates remove
   } finally { await query("UPDATE platform_settings SET value = $1::jsonb WHERE key = 'move_out_notice'", [JSON.stringify(move)]); }
 });
 
+test("MGT-193-AC3: 詢問續約意願 exists only while 續約 is on for the organization; the other kinds are untouched", async () => {
+  const o = await makeOrg(); const asked = await lease(await space(o), { end: date(10) });
+  await space(o); // 待出租
+  const before = await ready(o.staff.admin);
+  assert.deepEqual(before.mine.filter(x => x.kind === "renewal_ask").map(x => x.leaseId), [asked]);
+  const without = async (label: string) => {
+    const r = await ready(o.staff.admin);
+    assert.equal(r.counts.renewalAsk, 0, label); assert.ok(r.mine.every(x => x.kind !== "renewal_ask"), label);
+    assert.equal(r.counts.vacant, before.counts.vacant, label); assert.equal(r.counts.earlyVacancy, before.counts.earlyVacancy, label);
+  };
+  await query(`UPDATE organizations SET feature_flags = feature_flags || '{"lease_renewal":false}'::jsonb WHERE id = $1`, [o.orgId]);
+  await without("organization flag off");
+  await query(`UPDATE organizations SET feature_flags = feature_flags || '{"lease_renewal":true}'::jsonb WHERE id = $1`, [o.orgId]);
+  const value = (await query<{ value: unknown }>("SELECT value FROM platform_settings WHERE key = 'lease_renewal'")).rows[0].value;
+  try {
+    await query(`UPDATE platform_settings SET value = '{"enabled":true,"allowed_org_ids":[]}'::jsonb WHERE key = 'lease_renewal'`);
+    await without("not on the platform list");
+    await query(`UPDATE platform_settings SET value = '"on"'::jsonb WHERE key = 'lease_renewal'`);
+    await without("a setting that isn't well formed is off, here and on the 續約 page");
+  } finally { await query("UPDATE platform_settings SET value = $1::jsonb WHERE key = 'lease_renewal'", [JSON.stringify(value)]); }
+  assert.equal((await ready(o.staff.admin)).counts.renewalAsk, 1);
+});
+
 test("§6 actual SELECT denial for anon/non-member/cross-org, not just helper denial; repeatable read and read-only enforced", async () => {
   const o = await makeOrg(), other = await makeOrg(); await space(o); await lease(await space(o));
-  const params = [o.orgId, TODAY, "live", true, true];
+  const params = [o.orgId, TODAY, "live", true, true, true];
   for (const sql of [COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST]) {
     await db.query("BEGIN");
     try {

@@ -42,6 +42,7 @@ test("approved zh-TW words are verbatim (screens.md Round 7 batch 2 and batch 4 
   assert.deepEqual(c.why, {
     blocked_declined: "廠商未接此案。",
     blocked_link: "廠商的連結已失效，要重新分享或重新派工。",
+    blocked_unshared: "尚未把連結傳給廠商。請先確認分享內容。",
     emergency_open: "已緊急處理，屋主還可以核准估價。",
     emergency_back: "已緊急處理；屋主退回了估價，之後要重新估價。",
     resolved_owner: "已標成已解決，但還在等屋主核准估價。",
@@ -107,7 +108,9 @@ test("TK-WHY-RULE: every why-line, one line only, priority blocked → 已緊急
     [facts({ rule: "R6", step: "dispatch", current: declined, jobs: job() }), "blocked_declined"],
     [facts({ rule: "R8-blocked", step: "dispatch", current: declined, jobs: job() }), "blocked_declined"],
     [facts({ rule: "R8-blocked", step: "dispatch", current: { ...declined, eventAt: "2030-11-13T10:00:00Z" }, jobs: job() }), "blocked_link"], // older job's event
-    [facts({ rule: "R8-blocked", step: "dispatch", jobs: job() }), "blocked_link"], // expired / unshared / reassigned
+    [facts({ rule: "R8-blocked", step: "dispatch", jobs: job() }), "blocked_link"], // expired / reassigned
+    [facts({ rule: "R8-blocked", step: "dispatch", jobs: job({ currentUnshared: true }) }), "blocked_unshared"], // MGT-206-AC4
+    [facts({ rule: "R8-blocked", step: "dispatch", current: declined, jobs: job({ currentUnshared: true }) }), "blocked_declined"],
     [facts({ rule: "R8-blocked", step: "dispatch", jobs: job({ currentCreatedAt: null, latestRevoked: true }) }), "blocked_link"], // revoked
     [facts({ rule: "R8-blocked", step: "dispatch", jobs: job({ currentCreatedAt: null, any: false }) }), null], // never dispatched
     // emergency

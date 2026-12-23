@@ -10,7 +10,7 @@ import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import { ownStatusCopy } from "../../../i18n/lanes/brand-v3-own-status";
 
 const props: VendorTokenShellProps = {
-  locale: "zh-TW", context: { name: "陳師傅", company: "測試公司", property: "測試公寓", status: "assigned" },
+  locale: "zh-TW", context: { name: "陳師傅", company: "測試公司", property: "測試公寓", status: "assigned", accounts: true },
   title: "水龍頭", address: "測試地址", window: "Monday", status: "已指派", reported: false, canReport: true,
   children: <section data-testid="existing">Existing controls</section>,
 };
@@ -22,6 +22,12 @@ test("V-TOKEN / OV-SH-PHONE: ven-off lead, scoped brand, exact job card, no avat
   assert.match(html, /data-testid="existing"/);
   assert.doesNotMatch(html, /href="\/(?:login|v|api)|avatar|role="menu"|sidebar|登入後看全部未結案件/);
   assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3, "three restricted tabs; bell hidden");
+});
+
+test("MGT-206-AC5: with vendor accounts off no page behind the link has a tab or the sheet; the job stays", () => {
+  const html = renderToStaticMarkup(<VendorTokenShell {...props} context={{ ...props.context, accounts: false }} notificationHref="/v/token/notifications" />);
+  assert.doesNotMatch(html, /v-token-tabs|v-token-sheet|<dialog|aria-haspopup|\/notifications|>工作台<|>收款<|>通知</);
+  assert.match(html, /測試公寓・水龍頭/); assert.match(html, /data-testid="existing"/);
 });
 
 test("V-TOKEN: reported handoff uses clock, no completion tick or report primary", () => {
