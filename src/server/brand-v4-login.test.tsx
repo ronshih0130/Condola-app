@@ -91,7 +91,7 @@ test("the page draws 4.0 for every step, after the session redirect, and keeps t
 
 const SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", address = (email: string) => otpauthUrl(SECRET, email);
 const step = (extra: Partial<Parameters<typeof LoginStepV4>[0]> = {}) => renderToStaticMarkup(<LoginStepV4 locale="zh-TW" codes={null} after="/auth/continue"
-  setup={null} next="/t" wrong={false} demo={false} action={act} {...extra} />).replaceAll("<!-- -->", "");
+  setup={null} enroll={false} next="/t" wrong={false} demo={false} action={act} {...extra} />).replaceAll("<!-- -->", "");
 
 test("two-step: one field named as today, one solid button, the other ways as links; a wrong code is said at the field", () => {
   const html = step();
@@ -105,16 +105,22 @@ test("two-step: one field named as today, one solid button, the other ways as li
 });
 
 test("first set-up: the key in groups, the phone button, and a QR code only when the address fits", () => {
-  const html = step({ setup: { secret: SECRET, otpauth: address("a@example.test") } });
+  const html = step({ enroll: true, setup: { secret: SECRET, otpauth: address("a@example.test") } });
   assert.match(html, /name="step" value="enroll"/);
   assert.match(html, /JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP/);
   assert.match(html, /href="otpauth:\/\/totp\/[^"]*"[^>]*>在這支手機打開驗證器</);
   assert.equal(count(html, "<svg"), 1);
   assert.doesNotMatch(html, /改用備用碼/, "no backup codes exist yet");
-  const long = step({ setup: { secret: SECRET, otpauth: address("a-very-long-address-for-a-person@long-company-name.example.test") } });
+  const long = step({ enroll: true, setup: { secret: SECRET, otpauth: address("a-very-long-address-for-a-person@long-company-name.example.test") } });
   assert.equal(count(long, "<svg"), 0);
   assert.match(long, /JBSW Y3DP/);
   assert.doesNotMatch(long, /掃描/, "no words about a code that is not there");
+});
+
+test("a set-up that has run out still posts the set-up step, as today, and offers no backup code", () => {
+  const html = step({ enroll: true });
+  assert.match(html, /name="step" value="enroll"/);
+  assert.doesNotMatch(html, /改用備用碼|enroll-key/);
 });
 
 test("backup codes: all of them, copy before continue, and on to the same place as today", () => {

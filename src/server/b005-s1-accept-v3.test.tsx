@@ -1036,7 +1036,7 @@ import { LoginV4 } from "@/components/v4/login";
   .replace(`  if (!emailForm && await pageBrandV4(session?.orgId)) {
     return <LoginStepV4 locale={prefs.locale} codes={params.step === "backup" ? backup?.codes ?? [] : null} after={sameAppPath(next) || "/auth/continue"}
       setup={params.step === "enroll" && challenge?.secret && challenge.otpauth ? { secret: challenge.secret, otpauth: challenge.otpauth } : null} next={next}
-      wrong={Boolean(params.error)} demo={demoModeEnabled()} action={actionSecondFactor} />;
+      enroll={params.step === "enroll"} wrong={Boolean(params.error)} demo={demoModeEnabled()} action={actionSecondFactor} />;
   }
 `, "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');

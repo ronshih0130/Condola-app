@@ -20,9 +20,11 @@ function Copy({ text, words }: { text: string; words: TwoStepWords }) {
 
 /** Drawings login-code, login-backup, mfa-setup, mfa-desktop. One field, one action and one name (`code`), as in 3.0; the
  * choice between the app and a backup code is only which field is drawn, and it stays after a wrong code. */
-export function TwoStepV4({ setup, next, wrong, words, action }: {
+export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
   /** First set-up: the key, its address for the phone, and the QR drawing when the address fits in it. */
   setup: { secret: string; otpauth: string; qr: ReactNode } | null;
+  /** The step as the address names it, also when the set-up has run out and there is no key to show. */
+  enroll: boolean;
   next: string; wrong: boolean; words: TwoStepWords; action: Action;
 }) {
   const [backup, setBackup] = useState(false), [failed, setFailed] = useState<"app" | "backup">("app");
@@ -34,7 +36,7 @@ export function TwoStepV4({ setup, next, wrong, words, action }: {
   }}>
     <h1 className="b4-h1">{setup ? words.setup : backup ? words.backupTitle : words.title}</h1>
     {setup ? <><p className="b4-two-phone">{words.setupSay}</p><p className="b4-two-wide">{setup.qr ? words.scanSay : words.setupSay}</p></> : <p>{backup ? words.backupSay : words.say}</p>}
-    <input type="hidden" name="step" value={setup ? "enroll" : "2fa"} />
+    <input type="hidden" name="step" value={enroll ? "enroll" : "2fa"} />
     <input type="hidden" name="next" value={next} />
     {setup ? <div data-testid="enroll-key">
       <a className="b4-btn wide b4-two-phone" href={setup.otpauth}>{words.openApp}</a>
@@ -51,7 +53,7 @@ export function TwoStepV4({ setup, next, wrong, words, action }: {
     {words.demo ? <p className="b4-m b4-t">{words.demo}</p> : null}
     <PendingSubmit className="b4-btn pri wide" idle={words.go} pending={words.go} testId="mfa-submit" />
     <div className="b4-row b4-gate-lks">
-      {setup ? null : <button type="button" className="b4-lk" data-testid="mfa-way" onClick={() => setBackup(!backup)}>{backup ? words.toApp : words.toBackup}</button>}
+      {enroll ? null : <button type="button" className="b4-lk" data-testid="mfa-way" onClick={() => setBackup(!backup)}>{backup ? words.toApp : words.toBackup}</button>}
       <a className="b4-lk" href="/login">{words.other}</a>
     </div>
   </form>;
