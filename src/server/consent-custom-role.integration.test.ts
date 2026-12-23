@@ -6,11 +6,14 @@ import nextHeaders from "next/headers";
 import { Client } from "pg";
 import { cookieName } from "@/lib/cookie-names";
 import { SESSION_COOKIE } from "./auth";
-import { governCustomRole } from "./b017-custom-role-governance";
+import EnterPage from "@/app/auth/enter/page";
+import { governCustomRole, guardEffectiveSession } from "./b017-custom-role-governance";
 import { consentCoversCurrent } from "./consent";
 import { actionAcceptReconsent } from "./consent-actions";
+import { requireCurrentConsent } from "./consent-gate";
+import { actionDepositPolicy } from "./deposit-rules-actions";
 import { ORG_ID, USERS } from "./ids";
-import type { PermKey } from "./perms";
+import { noPermHref, type PermKey } from "./perms";
 import { resetAndSeed } from "./seed";
 import { readSession, sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -90,4 +93,95 @@ test("staff with a custom role accept new terms and go on to the page they wante
   assert.equal(consentCoversCurrent(before?.consent ?? null), false);
   assert.equal(await accept("/m/properties"), "/m/properties");
   assert.equal(consentCoversCurrent((await readSession())?.consent ?? null), true);
+});
+
+const written = async (userId: string) => (await db.query<{ n: number }>("SELECT count(*)::int AS n FROM consents WHERE user_id=$1 AND terms_version<>'old' AND recorded_at>=(SELECT max(recorded_at) FROM consents WHERE user_id=$1 AND terms_version='old')", [userId])).rows[0].n;
+
+test("the box must be ticked, and only the signed-in person's acceptance is written", async () => {
+  await customRole(USERS.manager, ["props.view"]);
+  await signIn(USERS.accountant);
+  await signIn(USERS.manager);
+  assert.equal(await accept("/m/properties", false), "/consent?next=%2Fm%2Fproperties&error=consent");
+  assert.equal(await written(USERS.manager), 0);
+  const form = new FormData();
+  for (const name of ["userId", "user_id"]) form.set(name, USERS.accountant);
+  form.set("consent", "on");
+  form.set("next", "/m/properties");
+  assert.equal(await goesTo(actionAcceptReconsent(form)), "/m/properties");
+  assert.deepEqual([await written(USERS.manager), await written(USERS.accountant)], [1, 0]);
+});
+
+test("without a page to return to, a custom role lands on a page it may open", async () => {
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}' WHERE id=$1`, [ORG_ID]);
+  await customRole(USERS.manager, ["props.view"]);
+  // Another site, the terms page itself and the sign-in page are never the next page.
+  for (const next of ["", "https://elsewhere.example/", "//elsewhere.example/", "/\\elsewhere.example/", "/consent", "/consent/portal", "/login"]) {
+    await signIn(USERS.manager);
+    const to = await accept(next);
+    assert.equal(to, "/m/properties", next);
+    assert.equal(noPermHref(to, (await readSession())!), null);
+  }
+});
+
+test("accepting gives no permission: what the role forbids stays forbidden", async () => {
+  await customRole(USERS.manager, ["props.view"]);
+  await signIn(USERS.manager);
+  path = "/m/properties";
+  assert.match(await goesTo(requireCurrentConsent(undefined, "page")), /^\/consent\?next=/, "nothing opens before the terms are accepted");
+  path = "/consent";
+  await accept("/m/properties");
+  path = "/m/properties";
+  const session = (await readSession())!;
+  assert.equal(await requireCurrentConsent(session, "page"), null);
+  assert.deepEqual(session.customRole?.keys, ["props.view"]);
+  await guardEffectiveSession(session, "props.view");
+  for (const key of ["leases.edit", "pay.record", "team.manage", null] as const) await assert.rejects(guardEffectiveSession(session, key), /errors\.forbidden/);
+  await assert.rejects(actionDepositPolicy({ leaseId: randomUUID() }), /errors\.forbidden/);
+});
+
+test("a custom role that was taken out of use still lets the person accept, and opens nothing", async () => {
+  await customRole(USERS.manager, ["props.view"]);
+  await signIn(USERS.admin);
+  const admin = (await readSession())!;
+  const roleId = (await db.query<{ id: string }>("SELECT role_id::text AS id FROM app.b017_assignments WHERE org_id=$1", [ORG_ID])).rows[0].id;
+  await governCustomRole(admin, { operation: "retire", roleId, requestId: randomUUID() });
+  await signIn(USERS.manager);
+  assert.equal(await accept("/m/properties"), "/m/properties");
+  assert.notEqual(noPermHref("/m/properties", (await readSession())!), null);
+});
+
+test("a vendor who is also staff with a custom role reaches the vendor page", async () => {
+  await customRole(USERS.manager, ["props.view"]);
+  await db.query("INSERT INTO contacts(org_id,display_name,is_vendor,user_id) VALUES($1,'Synthetic vendor',true,$2)", [ORG_ID, USERS.manager]);
+  await signIn(USERS.manager);
+  const enter = () => goesTo(EnterPage({ searchParams: Promise.resolve({ next: "/vendor-account" }) }));
+  path = "/auth/enter";
+  assert.equal(await enter(), "/consent?next=%2Fvendor-account");
+  path = "/consent";
+  assert.equal(await accept("/vendor-account"), "/vendor-account");
+  path = "/auth/enter";
+  assert.equal(await enter(), "/vendor-account");
+});
+
+test("signed out, or signed out elsewhere meanwhile: refused, and nothing is written", async () => {
+  await customRole(USERS.manager, ["props.view"]);
+  const { sessionId } = await signIn(USERS.manager);
+  await db.query("UPDATE auth_sessions SET revoked_at=now() WHERE id=$1", [sessionId]);
+  assert.equal(await accept("/m/properties"), "/login");
+  token = "";
+  assert.equal(await accept("/m/properties"), "/login");
+  assert.equal(await written(USERS.manager), 0);
+});
+
+test("built-in roles accept as before, and tenants still go to their own terms page", async () => {
+  for (const [userId, home] of [[USERS.admin, "/m"], [USERS.manager, "/m"], [USERS.accountant, "/m"]] as const) {
+    await signIn(userId);
+    assert.equal(await accept(""), home);
+    assert.equal(await written(userId), 1);
+    await signIn(userId);
+    assert.equal(await accept("/m/leases"), "/m/leases");
+  }
+  await signIn(USERS.tenant);
+  assert.equal(await accept("/t/pay"), "/consent/portal?next=%2Ft%2Fpay");
+  assert.equal(await written(USERS.tenant), 0);
 });
