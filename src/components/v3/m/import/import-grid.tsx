@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useLocale, useT } from "../../../locale";
 import { claimFormSubmit, releaseFormSubmit } from "../../../submit-once";
 import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-grid";
+import { openingNote } from "../../../../i18n/lanes/import-notes";
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
@@ -304,7 +305,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   if (phase.kind === "error") {
     return <ImportErrorView locale={locale} fileName={phase.fileName} notice={phase.notice} picker={picker} onRetry={() => { if (file) void loadFile(file); }} />;
   }
-  const openingRows = openingBalanceRows(table), openingNotice = openingRows ? t("im_opening", { n: openingRows }) : "";
+  const openingNotice = openingNote(locale, openingBalanceRows(table), phase.kind === "done");
   if (phase.kind === "done") {
     return <ImportDoneView locale={locale} notice={openingNotice} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
   }

@@ -104,7 +104,6 @@
  "im_h_rows": "Rows",
  "im_hist": "Import history",
  "im_ignored": "These columns will not be imported: {cols}",
- "im_opening": "Opening balances are not imported ({n} rows). Condola doesn't support them yet. These debts won't appear in Condola, so please track them separately.",
  "im_issues": "Issues",
  "im_line": "Line",
  "im_local": "The file is read in your browser only and is not uploaded anywhere.",

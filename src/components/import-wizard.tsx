@@ -4,6 +4,7 @@ import Link from "@/components/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
+import { openingNote } from "@/i18n/lanes/import-notes";
 import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib/spreadsheet";
 import {
   IMPORT_FIELDS,
@@ -492,12 +493,12 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             {refused.length ? null : <>{t("im_preview_help")}{" "}</>}
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
+          {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, false)}</p> : null}
           {ignoredIds.length ? (
             <p className="alert" data-testid="import-ignored-id">
               {t("im_ignored", { cols: ignoredIds.join("、") })}
             </p>
           ) : null}
-          {openingRows ? <p className="alert" data-testid="import-opening-notice">{t("im_opening", { n: openingRows })}</p> : null}
           <div style={{ overflowX: "auto" }}>
             <table className="t" data-testid="import-preview-table">
               <thead>
@@ -571,12 +572,12 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       {step === 3 ? (
         <div className="card pad" data-testid="import-result">
           <h2>{t("im_res_h")}</h2>
+          {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, true)}</p> : null}
           {ignoredIds.length ? (
             <p className="alert" data-testid="import-ignored-id">
               {t("im_ignored", { cols: ignoredIds.join("、") })}
             </p>
           ) : null}
-          {openingRows ? <p className="alert" data-testid="import-opening-notice">{t("im_opening", { n: openingRows })}</p> : null}
           {done.duplicateRows > 0 ? (
             <p className="alert" data-testid="import-duplicate-notice">
               {done.created.properties + done.created.units + done.created.rooms + done.created.leases + done.created.tenants + done.created.owners === 0

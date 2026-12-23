@@ -214,10 +214,13 @@ function isNationalIdHeader(key: string) {
   return key.includes("身分證") || key.includes("nationalid") || key.includes("idnumber") || key === "tenantid";
 }
 
-/** Debts from before Condola: MGT-185a-AC5. The amount is never read into a row; this counts the rows that have one, so the page can say so. */
+/** Debts from before Condola (MGT-185a-AC5) are never read into a row. This counts the rows that have something other than 0 there, readable or not, so the page can say so. */
 export function openingBalanceRows(table: string[][]): number {
   const columns = (table[0] ?? []).flatMap((header, at) => (OPENING_HEADERS.has(normHeader(header).replace(/\(.*$/, "")) ? [at] : []));
-  return table.slice(1).filter((cells) => columns.some((at) => /[1-9]/.test(String(cells[at] ?? "").normalize("NFKC")))).length;
+  return table.slice(1).filter((cells) => columns.some((at) => {
+    const text = String(cells[at] ?? "").normalize("NFKC").trim();
+    return /[1-9]/.test(text) || (!text.includes("0") && !/^(?:[-–—]*|無|沒有|none|n\/a)$/i.test(text));
+  })).length;
 }
 
 const OPENING_HEADERS = new Set(["期初欠款", "期初欠款金額", "前期欠款", "欠款", "欠款金額", "openingbalance", "openingarrears", "arrears"]);

@@ -117,14 +117,14 @@ test("MGT-185a-AC5: a file with amounts under 期初欠款 says before and after
   await page.addScriptTag({ content: script });
   await page.getByTestId("import-to-upload").click();
   const notice = page.getByTestId("import-opening-notice"), run = page.getByTestId("import-run");
-  const words = "「期初欠款」不會匯入，共 2 列。目前不支援期初欠款。這些欠款不會出現在租多啦，請另外追蹤。";
+  const words = (verb: string) => `2 列的「期初欠款」${verb}匯入。欠款不會出現在租多啦，請另外追蹤。`;
   await page.getByTestId("import-file").setInputFiles(file(["0", "3,500", "", "NT$800"]));
   await expect(run).toBeEnabled();
-  await expect(notice).toHaveText(words);
+  await expect(notice).toHaveText(words("不會"));
   await expect(page.getByTestId("import-ok-count")).toHaveText("4");
   await run.click();
   await expect(page.getByTestId("import-result")).toBeVisible();
-  await expect(notice).toHaveText(words);
+  await expect(notice).toHaveText(words("未"));
   assert.deepEqual(sent.map(body => [body.mode, body.rows.length]), [["preview", 4], ["commit", 4]]);
   assert.doesNotMatch(JSON.stringify(sent), /opening|3,?500|800/);
   // A file with the column, but without an amount: nothing to say.
@@ -155,11 +155,11 @@ test("MGT-185a-AC5: the 3.0 import table says the same, in the table and on its 
   await page.goto("http://127.0.0.1/m/import");
   await page.addScriptTag({ content: script });
   await page.locator("input[type=file]").first().setInputFiles({ name: "a.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
-  const notice = page.getByTestId("imp-notice"), words = "「期初欠款」不會匯入，共 1 列。目前不支援期初欠款。這些欠款不會出現在租多啦，請另外追蹤。";
-  await expect(notice).toHaveText(words);
+  const notice = page.getByTestId("imp-notice"), words = (verb: string) => `1 列的「期初欠款」${verb}匯入。欠款不會出現在租多啦，請另外追蹤。`;
+  await expect(notice).toHaveText(words("不會"));
   await page.getByTestId("imp-confirm").click();
   await expect(page.getByTestId("imp-done")).toBeVisible();
-  await expect(notice).toHaveText(words);
+  await expect(notice).toHaveText(words("未"));
   assert.equal(sent.length, 2);
   assert.doesNotMatch(sent.join(), /3500|"opening/);
 });

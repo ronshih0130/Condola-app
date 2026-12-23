@@ -2,6 +2,7 @@ import { importErrorDetailsEnabled } from "./import-feature";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
+import { openingNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
@@ -366,10 +367,10 @@ test("ROC year 115 is 2026-01-05 for era text, separators, and full-width digits
 
 test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that has it is counted, never read or refused", () => {
   for (const locale of ["zh-TW", "en"] as const) assert.equal(templateHeaders(locale).some((header) => /欠款|opening|arrears/i.test(header)), false, locale);
-  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "0", "0.00", "", "無", "-"];
+  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-"];
   for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears"]) {
     const table = [[...templateHeaders("zh-TW"), header], ...amounts.map((amount, index) => [...IMPORT_FIELDS.map((field) => lease({ unitLabel: `${index + 1}F` })[field]), amount])];
-    assert.equal(openingBalanceRows(table), 4, header);
+    assert.equal(openingBalanceRows(table), 5, header);
     const rows = tableToRows(table, matchColumns(table[0]));
     assert.equal(rows.some((row) => "opening" in row), false, header);
     assert.deepEqual(validateImportRows(rows, "2026-10-21").flatMap((row) => row.issues.filter((issue) => issue.severity === "error")).filter((issue) => issue.key !== "im_e_phone_dup"), [], header);
@@ -377,6 +378,17 @@ test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that h
   assert.equal(openingBalanceRows([[...templateHeaders("zh-TW")], IMPORT_FIELDS.map((field) => lease()[field])]), 0, "without the column");
   assert.equal(openingBalanceRows([]), 0);
   assert.equal("openingMinor" in totalsFromPlans([], "a.csv", true), false);
+});
+
+test("MGT-185a-AC5: the note names the rows, before and after the import, and says nothing without any", () => {
+  assert.deepEqual([openingNote("zh-TW", 3, false), openingNote("zh-TW", 1, true)], [
+    "3 列的「期初欠款」不會匯入。欠款不會出現在租多啦，請另外追蹤。", "1 列的「期初欠款」未匯入。欠款不會出現在租多啦，請另外追蹤。"]);
+  assert.deepEqual([[2, false], [2, true], [1, false], [1, true]].map(([rows, done]) => openingNote("en", rows as number, done as boolean)), [
+    "Opening balances in 2 rows won't be imported. These debts won't appear in Condola, so please track them separately.",
+    "Opening balances in 2 rows weren't imported. These debts won't appear in Condola, so please track them separately.",
+    "The opening balance in 1 row won't be imported. This debt won't appear in Condola, so please track it separately.",
+    "The opening balance in 1 row wasn't imported. This debt won't appear in Condola, so please track it separately."]);
+  assert.equal(openingNote("zh-TW", 0, false) + openingNote("en", 0, true), "");
 });
 
 test("one blocked row zeroes the commit totals and a dry run still counts the valid rows", () => {
