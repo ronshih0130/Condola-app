@@ -1,10 +1,13 @@
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { waitingReportsOn } from "./one-transfer";
 import { requireOrgScope } from "./org-guard";
+import { reportPanelOn } from "./payment-panel-links";
 import { can } from "./perms";
 import { displaySampleName } from "@/sample-name";
 import type { Session } from "./types";
+import { waitingReportRow, type WaitingReportRow } from "./waiting-report-rows";
 
 /**
  * B-074 / MGT-143-AC2, AC4 (R6-FAB 「記錄收到的錢」): the leases a staff member can record money against from the phone.
@@ -20,6 +23,8 @@ export type RecordMoneyChoice = {
   balanceMinor: number;
   /** Already paid on those open invoices, for 「已繳 {paid}・還差 {balance}」 (MGT-141). */
   paidMinor: number;
+  /** MGT-226-AC1: reports of this lease that still wait. Absent: none. */
+  reports?: WaitingReportRow[];
 };
 export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { state: "ready"; choices: RecordMoneyChoice[] };
 
@@ -65,11 +70,15 @@ export async function recordMoneyChoices(input: Session, deps: Deps = {}): Promi
     if (session.kind !== "staff" || session.needsSandbox || !can(session, "pay.record")) return { state: "forbidden" };
     const rows = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", async () => {
       await client.query("SET LOCAL statement_timeout = '2s'");
-      return (await client.query<Record<string, string>>(RECORD_MONEY_CHOICES_SQL, [session.orgId])).rows;
+      const choices = (await client.query<Record<string, string>>(RECORD_MONEY_CHOICES_SQL, [session.orgId])).rows;
+      return { choices, reports: choices.length ? await waitingReportsOn(client, session.orgId, choices.map(row => row.leaseId)) : [] };
     }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
-    return { state: "ready", choices: rows.map(row => ({
+    const panel = rows.reports.length > 0 && await reportPanelOn(session);
+    const reportsOf = (leaseId: string) => rows.reports.filter(report => report.leaseId === leaseId).map(report => waitingReportRow(report, panel, "zh-TW", session.calendar)); // The form is Chinese only.
+    return { state: "ready", choices: rows.choices.map(row => ({
       leaseId: row.leaseId, tenant: displaySampleName(row.tenant), spaceLabel: row.spaceLabel, propertyName: row.propertyName,
       currency: row.currency, balanceMinor: Number(row.balanceMinor), paidMinor: Number(row.paidMinor),
+      ...(rows.reports.some(report => report.leaseId === row.leaseId) ? { reports: reportsOf(row.leaseId) } : {}),
     })) };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
