@@ -23,6 +23,7 @@ import * as perms from "./perms";
 import { FlowError } from "./errors";
 import { setupChecklist } from "./onboarding-progress-rules";
 import type { SetupProgress } from "./onboarding-progress";
+import { remindersNotSentAllowed } from "./reminders-not-sent";
 import type { Session } from "./types";
 import type { PaymentTurnMatter, StaffPaymentTurns } from "./b3-payment-turns";
 import type { RentalTurnRow, StaffRentalTurns } from "./b3-rental-turns";
@@ -82,7 +83,7 @@ const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
   "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
-  "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
+  "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/reminders-not-sent": requireHere("../i18n/lanes/reminders-not-sent"), "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = todayModule.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const setupOnlyRemaining = todayModule.setupOnlyRemaining as typeof import("../components/v3/m/today/today").setupOnlyRemaining;
@@ -100,7 +101,7 @@ function readers(log: (tag: string) => void = () => undefined) {
     // B-077: only the default deps read snoozes; every caller here passes its own deps.
     "./b077-today-snooze": { readTodaySnoozes: unexpected, snoozeCandidates: () => [] },
     // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
-    "./b169-bills": { todayBillsNotice: unexpected },
+    "./b169-bills": { todayBillsNotice: unexpected }, "./reminders-not-sent": { remindersNotSentAllowed, remindersNotSentTurn: unexpected },
   }) as typeof import("./today-v3");
 }
 function readDeps() {
@@ -160,7 +161,7 @@ test("T-FAIL: with nothing read there are no turn counts or rows; monthly figure
 });
 
 test("MGT-193-AC1: one missing source costs its own rows and every total; the other rows stay", () => {
-  const names = { payments: "繳款", rentals: "租約", overdue: "逾期", repairs: "維修", bank: "銀行對帳", monthClose: "月結", reply: "訊息", inviteFailures: "邀請" } as const;
+  const names = { payments: "繳款", rentals: "租約", overdue: "逾期", repairs: "維修", bank: "銀行對帳", monthClose: "月結", reply: "訊息", inviteFailures: "邀請", reminders: "繳款提醒" } as const;
   const row = { payments: /陳先生/, rentals: /空了 16 天/, overdue: /林小姐/ } as const;
   for (const key of model.TODAY_SOURCES) {
     const html = render({ turns: { ...turns, [key]: { state: "unavailable" } } });
