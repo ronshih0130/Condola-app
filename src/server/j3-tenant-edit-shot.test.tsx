@@ -43,6 +43,8 @@ async function renderRoute({ brandOn, editOn, shotOn, listed, target = paymentId
     "../../../server/b090-tenant-pay": { tenantPayView: async () => view },
     "./pay": pay,
     "../notifications/tenant-landing": {},
+    "../../../server/brand-v4": { pageBrandV4: async () => false }, // Brand 4.0 off: this page is the 3.0 one
+    "../../v4/tenant-pay": { tenantPayFitsV4: () => true },
   };
   const code = ts.transpileModule(routeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};

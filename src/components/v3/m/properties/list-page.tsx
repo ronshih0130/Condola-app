@@ -7,6 +7,8 @@ import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
 import { emptyActionAllowed, emptyPageAction } from "../../../../lib/empty-cta";
 import { PropertiesListView } from "./list";
+import { pageBrandV4 } from "../../../../server/brand-v4";
+import { PropertiesListV4 } from "../../../v4/properties-list";
 
 /** B-057 S1: the /m/properties body while brand_v3 and daily_ops_panel are ON for the organisation. */
 export async function PropertiesListV3Page({ session, params }: { session: Session; params: PropertyListInput }) {
@@ -20,6 +22,7 @@ export async function PropertiesListV3Page({ session, params }: { session: Sessi
       if (emptyActionAllowed(action, setup, key => setup.permissions.includes(key))) emptyAction = { href: action.href };
     }
     const canImport = session.role === "admin" || session.role === "manager";
+    if (await pageBrandV4(session.orgId)) return <PropertiesListV4 data={data} locale={session.locale} params={params} canCreate={can(session, "props.edit")} emptyAction={emptyAction?.href ?? null} />;
     return <PropertiesListView data={{state:"mgt175",list:data}} locale={session.locale} params={params}
       actions={{ canCreate: can(session, "props.edit"), canImport, emptyAction }} />;
   } catch (error) {
