@@ -21,7 +21,8 @@ export function ReadingRefusal({ locale, error, billed, order = null, rooms = []
     const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo") => fill(c[key], months);
     const query = new URLSearchParams({ unit: unit.id, month: order.other, run: order.runId });
     return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-order"><p><b>{[unit.label, ...rooms].join(" · ")}</b></p>
-      {order.kind === "earlier" ? <><p>{say("orderEarlier")}</p><p>{say("orderEarlierDo")}</p></>
+      {order.kind !== "billed" && order.restart ? <><p>{say(order.kind === "earlier" ? "orderEarlier" : "order")}</p><p>{contact}</p></>
+        : order.kind === "earlier" ? <><p>{say("orderEarlier")}</p><p>{say("orderEarlierDo")}</p></>
         : order.kind === "billed" ? <><p>{say("orderBilled")}</p>
           {order.tenant !== "other" && <p>{say("orderSame")}</p>}
           {order.tenant !== "same" && <p>{say("orderOther")} {contact}</p>}</>

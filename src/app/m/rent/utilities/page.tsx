@@ -306,7 +306,7 @@ export default async function UtilityPostingPage({
               {detail.lines.filter((line, index, all) => {
                 const id = line.room_id ?? detail.run.unit_id;
                 const last = reading?.last[id];
-                return last && line.previousKwh !== null && line.previousKwh !== last.kwh && all.findIndex((other) => (other.room_id ?? detail.run.unit_id) === id) === index;
+                return ((last && line.previousKwh !== null && line.previousKwh !== last.kwh) || reading?.below?.includes(id)) && all.findIndex((other) => (other.room_id ?? detail.run.unit_id) === id) === index;
               }).map((line) => <p key={line.id} className="alert warn" data-testid="reading-differs">{line.space_label}：{rc.differs}</p>)}
               <UtilityConfirmForm
                 runId={detail.run.id}

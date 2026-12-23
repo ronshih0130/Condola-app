@@ -17,7 +17,7 @@ import type { Session } from "./types";
 import { readingView } from "./utility-last-reading";
 import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
-let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, earlier: { x: Home; run: string };
+let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, earlier: { x: Home; run: string }, withoutFullBills: unknown;
 const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
 const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
 const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
@@ -34,6 +34,7 @@ test.before(async () => {
   await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
   const x = await home();
   earlier = { x, run: await register(x, M1, [[1000, 1100]]) }; // billed the way it was before complete bills
+  withoutFullBills = await correctedWhileReviewed(invoiced).then(() => null, (e: unknown) => e); // only possible before they are on
   await enableFullBillForTest(h.db, ORG_ID);
 });
 test.after(async () => { await h?.cleanup(); });
@@ -616,4 +617,176 @@ test("MGT-219-AC2: a later month on a bill: the way out for the tenants of both 
   await assert.rejects(confirmUtilityRun(admin, second.runId), again);
   const { spaces, ...rest } = (await order(rooms, M2))!;
   assert.deepEqual([rest, [...spaces].sort()], [{ kind: "billed", tenant: null, month: M2, other: M3, runId: third }, [...rooms.spaces].sort()]);
+});
+
+/** What the unit's tenants are charged for electricity on invoices, after the credits of corrections, in NT$. */
+const invoiced = async (x: Home) => (await h.db.query(`SELECT coalesce(sum(i.amount_minor),0)::int/100 AS total FROM invoice_lines i JOIN invoices v ON v.org_id=i.org_id AND v.id=i.invoice_id JOIN leases l ON l.id=v.lease_id
+  WHERE l.unit_id=$1 AND i.charge_type IN ('utility','credit')`, [x.unit])).rows[0].total as number;
+
+/** M2 is being corrected while M3 is reviewed. `total` is what the unit's tenants are charged, in NT$. */
+async function correctedWhileReviewed(total: (x: Home) => Promise<number>) {
+  const x = await home();
+  await register(x, M1, [[1000, 1080]]);
+  const second = await register(x, M2, [[1080, 1160]]);
+  await prepare(x, M2, [[1080, 1170]], null, { sourceRunId: second }); // 試算 only
+  const third = await prepare(x, M3, [[1080, 1260]]);
+  assert.deepEqual((await page(x, M3))!.last, {}, "the review had no figure to compare with");
+  await confirmUtilityRun(admin, second);
+  await assert.rejects(confirmUtilityRun(admin, third.runId), again);
+  assert.deepEqual(await order(x, M3), { kind: "earlier", month: M3, other: M2, runId: second, spaces: [x.unit] });
+  assert.equal(await total(x), 680);
+  await register(x, M3, [[1170, 1260]]);
+  assert.equal(await total(x), 1040);
+
+  // Still being corrected when the later month is confirmed: refused too.
+  const y = await home();
+  const open = await register(y, M2, [[1080, 1160]]);
+  await prepare(y, M2, [[1080, 1170]], null, { sourceRunId: open });
+  const next = await prepare(y, M3, [[1080, 1260]]);
+  await assert.rejects(confirmUtilityRun(admin, next.runId), again);
+  await confirmUtilityRun(admin, open);
+  await assert.rejects(confirmUtilityRun(admin, next.runId), again);
+  assert.equal(await total(y), 360);
+}
+test("reading order: a month being corrected while the next one is reviewed is not charged twice", () => correctedWhileReviewed(registered));
+test("reading order: a month being corrected while the next one is reviewed is not charged twice, without complete bills", () => { if (withoutFullBills) throw withoutFullBills; });
+
+test("reading order: the earlier month's confirmation waits on a lock while the later one is reviewed", async () => {
+  const x = await home();
+  await register(x, M1, [[1000, 1080]]);
+  const second = await prepare(x, M2, [[1080, 1160]]), gate = await h.begin("admin");
+  let earlierMonth: Promise<unknown>, third: { runId: string };
+  try {
+    await gate.query("SELECT pg_advisory_xact_lock(hashtext('utility-deposit-unit:'||$1::text))", [x.unit]);
+    earlierMonth = confirmUtilityRun(admin, second.runId).then(() => "ok", (e: Error) => e);
+    await waiting(1);
+    third = await prepare(x, M3, [[1080, 1260]]);
+  } finally { await h.close(gate); }
+  assert.equal(await earlierMonth, "ok");
+  await assert.rejects(confirmUtilityRun(admin, third.runId), again);
+  assert.equal(await registered(x), 640);
+});
+
+test("reading order: the figure the review showed was corrected since: refused, and with the new one shown it is the person's decision", async () => {
+  const x = await home();
+  await register(x, M1, [[1000, 1080]]);
+  const second = await register(x, M2, [[1080, 1100]]), third = await prepare(x, M3, [[1080, 1260]]);
+  await register(x, M2, [[1080, 1170]], null, { sourceRunId: second });
+  await assert.rejects(confirmUtilityRun(admin, third.runId), again, "1100 was shown, 1170 is registered");
+  await confirmUtilityRun(admin, second); // pressed again: nothing changes
+  await assert.rejects(confirmUtilityRun(admin, third.runId), again);
+  await prepare(x, M3, [[1080, 1260]]);
+  await confirmUtilityRun(admin, third.runId);
+
+  // A month without readings in between changes nothing.
+  const e = await home(), method = (value: string) => h.db.query("UPDATE units SET electricity_method=$2 WHERE id=$1", [e.unit, value]);
+  await method("even");
+  await prepareUtilityRun(admin, { unitId: e.unit, periodStart: monthBounds(M2).start, periodEnd: monthBounds(M2).end, rateMajor: 4, totalKwh: null, billTotalMajor: 400, overrideReason: "", readings: [] }).then(({ runId }) => confirmUtilityRun(admin, runId));
+  await method("by_reading");
+  const last = await prepare(e, M3, [[1080, 1260]]), one = await prepare(e, M1, [[1080, 1170]]);
+  await confirmUtilityRun(admin, one.runId);
+  await assert.rejects(confirmUtilityRun(admin, last.runId), again);
+  assert.equal((await order(e, M3))!.runId, one.runId);
+
+  // Another 上期度數, the same kWh: not refused when it was shown, refused when it wasn't.
+  const y = await home();
+  const next = await prepare(y, M3, [[1080, 1260]]);
+  await register(y, M2, [[1085, 1170]]);
+  await assert.rejects(confirmUtilityRun(admin, next.runId), again);
+  await register(y, M3, [[1170, 1260]]);
+  assert.equal(await registered(y), 700);
+});
+
+test("reading order: a replaced sub-meter's month can be corrected and put back beside the later one", async () => {
+  const x = await home();
+  const first = await register(x, M1, [[0, 90]]), third = await register(x, M3, [[0, 50]]);
+  for (const pair of [[0, 90], [0, 85], [0, 95], [0, 90]] as Pair[]) {
+    await prepare(x, M1, [pair], null, { sourceRunId: first });
+    await prepare(x, M1, [pair], null, { sourceRunId: first }); // corrected twice before it is confirmed
+    await confirmUtilityRun(admin, first);
+    assert.equal(await registered(x), pair[1] * 4 + 200, String(pair));
+  }
+  // Both being corrected at once: each can be put back.
+  await prepare(x, M1, [[0, 80]], null, { sourceRunId: first });
+  await prepare(x, M3, [[0, 40]], null, { sourceRunId: third });
+  await register(x, M1, [[0, 90]], null, { sourceRunId: first });
+  await register(x, M3, [[0, 50]], null, { sourceRunId: third });
+  assert.equal(await registered(x), 560);
+  // The later month on a bill, where it can't be voided any more.
+  const y = await home();
+  const old = await register(y, M1, [[500, 590]]);
+  await h.db.query("UPDATE leases SET status='ended', end_date=$2, moved_out_on=$2 WHERE id=$1", [y.first.id, monthBounds(M1).end]);
+  const next = await y.lease(`${M2}-01`), later = await register(y, M2, [[500, 550]]);
+  assert.equal(await bill(y, M3, next.id), 200);
+  await assert.rejects(voidUtilityRun(admin, later, "synthetic"), flow("errors.utilityBilled"));
+  await prepare(y, M1, [[500, 580]], null, { sourceRunId: old });
+  await register(y, M1, [[500, 590]], null, { sourceRunId: old });
+  assert.equal(await registered(y), 560);
+
+  // The same meter: raising the end into kWh that the later month has as well is still refused, and putting it back works.
+  const z = await home();
+  const one = await register(z, M1, [[1080, 1170]]);
+  await register(z, M2, [[1080, 1260]]);
+  await prepare(z, M1, [[1080, 1200]], null, { sourceRunId: one });
+  await assert.rejects(confirmUtilityRun(admin, one), again);
+  await register(z, M1, [[1080, 1170]], null, { sourceRunId: one });
+});
+
+test("reading order: putting a corrected month back is refused once another month was registered from its figure since", async () => {
+  const x = await home();
+  await register(x, M1, [[1000, 1080]]);
+  const third = await register(x, M3, [[1080, 1260]]);
+  await prepare(x, M3, [[1170, 1260]], null, { sourceRunId: third });
+  const second = await prepare(x, M2, [[1080, 1170]]), gate = await h.begin("admin");
+  let confirming: Promise<unknown>, back: Promise<unknown>;
+  try {
+    await gate.query("SELECT pg_advisory_xact_lock(hashtext('utility-deposit-unit:'||$1::text))", [x.unit]);
+    confirming = confirmUtilityRun(admin, second.runId).then(() => "ok", (e: Error) => e);
+    await waiting(1);
+    back = prepare(x, M3, [[1080, 1260]], null, { sourceRunId: third });
+    await waiting(2);
+  } finally { await h.close(gate); }
+  assert.equal(await confirming, "ok");
+  await back;
+  // This review came after it and shows the warning: the person's decision. Without the warning it would be refused.
+  assert.equal((await page(x, M3))!.last[x.unit].kwh, 1170);
+  await h.db.query("UPDATE utility_allocation_runs SET inputs=jsonb_set(inputs,'{order,seen}','{}') WHERE id=$1", [third]);
+  await assert.rejects(confirmUtilityRun(admin, third), again);
+  await register(x, M3, [[1170, 1260]], null, { sourceRunId: third });
+  assert.equal(await registered(x), 1040);
+});
+
+test("MGT-219: a replaced sub-meter is never told to continue from a figure of the other month", async () => {
+  const x = await home();
+  const first = await prepare(x, M1, [[0, 90]]), third = await register(x, M3, [[0, 50]]);
+  await assert.rejects(confirmUtilityRun(admin, first.runId), again);
+  assert.deepEqual(await order(x, M1), { kind: "later", restart: true, month: M1, other: M3, runId: third, spaces: [x.unit] });
+  await assert.rejects(prepare(x, M3, [[90, 50]], null, { sourceRunId: third }), flow("errors.utilityLower"), "what the page asked for before");
+  // What works: void the later month, confirm this one, register the later one again.
+  await voidUtilityRun(admin, third, "synthetic");
+  await confirmUtilityRun(admin, first.runId);
+  await register(x, M3, [[0, 50]]);
+  assert.equal(await registered(x), 560);
+
+  const y = await home();
+  const old = await prepare(y, M1, [[0, 90]]), later = await prepare(y, M3, [[0, 50]]);
+  await confirmUtilityRun(admin, old.runId);
+  await assert.rejects(confirmUtilityRun(admin, later.runId), again);
+  assert.deepEqual(await order(y, M3), { kind: "earlier", restart: true, month: M3, other: M1, runId: old.runId, spaces: [y.unit] });
+  await register(y, M3, [[0, 50]]);
+});
+
+test("reading order: with a later month registered, the review still says that it starts below the last registered figure", async () => {
+  const x = await home();
+  await register(x, M1, [[1000, 1080]]);
+  await register(x, M3, [[1170, 1260]]);
+  const second = await prepare(x, M2, [[1070, 1170]]);
+  const shown = (await page(x, M2))!;
+  assert.deepEqual([shown.last, shown.below], [{}, [x.unit]]);
+  await confirmUtilityRun(admin, second.runId);
+  const y = await home();
+  await register(y, M1, [[1000, 1080]]);
+  await register(y, M3, [[1170, 1260]]);
+  await prepare(y, M2, [[1080, 1170]]);
+  assert.equal((await page(y, M2))!.below, undefined);
 });

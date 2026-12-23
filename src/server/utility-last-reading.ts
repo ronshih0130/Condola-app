@@ -19,13 +19,15 @@ export type LastReading = { kwh: number; month: string; sameTenant: boolean; bla
 export type BilledHelp = { kind: "next"; month: string; runId: string | null } | { kind: "contact" };
 /** MGT-219: another month (`other`) is registered from the same 上期度數 as `month` in these spaces, so confirming `month` would charge the
  *  same kWh twice. later: it can still be corrected. billed: it is a later month on a bill; `tenant` says whether the same tenant has both
- *  months, or null when that isn't certain. earlier: an earlier month, registered after `month` was reviewed. */
-export type OrderHelp = { month: string; other: string; runId: string; spaces: string[] } & ({ kind: "later" | "earlier" } | { kind: "billed"; tenant: "same" | "other" | null });
-export type ReadingView = { last: Record<string, LastReading>; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
+ *  months, or null when that isn't certain. earlier: an earlier month, registered after `month` was reviewed. restart: whichever of
+ *  the two is later ends below the other, so its sub-meter was replaced and no figure of one month continues in the other. */
+export type OrderHelp = { month: string; other: string; runId: string; spaces: string[] } & ({ kind: "later" | "earlier"; restart?: true } | { kind: "billed"; tenant: "same" | "other" | null });
+/** below: a later month is registered, and the month reviewed here starts below the last registered 本期度數 in these spaces. */
+export type ReadingView = { last: Record<string, LastReading>; below?: string[]; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
 type Request = { unitId: string; spaceIds: string[]; month: string; error?: string; typed?: string | string[]; rate?: string };
 
 type Reading = { spaceId: string; leaseId: string | null; previousKwh: number | null; currentKwh: number | null; kwh: number | null };
-type Run = { id: string; status: string; month: string; rate: string; inputs: unknown; billed: string[] | null };
+type Run = MeterMonth & { rate: string; billed: string[] | null };
 
 function readings(inputs: unknown): Reading[] {
   const rows = inputs && typeof inputs === "object" ? (inputs as { readings?: unknown }).readings : null;
@@ -35,14 +37,56 @@ function readings(inputs: unknown): Reading[] {
     ? [{ spaceId: row.spaceId, leaseId: typeof row.leaseId === "string" ? row.leaseId : null, previousKwh: kwh(row.previousKwh), currentKwh: kwh(row.currentKwh), kwh: kwh(row.kwh) }] : []);
 }
 
+/** A meter's registered months, the newest first: every one that isn't a draft or void. One being corrected counts with what is typed now. */
+export type MeterMonth = { id: string; status: string; month: string; inputs: unknown };
+/** From one reading to the other, in Wh. */
+type Span = { from: number; to: number };
+/** Kept in a 3.0 review (`inputs.order`), so that 確認登記電費 compares figures, never times. Per space, seen: the earlier months that were
+ *  registered over the reviewed figures already, so that the review could warn. before, in a correction: the figures it replaces, and
+ *  the months that were registered over those. */
+export type ReviewOrder = { seen: Record<string, (Span & { run: string })[]>; before?: Record<string, Span & { beside: string[] }> };
+
+/** What each space used by readings. A month of 0 kWh takes nothing, and 平均分攤 has no readings. Whoever lives there. */
+const spans = (inputs: unknown) => new Map(readings(inputs).flatMap(row => row.previousKwh !== null && (row.kwh ?? 0) > 0
+  ? [[row.spaceId, { from: Math.round(row.previousKwh * 1000), to: Math.round((row.currentKwh ?? row.previousKwh + row.kwh!) * 1000) }] as const] : []));
+const overlap = (a: Span | undefined, b: Span | undefined) => !!a && !!b && a.from < b.to && b.from < a.to;
+const orderOf = (inputs: unknown) => (inputs as { order?: ReviewOrder } | null)?.order;
+
+/** The `inputs.order` of a review of `month`. `prior` is the registration it corrects, read under the unit's settlement lock. */
+export function reviewOrder(months: MeterMonth[], month: string, inputs: unknown, prior?: MeterMonth): ReviewOrder {
+  const seen = Object.fromEntries([...spans(inputs)].map(([space, span]) => [space, months.flatMap(run => {
+    const other = spans(run.inputs).get(space);
+    return other && run.month < month && run.status === "posted" && overlap(span, other) ? [{ run: run.id, ...other }] : [];
+  })]));
+  if (!prior) return { seen };
+  // Corrected again before it was registered: the figures to go back to stay those of the registration.
+  if (prior.status !== "posted") return { seen, ...(orderOf(prior.inputs)?.before && { before: orderOf(prior.inputs)!.before }) };
+  const registered = (run: MeterMonth, space: string) => run.status !== "posted" && orderOf(run.inputs)?.before?.[space] || spans(run.inputs).get(space);
+  return { seen, before: Object.fromEntries([...spans(prior.inputs)].map(([space, span]) => [space, { ...span,
+    beside: months.filter(run => run.id !== prior.id && overlap(span, registered(run, space))).map(run => run.id) }])) };
+}
+
 /**
- * The spaces where both months of one meter use electricity from the same 上期度數: the later one already contains the earlier
- * one's kWh. A month of 0 kWh takes nothing, and 平均分攤 has no readings. Whoever lives there.
+ * The months that already have kWh of `own`, per month the spaces: a later one from the same 上期度數, or an earlier one that
+ * wasn't registered with these figures when `own` was reviewed. Reviewed again with that month's figure, it is the person's decision.
+ * A correction is only stopped for kWh that weren't in both months before: the figures it replaces can always be put back, and a
+ * replaced sub-meter's month can still be corrected.
  */
-export function chargedTwice(inputs: unknown, other: unknown): string[] {
-  const starts = (value: unknown) => new Map(readings(value).flatMap(row => row.previousKwh !== null && (row.kwh ?? 0) > 0 ? [[row.spaceId, Math.round(row.previousKwh * 1000)] as const] : []));
-  const others = starts(other);
-  return [...starts(inputs)].filter(([space, start]) => others.get(space) === start).map(([space]) => space);
+export function chargedTwice(own: MeterMonth, months: MeterMonth[]): { run: MeterMonth; spaces: string[] }[] {
+  const order = orderOf(own.inputs), found = new Map<MeterMonth, string[]>();
+  for (const [space, span] of spans(own.inputs)) {
+    const before = own.status === "pending_repost" ? order?.before?.[space] : undefined;
+    for (const run of months) {
+      const other = spans(run.inputs).get(space);
+      if (!other || !overlap(span, other)) continue;
+      if (before?.beside.includes(run.id) && Math.max(span.from, other.from) >= before.from && Math.min(span.to, other.to) <= before.to) continue;
+      const seen = run.status === "posted" && order?.seen[space]?.some(one => one.run === run.id && one.from === other.from && one.to === other.to);
+      if (run.month > own.month ? other.from === span.from : !seen) found.set(run, [...found.get(run) ?? [], space]);
+    }
+  }
+  // The nearest later month first, then the nearest earlier one.
+  const all = [...found].map(([run, spaces]) => ({ run, spaces })).sort((a, b) => a.run.month < b.run.month ? -1 : 1);
+  return [...all.filter(({ run }) => run.month > own.month), ...all.filter(({ run }) => run.month < own.month).reverse()];
 }
 
 /** Who is in each space during the month (null: a stay whose end nobody confirmed, so nobody can say), and whether a lease there runs to the end of it, as far as an end is known. */
@@ -104,9 +148,10 @@ export async function readingView(session: Session, request: Request): Promise<R
     const now = await tenants(client, session.orgId, request.unitId, request.month);
     const last: ReadingView["last"] = {};
     // Out of order: a later registered month already starts from a figure. Continuing from the same one would charge the same kWh twice.
-    const later = runs.some(run => run.month > request.month);
+    const later = runs.some(run => run.month > request.month), run = all.find(run => run.month === request.month);
+    const before = (id: string) => runs.find(run => run.month < request.month && readings(run.inputs).some(row => row.spaceId === id));
     for (const id of later ? [] : request.spaceIds) {
-      const run = runs.find(run => run.month < request.month && readings(run.inputs).some(row => row.spaceId === id));
+      const run = before(id);
       const kwh = run && readings(run.inputs).find(row => row.spaceId === id)!.currentKwh;
       // Nothing certain to continue from: a correction that isn't registered yet replaced the figures, or that month was 平均分攤.
       if (run?.status !== "posted" || kwh == null) continue;
@@ -114,6 +159,8 @@ export async function readingView(session: Session, request: Request): Promise<R
       const reviewed = all.some(other => other.status === "draft" && other.month > run.month && other.month !== request.month);
       last[id] = { kwh, month: run.month, sameTenant: same(were(run, id), now.who(id)), ...(reviewed && { blank: true as const }) };
     }
+    // The review still says when its figures don't continue from the last registered one, or both would be charged unnoticed.
+    const below = later && run ? [...spans(run.inputs)].flatMap(([id, span]) => { const last = before(id), other = last && spans(last.inputs).get(id); return last?.status === "posted" && overlap(span, other) ? [id] : []; }) : [];
 
     const help = async (): Promise<BilledHelp> => {
       const contactUs = { kind: "contact" } as const, run = runs.find(run => run.month === request.month && run.status === "posted");
@@ -133,12 +180,12 @@ export async function readingView(session: Session, request: Request): Promise<R
     };
     /** Read again, not taken from the address: once the order is right, the notice is gone. */
     const order = async (): Promise<OrderHelp | null> => {
-      const run = all.find(run => run.month === request.month);
-      if (!run) return null;
-      for (const other of [...runs.filter(other => other.month > run.month).reverse(), ...runs.filter(other => other.month < run.month)]) {
-        const spaces = chargedTwice(run.inputs, other.inputs), found = { month: run.month, other: other.month, runId: other.id, spaces };
-        if (!spaces.length) continue;
-        if (other.month < run.month) return { ...found, kind: "earlier" };
+      if (!run || run.status === "posted") return null;
+      for (const { run: month, spaces } of chargedTwice(run, runs)) {
+        const other = runs.find(other => other.id === month.id)!, later = other.month > run.month, found = { month: run.month, other: other.month, runId: other.id, spaces };
+        const [first, next] = (later ? [run, other] : [other, run]).map(month => spans(month.inputs));
+        if (spaces.some(id => next.get(id)!.to < first.get(id)!.to)) return { ...found, kind: later ? "later" : "earlier", restart: true };
+        if (!later) return { ...found, kind: "earlier" };
         if (!spaces.some(id => other.billed?.includes(id))) return { ...found, kind: "later" };
         const then = await tenants(client, session.orgId, request.unitId, other.month);
         // Certain only when one lease has the whole share of the month, and the leases still say the same person.
@@ -148,6 +195,6 @@ export async function readingView(session: Session, request: Request): Promise<R
       }
       return null;
     };
-    return { last, billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: await order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
+    return { last, ...(below.length && { below }), billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: await order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
   }), requireOrgScope(session));
 }

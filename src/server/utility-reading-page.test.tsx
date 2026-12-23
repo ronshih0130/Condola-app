@@ -127,6 +127,20 @@ test("MGT-219: the same electricity a second time: both months by name, only the
   assert.equal(en(earlier), "|1F · A|After December 2026 was reviewed, November 2026 was registered from the same previous reading. Confirming would charge the same electricity twice.|Change December 2026's previous reading to November 2026's current reading. Then review and confirm again.|");
 });
 
+test("MGT-219: a replaced sub-meter gets the reason and support, never the figure of the other month", async () => {
+  const base = { month: "2026-12", other: "2027-01", runId: RUN, spaces: [ROOM], restart: true as const };
+  for (const [kind, reason] of [["later", "2027 年 1 月的電費已從相同的上期度數登記，再確認會重複收費。"], ["earlier", "2026 年 12 月試算後，2027 年 1 月的電費已從相同的上期度數登記，再確認會重複收費。"]] as const) {
+    const html = await page(view({ order: { ...base, kind } }), { error: "errors.utilityOrder" }, { status: "draft", previousKwh: 0 });
+    assert.equal(text(html.match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)![0]), `|Synthetic · 1F · A|${reason}|聯絡租多啦|`);
+  }
+});
+
+test("out of order, the review warns when the month starts below the last registered figure, without filling that in", async () => {
+  const html = await page(view({ last: {}, below: [ROOM] }), {}, { status: "draft", previousKwh: 1070 });
+  assert.equal(html.match(/data-testid="reading-differs"/g)?.length, 1);
+  assert.equal(field(html, "kwh-prev-A"), "1070");
+});
+
 test("a reading below the billed one, and the price check, say how to go on", async () => {
   const lower = text(await page(view(), { error: "errors.utilityLower" }));
   assert.match(lower, /請在本期度數填入與上期相同的度數，本期電費為 0；等電表超過該度數後，再依實際度數登記。如已更換電表，請將上期度數改為新電表的起始度數。/);
