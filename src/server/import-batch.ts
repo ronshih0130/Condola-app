@@ -10,6 +10,7 @@ import {
   IMPORT_DRY_BATCH,
   IMPORT_FIELD_MAX,
   IMPORT_MAX_ROWS,
+  IMPORT_NOTICE,
   IMPORT_PREVIEW_BATCH,
   addOwner,
   addressKey,
@@ -159,7 +160,7 @@ function previewIssues(plans: RowPlan[]) {
   const issues: ImportIssue[] = [];
   for (const plan of plans) {
     for (const issue of plan.issues) {
-      if (issue.severity === "error" || issue.key === "im_row_exists") issues.push(issue);
+      if (issue.severity === "error" || issue.key === "im_row_exists" || issue.key === IMPORT_NOTICE) issues.push(issue);
     }
   }
   return issues;
@@ -309,6 +310,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     );
     for (const property of properties.rows) {
       const saved = { id: property.id, addressKey: property.address_key || addressKey(property.address_display ?? "") };
+      index.propertyNames.set(property.id, property.name);
       const other = index.properties.get(property.name);
       if (other) index.namesakes.set(property.name, [...(index.namesakes.get(property.name) ?? [other]), saved]);
       else index.properties.set(property.name, saved);
@@ -321,6 +323,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       id: string;
       property_id: string;
       label: string;
+      property_name: string;
       archived: boolean;
       rental_mode: string;
       address_key: string;
@@ -328,7 +331,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     }>(
       `SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
-              p.address_display
+              p.address_display, p.name AS property_name
          FROM units u
          JOIN properties p ON p.id = u.property_id
         WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
@@ -336,7 +339,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
        UNION
        SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
-              p.address_display
+              p.address_display, p.name AS property_name
          FROM units u
          JOIN properties p ON p.id = u.property_id
         WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
@@ -344,11 +347,12 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
        UNION
        SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
-              p.address_display
+              p.address_display, p.name AS property_name
          FROM units u
          JOIN properties p ON p.id = u.property_id
         WHERE u.org_id = $1 AND p.archived_at IS NULL
-          AND p.name = ANY($3::text[])`,
+          AND p.name = ANY($3::text[])
+        ORDER BY 1`,
       [orgId, keys, names],
     );
     for (const unit of units.rows) {
@@ -356,9 +360,10 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         index.archived.add(`${unit.property_id}\n${unit.label}`);
         continue;
       }
-      const known = { id: unit.id, propertyId: unit.property_id, mode: unit.rental_mode === "by_room" ? "room" as const : "whole_unit" as const };
-      index.unitsByLabel.set(unitLabelKey(unit.property_id, unit.label), known);
+      index.propertyNames.set(unit.property_id, unit.property_name);
       const key = unit.address_key || addressKey(unit.address_display ?? "");
+      const known = { id: unit.id, propertyId: unit.property_id, mode: unit.rental_mode === "by_room" ? "room" as const : "whole_unit" as const, addressKey: key };
+      index.unitsByLabel.set(unitLabelKey(unit.property_id, unit.label), known);
       if (key) index.units.set(`${key}\n${unit.label.normalize("NFKC").trim()}`, known);
     }
   }

@@ -1,4 +1,5 @@
-export type PdfRow = { label: string; value: string };
+/** `note` is a sentence under the row. */
+export type PdfRow = { label: string; value: string; note?: string };
 
 export type PdfBlock =
   | { kind: "rows"; heading: string; rows: PdfRow[] }
