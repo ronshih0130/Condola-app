@@ -330,7 +330,7 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
     const visitJob = await issue();
     const closedJob = await issue(visitJob.contact);
     const expiring = await issue(visitJob.contact);
-    __setVendorLinkKillSwitchForTests(false);
+    __setVendorLinkKillSwitchForTests(true);
     const invite = await inviteVendorAccount(admin, visitJob.contact, vendorUser);
     assert.equal((await claimVendorAccount(vendorCredential, invite.invitation!)).status, "claimed");
     const vendorRow = async (jobId: string) => {

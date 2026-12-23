@@ -139,6 +139,8 @@ export type VendorDispatchView = {
   expiresAt: string;
   link: string;
   linkOpen: boolean;
+  /** An open job whose vendor reads nothing and gets no message, because the company's vendor_link is not in effect. No link is given. */
+  unreachable?: boolean;
   reported: boolean;
   reportedCost: string | null;
   confirmed: boolean;
@@ -719,6 +721,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
   const notificationOff = job.vendor_contact_id && choices.some(choice => choice.id === job.vendor_contact_id)
     ? await (await import("./contact-notification-state")).readVendorContactNotificationOff(session, job.vendor_contact_id)
     : false;
+  const unreachable = job.link_open && !(await vendorLinkEnabledForOrg(session.orgId));
   let link = "";
   if (canTicketPhotos(session) && job.link_open) {
     const secret = await svc(session.userId, (client) =>
@@ -759,8 +762,9 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
       phone: displayVendorPhone(job.vendor_phone),
       window: job.contact_window,
       expiresAt: job.expires_at,
-      link,
+      link: unreachable ? "" : link,
       linkOpen: job.link_open && link !== "",
+      ...(unreachable ? { unreachable: true } : {}),
       reported: job.reported,
       reportedCost: job.reported_cost,
       confirmed: job.confirmed,

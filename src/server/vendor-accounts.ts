@@ -7,6 +7,7 @@ import { FlowError } from "./errors";
 import { resolveVendorIdentity } from "./vendor-identity";
 import { planVendorAttribution } from "./vendor-attribution";
 import { vendorLinkCapability } from "./vendor-link-rules";
+import { vendorLinkEnabledOn } from "./vendor-repair";
 import { newVendorToken, hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 import { requireOrgScope } from "./org-guard";
 import { auditScope, recordAudit } from "./audit-write";
@@ -56,9 +57,15 @@ export async function authorizeVendorAccountStaffRequest(request: Request): Prom
     return session;
   });
 }
+/** VEN-01: the repairs of a company whose vendor_link is not in effect are left out; its other companies stay complete. */
 export async function vendorAccountHistory(sessionToken: string): Promise<VendorAccountHistory> {
-  return svc(null, async client => (await client.query<{ result: VendorAccountHistory }>(
-    "SELECT app.b026_vendor_account_history($1) AS result", [sessionHash(sessionToken)])).rows[0].result);
+  return svc(null, async client => {
+    const history = (await client.query<{ result: VendorAccountHistory }>(
+      "SELECT app.b026_vendor_account_history($1) AS result", [sessionHash(sessionToken)])).rows[0].result;
+    const shown = new Set<string>();
+    for (const orgId of new Set(history.jobs.map(job => job.orgId))) if (await vendorLinkEnabledOn(client, orgId)) shown.add(orgId);
+    return { ...history, jobs: history.jobs.filter(job => shown.has(job.orgId)) };
+  });
 }
 /** Recompute capability using wall clock AFTER the post-state read, then plan; SQL rechecks under locks. */
 export async function syncVendorAccount(sessionToken: string) {

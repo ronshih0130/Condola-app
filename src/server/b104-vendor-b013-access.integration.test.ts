@@ -479,15 +479,16 @@ test("3b token denial matrix and actual writer no-partial-write guards", async (
   await notRecorded(submitVendorCompletion(a.token, { requestId: randomUUID(), versionId: b.version, reason: "No photo" }));
 });
 
-test("M3 two-connection barrier: head/event/report/flags/sharing/revocation/assignment never mix snapshots", async t => {
+// Spec-Change: VEN-01, a shared link's loader holds the repair until the read is over.
+test("M3 two connections: a change to the repair waits until the read is over, a flag lands in between, and no read mixes the two", async t => {
   for (const change of ["head", "event", "report", "flag", "sharing", "revoke", "assignment"] as const) {
     await t.test(change, async () => {
       await flag("repair_approvals", true); await flag("vendor_dispatch", true);
-      // Spec-Change: VEN-01, only a shared link reads a step, so the link is shared here. Its loader holds the repair: the
-      // second connection either commits between capability and M3 (then M3 sees its old snapshot or 40001) or waits for it.
+      // Spec-Change: VEN-01, only a shared link reads a step, so the link is shared here. Its loader holds the repair and its
+      // jobs: every change to them is still waiting when M3 reads. Only the flag, which no read holds, is committed before M3.
       const f = await fixture(); await enhanced(f);
       const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
-      let other: Promise<unknown> | undefined;
+      let other: Promise<unknown> | undefined, landed = false;
       try {
         const outcome = await svcOn(c, null, async client => {
           assert.equal((await client.query("SHOW transaction_isolation")).rows[0].transaction_isolation, "repeatable read");
@@ -501,9 +502,12 @@ test("M3 two-connection barrier: head/event/report/flags/sharing/revocation/assi
             if (change === "sharing") await db.query("UPDATE public.repair_vendor_jobs SET sharing_approved_at=NULL,sharing_approved_by=NULL,shared_description=NULL WHERE id=$1", [f.job]);
             if (change === "revoke") await db.query("UPDATE public.repair_vendor_jobs SET revoked_at=clock_timestamp(),active=false WHERE id=$1", [f.job]);
             if (change === "assignment") await db.query("UPDATE public.maintenance_tickets SET assigned_vendor_contact_id=NULL,updated_at=clock_timestamp() WHERE id=$1", [f.ticket]);
+            landed = true;
             })();
             other.catch(() => {}); // awaited below
-            await Promise.race([other, new Promise(resolve => setTimeout(resolve, 300))]);
+            // The flag gets all the time it needs; the others get a moment in which they must not land.
+            await Promise.race([other, new Promise(resolve => setTimeout(resolve, change === "flag" ? 10_000 : 300))]);
+            assert.equal(landed, change === "flag", change === "flag" ? "the flag lands before M3" : "the change waits for the read");
           });
         }, { isolation: "repeatable read" }).catch((e: unknown) => {
           assert.equal((e as { code?: string }).code ?? (e as { cause?: { code?: string } }).cause?.code, "40001"); return { state: "unavailable" as const };

@@ -14,6 +14,10 @@ on:
       runner_label:
         type: string
         default: ""
+      db_lanes:
+        description: "Database test lanes for this run: 1, 2 or 2-reverse. Empty: the CI_DB_LANES variable."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -65,6 +69,8 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
       DEMO_MODE: "true"
       CONDOLA_RLS_DISPOSABLE: "YES"
+      # Repository variable: 2 runs two database lanes. 1 or no value runs one list at a time.
+      CI_DB_LANES: ${{ inputs.db_lanes || vars.CI_DB_LANES }}
     # A malformed proof- label matches no runner (the launcher only boots VMs for the active,
     # driver-made proof-YYYYMMDD-HHMMSS label), so it can only wait in the queue; this step stops
     # it before checkout if a runner ever picks it up.
@@ -315,6 +321,22 @@ jobs:
           done
           npm run db:reset
 
+      # Lane 2 gets its own server: an exact copy, made while the seeded database is still untouched.
+      - name: Start a second PostgreSQL for lane 2
+        if: env.CI_DB_LANES != '' && env.CI_DB_LANES != '1'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          pg_ctl="$CONDOLA_CI_PG_BIN/pg_ctl"
+          data="$CONDOLA_CI_PG_ROOT/data"
+          "$pg_ctl" -D "$data" -m fast -w -t 60 stop
+          cp -a "$data" "$data-2"
+          "$pg_ctl" -D "$data" -l "$CONDOLA_CI_PG_ROOT/postgres.log" -w -t 30 start
+          port="$(node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => console.log(port)); })")"
+          echo "port = $port" >> "$data-2/postgresql.conf"
+          "$pg_ctl" -D "$data-2" -l "$CONDOLA_CI_PG_ROOT/postgres-2.log" -w -t 30 start
+          node -p "const u = new URL(process.env.DATABASE_URL); u.port = '$port'; 'CI_LANE2_DATABASE_URL=' + u.href" >> "$GITHUB_ENV"
+
       - name: Check function execute privileges
         if: matrix.shard == 2
         timeout-minutes: 10
@@ -379,12 +401,15 @@ jobs:
             exit 1
           fi
 
-          data_dir="$pg_root/data"
-          if [[ -f "$data_dir/postmaster.pid" ]]; then
-            pg_ctl="$CONDOLA_CI_PG_BIN/pg_ctl"
-            if ! "$pg_ctl" -D "$data_dir" -m fast -w -t 30 stop &&
-               [[ -f "$data_dir/postmaster.pid" ]]; then
-              "$pg_ctl" -D "$data_dir" -m immediate -w -t 30 stop
+          stuck=0
+          for data_dir in "$pg_root/data" "$pg_root/data-2"; do
+            if [[ -f "$data_dir/postmaster.pid" ]]; then
+              pg_ctl="$CONDOLA_CI_PG_BIN/pg_ctl"
+              if ! "$pg_ctl" -D "$data_dir" -m fast -w -t 30 stop &&
+                 [[ -f "$data_dir/postmaster.pid" ]]; then
+                "$pg_ctl" -D "$data_dir" -m immediate -w -t 30 stop || stuck=1
+              fi
             fi
-          fi
+          done
+          [[ "$stuck" == 0 ]]
           rm -rf -- "$pg_root"

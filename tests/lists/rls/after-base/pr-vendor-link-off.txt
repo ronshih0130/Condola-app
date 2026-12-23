@@ -1,2 +1,4 @@
 tsx --test --test-concurrency=1
 src/server/vendor-link-off.integration.test.ts
+src/server/repair-words-readers.integration.test.ts
+src/server/vendor-link-off-staff.integration.test.tsx

@@ -25,19 +25,19 @@ function compile(path: URL, mocks: Record<string, unknown>) {
 const token = Buffer.alloc(32, 3).toString("base64url");
 const context = { headId: null, currency: "TWD", minorUnit: 2, photos: [{ id: "p1" }], timezone: "Asia/Taipei", versions: [{ secret: "own version" }] };
 
-type PageScenario = { context?: unknown; probe?: boolean; v3?: unknown; compose?: string; over?: string };
+type PageScenario = { context?: unknown; waits?: boolean; probe?: boolean; v3?: unknown; compose?: string; over?: string };
 async function page(scenario: PageScenario) {
   const calls: string[] = [];
   let formContext: unknown;
   const LEGACY = Symbol("legacy");
   const mod = compile(here("./page.tsx"), {
     "node:crypto": { randomUUID: () => "00000000-0000-4000-8000-000000000009" },
-    "next/navigation": { notFound: () => { calls.push("notFound"); throw NOT_FOUND; } },
+    "next/navigation": { notFound: () => { calls.push("notFound"); throw NOT_FOUND; }, redirect: (to: string) => { calls.push(`redirect ${to}`); throw NOT_FOUND; } },
     "@/components/link": { default: (props: React.ComponentProps<"a">) => <a {...props} /> },
     "@/server/errors": { FlowError: class FlowError extends Error { key = "errors.forbidden"; } },
     "@/server/vendor-estimates": { vendorEstimateContext: async () => {
       calls.push("context"); if (scenario.context instanceof Error) throw scenario.context; return scenario.context === undefined ? context : scenario.context;
-    } },
+    }, vendorEstimateWaits: async (value: string) => { assert.equal(value, token); return scenario.waits ?? false; } },
     "@/i18n/vendor-estimates": { vendorEstimateCopy: { title: "廠商估價", back: "返回工單" } },
     "./estimate-form": { EstimateForm: (props: { context: unknown }) => { formContext = props.context; return <form data-testid="legacy-form" />; } },
     "@/components/ticket-photos": { TicketPhotoUpload: () => <div data-testid="legacy-upload" /> },
@@ -63,6 +63,10 @@ test("EST OFF (null context) or a refused token: 404 from the unchanged legacy r
   assert.deepEqual((await page({ context: null })).calls, ["context", "notFound"]);
   const refused = Object.assign(new Error("x"), { cause: { code: "42501" } });
   assert.deepEqual((await page({ context: refused })).calls, ["context", "notFound"]);
+});
+
+test("VEN-01: without vendor_link the estimate page goes to the link's own page", async () => {
+  assert.deepEqual((await page({ context: null, waits: true })).calls, ["context", `redirect /v/${token}`]);
 });
 
 test("EST ON, vendor_job_v3 OFF (or a failed probe): exactly one extra probe, then today's legacy page with the four old context keys", async () => {

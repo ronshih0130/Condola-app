@@ -372,7 +372,7 @@ test("TEN-52-AC6 review: a deposit addressed to a co-tenant never reaches the ot
   for (const view of [await tenantHomeView(a.s, l.lease), await tenantPayView(a.s, l.lease)]) {
     assert.equal(view.state, "ready");
     const json = JSON.stringify(view);
-    assert.equal(view.state === "ready" && view.detail, undefined, "no breakdown while a co-tenant's bill is hidden");
+    assert.deepEqual(view.state === "ready" && view.detail, { month: "2090-03", dueOn: "2090-03-05", overdueDays: 0, balanceMinor: 6_080_000, pendingMinor: 0, totalMinor: 6_080_000, rows: [] }, "no breakdown while a co-tenant's bill is hidden");
     assert.doesNotMatch(json, /deposit|4800000|Synthetic addressed/);
   }
   const own = await tenantHomeView(b.s, l.lease);
