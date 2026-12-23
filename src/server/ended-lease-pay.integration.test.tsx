@@ -85,7 +85,7 @@ async function lease(t: Tenant, status: string, bills = [100000]) {
   for (const [n, amount] of bills.entries()) {
     const invoice = (await sql("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text",
       [ORG_ID, property, id, randomUUID(), `2025-0${n + 3}-05`, `2025-0${n + 3}-01`])).rows[0].id;
-    await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3,$3)", [ORG_ID, invoice, amount]);
+    await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3,$4)", [ORG_ID, invoice, amount, amount]);
   }
   if (status !== "active") await sql("UPDATE leases SET status=$2::lease_status,start_date='2024-01-01',end_date='2025-06-30' WHERE id=$1", [id, status]);
   return id;
@@ -108,17 +108,21 @@ async function outcome(work: () => Promise<unknown>): Promise<string> {
 const history = (id: string, query: Record<string, string> = {}) => outcome(() => TenantHistoryPage({ params: Promise.resolve({ leaseId: id }), searchParams: Promise.resolve(query) }));
 const pay = (query: Record<string, string> = {}) => outcome(() => TenantPayPage({ searchParams: Promise.resolve(query) }));
 const form = (values: Record<string, string>) => { const f = new FormData(); for (const [k, v] of Object.entries(values)) f.set(k, v); return f; };
-/** What the page's own form posts: its hidden fields, and what the tenant entered. */
+/** What the page's own form posts: its hidden fields, and what the tenant entered. The older page opens it in a dialog, whose
+ *  fields exist only once it is open (their source is pinned in b090-flag-off-sql-parity.test.ts). */
+const DIALOG = 'id="report-payment"', offers = (html: string) => html.includes(DIALOG) || html.includes('name="amount"');
 function filled(html: string, amount: number, leaseId: string) {
-  assert.match(html, new RegExp(`<input[^>]*name="leaseId"[^>]*value="${leaseId}"`), "the form names this lease");
-  assert.match(html, new RegExp(`<input[^>]*name="endedLease"[^>]*value="${leaseId}"`), "the form leads back to this lease");
+  if (!html.includes(DIALOG)) {
+    assert.match(html, new RegExp(`<input[^>]*name="leaseId"[^>]*value="${leaseId}"`), "the form names this lease");
+    assert.match(html, new RegExp(`<input[^>]*name="endedLease"[^>]*value="${leaseId}"`), "the form leads back to this lease");
+  }
   return form({ leaseId, endedLease: leaseId, returnTo: "tenant", amount: String(amount), paidOn: "2025-07-02", last5: "12345", reference: "" });
 }
 const report = (f: FormData) => outcome(() => actionRecordPayment(f));
 const rows = async (id: string) => (await sql("SELECT id::text,status::text,amount_minor::int AS amount FROM payments WHERE lease_id=$1 ORDER BY submitted_at,id", [id])).rows as { id: string; status: string; amount: number }[];
 function closed(html: string, label: string) {
   assert.doesNotMatch(html, new RegExp(ACCOUNT), `${label}: no account`);
-  for (const mark of ["tenant-pay-account", "tenant-payee", "tenant-lease-ended-due", 'name="amount"', "report-payment", "report=1"]) assert.ok(!html.includes(mark), `${label}: ${mark}`);
+  for (const mark of ["tenant-pay-account", "tenant-payee", "tenant-lease-ended-due", 'name="amount"', DIALOG, "report=1"]) assert.ok(!html.includes(mark), `${label}: ${mark}`);
 }
 
 for (const mode of ["v3", "v3 without payment history", "not v3", "not v3 without payment history"] as const) {
@@ -138,12 +142,12 @@ for (const mode of ["v3", "v3 without payment history", "not v3", "not v3 withou
 
     // Waiting: its state shows, and only the rest can be reported.
     const waiting = await history(old, { done: "1" });
-    assert.match(waiting, /待確認|確認中|等待.*確認/, "the waiting state"); assert.match(waiting, new RegExp(ACCOUNT));
+    assert.match(waiting, /已回報/, "the waiting state"); assert.match(waiting, new RegExp(ACCOUNT));
     assert.equal(await report(filled(first, 600, old)), `redirect ${home}?error=errors.amountOverUnreported`, "the same report again");
     assert.equal((await rows(old)).length, 1);
     assert.equal(await report(filled(await history(old, open), 400, old)), `redirect ${home}?done=1`);
     const all = await history(old, open);
-    assert.ok(!all.includes('name="amount"'), "everything is reported: no form"); assert.match(all, new RegExp(ACCOUNT), "the bill is still open");
+    assert.ok(!offers(all), "everything is reported: no form"); assert.match(all, new RegExp(ACCOUNT), "the bill is still open");
     assert.equal(await report(filled(first, 1, old)), `redirect ${home}?error=errors.amountOverUnreported`);
 
     // Refused: its amount can be reported again.
@@ -227,6 +231,19 @@ test("TEN-59-AC1 a running lease and an old one: each page pays its own lease, a
     assert.ok(!html.startsWith("redirect") && !html.includes(theirs), lease); assert.ok(html.includes("tenant-pay-account"));
   }
 });
+
+for (const v3 of [true, false]) {
+  test(`TEN-59-AC1 an occupant of an ended lease sees the bill and can report a payment, without the account (brand_v3 ${v3 ? "on" : "off"})`, async () => {
+    await flags(v3);
+    const t = await tenant(), roommate = await tenant(), occupant = await tenant(), old = await lease(t, "ended");
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant')", [ORG_ID, old, roommate.contact, occupant.contact]);
+    as(roommate); assert.match(await history(old), new RegExp(ACCOUNT), "a co-tenant sees it");
+    as(occupant);
+    assert.ok((await history(old)).includes(LABEL)); assert.doesNotMatch(await history(old), new RegExp(ACCOUNT));
+    assert.equal(await report(filled(await history(old, v3 ? { report: "1" } : {}), 100, old)), `redirect /t/history/${old}?done=1`);
+    assert.deepEqual((await rows(old)).map(r => r.amount), [10000]);
+  });
+}
 
 test("TEN-59-AC1 a report with a screenshot follows the same rule", async () => {
   await flags(true);
