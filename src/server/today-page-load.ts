@@ -1,4 +1,3 @@
-import type { Client } from "pg";
 import type { BillRow, TodayMonthly, TodayTurns } from "../lib/b3-today";
 import { customRolesAdmitted, guardEffectiveSession } from "./b017-custom-role-governance";
 import { readTodaySnoozes, snoozeCandidates } from "./b077-today-snooze";
@@ -11,7 +10,7 @@ import { RENTAL_TURN_LIST_LIMIT, RENTAL_TURNS_SQL, rentalToday, rentalTurnsFrom,
 import { staffRepairTodayTurns } from "./b3-repair-turns";
 import { monthCloseFrom, TODAY_BANK_SQL_FOR_TEST, TODAY_KIND_FLAGS, TODAY_MONTH_CLOSE_SQL_FOR_TEST, TODAY_REPLY_SQL_FOR_TEST, type MonthCloseSqlRow } from "./b3-today-kinds";
 import { repairFactsFrom, repairFactsSql, todayRepairRows, type RepairFactRow, type RepairJobFacts } from "./b3-today-repairs";
-import { companySwitchOn, leaseEndSwitchOn, ownSwitch, readCompanySwitches } from "./company-switches";
+import { companySwitchOn, leaseEndSwitchOn, ownSwitch, readCompanySwitches, type CompanySwitches } from "./company-switches";
 import { svcOn, txOn, type svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { companySigningsToday3 } from "./esign/signer-ui";
@@ -23,7 +22,7 @@ import { requireOrgScope } from "./org-guard";
 import { PageConnection } from "./page-connection";
 import { can } from "./perms";
 import { dashboard } from "./queries";
-import { SharedRead } from "./shared-read";
+import { SharedRead, type Answers, type Ask, type ReadSettings } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
 import type { Session } from "./types";
@@ -38,6 +37,9 @@ import { vendorLinkOn } from "./vendor-link-rules";
  *  - the signed-in person's (row security, one read-only snapshot, one admission): payments, rentals, overdue bills, bank,
  *    month close, replies, the month's bills, the small numbers, urgent items and the repairs' titles;
  *  - the service gateway's signings, failed signing invitations and 「稍後再說」.
+ * With the company's switch `today_pipeline` the statements of one transaction leave together instead of each waiting for
+ * the answer to the one before (page-connection.ts, shared-read.ts). The first group is the opening statements and the
+ * role check; no list is sent before all of them have been answered. Without the switch the same statements go one by one.
  * A load holds that one connection and never waits for another while it does, so any number of loads finish on a small pool.
  * The SQL, the row rules, the role each list asks for (app.has_role in the same snapshot as the rows) and the failure
  * rule (refused is an absent list, a failure is that list's own "can't read") are the readers' own; they still answer
@@ -60,9 +62,12 @@ export type TodayPageData = {
  * transaction. This bounds their sum when the whole database is slow: what has not started by then is "can't read".
  * The signings and 「稍後再說」 come last and count from their own start, so slow lists before them do not take them away. */
 const TODAY_READ_MS = 10_000;
-/** The month's bills and the small numbers never had a limit of their own. They get 5 s, and later than the lists. */
+/** The month's bills and the small numbers never had a limit of their own. They get 5 s, and later than the lists. The
+ * months of the reported bills are asked behind them, so they may start as late: a slow figure does not take them away. */
 const FIGURES_MS = 15_000;
-type Limit = "2s" | "5s";
+const LIST: ReadSettings = { limit: "2s", seqscan: "on" }, FIGURE: ReadSettings = { limit: "5s", seqscan: "on" };
+/** The payment reports and their bills' months keep the planner hint of b3-payment-turns.ts. */
+const PAYMENT: ReadSettings = { limit: "2s", seqscan: "off" };
 const off = { state: "off" as const };
 
 export async function readTodayPage(input: Session): Promise<TodayPageData> {
@@ -99,7 +104,7 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
 }
 
 /** Who the viewer is in this company now, for every list, plus the month of the bills figure. $1 org, $2 session, $3 user,
- * $4 environment, $5 live org, $6 whether the payment list is next (see its planner hint in b3-payment-turns.ts). */
+ * $4 environment, $5 live org, $6 the planner hint the first list runs under (see PAYMENT). */
 const ADMISSION_SQL = `SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS money,
   app.has_role($1::uuid, '{admin,manager}'::org_role[]) AS lead, app.has_role($1::uuid, '{admin,accountant}'::org_role[]) AS books,
   bank.valid_scope AND bank.valid_session AS live, bank.enabled AS bank,
@@ -120,15 +125,14 @@ const INTERIM_SQL = `SELECT
    + (SELECT count(DISTINCT l.target_unit_id) FROM leases l JOIN units u ON u.id = l.target_unit_id
      WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit'))::int AS occupied`;
 /** The one-row answers in one statement. $1 org, $2 now (null = the database clock), $3 to $7 which are asked, $8 the repairs
- * whose titles are asked (null = none), $9 the limit of the statement after this one. */
+ * whose titles are asked (null = none). */
 const NUMBERS_SQL = `SELECT
   CASE WHEN $3::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_BANK_SQL_FOR_TEST}) x) END AS bank,
   CASE WHEN $4::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_MONTH_CLOSE_SQL_FOR_TEST}) x) END AS "monthClose",
   CASE WHEN $5::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_REPLY_SQL_FOR_TEST}) x) END AS reply,
   CASE WHEN $6::boolean THEN (SELECT to_jsonb(x) FROM (${INTERIM_SQL}) x) END AS interim,
   CASE WHEN $7::boolean THEN (${URGENT_ITEMS_SQL}) END AS urgent,
-  CASE WHEN $8::uuid[] IS NOT NULL THEN (SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (${repairFactsSql("$1", "$8")}) x) END AS repairs,
-  set_config('statement_timeout', $9::text, true)`;
+  CASE WHEN $8::uuid[] IS NOT NULL THEN (SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (${repairFactsSql("$1", "$8")}) x) END AS repairs`;
 type Numbers = {
   bank: { count: number; oldestMonth: string | null; since: string | null } | null; monthClose: MonthCloseSqlRow | null;
   reply: { threads: number; oldest: string | null; onlyThread: string | null } | null; interim: { tickets: number; rooms: number; occupied: number } | null;
@@ -136,7 +140,7 @@ type Numbers = {
 };
 type NumberKey = keyof Numbers;
 /** This month's bill of every rented space: rentRoll()'s rows, joins and amounts, with only the columns the figure adds up. */
-const MONTH_BILLS_SQL = `SELECT p.currency, l.id::text AS lease_id, coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received
+const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills FROM (SELECT p.currency, l.id::text AS lease_id, coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received
   FROM properties p
   JOIN units u ON u.property_id = p.id
   LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'
@@ -150,9 +154,10 @@ const MONTH_BILLS_SQL = `SELECT p.currency, l.id::text AS lease_id, coalesce(inv
  WHERE p.org_id = $1 AND p.archived_at IS NULL
    AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
      SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'))
- ORDER BY p.name, u.label, r.label, l.id`;
+ ORDER BY p.name, u.label, r.label, l.id) b`;
 
 const refused = () => new FlowError("errors.forbidden");
+const answer = async <T>(asked: PromiseSettledResult<T>): Promise<T> => { if (asked.status === "rejected") throw asked.reason; return asked.value; };
 const conflict = (error: unknown) => (error as { cause?: { code?: unknown } } | null)?.cause?.code === "40001";
 
 async function readTodayTogether(session: Session): Promise<TodayPageData> {
@@ -163,158 +168,144 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     ? await readTodayTurn(async () => ({ state: "ready" as const, switches: await readCompanySwitches(org) }), "gate") : off;
   const switches = gate.state === "ready" && gate.switches.today ? gate.switches : null;
   const absent = gate.state === "unavailable" ? { state: "unavailable" as const } : off;
-
-  const connection = new PageConnection();
-  let paymentsNext = switches !== null && access.paymentAllowed;
-  const person = new SharedRead<{ viewer: Admission; limit: Limit }>(
-    work => connection.use(client => txOn(client, session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true, statementLimitMs: 2_000 })),
+  const urgentOn = helperUrgentAudience(session) && gate.state === "ready" && ownSwitch(gate.switches, "helper_group_test");
+  const connection = new PageConnection(gate.state === "ready" && gate.switches.on.today_pipeline === true);
+  const paymentsFirst = switches !== null && access.paymentAllowed;
+  const person = new SharedRead<Admission>(
+    work => connection.use(on => txOn(on.opening, session.userId, () => work(on), requireOrgScope(session), { isolation: "repeatable read", readOnly: true, statementLimitMs: 2_000 })),
     async client => {
       const viewer = (await client.query<Admission>(ADMISSION_SQL,
-        [org, session.sessionId, session.userId, session.environment, session.liveOrgId, paymentsNext ? "off" : "on"])).rows[0];
+        [org, session.sessionId, session.userId, session.environment, session.liveOrgId, paymentsFirst ? "off" : "on"])).rows[0];
       if (!viewer) throw new Error("Missing Today admission");
-      return { viewer, limit: "2s" };
-    }, deadline);
-  const limited = async (client: Client, open: { limit: Limit | null }, limit: Limit) => {
-    if (open.limit !== limit) await client.query("SELECT set_config('statement_timeout', $1, true)", [limit]);
-    open.limit = limit;
-  };
-  const service = new SharedRead<{ limit: Limit | null }>(work => connection.use(client => svcOn(client, session.userId, work, { isolation: "repeatable read" })), async () => ({ limit: null }), deadline);
-  let serviceBy = deadline;
-  /** The gateway readers' own limits, company and environment (beginRepairSnapshot, and the snooze reader's). */
-  const gateway = (limit: Limit): typeof svc => (_user, work) => service.read(async (client, open) => {
-    if (open.limit === null) await client.query(`SELECT set_config('statement_timeout', $3, true), set_config('lock_timeout', '1s', true),
+      return viewer;
+    }, deadline, paymentsFirst ? PAYMENT : LIST);
+  /** The gateway readers' own limits, company and environment (beginRepairSnapshot, and the snooze reader's), with the
+   * opening statements. */
+  const service = (limit: "2s" | "5s", by: number) => new SharedRead<void>(
+    work => connection.use(on => svcOn(on.opening, session.userId, () => work(on), { isolation: "repeatable read" })),
+    async client => {
+      await client.query(`SELECT set_config('statement_timeout', $3, true), set_config('lock_timeout', '1s', true),
       set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)`, [org, session.environment, limit]);
-    else await limited(client, open, limit);
-    open.limit = limit;
-    return work(client);
-  }, serviceBy);
+    }, by);
+  const gateway = (shared: SharedRead<void>): typeof svc => (_user, work) => shared.read(client => work(client));
 
-  /** One list: the role in this snapshot first, then its rows. */
-  const list = <T extends { state: string }>(source: string, allowed: boolean, role: (viewer: Admission) => boolean | null, read: (client: Client, viewer: Admission) => Promise<T>) =>
-    switches && allowed ? readTodayTurn(() => person.read(async (client, { viewer }) => {
-      if (role(viewer) !== true) throw refused();
-      return read(client, viewer);
-    }), source) : absent;
+  /** One list of the signed-in person: the role in the transaction's own snapshot first; refused, nothing is asked. */
+  const list = <Row, T>(settings: ReadSettings & { by?: number }, role: (viewer: Admission) => boolean | null, ask: () => { sql: string; values: unknown[] }, from: (row: Row) => T): Ask<Admission, T> => ({
+    ...settings, from: from as (row: never) => T,
+    ask: viewer => { if (role(viewer) !== true) throw refused(); return ask(); },
+  });
+  type PaymentRow = { counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] };
+  const payments = () => list(PAYMENT, viewer => viewer.money, () => ({ sql: PAYMENT_TURNS_SQL, values: [org, PAYMENT_TURN_LIST_LIMIT] }), (row: PaymentRow) => row);
+  const overdue = () => list(LIST, viewer => viewer.money, () => ({ sql: OVERDUE_TURNS_SQL, values: [org, new Date().toISOString(), session.environment, OVERDUE_TURN_LIST_LIMIT] }),
+    (row: { counts: { count: number }[]; rows: OverdueTurnListRow[] }) => overdueTurnsFrom(row.counts[0]?.count, row.rows));
+  const rentals = (on: CompanySwitches) => list(LIST, viewer => viewer.lead, () => ({ sql: RENTAL_TURNS_SQL, values: [org, rentalToday(new Date()), session.environment,
+    ownSwitch(on, "today_dash_vacant"), isMoveOutNoticeGloballyEnabled() && moveOutNoticeAdmitted(on.move_out, on.flags, org), on.renewal === true, RENTAL_TURN_LIST_LIMIT] }),
+  (row: { counts: RentalTurnCount[]; rows: (RentalTurnListRow & { unit_id: string | null })[] }) => {
+    const rooms = row.rows.filter(r => r.target_kind === "room" && r.kind !== "renewal_ask");
+    if (rooms.some(r => !r.unit_id)) throw new Error("Missing rental turn unit");
+    return { turns: rentalTurnsFrom(row.counts, row.rows), roomUnits: Object.fromEntries(rooms.map(r => [r.target_id, r.unit_id!])) };
+  });
+  /** The month of each report's bill, which only decides where its row's link opens. */
+  const bills = (on: CompanySwitches, { rows }: PaymentRow) => list({ ...PAYMENT, by: figuresBy }, viewer => viewer.money, () => ({
+    sql: `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills FROM (${reportBillsSql(leaseEndSwitchOn(on))}) b`,
+    values: reportBillsParams(org, rows.map(row => ({ id: row.id, lease: row.lease_id })), new Date()) }), (row: { bills: ReportBillRow[] }) => reportBillsFrom(row.bills));
+  /** The large number: readTodayMonthly, whose three transactions become one snapshot, so the month cannot turn in between. */
+  const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
+    ask: ({ period, currency }) => {
+      if (!period || !currency) throw new Error("Missing monthly context");
+      return { sql: MONTH_BILLS_SQL, values: [org] };
+    },
+    from: (row: { bills: (BillRow & { lease_id: string })[] }, { period, currency }) => ({ rows: row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
 
-  async function readLists() {
-    const reports: { row?: { counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] } } = {};
-    const listed = await list("payments", access.paymentAllowed, viewer => viewer.money, async client => {
-      const row = (await client.query<{ counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] }>(
-        // The planner hint stays for the bills' months, which end it; with no report it ends here.
-        `SELECT p.counts, p.rows, set_config('enable_seqscan', CASE WHEN jsonb_array_length(p.rows) > 0 THEN 'off' ELSE 'on' END, true)
-           FROM (${PAYMENT_TURNS_SQL}) p`, [org, PAYMENT_TURN_LIST_LIMIT])).rows[0];
-      const turns = paymentTurnsFrom(row.counts, row.rows, new Map());
-      reports.row = row;
-      return turns;
-    });
-    paymentsNext = false;
-    const payments = reports.row?.rows.length ? await withBills(reports.row) : listed;
-    const overdue = await list("overdue", access.paymentAllowed, viewer => viewer.money, async client => {
-      const row = (await client.query<{ counts: { count: number }[]; rows: OverdueTurnListRow[] }>(OVERDUE_TURNS_SQL,
-        [org, new Date().toISOString(), session.environment, OVERDUE_TURN_LIST_LIMIT])).rows[0];
-      return overdueTurnsFrom(row.counts[0]?.count, row.rows);
-    });
-    let roomUnits: Record<string, string> = {};
-    const rentals = await list("rentals", access.rentalAllowed, viewer => viewer.lead, async client => {
-      const row = (await client.query<{ counts: RentalTurnCount[]; rows: (RentalTurnListRow & { unit_id: string | null })[] }>(RENTAL_TURNS_SQL,
-        [org, rentalToday(new Date()), session.environment, ownSwitch(switches!, "today_dash_vacant"),
-          isMoveOutNoticeGloballyEnabled() && moveOutNoticeAdmitted(switches!.move_out, switches!.flags, org), switches!.renewal === true, RENTAL_TURN_LIST_LIMIT])).rows[0];
-      const rooms = row.rows.filter(r => r.target_kind === "room" && r.kind !== "renewal_ask");
-      if (rooms.some(r => !r.unit_id)) throw new Error("Missing rental turn unit");
-      roomUnits = Object.fromEntries(rooms.map(r => [r.target_id, r.unit_id!]));
-      return rentalTurnsFrom(row.counts, row.rows);
-    });
-    return { payments, overdue, rentals, roomUnits };
-  }
-
-  /** The month of each report's bill, which only decides where its row's link opens. When it can't be read, the rows and
-   * counts stand without it, as in staffPaymentTurns. */
-  async function withBills({ counts, rows }: { counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] }) {
-    const bills = await person.read(async (client, { viewer }) => {
-      if (viewer.money !== true) throw refused();
-      return reportBillsFrom((await client.query<{ bills: ReportBillRow[] }>(
-        `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills, set_config('enable_seqscan', 'on', true)
-           FROM (${reportBillsSql(leaseEndSwitchOn(switches!))}) b`,
-        reportBillsParams(org, rows.map(row => ({ id: row.id, lease: row.lease_id })), new Date()))).rows[0].bills);
-    }).catch(error => { logServerError("b3_today_payment_bills", error); return new Map<string, ReportBill>(); });
-    return paymentTurnsFrom(counts, rows, bills);
-  }
-
-  /** `repairIds`: the repairs whose titles are still to be read, or null. */
-  async function readNumbers(repairIds: string[] | null) {
-    const ask = (client: Client, open: { limit: Limit }, keys: NumberKey[], next: Limit) => client.query<Numbers>(NUMBERS_SQL, [org, null,
-      ...(["bank", "monthClose", "reply", "interim", "urgent"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null, next])
-      .then(result => { open.limit = next; return result.rows[0]; });
-    const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
-    const urgentOn = helperUrgentAudience(session) && gate.state === "ready" && ownSwitch(gate.switches, "helper_group_test");
-    // Refused or switched off is decided here, exactly as each reader decides it; undefined = to be read below.
-    const admitted = await readTodayTurn(() => person.read(async (_client, { viewer }) => ({ state: "ready" as const, viewer }), figuresBy), "numbers");
-    const viewer = admitted.state === "ready" ? admitted.viewer : null;
+  /** The small numbers. Refused or switched off is decided here, exactly as each reader decides it.
+   * `repairIds`: the repairs whose titles are still to be read, or null. */
+  function smallNumbers(repairIds: string[] | null) {
     /** The role each number needs, asked of the snapshot it is read in. The small numbers rest on row security alone, and
      * app.helper_urgent_list checks the role itself. */
     const admits: Record<NumberKey, (role: Admission) => boolean> = {
       bank: role => role.books === true && role.live && role.bank, monthClose: role => role.books === true,
       reply: role => role.lead === true, repairs: role => role.lead === true, interim: () => true, urgent: () => true,
     };
+    const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
     const asked: Record<NumberKey, boolean> = {
       bank: switches !== null && settled && access.bankAllowed, monthClose: switches !== null && settled && access.monthCloseAllowed,
       reply: switches !== null && settled && access.replyAllowed && replying, interim: true, urgent: urgentOn, repairs: repairIds !== null,
     };
-    const wanted = (key: NumberKey) => asked[key] && viewer !== null && admits[key](viewer);
-    const keys = (Object.keys(asked) as NumberKey[]).filter(wanted);
-    // One statement for all; when it fails, each on its own, so one broken number leaves the others. That is a new
-    // transaction, so the role is the one it reads, not the one of the failed statement.
-    const all = keys.length > 1 ? await person.read((client, open) => ask(client, open, keys, "5s")).catch(() => null) : null;
-    const one = async <K extends NumberKey>(key: K): Promise<NonNullable<Numbers[K]>> => {
-      const limit = key === "interim" ? "5s" : "2s";
-      const value = (all ?? await person.read(async (client, open) => {
-        if (!admits[key](open.viewer)) throw refused();
-        await limited(client, open, limit);
-        return ask(client, open, [key], limit);
-      }, key === "interim" ? figuresBy : deadline))[key];
+    const statement = (keys: NumberKey[]) => ({ sql: NUMBERS_SQL, values: [org, null,
+      ...(["bank", "monthClose", "reply", "interim", "urgent"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null] });
+    const all = (Object.keys(asked) as NumberKey[]).filter(key => asked[key]);
+    let sent = false;
+    /** One statement for all this role may see. */
+    const together: Ask<Admission, Partial<Numbers>> = { ...LIST,
+      ask: viewer => { sent = true; return statement(all.filter(key => admits[key](viewer))); },
+      from: (row: Numbers, viewer) => Object.fromEntries(all.filter(key => admits[key](viewer)).map(key => [key, row[key]])) };
+    /** When it fails, each on its own, so one broken number leaves the others. The role is the one of the transaction it
+     * is read in, not the one of the failed statement. */
+    const one = <K extends NumberKey>(key: K): Ask<Admission, Numbers[K]> => ({ ...(key === "interim" ? { ...FIGURE, by: figuresBy } : LIST),
+      ask: viewer => { if (!admits[key](viewer)) throw refused(); return statement([key]); }, from: (row: Numbers) => row[key] });
+    const alone = Object.fromEntries(all.map(key => [key, one(key)])) as { [K in NumberKey]?: Ask<Admission, Numbers[K]> };
+    // Not sent and still in time: the transaction could not be opened, and each number would only try that once more.
+    return { together, alone, again: () => sent || Date.now() > deadline ? alone : {} };
+  }
+
+  /** The signed-in person's transaction. The bills' months need the reports first, so they are asked last; so are the
+   * numbers again, if their shared statement failed. */
+  async function readPerson(repairIds: string[] | null) {
+    const numbers = smallNumbers(repairIds), monthly = can(session, "stmt.view");
+    const read = await person.all({
+      ...(switches && access.paymentAllowed ? { payments: payments(), overdue: overdue() } : {}),
+      ...(switches && access.rentalAllowed ? { rentals: rentals(switches) } : {}),
+      numbers: numbers.together, ...(monthly ? { monthly: month } : {}),
+    }, paymentsFirst ? PAYMENT : undefined);
+    const reports = read.payments?.status === "fulfilled" && read.payments.value.rows.length ? read.payments.value : null;
+    const again = read.numbers!.status === "rejected" ? numbers.again() : {};
+    const more: Answers<{ bills: Map<string, ReportBill> } & Numbers> = await person.all({ ...(switches && reports ? { bills: bills(switches, reports) } : {}), ...again });
+    await person.close();
+
+    // When the months can't be read, the rows and counts stand without them, as in staffPaymentTurns.
+    const months = !more.bills ? new Map<string, ReportBill>()
+      : await answer(more.bills).catch(error => { logServerError("b3_today_payment_bills", error); return new Map<string, ReportBill>(); });
+    const turn = <T, R extends { state: string }>(source: string, asked: PromiseSettledResult<T> | undefined, to: (value: T) => R) =>
+      asked ? readTodayTurn(async () => to(await answer(asked)), source) : absent;
+    const number = async <K extends NumberKey>(key: K): Promise<NonNullable<Numbers[K]>> => {
+      if (!numbers.alone[key]) throw refused();
+      const all = read.numbers!;
+      if (all.status === "fulfilled" && !(key in all.value)) throw refused();
+      const value = all.status === "fulfilled" ? all.value[key] : await answer(more[key] as PromiseSettledResult<Numbers[K]> | undefined ?? all);
       if (!value) throw new Error(`Missing Today number ${key}`);
       return value;
     };
-    const number = async <T extends { state: string }>(key: "bank" | "monthClose" | "reply", allowed: boolean, read: () => Promise<T>) =>
-      !switches || !allowed ? absent : !viewer ? { state: admitted.state as "off" | "unavailable" } : wanted(key) ? readTodayTurn(read, key === "monthClose" ? "month_close" : key) : off;
-    const bank = await number("bank", access.bankAllowed, async () => { const { count, oldestMonth, since }: NonNullable<Numbers["bank"]> = await one("bank"); return { state: "ready" as const, count, oldestMonth, since }; });
-    const monthClose = await number("monthClose", access.monthCloseAllowed, async () => monthCloseFrom(await one("monthClose")));
-    const reply = await number("reply", access.replyAllowed, async () => { const { threads, oldest, onlyThread }: NonNullable<Numbers["reply"]> = await one("reply"); return { state: "ready" as const, threads, oldest, ...(onlyThread ? { onlyThread } : {}) }; });
-    const interim: TodayFigure<NonNullable<Numbers["interim"]>> = viewer
-      ? await readTodayTurn(async () => ({ state: "ready" as const, data: await one("interim") }), "interim") : { state: admitted.state as "off" | "unavailable" };
-    const unread = () => new Error("Missing Today admission");
+    const small = <K extends "bank" | "monthClose" | "reply", R extends { state: string }>(key: K, allowed: boolean, to: (value: NonNullable<Numbers[K]>) => R) =>
+      !switches || !allowed ? absent : readTodayTurn(async () => to(await number(key)), key === "monthClose" ? "month_close" : key);
+    const lent = await turn("rentals", read.rentals, value => ({ state: "ready" as const, ...value }));
     const [urgent, facts] = await Promise.allSettled([
-      !urgentOn ? null : viewer ? one("urgent") : Promise.reject(unread()),
-      !repairIds ? {} : viewer ? one("repairs").then(rows => repairFactsFrom(repairIds, rows)) : Promise.reject(unread()),
+      urgentOn ? number("urgent") : null, repairIds ? number("repairs").then(rows => repairFactsFrom(repairIds, rows)) : {},
     ]);
-    return { bank, monthClose, reply, interim, urgent, facts };
-  }
-
-  /** The large number: readTodayMonthly, whose three transactions become one snapshot, so the month cannot turn in between. */
-  async function readMonthly(): Promise<TodayFigure<TodayMonthly>> {
-    if (!can(session, "stmt.view")) return off;
-    return readTodayTurn(async () => {
-      const data = await person.read(async (client, open): Promise<TodayMonthly> => {
-        const { period, currency } = open.viewer;
-        if (!period || !currency) throw new Error("Missing monthly context");
-        await limited(client, open, "5s");
-        const rows = (await client.query<BillRow & { lease_id: string }>(MONTH_BILLS_SQL, [org])).rows;
-        return { rows, month: Number(period.slice(5)), defaultCurrency: currency };
-      }, figuresBy);
-      return { state: "ready" as const, data };
-    }, "monthly");
+    return {
+      lists: {
+        payments: await turn("payments", read.payments, ({ counts, rows }) => paymentTurnsFrom(counts, rows, months)), overdue: await turn("overdue", read.overdue, value => value),
+        rentals: lent.state === "ready" ? lent.turns : lent, roomUnits: lent.state === "ready" ? lent.roomUnits : {},
+        bank: await small("bank", access.bankAllowed, ({ count, oldestMonth, since }) => ({ state: "ready" as const, count, oldestMonth, since })),
+        monthClose: await small("monthClose", access.monthCloseAllowed, monthCloseFrom),
+        reply: await small("reply", access.replyAllowed, ({ threads, oldest, onlyThread }) => ({ state: "ready" as const, threads, oldest, ...(onlyThread ? { onlyThread } : {}) })),
+      },
+      interim: await readTodayTurn(async () => ({ state: "ready" as const, data: await number("interim") }), "interim") as TodayFigure<NonNullable<Numbers["interim"]>>,
+      monthly: (monthly ? await readTodayTurn(async () => ({ state: "ready" as const, data: await answer(read.monthly!) }), "monthly") : off) as TodayFigure<TodayMonthly>,
+      urgent, facts,
+    };
   }
 
   try { return await inTurn(); }
-  finally { await Promise.all([person.close(), service.close()]); await connection.close(); }
+  finally { await person.close(); await connection.close(); }
 
   async function inTurn(): Promise<TodayPageData> {
     // 1. The repairs. Their titles are the signed-in person's to read, so they wait for the next transaction.
     let askTitles: (ids: string[]) => void = () => {}, answerTitles: (read: PromiseSettledResult<Record<string, RepairJobFacts>>) => void = () => {};
     const asked = new Promise<string[]>(resolve => { askTitles = resolve; });
     const titles = new Promise<PromiseSettledResult<Record<string, RepairJobFacts>>>(resolve => { answerTitles = resolve; });
+    const first = service("5s", deadline);
     const repairs = switches && access.repairAllowed ? readTodayTurn(() => todayRepairRows(session, {
-      turns: s => staffRepairTodayTurns(s, { v3: async () => true, transaction: gateway("5s"), begun: true }),
+      turns: s => staffRepairTodayTurns(s, { v3: async () => true, transaction: gateway(first), begun: true }),
       facts: async (_session, ids) => {
         askTitles(ids);
         const read = await titles;
@@ -323,26 +314,23 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       },
     }), "repairs") : Promise.resolve(absent);
     const repairIds = await Promise.race([asked, repairs.then(() => null)]);
-    await service.close();
+    await first.close();
 
     // 2. The signed-in person's lists and figures.
-    const lists = await readLists();
-    const { interim, urgent, facts, ...numbers } = await readNumbers(repairIds);
+    const { lists, interim, monthly, urgent, facts } = await readPerson(repairIds);
     answerTitles(facts);
-    const monthly = await readMonthly();
-    await person.close();
 
     // 3. The signings, and last 「稍後再說」 for the rows that are there: its lock on the session row ends with the commit.
-    serviceBy = Date.now() + TODAY_READ_MS;
-    const signing = await readTodaySignings(session, switches !== null && access.rentalAllowed, work => gateway("2s")(session.userId, work));
+    const last = service("2s", Date.now() + TODAY_READ_MS);
+    const signing = await readTodaySignings(session, switches !== null && access.rentalAllowed, work => last.read(client => work(client)));
     const inviteFailures = switches && access.rentalAllowed
       ? await readTodayTurn(async () => { if (signing.inviteFailures.status === "rejected") throw signing.inviteFailures.reason; return signing.inviteFailures.value; }, "invites") : off;
-    const turns: TodayTurns = { ...lists, ...numbers, repairs: await repairs, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}) };
+    const turns: TodayTurns = { ...lists, repairs: await repairs, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}) };
     // B-077 / MGT-142-AC7: after the lists, one read for the viewer's current candidates; a failure fails open.
-    const snoozes = async () => readTodaySnoozes(session, snoozeCandidates(turns).map(x => x.candidate), { transaction: gateway("2s"), begun: true });
+    const snoozes = async () => readTodaySnoozes(session, snoozeCandidates(turns).map(x => x.candidate), { transaction: gateway(last), begun: true });
     // In its own transaction this read waited for a parallel page load of the same viewer; here it asks once more instead.
     const withSnoozes = switches ? { ...turns, snoozes: await readTodayTurn(() => snoozes().catch(error => { if (conflict(error)) return snoozes(); throw error; }), "snoozes") } : turns;
-    await service.close();
+    await last.close();
     await connection.close();
     // Its switch is the one this request already read; were it read again, no connection is held any more.
     const noBills = monthly.state === "ready" ? await todayBillsNotice(session, monthly.data, id => companySwitchOn(id, "billing_previews")).catch(() => undefined) : undefined;

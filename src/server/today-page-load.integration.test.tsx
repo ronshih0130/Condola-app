@@ -18,7 +18,9 @@ import { TodayPage } from "@/components/v3/m/today/today";
 import { monthlyBillTotals, withLeaseTurns } from "../lib/b3-today";
 import { SNOOZE_CHOICES } from "../lib/b077-today-snooze";
 import { saveTodaySnooze, snoozeCandidates } from "./b077-today-snooze";
+import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
 import { OVERDUE_TURNS_SQL } from "./b3-overdue-turns";
+import { PAYMENT_TURNS_SQL } from "./b3-payment-turns";
 import { RENTAL_TURNS_SQL } from "./b3-rental-turns";
 import { buildStoredConsent } from "./consent";
 import { query } from "./db";
@@ -40,7 +42,7 @@ import type { Session } from "./types";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 Object.assign(globalThis, { React });
 const FLAGS = ["today_home", "today_dash", "bank_matching", "tenant_thread_create", "vendor_link", "room_invite_v1", "billing_previews",
-  "payment_results_v2", "photo_repair_v1", "maint_unit_assign", "pricing_trial", "move_out_notice", "lease_renewal"];
+  "payment_results_v2", "photo_repair_v1", "maint_unit_assign", "pricing_trial", "move_out_notice", "lease_renewal", "today_pipeline"];
 const ENV = { ESIGN_ENABLED: "true", ESIGN_V3_MAIL_ENABLED: "true", MOVE_OUT_NOTICE_ENABLED: "true" };
 type Role = "admin" | "manager" | "accountant" | "maintenance";
 type Actor = { session: Session; token: string };
@@ -154,27 +156,33 @@ test.after(async () => {
   await clone?.cleanup();
 });
 
-type Counted<T> = { value: T; statements: string[]; peak: number; dbMs: number; wallMs: number; connections: number };
-/** Every statement the app sends through the pg client, and the highest number open at the same moment. */
-async function counted<T>(run: () => Promise<T>): Promise<Counted<T>> {
+type Counted<T> = { value: T; statements: string[]; peak: number; waits: number; dbMs: number; wallMs: number; connections: number };
+/** Every statement the app sends through the pg client. `peak`: the highest number of connections with an unanswered
+ * statement at the same moment, which is what runs at once in the database: one connection runs its statements one by one.
+ * `waits`: how often a connection was sent something new after everything before it was answered, one trip each.
+ * `trip`: milliseconds every answer arrives later, as from a database further away. */
+async function counted<T>(run: () => Promise<T>, trip = 0): Promise<Counted<T>> {
   const statements: string[] = [], original = Client.prototype.query, connect = Client.prototype.connect;
-  let open = 0, peak = 0, dbMs = 0, connections = 0;
+  const unanswered = new Map<Client, number>();
+  let peak = 0, waits = 0, dbMs = 0, connections = 0;
   const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
     statements.push(String((args[0] as { text?: string })?.text ?? args[0]));
-    open += 1; peak = Math.max(peak, open);
+    if (!unanswered.has(this)) waits += 1;
+    unanswered.set(this, (unanswered.get(this) ?? 0) + 1); peak = Math.max(peak, unanswered.size);
     const started = performance.now();
-    const result = Reflect.apply(original, this, args) as Promise<unknown>;
-    const done = () => { open -= 1; dbMs += performance.now() - started; };
+    const answer = Reflect.apply(original, this, args) as Promise<unknown>, later = () => new Promise(resolve => setTimeout(resolve, trip));
+    const result = trip ? answer.then(value => later().then(() => value), error => later().then(() => { throw error; })) : answer;
+    const done = () => { const left = unanswered.get(this)! - 1; if (left) unanswered.set(this, left); else unanswered.delete(this); dbMs += performance.now() - started; };
     result.then(done, done);
     return result;
   } as never);
   const connected = mock.method(Client.prototype, "connect", function (this: Client, ...args: unknown[]) { connections += 1; return Reflect.apply(connect, this, args); } as never);
   const started = performance.now();
-  try { const value = await run(); return { value, statements, peak, dbMs, wallMs: performance.now() - started, connections }; }
+  try { const value = await run(); return { value, statements, peak, waits, dbMs, wallMs: performance.now() - started, connections }; }
   finally { watched.mock.restore(); connected.mock.restore(); }
 }
 /** The page as the server renders it: the shell and the page side by side, then the page's own async section. */
-async function open(as: Actor) {
+async function open(as: Actor, trip = 0) {
   token = as.token; process.env.CONDOLA_ENV = "staging";
   return counted(() => inRequest(async () => {
     const [layout, page] = await Promise.all([
@@ -185,20 +193,26 @@ async function open(as: Actor) {
     const urgent = parts.find(part => part.type === UrgentItemsSection);
     if (urgent) await UrgentItemsSection(urgent.props as { session: Session });
     return { layout: layout as React.ReactElement<Record<string, unknown>>, today: parts.at(-1)! };
-  }));
+  }), trip);
 }
 
 const LIMIT = 40, AT_ONCE = 4, CONNECTIONS = 6;
 type Turns = TodayPageData["turns"];
 type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
-/** A refusal or a database failure is an answer to compare; anything else is a broken test and is thrown. */
-const outcome = async <T,>(read: () => Promise<T>) => { try { return { value: await read() }; } catch (error) { if (error instanceof FlowError) return { error: error.key }; throw error; } };
+const TOO_LATE = "Shared reads exceed the time bound";
+/** A refusal, a database failure or a read that came too late is an answer to compare; anything else is a broken test and is thrown. */
+const outcome = async <T,>(read: () => Promise<T>) => { try { return { value: await read() }; } catch (error) {
+  if (error instanceof FlowError) return { error: error.key };
+  if (error instanceof Error && error.message === TOO_LATE) return { error: "too late" };
+  throw error;
+} };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
 /** What the page shows, in one comparable value; the money figure by its totals, because the old reader also returned empty rooms. */
 function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings" | "leaseSteps">, urgent: unknown): Load {
   const { turns, monthly, interim, failed, signings, leaseSteps } = load;
   return { turns, interim, failed, signings, leaseSteps, urgent,
-    monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency) },
+    monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency),
+      bills: (monthly.rows as { lease_id?: string | null; currency: string; due: unknown; received: unknown }[]).filter(row => row.lease_id).map(row => [row.lease_id, row.currency, String(row.due), String(row.received)]) },
     html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={withLeaseTurns(turns, signings as never, leaseSteps as never)} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
       setupFailed={signings.state === "unavailable" || leaseSteps.state === "unavailable"} /></AppRouterContext.Provider>) };
 }
@@ -215,9 +229,17 @@ const together = (session: Session) => inRequest(async () => {
   const load = await readTodayPage(session);
   return shown(session, load, await outcome(() => load.urgent ? load.urgent() : readUrgentItems(session)));
 });
+/** Whether the company's statements leave together (true) or one by one. */
+const pipeline = (org: string, on: boolean) => query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('today_pipeline', $2::boolean) WHERE id = $1", [org, on]);
+/** Three ways to read the same database: every list's own reader, one by one, and sent together. */
 async function same(session: Session, label: string) {
-  const before = await separate(session), after = await together(session);
+  const before = await separate(session);
   assert.ok(before.html.length > 0);
+  await pipeline(session.orgId, false);
+  const single = await together(session);
+  await pipeline(session.orgId, true);
+  assert.deepEqual(single, before, `${label}, one by one`);
+  const after = await together(session);
   assert.deepEqual(after, before, label);
   return after;
 }
@@ -246,6 +268,22 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     assert.ok(turns.leaseSteps?.state === "ready" && turns.leaseSteps.rows.length > 0, `${role}: a lease that needs a step`);
     // MGT-210: the administrator has to sign; the manager who sent it sees whom it waits for.
     assert.deepEqual(turns.signings?.rows.map(row => [row.mine, row.companySigner !== null, row.missing.length]), [[role === "admin", role !== "admin", 2]]);
+  }
+});
+
+test("today_pipeline 開著：同樣的查詢，等資料庫回答的次數少三分之一以上", async () => {
+  // Statements that must wait for an answer first; the rest of each group leaves with the one before it.
+  const WAITS = { admin: 26, manager: 26, accountant: 20 };
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    await pipeline(ORG_ID, false);
+    const single = await open(staff[role], 20);
+    await pipeline(ORG_ID, true);
+    const load = await open(staff[role], 20);
+    console.log(role, `20 ms trip: ${single.waits} waits, ${Math.round(single.wallMs)} ms; together ${load.waits} waits, ${Math.round(load.wallMs)} ms`);
+    assert.deepEqual([...load.statements].sort(), [...single.statements].sort(), `${role}: the same statements`);
+    assert.equal(load.connections, single.connections);
+    assert.equal(single.waits, single.statements.length, `${role}: one by one`);
+    assert.ok(load.waits <= WAITS[role], `${role}: ${load.waits} waits`);
   }
 });
 
@@ -335,11 +373,11 @@ const NUMBERS = 'AS "monthClose"', number = (at: number) => (text: string, value
 const esignLists = (at: number) => (text: string, values: unknown[]) => text.includes("AS invites") && values[at] === true;
 /** Each list's own statement, and the only thing that may change on the page when it fails. */
 const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boolean; change: (load: Load) => Partial<Omit<Load, "turns">> & { turns?: Partial<Turns> } }> = {
-  payments: { match: text => text.includes("p.counts, p.rows"), change: () => ({ turns: { payments: unavailable as never } }) },
+  payments: { match: text => text.includes(PAYMENT_TURNS_SQL), change: () => ({ turns: { payments: unavailable as never } }) },
   bills: { match: text => text.includes("report_months"), change: ({ turns: { payments } }) => ({ turns: { payments: payments.state !== "ready" ? payments
     : { ...payments, mine: payments.mine.map(row => ({ ...row, bill: null })), others: payments.others.map(row => ({ ...row, bill: null })) } } }) },
-  overdue: { match: text => text === OVERDUE_TURNS_SQL, change: () => ({ turns: { overdue: unavailable as never } }) },
-  rentals: { match: text => text === RENTAL_TURNS_SQL, change: () => ({ turns: { rentals: unavailable as never, roomUnits: {} } }) },
+  overdue: { match: text => text.includes(OVERDUE_TURNS_SQL), change: () => ({ turns: { overdue: unavailable as never } }) },
+  rentals: { match: text => text.includes(RENTAL_TURNS_SQL), change: () => ({ turns: { rentals: unavailable as never, roomUnits: {} } }) },
   bank: { match: number(2), change: () => ({ turns: { bank: unavailable as never } }) },
   monthClose: { match: number(3), change: () => ({ turns: { monthClose: unavailable as never } }) },
   reply: { match: number(4), change: () => ({ turns: { reply: unavailable as never } }) },
@@ -373,11 +411,14 @@ async function onlyItself(name: string, instead: string) {
   assert.equal(page.html.includes("報修、出租目前無法載入，請再試一次。"), name === "interim", name);
 }
 test("MGT-193-AC1：一張清單出錯，其他清單照常", async () => {
-  for (const name of Object.keys(FAULTS)) await onlyItself(name, "SELECT 1/0");
+  for (const on of [false, true]) {
+    await pipeline(ORG_ID, on);
+    for (const name of Object.keys(FAULTS)) await onlyItself(name, "SELECT 1/0");
+  }
 });
 test("MGT-193-AC1：一張清單超過時間上限，只有它讀不到，整頁仍在期限內", async () => {
   // One of each way a list is read: a statement of its own, a shared one, the gateway, and the last read.
-  for (const name of ["payments", "bills", "bank", "monthly", "interim", "repairs", "signingAdmission", "signings", "snoozes"]) {
+  for (const name of ["payments", "overdue", "rentals", "bills", "bank", "monthly", "interim", "repairs", "signingAdmission", "signings", "snoozes"]) {
     const started = Date.now();
     await onlyItself(name, "SELECT pg_sleep(60)");
     const took = Date.now() - started;
@@ -386,6 +427,12 @@ test("MGT-193-AC1：一張清單超過時間上限，只有它讀不到，整頁
     const limit = ({ repairs: 8_000, monthly: 8_000, interim: 10_000 } as Record<string, number>)[name] ?? 7_000;
     assert.ok(took < limit, `${name} took ${took} ms`);
   }
+});
+
+test("today_pipeline 關著：超過時間上限也一樣只影響自己", async () => {
+  await pipeline(ORG_ID, false);
+  try { for (const name of ["payments", "overdue", "bank", "monthly"]) await onlyItself(name, "SELECT pg_sleep(60)"); }
+  finally { await pipeline(ORG_ID, true); }
 });
 
 test("當月帳單的大數字慢，但在 5 秒內讀到：照常顯示", async () => {
@@ -426,6 +473,121 @@ test("合併的數字讀取失敗、重讀前角色改了：每個數字照新�
     const read = states(load);
     for (const [key, state] of Object.entries(expected)) assert.equal(read[key], state, `admin is now ${now}: ${key}`);
   }
+});
+
+test("維修和前面幾張清單慢到超過 10 秒：還沒開始的清單讀不到，數字和當月帳單照常，兩種送法一樣", async () => {
+  const healthy = await together(staff.admin.session);
+  const sleeps: [match: (text: string, values: unknown[]) => boolean, seconds: number][] = [[FAULTS.repairs.match, 4.8], [FAULTS.overdue.match, 1.75], [FAULTS.payments.match, 1.75], [FAULTS.rentals.match, 1.75]];
+  const seconds = (text: string) => sleeps.find(([match]) => match(text, []))?.[1];
+  for (const on of [false, true]) {
+    await pipeline(ORG_ID, on);
+    const load = await broken(text => seconds(text) !== undefined,
+      text => `SELECT q.* FROM (SELECT pg_sleep(${seconds(text)})) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+    for (const key of ["payments", "overdue", "rentals"] as const) assert.deepEqual(load.turns[key], healthy.turns[key], `${key}, ${on}`);
+    // Their time to start (10 s) had passed; the figures' (15 s) had not.
+    for (const key of ["bank", "monthClose", "reply", "repairs"] as const) assert.equal(load.turns[key]?.state, "unavailable", `${key}, ${on}`);
+    assert.deepEqual([load.interim, load.monthly, load.failed], [healthy.interim, healthy.monthly, healthy.failed], `${on}`);
+    assert.deepEqual([load.signings, load.urgent], [healthy.signings, { error: "too late" }]);
+  }
+});
+
+/** The statements that read a list for someone the role check let through. The month's figure, the small counts and the
+ * urgent items are not among them: they rest on row security and their own function, as in their own readers. */
+const ROLE_LISTS = ["payments", "bills", "overdue", "rentals", "bank", "monthClose", "reply", "titles"] as const;
+async function sentStatements(run: () => Promise<unknown>) {
+  const original = Client.prototype.query, sent: [string, unknown[]][] = [];
+  const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+    sent.push([String(args[0]), (args[1] as unknown[]) ?? []]);
+    return Reflect.apply(original, this, args);
+  } as never);
+  try { await run(); return sent; } finally { watched.mock.restore(); }
+}
+const listsIn = (sent: [string, unknown[]][]) => ROLE_LISTS.filter(name => sent.some(([text, values]) => FAULTS[name].match(text, values)));
+test("角色檢查沒過：那張清單的查詢根本沒有送到資料庫", async () => {
+  const { session } = staff.admin;
+  assert.deepEqual(listsIn(await sentStatements(() => together(session))), [...ROLE_LISTS], "with the role, each is sent");
+  // The session still says administrator; the database says otherwise.
+  const now: [label: string, sql: string, lists: string[]][] = [
+    ["maintenance", "status = 'active', role = 'maintenance'", []], ["suspended", "status = 'suspended'", []],
+    ["accountant", "status = 'active', role = 'accountant'", ["payments", "bills", "overdue", "bank", "monthClose"]],
+    ["manager", "status = 'active', role = 'manager'", ["payments", "bills", "overdue", "rentals", "reply", "titles"]],
+  ];
+  try {
+    for (const [label, change, lists] of now) {
+      await query(`UPDATE org_members SET ${change} WHERE org_id = $1 AND user_id = $2`, [ORG_ID, session.userId]);
+      assert.deepEqual(listsIn(await sentStatements(() => together(session))), lists, label);
+    }
+  } finally { await query("UPDATE org_members SET status = 'active', role = 'admin' WHERE org_id = $1 AND user_id = $2", [ORG_ID, session.userId]); }
+  const other = (await query<{ id: string }>("SELECT id::text FROM organizations WHERE id <> $1 AND environment = 'live' ORDER BY id LIMIT 1", [ORG_ID])).rows[0].id;
+  const outsider = await actor("admin", other);
+  assert.deepEqual(listsIn(await sentStatements(() => together({ ...outsider.session, orgId: ORG_ID, liveOrgId: ORG_ID }))), [], "another company's person");
+});
+
+/** The statements that open the signed-in person's transaction, with its role check last. "for": the database role alone. */
+const switches = (text: string, to: string) => text.startsWith("SET LOCAL") && text.endsWith(to);
+const opens = (part: string) => (text: string) => part.startsWith("for ") ? switches(text, part.slice(4)) : text.includes(part);
+const OPENING: Record<string, string> = { begin: "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", person: "set_config('request.jwt.claim.sub', $1, true), set_config('statement_timeout'",
+  company: "set_config('request.jwt.claim.role', 'authenticated', true)", role: "for authenticated", check: "AS money" };
+test("開頭或角色檢查出錯：這個人的查詢一句都沒有送出", async () => {
+  for (const [name, text] of Object.entries(OPENING)) {
+    let load: Load | undefined;
+    const sent = await sentStatements(async () => { load = await broken(opens(text), "SELECT 1/0", () => together(staff.admin.session)); });
+    assert.deepEqual(listsIn(sent), [], name);
+    assert.ok(!sent.some(([sql, values]) => FAULTS.monthly.match(sql, values) || sql.includes(NUMBERS)), `${name}: nor a figure`);
+    for (const key of ["payments", "overdue", "rentals", "bank", "monthClose", "reply", "repairs"] as const) assert.equal(load!.turns[key]?.state, "unavailable", `${name}: ${key}`);
+    assert.deepEqual(load!.failed, { monthly: true, interim: true }, name);
+  }
+});
+
+/** The app's connections all run on `size` database sessions that stay open and go to whoever comes next, as behind a
+ * transaction pooler. Nothing is reset between them: what a load leaves behind, the next one gets. */
+async function onPooler<T>(run: (sessions: Client[]) => Promise<T>): Promise<T> {
+  const { query: send, connect, end } = Client.prototype, sessions: Client[] = [], idle: Client[] = [], uses = new WeakMap<Client, Client>(), own = new WeakSet<Client>();
+  const mocks = [
+    mock.method(Client.prototype, "connect", async function (this: Client) {
+      let session = idle.pop();
+      if (!session) {
+        session = new Client({ connectionString: process.env.DATABASE_URL, pipeline: true }); own.add(session);
+        await (Reflect.apply(connect, session, []) as Promise<unknown>); sessions.push(session);
+      }
+      uses.set(this, session);
+    } as never),
+    mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) { return Reflect.apply(send, uses.get(this) ?? this, args); } as never),
+    mock.method(Client.prototype, "end", async function (this: Client) { const session = uses.get(this); if (session && uses.delete(this)) idle.push(session); } as never),
+  ];
+  try { return await run(sessions); }
+  finally { mocks.forEach(m => m.mock.restore()); for (const session of sessions) await (Reflect.apply(end, session, []) as Promise<unknown>); }
+}
+const LEFT_SQL = `SELECT current_user::text AS "user", session_user::text AS login, current_setting('role') AS role, current_setting('statement_timeout') AS statement_timeout, current_setting('lock_timeout') AS lock_timeout,
+  current_setting('enable_seqscan') AS enable_seqscan, current_setting('transaction_read_only') AS read_only, ${["request.jwt.claim.sub", "request.jwt.claim.role", "app.active_org_id", "app.env", "app.session_id", "app.context_revision", "app.b120_env_v2"]
+    .map(key => `coalesce(current_setting('${key}', true), '') AS "${key}"`).join(", ")}`;
+test("一批查詢中途出錯後，資料庫連線上不留身分、角色或設定；下一個人只看到自己的", async () => {
+  const other = (await query<{ id: string }>("SELECT id::text FROM organizations WHERE id <> $1 AND environment = 'live' ORDER BY id LIMIT 1", [ORG_ID])).rows[0].id;
+  const outsider = await actor("admin", other);
+  const expected = { admin: await together(staff.admin.session), outsider: await together(outsider.session) };
+  const fresh = (await query(LEFT_SQL)).rows[0];
+  assert.deepEqual([fresh.user, fresh.role, fresh["request.jwt.claim.sub"]], [fresh.login, "none", ""]);
+  const faults: [string, (text: string, values: unknown[]) => boolean][] = [...Object.entries(FAULTS).map(([name, { match }]) => [name, match] as [string, typeof match]),
+    ...Object.entries(OPENING).map(([name, text]) => [`opening: ${name}`, opens(text)] as [string, (text: string) => boolean]),
+    ["opening: gateway", text => text.includes("'service_role', true)")], ["opening: gateway role", opens("for service_role")], ["opening: gateway limits", text => text.includes("set_config('lock_timeout', '1s', true)")]];
+  await onPooler(async sessions => {
+    const clean = async (name: string) => { for (const session of sessions) {
+      assert.deepEqual((await session.query(LEFT_SQL)).rows[0], fresh, name);
+      assert.equal(session.getTransactionStatus(), "I", `${name}: no transaction left open`);
+    } };
+    for (const on of [true, false]) {
+      await pipeline(ORG_ID, on);
+      for (const [name, match] of faults) {
+        await broken(match, "SELECT 1/0", () => together(staff.admin.session));
+        await clean(name);
+      }
+      await broken(FAULTS.overdue.match, "SELECT pg_sleep(60)", () => together(staff.admin.session));
+      await clean("timeout");
+      assert.deepEqual(data(await together(outsider.session)), data(expected.outsider), "the next person");
+      assert.deepEqual(data(await together(staff.admin.session)), data(expected.admin));
+    }
+    assert.equal(sessions.length, 1, "every load ran on the same database session");
+  });
 });
 
 /** Every connection of the app comes from a pool of `size`; the next one waits until one is given back. */
@@ -581,12 +743,60 @@ test("沒有任何回報時，不多問帳單月份", async () => {
   await same(session, "no reports");
 });
 
+test("資料多的公司：每個角色的列、順序和數字，三種讀法完全一樣", async () => {
+  for (let i = 0; i < 14; i++) {
+    const home = await rental(`松江路 ${i + 10}`, "current_date - 300", `current_date + ${[10, 25, 45, 80, 200][i % 5]}`);
+    // Every third property keeps the calendar of another time zone.
+    if (i % 3 === 1) await query("UPDATE properties SET timezone = 'America/Los_Angeles' WHERE id = $1", [home.property]);
+    // Late, due today and not due yet; two of them late by the same number of days.
+    for (let m = 0; m < 3; m++) await bill(home, `current_date - ${m * 30 + (i % 4) - 1}`, m);
+    if (i % 3 === 0) await report(home);
+    await query(`INSERT INTO maintenance_tickets (org_id, ticket_number, property_id, status, title, created_at)
+      VALUES ($1, (SELECT coalesce(max(ticket_number), 0) + 1 FROM maintenance_tickets WHERE org_id = $1), $2, $3::ticket_status, $4, now() - make_interval(days => $5))`,
+    [ORG_ID, home.property, ["open", "triaged", "in_progress"][i % 3], `Synthetic repair ${i}`, i % 5]);
+    if (i % 4 === 0) {
+      const thread = (await query<{ id: string }>("INSERT INTO message_threads (org_id, kind, lease_id, property_id) VALUES ($1, 'lease', $2, $3) RETURNING id::text", [ORG_ID, home.lease, home.property])).rows[0].id;
+      await query("INSERT INTO messages (org_id, thread_id, sender_contact_id, body) VALUES ($1, $2, $3, 'Synthetic question')", [ORG_ID, thread, home.contact]);
+    }
+  }
+  // Both tenants joined a room at 20:00 UTC on 10 November, and their lease there ended on the 10th. In Los Angeles that is
+  // the same day, so nothing is left to do; in Taipei it is the 11th, so they need a new lease.
+  const rejoined: Record<string, string> = {};
+  for (const zone of ["America/Los_Angeles", "Asia/Taipei"]) {
+    const home = await rental(`復興路 ${zone}`, "'2025-11-11'", "'2026-11-10'", "ended");
+    rejoined[zone] = home.contact;
+    await query("UPDATE properties SET timezone = $2 WHERE id = $1", [home.property, zone]);
+    await query("UPDATE units SET rental_mode = 'by_room' WHERE id = $1", [home.unit]);
+    const room = (await query<{ id: string }>("INSERT INTO rooms (org_id, unit_id, label) VALUES ($1, $2, 'A 室') RETURNING id::text", [ORG_ID, home.unit])).rows[0].id;
+    await query("UPDATE leases SET target_unit_id = NULL, target_room_id = $2, esign_status = 'fully_signed', created_at = '2025-11-01T00:00:00Z' WHERE id = $1", [home.lease, room]);
+    await query(`INSERT INTO invitations (org_id, kind, contact_id, target_room_id, code_hash, status, expires_at, created_at, accepted_at, accepted_by, invited_by)
+      SELECT $1, 'tenant', $2, $3, $4, 'accepted', now() + interval '1 day', '2026-11-10T20:00:00Z', '2026-11-10T20:00:00Z', c.user_id, $5 FROM contacts c WHERE c.id = $2`,
+    [ORG_ID, home.contact, room, randomUUID().replaceAll("-", "").repeat(2), staff.admin.session.userId]);
+  }
+  const admin = await same(staff.admin.session, "admin");
+  assert.deepEqual(new Set(Object.values(states(admin))), new Set(["ready"]));
+  const waiting = JSON.stringify(admin.leaseSteps);
+  assert.deepEqual(Object.entries(rejoined).filter(([, contact]) => waiting.includes(contact)).map(([zone]) => zone), ["Asia/Taipei"]);
+  const { payments, overdue, rentals, repairs } = admin.turns;
+  assert.ok(payments.state === "ready" && payments.mine.length >= 5 && overdue.state === "ready" && overdue.others.length >= 8 && rentals.state === "ready" && rentals.mine.length >= 5 && repairs?.state === "ready" && repairs.mine.length >= 14);
+  for (const role of ["manager", "accountant", "maintenance"] as const) await same(staff[role].session, role);
+});
+
 test("有自訂角色的公司：仍用原本的讀法，同時最多 4 句", async () => {
   await query(`INSERT INTO platform_settings (key, value) VALUES ('custom_roles', jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($1::text)))
     ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [ORG_ID]);
   await query("UPDATE organizations SET feature_flags = feature_flags || '{\"custom_roles\":true}' WHERE id = $1", [ORG_ID]);
   process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([ORG_ID]);
   try {
+    // A person with a custom role of their own: some of the manager's keys.
+    const { session } = await actor("manager"), admin = await resolveCustomRoleSession(staff.admin.session);
+    const memberId = (await query<{ id: string }>("SELECT id::text FROM org_members WHERE org_id = $1 AND user_id = $2", [ORG_ID, session.userId])).rows[0].id;
+    const { roleId } = await governCustomRole(admin, { operation: "create", grants: ["dash.view", "props.view", "leases.edit", "tickets.update"], requestId: randomUUID() });
+    await governCustomRole(admin, { operation: "assign", roleId: roleId!, memberId, requestId: randomUUID() });
+    const custom = await same(await resolveCustomRoleSession(session), "a custom role");
+    assert.deepEqual([custom.turns.payments.state, custom.turns.rentals.state, custom.turns.repairs?.state], ["off", "ready", "ready"]);
+    for (const role of ["admin", "manager", "accountant"] as const) await same(await resolveCustomRoleSession(staff[role].session), `${role}, resolved`);
+    await assert.rejects(readTodayPage(staff.maintenance.session), { key: "errors.forbidden" }, "maintenance has no 今天 in such a company");
     for (const role of ["admin", "manager", "accountant"] as const) {
       await same(staff[role].session, `${role}, custom roles`);
       const load = await open(staff[role]);
