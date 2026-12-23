@@ -82,12 +82,18 @@ if(scenario==='mgt170-correction'){
 
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
 
-let missing=scenario==='accountant-none'||scenario==='manager-none'||scenario==='manager-none-revoked';
-const initial=missing?{state:'none',canEditTerms:fixture.canEditTerms}:{state:'ready',view:fixture};
+let missing=scenario==='accountant-none'||scenario==='manager-none'||scenario==='manager-none-revoked'||!!scenario?.startsWith('start');
+if(missing){fixture.lines=[];fixture.totals={...fixture.totals,totalMinor:'0',remainingRefundMinor:'1000'};}
+// MGT-193-AC4: without a draft the server answers with an unsaved view (editors) and, when nobody is leaving, the start sign.
+const absent=()=>({...(fixture.canEditTerms?{state:'ready',view:{...fixture,settlementId:'',revision:'1',unsaved:true}}:{state:'none',canEditTerms:false}),...(scenario?.startsWith('start')?{start:{canStart:fixture.canEditTerms}}:{})});
+if(scenario==='start-reader')fixture.canEditTerms=false;
+const initial=missing?absent():{state:'ready',view:fixture};
 window.reads=0;window.calls=[];window.response='success';window.serverView=fixture;window.refusals={};window.prepared=0;
 window.fetch=async (url,init)=>{if(init?.method==='POST'){if(init.headers['Content-Type']==='application/octet-stream'){window.calls.push({action:'bytes'});return Response.json({status:'uploaded'});}
 const command=JSON.parse(init.body);window.calls.push(command);
-if(command.action==='open'){if(!fixture.canEditTerms||scenario==='manager-none-revoked')return Response.json({ok:false,reason:'forbidden'},{status:403});missing=false;return Response.json({ok:true});}
+if(command.action==='open'){if(!fixture.canEditTerms||scenario==='manager-none-revoked')return Response.json({ok:false,reason:'forbidden'},{status:403});missing=false;
+ const answer=window.refusals.open?.shift();if(answer==='lost')throw Error('lost reply');if(answer==='exists')return Response.json({ok:false,reason:'exists',settlementId:fixture.settlementId});
+ return Response.json({ok:true,settlementId:fixture.settlementId,revision:'1',draftVersion:1,replayed:false});}
 const refusal=window.refusals[command.action]?.shift();if(refusal==='lost')throw Error('lost reply');if(refusal)return Response.json({ok:false,reason:refusal});
 if(command.action==='prepareUpload'||command.action==='prepareRefundProof')return Response.json({ok:true,status:'prepared',intentId:scenario==='r1-refund'?'10000000-0000-4000-8000-'+String(++window.prepared).padStart(12,'0'):fixture.settlementId});
 if(command.action==='attach'){await new Promise(resolve=>{window.finishAttach=resolve});fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
@@ -117,7 +123,7 @@ if(command.action==='saveDraft'){if(scenario?.startsWith('mgt170')&&window.respo
  }
  fixture.totals.totalMinor=command.form.expectedTotalDeductionMinor;
  fixture.revision=String(Number(command.form.expectedRevision)+1);fixture.sentVersion=fixture.draftVersion;fixture.draftVersion=null;
- window.sendCommitted=true;return Response.json({ok:true});}}if(window.holdSentRead&&window.sendCommitted){await new Promise(resolve=>{window.releaseSentRead=resolve});window.holdSentRead=false;}window.reads++;return Response.json(missing?{state:'none',canEditTerms:fixture.canEditTerms&&scenario!=='manager-none-revoked'}:{state:'ready',view:fixture});};
+ window.sendCommitted=true;return Response.json({ok:true});}}if(window.holdSentRead&&window.sendCommitted){await new Promise(resolve=>{window.releaseSentRead=resolve});window.holdSentRead=false;}if(window.refusals.read?.shift())throw Error('lost read');window.reads++;return Response.json(missing?absent():{state:'ready',view:fixture});};
 createRoot(document.getElementById('root')).render(<SettlementEditor leaseId={fixture.settlementId} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={initial}/>);`;
 let shared:Promise<{code:string;browser:Awaited<ReturnType<typeof launchListBrowser>>}>|undefined;
 let bundled:Promise<string>|undefined;
@@ -134,15 +140,122 @@ for(const scenario of ['accountant-none','manager-none','manager-none-revoked'] 
  const root=page.locator('#root');
  const calls=()=>page.evaluate(()=>(window as unknown as {calls:Array<{action:string}>}).calls.map(c=>c.action));
  // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
- if(scenario==='manager-none'){
+ // Spec-Change: MGT-193-AC4 — opening saves nothing (it used to send `open`); 「先存草稿」 creates the draft.
+ if(scenario==='manager-none'||scenario==='manager-none-revoked'){
   await root.getByRole('button',{name:R3MO_COPY.sendAction,exact:true}).waitFor();
-  assert.deepEqual(await calls(),['open']);
+  assert.deepEqual(await calls(),[]);
   assert.equal(await root.getByText(R3MO_COPY.noPermission,{exact:true}).count(),0);
+  await root.getByRole('button',{name:R3MO_COPY.draft,exact:true}).click();
+  await root.getByText(scenario==='manager-none'?R3MO_COPY.draftSaved:R3MO_COPY.saveFailed,{exact:false}).waitFor();
+  assert.deepEqual(await calls(),['open']);
  }else{
   await root.getByRole('alert').filter({hasText:R3MO_COPY.noPermission}).waitFor();
   assert.deepEqual(await calls(),[]);
   assert.equal(await root.getByText(R3MO_COPY.readFailed,{exact:true}).count(),0);
  }
+});
+// MGT-193-AC4: the start page and the first save.
+const mounted=async(t:import('node:test').TestContext,scenario:string)=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return null;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto(`http://127.0.0.1/?scenario=${scenario}`);await page.addScriptTag({content:code});
+ type Call={action:string;form?:Record<string,unknown>;lines?:Array<{form:Record<string,unknown>}>};
+ const root=page.locator('#root');
+ return {page,root,click:(name:string)=>root.getByRole('button',{name,exact:true}).click(),calls:()=>page.evaluate(()=>(window as unknown as {calls:Call[]}).calls),
+  answers:(open:string[])=>page.evaluate(o=>{(window as unknown as {refusals:Record<string,string[]>}).refusals.open=o;},open)};
+};
+const typeLine=async(m:NonNullable<Awaited<ReturnType<typeof mounted>>>)=>{await m.click(R3MO_COPY.add);const inputs=m.root.locator('.r3mo-fields input');await inputs.nth(0).fill('清潔');await inputs.nth(1).fill('300');return inputs;};
+test('MGT-193-AC4 mounted: nobody leaving shows one sentence and one button; neither opening nor pressing saves',{timeout:120000},async t=>{
+ const m=await mounted(t,'start');if(!m)return;
+ await m.root.getByText('尚未有退租通知。',{exact:true}).waitFor();
+ assert.deepEqual(await m.root.getByRole('button').allInnerTexts(),['開始退租結算']);
+ assert.doesNotMatch(await m.root.innerText(),/NT\$|扣款|實收押金|送出給租客和屋主|三方看到的版本/);
+ await m.click('開始退租結算');await m.root.getByRole('button',{name:'先存草稿',exact:true}).waitFor();
+ await m.root.getByText('NT$1,000').first().waitFor();assert.deepEqual(await m.calls(),[]);
+ const inputs=await typeLine(m);await inputs.nth(1).fill('');await m.click('先存草稿');await m.root.getByText('還有欄位要修正。').waitFor();
+ assert.deepEqual(await m.calls(),[],'an invalid first line creates no draft');
+ await inputs.nth(1).fill('300');await m.click('先存草稿');await m.root.getByText('草稿已儲存').waitFor();
+ const calls=await m.calls();assert.deepEqual(calls.map(c=>c.action),['open','saveDraft']);
+ assert.deepEqual([calls[1].lines![0].form.settlementId,calls[1].lines![0].form.expectedRevision],[id,'1']);
+});
+test('MGT-193-AC4 mounted: a viewer who cannot edit sees the sentence without a button',{timeout:120000},async t=>{
+ const m=await mounted(t,'start-reader');if(!m)return;
+ await m.root.getByText('尚未有退租通知。',{exact:true}).waitFor();assert.equal(await m.root.getByRole('button').count(),0);
+ assert.equal(await m.root.getByText(R3MO_COPY.noPermission,{exact:true}).count(),0);assert.deepEqual(await m.calls(),[]);
+});
+test('MGT-193-AC4 mounted: a lost first reply is retried with the same request; the send dialog alone creates nothing',{timeout:120000},async t=>{
+ const m=await mounted(t,'start');if(!m)return;await m.click('開始退租結算');
+ await m.click('送出給租客和屋主');await m.root.getByRole('dialog').waitFor();await m.click('取消');assert.deepEqual(await m.calls(),[]);
+ await typeLine(m);await m.answers(['lost']);await m.click('先存草稿');await m.root.getByText(R3MO_COPY.saveFailed,{exact:false}).waitFor();
+ await m.click('再試一次');await m.root.getByText('草稿已儲存').waitFor();
+ const calls=await m.calls();assert.deepEqual(calls.map(c=>c.action),['open','open','saveDraft']);assert.equal(calls[0].form!.requestId,calls[1].form!.requestId);
+});
+test('MGT-193-AC4 mounted: two people start at once; an empty draft is shared, a filled one asks to look first and keeps what was typed',{timeout:120000},async t=>{
+ const empty=await mounted(t,'start');if(!empty)return;await empty.click('開始退租結算');await typeLine(empty);await empty.answers(['exists']);
+ await empty.click('先存草稿');await empty.root.getByText('草稿已儲存').waitFor();
+ assert.equal((await empty.calls()).at(-1)!.lines![0].form.settlementId,id);
+ const filled=await mounted(t,'start');assert.ok(filled);await filled.click('開始退租結算');const inputs=await typeLine(filled);await filled.answers(['exists']);
+ await filled.page.evaluate(()=>{const view=(window as unknown as {serverView:R3moView}).serverView;view.revision='2';view.lines.push({lineId:'10000000-0000-4000-8000-000000000009',category:'鑰匙',amountMinor:'100',note:null,evidence:[],evidenceCount:0});});
+ await filled.click('先存草稿');await filled.root.getByRole('button',{name:'查看最新內容',exact:true}).waitFor();
+ assert.deepEqual((await filled.calls()).map(c=>c.action),['open'],'nothing is written over the other draft');
+ await filled.click('查看最新內容');await filled.root.getByRole('button',{name:'查看最新內容',exact:true}).waitFor({state:'hidden'});
+ assert.deepEqual(await inputs.evaluateAll(els=>els.map(e=>(e as HTMLInputElement).value)),['鑰匙','100','清潔','300']);
+ await filled.click('先存草稿');await filled.root.getByText('草稿已儲存').waitFor();
+ const last=(await filled.calls()).at(-1)!;assert.equal(last.action,'saveDraft');assert.deepEqual([last.lines!.length,last.lines![0].form.expectedRevision],[1,'2']);
+});
+/** What the server holds after someone else acted: new objects, so the view already on screen keeps its own figures. */
+const serverNow=(m:NonNullable<Awaited<ReturnType<typeof mounted>>>,change:{deposit?:string;line?:boolean;draftVersion?:number|null;sentVersion?:number})=>m.page.evaluate(({deposit,line,...rest})=>{
+ const view=(window as unknown as {serverView:R3moView}).serverView;
+ if(deposit)Object.assign(view,{totals:{...view.totals,depositMinor:deposit},actualDeposit:{state:'ready',amountMinor:deposit},receiptSourceRevision:'2'});
+ if(line)view.lines=[{lineId:'10000000-0000-4000-8000-000000000009',category:'鑰匙',amountMinor:'100',note:null,evidence:[],evidenceCount:0}] as unknown as R3moView['lines'];
+ Object.assign(view,rest);
+},change);
+const lineValues=(m:NonNullable<Awaited<ReturnType<typeof mounted>>>)=>m.root.locator('.r3mo-line input:not([type=file])').evaluateAll(els=>els.map(e=>[(e as HTMLInputElement).value,(e as HTMLInputElement).readOnly]));
+test('MGT-193-AC4 mounted: a deposit recorded after opening shows with the first save; what was typed stays',{timeout:120000},async t=>{
+ const m=await mounted(t,'start');if(!m)return;await m.click('開始退租結算');await typeLine(m);
+ const money=()=>m.root.locator('.r3mo-kv').filter({hasText:/^(實收押金|應退)/}).allInnerTexts();
+ assert.match((await money()).join(' '),/NT\$1,000[\s\S]*NT\$700/);
+ await serverNow(m,{deposit:'1500'});await m.click('先存草稿');await m.root.getByText('草稿已儲存').waitFor();
+ assert.match((await money()).join(' '),/NT\$1,500[\s\S]*NT\$1,200/);assert.deepEqual(await lineValues(m),[['清潔',false],['300',false]]);
+ assert.deepEqual((await m.calls()).map(c=>c.action),['open','saveDraft']);
+});
+test('MGT-193-AC4 mounted: sending as the first save carries the deposit that was confirmed, never one not yet shown',{timeout:120000},async t=>{
+ const m=await mounted(t,'start');if(!m)return;await m.click('開始退租結算');await typeLine(m);
+ await m.page.evaluate(()=>{(window as unknown as {refusals:Record<string,string[]>}).refusals.send=['conflict'];});
+ await m.click('送出給租客和屋主');await m.root.getByRole('dialog').waitFor();await serverNow(m,{deposit:'1500'});await m.click('送出');
+ await m.root.getByRole('button',{name:'查看最新內容',exact:true}).waitFor();
+ const send=(await m.calls()).at(-1)!;assert.equal(send.action,'send');assert.equal(send.form!.expectedDepositMinor,'1000');
+ await m.root.getByText('NT$1,500').first().waitFor();
+});
+test('MGT-193-AC4 mounted: the draft was created but could not be read back: nothing is lost, and the retry finishes the save',{timeout:120000},async t=>{
+ const m=await mounted(t,'start');if(!m)return;await m.click('開始退租結算');await typeLine(m);await serverNow(m,{deposit:'1500'});
+ await m.page.evaluate(()=>{(window as unknown as {refusals:Record<string,string[]>}).refusals.read=['lost'];});
+ await m.click('先存草稿');await m.root.getByText(R3MO_COPY.saveFailed,{exact:false}).waitFor();assert.deepEqual(await lineValues(m),[['清潔',false],['300',false]]);
+ await m.answers(['exists']);await m.click('再試一次');await m.root.getByText('草稿已儲存').waitFor();
+ await m.root.getByText('NT$1,500').first().waitFor();assert.deepEqual((await m.calls()).map(c=>c.action),['open','open','saveDraft']);
+});
+test('MGT-193-AC4 mounted: someone adds a line right after the draft is created: nothing is saved past it unseen',{timeout:120000},async t=>{
+ const m=await mounted(t,'start');if(!m)return;await m.click('開始退租結算');await typeLine(m);await serverNow(m,{line:true});
+ await m.click('先存草稿');await m.root.getByRole('button',{name:'查看最新內容',exact:true}).waitFor();
+ assert.deepEqual((await m.calls()).map(c=>c.action),['open']);
+ await m.click('查看最新內容');await m.root.getByRole('button',{name:'查看最新內容',exact:true}).waitFor({state:'hidden'});
+ assert.deepEqual(await lineValues(m),[['鑰匙',false],['100',false],['清潔',false],['300',false]]);
+});
+for(const [name,over,own] of [['sent',{draftVersion:null,sentVersion:1},[]],['sent and under correction',{draftVersion:2,sentVersion:1},[['鑰匙',false],['100',false]]]] as const)
+test(`MGT-193-AC4 mounted: someone else's settlement is already ${name}: what was typed stays readable`,{timeout:120000},async t=>{
+ const m=await mounted(t,'start');if(!m)return;await m.click('開始退租結算');await typeLine(m);await m.answers(['exists']);await serverNow(m,{line:true,...over});
+ await m.click('先存草稿');await m.click('查看最新內容');await m.root.getByRole('button',{name:'查看最新內容',exact:true}).waitFor({state:'hidden'});
+ assert.deepEqual(await lineValues(m),[...own,['清潔',true],['300',true]]);
+ assert.deepEqual((await m.calls()).map(c=>c.action),['open']);
+});
+test('MGT-193-AC4: 「記下退租通知」 is a text link under the button, only when the server says the feature is on',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try{
+  const render=(start:{canStart:boolean;recordNotice?:true})=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',start,view:{...fixture,lines:[],settlementId:'',unsaved:true}}}/>);
+  assert.match(render({canStart:true,recordNotice:true}),new RegExp(`開始退租結算</button><a class="r3mo-text" href="/m/handover/${id}">記下退租通知</a>`));
+  assert.doesNotMatch(render({canStart:true}),/記下退租通知/);assert.doesNotMatch(render({canStart:false,recordNotice:true}),/記下退租通知/);
+ }finally{runtime.React=previous;}
 });
 for(const mode of ['validation','partial','conflict','unnamedConflict','sendConflict','send'] as const)test(`MGT-168 mounted ${mode}`,{timeout:120000},async t=>{
  const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}

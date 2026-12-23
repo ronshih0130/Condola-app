@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/mgt193-settlement-start.integration.test.ts

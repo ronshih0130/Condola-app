@@ -17,6 +17,8 @@ const zh = {
   // B-117: TEN-53-AC9b (R10-PAY-WD-ROW; Ron 2026-11-21 ~17:32 PT 「Approve」) and Round 10 batch 2 Q35 (R10-PAY-EDITED;
   // Ron 2026-11-21 ~18:45 PT 「all choose A」).
   withdrawnLine: "租客撤回了回報・{date} {time}", editedLine: "租客修改了回報・{date} {time}",
+  // MGT-200-AC6: back to the 月結 month that sent staff here (the MGT-182-AC2 text).
+  toClose: "前往月結",
 };
 // English translation; partial / partialAmounts were approved with them (PR-018, 2026-11-15 11:42 PT).
 const en: typeof zh = {
@@ -29,6 +31,7 @@ const en: typeof zh = {
   // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023); #181 already-confirmed copy removed by revert.
   tenantReport: "Tenant payment details", bank: "Bank statement", waiting: "Waiting for tenant payment", dueDate: "Due {date}",
   withdrawnLine: "Tenant withdrew their payment details · {date} {time}", editedLine: "Tenant edited their payment details · {date} {time}",
+  toClose: "Go to Month-close",
 };
 export const moneyPageCopy = (locale: Locale) => ({
   ...(locale === "en" ? en : zh),

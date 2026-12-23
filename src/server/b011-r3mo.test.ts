@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { loadR3mo, r3moAction, uploadR3mo, readR3moEvidence, sumDepositReceipts, type R3moDeps, type R3moCommand } from './b011-r3mo';
+import { loadR3mo, previewSettlement, r3moAction, uploadR3mo, readR3moEvidence, sumDepositReceipts, type R3moDeps, type R3moCommand } from './b011-r3mo';
 import { R3MO_COPY, r3moMessage } from './b011-r3mo-copy';
 import type { Session } from './types';
 const id: string = randomUUID();
@@ -34,7 +34,8 @@ test('MGT-168 P-MNT denied before input; 1124b #320: P-ACC cannot edit, pick or 
 });
 test('1124b #320 Split by duty: loadR3mo exposes terms permission for admitted staff', async () => {
  const d: R3moDeps = { ...deps, receipts: async () => ({ state: 'ready', amountsMinor: ['1000'] }),
-  gateways: { view: async () => ({ state: 'ready', view: { settlementId: id, revision: '1', currency: 'TWD', minorUnit: 0,
+  // MGT-193-AC4 (harness only): an empty draft also asks whether someone is leaving.
+  gateways: { leaving: async () => true, view: async () => ({ state: 'ready', view: { settlementId: id, revision: '1', currency: 'TWD', minorUnit: 0,
    sentVersion: 0, versions: [], draft: { versionNo: 1, snapshot: { totals: { depositMinor: '1000', totalMinor: '0' }, lines: [] } },
    position: null, refunds: [], topups: [] } }) } };
  for (const role of ['accountant', 'manager'] as const) {
@@ -45,11 +46,78 @@ test('1124b #320 Split by duty: loadR3mo exposes terms permission for admitted s
  }
 });
 test('1124b #320 Split by duty: loadR3mo exposes terms permission when no settlement exists', async () => {
- const d: R3moDeps = { ...deps, gateways: { view: async () => ({ state: 'none' }) } };
- for (const role of ['accountant', 'manager'] as const) {
-  const read = await loadR3mo({ ...s, role }, async () => id, d);
-  // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
-  assert.deepEqual(read, { state: 'none', canEditTerms: role === 'manager' });
+ // Spec-Change: MGT-193-AC4: an editor now gets an unsaved view (next test); the reader's answer is unchanged when someone is leaving.
+ const d: R3moDeps = { ...deps, gateways: { view: async () => ({ state: 'none' }), leaving: async () => true, preview: async () => { throw Error('readers never preview'); } } };
+ const read = await loadR3mo({ ...s, role: 'accountant' }, async () => id, d);
+ // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
+ assert.deepEqual(read, { state: 'none', canEditTerms: false });
+});
+test('MGT-193-AC4: opening is a read; the start page follows the signs, and an empty draft counts as none', async () => {
+ const line = { lineId: id, category: 'Cleaning', amountMinor: '10', note: null, evidence: [] };
+ const view = (over: { lines?: unknown[]; sent?: boolean } = {}) => ({ state: 'ready' as const, view: { settlementId: id, revision: '1', currency: 'TWD', minorUnit: 0,
+  sentVersion: over.sent ? 1 : 0, versions: over.sent ? [{ versionNo: 1, sentAt: '2026-12-01T00:00:00Z', depositMinor: '1000', totalMinor: '0', lines: [], removed: [] }] : [],
+  draft: over.sent ? null : { versionNo: 1, snapshot: { totals: { depositMinor: '1000', totalMinor: '0' }, lines: over.lines ?? [] } }, position: null, refunds: [], topups: [] } });
+ const written: string[] = [];
+ const never = async (): Promise<never> => { written.push('write'); throw Error('write'); };
+ const load = (role: 'manager' | 'accountant', g: NonNullable<R3moDeps['gateways']>) => loadR3mo({ ...s, role }, async () => id,
+  { ...deps, receipts: async () => ({ state: 'ready', amountsMinor: ['1000'] }), gateways: { open: never, edit: never, ...g } });
+ const none = async () => ({ state: 'none' as const }), preview = async () => view();
+ for (const leaving of [false, true]) {
+  const editor = await load('manager', { view: none, preview, leaving: async () => leaving });
+  assert.equal(editor.state, 'ready');
+  assert.deepEqual([editor.view.settlementId, editor.view.unsaved, editor.start], ['', true, leaving ? undefined : { canStart: true }]);
+  const old = await load('manager', { view: async () => view(), preview: never, leaving: async () => leaving });
+  assert.equal(old.state, 'ready'); assert.deepEqual([old.view.settlementId, old.view.unsaved, old.start], [id, undefined, leaving ? undefined : { canStart: true }]);
+  assert.deepEqual(await load('accountant', { view: none, preview: never, leaving: async () => leaving }),
+   { state: 'none', canEditTerms: false, ...(leaving ? {} : { start: { canStart: false } }) });
+ }
+ const reader = await load('accountant', { view: async () => view(), preview: never, leaving: async () => false });
+ assert.ok(reader.state === 'ready'); assert.deepEqual(reader.start, { canStart: false });
+ // A line or a sent version shows at once and never asks who is leaving.
+ for (const started of [view({ lines: [line] }), view({ sent: true })]) {
+  const read = await load('manager', { view: async () => started, preview: never, leaving: never });
+  assert.equal(read.state, 'ready'); assert.equal('start' in read, false);
+ }
+ // A lease that can't have a settlement yet: the sentence, no button.
+ assert.deepEqual(await load('manager', { view: none, preview: async () => ({ state: 'state' }), leaving: async () => false }), { state: 'none', canEditTerms: true, start: { canStart: false } });
+ // Someone saved the first draft in between: theirs is shown, as saved.
+ let reads = 0;
+ const raced = await load('manager', { view: async () => reads++ ? view({ lines: [line] }) : { state: 'none' }, preview: async () => ({ state: 'exists' }), leaving: never });
+ assert.ok(raced.state === 'ready'); assert.deepEqual([raced.view.settlementId, raced.view.unsaved], [id, undefined]);
+ // A failure is never "nobody is leaving".
+ assert.equal((await load('manager', { view: none, preview, leaving: async () => { throw Error('timeout'); } })).state, 'unavailable');
+ assert.equal((await load('manager', { view: none, preview: async () => ({ state: 'unavailable' }), leaving: async () => false })).state, 'unavailable');
+ assert.equal((await load('manager', { view: none, preview, leaving: async () => null })).state, 'invalid');
+ assert.deepEqual(written, []);
+});
+test('MGT-193-AC4: 「記下退租通知」 is offered only with the start button, and only while the feature is on for the company', async () => {
+ const view = { state: 'ready' as const, view: { settlementId: id, revision: '1', currency: 'TWD', minorUnit: 0, sentVersion: 0, versions: [],
+  draft: { versionNo: 1, snapshot: { totals: { depositMinor: '1000', totalMinor: '0' }, lines: [] } }, position: null, refunds: [], topups: [] } };
+ const asked: string[] = [];
+ const start = async (role: 'manager' | 'accountant', on: boolean | 'fails', leaving = false) => {
+  const read = await loadR3mo({ ...s, role }, async () => id, { ...deps, receipts: async () => ({ state: 'ready', amountsMinor: ['1000'] }), gateways: { view: async () => view, leaving: async () => leaving,
+   notice: async x => { asked.push(x.orgId); if (on === 'fails') throw Error('timeout'); return on; } } });
+  assert.ok(read.state === 'ready'); return read.start;
+ };
+ assert.deepEqual(await start('manager', true), { canStart: true, recordNotice: true });
+ for (const off of [false, 'fails'] as const) assert.deepEqual(await start('manager', off), { canStart: true });
+ assert.deepEqual(asked, [s.orgId, s.orgId, s.orgId]);
+ assert.deepEqual(await start('accountant', true), { canStart: false }); assert.equal(await start('manager', true, true), undefined);
+ assert.equal(asked.length, 3, 'no button, no question');
+});
+test('MGT-193-AC4: the preview always rolls back, whatever the gateway answers', async () => {
+ for (const mode of ['ready', 'state', 'exists', 'throw'] as const) {
+  const seen: string[] = [];
+  const transaction = (async (_user: string, fn: (c: unknown) => Promise<unknown>) => await fn({ query: async (sql: string) => {
+   seen.push(/b011_open/.test(sql) ? 'open' : /b011_view/.test(sql) ? 'view' : /SAVEPOINT/.test(sql) ? sql : '');
+   if (/b011_open/.test(sql)) { if (mode === 'throw') throw Error('lost connection'); return { rows: [{ result: mode === 'ready' ? { status: 'saved', settlementId: id, revision: 1, draftVersion: 1, replayed: false } : { status: mode, settlementId: id } }] }; }
+   return { rows: [{ result: null }] };
+  } })) as unknown as NonNullable<R3moDeps['transaction']>;
+  const result = await previewSettlement(s, id, { ...deps, transaction });
+  assert.equal(result.state, mode === 'ready' ? 'none' : mode === 'throw' ? 'unavailable' : mode);
+  const steps = seen.filter(Boolean);
+  assert.equal(steps[0], 'SAVEPOINT r3mo_preview'); assert.equal(steps.at(-1), 'ROLLBACK TO SAVEPOINT r3mo_preview');
+  assert.equal(steps.filter(x => x === 'open').length, 1);
  }
 });
 test('MGT-110 source unavailable is not zero; sums receipts exactly and ignores browser deposit', async () => {
