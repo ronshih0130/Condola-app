@@ -115,7 +115,9 @@ test("PLT-77-AC3: the helper's group link of this tenant ends in the same step, 
     await c.query("BEGIN");
     try {
       await c.query("SELECT 1 FROM app.helper_group_setups WHERE id=$1 FOR UPDATE", [mine]);
-      await assert.rejects(cancel(f.contact), (e: { cause?: { code?: string; message?: string } }) => e.cause?.code === "55P03" && /could not obtain lock/.test(e.cause.message ?? ""));
+      const asked = Date.now();
+      await assert.rejects(cancel(f.contact), (e: { cause?: { code?: string } }) => e.cause?.code === "55P03");
+      assert.ok(Date.now() - asked < 2500, "refused at once, not after the 3 seconds a lock may take");
       await c.query("INSERT INTO app.helper_urgent_items(org_id,lease_id,setup_id,word) VALUES($1,$2,$3,'漏水')", [ORG_ID, f.lease, mine]);
       await c.query("COMMIT");
     } catch (error) { await c.query("ROLLBACK"); throw error; }

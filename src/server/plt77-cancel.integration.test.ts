@@ -219,7 +219,9 @@ test("PLT-77: practice mode cancels nothing, on the server and in the database",
 test("PLT-77-AC8: a tenant's answer that locks the other way round does not make the cancel fail", async () => {
   const f = await sent(), good = await input(f.contact);
   let running: Promise<unknown> = Promise.resolve();
-  const tenantWrite = svc(null, async c => {
+  const tenantWrite = withClient(async c => {
+    // PostgreSQL ends whichever side looks first. This side never looks, so the cancel is always the one that starts again.
+    await c.query("BEGIN; SET LOCAL deadlock_timeout='30s'");
     await c.query("SELECT 1 FROM contacts WHERE id=$1 FOR UPDATE", [f.contact]);
     running = cancelJoin(staff, good);
     running.catch(() => {});
@@ -227,6 +229,7 @@ test("PLT-77-AC8: a tenant's answer that locks the other way round does not make
     while (!(await query("SELECT 1 FROM pg_locks WHERE NOT granted AND $1=ANY(pg_blocking_pids(pid))",
       [(await c.query("SELECT pg_backend_pid() p")).rows[0].p])).rowCount) assert.ok(Date.now() < until, "the cancel waits for the contact");
     await c.query("SELECT 1 FROM leases WHERE id=$1 FOR UPDATE", [f.lease]);
+    await c.query("COMMIT");
   });
   const [write] = await Promise.allSettled([tenantWrite]);
   await running;
