@@ -48,6 +48,11 @@ test.beforeEach(async () => {
   }
 });
 
+/** Rows only, without what the app adds to them (documents, notices, money postings). */
+async function plain(tables: string[], work: () => Promise<unknown>) {
+  for (const table of tables) await q(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+  try { await work(); } finally { for (const table of tables) await q(`ALTER TABLE ${table} ENABLE TRIGGER USER`); }
+}
 type Home = { lease: string; invoice: string; contacts: string[] };
 const columns = async (table: string) => (await q(`SELECT string_agg('n.'||quote_ident(column_name),',' ORDER BY ordinal_position) n, string_agg(quote_ident(column_name),',' ORDER BY ordinal_position) c
   FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 AND is_generated='NEVER'`, [table])).rows[0] as { n: string; c: string };
@@ -62,8 +67,7 @@ async function homes(count: number, days: number): Promise<Home[]> {
   const made: Home[] = [];
   for (let i = 0; i < count; i++) {
     const unit = randomUUID(), lease = randomUUID(), contacts: string[] = [];
-    await q("SET session_replication_role=replica"); // Rows only: no lease document, no notices.
-    try {
+    await plain(["units", "leases", "contacts", "lease_parties"], async () => {
       await copy("units", from.unit, { id: unit, label: `Synthetic ${unit}`, rental_mode: "whole_unit" });
       await copy("leases", from.lease, { id: lease, unit_id: unit, target_unit_id: unit, target_room_id: null, idempotency_key: null });
       for (const role of i % 3 === 2 ? ["primary", "co_tenant"] : ["primary"]) {
@@ -73,7 +77,7 @@ async function homes(count: number, days: number): Promise<Home[]> {
         await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, lease, contact, role]);
         contacts.push(contact);
       }
-    } finally { await q("SET session_replication_role=origin"); }
+    });
     const invoice = (await q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
       SELECT l.org_id,l.property_id,l.id,$2,'TWD',(now() AT TIME ZONE o.timezone)::date+$3::int,'2026-04-01','2026-04-30','open','one_off'
       FROM leases l JOIN organizations o ON o.id=l.org_id WHERE l.id=$1 RETURNING id::text`, [lease, randomUUID(), days])).rows[0].id as string;
@@ -82,6 +86,11 @@ async function homes(count: number, days: number): Promise<Home[]> {
   }
   return made;
 }
+/** The same plans and bills, as if they had been made the day before. */
+const dayLater = (made: Home[]) => plain(["app.b010_source_events", "invoices"], async () => {
+  await q("UPDATE app.b010_source_events SET local_date=local_date-1");
+  await q("UPDATE invoices SET due_date=due_date-1 WHERE id=ANY($1::uuid[])", [made.map(home => home.invoice)]);
+});
 const schedule = async (home: Home) => (await q("SELECT app.rent_reminder_mail_schedule($1,$2,now()) AS n", [ORG_ID, home.invoice])).rows[0].n as number | null;
 const claim = async (client: Client = db) => (await client.query<{ attempt_id: string; token: string }>("SELECT * FROM app.rent_reminder_mail_claim($1,120)", [ORG_ID])).rows[0];
 /** The calls that `work` makes on connections of its own, by name of the function. */
@@ -125,10 +134,7 @@ test("with old statistics, planning checks each tenant of the bill and taking a 
 test("mails that may not go out are checked once each; what was left over from the day before isn't checked", async () => {
   const old = await homes(6, 3);
   for (const home of old) await schedule(home);
-  for (const table of ["app.b010_source_events", "invoices"]) await q(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
-  await q("UPDATE app.b010_source_events SET local_date=local_date-1");
-  await q("UPDATE invoices SET due_date=due_date-1 WHERE id=ANY($1::uuid[])", [old.map(home => home.invoice)]);
-  for (const table of ["app.b010_source_events", "invoices"]) await q(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+  await dayLater(old);
   await q("ANALYZE");
   const today = await homes(4, 3);
   for (const home of today) await schedule(home);
@@ -146,10 +152,7 @@ test("mails that may not go out are checked once each; what was left over from t
 test("a run that didn't send in time: the next day brings neither its mail nor a late one", async () => {
   const [due, late] = [...await homes(1, 3), ...await homes(1, -1)];
   for (const home of [due, late]) assert.equal(await schedule(home), 1);
-  for (const table of ["app.b010_source_events", "invoices"]) await q(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
-  await q("UPDATE app.b010_source_events SET local_date=local_date-1");
-  await q("UPDATE invoices SET due_date=due_date-1 WHERE id=ANY($1::uuid[])", [[due.invoice, late.invoice]]);
-  for (const table of ["app.b010_source_events", "invoices"]) await q(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+  await dayLater([due, late]);
   const { given, run } = fake();
   // Now 2 days before the due date, and the second day overdue.
   assert.deepEqual(await run(), { planned: 0, processed: 0, accepted: 0, failed: 0, skipped: null });
@@ -180,7 +183,7 @@ test("the same mails in the same order, over many situations", { timeout: 300_00
       const mails = "source_id IN (SELECT id FROM app.b136_rent_admissions WHERE invoice_id=$1)";
       if (what === "opted out") await q("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) VALUES($1,'tenant',$2,false)", [ORG_ID, contact]);
       if (what === "paid") await q("UPDATE invoices SET status='paid',paid_minor=total_minor WHERE id=$1", [home.invoice]);
-      if (what === "lease ended") { await q("SET session_replication_role=replica"); await q("UPDATE leases SET terminated_on=start_date+1 WHERE id=$1", [home.lease]); await q("SET session_replication_role=origin"); }
+      if (what === "lease ended") await plain(["leases"], () => q("UPDATE leases SET terminated_on=start_date+1 WHERE id=$1", [home.lease]));
       if (what === "archived") await q("UPDATE contacts SET archived_at=now() WHERE id=$1", [contact]);
       if (what === "no Email") await q("UPDATE contacts SET email=NULL WHERE id=$1", [contact]);
       if (what === "taken before") await q(`UPDATE app.b028_delivery_attempts SET attempt=5 WHERE ${mails}`, [home.invoice]);
