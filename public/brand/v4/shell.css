@@ -136,3 +136,4 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 dialog :is(ul,ol) { margin:0 0 12px; }
 .b4.b4.b4.b4 dialog h3 { margin:20px 0 4px; font-size:var(--fs-text); font-weight:600; }
 .b4.b4.b4.b4 #property-history { scroll-margin-top:80px; }
+.b4.b4.b4.b4 .b4-more { display:inline-flex; align-items:center; gap:4px; min-height:44px; }
