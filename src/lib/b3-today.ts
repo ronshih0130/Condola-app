@@ -177,10 +177,12 @@ export function todayOverview(turns: TodayTurns) {
   const c = monthClose?.state === "ready" ? monthClose : undefined;
   const m = reply?.state === "ready" ? reply : undefined;
   const repairMine = (step: RepairMineStep) => fix?.counts.filter(x => x.holder === "manager" && x.canAct && x.step === step).reduce((n, x) => n + x.count, 0) ?? 0;
+  const steps = stepRows(turns, true), leaseStep = (kind: LeaseStepRow["kind"]) => steps.filter(x => x.row.kind === kind).length;
   const counts = {
     payments: p?.yourTurn ?? 0, confirmCost: repairMine("confirm_cost"), dispatch: repairMine("dispatch"), reEstimate: repairMine("re_estimate"),
     inProgress: repairMine("in_progress"), reply: m && m.threads > 0 ? 1 : 0, bank: b && b.count > 0 ? 1 : 0, monthClose: c?.row ? 1 : 0,
     renewal: r?.counts.renewalAsk ?? 0, early: r?.counts.earlyVacancy ?? 0, vacant: r?.counts.vacant ?? 0,
+    companySign: signingRows(turns, true).length, leaseCreate: leaseStep("create"), leaseInvite: leaseStep("invite"), leaseSign: leaseStep("sign"),
   };
   // Every 管 matter this viewer can act on counts once; uncapped (MGT-125-AC1, MGT-148-AC4). The repair total is the
   // gateway's own uncapped yourTurn, so a step outside the four approved words is still counted, never dropped.
@@ -205,7 +207,7 @@ export function todayOverview(turns: TodayTurns) {
     else if (item.type === "bank") counts.bank = 0;
     else if (item.type === "monthClose") counts.monthClose = 0;
   }
-  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant + (inviteFailures?.state === "ready" ? inviteFailures.rows.length : 0) + signingRows(turns, true).length + stepRows(turns, true).length;
+  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant + (inviteFailures?.state === "ready" ? inviteFailures.rows.length : 0) + counts.companySign + steps.length;
   const paymentOthers = p?.counts.filter(x => x.holder === "tenant").reduce((sum, x) => sum + x.count, 0) ?? 0;
   const repairOthers = (holder: WaitingParty) => fix?.counts.filter(x => x.holder === holder && !(holder === "manager" && x.canAct)).reduce((n, x) => n + x.count, 0) ?? 0;
   const waiting: Record<WaitingParty, number> = { tenant: paymentOthers + (o?.count ?? 0), owner: repairOthers("owner"), vendor: repairOthers("vendor"), manager: repairOthers("manager") };

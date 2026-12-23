@@ -313,11 +313,12 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   let supporting = "";
   if (overview.state === "ready" && !partial) {
     // T-HEAD-VAR: same kind order as the 輪到你 group (MGT-148-AC3, MGT-149-AC4), incl. 「處理中 {n} 件」.
-    const summaries = { payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
-      inProgress: "inProgressSummary", reply: "replySummary", bank: "bankSummary", monthClose: "monthCloseSummary",
+    const summaries = { companySign: "companySignSummary", payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
+      inProgress: "inProgressSummary", reply: "replySummary", leaseCreate: "leaseCreateSummary", leaseInvite: "leaseInviteSummary",
+      leaseSign: "leaseSignSummary", bank: "bankSummary", monthClose: "monthCloseSummary",
       renewal: "renewalSummary", early: "earlySummary", vacant: "vacantSummary" } as const;
     const actions = (Object.keys(summaries) as (keyof typeof summaries)[]).flatMap(kind => overview.counts[kind]
-      ? [translate(copy, summaries[kind], { count: overview.summary[kind] })] : []);
+      ? [translate(copy, overview.summary[kind] === 1 && `${summaries[kind]}One` in copy ? `${summaries[kind]}One` : summaries[kind], { count: overview.summary[kind] })] : []);
     supporting = (actions.length ? actions.join(copy.separator) + copy.summaryEnd : "")
       + (overview.othersCount ? translate(copy, "waitingSummary", { count: overview.othersCount, parties: waitingParties(copy, overview.waiting) }) : "");
   }

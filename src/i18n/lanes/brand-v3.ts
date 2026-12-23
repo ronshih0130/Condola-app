@@ -113,6 +113,9 @@ const todayCopy = {
     // 2026-11-16 by standing delegation) adds 「處理中 {n} 件」 and 管理方 as the last waiting party, verbatim.
     confirmCostSummary: "核對 {count} 筆費用", dispatchSummary: "派工 {count} 件", reEstimateSummary: "重新估價 {count} 件",
     inProgressSummary: "處理中 {count} 件",
+    // MGT-191-AC4: the phrases for the leases' rows, each at the place its row has.
+    companySignSummary: "代表公司簽署 {count} 份", leaseCreateSummary: "建立 {count} 份租約", leaseInviteSummary: "邀請租客 {count} 件", leaseSignSummary: "簽約 {count} 份",
+    companySignSummaryOne: "代表公司簽署 1 份", leaseCreateSummaryOne: "建立 1 份租約", leaseInviteSummaryOne: "邀請租客 1 件", leaseSignSummaryOne: "簽約 1 份",
     replySummary: "回覆 {count} 則", bankSummary: "對帳 {count} 筆", monthCloseSummary: "月結 {count} 個月",
     // T-SETUP (Round 7 batch 3, GS-47; approved 2026-11-16 by standing delegation): new words verbatim from screens.md.
     setupHeadline: "{name}，還有 {k} 個設定步驟尚未完成。", setupHeadlineNoName: "還有 {k} 個設定步驟尚未完成。",
@@ -154,6 +157,8 @@ const todayCopy = {
     monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for owner statements", monthCloseOnlyLine: "Month {month} not closed yet",
     confirmCostSummary: "Check {count} costs", dispatchSummary: "Dispatch {count} items", reEstimateSummary: "Re-estimate {count} items",
     inProgressSummary: "In progress: {count} items",
+    companySignSummary: "Sign {count} leases for the company", leaseCreateSummary: "Create {count} leases", leaseInviteSummary: "Invite tenants: {count} leases", leaseSignSummary: "Get {count} leases signed",
+    companySignSummaryOne: "Sign 1 lease for the company", leaseCreateSummaryOne: "Create 1 lease", leaseInviteSummaryOne: "Invite tenants: 1 lease", leaseSignSummaryOne: "Get 1 lease signed",
     replySummary: "Reply to {count} messages", bankSummary: "Reconcile {count} lines", monthCloseSummary: "Close {count} month",
     setupHeadline: "Good morning, {name}. Steps left before setup is done: {k}.", setupHeadlineNoName: "Steps left before setup is done: {k}.",
   },
