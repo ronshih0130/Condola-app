@@ -7,8 +7,10 @@ import { tenantRepairView } from "./b090-tenant-lease-repair";
 import { loadTenantReopenPending } from "./b097-vendor-close";
 import { buildStoredConsent } from "./consent";
 import { conversationHead, conversationMessages, listConversations, sharesLease } from "./conversations";
-import { tx } from "./db";
+import { svc, tx } from "./db";
 import { createTicket, postMessage } from "./domain";
+import { captureManualReminders } from "./local-reminder-capture";
+import { manualReminderStatus, queueManualReminder } from "./manual-reminders";
 import { ensureThread } from "./move-in-invoice";
 import { requireOrgScope } from "./org-guard";
 import { tenantRepairs, ticketDetail } from "./queries";
@@ -497,6 +499,87 @@ test("MGT-204-AC9b: a repair by a tenant who is not on the lease stays closed wh
   assert.equal(await reporter((await repair(l, "Synthetic private title")).id), main.contact);
   await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [org, gone.s.userId]);
   assert.equal(await reporter((await repair(l, "Synthetic private title", { user: gone.s.userId })).id), main.contact);
+});
+
+test("MGT-204: only a changed lease, person or role holds the lease; an update that changes none of them lets others by", async () => {
+  const main = await tenant("Main tenant"), l = await lease(main);
+  const writer = new Client({ connectionString: clone.url });
+  await writer.connect();
+  const held = async (set: string) => {
+    await writer.query("BEGIN");
+    try {
+      await writer.query(`UPDATE lease_parties SET ${set} WHERE lease_id=$1`, [l]);
+      return await db.query("SELECT 1 FROM leases WHERE id=$1 FOR SHARE NOWAIT", [l]).then(() => false, e => { assert.equal(e.code, "55P03"); return true; });
+    } finally { await writer.query("ROLLBACK"); }
+  };
+  try {
+    for (const set of ["role=role", "role=role, lease_id=lease_id, contact_id=contact_id", "rent_share_bp=5000"]) assert.equal(await held(set), false, set);
+    assert.equal(await held("role='occupant'"), true);
+  } finally { await writer.end(); }
+});
+
+test("MGT-204: a reminder that staff send while a tenant is added or taken off waits for that and then sees it; neither side blocks the other for good", async () => {
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('rent_reminders_v2',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [org] })]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"rent_reminders_v2":true}' WHERE id=$1`, [org]);
+  await db.query(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,'rent_overdue','{1}','{email}',true)
+    ON CONFLICT(org_id,event_type) DO UPDATE SET channels=excluded.channels,is_enabled=true`, [org]);
+  const main = await tenant("Main tenant"), second = await tenant("Second tenant"), third = await tenant("Third tenant");
+  for (const p of [main, second, third]) await db.query("UPDATE contacts SET email=$2 WHERE id=$1", [p.contact, `${p.contact}@example.invalid`]);
+  const l = await lease(main);
+  const invoice = await id(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
+    VALUES($1,$2,$3,'SYNTHETIC-1','TWD','2096-01-05','2096-01-01','2096-01-31','open','one_off') RETURNING id::text`, [org, property, l]);
+  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Rent',100000,100000)", [org, invoice]);
+  const change = new Client({ connectionString: clone.url });
+  await change.connect();
+  /** Runs `work` on connections of its own while `change` holds the lease, and lets `change` go once something waits for it. */
+  const during = async <T>(work: () => Promise<T>) => {
+    const pid = (change as unknown as { processID: number }).processID, working = work();
+    const waits = async () => (await one("SELECT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datname=current_database() AND $1 = ANY(pg_blocking_pids(a.pid))) AS yes", [pid])).yes;
+    for (let i = 0; !await waits(); i++) { assert.ok(i < 200, "not waiting"); await new Promise(done => setTimeout(done, 25)); }
+    await change.query("COMMIT");
+    return working;
+  };
+  const off = "DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2";
+  try {
+    // The change first: the reminder is planned for the person who was being added, and none goes to the one being taken off.
+    await change.query("BEGIN");
+    await add(l, second, "co_tenant", change);
+    const event = await during(() => queueManualReminder(staff, l, invoice, randomUUID()));
+    assert.deepEqual({ ...await manualReminderStatus(staff, l, event) }, { queued: "2", claimed: "0", captured: "0", failed: "0" });
+    await change.query("BEGIN");
+    await change.query(off, [l, second.contact]);
+    const sent: string[] = [];
+    assert.equal(await during(() => captureManualReminders(staff, l, event, m => sent.push(m.to))), 1);
+    assert.deepEqual(sent, [`${main.contact}@example.invalid`]);
+
+    // The reminder first: the change waits for it. What the reminder needs from the change it asks for without waiting,
+    // so there is no circle: that person's reminder is refused and stays queued, the others go out.
+    await add(l, second);
+    const args = [org, org, "live", staff.sessionId, l];
+    const plan = async (c: Client) => (await c.query("SELECT app.b010_manual_reminder($1,$2,$3,$4,$5,$6,$7)::text AS id", [...args, invoice, randomUUID()])).rows[0].id as string;
+    const claim = (c: Client, skip: string[]) => c.query("SELECT * FROM app.b028_claim_manual($1,$2,$3,$4,$5,$6,$7)", [...args, next, skip]);
+    const next = await svc(staff.userId, plan);
+    const claimOf = (p: Tenant) => id("SELECT id::text FROM app.b028_recipient_claims WHERE event_id=$1 AND contact_id=$2", [next, p.contact]);
+    let altering: Promise<unknown> = Promise.resolve();
+    await svc(staff.userId, async c => {
+      await plan(c); // holds the lease
+      altering = add(l, third, "co_tenant", change);
+      await blocked(change);
+      const got = (await claim(c, [await claimOf(second)])).rows[0];
+      await c.query("SELECT app.b028_finish_manual($1,$2,$3,$4,$5,$6,$7,$8,$9)", [...args, next, got.claim_id, got.claim_token, "a".repeat(64)]);
+    });
+    await altering;
+    await svc(staff.userId, async c => {
+      await plan(c);
+      altering = change.query(off, [l, second.contact]);
+      await blocked(change);
+      await c.query("SAVEPOINT s");
+      await assert.rejects(claim(c, []), { code: "55P03" });
+      await c.query("ROLLBACK TO s");
+    });
+    await altering;
+    assert.deepEqual((await db.query("SELECT contact_id::text AS c FROM lease_parties WHERE lease_id=$1", [l])).rows.map(r => r.c).sort(), [main.contact, third.contact].sort());
+  } finally { await change.end(); }
 });
 
 test("MGT-204: what the migration does to a lease that has two people already", async () => {

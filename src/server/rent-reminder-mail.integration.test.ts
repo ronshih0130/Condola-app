@@ -297,11 +297,11 @@ async function resetRows() {
   await db.query("ALTER TABLE app.b028_delivery_attempt_events ENABLE TRIGGER USER");
 }
 /** A second person on the lease. `joined` false: given a login when the lease was made, but never joined. */
-async function coTenant(email: string | null, role = "co_tenant", joined = true) {
+async function coTenant(email: string | null, role = "co_tenant", joined = true, adder: Client = db) {
   const user = randomUUID();
   await db.query("INSERT INTO auth.users(id,email,last_sign_in_at) VALUES($1,$2,CASE WHEN $3 THEN now() END)", [user, `${user}@example.test`, joined]);
   const id = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,display_name,is_tenant,email,user_id,phone_e164) VALUES($1,'Synthetic second',true,$2,$3,'+886900000222') RETURNING id::text", [ORG_ID, email, user])).rows[0].id;
-  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, bill.lease, id, role]);
+  await adder.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, bill.lease, id, role]);
   return id;
 }
 const to = () => mails.map(mail => mail.to).sort();
@@ -317,6 +317,45 @@ test("two tenants on a lease: each gets their own, at most two per person for on
   await run();
   for (const days of [3, -1]) { await due(bill.invoice, days); await run(); }
   assert.deepEqual(to(), [...BOTH, ...BOTH].sort());
+});
+
+test("MGT-204: a run while a second tenant is being added waits for that and mails both, also when it takes over 2 seconds", async () => {
+  const adder = new Client({ connectionString: clone.url });
+  await adder.connect();
+  try {
+    await adder.query("BEGIN");
+    await coTenant(SECOND, "co_tenant", true, adder);
+    const running = run();
+    await new Promise(resolve => setTimeout(resolve, 3000)); // The planner waits 2 seconds, then tries again.
+    await adder.query("COMMIT");
+    assert.deepEqual(await running, { planned: 2, processed: 2, accepted: 2, failed: 0, skipped: null });
+    assert.deepEqual(to(), BOTH);
+  } finally { await adder.end(); }
+});
+
+test("MGT-204: a second tenant who is added while the reminder is planned waits for the plan; the first one's mail goes out once", async () => {
+  const planner = new Client({ connectionString: clone.url }), adder = new Client({ connectionString: clone.url });
+  await planner.connect(); await adder.connect();
+  try {
+    await planner.query("BEGIN");
+    const plan = (invoice: string) => planner.query("SELECT app.rent_reminder_mail_schedule($1,$2,now()) AS people", [ORG_ID, invoice]);
+    assert.equal((await plan(bill.invoice)).rows[0].people, 1);
+    let added = false;
+    const adding = coTenant(SECOND, "co_tenant", true, adder).then(() => { added = true; });
+    const pid = (adder as unknown as { processID: number }).processID;
+    for (let i = 0; !(await db.query("SELECT cardinality(pg_blocking_pids($1)) > 0 AS yes", [pid])).rows[0].yes; i++) {
+      assert.ok(i < 200, "not waiting");
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    // Another bill of the same lease in the same transaction asks for nothing that the waiting side holds.
+    const other = await newBill(bill.lease, 3);
+    assert.equal((await plan(other.invoice)).rows[0].people, 1);
+    assert.equal(added, false);
+    await planner.query("COMMIT");
+    await adding;
+  } finally { await planner.end(); await adder.end(); }
+  assert.equal((await run()).accepted, 2);
+  assert.deepEqual(to(), [TENANT, TENANT]);
 });
 
 test("only tenants who are on the lease now and have joined", async () => {
