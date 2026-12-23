@@ -31,6 +31,9 @@ const pdf = { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signe
 const phone = () => "09" + Math.floor(1e7 + Math.random() * 8e7);
 const month = "2032-02";
 const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql", "utf8");
+// MGT-203-AC1 changed both planners later, so it is undone before MGT-185a and applied again after it.
+const lateBill = { undo: readFileSync("scripts/rollback/20261231235310_mgt203_late_bill_due.sql", "utf8"),
+  apply: readFileSync("supabase/migrations/20261231235310_mgt203_late_bill_due.sql", "utf8") };
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);
@@ -435,6 +438,15 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   const ordinary = await active("2032-01-01");
   await bothOn();
   const rollback = readFileSync("scripts/rollback/20261231234960_mgt185a_deposit_hold.sql", "utf8");
+  // Out of order it refuses and changes nothing.
+  await assert.rejects(h.db.query(rollback), /scalar planner drift/);
+  await h.db.query("ROLLBACK");
+  const reminder = "app.owner_payment_reminder_line_context(uuid,uuid,uuid,uuid)";
+  const planners = async () => (await h.db.query(`SELECT oid::regprocedure::text AS fn, md5(prosrc) AS hash, proacl::text, proconfig, prosecdef, provolatile
+    FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('j32_full_bill_plan','j32_full_bill_plans','owner_payment_reminder_line_context') ORDER BY 1`)).rows;
+  const current = await planners();
+  assert.ok(current.some(x => x.fn === reminder));
+  await h.db.query(lateBill.undo);
   await h.db.query(rollback);
   await h.db.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [a]);
   await h.db.query("UPDATE lease_parties SET lease_id=lease_id, role='co_tenant' WHERE lease_id=$1", [a]);
@@ -453,6 +465,9 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   await h.db.query(migration);
   assert.equal(await stamp(b), "pending");
   assert.deepEqual(await scalar(ordinary), before);
+  // Reapplied in order, the planners are the same as before the undo: text, rights and settings.
+  await h.db.query(lateBill.apply);
+  assert.deepEqual(await planners(), current);
   assert.equal(await stamp(ordinary), null);
   assert.equal(await stamp(zero), "covered");
   const rentBill = await previousBill(zero, "rent");
@@ -494,8 +509,10 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   assert.equal(p.amount, "3000000");
   assert.equal(await issue(true, fresh, p.digest), "created");
   assert.equal(await stamp(fresh), null);
+  await h.db.query(lateBill.undo);
   await h.db.query(rollback);
   await h.db.query(migration);
+  await h.db.query(lateBill.apply);
   assert.equal(await stamp(rent), "pending");
 });
 
@@ -1003,6 +1020,7 @@ test("MGT-185a way back: undo restores the previous functions and the previous b
   }
   await bothOn();
   let applied = true;
+  await h.db.query(lateBill.undo);
   try {
     await h.db.query(undo);
     applied = false;
@@ -1035,6 +1053,7 @@ test("MGT-185a way back: undo restores the previous functions and the previous b
     }
   } finally {
     if (!applied) await h.db.query(migration);
+    await h.db.query(lateBill.apply);
   }
   // A deposit billed while the release was undone is not asked about again.
   for (const lease of [monthly, paper.b, signed.b]) assert.equal(await stamp(lease), null);

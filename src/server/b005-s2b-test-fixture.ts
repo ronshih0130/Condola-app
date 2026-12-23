@@ -84,7 +84,7 @@ export async function line(f: Fixture) {
   };
   const resolve=async()=>({secret,identityPepper:"local-identity-pepper",destination:"local-bot"});
   let landed: string|undefined;
-  return {flow:created.flow, proof, landed:()=>landed,
+  return {flow:created.flow, proof, landed:()=>landed, jwt, resolve,
     start:()=>startLineLogin(created.flow,proof,"https://app.condola.app"),
     callback:async(started:{url:string;verifier:string})=>{
       const url=new URL(started.url);

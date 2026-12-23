@@ -4,7 +4,7 @@ import React, { type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PropertyLoadingV4, PropertyV4, propertyFitsV4 } from "../components/v4/property";
 import { readPropertyTodos } from "../components/v4/property-todo";
-import { floorLabel, floorPlan, readFloor, roomCells } from "../components/v4/property-rules";
+import { floorLabel, floorPlan, readFloor, roomCells, roomPanels } from "../components/v4/property-rules";
 import type { LegacyPropertyControls } from "../components/v3/m/properties/legacy-controls";
 import type { Mgt172Rooms } from "../components/v3/m/properties/room-rows";
 import type { PropertyReady } from "./b3-property";
@@ -36,6 +36,12 @@ test("a floor is read only when it is plainly a floor", () => {
   for (const [text, n] of [["3F", 3], ["3", 3], [" 12 樓 ", 12], ["３Ｆ", 3], ["b1", -1], ["地下2樓", -2], ["03", 3]] as const) assert.equal(readFloor(text), n, text);
   for (const text of [null, undefined, "", "0", "頂樓", "3F-1", "3-4F", "A3"]) assert.equal(readFloor(text), null, String(text));
   assert.deepEqual([floorLabel(3), floorLabel(-1)], ["3F", "B1"]);
+});
+
+test("MGT-198-AC2: the electricity section handed to the page shows, once", () => {
+  const rows = [room("301")];
+  assert.equal(count(html(props(rows, projection(rows), { electricity: <section data-testid="property-electricity" /> })), "property-electricity"), 1);
+  assert.equal(count(html(props(rows)), "property-electricity"), 0);
 });
 
 test("the building has the top floor first; one unknown floor means the list", () => {
@@ -181,4 +187,45 @@ test("the list: most urgent first with the one solid button, three shown, each t
   assert.match(html(props(rows, rooms, { todos: list.slice(0, 1) })), /href="\/m\/leases\/lease-C\/renewal"[^>]*>記下意向</);
   const accountant = html(props(rows, { ...rooms, manage: false }, { todos: list.slice(0, 2) }, "accountant"));
   assert.doesNotMatch(accountant, />記下意向<|>建立租約<|>看房間</);
+});
+
+const words = { tenant: "租客", rent: "月租", due: "租約到期", empty: "尚未填寫", create: "建立租約", lease: "查看租約", room: "看完整資料" };
+function panels(rows: Room[], rooms: Mgt172Rooms, { hrefs = true, todos = [] as Parameters<typeof roomPanels>[4] } = {}) {
+  const cells = roomCells(rows, rooms, { locale: "zh-TW", today: "2026-12-22", hrefs: hrefs ? Object.fromEntries(rows.map(row => [row.id, `/m/units/room/${row.id}`])) : undefined });
+  return roomPanels("示範公寓", rows, cells, rooms, todos, words, "zh-TW");
+}
+const full = (id: string) => ({ label: "看完整資料", href: `/m/units/room/${id}` }), leaseLink = (id: string) => ({ label: "查看租約", href: `/m/leases/lease-${id}` });
+
+test("room panel: one sentence, the facts, one thing to do, the full page last", () => {
+  const rows = [room("3A"), room("3B"), room("3C")], rooms = projection(rows, { "3A": "overdue", "3B": "paid", "3C": "reported" });
+  const go = (roomId: string, label: string, href: string) => ({ key: roomId, roomId, tone: "warn" as const, text: "", detail: "", action: { label, href, about: "" } });
+  const all = panels(rows, rooms, { todos: [go("3A", "看房間", "/m/units/room/3A"), go("3C", "去確認", "/m/leases/lease-3C"), go("3C", "記下意向", "/m/leases/lease-3C/renewal")] });
+  assert.deepEqual(all["3A"], { title: "示範公寓 3A", say: "12 月租金逾期未繳", tone: "danger", facts: [["租客", "租客3A"], ["月租", "NT$12,000"], ["租約到期", "2027/10/1"]],
+    main: undefined, invite: undefined, links: [leaseLink("3A"), full("3A")] }, "「看房間」 is not offered inside the room");
+  assert.equal(all["3B"].say, "12 月租金已繳");
+  assert.deepEqual([all["3C"].main, all["3C"].links], [{ label: "去確認", href: "/m/leases/lease-3C" }, [full("3C")]], "the first thing only, and no second link to the same page");
+});
+
+test("room panel: rooms without a lease offer the invitation or the lease, never both as the main thing", () => {
+  const rows = ["V", "P", "J"].map(id => room(id, { leaseStatus: null, endDate: undefined })), rooms = projection(rows);
+  const create = (id: string, tenant = "") => ({ label: "建立租約", href: `/m/leases/new?roomId=${id}${tenant}` });
+  rooms.rows[0] = { ...rooms.rows[0], rent: undefined, inviteAvailable: true, callingCode: "+886" };
+  rooms.rows[1] = { ...rooms.rows[1], tenantHref: "/m/tenants/t1", invite: { state: "pending", inviteId: "i", contactId: "t1", name: "王先生", invitedAt: "", maskedEmail: "" } };
+  rooms.rows[2] = { ...rooms.rows[2], invite: { state: "joined", contactId: "t2", name: "李小姐" } };
+  const all = panels(rows, rooms);
+  assert.deepEqual([all.V.say, all.V.facts, all.V.main, all.V.invite], ["此房間待出租。", [["月租", "尚未填寫"]], undefined, { targetId: "V", place: "V", callingCode: "+886" }]);
+  assert.deepEqual(all.V.links, [create("V"), full("V")]);
+  assert.deepEqual([all.P.say, all.P.main, all.P.invite, all.P.links], ["王先生已受邀加入 P，尚未建立租約。", undefined, undefined, [create("P", "&tenantId=t1"), { label: "租客", href: "/m/tenants/t1" }, full("P")]]);
+  assert.deepEqual([all.J.say, all.J.main, all.J.links], ["李小姐已加入 J，尚未建立租約。", create("J", "&tenantId=t2"), [full("J")]]);
+});
+
+test("room panel: nothing beyond what this person already had", () => {
+  const rows = [room("A"), room("V", { leaseStatus: null, endDate: undefined })], rooms = projection(rows, { A: "overdue" });
+  assert.deepEqual(panels(rows, rooms, { hrefs: false }), {}, "no room page, no panel");
+  rooms.rows[1].inviteAvailable = true;
+  const reader = panels(rows, { ...rooms, manage: false });
+  assert.deepEqual([reader.A.links, reader.V.links, reader.V.invite], [[full("A")], [full("V")], undefined], "no lease, tenant or invitation without leases.edit");
+  const noMoney = panels(rows, { ...rooms, money: false });
+  assert.deepEqual([noMoney.A.say, noMoney.A.facts], ["出租中", [["租客", "租客A"], ["租約到期", "2027/10/1"]]]);
+  assert.doesNotMatch(html(props(rows)), /b4-room-panel/, "closed until a room is pressed");
 });

@@ -8,7 +8,7 @@ import { attemptLocked } from "./invite-attempts";
 import { startSignup, createFirm, readSignupIdentity, changeSignupEmail, signupResendAcknowledgement } from "./signup";
 import { sessionCookie, startSignInStep } from "./auth";
 import { clearStoredEnvChoice, ORG_COOKIE, ENV_COOKIE_MAX_AGE } from "./org-scope";
-import { appCookieOptions } from "./public-origin";
+import { orgCookieOptions } from "./public-origin";
 import { sessionEntryPath } from "./sign-out";
 import { requestPrefs } from "./session";
 import { unitQrClientIp, unitQrIngress } from "./unit-qr-ingress";
@@ -76,7 +76,7 @@ export async function createFirmV3(_previous: string, form: FormData): Promise<s
   catch { return "save"; }
   if (!result.ok) return result.error;
   const jar = await cookies(); clearStoredEnvChoice(jar);
-  jar.set(cookieName(ORG_COOKIE),result.orgId,appCookieOptions({httpOnly:false,maxAge:ENV_COOKIE_MAX_AGE}));
+  jar.set(cookieName(ORG_COOKIE),result.orgId,orgCookieOptions({httpOnly:false,maxAge:ENV_COOKIE_MAX_AGE}));
   if (result.dupName || result.codeIgnored) return `created:${result.dupName ? "duplicate" : ""}:${result.codeIgnored ? "lost" : ""}`;
   redirect("/signup/waiting");
 }

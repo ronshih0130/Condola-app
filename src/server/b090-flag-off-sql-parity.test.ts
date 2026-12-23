@@ -484,21 +484,30 @@ test("PR-043 (B-090 slice 3): the extracted ID check reader changes only the F06
 
 // Spec-Change: MGT-199-AC1b (adopted 2026-12-22): a company that doesn't collect ID photos receives none. The gate's one read is
 // shared with a second question, "does this company collect photos"; the signing answer and its SQL stay as they were.
+// Spec-Change: MGT-199-AC1b (follow-up to PR 672): a setting that can't be read refuses every save; showing a page is unchanged.
 function withPhotosOffGate(source: string) {
-  return source.replace('import { tx } from "./db";', 'import { svc, tx } from "./db";').replace("import { idSignGateFlagOn,", "import { identityCollected, idSignGateFlagOn,")
+  return source.replace('import { tx } from "./db";', 'import { svc, tx } from "./db";\nimport { logServerError } from "./errors";').replace("import { idSignGateFlagOn,", "import { identityCollected, idSignGateFlagOn,")
     .replace(/(\/\*\* Whether signing this [^\n]+\n)export async function identityRequiredForSigning\(client: Client, orgId: string\): Promise<boolean> \{\n([\s\S]*?)  if \(!row\) return true;\n  return signingRequiresIdentity\((.*)\);\n\}\n/,
       "async function gateOn(client: Client, orgId: string) {\n$2  return row ? [$3] as const : null;\n}\n\n$1export async function identityRequiredForSigning(client: Client, orgId: string): Promise<boolean> {\n"
         + "  const gate = await gateOn(client, orgId);\n  return gate ? signingRequiresIdentity(...gate) : true;\n}\n") + `
 /**
- * MGT-199-AC1b: whether this company collects ID photos at all. A setting that can't be read counts as collecting, as
- * before. Read apart from the caller's transaction, so a failed read can't abort it.
+ * MGT-199-AC1b: whether this company collects ID photos at all; null when the setting can't be read. Read apart from the
+ * caller's transaction, so a failed read can't abort it.
  */
-export async function identityCollectedFor(session: Session): Promise<boolean> {
+export async function identityCollectionSetting(session: Session): Promise<boolean | null> {
   session = await guardEffectiveSession(session, null);
   try {
     const gate = await svc(session.userId, (client) => gateOn(client, session.orgId));
-    return gate ? identityCollected(...gate) : true;
-  } catch { return true; }
+    return gate ? identityCollected(...gate) : null;
+  } catch (error) {
+    logServerError("id-collection.read", error);
+    return null;
+  }
+}
+
+/** For showing a page only: a setting that can't be read counts as collecting, as before. Saving asks the setting itself. */
+export async function identityCollectedFor(session: Session): Promise<boolean> {
+  return await identityCollectionSetting(session) ?? true;
 }
 `;
 }
@@ -510,10 +519,12 @@ function withPhotosOffRefusal(source: string) {
     assert.ok(start >= 0 && at > start + tenant.length, name);
     return text.slice(0, at) + "  await requireIdCollection(session);\n" + text.slice(at);
   }, source);
-  return edited.replace('import { allowIdUpload } from "./id-upload-guard";\n', '$&import { identityCollectedFor } from "./id-sign-gate";\n')
-    .replace("async function requireIdUploadAcknowledgementOn(", `/** MGT-199-AC1b: a company that doesn't collect photos receives none, whichever entry they come through. */
+  return edited.replace('import { allowIdUpload } from "./id-upload-guard";\n', '$&import { identityCollectionSetting } from "./id-sign-gate";\n')
+    .replace("async function requireIdUploadAcknowledgementOn(", `/** MGT-199-AC1b: a company that doesn't collect photos receives none, whichever entry they come through. Unknown saves nothing either. */
 async function requireIdCollection(session: Session) {
-  if (!await identityCollectedFor(session)) throw new FlowError("errors.forbidden");
+  const collected = await identityCollectionSetting(session);
+  if (collected === null) throw new FlowError("errors.generic");
+  if (!collected) throw new FlowError("errors.forbidden");
 }
 
 $&`);
@@ -618,6 +629,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/server/id-sign-gate.ts" ? withPhotosOffGate(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
+        // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
+        .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>

@@ -248,6 +248,25 @@ test("R13 RV-MGR renders current visit status and phone entry only when admitted
  assert.doesNotMatch(off,/b095-phone-trigger/);
 });
 
+test("MGT-146-AC7 AC11: the company's card says 等師傅提時間 only when nothing stops the assigned vendor from offering one",async()=>{
+ const {createElement}=await import("react");const {renderToStaticMarkup}=await import("react-dom/server");
+ const {TicketVisitCard}=await import("../components/v3/m/tickets/ticket-visit");
+ const none={...parseStaffVisit(staffRow),state:"none" as const,start:null,phoneAgreed:false,recordedBy:null,recordedByName:null,recordedAt:null};
+ const card=(patch:object,vendor:string|null="測試師傅")=>renderToStaticMarkup(createElement(TicketVisitCard,
+  {ticketId:"synthetic",subject:"測試案件",vendor,nowIso:"2026-12-03T03:00:00Z",visit:{...none,...patch}}));
+ const lead=(html:string)=>html.match(/<p class="b095-visit-lead">([^<]*)<\/p>/)?.[1]??null;
+ assert.equal(lead(card({})),"等師傅提時間");
+ assert.equal(lead(card({state:"waiting"})),"等師傅提時間");
+ assert.equal(lead(card({},null)),"待派工");
+ assert.equal(lead(card({blocker:"no_version"})),"等師傅送出估價，之後才能約到場時間。");
+ assert.equal(lead(card({blocker:"no_version"},null)),"待派工");
+ assert.equal(lead(card({choice:"authorised_entry",blocker:"authorised_entry"})),"授權進入");
+ for(const blocker of ["work_not_allowed","closed","no_choice"]){
+  assert.equal(lead(card({blocker})),null,blocker);
+  assert.doesNotMatch(card({blocker}),/等師傅提時間|b095-phone-trigger/,blocker);
+ }
+});
+
 test("B095 route wire DTOs use normal form fields and affirmative phone confirmation",async()=>{
  const {parseVendorProposeBody,parseVendorPhoneBody,parseStaffPhoneBody}=await import("./b095-vendor-visit");
  const token=Buffer.alloc(32,1).toString("base64url"),requestId="3f6f2b8e-5d8a-4c3b-9a71-0d2c8e4b1a90",start="2026-12-07T02:00:00Z";
