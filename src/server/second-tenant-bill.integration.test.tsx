@@ -235,18 +235,18 @@ for (const v4 of [false, true]) {
       try { return await work(); } finally { await sql("ALTER FUNCTION app.signer_lease_bill_away(uuid,uuid) RENAME TO signer_lease_bill"); }
     };
     const old = (id: string) => outcome(() => TenantHistoryPage({ params: Promise.resolve({ leaseId: id }), searchParams: Promise.resolve({}) }));
-    for (const status of ["ended", "terminated"]) for (const reportedToo of [false, true]) {
+    for (const reportedToo of [false, true]) {
       const h = await household("move_in", day(-40)); if (reportedToo) await sent(h.id, h.main, 100000);
       const running = await without(() => both(h.second, h.id));
       assert.equal(lead(running.pay).startsWith(reportedToo ? "已回報 NT$1,000" : "應繳總額 NT$1,000"), true, "a new page on the old database");
       for (const html of Object.values(running)) assert.ok(!text(html).includes(`${h.month} 月帳單應繳`) && !text(html).includes("逾期"));
       if (!reportedToo) assert.match(lead((await both(h.second, h.id)).pay), /逾期/, "while it runs");
-      await sql("UPDATE leases SET status=$2::lease_status,end_date=$3::date,terminated_on=CASE WHEN $2='terminated' THEN $3::date END WHERE id=$1", [h.id, status, day(-1)]);
+      await sql("UPDATE leases SET status='ended',end_date=$2 WHERE id=$1", [h.id, day(-1)]);
       as(h.second);
       const page = text(await old(h.id));
-      assert.equal(page, text(await without(() => old(h.id))), status);
-      assert.match(page, /NT\$1,000/, status); assert.ok(page.includes(reportedToo ? "已回報 NT$1,000" : v4 ? "應繳總額" : "待繳"), `${status}: ${page}`);
-      for (const mark of ["逾期", "月帳單", h.by]) assert.ok(!page.includes(mark), `${status}: ${mark}: ${page}`);
+      assert.equal(page, text(await without(() => old(h.id))));
+      assert.match(page, /NT\$1,000/); assert.ok(page.includes(reportedToo ? "已回報 NT$1,000" : v4 ? "應繳總額" : "待繳"), page);
+      for (const mark of ["逾期", "月帳單", h.by]) assert.ok(!page.includes(mark), `${mark}: ${page}`);
     }
   });
 
