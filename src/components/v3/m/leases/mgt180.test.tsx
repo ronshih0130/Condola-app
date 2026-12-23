@@ -210,7 +210,7 @@ async function prerender(node: React.ReactNode) {
   return out.replace(/<!--\/?\$-->/g, "");
 }
 type Scenario = { flag?: boolean; read?: unknown; cards?: unknown[]; handover?: boolean | (() => Promise<React.ReactNode>); receipts?: boolean; r3mo?: boolean;
-  months?: Mgt180Bill[]; signing?: { state: string }; lead?: string };
+  months?: Mgt180Bill[]; signing?: { state: string }; lead?: string; signingOn?: boolean };
 function page(scenario: Scenario, calls: string[]) {
   const S = "../../../../server/", stub = (name: string) => () => { calls.push(name); return null; };
   return compile("src/components/v3/m/leases/mgt180-page.tsx", {
@@ -220,7 +220,7 @@ function page(scenario: Scenario, calls: string[]) {
       readMgt180Bills: async () => ({ state: "ready", currentMonth: "2026-06", months: scenario.months ?? [bill("2026-05", "overdue"), bill("2026-06", "due_today")] }) },
     [`${S}mgt180-old-routes`]: { mgt180RenewalFacts: async () => ({ tab: false, urgent: false, successor: null }) },
     [`${S}esign/access`]: { management: (s: Session) => s.role === "admin" || s.role === "manager" },
-    [`${S}esign/ui-v3`]: { esignV3PresentationFor: async () => true },
+    [`${S}esign/ui-v3`]: { esignV3PresentationFor: async () => scenario.signingOn ?? true },
     [`${S}esign/v3`]: { esignFlowV3: { view: async () => ({ mode: "online", ...(scenario.signing ?? { state: "completed" }) }),
       sendForm: async () => ({ organization: { timezone: "Asia/Taipei", firm_kind: "firm" } }) } },
     [`${S}paper-contract-v3`]: { paperContractAvailableFor: async () => false },
@@ -243,7 +243,7 @@ function page(scenario: Scenario, calls: string[]) {
     "../invite-card": { InviteCardV3: () => <aside data-testid="invite-card" /> },
     "./esign-panel": { EsignPanelV3: () => <aside data-testid="esign-card" /> },
     "./esign-model": { signingLead: () => scenario.lead ?? "" },
-    "./create-invite-banner": { CreateInviteBanner: () => null },
+    "./create-invite-banner": { CreateInviteBanner: ({ data }: { data: { state: string; contactId?: string } }) => <aside data-banner={data.state} data-contact={data.contactId} /> },
     "../../paper-contract/entry": { PaperContractEntry: () => <aside data-testid="paper-card" /> },
     "../../../idv-card": { IdvCard: () => null },
     "../../../lease-terms-form": { LeaseTermsSaved: () => <span data-testid="saved-terms" />, LeaseTermsForm: ({ voidOffer }: { voidOffer?: { savedProrate: boolean | null; depositMinor: string; rentFrequency: string } }) =>
@@ -297,6 +297,17 @@ test("MGT-180-AC2/AC5 page: tab set per role; P-ACC read only (no 點交, signin
   assert.doesNotMatch(acc, /mgt180-terms-edit|mgt180-message/, "MGT180_AC5_PACC_NO_ACTIONS");
   const accHandover = await prerender(await page({ read: ready("accountant"), handover: true }, []).mgt180LeasePage({ session: staff("accountant"), id: LEASE, query: { tab: "handover" } }));
   assert.doesNotMatch(accHandover, /data-testid="handover"/, "MGT180_AC5_PACC_HANDOVER_URL_FALLS_BACK");
+});
+
+test("MGT-172-AC8 / walk finding W8: after creating with online signing off, the banner hands over the invitation link", async () => {
+  const run = async (state: string, signingOn: boolean) => prerender(await page({ read: ready("admin", undefined, { status: "pending_signature", esign: "sent" }), signingOn,
+    cards: state === "joined" ? [] : [{ contactId: "c1", name: "陳怡君", role: "primary", data: { state } }] }, []).mgt180LeasePage({ session: staff("admin"), id: LEASE, query: { created: "1" } }));
+  for (const state of ["none", "pending"]) assert.match(await run(state, false), /data-banner="link" data-contact="c1"/, state);
+  // Nobody left to invite, or signing on without a contract file: 「租約已建立。」 alone; never "pass on the signing link".
+  for (const html of [await run("joined", false), await run("none", true)]) {
+    assert.match(html, /data-testid="lease-created">租約已建立。<\/div>/);
+    assert.doesNotMatch(html, /簽署連結|data-banner/);
+  }
 });
 
 /* ---------- review r1 fixes ---------- */

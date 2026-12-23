@@ -585,6 +585,13 @@ export async function issuePortalInvite(
         if (input.kind === "owner" && (!contact.is_owner || !sameId(contact.id, input.pageId))) {
           throw new FlowError("errors.portalMismatch");
         }
+        // Asked for from a lease's signing: only a current owner of that lease's property (the same rule as the signers).
+        if (input.kind === "owner" && input.signingLeaseId && !await maybe(client, `SELECT 1 FROM leases l
+            JOIN organizations o ON o.id=l.org_id JOIN property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
+           WHERE l.org_id=$1 AND l.id=$2 AND po.owner_contact_id=$3
+             AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
+             AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date) LIMIT 1`,
+          [session.orgId, input.signingLeaseId, contact.id])) throw new FlowError("errors.portalMismatch");
         if (input.kind === "tenant" && !contact.is_tenant) throw new FlowError("errors.notFound");
         if (input.kind === "tenant" && !target) {
           // #324: primary remains eligible; co-tenant requires its own strict opt-in.

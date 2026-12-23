@@ -29,6 +29,7 @@ html[data-brand="v2"][data-brand-v3] .v3-team-matrix thead th{ border-top:0; col
 html[data-brand="v2"][data-brand-v3] .v3-team-list td b{ display:block; font-weight:600; }
 html[data-brand="v2"][data-brand-v3] .v3-team-sub{ display:block; margin-top:2px; color:var(--c-text-2); font-size:.88em; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-team-acts{ width:1%; white-space:nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-team-acts :is(p,dialog,.col .col){ white-space:normal; }
 html[data-brand="v2"][data-brand-v3] .v3-team-actions{ display:grid; justify-items:start; gap:4px; }
 html[data-brand="v2"][data-brand-v3] .v3-team-more > summary{ list-style:none; }
 html[data-brand="v2"][data-brand-v3] .v3-team-more > summary::-webkit-details-marker,

@@ -23,8 +23,8 @@ export function filteredMoneyTotal(totals: MoneyFilteredTotal[] | undefined, tab
     due: sum.due + BigInt(row.totalMinor), paid: sum.paid + BigInt(row.confirmedMinor), remaining: sum.remaining + BigInt(row.remainingMinor),
   }), { count: 0, due: BigInt(0), paid: BigInt(0), remaining: BigInt(0) });
 }
-export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction, historyAction, leaseEnd }: {
-  rows: MoneyMonthBill[]; totals?: MoneyFilteredTotal[]; month: string; tab: MoneyTab; cursor?: string; reportsReady: boolean;
+export function WideMoneyTable({ rows, totals, month, tab, cursor, close, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction, historyAction, leaseEnd }: {
+  rows: MoneyMonthBill[]; totals?: MoneyFilteredTotal[]; month: string; tab: MoneyTab; cursor?: string; close?: string; reportsReady: boolean;
   forBill: (bill: MoneyMonthBill) => MoneyMonthReport[];
   action: (report: MoneyMonthReport) => React.ReactNode;
   source: (bill: MoneyMonthBill, reports: MoneyMonthReport[]) => React.ReactNode;
@@ -54,7 +54,7 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady,
         <td>{status(bill) ?? (bill.status === "reported" && !reportsReady ? "—" : bill.status === "stopped" ? "—" : <WideStatus status={bill.status}>{copy[bill.status]}</WideStatus>)}</td>
         <td className="v3-wide-source">{source(bill, items)}</td>
         <td className="v3-wide-action">{cell.wide === "report" ? linkConfirm
-          ? <Link data-row-link="" aria-label={`${copy.confirm} ${displaySampleName(bill.place)} ${displaySampleName(bill.tenantName ?? "")}`.trim()} data-focus-key={`${first.id}:confirm`} className="btn o" scroll={false} href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(first.id)}`}>{copy.confirm}</Link>
+          ? <Link data-row-link="" aria-label={`${copy.confirm} ${displaySampleName(bill.place)} ${displaySampleName(bill.tenantName ?? "")}`.trim()} data-focus-key={`${first.id}:confirm`} className="btn o" scroll={false} href={`${moneyHref(month, tab, cursor, close)}&confirm=${encodeURIComponent(first.id)}`}>{copy.confirm}</Link>
           : action(first) : cell.wide === "lease" ? billAction(bill) ?? "—" : cell.wide === "waiting"
           ? <span className="v3-money-turn"><RoleAvatar role="t" locale="zh-TW" decorative />{copy.waiting}</span> : cell.wide === "history" ? historyLink : "—"}</td>
       </tr>;

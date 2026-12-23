@@ -131,9 +131,9 @@ flags:
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "Worker var BRAND_V4_PUBLIC must be exactly true; unset or any other value is OFF; it is not set in wrangler.jsonc"
+    global_kill: "Worker var BRAND_V4_PUBLIC must be exactly true; unset or any other value is OFF; wrangler.jsonc sets it for staging only"
     org_override: "none (no organization is known before sign-in); once an organization is known, brand_v4 decides"
-    activation: "Brand 4.0 on login, sign-up, forgot and reset pages only; presentation only. Production ON needs Ron's own yes. Rollback = unset the var."
+    activation: "Brand 4.0 on login, sign-up, forgot, reset and the /consent step before an organization exists only; presentation only. ON in staging (Ron 2026-12-22). Production ON needs Ron's own yes. Rollback = unset the var."
 
   unit_qr_signup:
     owner: Ron
