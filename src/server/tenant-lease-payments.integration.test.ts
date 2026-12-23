@@ -24,13 +24,21 @@ const list = (user: string, context = org) => tx(user, async client => (await cl
   { orgId: context, environment: "live" }, { isolation: "repeatable read", readOnly: true });
 const short = (rows: Row[]) => rows.map(row => `${row.month} ${row.kind} ${row.status} ${row.amount}`);
 
+/** Everything on a payment that only its sender and staff may read. Every payment gets values of its own. */
+type Private = { by: string; id: string; last5: string; note: string; proof: string };
+const privates: Private[] = [];
+
 async function pay(input: { amount: number; status: string; source: string; by: string; payer: string | null; paidOn: string; parts?: [string, number][]; refusedOn?: string }) {
   const id = randomUUID(), decided = ["confirmed", "reversed"].includes(input.status);
-  await db.query(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,
+  const n = 70001 + privates.length, own: Private = { by: input.by, id, last5: String(n), note: `note-${n}`, proof: randomUUID() };
+  privates.push(own);
+  await db.query(`INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,uploaded_by) VALUES($1,$2,'payment-proofs',$3,$4,'image/png',1,$5)`,
+    [own.proof, org, `${org}/proof-${n}.png`, `proof-${n}.png`, input.by]);
+  await db.query(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,proof_file_id,status,source,
       submitted_by,confirmed_by,confirmed_at,rejected_reason,rejected_row_invoice_id)
-    VALUES($1,$2,$3,$4,$5,'TWD',$6,$7,'bank_transfer','12345','private note',$8::payment_status,$9::payment_source,$10,$11,CASE WHEN $11::uuid IS NOT NULL THEN now() END,$12,$13)`,
+    VALUES($1,$2,$3,$4,$5,'TWD',$6,$7,'bank_transfer',$14,$15,$16,$8::payment_status,$9::payment_source,$10,$11,CASE WHEN $11::uuid IS NOT NULL THEN now() END,$12,$13)`,
     [id, org, property, lease, input.payer, input.amount, input.paidOn, input.status, input.source, input.by, decided ? staff : null,
-      input.status === "rejected" ? "金額不符" : null, input.refusedOn ?? null]);
+      input.status === "rejected" ? `refused-${n}` : null, input.refusedOn ?? null, own.last5, own.note, own.proof]);
   for (const [invoice, amount] of input.parts ?? []) {
     await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [org, id, invoice, amount]);
   }
@@ -51,7 +59,7 @@ test.before(async () => {
   await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
     VALUES($1,$2,$3,$4,$4,'active','imported','2027-01-01','2027-12-31','TWD',10000)`, [lease, org, property, unit]);
   for (const one of [first, second, guarantor, stranger, occupant]) {
-    await db.query("INSERT INTO contacts(id,org_id,user_id,display_name,is_tenant) VALUES($1,$2,$3,'fixture',true)", [one.contact, org, one.user]);
+    await db.query("INSERT INTO contacts(id,org_id,user_id,display_name,is_tenant) VALUES($1,$2,$3,$4,true)", [one.contact, org, one.user, `name-${one.contact}`]);
   }
   for (const [one, role, share] of [[first, "primary", 5000], [second, "co_tenant", 5000], [guarantor, "guarantor", 0], [occupant, "occupant", 0]] as const) {
     await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role,rent_share_bp) VALUES($1,$2,$3,$4,$5)", [org, lease, one.contact, role, share]);
@@ -114,7 +122,7 @@ test("the page reads this list: one line per bill month, whoever paid", async ()
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('tenant_payment_history',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
     ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [org]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"tenant_payment_history":true}'::jsonb WHERE id=$1`, [org]);
-  const consent = buildStoredConsent("signup"), read: Record<string, unknown[]> = {}, ownOnly: Record<string, boolean | undefined> = {};
+  const consent = buildStoredConsent("signup"), read: Record<string, unknown[]> = {}, ownOnly: Record<string, boolean | undefined> = {}, answers: Record<string, string> = {};
   for (const [name, one] of [["first", first], ["second", second], ["occupant", occupant]] as const) {
     await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
       [one.user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
@@ -126,12 +134,33 @@ test("the page reads this list: one line per bill month, whoever paid", async ()
     if (page.state !== "ready") return;
     assert.equal(page.bill.balanceMinor, 8500);
     ownOnly[name] = page.pay.ownOnly;
+    answers[name] = JSON.stringify(page);
     read[name] = payHistoryLines(page.pay.months, page.pay.billMonths).map(line => [line.month, line.status, line.amountMinor, line.reports.map(r => r.by)]);
   }
   assert.deepEqual(ownOnly, { first: undefined, second: undefined, occupant: true });
   assert.deepEqual(read.occupant, []);
   assert.deepEqual(read.first, [["2027-02", "submitted", 2100, ["own", "bank", "own", "roommate"]], ["2027-01", "confirmed", 10000, ["bank", "own", "company", "own", "own"]]]);
   assert.deepEqual(read.second, [["2027-02", "submitted", 1900, ["own", "own", "bank"]], ["2027-01", "confirmed", 10000, ["bank", "company", "roommate"]]]);
+
+  // The whole answer of the server, not only what the page draws: nothing that belongs to somebody else (CoS, 2026-12-22).
+  const everybody = [first, second, guarantor, occupant];
+  for (const [name, one] of [["first", first], ["second", second], ["occupant", occupant]] as const) {
+    const answer = answers[name] + JSON.stringify(await tx(one.user, async client => (await client.query(
+      "SELECT * FROM app.tenant_lease_payments($1::uuid,$2::uuid)", [org, lease])).rows, { orgId: org, environment: "live" }, { isolation: "repeatable read", readOnly: true }));
+    for (const other of everybody.filter(person => person !== one)) {
+      for (const value of [other.user, other.contact]) assert.equal(answer.includes(value), false, `${name}: a name or an id of somebody else`);
+    }
+    assert.equal(answer.includes(staff), false, `${name}: who recorded it`);
+    for (const payment of privates.filter(row => row.by !== one.user)) {
+      for (const value of [payment.id, payment.note, payment.proof, `proof-${payment.last5}`, `refused-${payment.last5}`]) assert.equal(answer.includes(value), false, `${name}: ${value}`);
+      assert.doesNotMatch(answer, new RegExp(`(?<![0-9a-f-])${payment.last5}(?![0-9a-f-])`), `${name}: last five digits`);
+    }
+  }
+  // The search does find such values where they belong: in the sender's own answer.
+  for (const [name, one] of [["first", first], ["second", second]] as const) {
+    const mine = privates.filter(row => row.by === one.user);
+    assert.ok(mine.some(row => answers[name].includes(row.note)) && mine.some(row => new RegExp(`(?<![0-9a-f-])${row.last5}(?![0-9a-f-])`).test(answers[name])));
+  }
 });
 
 test("a stopped bill: its payments stay, and a refusal stays under the month it was made on", async () => {
