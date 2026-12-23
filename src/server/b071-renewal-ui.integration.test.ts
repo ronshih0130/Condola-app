@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { renewalHarness, ORG_ID, USERS } from './b071-renewal-fixtures';
-import { openRenewalCreate, readRenewalPrefill } from './b071-renewal';
+import { openRenewalCreate, readRenewal, readRenewalPrefill, readRenewals } from './b071-renewal';
 import { compareRenewalTermsFor, loadRenewalState, readRenewalDto, recordRenewalIntentFor, saveRenewalTermsFor } from './b071-renewal-ui';
 import { localReminderDate } from './reminder-foundation';
 import { partyRevisions, type RenewalView } from '../lib/b071-renewal-ui';
@@ -42,6 +42,16 @@ test('MGT-130-AC1/AC2/AC9 writer projection: Taipei countdown, staff source/date
   assert.deepEqual(await readRenewalDto(as('maintenance'), lease), { state: 'denied' });
   assert.equal(await loadRenewalState(as('admin'), randomUUID()), 'not_found');
   assert.equal(await facts(lease), 0);
+});
+
+test('Brand 4.0 property page: several leases in one read equal the single reads, in order; unknown lease left out; same roles', async () => {
+  const [one, two] = [await h.fixture('Asia/Taipei'), await h.fixture('Asia/Taipei')];
+  for (const who of ['admin', 'accountant'] as const) {
+    const single = [await readRenewal(as(who), () => ({ leaseId: two })), await readRenewal(as(who), () => ({ leaseId: one }))];
+    assert.deepEqual(await readRenewals(as(who), [two, randomUUID(), one]), single);
+  }
+  await assert.rejects(readRenewals(as('maintenance'), [one]), /errors\.forbidden/);
+  await assert.rejects(readRenewals({ ...as('admin'), orgId: randomUUID() }, [one]), /errors\.forbidden/);
 });
 
 test('MGT-130-AC7 / OQ-5 notice: decline creates one notice attributed to the giver; same giver corrects (已修改); other giver refused; withdrawal shows 已撤回', async () => {
