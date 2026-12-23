@@ -39,6 +39,8 @@
         "CONDOLA_ENV": "staging",
         "HYPERDRIVE_ENABLED": "true",
         "BRAND_V2": "true",
+        // Brand 4.0 on the pages before sign-in. Staging only; production needs Ron's own yes.
+        "BRAND_V4_PUBLIC": "true",
         "CONDOLA_SITE_URL": "https://staging.condola.app",
         "DEMO_MODE": "false",
         "LINE_LOGIN_ENABLED": "false",
