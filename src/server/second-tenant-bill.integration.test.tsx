@@ -11,6 +11,8 @@ import { brandV3TenantHomeCopy } from "../i18n/lanes/brand-v3-tenant-home";
 import { actionRecordPayment } from "./actions";
 import { prepareScreenshot } from "./b086-screenshots";
 import { confirmPayment, recordPayment } from "./domain";
+import { tenantHomeRead } from "./b090-tenant-home-reader";
+import { tenantPayRead } from "./b090-tenant-pay-reader";
 import type { Session } from "./types";
 import { buildStoredConsent } from "./consent";
 import { tx, withClient } from "./db";
@@ -199,6 +201,47 @@ for (const v4 of [false, true]) {
     for (const html of [seen.home, seen.pay]) assert.equal(lead(html), "目前沒有已開立的帳單。");
   });
 }
+
+/** Somebody who lives there without having signed: the server's whole answer and both whole pages, with this run's ids and days named. */
+async function occupantSees(dueOn: string, step: (h: Awaited<ReturnType<typeof household>>) => Promise<unknown>) {
+  const h = await household("move_in", dueOn); await step(h);
+  const names: [string, string][] = [[day(0), "today"], [dueOn, "due day"], [day(-1), "yesterday"]];
+  const named = (value: string) => names.reduce((out, [from, to]) => out.replaceAll(from, to), value).replace(/P [\da-f]{8}/g, "place");
+  const { home, pay: page } = await both(h.occupant, h.id);
+  return { home: JSON.parse(named(JSON.stringify(await tenantHomeRead(session(h.occupant), h.id)))), pay: JSON.parse(named(JSON.stringify(await tenantPayRead(session(h.occupant), h.id)))), pages: [named(text(home)), named(text(page))] };
+}
+const OCCUPANT: [string, number, (h: Awaited<ReturnType<typeof household>>) => Promise<unknown>][] = [
+  ["open", 9, async () => {}], ["reported", 9, h => sent(h.id, h.main, 100000)], ["overdue", -10, async () => {}], ["paid", 9, async h => confirmPayment(admin, await sent(h.id, h.main, 100000))],
+];
+/** Their answer from the server before this change, recorded on the commit before it. An open and an overdue bill read the same to them. */
+const OCCUPANT_ANSWER = (name: string) => {
+  const bill = name === "paid" ? {state: "no_invoice", overdue: false, balanceMinor: 0, paidMinor: 0, currency: "TWD"} : {state: "due", balanceMinor: 100000, paidMinor: 0, overdue: false, currency: "TWD"};
+  const facts = { pendingMinor: name === "reported" ? 100000 : 0, nextDue: null, overdue: null, paidMonth: null, ...(name !== "paid" && { leaseTotalOnly: true }) };
+  return { home: { state: "ready", bill, facts, redo: false }, pay: { state: "ready", bill, facts, pay: {lastLast5: null, today: "today", months: [], ownOnly: true, olderMonths: false, ownPending: [], billMonths: [], redoReason: null} } };
+};
+/** And their 首頁 and payment page, every word of them: 3.0, then 4.0. */
+const OCCUPANT_PAGES: Record<string, string[][]> = {
+  open: [
+    ["應繳總額 NT$1,000", "應繳總額 NT$1,000物件place Floor A金額NT$1,000狀態待繳回報已繳匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+    ["應繳總額 NT$1,000去繳款", "應繳總額 NT$1,000回報已繳匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+  ],
+  reported: [
+    ["已回報 NT$1,000，等待確認。確認後此處會打勾。", "已回報 NT$1,000，等松信住宅管理確認。已回報 NT$1,000・等待松信住宅管理確認物件place Floor A金額NT$1,000狀態已送出匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+    ["已回報 NT$1,000，等待確認。確認後此處會打勾。", "已回報 NT$1,000，等松信住宅管理確認。匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+  ],
+  overdue: [
+    ["應繳總額 NT$1,000", "應繳總額 NT$1,000物件place Floor A金額NT$1,000狀態待繳回報已繳匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+    ["應繳總額 NT$1,000去繳款", "應繳總額 NT$1,000回報已繳匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+  ],
+  paid: [
+    ["目前沒有已開立的帳單。", "目前沒有已開立的帳單。物件place Floor A狀態目前沒有已開立的帳單。匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+    ["目前沒有已開立的帳單。看繳款紀錄", "目前沒有已開立的帳單。匯到這個帳戶帳號末碼 21請直接匯入上面的帳戶，租多啦不經手款項。之前的繳款此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。"],
+  ],
+};
+for (const v4 of [false, true]) test(`somebody who lives there without having signed: the server's answer and both pages are what they were before (${v4 ? "4.0" : "3.0"})`, async () => {
+  await flags(true, true, [ORG_ID], v4);
+  for (const [name, due, step] of OCCUPANT) assert.deepEqual(await occupantSees(day(due), step), { ...OCCUPANT_ANSWER(name), pages: OCCUPANT_PAGES[name][v4 ? 1 : 0] }, name);
+});
 
 test("MGT-204-AC7 what the database hands out: one row of state, month and due date, to the other signers only", async () => {
   const h = await household(), guarantor = await tenant(), stranger = await tenant(); await join(h.id, guarantor, "guarantor");
