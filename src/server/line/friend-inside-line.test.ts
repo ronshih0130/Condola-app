@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+
+// PLT-55: the page inside LINE. The real script in a sandbox; LINE and our server are stand-ins.
+const script = readFileSync("public/line-bootstrap.js", "utf8");
+type Call = { path: string; body: Record<string, unknown>; keepalive?: boolean };
+function page(getFriendship: unknown, over: Record<string, unknown> = {}, loggedIn = true) {
+  const calls: Call[] = [], next: string[] = [], timers: (() => void)[] = [];
+  const config = { unified: true, liffId: "local", orgId: "org", flow: null, csrf: "proof", persona: "vendor", askFriend: true, ...over };
+  const sandbox = {
+    URL, URLSearchParams, console: { log: () => assert.fail("no log"), warn: () => assert.fail("no log"), error: () => assert.fail("no log") },
+    document: { getElementById: () => null, querySelectorAll: () => [] }, window: {}, history: { replaceState: () => {} },
+    location: { origin: "https://local.test", href: "https://local.test/liff", pathname: "/liff", search: "", hash: "", assign: (value: string) => next.push(value) },
+    setTimeout: (work: () => void) => { timers.push(work); return 1; },
+    fetch: async (path: string, options: { body?: string; keepalive?: boolean } = {}) => {
+      calls.push({ path, body: options.body ? JSON.parse(options.body) : {}, ...(options.keepalive ? { keepalive: true } : {}) });
+      if (path.endsWith("friendship")) throw new Error("our server is down");
+      return { ok: true, json: async () => path.endsWith("flows") ? { flow: "opaque" } : { next: "/vendor-account" } };
+    },
+    config, sdk: { isLoggedIn: () => loggedIn, getIDToken: () => "local-id-token", login: () => next.push("login"), getFriendship,
+      getProfile: () => assert.fail("never asked for the profile") },
+  };
+  runInNewContext(script, sandbox);
+  const run = async () => { await runInNewContext("runLinePortal(config,sdk)", sandbox); await new Promise(resolve => setImmediate(resolve)); };
+  return { calls, next, timers, run, reports: () => calls.filter(call => call.path === "/api/line/friendship") };
+}
+
+test("PLT-55 LINE's yes or no goes to our server with the ID token, after the sign-in and without holding it up", async () => {
+  for (const friendFlag of [true, false]) {
+    const at = page(async () => ({ friendFlag }));
+    await at.run();
+    assert.deepEqual(at.reports(), [{ path: "/api/line/friendship", keepalive: true, body: { flow: "opaque", csrf: "proof", idToken: "local-id-token", friend: String(friendFlag) } }]);
+    assert.ok(at.calls.findIndex(call => call.path.endsWith("session")) < at.calls.findIndex(call => call.path.endsWith("friendship")));
+    assert.deepEqual(at.next, ["/vendor-account"], "our own server's failure changes nothing either");
+  }
+});
+
+test("PLT-55 no clear answer sends nothing, and the sign-in is the same", async () => {
+  const never = (): Promise<unknown> => new Promise(() => {});
+  for (const [name, ask] of Object.entries({ refused: async () => { throw new Error("no permission"); }, thrown: () => { throw new Error("no permission"); },
+    empty: async (): Promise<unknown> => undefined, words: async () => ({ friendFlag: "true" }), number: async () => ({ friendFlag: 1 }), slow: never, missing: undefined })) {
+    const at = page(ask);
+    await at.run();
+    assert.deepEqual(at.reports(), [], name);
+    assert.deepEqual(at.next, ["/vendor-account"], name);
+    // The three seconds are over.
+    for (const over of at.timers) over();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(at.reports(), [], name);
+  }
+});
+
+test("PLT-55 the page asks only when the server said so, and only a person LINE has signed in", async () => {
+  for (const askFriend of [undefined, false, "true"]) await page(() => assert.fail("not asked"), { askFriend }).run();
+  const out = page(() => assert.fail("not asked"), {}, false);
+  await out.run();
+  assert.deepEqual(out.reports(), []);
+  assert.deepEqual(out.next, ["login"]);
+});
+
+test("PLT-55 our own code never asks LINE for a profile", () => {
+  // The bundled SDK contains the function; nothing of ours calls it.
+  const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "src", "public"], { encoding: "utf8" }).split("\0")
+    .filter(file => /\.(?:[cm]?[jt]sx?)$/.test(file) && !/\.test\.tsx?$/.test(file) && file !== "public/line-liff-sdk.js");
+  assert.ok(files.includes("public/line-bootstrap.js") && files.includes("src/server/line/login-link.ts"));
+  for (const file of files) assert.doesNotMatch(readFileSync(file, "utf8"), /getProfile|v2\/profile|bot\/profile|oauth2\/v2\.1\/userinfo|getDecodedIDToken/, file);
+});

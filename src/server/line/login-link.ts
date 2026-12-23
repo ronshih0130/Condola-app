@@ -29,7 +29,7 @@ import { providerUserHash } from "./identity-hash";
 import { finishAfterResponse } from "../after-response";
 import { linePermissions } from "../../lib/line-permissions";
 import { rememberVerifiedRecipientOn } from "./recipient";
-import { applyFriendshipOn, askFriendship, createLineFriendship, friendCheckOn, friendPromptOn, type LineFriendship } from "./friend-check";
+import { applyFriendshipOn, askFriendship, createLineFriendship, friendCheckOn, friendPromptOn, pageFriendship, type LineFriendship } from "./friend-check";
 import { decryptRecipient, encryptRecipient } from "./recipient-crypto";
 import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
 
@@ -824,6 +824,27 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
  });
  if (ask) await finishAfterResponse(ask());
  return result;
+}
+/** PLT-55. The page inside LINE asked LINE whether this person has added the official account, and sends yes or no with
+ * the ID token. Checked against the sign-in that this browser holds; any doubt means nothing is written, and the page
+ * is told nothing. LINE's keys are fetched and the answer is written without an open transaction. */
+export async function reportFriendship(handle: string, proof: BrowserProof, idToken: string, friend: boolean, resolve: SecretResolver) {
+ const known = await lineTransaction(async c => {
+  const f = await flowRowOn(c, handle, false);
+  if (!browserMatches(f, proof) || !f.verified_hash || !await friendCheckOn(c, f.org_id)) return null;
+  const ch = await channelOn(c, f.org_id, f.persona);
+  if (ch.id !== f.line_channel_id) return null;
+  // The page asked at most moments before the ID token was checked. A minute earlier counts, so that no later event is overwritten.
+  const { at } = (await c.query<{ at: Date }>("SELECT verified_at-interval '1 minute' AS at FROM app.b033_line_flows WHERE id=$1", [f.id])).rows[0];
+  return { f, ch, at };
+ });
+ if (!known) return;
+ const { f, ch } = known, secrets = await resolve(ch.login_channel_secret_ref);
+ if (!secrets?.secret || !secrets.identityPepper) return;
+ const subject = await verifyLoginToken(idToken, secrets.secret, ch.login_channel_id);
+ if (providerUserHash(ch.line_provider_id, subject, secrets.identityPepper) !== f.verified_hash) return;
+ await pageFriendship({ flow: f.id, identityHash: f.verified_hash, friend, checkedAt: known.at }, c => rememberVerifiedRecipientOn(c, {
+  subject, providerId: ch.line_provider_id, identityPepper: secrets.identityPepper, orgId: f.org_id, channelId: ch.id, contactId: f.contact_id, persona: f.persona }));
 }
 export async function listLineLinks(sessionToken?: string) {
  return lineTransaction(async c => {

@@ -18,6 +18,7 @@ import { unifiedChannelOn, parseLiffSelectors, type LiffSelectors } from "./liff
 import { resolveLocalLineSecret } from "./secrets";
 import { vendorScopeOn } from "./vendor-scope";
 import { providerUserHash, type SecretResolver } from "./webhook";
+import { friendCheckOn } from "./friend-check";
 import { rememberVerifiedRecipientOn } from "./recipient";
 
 export type EntryAdmission = { scopes: { org_id: string; persona: LinePersona }[];
@@ -73,7 +74,7 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
 }
 export const escapeLineHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 export type PortalBootstrap = JoinView & { liffId: string; orgId?: string; persona: LinePersona; csrf: string; flow: string | null;
- purpose?: string; company?: string; contactId?: string; verified?: boolean; vendorMatch?: boolean; returnPath?: string; unified: true };
+ purpose?: string; company?: string; contactId?: string; verified?: boolean; vendorMatch?: boolean; returnPath?: string; askFriend?: true; unified: true };
 /** Same approved B-034 binding controls. No owner existing-session chooser on explicit entry. */
 export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
  const joinPanel = inviteJoinPanel(config, locale);
@@ -128,6 +129,8 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
    flow: route.kind === "flow" ? route.flow : null, purpose: f?.kind ?? (route.kind === "portal" && route.mode === "manage" ? "manage" : "login"),
    company, contactId, verified: Boolean(f?.verified_hash), vendorMatch, ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
   if (route.kind === "flow") Object.assign(bootstrap, join);
+  // PLT-55: inside LINE only the page can ask whether this person has added the official account.
+  if (await friendCheckOn(c, org)) bootstrap.askFriend = true;
   return { kind: "portal" as const, config: bootstrap };
  });
  if (config.kind === "portal" && selected) {

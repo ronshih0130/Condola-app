@@ -23,19 +23,29 @@ export function createLineFriendship(deps: { fetch?: typeof fetch; timeoutMs?: n
   };
 }
 
+type Answer = { flow: string; identityHash: string; friend: boolean; checkedAt: Date; byPage?: boolean };
+async function keepFriendship(answer: Answer, keepAddress: (c: Client) => Promise<unknown>) {
+  const { svc } = await import("../db");
+  await svc(null, async c => {
+    const written = (await c.query<{ ok: boolean }>("SELECT app.line_friend_answered($1,$2,$3,$4,$5) AS ok",
+      [answer.flow, answer.identityHash, answer.friend, answer.checkedAt, answer.byPage === true])).rows[0]?.ok === true;
+    // Somebody who had left the account has no address kept; now it may be kept again.
+    if (written && answer.friend) await keepAddress(c);
+  });
+}
+
 /** One question to LINE and one write, both outside the sign-in's transaction. Nothing here can fail the sign-in. */
-export async function askFriendship(ask: LineFriendship, accessToken: string, flow: string, identityHash: string, keep: (c: Client) => Promise<unknown>) {
+export async function askFriendship(ask: LineFriendship, accessToken: string, flow: string, identityHash: string, keepAddress: (c: Client) => Promise<unknown>) {
   try {
     // Before the question: somebody who leaves while LINE answers is newer and wins.
     const checkedAt = new Date(), friend = await ask(accessToken);
-    if (friend === null) return;
-    const { svc } = await import("../db");
-    await svc(null, async c => {
-      const written = (await c.query<{ ok: boolean }>("SELECT app.line_friend_answered($1,$2,$3,$4) AS ok", [flow, identityHash, friend, checkedAt])).rows[0]?.ok === true;
-      // Somebody who had left the account has no address kept; now it may be kept again.
-      if (written && friend) await keep(c);
-    });
+    if (friend !== null) await keepFriendship({ flow, identityHash, friend, checkedAt }, keepAddress);
   } catch { console.warn("line_friend_check_failed"); }
+}
+
+/** Inside LINE only the page can ask. Its answer counts for the person the ID token proves, and for nobody else. */
+export async function pageFriendship(answer: Answer, keepAddress: (c: Client) => Promise<unknown>) {
+  try { await keepFriendship({ ...answer, byPage: true }, keepAddress); } catch { console.warn("line_friend_check_failed"); }
 }
 
 /** In the join's transaction, right after the link: what LINE answered earlier in this sign-in. */

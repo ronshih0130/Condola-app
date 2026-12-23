@@ -227,13 +227,75 @@ test("PLT-55 a page from before the release gets the short list and works as bef
   assert.ok(await state());
 });
 
-test("PLT-55 inside LINE the server can't ask, so nothing changes there", async () => {
+test("PLT-55 opening the app inside LINE asks nothing by itself", async () => {
   answer = says(false);
   await (await returned("phone")).join();
   asked = []; answer = says(true);
   await insideLine();
   assert.deepEqual(asked, []);
   assert.equal((await state()).is_friend, false);
+});
+
+/** What the page inside LINE does: a sign-in with an ID token, then its answer with the same token. */
+async function insidePage(friend: string, over: { token?: () => string; browser?: string; csrf?: string; company?: string } = {}) {
+  const jar = new Map([[LINE_BROWSER_COOKIE, randomProof()], [LINE_CSRF_COOKIE, randomProof()]]), csrf = jar.get(LINE_CSRF_COOKIE)!;
+  const handlers = createLineHandlers({ resolveSecret: resolve });
+  const { flow } = await (await handlers.flows(post("/api/line/flows", jar, csrf, { purpose: "login", orgId: ORG_ID, persona: "tenant" }))).json();
+  assert.equal((await handlers.session(post("/api/line/session", jar, csrf, { flow, idToken: idToken() }))).status, 200);
+  if (over.browser) jar.set(LINE_BROWSER_COOKIE, over.browser);
+  return handlers.friendship(post("/api/line/friendship", jar, over.csrf ?? csrf, { flow, idToken: (over.token ?? idToken)(), friend }));
+}
+const known = async () => { const now = await state(); return [now.friend_state, now.is_friend, now.recipient_id !== null]; };
+
+test("PLT-55 inside LINE the page's yes or no counts for the person its ID token proves", async () => {
+  answer = () => Response.json({}, { status: 403 });
+  await (await returned("phone")).join();
+  asked = [];
+  assert.equal((await insidePage("true")).status, 200);
+  assert.deepEqual(await known(), [true, true, true]);
+  const { line_answered_at } = await state();
+  assert.ok(line_answered_at);
+  await db.query("UPDATE app.b033_line_identities SET friend_state_at=friend_state_at-interval '1 hour' WHERE provider_user_hash=$1", [hash()]);
+  await db.query("UPDATE line_account_links SET friend_event_at=friend_event_at-interval '1 hour' WHERE contact_id=$1", [contact]);
+  assert.equal((await insidePage("false")).status, 200);
+  assert.deepEqual(await known(), [false, false, false]);
+  assert.deepEqual(asked, [], "the server asks LINE nothing here");
+});
+
+test("PLT-55 inside LINE nothing else is taken: another word, another person's token, another browser, no switch", async () => {
+  answer = () => Response.json({}, { status: 403 });
+  await (await returned("phone")).join();
+  const before = [false, false, true];
+  for (const friend of ["yes", "1", "TRUE", ""]) assert.equal((await insidePage(friend)).status, 400, friend);
+  assert.equal((await insidePage("true", { csrf: randomProof() })).status, 403);
+  await insidePage("true", { browser: randomProof() });
+  const own = sub;
+  await insidePage("true", { token: () => { sub = "U" + "0".repeat(32); const other = idToken(); sub = own; return other; } });
+  assert.equal((await insidePage("true", { token: () => idToken() + "x" })).status, 401);
+  assert.deepEqual(await known(), before);
+  await friendSwitch({ enabled: false, allowed_org_ids: [ORG_ID] });
+  assert.equal((await insidePage("true")).status, 200);
+  assert.deepEqual(await known(), before);
+});
+
+test("PLT-55 inside LINE a block that LINE reported stays, whatever the page says", async () => {
+  answer = says(true);
+  await (await returned("phone")).join();
+  await db.query("SELECT app.b033_webhook_record($1,$2,'unfollow',clock_timestamp(),$3,false)", [channel, randomProof(), hash()]);
+  await insidePage("true");
+  assert.deepEqual(await known(), [false, false, false]);
+});
+
+test("PLT-55 the page's answer counts in its own company only", async () => {
+  answer = () => Response.json({}, { status: 403 });
+  await (await returned("phone")).join();
+  const other = (await db.query("INSERT INTO organizations(name,slug) VALUES('Other company',$1) RETURNING id", ["other-" + randomBytes(6).toString("hex")])).rows[0].id;
+  const second = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Synthetic') RETURNING id", [other])).rows[0].id;
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
+    SELECT $1,$2,line_channel_id,status,linked_at,false,login_identity_id,identity_verified_at,true,consented_at,consent_text_key,persona FROM line_account_links WHERE contact_id=$3`, [other, second, contact]);
+  await insidePage("true");
+  assert.equal((await state()).is_friend, true);
+  assert.equal((await db.query("SELECT is_friend FROM line_account_links WHERE contact_id=$1", [second])).rows[0].is_friend, false);
 });
 
 test("PLT-55 off: nobody is asked, and LINE's address is as before", async () => {
@@ -277,7 +339,7 @@ test("PLT-55 leaving the account while LINE answers is newer than the question",
   assert.deepEqual([again.friend_state, again.is_friend], [true, true]);
   assert.ok(again.recipient_id);
   // A stale or future question, or one about somebody else, writes nothing.
-  const flow = (await db.query("SELECT id FROM app.b033_line_flows WHERE verified_hash=$1 ORDER BY created_at DESC LIMIT 1", [hash()])).rows[0].id;
+  const flow = (await db.query("SELECT id FROM app.b033_line_flows WHERE verified_hash=$1 ORDER BY verified_at DESC LIMIT 1", [hash()])).rows[0].id;
   for (const minutes of [-10, 10]) assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()+$3*interval '1 minute') ok", [flow, hash(), minutes])).rows[0].ok, false);
   assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()) ok", [flow, "0".repeat(64)])).rows[0].ok, false);
   assert.equal((await state()).is_friend, true);
@@ -314,7 +376,7 @@ test("PLT-55 LINE's name, picture and access token are kept nowhere and logged n
 test("PLT-55 only the server may ask or write", async () => {
   const flow = "10000000-0000-4000-8000-000000000001";
   const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_answered('${flow}','${hash()}',true,now())`, `app.line_friend_joined('${flow}')`];
-  const inner = `app.line_friend_write('${channel}','${hash()}',true,now())`;
+  const inner = `app.line_friend_write('${channel}','${hash()}',true,now(),NULL)`;
   for (const role of ["anon", "authenticated", "service_role"] as const) for (const call of [...calls, inner]) {
     await db.query("BEGIN");
     try {

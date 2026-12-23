@@ -268,7 +268,30 @@ function phonePostOptions(flow) {
  return /^line-[a-f0-9]{24}$/.test(flow) ? { referrer: "", referrerPolicy: "origin", redirect: "error" } : {};
 }
 
+/** PLT-55. Inside LINE only the page can ask whether this person has added the official account. One question beside the
+ * sign-in: nothing waits for it and nothing fails with it. Only LINE's own yes or no is sent, with the ID token that
+ * proves who it is. An error, no permission or no answer within three seconds sends nothing. */
+function askFriendship(config, sdk) {
+ let answer = Promise.resolve(null);
+ try {
+  if (config.askFriend === true && sdk && sdk.isLoggedIn()) answer = Promise.race([
+   Promise.resolve(sdk.getFriendship()).then(result => result?.friendFlag),
+   new Promise(resolve => setTimeout(resolve, 3000)),
+  ]).catch(() => null);
+ } catch { /* No answer. */ }
+ return flow => {
+  void answer.then(friend => {
+   if (typeof friend !== "boolean" || !flow) return;
+   return fetch("/api/line/friendship", { method: "POST", credentials: "same-origin", cache: "no-store", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, csrf: config.csrf, idToken: sdk.getIDToken() || "", friend: String(friend) }) });
+  }).catch(() => {});
+ };
+}
+
 async function runLinePortal(config, sdk) {
+ const reportFriendship = askFriendship(config, sdk);
+ // LINE has already confirmed the person and the page waits for them to agree. Otherwise the sign-in below reports.
+ if (config.verified) reportFriendship(config.flow);
  if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
  if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
   const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
@@ -403,6 +426,7 @@ async function runLinePortal(config, sdk) {
       }
       if (config.lineJoin && config.purpose === "invite" && !config.verified) {
         await post("/api/line/session", { flow: config.flow, idToken: liff.getIDToken() });
+        reportFriendship(config.flow);
         // Re-render only after this proof-bound flow has verified LINE. No account hints in the URL.
         location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow));
         return;
@@ -427,6 +451,7 @@ async function runLinePortal(config, sdk) {
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
               ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
             });
+            reportFriendship(handle);
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
             await confirmSession();
@@ -447,6 +472,7 @@ async function runLinePortal(config, sdk) {
       let flow = config.flow;
       if (!flow) flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}) })).flow;
       const result = await post("/api/line/session", { flow, idToken: liff.getIDToken() });
+      reportFriendship(flow);
       if (result.next) await confirmSession();
       next(result.next || "/login");
     } catch (error) { showError(error); }
@@ -498,6 +524,7 @@ async function runLinePortal(config, sdk) {
       };
       const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf })).flow;
       const result = await post("/api/line/session", { flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      reportFriendship(flow);
       if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
         if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
         location.assign(result.next);
@@ -555,6 +582,7 @@ async function runLinePortal(config, sdk) {
       });
       if (!flow) return;
       const result = await post("/api/line/session", { flow: flow.flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      if (result) reportFriendship(flow.flow);
       // Server and client allowlists apply; never copy tokens to navigation or storage.
       if (config.unified && result?.next && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
       navigate(result);

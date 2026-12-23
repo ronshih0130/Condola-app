@@ -25,8 +25,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 
 -- The newest of LINE's answers and events counts. p_checked_at is taken before the question, so an event that came in
--- between, or comes later, wins. Same rows and same order of locks as app.b033_webhook_record. Not callable from outside.
-CREATE FUNCTION app.line_friend_write(p_channel uuid,p_identity_hash text,p_friend boolean,p_checked_at timestamptz) RETURNS boolean
+-- between, or comes later, wins. Same rows and same order of locks as app.b033_webhook_record. With p_org only that
+-- company's links take the answer. Not callable from outside.
+CREATE FUNCTION app.line_friend_write(p_channel uuid,p_identity_hash text,p_friend boolean,p_checked_at timestamptz,p_org uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE v_identity uuid;
 BEGIN
@@ -38,23 +39,25 @@ BEGIN
  IF v_identity IS NULL THEN RETURN false; END IF;
  UPDATE public.line_account_links SET is_friend=p_friend,friend_event_at=p_checked_at,friend_event_id=NULL
   WHERE login_identity_id=v_identity AND line_channel_id=p_channel AND status='linked' AND unlinked_at IS NULL
-   AND (friend_event_at IS NULL OR friend_event_at<p_checked_at);
+   AND (p_org IS NULL OR org_id=p_org) AND (friend_event_at IS NULL OR friend_event_at<p_checked_at);
  RETURN true;
 END $$;
 
--- LINE's answer to the server. The sign-in's own row takes it while the person hasn't joined yet; that row comes first,
+-- LINE's answer to the server, or (p_by_page) to the page inside LINE, which counts only in this sign-in's company.
+-- The sign-in's own row takes it while the person hasn't joined yet; that row comes first,
 -- as in a join, so the two never wait for each other. A person who is already linked gets it at once.
-CREATE FUNCTION app.line_friend_answered(p_flow uuid,p_identity_hash text,p_friend boolean,p_checked_at timestamptz) RETURNS boolean
+CREATE FUNCTION app.line_friend_answered(p_flow uuid,p_identity_hash text,p_friend boolean,p_checked_at timestamptz,p_by_page boolean DEFAULT false) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
-DECLARE v_channel uuid;
+DECLARE v_channel uuid; v_org uuid;
 BEGIN
  IF p_flow IS NULL OR p_identity_hash IS NULL OR p_friend IS NULL OR p_checked_at IS NULL
   OR p_checked_at<clock_timestamp()-interval '5 minutes' OR p_checked_at>clock_timestamp()+interval '1 minute' THEN RETURN false; END IF;
- SELECT line_channel_id INTO v_channel FROM app.b033_line_flows
+ SELECT line_channel_id,org_id INTO v_channel,v_org FROM app.b033_line_flows
   WHERE id=p_flow AND verified_hash=p_identity_hash AND kind<>'esign_identity' FOR UPDATE;
  IF NOT FOUND THEN RETURN false; END IF;
- UPDATE app.b033_line_flows SET friend_answer=p_friend,friend_answered_at=p_checked_at WHERE id=p_flow AND consumed_at IS NULL;
- RETURN app.line_friend_write(v_channel,p_identity_hash,p_friend,p_checked_at);
+ UPDATE app.b033_line_flows SET friend_answer=p_friend,friend_answered_at=p_checked_at WHERE id=p_flow AND consumed_at IS NULL
+  AND (friend_answered_at IS NULL OR friend_answered_at<p_checked_at);
+ RETURN app.line_friend_write(v_channel,p_identity_hash,p_friend,p_checked_at,CASE WHEN p_by_page THEN v_org END);
 END $$;
 
 -- At the join: what LINE answered in this same sign-in.
@@ -64,11 +67,11 @@ DECLARE f app.b033_line_flows%ROWTYPE;
 BEGIN
  SELECT * INTO f FROM app.b033_line_flows WHERE id=p_flow AND friend_answer IS NOT NULL AND verified_hash IS NOT NULL;
  IF NOT FOUND THEN RETURN false; END IF;
- RETURN app.line_friend_write(f.line_channel_id,f.verified_hash,f.friend_answer,f.friend_answered_at);
+ RETURN app.line_friend_write(f.line_channel_id,f.verified_hash,f.friend_answer,f.friend_answered_at,f.org_id);
 END $$;
 
-REVOKE ALL ON FUNCTION app.line_friend_check_on(uuid),app.line_friend_write(uuid,text,boolean,timestamptz),
- app.line_friend_answered(uuid,text,boolean,timestamptz),app.line_friend_joined(uuid) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.line_friend_check_on(uuid),app.line_friend_answered(uuid,text,boolean,timestamptz),
+REVOKE ALL ON FUNCTION app.line_friend_check_on(uuid),app.line_friend_write(uuid,text,boolean,timestamptz,uuid),
+ app.line_friend_answered(uuid,text,boolean,timestamptz,boolean),app.line_friend_joined(uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.line_friend_check_on(uuid),app.line_friend_answered(uuid,text,boolean,timestamptz,boolean),
  app.line_friend_joined(uuid) TO service_role;
 COMMIT;

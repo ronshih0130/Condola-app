@@ -24,7 +24,7 @@ import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
 import { LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
- inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
+ inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, reportFriendship, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
 export { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE };
 export const privateHeaders = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
@@ -365,6 +365,13 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    const result = await exchangeLineSession(b.flow ?? "", proof, b.idToken ?? "", resolve, meta(request), auth(request, b));
    if ("jobClaim" in result) { const res = response({ next: result.next }); lineCookie(res, LINE_JOB_COOKIE, result.jobClaim); return res; }
    return "token" in result && result.token ? response({ next: result.next }, 200, result.token, result) : response(result);
+  }),
+  /** PLT-55. Always the same answer: the page has nothing to do with it, and joining or signing in never depends on it. */
+  friendship: (request: Request) => lineResponse(async () => {
+   envGate(); const b = await body(request), proof = browserProof(request); csrfCheck(request, proof, b.csrf);
+   if (!["true", "false"].includes(b.friend) || Object.keys(b).some(k => !["flow", "idToken", "friend", "csrf"].includes(k))) rejectLine(400, "invalid_request");
+   await reportFriendship(b.flow ?? "", proof, b.idToken ?? "", b.friend === "true", resolve);
+   return response({ status: "ok" });
   }),
   bind: (request: Request) => link(request, "bind"),
   accept: async (request: Request) => {

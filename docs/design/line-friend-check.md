@@ -26,7 +26,20 @@ Name, picture and status message are never read. The token check takes only the 
 
 ## Inside LINE
 
-A page opened inside LINE brings only an ID token. That token proves who the person is, but LINE takes no question about friendship with it. The page could also send LINE's access token. The server could check that it belongs to our channel, but not whose it is without calling LINE's profile or user info address. So inside LINE there is no clear answer. What is known stays, and events count as before. A LIFF app without `profile` works as before.
+A page opened inside LINE brings only an ID token. It proves who the person is, but the server can't ask LINE about friendship with it. So there the page asks LINE itself, with the LIFF SDK's `getFriendship()`, and sends only yes or no to `/api/line/friendship`.
+
+- **Beside the sign-in.** The page asks once LINE has signed the person in, and waits 3 seconds at most. Joining and signing in don't wait for it. An error, a missing permission or a slow answer sends nothing.
+- **What the server takes.** A real `true` or `false`, with the ID token of the person whose sign-in this browser holds, while the company's switch is on. It counts in the company of that sign-in only.
+- **Events win.** The answer is dated one minute before the ID token was checked. A block that LINE reports later, or reported just before, stays.
+- **It can be wrong.** The page's answer isn't proof. A person can at worst say something wrong about themselves. See below for what happens then.
+- `getProfile()` is never called. A LIFF app without `profile` works as before.
+
+## Somebody said yes and isn't a friend
+
+LINE answers such a push with 200, as for a friend, and nobody receives it. So our side records it as sent, which means "LINE accepted it" and not "it arrived". No staff page says it arrived. The notification list reads 「服務商已受理（不代表已送達）」, and the tenant's page reads 「已發送提醒（LINE）」 for a rent reminder.
+
+- **Rent reminders:** the mail is planned for everybody with an address, whether LINE is used or not. So the person still gets it.
+- **Everything else:** a mail goes out only when LINE can't be used. LINE took the message, so no mail goes out.
 
 ## Old and new pages
 
