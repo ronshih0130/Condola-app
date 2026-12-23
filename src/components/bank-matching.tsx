@@ -4,10 +4,14 @@ import { bankMatchingStrings } from "@/i18n/bank-matching";
 import { actionDecideBankMatch, actionImportBankFile } from "@/server/bank-matching-actions";
 import type { bankBoard } from "@/server/bank-matching";
 import { BANK_MATCH_REASON_CODES } from "@/server/bank-matching-rules";
+import { RecordedAlert } from "@/components/recorded-row";
+import { reportHref } from "@/lib/report-href";
 import { moneyLabel } from "@/server/format";
 
 type Board = NonNullable<Awaited<ReturnType<typeof bankBoard>>>;
-export function BankMatching({data,locale,empty}:{data:Board;locale:Locale;empty?:ReactNode}) {
+export function BankMatching({data,locale,empty,recorded}:{data:Board;locale:Locale;empty?:ReactNode;
+  /** MGT-226-AC7: the match that wasn't approved, because that payment may already be recorded. */
+  recorded?:{payment:string;line?:string;panel:boolean}}) {
   const s = bankMatchingStrings(locale);
   const amountLabel = (amount: string, currency: string) => {
     const number = Number(amount);
@@ -30,6 +34,7 @@ export function BankMatching({data,locale,empty}:{data:Board;locale:Locale;empty
         return <article key={line.id} className="card pad" data-testid="bank-line">
           <strong>{line.account} · {line.date} · {amountLabel(line.amount,line.currency)}</strong><p>{line.last5 || "—"} {line.description}</p>
           {line.overlap ? <p className="hint">{s.overlap}</p> : null}
+          {recorded?.line === line.id && data.payments.some(p => p.id === recorded.payment) ? <RecordedAlert locale={locale} href={reportHref(recorded.panel, recorded.payment)} /> : null}
           {suggestions.map(suggestion => <form action={actionDecideBankMatch} key={suggestion.id}>
             <input type="hidden" name="bankId" value={line.id} /><input type="hidden" name="requestId" value={crypto.randomUUID()} /><input type="hidden" name="suggestionId" value={suggestion.id} />
             <p>{s.suggestions}{locale === "zh-TW" ? "：" : ": "}{data.payments.find(p => p.id === suggestion.payment)?.name || "—"} · {suggestion.score}</p>

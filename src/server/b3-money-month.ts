@@ -247,6 +247,13 @@ SELECT DISTINCT ON (t.lease_id) t.lease_id::text AS lease_id, to_char(l.updated_
 export const REJECTED_LOG_LEASES_SQL = `WITH ${rejectedTargetsCte()}
 SELECT DISTINCT t.lease_id::text AS lease_id FROM rejected_targets t WHERE t.month = $2::date`;
 
+/** MGT-226-AC5: the same 看紀錄 also keeps the reports closed as a payment that was already recorded, on the row of each month that
+ * this payment paid. Read by the server role. $1 org, $2 first day of the month. */
+export const SAME_LOG_LEASES_SQL = `SELECT DISTINCT s.lease_id::text AS lease_id FROM app.payment_report_same s
+  JOIN payment_allocations a ON a.org_id = s.org_id AND a.payment_id = s.payment_id
+  JOIN invoices i ON i.org_id = a.org_id AND i.id = a.invoice_id
+ WHERE s.org_id = $1 AND date_trunc('month', i.period_start) = $2::date`;
+
 // MGT-136-AC1: count all RLS-visible recurring invoices for the row, not only receivable invoices.
 const BILL_INVOICE_ID_SQL = `(SELECT CASE WHEN count(*) = 1 THEN min(i.id::text) ELSE NULL END
          FROM public.invoices i WHERE i.org_id = $1 AND i.lease_id = b.lease_id

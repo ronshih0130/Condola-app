@@ -3,12 +3,15 @@ import { isOwnerPaymentPersona, ownerPaymentsEnabled, pendingReportsOn, reportPr
 import { confirmPayment, rejectOwnerPayment, dbCodeOf } from "./domain";
 import { tx } from "./db";
 import { FlowError } from "./errors";
+import { recordedQuestionOn } from "./one-transfer";
+import type { PaymentAllocation } from "./payment-allocation";
+import { ownerElevated } from "./payment-result-events";
 import { requireOrgScope } from "./org-guard";
 import { isUuid } from "./repair-rules";
 import { reasonLength, REJECT_REASON_MAX } from "./b169-paths";
 import type { Session } from "./types";
 
-export type OwnerPaymentResult = { ok: true } | { ok: false; reason: "required" | "too_long" | "changed" | "duplicate" | "failed" };
+export type OwnerPaymentResult = { ok: true } | { ok: false; reason: "required" | "too_long" | "changed" | "duplicate" | "recorded" | "failed" };
 export const OWNER_PAYMENT_CHANGED = "此筆已有變動，請重新整理後查看。";
 export const OWNER_PAYMENT_DUPLICATE = "此筆已確認，無法重複操作。";
 
@@ -35,13 +38,27 @@ export async function ownerPendingPayments(input: Session, paymentId: string | n
   if (paymentId !== null && !isUuid(paymentId)) return {state:"forbidden"} as const;
   try {
     return await tx(s.userId,async c => {
-      const rows = (await pendingReportsOn(c,s,paymentId)).map(snapshot => {
+      const snapshots = await pendingReportsOn(c,s,paymentId);
+      // MGT-226-AC8: an owner doesn't see payments that staff recorded by hand. So only the question leaves the server role:
+      // which payments it is about, as a value that names none, and who recorded them. No amount, date or month.
+      const questions = !snapshots.length ? new Map<string,{shown:string;company:string}>() : await ownerElevated(c,s,async elevated => {
+        const found = new Map<string,{shown:string;company:string}>();
+        for (const {report,invoices} of snapshots) {
+          const question = await recordedQuestionOn(elevated,s.orgId,{id:report.id,amount_minor:report.amountMinor},invoices);
+          if (question) found.set(report.id,{shown:question.shown,company:question.company});
+        }
+        return found;
+      });
+      const rows = snapshots.map(snapshot => {
         const { id,property,amountMinor,currency,paidOn,last5 } = snapshot.report;
         // Insufficient outstanding balance may still be rejected, but must
         // never present an allocation preview that can be confirmed.
-        let preview: ReturnType<typeof reportPreview> | null = null;
+        let preview: { version: string; plan: (Pick<PaymentAllocation,"invoiceId"|"periodStart"> & Partial<PaymentAllocation>)[] } | null = null;
         try { preview=reportPreview(snapshot); } catch { /* changed / unallocatable */ }
-        return {id,property,amountMinor,currency,paidOn,last5,preview, rejectionVersion: rejectionVersion(snapshot)};
+        const recorded = questions.get(id);
+        // What is left of each bill would tell the recorded amount: 12,000 reported and 11,985 recorded leaves 15 and 11,985.
+        if (recorded && preview) preview = {version:preview.version,plan:preview.plan.map(({invoiceId,periodStart}) => ({invoiceId,periodStart}))};
+        return {id,property,amountMinor,currency,paidOn,last5,preview,...(recorded ? {recorded} : {}), rejectionVersion: rejectionVersion(snapshot)};
       });
       return {state:"ready",rows} as const;
     }, requireOrgScope(s),{isolation:"repeatable read",readOnly:true});
@@ -54,7 +71,10 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
   const parsed = validateOwnerPayment(body,action);
   if (!parsed.ok) return parsed;
   try {
-    if ("version" in parsed) await (deps.confirm ?? confirmPayment)(s,parsed.paymentId,{ownerPreviewVersion:parsed.version});
+    if ("version" in parsed) {
+      const shown = fields(body).recordedShown;
+      await (deps.confirm ?? confirmPayment)(s,parsed.paymentId,{ownerPreviewVersion:parsed.version,...(typeof shown === "string" ? {recordedShown:shown} : {})});
+    }
     else {
       const witness = fields(body).rejectionVersion;
       if (witness !== undefined) {
@@ -66,6 +86,7 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
   } catch (e) {
     if (dbCodeOf(e) === "42501") return {ok:false,reason:"changed"};
     if (e instanceof FlowError) {
+      if (e.key === "errors.paymentMaybeRecorded") return {ok:false,reason:"recorded"}; // MGT-226-AC8
       if (e.key === "errors.paymentState" && action === "confirm") return {ok:false,reason:"duplicate"};
       if (["errors.paymentChangedByTenant","errors.notFound","errors.forbidden","errors.amountTooHigh","errors.noInvoice"].includes(e.key)) return {ok:false,reason:"changed"};
     }

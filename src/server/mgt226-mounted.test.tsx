@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { launchMountedBrowser } from "./mounted-browser";
+
+// MGT-226 mounted: the two forms for recording money, the staff panel and the owner's panel, in a local headless browser.
+// Only the server actions, the router and fetch are stubbed.
+const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const HREF = "/m/payments?tab=yours&confirm=" + id(7);
+const source = `
+  import React from "react";
+  import { createRoot } from "react-dom/client";
+  import { RecordMoneyForm } from "./src/components/v3/m/record-money/form";
+  import { PayDialog } from "./src/components/dialogs";
+  import { PayConfirmChoice } from "./src/components/v3/m/money/reject-panel";
+  import { PaymentDrawer } from "./src/components/v3/owner/payment";
+  const root = createRoot(document.getElementById("root"));
+  window.calls = []; window.answers = []; window.log = []; window.refreshes = 0;
+  window.server = (name, input) => { window.calls.push({ name, input: input instanceof FormData ? Object.fromEntries(input) : input }); return Promise.resolve(window.answers.shift()); };
+  window.fetch = async (url, options) => { if (url !== "/save") return { ok: true, json: async () => ({ late: null }) };
+    const result = await window.server("save", JSON.parse(options.body)); return { status: result.ok ? 200 : 400, json: async () => result }; };
+  const report = (n, tenant, amount) => ({ id: "00000000-0000-4000-8000-" + String(n).padStart(12, "0"), tenant, amount, date: "2026/12/20", href: "/m/payments?tab=yours&confirm=00000000-0000-4000-8000-" + String(n).padStart(12, "0") });
+  const lease = (leaseId, tenant, reports) => ({ leaseId, tenant, spaceLabel: "101", propertyName: "民生", currency: "TWD", balanceMinor: 1200000, paidMinor: 0, ...(reports.length ? { reports } : {}) });
+  const A = report(7, "王小明", "NT$12,000"), B = report(8, "陳大文", "NT$3,000");
+  window.form = (a, b = []) => root.render(<RecordMoneyForm key="f" choices={[lease("a", "王小明", a), lease("b", "林美", b)]} today="2026-12-23" initialLeaseId="a" cancelHref="/m" endpoint="/save" />);
+  window.dialog = reports => root.render(<PayDialog leaseId="a" dueMinor={1200000} currency="TWD" label="登錄繳款" returnTo="staff" reports={reports} />);
+  window.A = A; window.B = B;
+  const texts = shown => ({ shown, ask: "ASK", report: "R", recorded: [{ id: "1", text: "P1" }], note: "NOTE" });
+  window.panel = shown => root.render(<PayConfirmChoice key={shown} locale="zh-TW" title="確認已繳款．王小明" paymentId="${id(7)}" returnTo="/m" closeHref="/close" doneHref="/rejected" raceLine=""
+    confirmLabel="確認已繳款" cancelLabel="取消" confirmAction={data => { window.server("confirm", data); }} details={<p>D</p>} confirmPlan="plan"
+    recorded={{ texts: texts(shown), doneHref: "/same" }} submitSame={input => window.server("same", input)} submit={input => window.server("reject", input)} />);
+  window.owner = shown => root.render(<PaymentDrawer locale="zh-TW" onClose={() => window.log.push("close")} onDone={(id, how) => window.log.push([id, how])}
+    row={{ id: "${id(7)}", property: "民生", amountMinor: "1200000", currency: "TWD", paidOn: "2026-12-20", last5: "12345", rejectionVersion: "r", preview: { version: "v", plan: [] }, ...(shown ? { recorded: { shown, company: "租多啦" } } : {}) }} />);
+`;
+type W = { calls: { name: string; input: Record<string, unknown> }[]; answers: unknown[]; log: unknown[]; refreshes: number; A: unknown; B: unknown;
+  form: (a: unknown[], b?: unknown[]) => void; dialog: (r: unknown[]) => void; panel: (shown: string) => void; owner: (shown: string | null) => void };
+
+async function mounted(t: { after: (fn: () => unknown) => void }) {
+  const { build } = await import("esbuild");
+  const action = (names: string[]) => names.map(name => `export const ${name} = (...a) => window.server("${name}", a.at(-1));`).join("\n");
+  const stubs: Record<string, string> = {
+    nav: "export const useRouter = () => ({ replace: href => window.log.push(href), refresh: () => { window.refreshes += 1; }, push() {} });",
+    link: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, scroll, children, ...rest }) { return React.createElement('a', { href, ...rest }, children); }",
+    actions: action(["actionApproveMatch", "actionImportCsv", "actionRecordByHand", "actionRecordPayment", "actionStatement"]),
+    b169: action(["rejectReportAction", "samePaymentAction"]), owner: action(["ownerConfirmPaymentAction", "ownerRejectPaymentAction", "ownerSamePaymentAction"]),
+  };
+  const bundle = await build({
+    stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "stubs", setup(b) {
+      for (const [filter, path] of [[/^next\/navigation$/, "nav"], [/^next\/link$/, "link"], [/server\/actions$/, "actions"], [/b169-actions$/, "b169"], [/b062-owner-payment-actions$/, "owner"]] as const) b.onResolve({ filter }, () => ({ path, namespace: "stub" }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: stubs[args.path], loader: "js", resolveDir: process.cwd() }));
+    } }],
+  });
+  assert.doesNotMatch(bundle.outputFiles[0].text, /payment_report_same|pg_advisory/, "no server code in the browser");
+  const browser = await launchMountedBrowser(); t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  await page.route("**/*", route => route.request().url() === "http://127.0.0.1/" ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.fulfill({ contentType: "text/css", body: "" }));
+  await page.goto("http://127.0.0.1/");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  return page;
+}
+const ONE = "王小明已回報 NT$12,000（2026/12/20 匯款），尚未確認。如果是同一筆款項，請直接確認此筆回報，不必再記錄一次。";
+const STILL = "租客回報的款項仍待確認，請另外處理。";
+
+test("MGT-226-AC1, AC2: 「記錄收到的錢」 asks before the fields, and once more in place of 「儲存」 when a report arrives", { timeout: 120000 }, async t => {
+  const page = await mounted(t), w = <T,>(fn: (x: W) => T) => page.evaluate(`(${fn.toString()})(window)`) as Promise<T>;
+  const waiting = page.getByTestId("waiting-reports"), amount = page.getByLabel("金額（必填）"), save = page.getByRole("button", { name: "儲存" }), other = page.getByTestId("other-payment");
+  await w(x => x.form([x.A]));
+  await waiting.waitFor();
+  assert.equal(await waiting.locator("p").textContent(), ONE);
+  assert.equal(await page.getByTestId("view-report").getAttribute("href"), HREF);
+  assert.deepEqual([await amount.count(), await save.count()], [0, 0], "no field yet");
+  await other.click();
+  assert.deepEqual([await waiting.count(), await page.getByTestId("still-waiting").textContent()], [0, STILL]);
+  // Another tenant without a report: the fields at once. Back: asked again.
+  await page.getByLabel("租客").selectOption("b");
+  assert.deepEqual([await waiting.count(), await page.getByTestId("still-waiting").count(), await amount.count()], [0, 0, 1]);
+  await page.getByLabel("租客").selectOption("a"); assert.equal(await amount.count(), 0);
+  await other.click();
+  // A second report arrives: nothing is saved, the input stays, and only the new one is asked about.
+  await amount.fill("500"); await w(x => { x.answers.push({ ok: false, error: "errors.paymentReportWaiting" }); }); await save.click();
+  await page.getByRole("alert").waitFor();
+  assert.equal(await page.getByRole("alert").textContent(), "此筆款項可能已經記錄過，請先查看回報。");
+  assert.equal(await w(x => x.refreshes), 1);
+  await w(x => x.form([x.A, x.B])); await waiting.waitFor();
+  assert.match(await waiting.textContent() ?? "", /^陳大文已回報 NT\$3,000/);
+  assert.deepEqual([await save.count(), await page.getByRole("alert").count(), await amount.inputValue()], [0, 0, "500"]);
+  await other.click(); await w(x => { x.answers.push({ ok: true, result: {} }); }); await save.click();
+  await page.getByText("已記下此筆款項。").waitFor();
+  const calls = await w(x => x.calls.map(c => c.input));
+  assert.deepEqual(calls.map(c => c.reportsShown), [[id(7)], [id(7), id(8)]]);
+  assert.notEqual(calls[0].requestId, calls[1].requestId);
+  // The next payment is asked about again; two reports have a row each.
+  await page.getByRole("button", { name: "再記一筆" }).click();
+  assert.equal(await waiting.locator("p").textContent(), "這份租約有 2 筆回報尚未確認。如果是同一筆款項，請直接確認該筆回報，不必再記錄一次。");
+  assert.deepEqual(await waiting.locator("li").allInnerTexts(), ["王小明\nNT$12,000，2026/12/20 匯款查看回報", "陳大文\nNT$3,000，2026/12/20 匯款查看回報"]);
+  assert.equal(await other.count(), 1);
+});
+
+test("MGT-226-AC1, AC2: 「登錄繳款」 on the lease page asks the same, and keeps what was typed", { timeout: 120000 }, async t => {
+  const page = await mounted(t), w = <T,>(fn: (x: W) => T) => page.evaluate(`(${fn.toString()})(window)`) as Promise<T>;
+  const waiting = page.getByTestId("waiting-reports"), last5 = page.getByTestId("pay-last5"), save = page.getByTestId("submit-payment"), other = page.getByTestId("other-payment");
+  await w(x => x.dialog([])); await page.getByTestId("record-payment").click();
+  assert.deepEqual([await waiting.count(), await save.count()], [0, 1], "no report, no question");
+  await page.getByTestId("pay-dialog-close").click();
+  await w(x => x.dialog([x.A])); await page.getByTestId("record-payment").click(); await waiting.waitFor();
+  assert.deepEqual([await last5.count(), await save.count()], [0, 0]);
+  await other.click(); assert.equal(await page.getByTestId("still-waiting").textContent(), STILL);
+  await page.getByTestId("pay-amount").fill("500"); await last5.fill("12345");
+  await w(x => { x.answers.push([x.A, x.B]); }); await save.click(); await waiting.waitFor();
+  assert.match(await waiting.textContent() ?? "", /^陳大文已回報/);
+  assert.deepEqual([await page.getByTestId("pay-amount").inputValue(), await last5.inputValue(), await save.count()], ["500", "12345", 0]);
+  await other.click(); await save.click();
+  await page.waitForFunction(() => (window as unknown as W).calls.length === 2);
+  const calls = await w(x => x.calls);
+  assert.deepEqual(calls.map(c => [c.name, c.input.reportsShown, c.input.amount, c.input.last5]), [["actionRecordByHand", id(7), "500", "12345"], ["actionRecordByHand", id(7) + "," + id(8), "500", "12345"]]);
+  // Opened again: asked again.
+  await page.getByTestId("pay-dialog-close").click(); await page.getByTestId("record-payment").click();
+  assert.equal(await waiting.count(), 1); assert.equal(await save.count(), 0);
+});
+
+test("MGT-226-AC4, AC5: the panel asks first; 「是另一筆」 leads to the confirmation, 「是同一筆」 to what follows", { timeout: 120000 }, async t => {
+  const page = await mounted(t), w = <T,>(fn: (x: W) => T) => page.evaluate(`(${fn.toString()})(window)`) as Promise<T>;
+  const heading = () => page.textContent("#ops-drawer-title"), confirm = page.getByRole("button", { name: "確認已繳款" });
+  await w(x => x.panel("one"));
+  assert.equal(await heading(), "確認已繳款．王小明");
+  assert.deepEqual([await confirm.count(), await page.locator(".btn.pri").count()], [0, 0], "nothing can be confirmed yet");
+  assert.deepEqual(await page.locator("dt").allInnerTexts(), ["租客的回報", "已記錄的款項"]);
+  assert.deepEqual([await page.getByTestId("recorded-same").textContent(), await page.getByTestId("recorded-other").textContent()], ["是同一筆", "是另一筆"]);
+  // 「不通過」 and back.
+  await page.getByTestId("reject-report").click(); assert.equal(await heading(), "不通過此筆回報");
+  await page.getByRole("button", { name: "取消" }).click(); assert.equal(await page.getByTestId("recorded-question").textContent(), "ASK");
+  // 「是同一筆」, 「返回」, and a payment that changed meanwhile.
+  await page.getByTestId("recorded-same").click(); assert.equal(await heading(), "此筆款項已經記錄過");
+  assert.equal(await page.getByTestId("recorded-note").textContent(), "NOTE");
+  await page.getByTestId("same-back").click(); await page.getByTestId("recorded-same").click();
+  await w(x => { x.answers.push({ ok: false, reason: "changed" }); }); await page.getByTestId("confirm-same").click();
+  await page.getByText("狀態已變更，請重新整理。").waitFor(); assert.equal(await page.getByTestId("confirm-same").isDisabled(), true);
+  // 「是另一筆」: today's panel, and the confirmation says which payments were seen. Another payment by then: asked again.
+  await page.getByTestId("same-back").click(); await page.getByTestId("recorded-other").click();
+  assert.equal(await page.locator(".btn.pri").textContent(), "確認已繳款"); await confirm.click();
+  await page.waitForFunction(() => (window as unknown as W).calls.length === 2);
+  assert.deepEqual(await w(x => x.calls.map(c => [c.name, c.input.recordedShown, c.input.confirmPlan ?? null])), [["same", "one", null], ["confirm", "one", "plan"]]);
+  await w(x => x.panel("two")); await page.getByTestId("recorded-question").waitFor(); assert.equal(await confirm.count(), 0);
+  await page.getByTestId("recorded-same").click(); await w(x => { x.answers.push({ ok: true }); }); await page.getByTestId("confirm-same").click();
+  await page.waitForFunction(() => (window as unknown as W).log.includes("/same"));
+  assert.equal(await page.locator("#ops-drawer-title").count(), 0, "the panel closes");
+});
+
+test("MGT-226-AC8: the owner's panel asks with the report only, and never says what staff recorded", { timeout: 120000 }, async t => {
+  const page = await mounted(t), w = <T,>(fn: (x: W) => T) => page.evaluate(`(${fn.toString()})(window)`) as Promise<T>;
+  const confirm = page.getByRole("button", { name: "確認已收到" });
+  await w(x => x.owner("one"));
+  assert.equal(await page.getByTestId("recorded-question").textContent(), "此筆款項可能已經記錄過。請對照銀行明細，確認是同一筆，還是另一筆。");
+  assert.deepEqual(await page.locator("dt").allInnerTexts(), ["租客的回報"]); assert.deepEqual(await page.locator("dd").allInnerTexts(), ["NT$12,000，2026-12-20 匯款"]);
+  assert.equal(await confirm.count(), 0);
+  await page.getByRole("button", { name: "是同一筆" }).click();
+  assert.equal(await page.getByTestId("recorded-note").textContent(), "此筆回報不會再計入帳單。租客會看到：「租多啦已記錄此筆付款，不需要重新回報。」");
+  await page.getByRole("button", { name: "返回" }).click(); await page.getByRole("button", { name: "是另一筆" }).click();
+  await w(x => { x.answers.push({ ok: false, reason: "recorded" }); }); await confirm.click();
+  await page.waitForFunction(() => (window as unknown as W).refreshes === 1);
+  await w(x => x.owner("two")); await page.getByTestId("recorded-question").waitFor(); assert.equal(await confirm.count(), 0, "another payment by then: asked again");
+  await page.getByRole("button", { name: "是同一筆" }).click(); await w(x => { x.answers.push({ ok: true }); }); await page.getByRole("button", { name: "確認是同一筆" }).click();
+  await page.waitForFunction(() => (window as unknown as W).log.length === 1);
+  assert.deepEqual(await w(x => [x.log, x.calls.map(c => [c.name, c.input.recordedShown])]), [[[id(7), "same"]], [["ownerConfirmPaymentAction", "one"], ["ownerSamePaymentAction", "two"]]]);
+});

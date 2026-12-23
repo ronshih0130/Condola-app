@@ -589,13 +589,14 @@ test("MGT-176 AC5 immediate: actual confirmation/rejection, no period binding, p
    assert.deepEqual(recordedBefore.list,[]);
    assert.deepEqual(recordedBefore.panel,{state:"not_found"},"Round 45 only opens tenant reports, not manager-entry rows");
    // Receipt-bearing company row exercises the actual Round 45 display.
-   const staffConfirmed=await report(p,l,1000);
+   // Each its own amount: equal ones on one lease would be asked about (MGT-226).
+   const staffConfirmed=await report(p,l,1100);
    assert.equal((await confirmPayment(admin,staffConfirmed)).status,"confirmed");
    const staffBefore=await attribution(staffConfirmed,l);
    assert.equal(staffBefore.panel.state,"ready");
    if(staffBefore.panel.state==="ready")assert.equal(staffBefore.panel.proxyOwnerContactId,undefined);
    // M176 capture is independent of B-010 result receipts and contexts.
-   const noReceipt=await report(p,l,1000);
+   const noReceipt=await report(p,l,1200);
    await q("UPDATE organizations SET feature_flags=feature_flags||'{\"payment_results_v2\":false}'::jsonb WHERE id=$1",[org]);
    try{assert.equal((await confirmPayment(admin,noReceipt)).status,"confirmed");}
    finally{await q("UPDATE organizations SET feature_flags=feature_flags||'{\"payment_results_v2\":true}'::jsonb WHERE id=$1",[org]);}

@@ -5,6 +5,8 @@ import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import { makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3BankCopy } from "../../../../i18n/lanes/brand-v3";
+import { mgt226Copy } from "../../../../i18n/lanes/brand-v3-mgt226";
+import { reportHref } from "../../../../lib/report-href";
 import { errorText } from "../../../../i18n/errors";
 import { bankMatchingStrings } from "../../../../i18n/bank-matching";
 import type { BankCandidate, BankMonth, BankMonthFilter, BankMonthRow } from "../../../../server/b3-bank-month";
@@ -37,7 +39,7 @@ export async function submitBankRequest(body: FormData | Record<string, string>,
     ...(multipart ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   const result = await response.json() as { ok?: boolean; error?: string };
-  if (!response.ok || result.ok !== true) throw new Error((result.error === "errors.firstBillCustodianMissing" || result.error === "errors.firstBillDepositReversalRefused") ? result.error : response.status === 403 ? "errors.forbidden" : "errors.generic");
+  if (!response.ok || result.ok !== true) throw new Error((result.error === "errors.firstBillCustodianMissing" || result.error === "errors.firstBillDepositReversalRefused" || result.error === "errors.paymentMaybeRecorded") ? result.error : response.status === 403 ? "errors.forbidden" : "errors.generic");
 }
 export function BankLoading({ locale }: { locale: Locale }) {
   const s = brandV3BankCopy(locale);
@@ -50,13 +52,16 @@ function CandidateLabel({ candidate, locale }: { candidate: BankCandidate; local
   return <>{candidate.name || "—"} · {candidate.paidOn} · {bankAmount(candidate.amountMinor, candidate.currency, locale)}
     {candidate.invoices.map(i => <span key={i.id} className="v3-bank-sub">{i.number}{i.month ? ` · ${i.month}` : ""} · {bankAmount(i.amountMinor, candidate.currency, locale)}</span>)}</>;
 }
-export function BankDecision({ row, locale, mode, onClose, onSuccess }: {
+export function BankDecision({ row, locale, mode, onClose, onSuccess, panel = false }: {
+  /** MGT-226-AC7: 「查看回報」 opens the confirm panel, else the older list. */
+  panel?: boolean;
   row: BankMonthRow; locale: Locale; mode: "match" | "reject"; onClose: () => void; onSuccess: () => void;
 }) {
   const s = brandV3BankCopy(locale), legacy = bankMatchingStrings(locale), t = makeT(locale), router = useRouter();
   const suggestions = row.candidates.filter(c => c.suggestionId !== null);
   const [choice, setChoice] = useState(suggestions.length === 1 ? candidateKey(suggestions[0]) : "");
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const [recorded, setRecorded] = useState<string | null>(null);
   const sending = useRef(false);
   // One request id per operation (B009 idempotency, as the legacy form sends): a retry of the same decision after a
   // lost response reuses it and gets the stored receipt; changing the decision, candidate or reason starts a new one.
@@ -72,7 +77,7 @@ export function BankDecision({ row, locale, mode, onClose, onSuccess }: {
       await submitBankRequest({ bankId: row.id, decision: mode, reason, requestId: operation.current.id,
         ...(selected.suggestionId ? { suggestionId: selected.suggestionId } : { paymentId: selected.paymentId }) });
       onSuccess();
-    } catch (e) { setError(errorText(t, e instanceof Error ? e.message : "errors.generic")); }
+    } catch (e) { setRecorded(e instanceof Error && e.message === "errors.paymentMaybeRecorded" ? selected.paymentId : null); setError(errorText(t, e instanceof Error ? e.message : "errors.generic")); }
     finally { sending.current = false; setBusy(false); }
   }
   return <section className="v3-bank-panel" aria-label={mode === "reject" ? s.reject : s.confirm} data-testid="bank-decision">
@@ -93,7 +98,8 @@ export function BankDecision({ row, locale, mode, onClose, onSuccess }: {
         </select></label>
         <button className="btn" disabled={!selected || (mode === "reject" && !selected.suggestionId)}>{mode === "reject" ? s.reject : s.confirm}</button>
       </fieldset>
-      {error && <div role="alert"><p>{error}</p><button type="button" className="btn" onClick={() => router.refresh()} disabled={busy}>{s.retry}</button></div>}
+      {error && <div role="alert"><p>{error}</p>{recorded ? <a className="btn" data-testid="view-report" href={reportHref(panel, recorded)}>{mgt226Copy(locale).view}</a>
+        : <button type="button" className="btn" onClick={() => router.refresh()} disabled={busy}>{s.retry}</button>}</div>}
     </form>
   </section>;
 }
@@ -122,7 +128,8 @@ function BankUpload({ accounts, locale, onSuccess }: { accounts: Extract<BankMon
     </form>
   </details>;
 }
-export function BankMonthView({ data, locale, month, filter, cursor }: {
+export function BankMonthView({ data, locale, month, filter, cursor, reportPanel }: {
+  reportPanel?: boolean;
   data: BankMonth; locale: Locale; month?: string; filter?: string; cursor?: string;
 }) {
   const s = brandV3BankCopy(locale), t = makeT(locale), router = useRouter();
@@ -165,7 +172,7 @@ export function BankMonthView({ data, locale, month, filter, cursor }: {
               {single && <button type="button" className="v3-bank-text" onClick={() => setPanel({ id: row.id, mode: "reject" })}>{s.reject}</button>}
             </>}</div>
           </div>
-          {selected?.id === row.id && panel && <div id={`bank-panel-${row.id}`}><BankDecision key={`${row.id}-${panel.mode}`} row={row} locale={locale} mode={panel.mode} onClose={() => setPanel(null)} onSuccess={success} /></div>}
+          {selected?.id === row.id && panel && <div id={`bank-panel-${row.id}`}><BankDecision panel={reportPanel} key={`${row.id}-${panel.mode}`} row={row} locale={locale} mode={panel.mode} onClose={() => setPanel(null)} onSuccess={success} /></div>}
         </li>;
       })}</ul>
     </>}
