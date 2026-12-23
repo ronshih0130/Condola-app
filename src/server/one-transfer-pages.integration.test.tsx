@@ -19,6 +19,7 @@ import { withClient } from "./db";
 import { recordPayment, reversePayment } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, USERS } from "./ids";
+import { recordingQuestion } from "./recording-question";
 import { recordSamePayment } from "./same-payment";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -157,6 +158,25 @@ for (const [version, v3, v4] of [["before 3.0", false, false], ["3.0", true, fal
     // The person who does pay on that lease sees nothing about somebody else's report.
     assert.ok(!(await reads(lives.main, lives.lease)).html.includes("已記錄此筆付款"));
   });
+
+  for (const [recorded, sentence] of [[12000, "已記錄此筆付款，不需要重新回報。"], [11985, "已記錄此筆付款，金額為 NT$11,985，不需要重新回報。"]] as const)
+    test(`MGT-226-AC6 two transfers of NT$${recorded}: the sentence stays while both count; without the first the bill is open and can be reported (${version})`, async () => {
+      await flags(v3, v4);
+      const f = await story("main", recorded); await f.same();
+      const open = async () => (await sql("SELECT sum(balance_minor)::int AS open FROM invoices WHERE lease_id=$1", [f.lease])).rows[0].open, amount = recorded * 100;
+      const entry = { leaseId: f.lease, amountMajor: recorded, paidOn: day(-17) }, question = await recordingQuestion(manager, entry, "zh-TW"); assert.ok(question);
+      const second = (await recordPayment(manager, { ...entry, last5: "54321", reference: "", requestId: randomUUID(), reportsShown: [], recordedShown: question.shown })).paymentId;
+      const both = await reads(f.main, f.lease);
+      assert.ok(both.pay.includes(company + sentence), both.pay); assert.ok(!both.pay.includes("確認已撤銷")); assert.equal(await open(), 2400000 - 2 * amount);
+
+      await reversePayment(admin, f.hand, "Synthetic");
+      assert.equal((await sql("SELECT status FROM payments WHERE id=$1", [second])).rows[0].status, "confirmed");
+      const later = await reads(f.main, f.lease);
+      assert.ok(later.pay.includes("確認已撤銷"), later.pay); assert.doesNotMatch(later.html + later.answers, /已記錄此筆付款|"recorded"/);
+      assert.equal(await open(), 2400000 - amount); assert.ok(later.pay.includes("回報已繳") || !v3, later.pay);
+      const again = (await recordPayment(sessionOf(f.main), { leaseId: f.lease, amountMajor: 12000, paidOn: day(-17), last5: "54321", reference: "" })).paymentId;
+      assert.equal((await sql("SELECT status FROM payments WHERE id=$1", [again])).rows[0].status, "submitted");
+    });
 }
 
 test("MGT-226-AC8: the owner's page gets the question without a word about the recorded payment", async () => {

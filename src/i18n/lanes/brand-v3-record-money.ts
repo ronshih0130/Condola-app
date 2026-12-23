@@ -24,6 +24,7 @@ export const recordMoneyCopy = {
     "errors.paidFuture": "收到日期不能晚於今天。請確認日期。",
     "errors.forbidden": "你沒有權限記錄收到的錢。",
     "errors.paymentReportWaiting": "此筆款項可能已經記錄過，請先查看回報。", // MGT-226 string 9, until the question itself is there
+    "errors.paymentMaybeRecorded": "此筆款項可能已經記錄過，請先查看回報。",
   },
   title: "記錄收到的錢",
   empty: "目前沒有待收的租約。",

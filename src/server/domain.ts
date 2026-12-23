@@ -2194,7 +2194,8 @@ export async function allocateAndLedger(
 export async function recordPayment(
   session: Session,
   input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod; screenshotIntentId?: string;
-    /** MGT-226-AC2: the ids of the waiting reports the form showed. */ reportsShown?: unknown },
+    /** MGT-226-AC2: the ids of the waiting reports the form showed. */ reportsShown?: unknown;
+    /** MGT-226-AC10: which confirmed reports the person said are another payment (recordedValue). */ recordedShown?: unknown },
 ) {
   session = await guardEffectiveSession(session, "pay.record");
   const amount = toMinor(input.amountMajor);
@@ -2301,6 +2302,10 @@ export async function recordPayment(
     const center=await beginPaymentCenter(client,session,{leaseId:input.leaseId,paymentId:newPaymentId,action:"record"});
     const invoices = await lockAllocationInvoices(client,session.orgId,input.leaseId);
     if (enabled && !await lockPaymentResultContext(client,session,input.leaseId)) throw new FlowError("errors.generic");
+    // Rent that the owner collects: refused before the question below, by the rule of the list of leases. The check after the insert decides.
+    if (!(await one<{ ok: boolean }>(client, "SELECT app.b074_can_record_money($1,$2) AS ok", [session.orgId, input.leaseId])).ok) throw new FlowError("errors.proxyOwnerConfirmRequired");
+    // MGT-226-AC10: a report of the same money may already be confirmed.
+    await assertOtherPayment(client, session.orgId, { leaseId: input.leaseId, currency: lease.currency, amount_minor: String(amount), paidOn: input.paidOn }, invoices, input.recordedShown);
     const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor), 0);
     if (amount > balance) throw new FlowError("errors.amountTooHigh");
     const party = await one<{ contact_id: string }>(
@@ -2472,6 +2477,8 @@ export async function confirmPayment(session: Session, paymentId: string, option
         if (preview.version !== ownerPreview) throw new Error("changed");
         ownerPlan = preview.plan;
       } catch {
+        // MGT-226-AC8: money recorded meanwhile is the reason to ask about, also when the open bills can't take the report any more.
+        await assertOtherPayment(c,session.orgId,payment,invoices,options.recordedShown);
         throw new FlowError("errors.paymentChangedByTenant");
       }
       await c.query("SELECT app.b062_prepare_confirm($1,$2,$3,$4,$5)",[session.orgId,session.liveOrgId,session.environment,session.sessionId,payment.id]);
@@ -2480,11 +2487,10 @@ export async function confirmPayment(session: Session, paymentId: string, option
       if (options.confirmPlan !== undefined && confirmPlanValue(await confirmPlanOn(c,session.orgId,payment,invoices)) !== options.confirmPlan) {
         throw new FlowError("errors.paymentPlanChanged");
       }
-      const balance=invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0);
-      if (Number(payment.amount_minor)>balance) throw new FlowError("errors.amountTooHigh");
     }
-    // MGT-226-AC3, AC7, AC8: the panel, the direct buttons, the API, for the owner and the owner's own page.
+    // MGT-226-AC3a, AC7, AC8: the panel, the direct buttons, the API, for the owner and the owner's own page.
     await assertOtherPayment(c,session.orgId,payment,invoices,options.recordedShown);
+    if (Number(payment.amount_minor)>invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0)) throw new FlowError("errors.amountTooHigh");
     await c.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now(),report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE id=$1`,[payment.id,session.userId]);
     await allocateAndLedger(c,payment,session.userId,invoices, session.role ?? session.kind, ownerPlan);
     if (decision?.ok) {
@@ -2822,7 +2828,6 @@ export async function approveMatch(session: Session, suggestionId: string, optio
     let invoices: LockedInvoice[] = [];
     if (lockedPayment.status === "submitted") {
       invoices = await lockAllocationInvoices(client,session.orgId,lockedPayment.lease_id);
-      if (Number(lockedPayment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor),0)) throw new FlowError("errors.amountTooHigh");
     }
     if (enabled && !await lockPaymentResultContext(client,session,initialPayment.lease_id)) throw new FlowError("errors.generic");
     if (enabled) {
@@ -2859,6 +2864,7 @@ export async function approveMatch(session: Session, suggestionId: string, optio
     );
     if (payment.status === "submitted") {
       await assertOtherPayment(client, session.orgId, payment, invoices, options.recordedShown); // MGT-226-AC7
+      if (Number(payment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor), 0)) throw new FlowError("errors.amountTooHigh");
       await client.query(
         `UPDATE payments SET status = 'confirmed', confirmed_by = $2, confirmed_at = now(), bank_transaction_id = $3,
                 report_month = ${paymentReportMonthSql("org_id", "property_id", "currency", "paid_on")} WHERE id = $1`,
@@ -3286,7 +3292,8 @@ export async function reversePayment(session: Session, paymentId: string, reason
   assertPerm(session, "pay.reverse");
   const note=reason.trim();
   if (!note) throw new FlowError("errors.required");
-  await tx(session.userId,async (client) => withEffectiveAuthority(client, session, "pay.reverse", async () => {
+  // The row may be held for a moment by somebody who says that a report is this same payment. Everything is written in this transaction.
+  await retryPaymentRowBusy(() => tx(session.userId,async (client) => withEffectiveAuthority(client, session, "pay.reverse", async () => {
     await assertCustomAuthorityOn(client, session, "pay.reverse");
     const initial=await maybe<{id:string;lease_id:string;status:string;ledger_transaction_id:string|null}>(client,
       `SELECT id::text,lease_id::text,status::text,ledger_transaction_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
@@ -3309,7 +3316,7 @@ export async function reversePayment(session: Session, paymentId: string, reason
     const source=enabled ? await emitPaymentResult(client,payment.id,"payment_reversed") : null;
     await finalizePaymentCenter(client,center,source);
     await producePaymentResultEvent(client,session,payment.id);
-  }),{orgId:session.orgId,environment:session.environment});
+  }),{orgId:session.orgId,environment:session.environment}));
 }
 
 /** `confirmed`: the owner reports named beside the ticked boxes (MGT-182). They are kept with the close. */
