@@ -25,7 +25,7 @@ let asked: { url: string; authorization: string | null }[], answer: () => Respon
 const hash = () => providerUserHash(provider, sub, pepper);
 const says = (friendFlag: unknown) => () => Response.json({ friendFlag });
 /** `profile` puts these into the ID token. None of them may ever arrive in the database or a log. */
-const personal = { name: "王小美", picture: "https://profile.example.invalid/p.jpg" };
+const personal = { name: "LINE display name for this test only", picture: "https://profile.example.invalid/p.jpg" };
 
 function idToken(nonce?: string) {
   const now = Math.floor(Date.now() / 1000);
