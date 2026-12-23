@@ -5,13 +5,15 @@ import type { RepairFields } from "./extract";
 export const AI_TEXT_MAX = 500;
 const HIDDEN = "〇";
 const NUMBER = "[0-9一二三四五六七八九十百兩]+", HAN = "\\p{Script=Han}";
-// PLT-42-AC2: what a tenant may type but the model never gets. Fixed rules, so a name without a title is not caught.
+// PLT-42-AC2: what a tenant may type but the model never gets. Fixed rules, so a name with neither a title nor an introduction is not caught.
 const HIDE: [RegExp, string][] = [
   [/https?:\/\/\S+|www\.\S+/gi, HIDDEN],
   [/[^\s@，。]+@[^\s@，。]+\.[A-Za-z]{2,}/g, HIDDEN],
   [/@\S+/g, HIDDEN],
   [/(?:line|賴)\s*(?:id)?\s*[:：是]\s*[\w.-]+/gi, HIDDEN],
   [/\p{Script=Han}(?=先生|小姐|太太|女士)/gu, HIDDEN],
+  [/(?<=我叫|名叫|姓名[:是]?|名字(?:是|叫)?)\s*\p{Script=Han}{2,4}/gu, HIDDEN],
+  [/(?<=我是)\p{Script=Han}{2,4}(?=[\p{P}\s]|$)/gu, HIDDEN],
   // An address: city and district, or a road with its numbers.
   [new RegExp(`(?:${HAN}{1,3}[市縣])?(?:${HAN}{1,3}[區鄉鎮市])?${HAN}{1,4}(?:路|街|大道)(?:${NUMBER}段)?(?:${NUMBER}[巷弄號樓](?:之${NUMBER})?)+`, "gu"), HIDDEN],
   [new RegExp(`${HAN}{2}[市縣]${HAN}{1,3}[區鄉鎮市]`, "gu"), HIDDEN],

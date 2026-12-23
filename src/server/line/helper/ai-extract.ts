@@ -56,7 +56,7 @@ export type AiDeps = {
   onAnswer?: (answer: unknown) => void;
 };
 
-/** The AI version of `extractRepair`. Every failure is "unavailable", which ends in the approved buttons. Never throws. */
+/** Reads one message with the model. Every failure is "unavailable", which ends in the approved buttons. Never throws. */
 export function createAiExtract(deps: AiDeps = {}): ExtractRepair {
   const spend = deps.spend ?? aiSpend, log = deps.log ?? (code => { console.warn("helper_ai", code); });
 
