@@ -1,4 +1,5 @@
 // Accepting the terms on a database, through the real action, for staff with a custom role.
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
@@ -10,6 +11,8 @@ import EnterPage from "@/app/auth/enter/page";
 import { governCustomRole, guardEffectiveSession } from "./b017-custom-role-governance";
 import { consentCoversCurrent } from "./consent";
 import { actionAcceptReconsent } from "./consent-actions";
+import { shownTerms } from "./shown-terms";
+import { SHOWN_TERMS_FIELD } from "../lib/shown-terms";
 import { requireCurrentConsent } from "./consent-gate";
 import { actionDepositPolicy } from "./deposit-rules-actions";
 import { ORG_ID, USERS } from "./ids";
@@ -78,10 +81,11 @@ async function goesTo(run: Promise<unknown>): Promise<string> {
   throw new Error("No redirect");
 }
 /** Presses 「同意」 on the terms page. */
-function accept(next: string, ticked = true) {
+async function accept(next: string, ticked = true) {
   const form = new FormData();
   form.set("next", next);
   if (ticked) form.set("consent", "on");
+  form.set(SHOWN_TERMS_FIELD, await shownTerms());
   return goesTo(actionAcceptReconsent(form));
 }
 
@@ -106,6 +110,7 @@ test("the box must be ticked, and only the signed-in person's acceptance is writ
   const form = new FormData();
   for (const name of ["userId", "user_id"]) form.set(name, USERS.accountant);
   form.set("consent", "on");
+  form.set(SHOWN_TERMS_FIELD, await shownTerms());
   form.set("next", "/m/properties");
   assert.equal(await goesTo(actionAcceptReconsent(form)), "/m/properties");
   assert.deepEqual([await written(USERS.manager), await written(USERS.accountant)], [1, 0]);

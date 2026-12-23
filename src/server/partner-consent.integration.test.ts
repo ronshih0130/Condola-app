@@ -9,7 +9,7 @@ import { query, svc, withClient } from "./db";
 import {
   insertPartnerDocumentsOn, partnerConsentHistory, readPartnerStateOn, recordPartnerConsentOn,
 } from "./partner-consent";
-import { archivedAgreements, partnerTestRuntime } from "./partner-consent-test-fixture";
+import { archivedAgreements, partnerTestRuntime, shownBy } from "./partner-consent-test-fixture";
 import { createFirm } from "./signup";
 import type { Session } from "./types";
 import { FlowError } from "./errors";
@@ -243,7 +243,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
     function input(person: { id: string; email: string }, name: string) {
       return {
         userId: person.id, email: person.email, name, kind: "firm", contactName: "Signer",
-        phone: "", partnerCode: "", partnerLocale: "en", partnerRuntime: runtime,
+        phone: "", partnerCode: "", partnerLocale: "en", partnerRuntime: runtime, partnerShown: shownBy(runtime),
         consentRepo: { read: async () => buildStoredConsent("signup"), write: async () => {} },
       };
     }
@@ -318,7 +318,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
           [created.orgId, person.id, status]);
         if (status !== "active") {
           await assert.rejects(svc(person.id, (client) =>
-            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
+            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", shownBy(runtime), runtime)));
           assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 1);
         }
       }
@@ -326,7 +326,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
       // connection requires serial transactions; this is not a concurrency check.
       for (let attempt = 0; attempt < 2; attempt++) {
         await svc(person.id, (client) =>
-          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, "Signer", runtime));
+          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, "Signer", shownBy(runtime), runtime));
       }
       assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 1);
 
@@ -369,7 +369,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           await svc(person.id, (db) =>
-            recordPartnerConsentOn(db, current, true, true, { ip: null, ua: null }, "Signer", changed));
+            recordPartnerConsentOn(db, current, true, true, { ip: null, ua: null }, "Signer", shownBy(changed), changed));
         }
         const renewed = await readPartnerStateOn(client, current, changed);
         assert.equal(renewed.required, false);
@@ -384,7 +384,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
 
       await query("UPDATE org_members SET is_billing_owner = false, role = 'manager' WHERE org_id = $1 AND user_id = $2", [created.orgId, person.id]);
       await assert.rejects(svc(person.id, (client) =>
-        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
+        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", shownBy(runtime), runtime)));
       const nonAdmin = await withClient((client) => readPartnerStateOn(client, current, raised));
       assert.equal(nonAdmin.admin, false);
       assert.equal(nonAdmin.required, true);
@@ -466,7 +466,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
     }
   }
   const sign = () => recordPartnerConsentOn(
-    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, "Concurrency Signer", runtime,
+    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, "Concurrency Signer", shownBy(runtime), runtime,
   );
   const suspend = () => b.query(
     "UPDATE org_members SET status = 'suspended' WHERE org_id = $1 AND user_id = $2",

@@ -11,6 +11,7 @@ import { consentNextPath } from "@/server/consent-gate";
 import { roleHomeForSession } from "@/server/role-home-v3";
 import { readSignupIdentity } from "@/server/signup";
 import { readSession, requestPrefs } from "@/server/session";
+import { shownTerms } from "@/server/shown-terms";
 
 export const dynamic = "force-dynamic";
 
@@ -26,17 +27,18 @@ export default async function ReconsentPage({ searchParams }: { searchParams: Pr
   if (consentCoversCurrent(await readConsent(identity.user_id))) redirect(next);
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
+  const shown = await shownTerms();
   if (await pageBrandV4(session?.orgId)) {
     return (
       <GateV4>
-        <ConsentGateForm action={actionAcceptReconsent} variant="service" next={next} error={params.error} titleKey="i_reconsent_title" look="v4" />
+        <ConsentGateForm action={actionAcceptReconsent} shown={shown} variant="service" next={next} error={params.error} titleKey="i_reconsent_title" look="v4" />
       </GateV4>
     );
   }
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />
-      <ConsentGateForm action={actionAcceptReconsent} variant="service" next={next} error={params.error} titleKey="i_reconsent_title" />
+      <ConsentGateForm action={actionAcceptReconsent} shown={shown} variant="service" next={next} error={params.error} titleKey="i_reconsent_title" />
     </div>
   );
 }

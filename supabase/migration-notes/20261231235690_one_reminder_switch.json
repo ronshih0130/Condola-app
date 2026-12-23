@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "TEN-65-AC1 and AC3, MGT-216-AC5: one switch decides about payment reminders. Three functions change by exact replacement, each compared by checksum before and after: app.rent_reminder_mail_on also asks for the bell (notification_center_v2), app.b037_recipient_reason and app.rent_reminder_mail_left_out no longer read the older choice for a company whose reminders are on. app.rent_reminder_mail_on becomes executable by service_role. One new read, app.rent_reminder_mail_months, for service_role only. No table, stored data or flag changes. The app of today works with it, so it goes in before the app."
+}

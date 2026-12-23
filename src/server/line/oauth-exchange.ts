@@ -5,7 +5,8 @@ import type { LineCodeExchange } from "./login-link";
 
 /**
  * Live LINE Login v2.1 WEB OAuth token exchange (authorization code + PKCE).
- * POSTs the code and verifier to the token endpoint and returns only the id_token.
+ * POSTs the code and verifier to the token endpoint and returns only the id_token. The access token goes only to a
+ * caller that asks for it, and only for the length of this sign-in.
  * Edge/Workers safe: global fetch, no node http. The client_secret, authorization
  * code and returned token never enter a log line, error message or URL; every
  * failure collapses to an opaque 503 line_unavailable.
@@ -16,7 +17,7 @@ export function createLineCodeExchange(
   const doFetch = deps.fetch ?? fetch;
   const resolveSecret = deps.resolveSecret ?? resolveLocalLineSecret;
   const timeoutMs = deps.timeoutMs ?? 5000;
-  return async ({ code, verifier, redirectUri, channelId, secretRef }) => {
+  return async ({ code, verifier, redirectUri, channelId, secretRef, onAccessToken }) => {
     try {
       const resolved = await resolveSecret(secretRef);
       if (!resolved || typeof resolved.secret !== "string" || resolved.secret.length === 0) {
@@ -50,6 +51,8 @@ export function createLineCodeExchange(
       if (typeof idToken !== "string" || idToken.length === 0 || idToken.length > 8192) {
         return rejectLine(503, "line_unavailable");
       }
+      const accessToken = (payload as Record<string, unknown>).access_token;
+      if (typeof accessToken === "string" && accessToken) onAccessToken?.(accessToken);
       return idToken;
     } catch (error) {
       if (error instanceof LineError) throw error;

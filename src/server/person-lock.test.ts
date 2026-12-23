@@ -160,7 +160,7 @@ test("a database function that takes the person's row is called with the limit",
 });
 
 test("LINE is asked before the LINE account and the person are taken", () => {
-  const TAKES = /\b(lockLineAccountOn|lockPersonOn|credentialsOn|sessionFromFlowOn|lineSessionOn|vendorMatchReviewOn)\(/, ASKS = /\b(verifyFlowOn|exchange|resolve|fetch|sendMail)\(/;
+  const TAKES = /\b(lockLineAccountOn|lockPersonOn|credentialsOn|sessionFromFlowOn|lineSessionOn|vendorMatchReviewOn)\(/, ASKS = /\b(verifyFlowOn|restoreSubjectOn|exchange|resolve|fetch|sendMail)\(/;
   let asks = 0;
   for (const file of ["login-link.ts", "invite-email-code.ts", "entry.ts", "invite-handoff.ts", "vendor-match-routes.ts"]) {
     for (const part of readFileSync(`src/server/line/${file}`, "utf8").split(/^(?=export |async function |function |const )/m)) {
