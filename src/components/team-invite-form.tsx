@@ -4,11 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { errorText } from "@/i18n/errors";
 import { actionCreateTeamInviteLink } from "@/server/auth-actions";
-import { useT } from "./locale";
+import { brandV3TeamCopy } from "@/i18n/lanes/brand-v3-r5-team";
+import { useLocale, useT } from "./locale";
 import { TeamInviteLinkDisplay, type TeamInviteLink } from "./team-invite-link-button";
 
-export function TeamInviteForm() {
+/** `linkOnly` (Brand 3.0, MGT-133-AC9): no sender exists, so the form says it makes a link the administrator passes on.
+ * Without it the form is unchanged. */
+export function TeamInviteForm({ linkOnly = false }: { linkOnly?: boolean }) {
   const t = useT();
+  const locale = useLocale();
+  const words = linkOnly ? brandV3TeamCopy(locale) : null;
   const pathname = usePathname();
   const [link, setLink] = useState<TeamInviteLink | null>(null);
   const [error, setError] = useState("");
@@ -60,7 +65,7 @@ export function TeamInviteForm() {
         <h3>{t("s_f320582")}</h3>
         {error ? <div className="alert bad" role="alert">{error}</div> : null}
         <div className="fg">
-          <label className="f">{t("i_invite_email")}</label>
+          <label className="f">{words?.linkEmail ?? t("i_invite_email")}</label>
           <input className="inp" name="email" type="email" required data-testid="invite-email" placeholder={t("i_ph_email")} />
         </div>
         <div className="fg">
@@ -77,9 +82,11 @@ export function TeamInviteForm() {
           </select>
           <div className="hint">{t("i_role_hint")}</div>
         </div>
-        <button className="btn pri" type="submit" disabled={busy} aria-busy={busy || undefined}>{t("s_1af94ab")}</button>
+        {words ? <p>{words.linkNote}</p> : null}
+        <button className="btn pri" type="submit" disabled={busy} aria-busy={busy || undefined}>{words?.linkCreate ?? t("s_1af94ab")}</button>
         <p className="small muted">{t("i_team_invite_rotates")}</p>
       </form>
+      {link && words ? <p role="status" data-testid="team-invite-ready">{words.linkReady}</p> : null}
       {link ? <TeamInviteLinkDisplay link={link} /> : null}
     </div>
   );

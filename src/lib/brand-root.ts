@@ -14,3 +14,16 @@ export function brandRoot({ v2, v3 }: { v2: boolean; v3: boolean }) {
   }
   return { attributes, stylesheets };
 }
+
+export const BRAND_V4_STYLES = ["/brand/v4/tokens.css", "/brand/v4/bridge.css", "/brand/v4/components.css", "/brand/v4/shell.css"] as const;
+
+/**
+ * Brand 4.0 step 0: attaches last, over whichever v2 base the document has. The 4.0 rules need all three attributes, so
+ * a sign-in page (v2 base, no organization) also gets the v3 attribute, never the v3 sheets. Without v2 it does nothing.
+ */
+export function attachBrandV4(root: ReturnType<typeof brandRoot>) {
+  if (root.attributes["data-brand"] !== "v2") return root;
+  Object.assign(root.attributes, { "data-brand-v3": "1", "data-brand-v4": "1" });
+  root.stylesheets.push(...BRAND_V4_STYLES);
+  return root;
+}
