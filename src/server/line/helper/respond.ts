@@ -24,7 +24,8 @@ export type HelperAnswer = { messages: readonly LineReplyMessage[]; accepted?: (
 export type HelperResponder = {
   /** A danger message: it is answered before the other events of the same delivery. Reads no data. */
   urgent(event: WebhookEvent, channel: HelperChannel): boolean;
-  answer(event: WebhookEvent, channel: HelperChannel, fresh: boolean): Promise<HelperAnswer>;
+  /** `readBy` = until when words may still be read, shared by all events of one delivery. */
+  answer(event: WebhookEvent, channel: HelperChannel, fresh: boolean, readBy?: number): Promise<HelperAnswer>;
 };
 export type HelperDeps = {
   env?: LineEnv; now?: () => Date; store?: HelperStore; urgentWaitMs?: number;
@@ -72,10 +73,10 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     log(edited ? "edit_not_saved" : "unsend_not_saved");
   }
 
-  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, onAccepted: Where["onAccepted"]): Promise<LineReplyMessage[]> {
+  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"]): Promise<LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
-    const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, onAccepted };
+    const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     if (event.kind === "leave") { await store.left(channel.channelId, group); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
     if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
@@ -115,11 +116,11 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
       const event = read(raw, channel);
       return (event?.kind === "message" || event?.kind === "edit") && findDanger(event.raw) !== null;
     },
-    async answer(raw, channel, fresh) {
+    async answer(raw, channel, fresh, readBy) {
       const event = read(raw, channel);
       if (!event) return { messages: [] };
       let accepted: (() => Promise<void>) | undefined;
-      const messages = (await answer(event, channel, fresh, run => { accepted = run; })).slice(0, HELPER_REPLY_MAX);
+      const messages = (await answer(event, channel, fresh, readBy, run => { accepted = run; })).slice(0, HELPER_REPLY_MAX);
       return { messages, ...(accepted ? { accepted } : {}) };
     },
   };

@@ -67,6 +67,10 @@ test("US$1 is the end, also for calls at the same moment and after a new phrase"
   assert.equal(await aiSpend.reserve("group", 1), null); assert.equal(await aiSpend.reserve("check", 1), null, "the made-up list has no money of its own");
   for (const [purpose, nano] of [["other", 1], ["group", 0], ["group", -1]] as const) await assert.rejects(aiSpend.reserve(purpose as "group", nano), /helper_ai_reserve/);
 });
+test("the made-up list may use at most US$0.30 of it", async () => {
+  await db.query("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('check',$1)", [300_000_000 - 1]);
+  assert.ok(await aiSpend.reserve("check", 1)); assert.equal(await aiSpend.reserve("check", 1), null); assert.ok(await aiSpend.reserve("group", 1_000_000));
+});
 test("no running group test, no money: the group needs its link, the made-up list at least a waiting phrase", async () => {
   const both = async () => [Boolean(await aiSpend.reserve("group", 1)), Boolean(await aiSpend.reserve("check", 1))];
   assert.deepEqual(await both(), [true, true]);

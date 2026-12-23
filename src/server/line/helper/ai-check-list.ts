@@ -42,6 +42,12 @@ const LIST: Omit<CheckCase, "id">[] = [
   { question: "time", text: "我不在也可以進來", want: {} },
   { question: "time", text: "師傅幾點會到？", want: {} },
   { question: "time", text: "星期三下午兩點以後", want: { slots: [day] } },
+  { question: "time", text: "都有空", want: { slots: [day, evening, weekend] } },
+  { question: "time", text: "除了週末都可以", want: { slots: [day, evening] } },
+  { question: "time", text: "沒人在也都可以", want: {} },
+  { question: "none", text: "冷氣每天晚上都有怪聲，從上週六開始", want: { item: /冷氣/, symptom: /怪聲/, started: /上週六/ } },
+  { question: "none", text: "我是林大文，浴室的排水孔塞住了，除了禮拜天都在家", want: { item: /排水孔/, symptom: /塞住/, slots: [day, evening] } },
+  { question: "none", text: "大門密碼鎖打不開，12號開始的", want: { item: /密碼鎖|大門/, symptom: /打不開/, started: /12號/ } },
 ];
 export const AI_CHECK_LIST: readonly CheckCase[] = LIST.map((one, index) => ({ id: index + 1, ...one }));
 

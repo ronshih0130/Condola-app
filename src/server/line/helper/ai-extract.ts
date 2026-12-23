@@ -1,6 +1,6 @@
 import type { LineEnv } from "../config";
 import { aiSpend, NANO_PER_INPUT_TOKEN, NANO_PER_OUTPUT_TOKEN, type AiPurpose, type AiResult, type AiSpend, type AiUsage } from "./ai-spend";
-import { saidFields, textForAi } from "./ai-text";
+import { forAi, saidFields } from "./ai-text";
 import { checkedFields, type ExtractRepair, type RepairContext } from "./extract";
 
 /** PLT-42 note of 2026-12-22: this model only, no other vendor and no other model when it fails. */
@@ -72,7 +72,8 @@ export function createAiExtract(deps: AiDeps = {}): ExtractRepair {
       // Loaded only when a call is really made, so nothing else in the app carries it.
       const { default: Anthropic, APIConnectionTimeoutError, APIConnectionError, APIError } = await import("@anthropic-ai/sdk");
       try {
-        // The key and the address are given here, so no other setting of the Worker can change them.
+        // The key and the address are given here, not by ANTHROPIC_API_KEY or ANTHROPIC_BASE_URL. The SDK would still add headers from
+        // ANTHROPIC_CUSTOM_HEADERS; the Worker has no such setting.
         const client = new Anthropic({ apiKey: key, authToken: null, webhookKey: null, baseURL: "https://api.anthropic.com", maxRetries: 0,
           timeout: deps.tryMs ?? TRY_MS, logLevel: "off", openTelemetry: false, fetch: deps.fetch ?? ((url, init) => globalThis.fetch(url, init)) });
         const message = await client.messages.create(request, { signal: context.signal });
@@ -106,13 +107,13 @@ export function createAiExtract(deps: AiDeps = {}): ExtractRepair {
       const key = (deps.env ?? process.env)[HELPER_AI_KEY]?.trim();
       if (!key) return { status: "unavailable" };
       if ([...raw].length > 2_000) return { status: "unavailable" };
-      const words = textForAi(raw);
+      const { words, entry } = forAi(raw);
       if (!words) return { status: "unclear" };
       for (let n = 0; n < TRIES && !context.signal.aborted; n++) {
         const done = await call(key, words, context);
         if (done === "stop") break;
         if (!done) continue;
-        const fields = checkedFields(saidFields(done.answer as Parameters<typeof saidFields>[0], words));
+        const fields = checkedFields(saidFields(done.answer as Parameters<typeof saidFields>[0], words, { asked: context.question === "time", entry }));
         return fields.item || fields.symptom || fields.started || fields.slots.length ? { status: "ok", fields } : { status: "unclear" };
       }
     } catch { log("failed"); }

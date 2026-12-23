@@ -13,6 +13,8 @@ export const EXTRACT_WAIT_MS = 12_000;
 export type ReportDeps = { store: HelperStore; extract: ExtractRepair; log: (code: string) => void; waitMs?: number };
 /** Everything is a hash except the ids of our own channel. person = null when LINE did not say who it was. */
 export type Where = { channelId: string; pepper: string; group: string; person: string | null;
+  /** The end of the reading time that all events of one delivery share (`performance.now()`). */
+  readBy?: number;
   /** Work for the moment LINE has accepted this event's reply. */
   onAccepted: (run: () => Promise<void>) => void };
 type Words = Extract<HelperEvent, { kind: "message" | "edit" }>;
@@ -34,15 +36,17 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     return first || called ? formMessages("offer", (await links(at)).form) : [];
   }
 
-  async function read(text: string, question: "none" | "symptom" | "time", known: RepairFields): Promise<RepairExtraction> {
+  async function read(at: Where, text: string, question: "none" | "symptom" | "time", known: RepairFields): Promise<RepairExtraction> {
     if (question === "time") {
       const slots = labelledSlots(text);
       if (slots) return { status: "ok", fields: { ...NO_FIELDS, slots } };
     }
+    const left = Math.min(waitMs, (at.readBy ?? Infinity) - performance.now());
+    if (left <= 0) { log("no_time_left"); return { status: "unavailable" }; }
     const stop = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const late = new Promise<RepairExtraction>(resolve => { timer = setTimeout(() => { resolve({ status: "unavailable" }); stop.abort(); }, waitMs); });
+      const late = new Promise<RepairExtraction>(resolve => { timer = setTimeout(() => { resolve({ status: "unavailable" }); stop.abort(); }, left); });
       const answer = await Promise.race([extract(text, { question, known, signal: stop.signal }), late]);
       if (answer?.status === "unclear") return { status: "unclear" };
       return answer?.status === "ok" ? { status: "ok", fields: checkedFields(answer.fields) } : { status: "unavailable" };
@@ -69,7 +73,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
   async function start(at: Where, event: Words, place: string, called: boolean): Promise<LineReplyMessage[]> {
     const draft = await store.begin(at.channelId, at.group, at.person!, messageHash(at.channelId, event.messageId, at.pepper), event.text, event.at, event.kind === "edit");
     if (!draft) return [];
-    const found = await read(draft.text, "none", NO_FIELDS);
+    const found = await read(at, draft.text, "none", NO_FIELDS);
     if (found.status === "ok" && found.fields.item) return next(at, place, draft, found.fields, false, called);
     // If the draft is gone already (unsent, withdrawn), silence; otherwise the form.
     return await store.drop(draft.id, draft.version, false) ? offer(at, called, repairMatter(event.text, event.at)) : [];
@@ -77,7 +81,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
 
   async function answer(at: Where, event: Words, turn: HelperTurn, draft: HelperDraft): Promise<LineReplyMessage[]> {
     const question = draft.state === "ask_symptom" ? "symptom" as const : "time" as const;
-    const found = await read(event.text, question, draft.fields);
+    const found = await read(at, event.text, question, draft.fields);
     if (found.status === "unavailable") return offer(at, event.mentioned, draft.id);
     const fields = found.status === "ok" ? {
       item: draft.fields.item, symptom: draft.fields.symptom ?? found.fields.symptom, started: draft.fields.started ?? found.fields.started,

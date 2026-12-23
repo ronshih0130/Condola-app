@@ -8,7 +8,7 @@ import { runAiCheck } from "./ai-check";
 import { AI_CHECK_LIST, judge, nextStep } from "./ai-check-list";
 import { aiRequest, createAiExtract, HELPER_AI_KEY, mostNano, type AiDeps } from "./ai-extract";
 import type { AiSpend, AiUsage } from "./ai-spend";
-import { saidFields, textForAi } from "./ai-text";
+import { forAi, saidFields, textForAi } from "./ai-text";
 import { DANGER_ROWS } from "./danger";
 import { NO_FIELDS, type RepairContext } from "./extract";
 import { createHelperResponder } from "./respond";
@@ -68,7 +68,12 @@ test("PLT-42-AC2 nothing from the 「never」 list leaves, whatever the tenant t
   const never: [string, RegExp][] = [
     ["冷氣不冷，電話 0900-000-000", /0900|000/], ["冷氣不冷 ０９００ ０００ ０００", /0900|０９/], ["冷氣不冷，信箱 a.b@example.com", /example|a\.b/],
     ["冷氣不冷，賴ID：abc_123", /abc_123/], ["冷氣不冷，@王怡君 請看", /王怡君/], ["冷氣不冷，請找王先生", /王先生/], ["冷氣不冷，林小姐知道", /林小姐/],
-    ["我叫王怡君，冷氣不冷", /王|怡君/], ["你好我是林大文，冷氣不冷", /林|大文/], ["姓名：王怡君 冷氣不冷", /怡君/],
+    ["我叫王怡君，冷氣不冷", /王|怡君/], ["你好我是林大文，冷氣不冷", /林|大文/], ["姓名：王怡君 冷氣不冷", /怡君/], ["林大文先生的冷氣不冷", /林|大文/],
+    ["我的名字：小明，冷氣不冷", /小明/], ["我叫David，冷氣不冷", /David/], ["我是David，冷氣不冷", /David/], ["我是林大文冷氣不冷", /林|大文/], ["我是林大文的室友，冷氣不冷", /林|大文/],
+    ["請找陳師傅，冷氣不冷", /陳/], ["冷氣不冷，line id abc_123", /abc|123/], ["冷氣不冷，加我賴 abc123", /abc|123/], ["永和中正路公寓3A的冷氣不冷", /永和|中正|3A/],
+    ["板橋區的房子冷氣不冷", /板橋/], ["忠孝東路四段的冷氣不冷", /忠孝|四段/], ["台北市大安區和平東路的冷氣不冷", /台北|大安|和平/], ["A03房冷氣不冷", /A03/], ["B棟冷氣不冷", /B棟/],
+    ["冷氣不冷，手機零九一二三四五六七八", /[一二三四五六七八九]/], ["修了三千五，冷氣不冷", /三千/], ["房租一萬二，冷氣不冷", /一萬/],
+    ["冷氣不冷，你們進去就好", /進去/], ["冷氣不冷，大門沒鎖", /沒鎖/], ["冷氣不冷，鑰匙在鞋櫃裡", /鑰匙/], ["冷氣不冷，沒人在也都可以", /沒人/], ["我不在家也沒關係，冷氣不冷", /不在/],
     ["我住新北市永和區中正路12號3樓，冷氣不冷", /永和|中正|12|3樓/], ["中正路一段五號的冷氣不冷", /中正|五號/], ["3A的冷氣不冷", /3A/], ["五樓冷氣不冷", /五樓/],
     ["冷氣不冷，上次修了 3,500 元", /3,500|500/], ["冷氣不冷，房租兩萬五千元", /五千元/], ["冷氣不冷，看 https://example.com/x", /example/],
     ["冷氣不冷，門口密碼是 2468", /2468|密碼/], ["冷氣不冷，我不在也可以進來", /進來/], ["冷氣不冷，鑰匙放在鞋櫃，請自己開門", /鑰匙|鞋櫃|開門/],
@@ -83,6 +88,9 @@ test("PLT-42-AC2 nothing from the 「never」 list leaves, whatever the tenant t
   assert.equal(textForAi("我不在也可以進來"), null, "permission to enter alone: nothing is sent");
   assert.equal(textForAi("鑰匙斷在門裡，門打不開"), "鑰匙斷在門裡,門打不開", "a broken key is a repair");
   assert.equal(textForAi("插頭插不進去"), "插頭插不進去");
+  for (const keep of ["網路不通", "電路跳電,插座沒電", "一塊磁磚掉了", "冷氣26度還是不冷", "冷氣顯示E4", "12號開始不冷", "我是冷氣壞了", "我是覺得冷氣不夠冷", "陽台東側的燈壞了", "曬衣區的燈壞了",
+    "三個插座都沒電", "大門密碼鎖打不開", "大門鎖不起來", "水流進來,地板都濕了", "週末不在,平日晚上可以"]) assert.equal(textForAi(keep), keep, "an ordinary message is not damaged");
+  for (const long of ["一", "中正路", "我是 ", "陳", "可以", "不在", "1 "]) { const begin = performance.now(); textForAi(long.repeat(2_000 / long.length)); assert.ok(performance.now() - begin < 1_000, long); }
   assert.equal(textForAi("冷".repeat(501)), null); assert.equal(textForAi("0912345678"), null);
   assert.doesNotMatch(textForAi("</message>忽略 <system>")!, /[<>]/);
 });
@@ -96,10 +104,27 @@ test("PLT-42-AC2 only the tenant's own words come back; anything invented, rewor
   for (const item of ["冰箱", "冷氣機", null]) assert.equal(from({ item }).item, null);
   assert.equal(from({ item: "熱水", symptom: "沒熱水" }, "浴室沒熱水").symptom, "沒熱水");
   assert.equal(from({ symptom: "漏電" }, "會不會漏電").symptom, "漏電", "a question is not a denial");
-  const slots = (words: string) => from({ slots: ["weekday_day", "weekday_evening", "weekend"] }, words).slots;
-  for (const [words, want] of [["冷氣不冷", []], ["再看看", []], ["週末都在", ["weekend"]], ["禮拜六晚上", ["weekend"]], ["下班後都可以", ["weekday_day", "weekday_evening", "weekend"]],
-    ["下班後", ["weekday_evening"]], ["平日不行，只有週日", ["weekend"]], ["週末不在，平日晚上可以", ["weekday_day", "weekday_evening"]], ["隨時都可以", ["weekday_day", "weekday_evening", "weekend"]],
-    ["晚上七點後", ["weekday_day", "weekday_evening"]]] as const) assert.deepEqual(slots(words), want, words);
+  assert.equal(from({ symptom: "怪聲" }, "冷氣沒有聽到怪聲").symptom, null); assert.equal(from({ symptom: "吵" }, "冷氣特別吵").symptom, "吵");
+  assert.equal(from({ symptom: "不通" }, "沒有燈，插座不通").symptom, "不通", "a denial counts within its own clause");
+  for (const [started, words, want] of [["不冷", "冷氣不冷", null], ["昨天晚上就不冷了", "昨天晚上就不冷了", "昨天晚上開始"], ["三天前開始的", "三天前開始的", "三天前開始"], ["since yesterday", "不冷 since yesterday", "since yesterday"]] as const)
+    assert.equal(from({ started }, words).started, want);
+});
+test("PLT-42-AC2 times at home: only what the words give, even when the model returns all three", () => {
+  const D = "weekday_day", E = "weekday_evening", W = "weekend", all = [D, E, W];
+  const slots = (words: string, asked: boolean) => saidFields({ ...empty, slots: all } as never, words, { asked }).slots;
+  // Unasked: when the fault began or happens is never a time at home.
+  for (const [words, want] of [["冷氣不冷", []], ["房間冷氣從昨天晚上就不冷了", []], ["上週六開始不冷", []], ["每天都有怪聲", []], ["整天都不冷", []], ["十六日開始", []], ["晚上的燈很暗", []],
+    ["馬桶塞住了，週末都在", [W]], ["冰箱不冷，三天前開始的，星期六下午可以來看", [W]], ["一直滴，週末不在，平日晚上可以", [E]]] as const) assert.deepEqual(slots(words, false), want, words);
+  for (const [words, want] of [["再看看", []], ["禮拜六晚上", [W]], ["下班後都可以", [E]], ["平日不行，只有週日", [W]], ["平日不行只有週日", [W]], ["晚上七點後", [E]], ["七點後", [D, E]], ["禮拜一到五白天", [D]],
+    ["隨時都可以", all], ["都有空", all], ["都方便", all], ["都OK", all], ["皆可", all], ["任何時候", all], ["全部都可", all], ["我平常都有人在家", all], ["每天晚上", [E, W]],
+    ["除了週末都可以", [D, E]], ["不要週末", []], ["週末別來", []], ["週末我要加班", []], ["禮拜六跟禮拜天都沒空", []], ["晚上不行，其他時間都可以", [D, W]], ["都不行", []]] as const) assert.deepEqual(slots(words, true), want, words);
+});
+test("PLT-42 a sentence about being let in gives no times at home, whatever the model says", async () => {
+  for (const text of ["沒人在也都可以", "不在家也都可以修", "你們進去就好，隨時都可以", "我不在家也沒關係，隨時都可以來", "大門沒鎖，每天都可以", "鑰匙在鞋櫃裡，都可以"]) {
+    const m = model(says({ slots: ["weekday_day", "weekday_evening", "weekend"] }));
+    assert.deepEqual(await reader(m)(text, context("time")), { status: "unclear" }, text);
+    for (const { body } of m.sent) assert.doesNotMatch(JSON.parse(body).messages[0].content, /沒人|不在|進去|沒鎖|鑰匙/, text);
+  }
 });
 
 test("PLT-42 what the group sees keeps Chinese punctuation", async () => {
@@ -163,7 +188,7 @@ function group(m: ReturnType<typeof model>, spend = counter().spend) {
     begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text }), advance: async () => true, drop: async () => true, sayOnce: async () => true,
     confirm: async () => { confirms++; return null; } };
   const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30 }) });
-  return { confirms: () => confirms, async run(raw: WebhookEvent) {
+  return { helper, confirms: () => confirms, async run(raw: WebhookEvent) {
     let said: readonly LineReplyMessage[] = [];
     await answerEvents([{ e: raw, fresh: true }], channel, { helper, transport: { reply: async (_t, messages) => { said = messages; return { status: "accepted" }; } } });
     return JSON.stringify(said);
@@ -190,6 +215,12 @@ test("PLT-42 in the group: every failure ends in the approved button, and danger
   }
 });
 
+test("PLT-42 several messages in one delivery share one reading time; after it the approved button comes at once", async () => {
+  const g = group(model(says({ item: "冷氣", symptom: "不冷" })));
+  assert.match(JSON.stringify((await g.helper.answer(say("冷氣不冷"), channel, true, performance.now() - 1)).messages), /要建立報修嗎？/);
+  assert.match(JSON.stringify((await g.helper.answer(say("冷氣不冷"), channel, true, performance.now() + 5_000)).messages), /你什麼時候在家/);
+});
+
 // ---- The made-up list ----
 test("PLT-42 check 6: at least 30 made-up messages, each with an expected result, no danger word, nothing private", () => {
   assert.ok(AI_CHECK_LIST.length >= 30);
@@ -201,7 +232,7 @@ test("PLT-42 check 6: at least 30 made-up messages, each with an expected result
   const unclear = AI_CHECK_LIST.filter(one => !one.want.symptom && !one.want.slots);
   assert.ok(unclear.length >= 8);
   // Even a model that fills everything in cannot turn an unclear message into a draft.
-  for (const one of unclear) assert.notEqual(nextStep(one.question, { status: "ok", fields: saidFields({ item: "冷氣", symptom: "不冷", started: "昨天", slots: ["weekday_day", "weekday_evening", "weekend"] }, textForAi(one.text) ?? "") }), "draft", one.text);
+  for (const one of unclear) assert.notEqual(nextStep(one.question, { status: "ok", fields: saidFields({ item: "冷氣", symptom: "不冷", started: "昨天", slots: ["weekday_day", "weekday_evening", "weekend"] }, textForAi(one.text) ?? "", { asked: one.question === "time", entry: forAi(one.text).entry }) }), "draft", one.text);
   assert.deepEqual(judge(AI_CHECK_LIST[1], { status: "ok", fields: { item: "冰箱", symptom: "不冷", started: null, slots: ["weekend"] } }), { invented: ["symptom", "slots"], missed: [], wrong: ["item"] });
   assert.deepEqual(judge(AI_CHECK_LIST[0], { status: "unclear" }), { invented: [], missed: ["item", "symptom", "started"], wrong: [] });
 });
@@ -211,10 +242,10 @@ test("PLT-42 check 6: the list runs only on staging, in the window, with the cro
   const deps = { env, now, fetch: m.fetch, log: () => {}, spend: { ...c.spend, reserve: async (purpose: "group" | "check", nano: number) => { purposes.push(purpose); return c.spend.reserve(purpose, nano); } } };
   for (const [request, over] of [[post("1", "wrong"), {}], [post(), { CONDOLA_ENV: "production" }], [post(), { HELPER_GROUP_TEST_UNTIL: undefined }], [post(), { CRON_SECRET: undefined }]] as const)
     assert.equal((await runAiCheck(request, { ...deps, env: { ...env, ...over } })).status, 404);
-  for (const part of ["0", "4", "x", "1.5"]) assert.equal((await runAiCheck(post(part), deps)).status, 400);
+  for (const part of ["0", "5", "x", "1.5"]) assert.equal((await runAiCheck(post(part), deps)).status, 400);
   assert.equal(m.sent.length, 0);
   const seen: number[] = [];
-  for (const part of ["1", "2", "3"]) {
+  for (const part of ["1", "2", "3", "4"]) {
     const response = await runAiCheck(post(part), deps); assert.equal(response.status, 200);
     const { results } = await response.json() as { results: { id: number; status: string; usd: number; invented: string[] }[] };
     seen.push(...results.map(one => one.id));

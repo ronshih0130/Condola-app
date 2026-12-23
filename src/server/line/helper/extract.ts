@@ -10,7 +10,7 @@ export type ExtractRepair = (text: string, context: RepairContext) => Promise<Re
 
 export const NO_FIELDS: RepairFields = { item: null, symptom: null, started: null, slots: [] };
 // PLT-42-AC2 and script section 1: phone numbers, amounts, addresses, door codes and names never reach the group.
-const PRIVATE = /[0-9]{3,}|[0-9]+\s*(?:元|塊|萬|千|號|樓|巷|弄)|\$|https?:|www\.|@|密碼|先生|小姐|太太|女士/i;
+const PRIVATE = /[0-9]{3,}|[0-9]+\s*(?:元|塊|萬|千|號(?!.{0,4}開始)|樓|巷|弄)|\$|https?:|www\.|@|密碼(?!鎖)|先生|小姐|太太|女士/i;
 // Says that something is wrong, not what.
 const VAGUE = /^(?:壞了?|壞掉了?|故障了?|報修|有問題|怪怪的)$/;
 const clean = (value: unknown, max: number): string | null => {

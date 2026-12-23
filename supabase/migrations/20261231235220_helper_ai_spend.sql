@@ -36,6 +36,8 @@ BEGIN
  -- One at a time, so two calls together cannot pass the cap.
  PERFORM pg_advisory_xact_lock(hashtextextended('condola:helper-ai-spend',0));
  IF (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c)+p_nano>1000000000 THEN RETURN NULL; END IF;
+ -- The made-up list may use at most US$0.30 of it, so it cannot take the group's money.
+ IF p_purpose='check' AND (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c WHERE c.purpose='check')+p_nano>300000000 THEN RETURN NULL; END IF;
  INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES(p_purpose,p_nano) RETURNING id INTO v_id;
  RETURN v_id;
 END $$;

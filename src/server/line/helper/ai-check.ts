@@ -10,7 +10,7 @@ import { EXTRACT_WAIT_MS } from "./report";
 const PART = 12, AT_ONCE = 4;
 /**
  * PLT-42 check 6: runs the fixed made-up list, and nothing else, through the same reader, key and US$1 cap as the group.
- * Staging and the test window only, with the cron secret; it sends nothing to LINE. `?part=1` to 3, twelve messages each.
+ * Staging and the test window only, with the cron secret; it sends nothing to LINE. `?part=1` to 4, at most twelve messages each.
  */
 export async function runAiCheck(request: Request, deps: AiDeps & { now?: Date } = {}): Promise<Response> {
   const env: LineEnv = deps.env ?? process.env, secret = env.CRON_SECRET?.trim();
