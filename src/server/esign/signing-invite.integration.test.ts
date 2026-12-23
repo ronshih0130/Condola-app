@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import ts from "typescript";
-import { LEASE_COOKIE, ORG_COOKIE } from "../../lib/cookie-names";
+import { cookieFrom, LEASE_COOKIE, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, ORG_COOKIE, PORTAL_ROLE_COOKIE } from "../../lib/cookie-names";
 import { acceptInvite, completeSecondFactor, describeInviteForPage, upsertInvitedUser } from "../auth";
 import { fixture, line, meta, password, setup, staff, v3, type Fixture } from "../b005-s2b-test-fixture";
 import { brandV3ReadForOrg } from "../brand-v3";
@@ -17,11 +17,12 @@ import { query, svc, withClient } from "../db";
 import { resolveIdentity } from "../identity";
 import { ORG_ID } from "../ids";
 import { describeInviteIdentity } from "../invite-identity";
+import { createLineHandlers } from "../line/login-routes";
 import { readPortalTokenForSigning } from "../portal-invite";
 import { tenantLeases } from "../queries";
 import * as signingInvite from "../signing-invite";
 import { signingInviteElsewhere } from "../invite-card";
-import { signingMailLease } from "../signing-mail";
+import { signingMailLease, signingMailOwnerLease } from "../signing-mail";
 import { insertTestAuthSession } from "../test-auth-session";
 import { cloneTestDatabase } from "../test-database-clone";
 import { disposableDbUrl } from "../test-disposable-db";
@@ -196,7 +197,7 @@ function browser(before: Record<string, string>) {
     "next/navigation": { redirect: (to: string) => { throw Object.assign(new Error(to), { digest: "NEXT_REDIRECT" }); } },
     "./session": { readSession: async () => null }, "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
   };
-  const real = /^(?:@\/lib\/cookie-names|\.\/(?:auth|invite-accept-v3|org-scope|portal-role|public-origin|sign-out|errors|backup|line\/phone-return))$/;
+  const real = /^(?:@\/lib\/cookie-names|\.\/(?:auth|invite-accept-v3|joined-company|org-scope|portal-role|public-origin|sign-out|errors|backup|line\/phone-return))$/;
   const { outputText } = ts.transpileModule(readFileSync(new URL("../auth-actions.ts", import.meta.url), "utf8"),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   const actions = {} as typeof import("../auth-actions");
@@ -344,4 +345,168 @@ test("MGT-160-AC9 another company's open invitation for the same person is never
     [org, contact, lease, email, randomUUID(), staff.userId]);
   assert.equal(await signingInviteElsewhere(staff, mine.lease, true), null);
   assert.equal(await signingInviteElsewhere(staff, lease, true), null, "nor by the other company's lease");
+});
+
+type Role = "staff" | "owner" | "tenant";
+/** Another company the same person already belongs to. An owner or tenant has a lease there, so each kind really resolves. */
+async function elsewhere(user: string, role: Role, side: "0" | "f", joinedAt: string) {
+  const org = side + randomUUID().slice(1), property = randomUUID(), unit = randomUUID(), lease = randomUUID();
+  await query("INSERT INTO organizations(id,name,country_code,default_currency) VALUES($1,'其他公司','TW','TWD')", [org]);
+  if (role === "staff") {
+    await query("INSERT INTO org_members(org_id,user_id,role,status,created_at) VALUES($1,$2,'manager','active',$3)", [org, user, joinedAt]);
+    return { org, lease };
+  }
+  await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'其他物件','TW','TWD','Asia/Taipei')", [property, org]);
+  await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'9 樓')", [unit, org, property]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
+    VALUES($1,$2,$3,$4,$4,'pending_signature',current_date,current_date+365,'TWD',0,0)`, [lease, org, property, unit]);
+  const email = `${randomUUID()}@example.invalid`, contact = (await query<{ id: string }>(
+    "INSERT INTO contacts(org_id,display_name,email,is_owner,is_tenant,user_id) VALUES($1,'同一人',$2,$3,$4,$5) RETURNING id::text", [org, email, role === "owner", role === "tenant", user])).rows[0].id;
+  if (role === "tenant") await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, contact]);
+  else await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2026-01-01')", [org, property, contact]);
+  await query(`INSERT INTO invitations(org_id,kind,contact_id,lease_id,email,code_hash,expires_at,invited_by,status,accepted_by,accepted_at)
+    VALUES($1,$2,$3,$4,$5,$6,now()+interval '1 day',$7,'accepted',$8,$9)`, [org, role, contact, role === "tenant" ? lease : null, email, randomUUID(), staff.userId, user, joinedAt]);
+  return { org, lease };
+}
+/** Who the server sees on an address with these two choices remembered: the same reading as every page. */
+const seen = (user: string, address: string, org?: string, lease?: string) => withClient(async c => {
+  const found = await resolveIdentity(c, user, { preferredOrg: org ?? null, envCookie: null, path: new URL(address, "https://app.test").pathname, portalCookie: null, leaseId: lease ?? null });
+  return found && [found.kind, found.orgId];
+});
+/** The earlier tests' wrong passwords count against this process's one address. */
+const account = async (f: Fixture) => { await query("DELETE FROM portal_invite_attempts"); const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user); return user; };
+/** The real LINE join route. `held` is what the browser sends besides its proof. */
+async function lineJoin(f: Fixture, held: Record<string, string>, wrong = false) {
+  const entry = await line(f), handlers = createLineHandlers({ resolveSecret: entry.resolve });
+  const cookie = Object.entries({ [LINE_BROWSER_COOKIE]: entry.proof.browser, [LINE_CSRF_COOKIE]: entry.proof.csrf, ...held }).map(([key, value]) => `${key}=${value}`).join("; ");
+  const response = await handlers.accept(new Request("https://app.condola.app/api/line/invites/accept", { method: "POST",
+    headers: { "content-type": "application/json", origin: "https://app.condola.app", cookie },
+    body: JSON.stringify({ flow: entry.flow, idToken: entry.jwt(), password: wrong ? `${password}-wrong` : password, consentTextKey: "line.binding.v1", csrf: entry.proof.csrf }) }));
+  const lines = response.headers.getSetCookie(), written = (key: string) => lines.find(value => value.startsWith(`${key}=`));
+  return { status: response.status, next: (await response.json() as { next?: string }).next, org: written(ORG_COOKIE), lease: written(LEASE_COOKIE), role: written(PORTAL_ROLE_COOKIE) };
+}
+
+for (const side of ["0", "f"] as const) for (const when of ["2026-01-01", "2099-01-01"] as const) {
+  test(`OWN-37-AC1 an owner of two companies (id ${side}, joined ${when === "2026-01-01" ? "earlier" : "later"}): the mail finds the signing and its company, whichever is open`, async () => {
+    const f = (await signing()).owner, theirs = (await signing()).owner;
+    await v3(f);
+    const reader = await joined(f), other = await elsewhere(reader.userId, "owner", side, when);
+    for (const open of [other.org, ORG_ID, undefined]) {
+      const session = open ? { ...reader, orgId: open, liveOrgId: open } : reader;
+      assert.deepEqual(await signingMailOwnerLease(session, f), { leaseId: f.lease, orgId: ORG_ID });
+      for (const ids of [theirs, { caseId: randomUUID(), versionId: randomUUID() }, { caseId: f.caseId, versionId: theirs.versionId }])
+        assert.equal(await signingMailOwnerLease(session, ids), null, "not yours and unknown are one answer");
+    }
+    // The other company's page has no such signing; the company that the route writes opens this one.
+    assert.deepEqual(await seen(reader.userId, step1(f), other.org), ["owner", other.org]);
+    assert.deepEqual(await seen(reader.userId, step1(f), ORG_ID), ["owner", ORG_ID]);
+    await atStepOne(f);
+  });
+}
+
+test("OWN-37-AC1 an owner's mail: a voided signing still opens; a former owner, a tenant and a removed contact find nothing", async () => {
+  const s = await signing(), f = s.owner;
+  await v3(f); await v3(s.tenant);
+  const reader = await joined(f), found = { leaseId: f.lease, orgId: ORG_ID };
+  assert.equal(await signingMailOwnerLease(await joined(s.tenant), f), null, "the same signing, but not as its owner");
+  assert.equal(await signingMailOwnerLease({ ...await joined(s.tenant), kind: "owner" }, f), null, "nor by calling oneself one");
+  await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
+  assert.deepEqual(await signingMailOwnerLease(reader, f), found);
+  assert.equal((await signerVoidedUI3(reader, f.lease, page(`${f.caseId}/${f.versionId}`)))?.versionStatus, "voided");
+  await query("UPDATE contacts SET archived_at=now() WHERE id=$1", [f.contact]);
+  assert.equal(await signingMailOwnerLease(reader, f), null);
+  await query("UPDATE contacts SET archived_at=NULL WHERE id=$1", [f.contact]);
+  await query("UPDATE property_owners SET effective_to=current_date-1 WHERE owner_contact_id=$1", [f.contact]);
+  assert.equal(await signingMailOwnerLease(reader, f), null);
+});
+
+test("OWN-37-AC1 / TEN-63-AC3 owner here and tenant of another company: each mail and each portal opens its own", async () => {
+  const f = (await signing()).owner;
+  await v3(f);
+  const reader = await joined(f), other = await elsewhere(reader.userId, "tenant", "0", "2099-01-01");
+  // The lease picker remembers the other company's lease; the owner's mail leaves it alone.
+  assert.deepEqual(await signingMailOwnerLease({ ...reader, leaseId: other.lease }, f), { leaseId: f.lease, orgId: ORG_ID });
+  for (const org of [ORG_ID, other.org, undefined]) {
+    assert.deepEqual(await seen(reader.userId, step1(f), org, other.lease), ["owner", ORG_ID]);
+    assert.deepEqual(await seen(reader.userId, "/t/lease", org, other.lease), ["tenant", other.org]);
+  }
+});
+
+for (const kind of ["owner", "tenant"] as const) {
+  test(`PLT-34 staff of two companies who joins a third as ${kind} by Email, with and without a second step, keeps the remembered company`, async () => {
+    for (const factor of [false, true]) for (const entry of ["actionAcceptInviteV3", "actionAccept"] as const) {
+      const f = (await signing())[kind], user = await account(f), secret = randomBase32();
+      await elsewhere(user, "staff", "0", "2026-01-01");
+      const second = await elsewhere(user, "staff", "f", "2026-06-01");
+      if (factor) await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
+      const before = { [ORG_COOKIE]: second.org, [LEASE_COOKIE]: "their-lease" }, { jar, submit } = browser(before);
+      const chosen = () => ({ [ORG_COOKIE]: jar.get(ORG_COOKIE), [LEASE_COOKIE]: jar.get(LEASE_COOKIE) });
+      const fields = { token: f.token, mode: "signin", password, confirm: password, consent: "on" };
+      await submit(entry, { ...fields, password: `${password}-wrong` });
+      assert.deepEqual(chosen(), before);
+      let landed = await submit(entry, fields);
+      if (factor) landed = await submit("actionSecondFactor", { code: totpCode(secret), next: landed.searchParams.get("next")! });
+      assert.equal((await query("SELECT status::text FROM invitations WHERE id=$1", [f.id])).rows[0].status, "accepted");
+      // Sent to the signing once, with the company they work at still the remembered one.
+      assert.equal(entry === "actionAccept" ? landed.pathname + landed.search : landed.searchParams.get("next"), step1(f));
+      assert.deepEqual(chosen(), before);
+      assert.deepEqual(await seen(user, "/m", second.org), ["staff", second.org]);
+      // True today for everyone who is staff anywhere: every address resolves as staff, so the portal page is not theirs to see yet.
+      assert.deepEqual(await seen(user, step1(f), second.org), ["staff", second.org]);
+    }
+  });
+
+  test(`PLT-34 staff of two companies who joins a third as ${kind} by LINE keeps the remembered company; a refused join writes nothing`, async () => {
+    const f = (await signing())[kind], user = await account(f);
+    const first = await elsewhere(user, "staff", "0", "2026-01-01"), second = await elsewhere(user, "staff", "f", "2026-06-01");
+    const refused = await lineJoin(f, { [ORG_COOKIE]: second.org }, true);
+    assert.notEqual(refused.status, 200); assert.deepEqual([refused.org, refused.lease, refused.role], [undefined, undefined, undefined]);
+    const done = await lineJoin(f, { [ORG_COOKIE]: second.org });
+    assert.equal(done.status, 200); assert.equal(done.next, `/consent/portal?next=${encodeURIComponent(step1(f))}&v=3`);
+    // Written again for this host: the same company, and the lease stays.
+    const kept = (org: string) => `${ORG_COOKIE}=${org}; Path=/; Secure; HttpOnly; SameSite=lax`;
+    assert.deepEqual([done.org, done.lease], [kept(second.org), undefined]); assert.match(done.role!, new RegExp(`=${kind};`));
+    assert.deepEqual(await seen(user, "/m", second.org), ["staff", second.org]);
+    // Two cookies of one name: the one the app opens (the last) decides.
+    const g = (await signing())[kind], again = await account(g), work = await elsewhere(again, "staff", "f", "2026-01-01");
+    const both = await lineJoin(g, { [`other=1; ${ORG_COOKIE}`]: first.org, [ORG_COOKIE]: work.org });
+    assert.deepEqual([both.status, both.org, both.lease], [200, kept(work.org), undefined]);
+  });
+
+  test(`PLT-34 a remembered company the ${kind} no longer works at, or only ever joined, is not kept`, async () => {
+    for (const past of ["left", "only joined", "none", "not an id"] as const) {
+      const f = (await signing())[kind], user = await account(f);
+      const other = await elsewhere(user, past === "only joined" ? "tenant" : "staff", "0", "2026-01-01");
+      if (past === "left") await query("UPDATE org_members SET status='removed' WHERE org_id=$1", [other.org]);
+      const held = past === "none" ? randomUUID() : past === "not an id" ? "x" : other.org;
+      const done = await lineJoin(f, { [ORG_COOKIE]: held });
+      assert.equal(done.status, 200, past);
+      // This host only, like the Email join; production's wide lease choice is cleared in its own scope.
+      assert.match(done.org!, new RegExp(`^${ORG_COOKIE}=${ORG_ID}; Path=/; Secure; HttpOnly; SameSite=lax$`), past);
+      assert.match(done.lease!, /Max-Age=0/);
+      const next = new Request("https://app.condola.app/", { headers: { cookie: done.org!.split(";")[0] } });
+      assert.equal(cookieFrom(next, ORG_COOKIE), ORG_ID);
+      const g = (await signing())[kind]; await account(g);
+      const { jar, submit } = browser({ [ORG_COOKIE]: held });
+      await submit("actionAcceptInviteV3", { token: g.token, mode: "signin", password, confirm: password, consent: "on" });
+      assert.equal(jar.get(ORG_COOKIE), ORG_ID);
+    }
+  });
+}
+
+test("OWN-37-AC1 / TEN-63-AC3 the mail of a signing links each joined signer to their own route, by the signing's ids only", async () => {
+  const { lease, ids } = await unsent(), sent: { to: string; text: string }[] = [], site = process.env.CONDOLA_SITE_URL;
+  for (const id of [ids.owner, ids.tenant]) {
+    const email = (await query<{ email: string }>("SELECT email::text FROM contacts WHERE id=$1", [id])).rows[0].email;
+    const user = await withClient(c => upsertInvitedUser(c, email, "Member", password)); assert.ok(user);
+    await query("UPDATE contacts SET user_id=$2 WHERE id=$1", [id, user]);
+  }
+  const mailing = new EsignFlowV3({ enabled, secret: randomUUID(), catalog: testMailCatalog, mail: async (m: { to: string; text: string }) => { sent.push(m); return { ok: true as const, messageId: "local", provider: "cloudflare" as const }; },
+    font: () => readFile(new URL("../../../public/fonts/DroidSansFallback-subset.ttf", import.meta.url)) });
+  process.env.CONDOLA_SITE_URL = "https://app.condola.app";
+  const made = await sendSigning3(staff, await terms(lease), origin, { flow: mailing, enabled })
+    .finally(() => { if (site === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = site; });
+  const paths = sent.flatMap(m => [...m.text.matchAll(/https?:\/\/[^\s/]+(\/[^\s]+)/g)].map(found => found[1]));
+  for (const route of ["/o/leases/signing", "/t/lease/signing"]) assert.ok(paths.includes(`${route}?caseId=${made.caseId}&versionId=${made.versionId}`), `${route} in ${paths}`);
+  assert.equal(paths.some(path => path.includes(lease)), false);
 });

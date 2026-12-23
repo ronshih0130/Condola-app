@@ -180,9 +180,26 @@ test("pay: the records keep every report, say what became of it, and never repea
   assert.equal(count(list, "<li "), 5);
   assert.match(list, /<s>NT\$9,960<\/s><\/b><br\/><span class="b4-m">12\/10 匯款，已撤回，不計入已繳。/);
   assert.match(list, /未通過原因：金額不符.*b4-st danger">未通過/);
-  assert.match(list, /id="pay-month-2025-11" data-status="confirmed".*2025\/11\/4 匯款，你回報的.*b4-st ok">已確認/);
+  assert.match(list, /id="pay-month-2025-11" data-month="2025-11"><h3[^>]*>2025 年 11 月<\/h3>.*data-status="confirmed".*2025\/11\/4 匯款，你回報的.*b4-st ok">已確認/);
   assert.match(list, /已修改.*確認已撤銷/);
   assert.doesNotMatch(list, /已繳清/, "a report is not tied to a bill");
+});
+
+test("pay: TEN-52-AC3, each month says how a payment was recorded; a roommate's has only its amount; who didn't sign reads the line", () => {
+  const history = [line("2026-12", [report({ id: "o", by: "own" }), report({ id: null, by: "company", paidOn: "2026-12-05" }), report({ id: null, by: "bank", paidOn: "2026-12-06" }), report({ id: null, by: "roommate", paidOn: null })])];
+  const list = (html: string) => html.slice(html.indexOf("tenant-pay-history"));
+  const signer = list(payHtml(sent({ history, ownOnly: false, editEnabled: true })));
+  assert.match(signer, /12\/4 匯款，你回報的.*12\/5 由[^<]+記錄.*12\/6 銀行對帳/);
+  assert.match(signer, /<li data-status="confirmed" data-by="roommate"><div><b class="num">NT\$9,960<\/b><\/div><span class="b4-st ok">已確認<\/span><\/li>/);
+  assert.doesNotMatch(signer, /tenant-pay-own-only/); assert.match(signer, /如需更正，請傳訊息給/, "the caller's own confirmed payment");
+  assert.doesNotMatch(list(payHtml(sent({ history: [line("2026-12", [report({ id: null, by: "roommate", paidOn: null })])], editEnabled: true }))), /href="\/t\/messages"/, "nothing of the caller's to correct");
+  for (const own of [[], history]) assert.match(list(payHtml(sent({ history: own, ownOnly: true }))), /data-testid="tenant-pay-own-only">此處只列出記在你名下的繳款。/, "also with an empty list");
+  assert.doesNotMatch(payHtml(sent({ history: [], ownOnly: false })), /tenant-pay-history/);
+});
+
+test("home and pay: a bill issued late says why its deadline differs (MGT-203-AC1)", () => {
+  assert.match(payHtml(pay({ lateDay: 5 })), /data-testid="tenant-bill-late">這張帳單的期限是開立後 7 天。之後每月 5 日前繳。/);
+  assert.doesNotMatch(payHtml(pay()), /tenant-bill-late/);
 });
 
 test("the routes ask for the switch only after the data fits, and fall through to the 3.0 page", () => {

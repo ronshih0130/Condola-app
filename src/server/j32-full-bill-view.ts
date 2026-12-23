@@ -15,6 +15,8 @@ export type FullBillRow = {
   /** The contractual end date, read only for a holdover row (pastEndDate) for its note 「{M/D} 到期・尚未記錄退租」. */
   endDate: string | null;
   digest: string | null;
+  /** MGT-203-AC1: the due date of a bill that would be issued after its payment day (7 days after today). */
+  lateDue?: string | null;
 };
 export type FullBillPreview = { state: "forbidden" | "unavailable" } | BillWarnings & { state: "ready"; month: string; rows: FullBillRow[] };
 
@@ -74,6 +76,12 @@ function totals(rows: FullBillRow[]): FullBillTotals {
   return { count: rows.length, currency: currencies[0], byKind, totalMinor };
 }
 
+/** MGT-203-AC7: a month's bill list doesn't name a lease that starts after that month. */
+export function heldInMonth({ held, heldCount }: BillWarnings, month: string): BillWarnings {
+  const named = held?.filter(h => h.start.slice(0, 7) <= month);
+  return { held: named, heldCount: heldCount === undefined ? undefined : heldCount - ((held?.length ?? 0) - (named?.length ?? 0)) };
+}
+
 /** The page state from the planner alone: a reload shows the same truth. Same modes as the rent-only page. */
 export function fullBillView(preview: Extract<FullBillPreview, { state: "ready" }>): FullBillView {
   const ready = preview.rows.filter(isReadyFullBill), generated = preview.rows.filter(r => r.state === "generated");
@@ -82,10 +90,11 @@ export function fullBillView(preview: Extract<FullBillPreview, { state: "ready" 
     : generated.length > 0 ? ready.length > 0 ? "part" : "done" : "preview";
   const counted = totals(mode === "preview" ? ready : generated);
   // Q9: the 押金 column appears only when a row carries a deposit (an amount or 待確認).
-  const held = new Map(preview.held?.map(h => [h.leaseId, h.pending]));
+  const warnings = heldInMonth(preview, preview.month);
+  const held = new Map(warnings.held?.map(h => [h.leaseId, h.pending]));
   const showDeposit = preview.rows.some(r => held.get(r.leaseId) || (r.state !== "unsupported" && fullBillCell(r, "deposit").display !== "none"));
   const excluded = preview.rows.filter(r => r.state === "ready" && !held.has(r.leaseId)).map(r => ({ leaseId: r.leaseId, place: r.place, tenant: r.tenant, items: excludedItems(r) })).filter(e => e.items.length > 0);
-  return { mode, held: preview.held, heldCount: preview.heldCount, month: preview.month, rows: preview.rows, showDeposit, counted, excluded,
+  return { mode, ...warnings, month: preview.month, rows: preview.rows, showDeposit, counted, excluded,
     entries: ready.map(r => ({ leaseId: r.leaseId, digest: r.digest! })), failures: {} };
 }
 

@@ -12,7 +12,7 @@ import type { TenantPayAccount, TenantPayView } from "@/server/b090-tenant-pay";
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "@/server/b090-tenant-pay-form";
 import type { OwnPendingReport, PayReport } from "@/server/b090-tenant-pay-rules";
 import { tenantNotice } from "@/server/mgt176-copy";
-import type { ChangeActions, TenantPayMode } from "../v3/tenant/pay";
+import { payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
 import { BillFacts, BillLead, BillMonths } from "./tenant-bill";
@@ -73,24 +73,36 @@ function PendingV4({ reports, today, editable, locale }: { reports: readonly Own
 const TONE: Record<PayReport["status"], string> = { confirmed: "ok", submitted: "warn", rejected: "danger", reversed: "mute", withdrawn: "mute", replaced: "mute" };
 
 /**
- * 「之前的繳款」: one line per report, newest first; the reports listed above are left out. The page reads the caller's own
- * reports only, so every line is 「你回報的」. A report is not tied to a bill, so the line says 「已確認」, never 「已繳清」.
+ * 「之前的繳款」 (TEN-52-AC3): the payments of each bill month, newest first; the reports listed above are left out. Each line
+ * says how it was recorded; a roommate's payment has only its amount. A payment is not tied to one bill, so the line says
+ * 「已確認」, never 「已繳清」.
  */
 function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready; shown: ReadonlySet<string>; company: string; anchorMonth?: string; locale: Locale }) {
   const copy = brandV3TenantPayCopy(locale), copy4 = brandV4TenantCopy(locale), bill = tenantPaymentHistoryCopy(locale);
-  const rows = view.history.flatMap(line => line.reports.filter(r => !shown.has(r.id)).map((r, i) => ({ r, anchor: i === 0 && line.month === anchorMonth ? `pay-month-${line.month}` : undefined })));
-  if (!rows.length) return null;
+  const months = view.history.map(line => ({ ...line, reports: line.reports.filter(r => !r.id || !shown.has(r.id)) })).filter(line => line.reports.length);
+  // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
+  if (!months.length && !view.ownOnly) return null;
+  const dated = (r: PayReport) => {
+    const day = r.paidOn ? shortDate(r.paidOn, view.today) : "";
+    if (r.status === "withdrawn") return copy4.withdrawn.replace("{date}", day);
+    if (r.by === "bank") return `${day} ${copy.by.bank}`.trim();
+    if (r.by === "company") return `${day} ${copy.by.company.replace("{company}", company)}`.trim();
+    return r.by === "own" || r.id ? copy4.mine.replace("{date}", day) : null;
+  };
+  const mineConfirmed = months.some(line => line.reports.some(r => r.status === "confirmed" && (!r.by || r.by === "own")));
   return <section data-testid="tenant-pay-history" data-older={view.olderMonths ? "true" : undefined}><h2 className="b4-h2">{copy.historyTitle}</h2>
-    <ul className="b4-list">{rows.map(({ r, anchor }) => {
-      const amount = moneyLabel(r.amountMinor, r.currency, locale), gone = r.status === "withdrawn" || r.status === "replaced";
-      return <li key={r.id} id={anchor} data-status={r.status}>
-        <div><b className="num">{gone ? <s>{amount}</s> : amount}</b><br />
-          <span className="b4-m">{(r.status === "withdrawn" ? copy4.withdrawn : copy4.mine).replace("{date}", shortDate(r.paidOn, view.today))}</span>
-          {r.status === "rejected" ? <><br /><span className="b4-m">{r.rejectionReason ? copy4.reason.replace("{reason}", r.rejectionReason) : bill.rejectionReasonUnavailable}</span></> : null}</div>
-        <span className={`b4-st ${TONE[r.status]}`}>{copy.history[r.status]}</span>
-      </li>;
-    })}</ul>
-    {view.editEnabled && rows.some(({ r }) => r.status === "confirmed") ? <p className="b4-m b4-t">{copy.confirmedLine.replace("{company}", company)} <Link className="b4-lk" href="/t/messages">{copy.message}</Link></p> : null}
+    {months.map(line => <div key={line.month} id={line.month === anchorMonth ? `pay-month-${line.month}` : undefined} data-month={line.month}><h3 className="b4-m b4-t">{payMonthLabel(line.month, view.today, locale)}</h3>
+      <ul className="b4-list">{line.reports.map((r, i) => {
+        const amount = moneyLabel(r.amountMinor, r.currency, locale), gone = r.status === "withdrawn" || r.status === "replaced", how = dated(r);
+        return <li key={r.id ?? `r${i}`} data-status={r.status} data-by={r.by}>
+          <div><b className="num">{gone ? <s>{amount}</s> : amount}</b>
+            {how ? <><br /><span className="b4-m">{how}</span></> : null}
+            {r.status === "rejected" ? <><br /><span className="b4-m">{r.rejectionReason ? copy4.reason.replace("{reason}", r.rejectionReason) : bill.rejectionReasonUnavailable}</span></> : null}</div>
+          <span className={`b4-st ${TONE[r.status]}`}>{copy.history[r.status]}</span>
+        </li>;
+      })}</ul></div>)}
+    {view.ownOnly ? <p className="b4-m b4-t" data-testid="tenant-pay-own-only">{copy.ownOnly}</p> : null}
+    {view.editEnabled && mineConfirmed ? <p className="b4-m b4-t">{copy.confirmedLine.replace("{company}", company)} <Link className="b4-lk" href="/t/messages">{copy.message}</Link></p> : null}
   </section>;
 }
 
@@ -154,6 +166,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {view.noticeMonth && account?.kind === "account" ? <p className="b4-note" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p> : null}
     {!detail && pay.headline.kind === "overdue" && pay.owedMinor !== null ? <dl className="b4-facts"><div><dt>{copy.amount}</dt><dd className="num b4-st" data-testid="tenant-pay-amount">{money(pay.owedMinor)}</dd></div></dl> : null}
     {pay.waiting ? null : <BillMonths detail={detail} currency={currency} locale={locale} />}
+    {view.lateDay ? <p className="b4-m b4-t" data-testid="tenant-bill-late">{home.lateBill(view.lateDay)}</p> : null}
     {pay.canReport ? <Link className="b4-btn pri wide" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
     {detail ? <details><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
     {account ? <AccountV4 account={account} locale={locale} brand={brand} /> : null}

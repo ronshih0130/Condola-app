@@ -5,7 +5,7 @@ import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { timeLeadApplies, visitWhen } from "./b088-visit-rules";
 import { tenantRepairs } from "./queries";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
-import { homeRepairs, tenantHomeHeadline, tenantHomeWaiting, type HomeRepairStep, type TenantHomeHeadline } from "./b090-tenant-home-rules";
+import { homeRepairs, lateBillNote, tenantHomeHeadline, tenantHomeWaiting, type HomeRepairStep, type TenantHomeHeadline } from "./b090-tenant-home-rules";
 import type { Session } from "./types";
 
 /**
@@ -21,7 +21,7 @@ export type TenantHomeRepair = { id: string; title: string; step: HomeRepairStep
 export type TenantHomeView =
   | { state: "off" }
   | { state: "error" }
-  | { state: "ready"; headline: TenantHomeHeadline; detail?: TenantBillDetail; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[] };
+  | { state: "ready"; headline: TenantHomeHeadline; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[] };
 
 type Deps = { history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
 
@@ -49,7 +49,8 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
         ? { state: v.state, ...visitWhen(v.start, v.timezone, session.locale) } : undefined;
       return time ? { id: r.id, title: r.title, step: r.step, time } : { id: r.id, title: r.title, step: r.step };
     });
-    return { state: "ready", headline, ...(detail && { detail }), waiting: tenantHomeWaiting(headline, home.facts), redo: home.redo, currency: home.bill.currency, repairs };
+    const lateDay = lateBillNote(headline, home.facts);
+    return { state: "ready", headline, ...(detail && { detail }), ...(lateDay && { lateDay }), waiting: tenantHomeWaiting(headline, home.facts), redo: home.redo, currency: home.bill.currency, repairs };
   } catch (error) {
     logServerError("b090_tenant_home", error);
     return { state: "error" };

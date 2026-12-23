@@ -55,7 +55,8 @@ import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneReturnSeconds, seal
 import { acceptInviteV3Core } from "./invite-accept-v3";
 import { clearStoredEnvChoice } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
-import { appCookieOptions, sameAppPath } from "./public-origin";
+import { staysAtStaffCompany } from "./joined-company";
+import { appCookieOptions, orgCookieOptions, sameAppPath } from "./public-origin";
 import { clearAuthCookies, sessionEntryPath } from "./sign-out";
 import { getSession, readSession } from "./session";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
@@ -105,11 +106,15 @@ async function rememberBackup(codes: string[]) {
 /**
  * OWN-37-AC4 / TEN-60-AC8: after an Email join the next pages open the company that invited, as after a LINE join
  * (portalCookies). `orgId` is only ever the company of the invitation the server just accepted for this person. The lease
- * chosen before goes too: it would open its own company instead.
+ * chosen before goes too: it would open its own company instead. Someone who works at the remembered company keeps both;
+ * the company is written again, so that a browser with two copies ends with the one it opens.
  */
-function openJoinedCompany(jar: Awaited<ReturnType<typeof cookies>>, orgId: string | undefined) {
+async function openJoinedCompany(jar: Awaited<ReturnType<typeof cookies>>, orgId: string | undefined, sessionToken: string) {
   if (!orgId) return;
-  jar.set(cookieName(ORG_COOKIE), orgId, appCookieOptions({ httpOnly: false }));
+  const remembered = jar.get(cookieName(ORG_COOKIE))?.value;
+  const stays = !!remembered && remembered !== orgId && await staysAtStaffCompany(sessionToken, remembered);
+  jar.set(cookieName(ORG_COOKIE), stays ? remembered : orgId, orgCookieOptions({ httpOnly: false }));
+  if (stays) return;
   jar.set(cookieName(LEASE_COOKIE), "", appCookieOptions({ httpOnly: false, maxAge: 0 }));
 }
 
@@ -173,7 +178,7 @@ export async function actionSecondFactor(formData: FormData) {
   jar.delete(cookieName(CHALLENGE_COOKIE));
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
-  openJoinedCompany(jar, result.inviteOrgId);
+  await openJoinedCompany(jar, result.inviteOrgId, result.token);
   // Match direct acceptance, including the 3.0 consent card for the accepted portal.
   const home = result.inviteDestination;
   const portal = home && home !== "/auth/continue";
@@ -300,7 +305,7 @@ export async function actionAccept(formData: FormData) {
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
-  openJoinedCompany(jar, "orgId" in result ? result.orgId : undefined);
+  await openJoinedCompany(jar, "orgId" in result ? result.orgId : undefined, result.token);
   if ("destination" in result && result.destination) redirect(result.destination);
   redirect(sessionEntryPath("/auth/continue"));
 }
@@ -348,7 +353,7 @@ export async function actionAcceptInviteV3(formData: FormData) {
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
-  openJoinedCompany(jar, outcome.orgId);
+  await openJoinedCompany(jar, outcome.orgId, outcome.token);
   const next = outcome.destination || sessionEntryPath("/auth/continue");
   redirect(`/consent/portal?next=${encodeURIComponent(next)}&v=3`);
 }
