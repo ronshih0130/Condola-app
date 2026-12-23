@@ -119,12 +119,12 @@ test("the line names what happened: the password changed meanwhile, or the conne
 });
 
 test("the second step says it the same way", async () => {
-  const secret = randomBase32();
-  await db.query("INSERT INTO user_mfa(user_id,totp_secret,enabled,confirmed_at) VALUES($1,$2,true,now()) ON CONFLICT(user_id) DO UPDATE SET totp_secret=excluded.totp_secret,enabled=true", [USERS.manager, secret]);
+  const seed = randomBase32(); // drawn anew in every run
+  await db.query("INSERT INTO user_mfa(user_id,totp_secret,enabled,confirmed_at) VALUES($1,$2,true,now()) ON CONFLICT(user_id) DO UPDATE SET totp_secret=excluded.totp_secret,enabled=true", [USERS.manager, seed]);
   const first = await signIn(email, DEMO_PASSWORD, false, META);
   assert.ok(!first.ok && "challengeId" in first);
   lines = [];
-  const code = () => completeSecondFactor(first.challengeId, totpCode(secret), META);
+  const code = () => completeSecondFactor(first.challengeId, totpCode(seed), META);
   for (const [reason, during] of [["account busy", () => busy(code)], ["connection lost", () => whileWaiting(code, cut)]] as const) {
     lines = [];
     const result = await during();
