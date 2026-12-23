@@ -5,6 +5,7 @@ import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { homeRepairStep } from "./b090-tenant-home-rules";
 import { tenantLeaseMoney, tenantRepairs, tenantSignedLeasePdfs, ticketDetail } from "./queries";
 import { isUuid } from "./repair-rules";
+import { tenantSharedRepairs, type SharedRepair } from "./mgt204-shared-repairs";
 import { ticketPhotoRecovery } from "./upload-recovery";
 import type { Session } from "./types";
 
@@ -76,15 +77,20 @@ export type TenantRepairProgress = {
   /** RM-REOPEN: a tenant-safe B097 signal, never the staff reason. */
   reopened?: true;
 };
+/** PLT-60-AC14f-4: a repair of somebody else on the lease. Category, progress and the agreed visit time, nothing else. */
+export type TenantSharedRepairRow = {
+  repairCategory: string | null; category: string; stage: RepairStage | null; steps: RepairStep[]; when: { date: string; time: string } | null;
+};
 export type TenantRepairView =
   | { state: "error" }
   /** visitsOn: B-088's tenant_visit flag (with brand_v3) — the 新增報修 form gains the visit section. */
-  | { state: "list"; repairs: TenantRepairRow[]; visitsOn?: true }
+  | { state: "list"; repairs: TenantRepairRow[]; shared?: TenantSharedRepairRow[]; visitsOn?: true }
   | { state: "progress"; repair: TenantRepairProgress; comments: Detail["comments"]; photos: Detail["photos"];
       uploadRecovery: Awaited<ReturnType<typeof ticketPhotoRecovery>> };
 
 export type RepairDeps = { repairs?: typeof tenantRepairs; detail?: typeof ticketDetail; recovery?: typeof ticketPhotoRecovery;
-  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg; reopenPending?: typeof loadTenantReopenPending };
+  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg; reopenPending?: typeof loadTenantReopenPending;
+  shared?: typeof tenantSharedRepairs };
 
 /** Time leads before work starts or during a reopened turn; proposal id only where the tenant may answer. */
 export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en", reopened = false): TenantRepairVisit {
@@ -95,6 +101,16 @@ export function repairVisit(visit: TenantVisit | undefined, status: string, loca
     when: visit?.start && (state === "question" || state === "agreed" || state === "informed") ? visitWhen(visit.start, visit.timezone, locale) : null,
     ...(visit?.proposalReason!==undefined ? {proposalReason:state==="question"?visit.proposalReason:null,
       phoneAgreed:state==="agreed"&&visit.phoneAgreed===true,autoSlot:state==="agreed"?visit.autoSlot??null:null}:{}),
+  };
+}
+
+function sharedRow(repair: SharedRepair, visitsOn: boolean, locale: Session["locale"]): TenantSharedRepairRow {
+  const stage = repairStage(repair.status);
+  const agreed = visitsOn && repair.visitAt !== null;
+  return {
+    repairCategory: repair.repairCategory, category: repair.category, stage,
+    steps: stage ? repairSteps(stage, repair.completedOn, visitsOn ? (agreed ? "agreed" : "none") : undefined) : [],
+    when: agreed ? visitWhen(repair.visitAt!, repair.timezone, locale) : null,
   };
 }
 
@@ -135,7 +151,11 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       };
     }
     const repairs = rows.map(r => ({ id: r.id, number: r.number, title: r.title, category: r.category, stage: repairStage(r.status) }));
-    return visitsOn ? { state: "list", repairs, visitsOn: true } : { state: "list", repairs };
+    // The roommates' cards are extra. A failed read must not take the tenant's own repairs and the form down.
+    const shared = await (deps.shared ?? tenantSharedRepairs)(session, leaseId, visitsOn)
+      .then(found => found.map(r => sharedRow(r, visitsOn, session.locale)))
+      .catch(error => { logServerError("mgt204_shared_repairs", error); return []; });
+    return { state: "list", repairs, ...(shared.length ? { shared } : {}), ...(visitsOn ? { visitsOn: true as const } : {}) };
   } catch (error) {
     logServerError("b090_tenant_repair", error);
     return { state: "error" };

@@ -164,7 +164,8 @@ test("已確認租金 is not shown to users", () => {
       }
       if (/\.test\.tsx?$/.test(entry)) continue;
       if (!/\.(ts|tsx|json)$/.test(entry)) continue;
-      const text = readFileSync(path, "utf8");
+      // Spec-Change: MGT-213-AC1 (CoS 2026-12-22) — the fee's row says of which rent it is a share, in this one sentence. The label stays banned.
+      const text = readFileSync(path, "utf8").replace("已確認租金的 {n}%", "");
       if (text.includes("已確認租金")) hits.push(path);
     }
   };
