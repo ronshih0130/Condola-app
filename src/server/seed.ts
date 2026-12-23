@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Client } from "pg";
-import { withClient } from "./db";
+import { Client } from "pg";
+import { resolveConnectionString, withClient } from "./db";
 import { MAIL_DAILY_KEY } from "./mail-limit";
 import { captureHandoverBeforeDemoReset } from "./handover-demo-reset";
 import { buildStoredConsent, writeConsentSql } from "./consent";
@@ -70,7 +70,25 @@ const PEOPLE: UserSeed[] = [
   { id: USERS.coastAdmin, email: "admin@coast.demo", name: "高海明", phone: "+886921000099" },
 ];
 
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+/**
+ * The reset deletes everything, so it runs only on a database on this computer. There is no setting that changes this.
+ * Asks the driver which host it would connect to (it also reads ?host= and PGHOST); no connection is opened here.
+ */
+export function assertLocalDatabase(address = resolveConnectionString()) {
+  let host: string | undefined;
+  try {
+    if (address?.trim()) host = new Client({ connectionString: address }).host.toLowerCase();
+  } catch {
+    // An address the driver can't read isn't a local one. Its text may hold a password, so it isn't repeated.
+  }
+  if (!host || !(LOCAL_HOSTS.has(host) || host.startsWith("/"))) {
+    throw new Error("The demo reset runs only on a local database (127.0.0.1, localhost, ::1 or a socket). DATABASE_URL is empty or names another host. Nothing was changed.");
+  }
+}
+
 export async function resetAndSeed() {
+  assertLocalDatabase();
   await withClient(async (client) => {
   try {
     await client.query("BEGIN");

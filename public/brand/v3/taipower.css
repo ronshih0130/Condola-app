@@ -22,3 +22,10 @@ html[data-brand-v3] :is(.v3-reading-hint,.v3-reading-refusal p) { margin:4px 0 0
 html[data-brand-v3] .v3-reading-hint:empty { display:none; }
 html[data-brand-v3] .v3-reading-refusal { display:block; }
 html[data-brand-v3] .v3-reading-refusal a { display:inline-flex; align-items:center; min-height:44px; }
+/* MGT-220: a month that is already registered, and the sums of two meters. */
+html[data-brand-v3] .v3-taipower-choice > p { margin:0; overflow-wrap:anywhere; }
+html[data-brand-v3] .v3-taipower-choice legend { line-height:1.6; overflow-wrap:anywhere; }
+html[data-brand-v3] .v3-electricity-guide:empty { display:none; }
+html[data-brand-v3] .v3-electricity-sums { margin:8px 0; }
+html[data-brand-v3] .v3-electricity-sums p { margin:0; overflow-wrap:anywhere; }
+html[data-brand-v3] .v3-electricity-sums button { min-height:44px; padding-inline:0; }
