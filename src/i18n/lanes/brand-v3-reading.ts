@@ -14,6 +14,12 @@ const zh = {
   filledOther: "已帶入上次登記的本期度數。租客已不同，請確認是否為本期開始時的度數。",
   source: "上次登記：{month}，{kwh} 度",
   differs: "上期度數與上次登記不同，這期帳單不會接續上次的度數。",
+  // PROPOSED (order*): not adopted yet.
+  order: "{month}的電費已從相同的上期度數登記，再確認這一期會重複收費。請先到{month}的電費登記，將上期度數改為這一期的本期度數，試算並確認登記後，再回來確認這一期。",
+  orderNext: "前往{month}的電費登記",
+  orderBilled: "{month}的電費已從相同的上期度數登記，並已列入帳單，再確認這一期會重複收費。請在這一期的本期度數填入與上期相同的度數，本期電費為 0。",
+  orderContact: "如這兩期的租客不同，請聯絡租多啦。",
+  orderEarlier: "{month}的電費在這次試算之後已從相同的上期度數登記，再確認這一期會重複收費。請將上期度數改為{month}的本期度數，再重新試算。",
 };
 const en: typeof zh = {
   billed: "This electricity is already on a bill and can't be changed. Correct it in next month's registration: keep this month's current reading as the previous reading, and the next bill makes up the difference.",
@@ -26,6 +32,11 @@ const en: typeof zh = {
   filledOther: "Filled in from the last registered reading. The tenant is different now, so check that this was the reading at the start of this month.",
   source: "Last registered: {month}, {kwh} kWh",
   differs: "This differs from the last registered reading, so this bill won't continue from it.",
+  order: "{month} is already registered from the same previous reading, so confirming this month would charge the same electricity twice. First open the {month} registration, change its previous reading to this month's current reading, review and confirm it, then come back and confirm this month.",
+  orderNext: "Go to the {month} registration",
+  orderBilled: "{month} is already registered from the same previous reading and is on a bill, so confirming this month would charge the same electricity twice. Enter the same number as the previous reading in this month's current reading, so this month's electricity is 0.",
+  orderContact: "If the two months have different tenants, contact Condola support.",
+  orderEarlier: "{month} was registered from the same previous reading after this review, so confirming this month would charge the same electricity twice. Change the previous reading to {month}'s current reading and review again.",
 };
 
 export type ReadingCopy = typeof zh;

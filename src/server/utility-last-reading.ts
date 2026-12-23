@@ -17,10 +17,13 @@ import { rateMajorFromStored } from "./utility-post";
 export type LastReading = { kwh: number; month: string; sameTenant: boolean; blank?: true };
 /** A billed registration can't change. next: keeping its 本期度數 as the next 上期度數 makes up the difference. contact: it wouldn't. */
 export type BilledHelp = { kind: "next"; month: string; runId: string | null } | { kind: "contact" };
-export type ReadingView = { last: Record<string, LastReading>; billed: BilledHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
+/** Another month is registered from the same 上期度數 in these spaces, so confirming this one would charge the same kWh twice.
+ *  earlier: it is an earlier month, registered after this one was reviewed. */
+export type OrderHelp = { month: string; runId: string; billed: boolean; spaces: string[]; earlier?: true };
+export type ReadingView = { last: Record<string, LastReading>; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
 type Request = { unitId: string; spaceIds: string[]; month: string; error?: string; typed?: string | string[]; rate?: string };
 
-type Reading = { spaceId: string; leaseId: string | null; previousKwh: number | null; currentKwh: number | null };
+type Reading = { spaceId: string; leaseId: string | null; previousKwh: number | null; currentKwh: number | null; kwh: number | null };
 type Run = { id: string; status: string; month: string; rate: string; inputs: unknown; billed: string[] | null };
 
 function readings(inputs: unknown): Reading[] {
@@ -28,7 +31,17 @@ function readings(inputs: unknown): Reading[] {
   if (!Array.isArray(rows)) return [];
   const kwh = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
   return rows.flatMap(row => row && typeof row === "object" && typeof row.spaceId === "string"
-    ? [{ spaceId: row.spaceId, leaseId: typeof row.leaseId === "string" ? row.leaseId : null, previousKwh: kwh(row.previousKwh), currentKwh: kwh(row.currentKwh) }] : []);
+    ? [{ spaceId: row.spaceId, leaseId: typeof row.leaseId === "string" ? row.leaseId : null, previousKwh: kwh(row.previousKwh), currentKwh: kwh(row.currentKwh), kwh: kwh(row.kwh) }] : []);
+}
+
+/**
+ * The spaces where both months of one meter use electricity from the same 上期度數: the later one already contains the earlier
+ * one's kWh. A month of 0 kWh takes nothing, and 平均分攤 has no readings. Whoever lives there.
+ */
+export function chargedTwice(inputs: unknown, other: unknown): string[] {
+  const starts = (value: unknown) => new Map(readings(value).flatMap(row => row.previousKwh !== null && (row.kwh ?? 0) > 0 ? [[row.spaceId, Math.round(row.previousKwh * 1000)] as const] : []));
+  const others = starts(other);
+  return [...starts(inputs)].filter(([space, start]) => others.get(space) === start).map(([space]) => space);
 }
 
 /** Who is in each space during the month (null: a stay whose end nobody confirmed, so nobody can say), and whether a lease there runs to the end of it, as far as an end is known. */
@@ -117,6 +130,16 @@ export async function readingView(session: Session, request: Request): Promise<R
         && were(run, id).size === 1 && same(were(run, id), then.who(id)) && then.stays(id);
       return changed.every(continues) && !await sharedMeterIn(client, session, request.unitId, month) ? { kind: "next", month, runId: later[0]?.id ?? null } : contactUs;
     };
-    return { last, billed: request.error === "errors.utilityBilled" ? await help() : null, typed, rate: request.error && request.rate !== undefined ? request.rate : null };
+    /** Read again, not taken from the address: once the order is right, the notice is gone. */
+    const order = (): OrderHelp | null => {
+      const run = all.find(run => run.month === request.month);
+      if (!run) return null;
+      for (const other of [...runs.filter(other => other.month > run.month).reverse(), ...runs.filter(other => other.month < run.month)]) {
+        const spaces = chargedTwice(run.inputs, other.inputs);
+        if (spaces.length) return { month: other.month, runId: other.id, billed: spaces.some(id => other.billed?.includes(id)), spaces, ...(other.month < run.month && { earlier: true as const }) };
+      }
+      return null;
+    };
+    return { last, billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
   }), requireOrgScope(session));
 }

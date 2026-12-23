@@ -96,6 +96,22 @@ test("a billed registration: next month where that is true, support where it isn
   }
 });
 
+test("a later month already registered from the same figure: which one, the way on, and nothing once it is put right", async () => {
+  const order = { month: "2027-01", runId: RUN, billed: false, spaces: [ROOM] }, draft = { status: "draft", previousKwh: 1080 };
+  const html = await page(view({ order }), { error: "errors.utilityOrder" }, draft);
+  assert.match(text(html), /1F · A\|2027 年 1 月的電費已從相同的上期度數登記，再確認這一期會重複收費。[^|]*\|前往2027 年 1 月的電費登記\|/);
+  assert.ok(html.includes(`href="/m/rent/utilities?unit=${UNIT}&amp;month=2027-01&amp;run=${RUN}"`));
+  assert.doesNotMatch(html, /banner|\{month\}/);
+  assert.match(html, /<i>confirm<\/i>/, "the review stays, to confirm it afterwards");
+  const billed = await page(view({ order: { ...order, billed: true } }), { error: "errors.utilityOrder" }, draft);
+  assert.match(text(billed), /並已列入帳單，[^|]*本期電費為 0。\|如這兩期的租客不同，請聯絡租多啦。 \|聯絡租多啦\|/);
+  assert.doesNotMatch(billed, /month=2027-01/);
+  const earlier = await page(view({ order: { ...order, month: "2026-11", earlier: true } }), { error: "errors.utilityOrder" }, draft);
+  assert.match(text(earlier), /1F · A\|2026 年 11 月的電費在這次試算之後已從相同的上期度數登記，[^|]*請將上期度數改為2026 年 11 月的本期度數，再重新試算。\|/);
+  assert.doesNotMatch(earlier, /並已列入帳單|前往2026/);
+  assert.doesNotMatch(await page(view({ order: null }), { error: "errors.utilityOrder" }, draft), /reading-order|banner/);
+});
+
 test("a reading below the billed one, and the price check, say how to go on", async () => {
   const lower = text(await page(view(), { error: "errors.utilityLower" }));
   assert.match(lower, /請在本期度數填入與上期相同的度數，本期電費為 0；等電表超過該度數後，再依實際度數登記。如已更換電表，請將上期度數改為新電表的起始度數。/);

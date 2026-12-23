@@ -35,6 +35,7 @@ import {
   utilityLineDescription,
 } from "./utility-post";
 import { requireOrgScope } from "./org-guard";
+import { chargedTwice } from "./utility-last-reading";
 import { paymentMonthDaySql } from "./payment-report-month";
 import { asService, correctionSeededMilli, parseSharedRecord, readRunSharedConfig, seededTotalMilli, sharedWeights, splitSharesMilli, type SharedRecord } from "./b109b-run-split";
 
@@ -914,10 +915,39 @@ async function syncElectricityRegistrations(client: Client, session: Session, ru
   return result;
 }
 
+/**
+ * 3.0: a month is not registered when a later one already starts from the same 上期度數 in the same room, on the same meter: the
+ * same kWh would be charged twice. Nor when an earlier one from that figure was registered after this one was reviewed: the
+ * review couldn't show the warning then. Reviewed again with that warning, it is the person's decision, as before.
+ * Only after syncElectricityRegistrations, which holds the unit's settlement lock until this transaction ends: whoever
+ * registered the other month first has committed by then, and this statement sees it.
+ * A corrected run is refused only for what it would charge anew, so that one with billed electricity can always return to registered.
+ */
+async function assertNotChargedTwice(client: Client, orgId: string, runId: string, corrected: boolean, frozen: ReadonlySet<string>) {
+  const rows = await many<{ own: boolean; inputs: unknown }>(client, `SELECT r.id = own.id AS own, r.inputs FROM utility_allocation_runs own
+      JOIN utility_allocation_runs r ON r.org_id = own.org_id AND r.meter_id = own.meter_id
+        AND (r.id = own.id OR (r.status IN ('approved', 'posted', 'pending_repost')
+          AND (r.period_start > own.period_start OR greatest(r.approved_at, r.computed_at) >= own.computed_at)))
+    WHERE own.org_id = $1 AND own.id = $2`, [orgId, runId]);
+  const inputs = rows.find((row) => row.own)?.inputs;
+  const again = new Set(rows.flatMap((row) => row.own ? [] : chargedTwice(inputs, row.inputs)));
+  if (!again.size) return;
+  if (corrected) {
+    const anew = await many<{ id: string; space: string }>(client, `SELECT l.id::text, coalesce(l.room_id, m.unit_id)::text AS space
+        FROM utility_allocation_lines l JOIN utility_allocation_runs r ON r.id = l.run_id JOIN meters m ON m.id = r.meter_id
+       WHERE l.org_id = $1 AND l.run_id = $2 AND l.lease_id IS NOT NULL AND l.bearer = 'tenant' AND l.amount_minor > 0
+         AND coalesce((SELECT sum(il.amount_minor) FROM invoice_lines il WHERE il.org_id = l.org_id AND il.allocation_line_id = l.id), l.posted_amount_minor)
+             IS DISTINCT FROM l.amount_minor`, [orgId, runId]);
+    if (!anew.some((line) => again.has(line.space) && !frozen.has(line.id))) return;
+  }
+  throw new FlowError("errors.utilityOrder");
+}
+
 export async function confirmUtilityRun(session: Session, runId: string) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
   if (!runId) throw new FlowError("errors.required");
+  const v3 = await brandV3ReadForOrg(session.orgId);
   const posted = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
     const run = await maybe<{ id: string; status: string; utility_bill_id: string | null }>(
@@ -942,6 +972,10 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
     // Sync holds the unit settlement lock through posting; these lines produce zero additional charges.
     const frozen = new Set(fullBill.status === "off" ? fullBill.frozen : []);
+    // Pressed twice, or a correction that registered nothing new: nothing is charged here.
+    if (v3 && priorStatus !== "posted" && !(priorStatus === "pending_repost" && fullBill.status === "registered" && !fullBill.registered)) {
+      await assertNotChargedTwice(client, session.orgId, runId, priorStatus === "pending_repost", frozen);
+    }
     await client.query(`SELECT set_config('app.change_reason', '確認登記電費', true)`);
     const lines = await many<PostedLine>(client, `${POSTED_LINE_SQL} WHERE l.run_id = $1 ORDER BY l.id`, [runId]);
     const present = await existingInvoiceLineIds(
