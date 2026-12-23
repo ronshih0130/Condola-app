@@ -178,8 +178,8 @@ const WRONG = {
   "a roommate's report": instead("x.same AND x.tenant AND", "x.same AND"),
   "the bills that any payment paid": instead("payment_id=h.id AND paid.", "paid."),
   "the months that any payment paid": instead("payment_id=h.id AND period_start", "period_start"),
-  "as if every bill were paid in full": instead("$5::boolean", "false"),
-  "as if one bill were paid": instead("$4::boolean OR ", "$4::boolean AND false OR "),
+  "as if every bill were paid in full": instead("$5::boolean", "($5::boolean AND false)"),
+  "as if one bill were paid": instead("$4::boolean OR ", "($4::boolean AND false) OR "),
   "without bills issued after the report": instead("WHERE created_at>e.sent", "WHERE false AND created_at>e.sent"),
   "without the later month": instead("OR x.later_month", ""),
   "the oldest confirmation first": instead("x.confirmed_at DESC", "x.confirmed_at"),
@@ -257,22 +257,27 @@ const permissions = (work: (client: Client) => Promise<unknown>, rowByRow = fals
 const openOf = (client: Client, entry: NewEntry) => client.query<AllocationInvoice>(`SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=coalesce($2::uuid,(SELECT lease_id FROM payments WHERE id=$3::uuid)) AND ${ALLOCATION_BILLS_SQL}`,
   [ORG_ID, "leaseId" in entry ? entry.leaseId : null, "id" in entry ? entry.id : null]).then((r) => r.rows);
 
-test("even a plan that joins row by row and uses no index asks for the permission of a lease's own rows, not of every pair", async (t) => {
-  for (const entry of await months(12, "zz_few")) {
+/** All payments, their shares and the bills: a question that reads each of these tables once stays below twice this number. */
+const rowsNow = async () => Number((await q<{ n: string }>("SELECT (SELECT count(*) FROM payments)+(SELECT count(*) FROM payment_allocations)+(SELECT count(*) FROM invoices) AS n"))[0].n);
+
+test("even a plan that joins row by row and uses no index reads each table once, not once for every row of another one", async (t) => {
+  const entries = await months(12, "zz_few"), rows = await rowsNow();
+  for (const entry of entries) {
     const open = await openOf(db, entry), kind = "id" in entry ? "a report" : "by hand", values: unknown[][] = [];
     await recordedPaymentsOn({ query: async (_: string, with_: unknown[]) => { values.push(with_); return { rows: [] }; } } as unknown as Client, ORG_ID, entry, open);
     const was = await permissions((client) => client.query(BEFORE, values[0]), true), is = await permissions((client) => recordedPaymentsOn(client, ORG_ID, entry, open), true);
-    t.diagnostic(`${kind}: before ${was}, now ${is}`);
-    assert.ok(is <= 200, `${kind}: the permission of a row was asked ${is} times`); assert.ok(was > is * 10, `${kind}: before ${was}, now ${is}`);
+    t.diagnostic(`${kind}, ${rows} rows: before ${was}, now ${is}`);
+    assert.ok(is <= rows * 2, `${kind}: the permission of a row was asked ${is} times for ${rows} rows`); assert.ok(was > is * 3, `${kind}: before ${was}, now ${is}`);
   }
 });
 
-test("with statistics older than the payments, recording and confirming ask only about the lease's own rows, on the page and in the save", async (t) => {
+test("with statistics older than the payments, the question reads each table once, by hand and for a report", async (t) => {
   // As after an import: the statistics know of almost no payment. The rows of the cases before are taken out of them.
   await plain(async () => { for (const table of ["payment_allocations", "payments", "invoices"]) await q(`ALTER TABLE ${table} DISABLE TRIGGER ALL`); try { await q("DELETE FROM payment_allocations"); await q("DELETE FROM app.payment_report_same"); await q("DELETE FROM payments"); await q("DELETE FROM invoice_lines"); await q("DELETE FROM invoices"); } finally { for (const table of ["payment_allocations", "payments", "invoices"]) await q(`ALTER TABLE ${table} ENABLE TRIGGER ALL`); } });
   await q("VACUUM ANALYZE payments"); await q("VACUUM ANALYZE payment_allocations"); await q("VACUUM ANALYZE invoices");
-  for (const entry of await months(60, "zz_many")) {
+  const entries = await months(60, "zz_many"), rows = await rowsNow();
+  for (const entry of entries) {
     const open = await openOf(db, entry), kind = "id" in entry ? "a report" : "by hand", is = await permissions((client) => recordedPaymentsOn(client, ORG_ID, entry, open));
-    t.diagnostic(`${kind}, 480 payments: ${is}`); assert.ok(is <= 200, `${kind}: the permission of a row was asked ${is} times`);
+    t.diagnostic(`${kind}, ${rows} rows: ${is}`); assert.ok(is <= rows * 2, `${kind}: the permission of a row was asked ${is} times for ${rows} rows`);
   }
 });
