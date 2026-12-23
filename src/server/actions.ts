@@ -335,21 +335,27 @@ export async function actionSign(formData: FormData) {
 }
 
 /** MGT-226-AC2: staff's 「登錄繳款」 dialog. When a report arrived that it didn't show, nothing is saved, and the answer is the
- * reports that wait now, so that the dialog can ask and keep what was typed. */
-export async function actionRecordByHand(formData: FormData): Promise<WaitingReportRow[] | undefined> {
+ * reports that wait now, so that the dialog can ask and keep what was typed. AC10: the same with money that already counts. */
+export async function actionRecordByHand(formData: FormData): Promise<WaitingReportRow[] | RecordingQuestion | undefined> {
   await requireCurrentConsent();
   formData.set("returnTo", "staff");
-  const waiting = await recordFromForm(formData);
-  return waiting ? waitingReportRows(await getSession(), text(formData.get("leaseId"))) : undefined;
+  const refused = await recordFromForm(formData);
+  if (!refused) return;
+  const session = await getSession(), leaseId = text(formData.get("leaseId"));
+  if (refused === "errors.paymentReportWaiting") return waitingReportRows(session, leaseId);
+  const question = await recordingQuestion(session, { leaseId, amountMajor: num(formData.get("amount")), paidOn: text(formData.get("paidOn")) || taipeiToday() }, session.locale);
+  return question ?? bounce(`/m/leases/${leaseId}?tab=ledger`, new FlowError(refused));
 }
 
 export async function actionRecordPayment(formData: FormData): Promise<void> {
   await requireCurrentConsent();
-  if (await recordFromForm(formData)) bounce(`/m/leases/${text(formData.get("leaseId"))}?tab=ledger`, new FlowError("errors.paymentReportWaiting"));
+  const refused = await recordFromForm(formData);
+  if (refused) bounce(`/m/leases/${text(formData.get("leaseId"))}?tab=ledger`, new FlowError(refused));
 }
 
-/** True: refused because a report waits that the form didn't show. Both actions above check the consent first. */
-async function recordFromForm(formData: FormData): Promise<true | undefined> {
+/** Refused with a question: a report waits that the form didn't show, or money that already counts may be this payment. Both
+ * actions above check the consent first. */
+async function recordFromForm(formData: FormData): Promise<"errors.paymentReportWaiting" | "errors.paymentMaybeRecorded" | undefined> {
   const leaseId = text(formData.get("leaseId"));
   const staff = text(formData.get("returnTo")) !== "tenant";
   const back = staff ? `/m/leases/${leaseId}?tab=ledger` : tenantPayHome(formData);
@@ -362,12 +368,12 @@ async function recordFromForm(formData: FormData): Promise<true | undefined> {
       last5: text(formData.get("last5")).trim(),
       reference: text(formData.get("reference")),
       requestId: text(formData.get("requestId")) || undefined,
-      ...(staff ? { reportsShown: text(formData.get("reportsShown")) } : {}),
+      ...(staff ? { reportsShown: text(formData.get("reportsShown")), recordedShown: text(formData.get("recordedShown")) } : {}),
       ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),
     });
     redirect(staff ? back : `${back}?done=1`);
   } catch (error) {
-    if (staff && error instanceof FlowError && error.key === "errors.paymentReportWaiting") return true;
+    if (staff && error instanceof FlowError && (error.key === "errors.paymentReportWaiting" || error.key === "errors.paymentMaybeRecorded")) return error.key;
     bounce(back, error);
   }
 }
@@ -376,6 +382,7 @@ import { ERRORS } from "../i18n/errors";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
 import { confirmedHref } from "./mgt195-after-confirm";
 import { reportPanelOn } from "./payment-panel-links";
+import { recordingQuestion, type RecordingQuestion } from "./recording-question";
 import { recordSamePayment } from "./same-payment";
 import { waitingReportRows, type WaitingReportRow } from "./waiting-report-rows";
 import { reportHref } from "../lib/report-href";

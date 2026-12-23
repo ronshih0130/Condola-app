@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-65-AC1 (Ron 2026-12-23): replaces the CHECK on app.helper_urgent_items.word by the same 14 words plus four more, after comparing the old list exactly. No row, table, column, function, grant, policy or flag change; an app version that knows only the 14 words keeps working."
+}

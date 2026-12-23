@@ -131,6 +131,16 @@ test("S2 R10-DISPATCH-LINK: 「已派給{廠商}」, the 0-outbound line, the li
   assert.match(html, /class="btn pri" data-testid="ops-copy-link">複製連結</);
   assert.match(html, /readOnly=""|readonly=""/); assert.match(html, /value="http:\/\/localhost\/v\/abc"/);
 });
+test("MGT-184-AC8: a vendor who can't open the job: one sentence, no link and no button", () => {
+  for (const [locale, title, says] of [["zh-TW", "已派給Synthetic vendor", "Synthetic vendor目前無法用連結查看本案，也不會收到通知，請直接聯絡。"],
+    ["en", "Assigned to Synthetic vendor", "Synthetic vendor can&#x27;t open this work order with a link right now and won&#x27;t be notified. Please contact them directly."]] as const) {
+    const html = renderToStaticMarkup(<DispatchedDrawer locale={locale} closeHref="/m/tickets" dispatched={{ vendor: "Synthetic vendor", link: null }} />);
+    assert.ok(html.includes(title) && html.includes(`<p data-testid="ops-vendor-unreachable">${says}</p>`), html);
+    assert.doesNotMatch(html, /ops-copy-link|<input|系統不會代你寄出|does not send the link/);
+    const open = renderToStaticMarkup(<DispatchedDrawer locale={locale} closeHref="/m/tickets" dispatched={{ vendor: "Synthetic vendor", link: "http://localhost/v/abc" }} />);
+    assert.ok(open.includes(title) && open.includes("ops-copy-link") && !open.includes(says));
+  }
+});
 test("MGT-116-AC7: share only on tap, URL only; cancellation and denied copy keep a manual path", async () => {
   const link = "https://example.test/v/synthetic";
   const shares: ShareData[] = [];

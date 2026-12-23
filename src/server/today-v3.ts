@@ -13,6 +13,7 @@ import { rentRoll } from "./queries";
 import type { Session } from "./types";
 import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
 import { todayBillsNotice } from "./b169-bills";
+import { remindersNotSentAllowed, remindersNotSentTurn } from "./reminders-not-sent";
 
 /** Forbidden is an absent source; an operational failure is never an empty list. */
 export async function readTodayTurn<T extends { state: string }>(read: () => Promise<T>, source?: string): Promise<T | { state: "off" } | { state: "unavailable" }> {
@@ -96,11 +97,14 @@ export type TodayReadDeps = {
   /** B-077: only the default deps read snoozes, so callers passing their own deps get exactly today's result. */
   snoozes?: typeof readTodaySnoozes;
   inviteFailures?: typeof import("./esign/create-signing-state").readInviteFailureTurns;
+  /** MGT-229: only the default deps read it, as with the snoozes. */
+  reminders?: typeof remindersNotSentTurn;
 };
 export const TODAY_READS: Required<TodayReadDeps> = {
   enabled: todayOperationsEnabled, payments: staffPaymentTurns, rentals: staffRentalTurns,
   overdue: staffOverdueTurns, roomUnits: roomUnitsFor, repairs: todayRepairRows,
   bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn, snoozes: readTodaySnoozes, inviteFailures: async session => (await import("./esign/create-signing-state")).readInviteFailureTurns(session),
+  reminders: remindersNotSentTurn,
 };
 /** Which lists this session's role may have at all. The 今天 page (today-page-load.ts) asks the same question here. */
 export function todayAccess(session: Session) {
@@ -114,13 +118,14 @@ export function todayAccess(session: Session) {
     bankAllowed: can(session, "bank.reconcile"),
     monthCloseAllowed: can(session, "month.close") && can(session, "stmt.view"),
     replyAllowed: staffLead && can(session, "messages.send"),
+    remindersAllowed: remindersNotSentAllowed(session), // MGT-229-AC5
   };
 }
 export async function readTodayTurns(session: Session, deps: TodayReadDeps = TODAY_READS): Promise<TodayTurns> {
-  const { paymentAllowed, rentalAllowed, repairAllowed, bankAllowed, monthCloseAllowed, replyAllowed } = todayAccess(session);
+  const { paymentAllowed, rentalAllowed, repairAllowed, bankAllowed, monthCloseAllowed, replyAllowed, remindersAllowed } = todayAccess(session);
   const none = { payments: { state: "off" as const }, rentals: { state: "off" as const }, overdue: { state: "off" as const }, repairs: { state: "off" as const },
     bank: { state: "off" as const }, monthClose: { state: "off" as const }, reply: { state: "off" as const }, roomUnits: {} };
-  if (!paymentAllowed && !rentalAllowed && !repairAllowed && !bankAllowed && !monthCloseAllowed && !replyAllowed) return none;
+  if (!paymentAllowed && !rentalAllowed && !repairAllowed && !bankAllowed && !monthCloseAllowed && !replyAllowed && !remindersAllowed) return none;
   const gate = await readTodayTurn(async () => ({ state: "ready" as const, enabled: await deps.enabled(session) }), "gate");
   if (gate.state !== "ready" || !gate.enabled) {
     const state = gate.state === "unavailable" ? "unavailable" as const : "off" as const;
@@ -145,8 +150,9 @@ export async function readTodayTurns(session: Session, deps: TodayReadDeps = TOD
   }
   const inviteFailures = rentalAllowed && deps.inviteFailures
     ? await readTodayTurn(()=>deps.inviteFailures!(session), "invites") : undefined;
+  const reminders = remindersAllowed && deps.reminders ? await readTodayTurn(() => deps.reminders!(session), "reminders") : undefined;
   const turns: TodayTurns = { payments, rentals, overdue, repairs, bank, monthClose, reply, roomUnits,
-    ...(inviteFailures && inviteFailures.state !== "off" ? {inviteFailures} : {}) };
+    ...(inviteFailures && inviteFailures.state !== "off" ? {inviteFailures} : {}), ...(reminders && reminders.state !== "off" ? { reminders } : {}) };
   // B-077 / MGT-142-AC7: after the readers, one list call for the viewer's current candidates; a failure fails open.
   const readSnoozes = deps.snoozes;
   if (!readSnoozes) return turns;

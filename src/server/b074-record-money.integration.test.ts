@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
+import { recordingQuestion } from "./recording-question";
 import { recordPayment } from "./domain";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { recordMoneyChoices } from "./b074-record-money";
@@ -120,8 +121,11 @@ test("MGT-143-AC4, AC4b: the form's cash body records through recordPayment; the
     assert.deepEqual(row, { method: "cash", last5: null, amount: "40000", n: 1 });
     const after = (await choices(staff.manager!)).find(c => c.leaseId === l.id);
     assert.deepEqual([after?.balanceMinor, after?.paidMinor], [60000, 40000], "部分已繳: paid 400, 600 still owed");
+    // MGT-226-AC3a, AC12: money would be left over, so 「金額超過待收金額。」 comes only after "another payment".
+    const over = { ...body, amountMajor: 601 }, question = await recordingQuestion(staff.manager!, over, "zh-TW");
+    assert.equal(question?.rows[0].id, first.paymentId);
     await assert.rejects(
-      () => recordPayment(staff.manager!, { ...body, amountMajor: 601, requestId: randomUUID() }),
+      () => recordPayment(staff.manager!, { ...over, requestId: randomUUID(), recordedShown: question!.shown }),
       (e: unknown) => (e as { key?: string }).key === "errors.amountTooHigh",
     );
     await recordPayment(staff.manager!, { ...body, amountMajor: 600, requestId: randomUUID() });

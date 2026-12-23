@@ -2,7 +2,6 @@ import { helperGroupCopy as copy } from "@/i18n/lanes/line-helper";
 import type { SlotKind } from "../../b088-visit-rules";
 import type { RepairFields } from "./extract";
 import type { LineReplyAction, LineReplyMessage } from "../transport";
-import type { Danger } from "./danger";
 import { plainText } from "./words";
 
 /** LINE's limit for one reply. */
@@ -26,16 +25,13 @@ export function cardMessage(lines: string[], buttons: LineReplyAction[], styles?
 /** One line of plain text that LINE cannot refuse: no control characters, no half character. */
 const plain = (text: string, max: number) => [...text.replace(/\p{C}/gu, " ").trim()].slice(0, max).join("");
 /**
- * Section 3. Text messages only: LINE refuses a whole reply when one message in it is invalid, and its documents do not say
- * that the reply token still works after that. So there is no card (and no 「聯絡管理方」 button) that could cost the safety lines.
+ * PLT-65-AC1, amended 2026-12-23: one sentence and no question. Who to contact follows only where the sentence asks for it. Text messages only:
+ * LINE refuses a whole reply when one message in it is invalid, and its documents do not say that the reply token still works after that.
  */
-export function dangerMessages(danger: Danger, company: { name: string; phone: string }, urgent: "saved" | "failed" | "unknown"): LineReplyMessage[] {
+export function dangerMessages(company: { name: string; phone: string }, urgent: "saved" | "failed" | "unknown"): LineReplyMessage[] {
+  if (urgent === "saved") return [textMessage(copy.urgentSaved)];
   const contact = [plain(company.name, 200), plain(company.phone, 60)].filter(Boolean).join(" ");
-  return [
-    textMessage(danger.line, copy.dangerContact),
-    ...(contact ? [textMessage(contact)] : []),
-    ...(urgent === "saved" ? [textMessage(copy.urgentSaved)] : urgent === "failed" ? [textMessage(copy.urgentFailed)] : []),
-  ];
+  return [textMessage(urgent === "failed" ? copy.urgentFailed : copy.dangerContact), ...(contact ? [textMessage(contact)] : [])];
 }
 export const joinMessages = () => [textMessage(copy.joined, copy.aiNotice)];
 /** The notice alone, in a group that is already set up. Whoever sends it, or setUpMessages, also notes that LINE took it (`store.told`). */
