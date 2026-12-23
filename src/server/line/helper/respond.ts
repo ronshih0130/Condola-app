@@ -118,7 +118,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
         return [];
       }
     }
-    return report.words(event, at);
+    return report.words(event, at, found => danger(found, event, channel, group, person, fresh));
   }
 
   const read = (raw: WebhookEvent, channel: HelperChannel) => {

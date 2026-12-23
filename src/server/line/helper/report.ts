@@ -2,7 +2,7 @@ import { helperGroupCopy as copy } from "@/i18n/lanes/line-helper";
 import type { LineReplyMessage } from "../transport";
 import type { HelperEvent } from "./events";
 import { checkedFields, labelledSlots, NO_FIELDS, type ExtractRepair, type RepairExtraction, type RepairFields } from "./extract";
-import { findDanger } from "./danger";
+import { findDanger, type Danger } from "./danger";
 import { matterHash, messageHash, newHandle, readHandle, sentenceHash } from "./hashes";
 import { helperLinks, type HelperLinks } from "./links";
 import { aiNoticeMessages, askSymptomMessages, askTimeMessages, draftMessages, formMessages, personMessages, postedAct, sentences, sentMessages, setUpMessages, textMessage, welcomeMessages, type CardAct } from "./messages";
@@ -141,7 +141,8 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
     }
   }
 
-  async function words(event: Words, at: Where): Promise<LineReplyMessage[]> {
+  /** `alarm` saves the urgent item and gives its answer. */
+  async function words(event: Words, at: Where, alarm: (found: Danger) => Promise<LineReplyMessage[]>): Promise<LineReplyMessage[]> {
     const posted = event.kind === "message" ? postedAct(event.raw) : null;
     if (posted) { const said = await press(event, at); if (said) return said; }
     const starts = startsRepair(event.text), sure = starts === "sure" || event.mentioned;
@@ -176,6 +177,15 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
     }
     if (says(event.text, copy.noRepair) && !event.others) return draft && await store.drop(draft.id, draft.version, true) ? [textMessage(copy.noRepairDone)] : [];
     const answers = turn.draft && (turn.draft.state === "ask_symptom" || turn.draft.state === "ask_time") && (event.mentioned || !event.others) && event.text;
+    if (answers) {
+      // 「插座怎麼了？」 「漏水」: only the two together are clear danger. Fixed words, no AI, and the open question ends.
+      const { id, version, fields } = turn.draft!, together = findDanger([fields.item, fields.symptom, event.text].filter(Boolean).join("，"));
+      if (together) {
+        const said = await alarm(together);
+        try { await store.drop(id, version, false); } catch { log("draft_not_ended"); }
+        return said;
+      }
+    }
     if (answers && turn.reads) {
       // 「馬桶不通」 while the helper asks about the 冷氣 is a second report, not the answer.
       const other = starts ? await read(at, event.text, "none", NO_FIELDS) : null;

@@ -35,9 +35,17 @@ test("PLT-65-AC1 the 120 sentences: a small leak, a stove, the gas bill and 「�
 });
 test("PLT-65-AC1 the manager's item names the danger by a fixed word", () => {
   for (const [text, word] of [["廚房有瓦斯味", "瓦斯"], ["我剛剛被電到", "觸電"], ["被熱水燙傷了", "受傷"], ["室友叫不醒", "昏倒"], ["我媽喘不過氣", "沒有呼吸"], ["好像食物中毒", "中毒"],
-    ["插座有火花", "漏電"], ["樓上火災", "起火"], ["廚房好多煙", "冒煙"], ["插座發黑", "燒焦"], ["困在電梯裡", "受困"], ["天花板掉下來", "掉落"], ["整間都是水", "淹水"],
+    ["插座有火花", "漏電"], ["樓上火災", "起火"], ["廚房好多煙", "冒煙"], ["插座發黑", "燒焦"], ["困在電梯裡", "受困"], ["天花板掉下來", "掉落危險"], ["一氧化碳中毒", "一氧化碳"], ["磁磚掉下來，有人受傷", "受傷"], ["整間都是水", "淹水"],
     ["水管爆了", "漏水"], ["漏水漏到插座", "漏水"], ["有人受傷，也有瓦斯味", "瓦斯"]] as const) assert.equal(findDanger(text)?.word, word, text);
   for (const text of URGENT) assert.ok(DANGER_WORDS.includes(findDanger(text)!.word), text);
+});
+// Found by the independent review: what the 14 words caught before 2026-12-23 stays urgent unless the message is plainly ordinary.
+test("PLT-65-AC1 the exceptions are narrow: a sign of danger beside the stove, the bill or the leak keeps the alarm", () => {
+  for (const text of ["瓦斯費很高，是不是哪裡在外洩", "有沒有瓦斯外洩", "瓦斯公司說我們家外洩要疏散", "瓦斯桶一直嘶嘶叫", "換瓦斯後接頭噴氣", "瓦斯爐一開我就頭昏", "瓦斯爐噴火", "瓦斯爐沒關，人都出門了",
+    "瓦斯表一直跑，沒人用", "瓦斯爐熄不掉", "瓦斯爐軟管斷了", "漏水漏到配電盤", "漏水滴到總開關", "漏水，家裡突然停電", "漏水，摸牆壁會被電", "天花板漏水，天花板快塌了", "漏水停不下來", "有沒有漏水漏到插座",
+    "漏水滴到開關", "漏水漏到整個客廳", "沒有人受傷嗎", "弟弟沒受傷，姊姊手骨折"]) assert.ok(findDanger(text), text);
+  for (const text of ["停電到幾點", "手機充電到一半", "家電到了嗎", "繳電到期了", "火災保險怎麼保", "火災警報器沒電了", "颱風會不會淹水", "這區會淹水嗎", "水管裡都是水垢", "樓下好多煙蒂", "筆電中毒", "窗戶快掉漆",
+    "冷氣遙控器要掉了", "摸摸我家的貓，麻將桌借一下", "水龍頭開關漏水", "廚房漏水，我再打電話", "漏水要找水電嗎", "瓦斯爐可以換新的嗎", "瓦斯費多少，沒關係晚點說"]) assert.equal(findDanger(text), null, text);
 });
 test("PLT-65-AC1 near misses: a plain no counts only where it stands, and a hidden word is found", () => {
   for (const text of ["瓦 斯\u200b味", "淹\n水了", "沒有人受傷，但是瓦斯味很重", "有沒有人受傷", "沒有淹水，可是漏水漏到插座", "廚房沒有漏水，浴室漏水漏到插座", "沒有觸電"]) assert.ok(findDanger(text), text);

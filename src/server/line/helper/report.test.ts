@@ -190,6 +190,17 @@ test("PLT-78 a repair whose words would read as danger is not put on buttons: th
   assert.match(json(card), /收到，冷氣漏水。你什麼時候在家/); assert.doesNotMatch(json(card), /119|急件|可能有危險/);
 });
 
+test("PLT-65-AC1 a question and its answer that are danger only together raise the urgent item, without the AI, and end the question", async () => {
+  for (const reads of [true, false]) {
+    const saved: string[] = []; let calls = 0;
+    const g = group({ extract: async (...args) => { calls++; return ok({ item: "插座" })(...args); }, store: { saveUrgent: async (_c, _g, _e, word) => { saved.push(word); return true; } } });
+    assert.match(json(await g.run(say("我要報修插座"))), /插座怎麼了/); assert.equal(calls, 1);
+    if (!reads) { const turn = g.store.turn; g.store.turn = async (...args) => { const found = await turn(...args); return found && { ...found, reads: false }; }; }
+    assert.deepEqual(await g.run(say("漏水")), [{ type: "text", text: "急件已建立，等待管理方接手。" }]);
+    assert.deepEqual([saved, calls, g.draft()], [["漏水"], 1, null]);
+  }
+});
+
 test("PLT-78-AC2 who else writes: unknown people get the form and are never read; staff, a paused group and another party: silence", async () => {
   for (const who of ["unknown", "staff", "outsider", "paused", null] as const) {
     const asked: unknown[] = [];
