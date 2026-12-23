@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "MGT-213-AC5: replaces app.statement_document with the same body plus one returned field, feeLimited (true, false or null), read from the fee row each report version already stores. No amount is added to the answer. No table, stored row, grant or signature changes, and the older app ignores the field."
+}

@@ -59,6 +59,7 @@ export function StatementDocument({
     closing: string;
     feeKind?: string | null;
     feePercentBp?: string | null;
+    feeLimited?: boolean | null;
   };
   note?: ReactNode;
   v2?: boolean;
