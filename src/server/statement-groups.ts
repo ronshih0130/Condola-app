@@ -15,7 +15,8 @@ export function chargeName(line: { charge_type?: string; description: string }, 
 /** One row below the total. `date` is the day of a cost, `under` a sentence that explains the row. */
 export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string };
 /** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
-export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null };
+export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null;
+  /** MGT-213-AC5: less than the full fee was deducted. Null when the report did not store it. */ feeLimited?: boolean | null };
 type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses">;
 
 /** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
@@ -34,6 +35,12 @@ export function statementLines(calc: Calculated) {
   }
   return lines;
 }
+
+/** The terms of a preview, as issuing would store them. */
+export const calculatedTerms = (calc: Pick<StatementCalculation, "calculationPolicy" | "rule" | "feeOffset">): StatementTerms => ({
+  calculationPolicy: calc.calculationPolicy, feeKind: calc.rule?.kind, feePercentBp: calc.rule?.percent_bp?.toString(),
+  feeLimited: calc.feeOffset.applied < calc.feeOffset.assessed,
+});
 
 /** The older calculations call two lines of the sum something else than the headings below it. With headings both have the same name. */
 export const sumName = <K extends string>(key: K) => key === "i_rent_received" ? "i_charge_rent" : key === "i_expenses" ? "i_stmt_advances" : key;
@@ -65,9 +72,13 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
     ["management_fee", t("i_fee")],
     ["expense", t("i_stmt_advances")],
   ] as const;
+  // MGT-213-AC5: a fee of which nothing was deducted has no stored row. It still stands there, with the reason.
+  const all = terms.feeLimited && !lines.some(line => line.line_type === "management_fee")
+    ? [...lines, { line_type: "management_fee", description: null, amount: "0" }] : lines;
+  const under = (line: StatementRow) => line.under ?? (line.line_type === "management_fee" && terms.feeLimited ? fee.limited : undefined);
   return groups.flatMap(([key, heading]) => {
-    const rows = lines.filter(line => line.line_type === key && (key !== "expense" || BigInt(line.amount) !== BigInt(0)))
-      .map(line => ({ label: label(line), date: key === "expense" ? line.date ?? null : null, amount: line.amount, ...(line.under ? { under: line.under } : {}) }))
+    const rows = all.filter(line => line.line_type === key && (key !== "expense" || BigInt(line.amount) !== BigInt(0)))
+      .map(line => ({ label: label(line), date: key === "expense" ? line.date ?? null : null, amount: line.amount, ...(under(line) ? { under: under(line) } : {}) }))
       .sort((a, b) => compare(a.date ?? "9", b.date ?? "9") || compare(a.label, b.label) || compare(a.amount, b.amount));
     return rows.length ? [{ key, heading, rows }] : [];
   });

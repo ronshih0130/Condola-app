@@ -22,6 +22,8 @@ function handoffReturnPath(persona, value) {
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase"))) return value;
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
  if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;
+ // PLT-78-AC4: the helper's sheet names one group and, for a card, one repair. The page asks the database who may see them.
+ if (persona === "tenant" && path === "/t/repair/new" && (exact(["group"]) || exact(["group", "card"]) && id("card")) && id("group")) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
  return null;
 }
@@ -36,13 +38,15 @@ function stripLineRedirectParams(url) {
  }
  return url;
 }
+/** PLT-78-AC4: the only two addresses a sign-in may come back to. Never taken from the page's own address. */
+function entryPath(config) { return config.entry === "sheet" ? "/liff/sheet" : "/liff"; }
 function entryLoginRedirect(config, restored) {
  const clean = stripLineRedirectParams(new URL(restored.href));
  for (const key of [...clean.searchParams.keys()]) {
   if (!["portal", "org", "next", "flow", "mode", "handoff"].includes(key)) clean.searchParams.delete(key);
  }
  if (config.alias) { clean.searchParams.delete("handoff"); if (!clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias); }
- return location.origin + "/liff" + clean.search;
+ return location.origin + entryPath(config) + clean.search;
 }
 function claimLineRetry() {
  try {
@@ -71,6 +75,8 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  if (restored.searchParams.has("liff.state")) return failUnifiedEntry(config);
+ // The sheet takes neither a phone handoff nor a flow: whatever began at /liff ends there.
+ if (config.entry === "sheet" && (restored.searchParams.has("handoff") || restored.searchParams.has("flow"))) return failUnifiedEntry(config);
  if (restored.searchParams.has("handoff")) {
   const code = restored.searchParams.get("handoff");
   const app = stripLineRedirectParams(new URL(restored.href));
@@ -122,7 +128,7 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
  if (!response.ok) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
   if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow") && claimLineRetry()) {
@@ -173,7 +179,7 @@ async function runUnifiedEntry(config, sdk) {
  clearLineRetry();
  // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
  panel.innerHTML = result.panel;
- return { ...result.config, unified: true };
+ return { ...result.config, unified: true, ...(config.entry === "sheet" ? { entry: "sheet" } : {}) };
 }
 function cleanLineAppQuery() {
  const url = stripLineRedirectParams(new URL(location.href));
@@ -188,7 +194,7 @@ function unifiedRedirect(config) {
   if (config.purpose === "manage") params.set("mode", "manage");
   if (config.returnPath) params.set("next", config.returnPath);
  }
- return location.origin + "/liff?" + params;
+ return location.origin + entryPath(config) + "?" + params;
 }
 
 function failUnifiedLoad(config) {
@@ -197,11 +203,12 @@ function failUnifiedLoad(config) {
   panel.innerHTML = config.loadFailedPanel;
   const retry = document.getElementById("line-load-retry");
   const url = stripLineRedirectParams(new URL(location.href));
-  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : "/liff") + url.search;
+  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : entryPath(config)) + url.search;
  }
  return null;
 }
 async function recoverUnifiedStartup(config) {
+ if (config.entry === "sheet") return failUnifiedLoad(config);
  try {
   const resumed = await resumeUnifiedFlow(config);
   if (resumed) { clearLineRetry(); return { config: resumed, sdk: null }; }
@@ -210,7 +217,7 @@ async function recoverUnifiedStartup(config) {
 }
 async function startUnifiedEntry(config, loadSdk) {
  // PLT-75: this is our own completed web OAuth redirect, never a LIFF primary URL.
- const slot = !config.alias && /^\?join=([a-f0-9]{24})$/.exec(location.search)?.[1];
+ const slot = !config.alias && config.entry !== "sheet" && /^\?join=([a-f0-9]{24})$/.exec(location.search)?.[1];
  if (slot) {
   try {
    const prefix = config.joinCsrfPrefix + slot + "=";

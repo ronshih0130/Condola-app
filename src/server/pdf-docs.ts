@@ -63,6 +63,7 @@ export type StatementPdfSource<T = number> = {
   calculationPolicy?: string | null;
   feeKind?: string | null;
   feePercentBp?: string | null;
+  feeLimited?: boolean | null;
   /** Brand 3.0: the rows stand under headings. */
   headings?: boolean;
   other: T;
@@ -180,6 +181,7 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
       rows: group.rows.map(row => ({
         label: row.date ? `${row.label} · ${formatDate(row.date, locale, calendar, dict)}` : row.label,
         value: group.key === "expense" ? expenseMoney(BigInt(row.amount)) : money(BigInt(row.amount)),
+        ...(row.under ? { note: row.under } : {}),
       })),
     });
   } else if (visibleLines.length) {

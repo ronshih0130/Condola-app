@@ -128,6 +128,7 @@ export async function statementPdfForSession(session: Session, id: string, expec
       headings: await brandV3EnabledForOrg(session.orgId),
       feeKind: statement.feeKind,
       feePercentBp: statement.feePercentBp,
+      feeLimited: statement.feeLimited,
       addresses: found.addresses,
       audience: session.kind === "owner" ? "owner" : "staff",
     },
