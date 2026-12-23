@@ -987,12 +987,15 @@ async function render(Page: unknown, token: string) {
 const page = async (name: "" | "done" | "time") => (await import(`../app/v/[token]/${name ? `${name}/` : ""}page`)).default;
 const NOT_FOUND = /NEXT_HTTP_ERROR_FALLBACK;404|NEXT_NOT_FOUND/;
 
-test("pages: RV-JOB shows 回報完工 once a 處理前 photo exists; RV-DONE and the RV-TIME phone part exist only on an accepted open case", async () => {
+test("pages: RV-JOB shows 回報完工 under 其他 at once, as the primary once a 處理前 photo exists; RV-DONE and the RV-TIME phone part exist only on an accepted open case", async () => {
   const f = await fixture({ tenant: true, accept: false });
   await assert.rejects(render(await page("done"), f.token), NOT_FOUND, "RV-DONE before 接單");
   await assert.rejects(render(await page("time"), f.token), NOT_FOUND, "RV-TIME before 接單");
   await decide(f, "accepted");
-  assert.doesNotMatch(await render(await page(""), f.token), /vendor-case-report|回報完工/, "no 處理前 photo yet: no primary");
+  const first = await render(await page(""), f.token);
+  assert.doesNotMatch(first, /vendor-case-report/, "no 處理前 photo yet: no primary");
+  assert.ok(first.includes(`<a href="/v/${f.token}/done">回報完工</a><p class="v-case-help">處理後照片　至少一張</p>`), "MGT-206-AC1");
+  assert.doesNotMatch(first, /v-token-tabs/, "MGT-206-AC5: vendor accounts are off for this company");
   await photo(f, "before");
   const job = await render(await page(""), f.token);
   assert.match(job, new RegExp(`<a class="v-token-primary v-case-block" href="/v/${f.token}/done" data-testid="vendor-case-report">回報完工</a>`));

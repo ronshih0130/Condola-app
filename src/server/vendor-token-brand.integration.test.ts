@@ -41,7 +41,7 @@ test("V-TOKEN real bearer gateway / per-org presentation / isolation", async t =
     await t.test("only the bearer job and its org's context are returned; no sibling/history data", async () => {
       const view = await loadVendorJob(a.token);
       assert.equal(view?.title, a.title);
-      assert.deepEqual(await vendorTokenBrand(a.token, true), { name: a.vendor, company: a.company, property: a.property, status: "assigned" });
+      assert.deepEqual(await vendorTokenBrand(a.token, true), { name: a.vendor, company: a.company, property: a.property, status: "assigned", accounts: false });
       assert.doesNotMatch(JSON.stringify(view), new RegExp(`${otherSameOrg.title}|${b.title}`));
       assert.equal((await vendorTokenBrand(b.token, true))?.company, b.company);
     });

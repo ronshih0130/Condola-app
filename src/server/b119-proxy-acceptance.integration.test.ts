@@ -282,11 +282,11 @@ async function checkReplacement(f: Fixture, shared: boolean) {
   assert.ok(!("jobDeclined" in turn) && !("declinedJobId" in turn));
   assert.equal(turn.rule, shared ? "R7b" : "R8-blocked");
   const relay = await managerRelay(f);
-  assert.equal(relay.why, shared ? null : "blocked_link");
+  assert.equal(relay.why, shared ? null : "blocked_unshared");
   assert.equal(relay.lead, null);
   const today = await todayRepairRows(staff.manager!);
   assert.ok(today.state === "ready");
-  assert.equal((shared ? today.others : today.mine).find(m => m.ticketId === f.ticket)?.why, shared ? null : "link");
+  assert.equal((shared ? today.others : today.mine).find(m => m.ticketId === f.ticket)?.why, shared ? null : "unshared");
 }
 
 test("MGT-150 an older job's decline cannot block a replacement with an overlapping clock", () => withRelayFlags(false, async () => {

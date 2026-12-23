@@ -3,13 +3,13 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
-import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
+import { completionHeldText, vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
 import type { DonePhoto } from "../../../server/b097-vendor-close";
 import { CaseStyles } from "./vendor-case";
 import { VendorCasePhotoUpload } from "./vendor-case-photo-upload";
 
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
-export type CompleteOutcome = "saved" | "failed" | "no_photo" | "closed" | "busy";
+export type CompleteOutcome = "saved" | "failed" | "no_photo" | "estimate" | "closed" | "busy";
 
 /**
  * One request id per note text: a retry of the same report is a replay (never a second close); an edited note is a
@@ -34,6 +34,8 @@ export function createCompleteSaver(deps: { fetch: Fetch; done: () => void; newI
         if (response.ok && body?.status === "recorded") { deps.done(); return "saved"; }
         if (body?.status === "rejected_closed") { deps.done(); return "closed"; }
         if (body?.status === "rejected_no_photo") return "no_photo";
+        // The only state it refuses here: an estimate, maybe from another job, that doesn't allow the work (MGT-206-AC1).
+        if (body?.status === "rejected_state") return "estimate";
         if (body?.status === "rejected_conflict") requestId = newId();
         return "failed";
       } catch { return "failed"; } finally { busy = false; }
@@ -108,7 +110,7 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
   const id = useId();
   const path = `/v/${encodeURIComponent(token)}`;
   const [note, setNote] = useState("");
-  const [state, setState] = useState<"idle" | "pending" | "failed">("idle");
+  const [state, setState] = useState<"idle" | "pending" | "failed" | "estimate">("idle");
   const [draft] = useState(() => createDoneDraft({ store: tabStore, token }));
   const [saver] = useState(() => createCompleteSaver({ fetch: (input, init) => fetch(input, init),
     done: () => { draft.clear(); window.location.assign(path); } }));
@@ -121,7 +123,7 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
     if (!ready || state === "pending") return;
     setState("pending");
     const outcome = await saver.submit(token, note);
-    setState(outcome === "saved" || outcome === "closed" || outcome === "busy" ? "idle" : "failed");
+    setState(outcome === "saved" || outcome === "closed" || outcome === "busy" ? "idle" : outcome === "estimate" ? "estimate" : "failed");
   }
   return <>
     <CaseStyles />
@@ -148,8 +150,9 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
         messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry }} />
       <label className="v-case-field" htmlFor={`${id}-note`}>{copy.note}</label>
       <textarea id={`${id}-note`} className="v-case-input v-done-note" name="note" maxLength={500} rows={3} value={note}
-        onChange={event => { edited.current = true; setNote(event.target.value); draft.save(event.target.value); if (state === "failed") setState("idle"); }} />
+        onChange={event => { edited.current = true; setNote(event.target.value); draft.save(event.target.value); if (state === "failed" || state === "estimate") setState("idle"); }} />
       <p className="v-case-help">{copy.closeLine.replace("{company}", company)}</p>
+      {state === "estimate" ? <div className="v-case-error" role="alert"><p>{completionHeldText(locale, company)}</p></div> : null}
       {state === "failed" ? <div className="v-case-error" role="alert">
         <p>{caseCopy.saveError}</p>
         <button type="submit" className="v-token-secondary">{caseCopy.retry}</button>
