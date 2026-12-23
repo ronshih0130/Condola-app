@@ -555,7 +555,11 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       assert.equal((await run()).length,0,"newer lease alone excludes both recipients");
       await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')",
         [ORG_ID,replacement,lease.contact]);
-      expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter included on the newer overlapping lease");
+      // Spec-Change: PLT-55 / G4: a message that has ended stays over. The next question goes to the reporter again.
+      assert.equal((await run()).length,0,"a question that has ended isn't sent later");
+      await propose(next,T2);
+      const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
+      expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter included on the newer overlapping lease");
       assert.equal((await run()).length,0,"no duplicate send");
     } finally {
       // The overlap is the final fixture; the cloned database is cleaned up in test.after.

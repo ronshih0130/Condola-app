@@ -1129,7 +1129,7 @@ test("Gate b deferred queues, B028, orphan LINE evidence and same-snapshot brand
   assert.ok(v2.lanes.legacyRent.gate_pending>0);
 });
 
-test("PLT-55 every LINE flag OFF preserves the handover bell, and nothing is sent",async()=>{
+test("PLT-55 every LINE flag OFF preserves the handover bell and the payment Email through provider start",async()=>{
   await v3Org();
   for (const key of flags.filter(f=>f.startsWith("line_"))) await flag(key,false);
   await handover(); await confirmedPayment();
@@ -1149,7 +1149,9 @@ test("PLT-55 every LINE flag OFF preserves the handover bell, and nothing is sen
   }
   const [owner]=await handoffRows("payment_confirmed");
   assert.deepEqual([owner.status,owner.reason,owner.email_attempt_id],["suppressed","line_off",null]);
-  assert.equal(email.captures.length,0);
+  // Spec-Change: PLT-55 / G4: the result was saved while LINE was off, so its older Email goes out, once, and not a B-120 one.
+  assert.equal(email.captures.length,1);
+  assert.deepEqual((await db.query("SELECT source_kind FROM app.b028_delivery_attempts WHERE id=$1",[email.captures[0].attemptId])).rows,[{source_kind:"b028_event"}]);
   assert.deepEqual(await bells(),before);
   assert.equal(resolutions+transport.calls.length,0);
 });
