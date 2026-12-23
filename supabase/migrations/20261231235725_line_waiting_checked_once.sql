@@ -111,7 +111,7 @@ END $$;
 -- Closes at most 25 waiting messages about a repair that are no longer true, the oldest first.
 CREATE OR REPLACE FUNCTION app.b120_close_stale_repairs(p_org uuid,p_kinds text[],p_allowed jsonb) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
-DECLARE item record; v_reason text; v_left integer:=25;
+DECLARE item record; v_notification uuid; v_reason text; v_left integer:=25;
 BEGIN
  FOR item IN SELECT x.claim_id,x.notification_id,h.persona,h.contact_id,h.preference_key,e AS event
   FROM app.b120_handoff_deliveries x
@@ -122,8 +122,10 @@ BEGIN
  LOOP
   CONTINUE WHEN app.b120_repair_fresh(item.event) IS TRUE;
   CONTINUE WHEN item.notification_id IS NOT NULL AND app.f14_reservation_allowed(p_org,item.claim_id,item.notification_id,p_allowed) IS NOT TRUE;
-  PERFORM 1 FROM app.b120_handoff_deliveries x WHERE x.org_id=p_org AND x.claim_id=item.claim_id AND x.status='pending' FOR UPDATE SKIP LOCKED;
+  SELECT x.notification_id INTO v_notification FROM app.b120_handoff_deliveries x WHERE x.org_id=p_org AND x.claim_id=item.claim_id AND x.status='pending' FOR UPDATE SKIP LOCKED;
   CONTINUE WHEN NOT FOUND;
+  -- The locked row may name another message by now than the list did.
+  CONTINUE WHEN v_notification IS DISTINCT FROM item.notification_id AND v_notification IS NOT NULL AND app.f14_reservation_allowed(p_org,item.claim_id,v_notification,p_allowed) IS NOT TRUE;
   v_reason:=CASE WHEN NOT app.b120_category_allowed(p_org,item.persona,item.contact_id,item.preference_key)
    THEN 'suppressed_by_preference' ELSE 'repair_handoff_stale' END;
   UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason=v_reason,
